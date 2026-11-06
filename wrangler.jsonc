@@ -15,13 +15,13 @@
     {
       "binding": "DB",
       "database_name": "isp-erp-db",
-      "database_id": "YOUR_DATABASE_ID_HERE"
+      "database_id": "12bd8dda-c561-44aa-ba1b-8786ff61e6ae"
     }
   ],
   "kv_namespaces": [
     {
       "binding": "CACHE",
-      "id": "YOUR_KV_NAMESPACE_ID_HERE"
+      "id": "93c925936f8a43dfab3a7c3bbcf2f55a"
     }
   ]
 }
