@@ -65,7 +65,7 @@ const navGroups = [
       { to: "/modules/client-new-request", label: "New Request" },
       { to: "/customers/new", label: "Add New" },
       { to: "/customers", label: "Client List" },
-      { to: "/modules/client-left", label: "Left Client" },
+      { to: "/customers?status=left", label: "Left Client" },
       { to: "/modules/client-scheduler", label: "Scheduler" },
       { to: "/modules/client-change-request", label: "Change Request" },
       { to: "/modules/client-portal-manage", label: "Portal Manage" },
