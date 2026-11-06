@@ -10,17 +10,20 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
 
   const search = url.searchParams.get("q") || "";
+  const requestedStatus = (url.searchParams.get("status") || "").toLowerCase();
+  const status = ["active", "inactive", "left", "blocked"].includes(requestedStatus) ? requestedStatus : "";
   const requestedPage = Math.max(
     1,
     Number(url.searchParams.get("page")) || 1
   );
 
-  const result = await getCustomersPaginated(env.DB, search, requestedPage, PAGE_SIZE);
+  const result = await getCustomersPaginated(env.DB, search, requestedPage, PAGE_SIZE, status);
   const { data, pagination } = result;
 
   return {
     data,
     search,
+    status,
     page: pagination.page,
     total: pagination.total,
     totalPages: Math.max(1, pagination.totalPages),
@@ -29,14 +32,14 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 }
 
 export default function CustomersPage() {
-  const { data, search, page, total, totalPages } =
+  const { data, search, status, page, total, totalPages } =
     useLoaderData<typeof loader>();
 
   const money = (value: number | string) =>
     "৳" + Number(value || 0).toLocaleString("en-BD");
 
   const pageUrl = (number: number) =>
-    `/customers?page=${number}&q=${encodeURIComponent(search)}`;
+    `/customers?page=${number}&q=${encodeURIComponent(search)}&status=${encodeURIComponent(status)}`;
 
   return (
     <div className="customers-page">
@@ -67,7 +70,7 @@ export default function CustomersPage() {
           border:1px solid #cbd5e1; border-radius:8px;
           font-size:14px;
         }
-        .customer-search button {
+        .customer-search select { padding:11px 12px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; font-size:14px; }\n        .customer-search button {
           border:0; background:#1e293b; color:white;
           border-radius:8px; padding:11px 20px;
           cursor:pointer;
@@ -138,7 +141,7 @@ export default function CustomersPage() {
             defaultValue={search}
             placeholder="Search name, phone or email..."
           />
-          <button type="submit">Search</button>
+          <select name="status" defaultValue={status} aria-label="Filter customer status">\n            <option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="left">Left</option><option value="blocked">Blocked</option>\n          </select>\n          <button type="submit">Search</button>
           {search && (
             <Link className="customer-btn" to="/customers">
               Clear
@@ -150,7 +153,7 @@ export default function CustomersPage() {
       <div className="customer-card">
         <div className="customer-header">
           <div>
-            <strong>Customer List</strong>
+            <strong>{status ? status.charAt(0).toUpperCase()+status.slice(1)+" Clients" : "Customer List"}</strong>
             <div className="customer-muted">
               {total} customers found
             </div>

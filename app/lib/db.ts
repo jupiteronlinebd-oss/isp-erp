@@ -22,12 +22,17 @@ export async function getCustomers(db: D1Database, search?: string) {
   return results;
 }
 
-export async function getCustomersPaginated(db: D1Database, search = "", page = 1, pageSize = 20) {
+export async function getCustomersPaginated(db: D1Database, search = "", page = 1, pageSize = 20, status = "") {
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
   const safePageSize = Math.min(100, Math.max(1, Math.floor(Number(pageSize) || 20)));
   const term = search.trim().slice(0, 100);
-  const where = term ? "WHERE c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ?" : "";
-  const searchParams = term ? [`%${term}%`, `%${term}%`, `%${term}%`] : [];
+  const allowedStatuses = new Set(["active", "inactive", "left", "blocked"]);
+  const safeStatus = allowedStatuses.has(status) ? status : "";
+  const conditions: string[] = [];
+  const searchParams: (string | number)[] = [];
+  if (term) { conditions.push("(c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ?)"); searchParams.push(`%${term}%`, `%${term}%`, `%${term}%`); }
+  if (safeStatus) { conditions.push("c.status = ?"); searchParams.push(safeStatus); }
+  const where = conditions.length ? "WHERE " + conditions.join(" AND ") : "";
   const count = await db.prepare(`SELECT COUNT(*) AS total FROM customers c ${where}`).bind(...searchParams).first<{ total: number }>();
   const total = Number(count?.total || 0);
   const totalPages = Math.ceil(total / safePageSize);
