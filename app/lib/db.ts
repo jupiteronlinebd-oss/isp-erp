@@ -124,3 +124,55 @@ export async function getCustomersPaginated(
     }
   };
 }
+
+/**
+ * Read-only dashboard counters. These queries never modify customer,
+ * invoice, payment, or operational records.
+ */
+export async function getDashboardStats(db: D1Database) {
+  const count = async (table: string, where = ""): Promise<number> => {
+    try {
+      const row = await db
+        .prepare(`SELECT COUNT(*) AS total FROM ${table} ${where}`)
+        .first<{ total: number }>();
+      return Number(row?.total || 0);
+    } catch {
+      // Keep the dashboard available if an optional module table is not installed.
+      return 0;
+    }
+  };
+
+  const [
+    customers,
+    activeCustomers,
+    invoices,
+    unpaidInvoices,
+    payments,
+    openTickets,
+    devices,
+    onlineDevices,
+    staff
+  ] = await Promise.all([
+    count("customers"),
+    count("customers", "WHERE status = 'active'"),
+    count("invoices"),
+    count("invoices", "WHERE status = 'unpaid'"),
+    count("payments"),
+    count("tickets", "WHERE status IN ('open', 'in_progress', 'pending')"),
+    count("network_devices"),
+    count("network_devices", "WHERE status = 'online'"),
+    count("staff", "WHERE is_active = 1")
+  ]);
+
+  return {
+    customers,
+    activeCustomers,
+    invoices,
+    unpaidInvoices,
+    payments,
+    openTickets,
+    devices,
+    onlineDevices,
+    staff
+  };
+}
