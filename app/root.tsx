@@ -37,7 +37,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-brand-name{font-size:17px;font-weight:800;letter-spacing:.2px;color:#fff}.j-brand-sub{font-size:10px;color:#9fb0ce;letter-spacing:1.5px;margin-top:3px}
           .j-nav{padding:16px 13px;overflow:auto;flex:1}.j-nav-group{margin-bottom:12px}.j-nav-label{font-size:10px;font-weight:700;letter-spacing:1.4px;color:#8294b6;padding:12px 12px 8px}
           .j-nav a{display:flex;align-items:center;gap:12px;padding:11px 13px;border-radius:10px;color:#aebbd2;margin:3px 0;font-size:13px;font-weight:600;transition:.18s}
-          .j-nav a:hover{background:#ffffff12;color:#fff}.j-nav a.active{background:linear-gradient(90deg,#2563eb,#3979ee);color:white;box-shadow:0 7px 18px #1454c544}
+          .j-nav a:hover{background:#ffffff12;color:#fff}.j-nav a.active{background:linear-gradient(90deg,#2563eb,#3979ee);color:white;box-shadow:0 7px 18px #1454c544}.j-nav details{margin:3px 0}.j-nav summary{display:flex;align-items:center;gap:12px;padding:11px 13px;border-radius:10px;color:#aebbd2;font-size:13px;font-weight:600;cursor:pointer;list-style:none}.j-nav summary::-webkit-details-marker{display:none}.j-nav summary:hover{background:#ffffff12;color:#fff}.j-nav .j-subnav{padding:3px 0 5px 24px}.j-nav .j-subnav a{font-size:12px;padding:8px 12px;margin:2px 0;border-radius:7px}
           .j-nav-icon{width:20px;text-align:center;font-size:16px}.j-side-foot{padding:16px 18px;border-top:1px solid #ffffff16;font-size:11px;color:#8fa1c1}
           .j-main{min-width:0;flex:1}.j-topbar{height:76px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 32px;gap:18px}
           .j-top-title{font-weight:700;font-size:15px;color:#202b43}.j-top-sub{font-size:11px;color:#8792a8;margin-top:4px}
@@ -57,7 +57,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
 const navGroups = [
   { title: "MAIN MENU", items: [
     { to: "/", label: "Dashboard", icon: "⌂", end: true },
-    { to: "/modules/configuration", label: "Configuration", icon: "⚙" },
+    { to: "/modules/configuration", label: "Configuration", icon: "⚙", children: [
+      {to:"/modules/config-zone",label:"Zone"},{to:"/modules/config-sub-zone",label:"Sub Zone"},{to:"/modules/config-box",label:"Box"},{to:"/modules/config-connection-type",label:"Connection Type"},{to:"/modules/config-client-type",label:"Client Type"},{to:"/modules/config-protocol-type",label:"Protocol Type"},{to:"/modules/config-billing-status",label:"Billing Status"},{to:"/modules/config-package",label:"Package"},{to:"/modules/config-district",label:"District"},{to:"/modules/config-upazila",label:"Upazila"}
+    ] },
     { to: "/modules/vas", label: "VAS", icon: "▣" },
     { to: "/customers", label: "Client", icon: "♙" },
     { to: "/modules/billing", label: "Billing", icon: "▤" },
@@ -103,7 +105,12 @@ export default function App() {
           {navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
               <div className="j-nav-label">{group.title}</div>
-              {group.items.map((item) => (
+              {group.items.map((item) => item.children ? (
+                <details key={item.to} className="j-nav-parent">
+                  <summary><span className="j-nav-icon">{item.icon}</span>{item.label}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                  <div className="j-subnav">{item.children.map((child) => <NavLink key={child.to} to={child.to}><span className="j-nav-icon">◦</span>{child.label}</NavLink>)}</div>
+                </details>
+              ) : (
                 <NavLink key={item.to} to={item.to} end={item.end}>
                   <span className="j-nav-icon">{item.icon}</span>{item.label}
                 </NavLink>
