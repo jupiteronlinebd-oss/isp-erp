@@ -13,7 +13,8 @@ export type AdminSession = {
 
 const COOKIE_NAME = "jupiter_session";
 export const SESSION_TTL_SECONDS = 8 * 60 * 60;
-const PASSWORD_ITERATIONS = 210_000;
+// Cloudflare Workers currently rejects PBKDF2 derivations above 100,000 iterations.
+const PASSWORD_ITERATIONS = 100_000;
 
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -108,7 +109,7 @@ export async function verifyPassword(
   iterationsValue: number
 ): Promise<boolean> {
   try {
-    const iterations = Math.min(600_000, Math.max(100_000, Math.floor(Number(iterationsValue) || PASSWORD_ITERATIONS)));
+    const iterations = Math.min(PASSWORD_ITERATIONS, Math.max(1, Math.floor(Number(iterationsValue) || PASSWORD_ITERATIONS)));
     const key = await crypto.subtle.importKey(
       "raw",
       new TextEncoder().encode(password),
