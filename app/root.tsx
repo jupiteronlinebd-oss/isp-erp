@@ -55,34 +55,37 @@ export function Layout({ children }: { children: React.ReactNode }) {
 }
 
 const navGroups = [
-  { title: "WORKSPACE", items: [
-    { to: "/", label: "Overview", icon: "▦", end: true },
-    { to: "/customers", label: "Customers", icon: "♙" },
-  ]},
-  { title: "BILLING & FINANCE", items: [
-    { to: "/modules/invoices", label: "Invoices", icon: "▤" },
-    { to: "/modules/payments", label: "Payments", icon: "৳" },
-    { to: "/modules/packages", label: "Packages", icon: "◈" },
-  ]},
-  { title: "NETWORK OPERATIONS", items: [
-    { to: "/network", label: "Network Diagram", icon: "⌘" },
-    { to: "/modules/mikrotik", label: "MikroTik Routers", icon: "⌁" },
+  { title: "MAIN MENU", items: [
+    { to: "/", label: "Dashboard", icon: "⌂", end: true },
+    { to: "/modules/configuration", label: "Configuration", icon: "⚙" },
+    { to: "/modules/vas", label: "VAS", icon: "▣" },
+    { to: "/customers", label: "Client", icon: "♙" },
+    { to: "/modules/billing", label: "Billing", icon: "▤" },
+    { to: "/modules/mikrotik", label: "Mikrotik Server", icon: "⌁" },
+    { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧" },
     { to: "/modules/olts", label: "OLT Management", icon: "▣" },
-    { to: "/modules/onus", label: "ONU / Splitters", icon: "⑂" },
-    { to: "/modules/bandwidth", label: "Bandwidth", icon: "⇅" },
-    { to: "/modules/radius", label: "RADIUS / PPPoE", icon: "◎" },
-  ]},
-  { title: "SUPPORT & COMMUNICATION", items: [
-    { to: "/modules/tickets", label: "Support Tickets", icon: "✉" },
-    { to: "/modules/sms", label: "SMS & Alerts", icon: "♧" },
-    { to: "/modules/ai-kormi", label: "AI Kormi", icon: "✦" },
-  ]},
-  { title: "ADMINISTRATION", items: [
-    { to: "/modules/staff", label: "Staff & HRM", icon: "♙" },
+    { to: "/network", label: "Network Diagram", icon: "⌘" },
+    { to: "/modules/leave", label: "Leave Management", icon: "◷" },
+    { to: "/modules/pop", label: "POP", icon: "⌖" },
+    { to: "/modules/events", label: "Events & Holidays", icon: "▦" },
+    { to: "/modules/tickets", label: "Support & Ticketing", icon: "✉" },
+    { to: "/modules/tasks", label: "Task Management", icon: "☷" },
+    { to: "/modules/bandwidth-buy", label: "Bandwidth Buy", icon: "⇅" },
+    { to: "/modules/bandwidth-sale", label: "Bandwidth Sale", icon: "⇧" },
+    { to: "/modules/purchase", label: "Purchase", icon: "🛒" },
     { to: "/modules/inventory", label: "Inventory", icon: "▦" },
-    { to: "/modules/reports", label: "Reports", icon: "▥" },
-    { to: "/modules/settings", label: "Settings", icon: "⚙" },
-    { to: "/modules/backup", label: "Backup & Audit", icon: "◷" },
+    { to: "/modules/assets", label: "Assets", icon: "▣" },
+    { to: "/modules/sales-service", label: "Sales & Service", icon: "♧" },
+    { to: "/modules/income", label: "Income", icon: "↗" },
+    { to: "/modules/expense", label: "Expense", icon: "↘" },
+    { to: "/modules/daily-account", label: "Daily Account", icon: "▤" },
+    { to: "/modules/accounting", label: "Accounting", icon: "৳" },
+    { to: "/modules/reports", label: "Report", icon: "▥" },
+    { to: "/modules/sms", label: "SMS Service", icon: "♧" },
+    { to: "/modules/affiliation", label: "Affiliation", icon: "♙" },
+    { to: "/modules/settings", label: "System", icon: "⚙" },
+    { to: "/modules/tutorials", label: "Tutorials", icon: "▶" },
+    { to: "/modules/release", label: "Release (v8.2.4)", icon: "⚒" },
   ]},
 ];
 
