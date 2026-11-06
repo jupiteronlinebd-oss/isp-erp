@@ -3,6 +3,7 @@ import { index, route, type RouteConfig } from "@react-router/dev/routes";
 export default [
   index("routes/_index.tsx"),
   route("customers", "routes/customers._index.tsx"),
+  route("login", "routes/login.tsx"),
   route("api/bandwidth", "routes/api.bandwidth.tsx"),
   route("api/change-package", "routes/api.change-package.tsx"),
   route("api/change-password", "routes/api.change-password.tsx"),
@@ -10,6 +11,8 @@ export default [
   route("api/dashboard", "routes/api.dashboard.tsx"),
   route("api/invoices", "routes/api.invoices.tsx"),
   route("api/login", "routes/api.login.tsx"),
+  route("api/bootstrap-admin", "routes/api.bootstrap-admin.tsx"),
+  route("api/logout", "routes/api.logout.tsx"),
   route("api/map-coverage", "routes/api.map-coverage.tsx"),
   route("api/map-customers", "routes/api.map-customers.tsx"),
   route("api/map-devices", "routes/api.map-devices.tsx"),

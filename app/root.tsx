@@ -1,4 +1,4 @@
-import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData } from "react-router";
+import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useLocation } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getDashboardStats } from "./lib/db";
 
@@ -81,7 +81,7 @@ export default function App() {
       <section className="j-main">
         <header className="j-topbar">
           <div><div className="j-top-title">ISP Control Center</div><div className="j-top-sub">Manage your network and subscribers</div></div>
-          <div className="j-top-right"><div className="j-live"><span className="j-live-dot"></span> System Workspace</div><div className="j-avatar">JB</div></div>
+          <div className="j-top-right"><div className="j-live"><span className="j-live-dot"></span> System Workspace</div><div className="j-avatar">JB</div>{useLocation().pathname !== "/login" && <form action="/api/logout" method="post" style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}}>Logout</button></form>}</div>
         </header>
         <main className="j-content"><Outlet context={{ stats }} /></main>
       </section>
