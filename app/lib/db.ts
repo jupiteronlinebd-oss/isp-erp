@@ -243,3 +243,23 @@ export async function markInvoicePaid(db: D1Database, invoiceId: number, method:
   return { success: true, alreadyPaid: Number(updated.meta?.changes || 0) === 0 };
 }
 
+/** Create a support ticket with bounded, validated customer input. */
+export async function createTicket(db: D1Database, input: Record<string, unknown>) {
+  const customerId = Number(input.customer_id);
+  const subject = typeof input.subject === "string" ? input.subject.trim().slice(0, 200) : "";
+  const description = typeof input.description === "string" ? input.description.trim().slice(0, 5000) : "";
+  const priority = ["low", "medium", "high", "urgent"].includes(String(input.priority))
+    ? String(input.priority) : "medium";
+
+  if (!Number.isSafeInteger(customerId) || customerId <= 0) throw new Error("Valid customer is required");
+  if (!subject || !description) throw new Error("Ticket subject and description are required");
+  const customer = await db.prepare("SELECT id FROM customers WHERE id = ?")
+    .bind(customerId).first();
+  if (!customer) throw new Error("Customer not found");
+
+  return db.prepare(`
+    INSERT INTO tickets (customer_id, subject, description, priority, status, created_at)
+    VALUES (?, ?, ?, ?, 'open', datetime('now'))
+  `).bind(customerId, subject, description, priority).run();
+}
+
