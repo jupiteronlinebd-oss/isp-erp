@@ -1,15 +1,14 @@
-import type { LoaderFunctionArgs } from "react-router";
-import { getCustomersPaginated } from "../lib/db";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { createCustomer, getCustomersPaginated } from "../lib/db";
 
 /**
- * Admin-only customer directory.
- * The Worker enforces an authenticated admin session before this route runs.
- * Return only allowlisted profile fields; never expose portal credential columns.
+ * Admin-only customer directory and creation endpoint.
+ * The Worker enforces an authenticated admin session and same-origin writes.
+ * Financial fields and portal credentials are deliberately never client-writable.
  */
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const url = new URL(request.url);
-
   const rawPage = url.searchParams.get("page") ?? "1";
   const rawLimit = url.searchParams.get("limit") ?? "20";
   const page = Number(rawPage);
@@ -24,9 +23,42 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
   const search = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
   const result = await getCustomersPaginated(env.DB, search, page, limit);
-
   return Response.json(
     { success: true, data: result.data, pagination: result.pagination },
     { headers: { "Cache-Control": "no-store" } }
   );
+}
+
+export async function action({ context, request }: ActionFunctionArgs) {
+  if (request.method !== "POST") {
+    return Response.json({ success: false, message: "Method not allowed" }, { status: 405 });
+  }
+  const contentType = request.headers.get("Content-Type") || "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    return Response.json({ success: false, message: "JSON request body required" }, { status: 415 });
+  }
+
+  let input: Record<string, unknown>;
+  try {
+    const body: unknown = await request.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return Response.json({ success: false, message: "Invalid request body" }, { status: 400 });
+    }
+    input = body as Record<string, unknown>;
+  } catch {
+    return Response.json({ success: false, message: "Malformed JSON" }, { status: 400 });
+  }
+
+  try {
+    const env = context.cloudflare.env as Env;
+    const result = await createCustomer(env.DB, input);
+    return Response.json(
+      { success: true, message: "Customer created", meta: result.meta },
+      { status: 201, headers: { "Cache-Control": "no-store" } }
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Could not create customer";
+    const status = message.includes("already") || message.includes("UNIQUE") ? 409 : 400;
+    return Response.json({ success: false, message }, { status });
+  }
 }
