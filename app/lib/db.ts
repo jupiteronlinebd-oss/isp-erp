@@ -257,9 +257,25 @@ export async function createTicket(db: D1Database, input: Record<string, unknown
     .bind(customerId).first();
   if (!customer) throw new Error("Customer not found");
 
+  const ticketNumber = `JBD-TKT-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   return db.prepare(`
-    INSERT INTO tickets (customer_id, subject, description, priority, status, created_at)
-    VALUES (?, ?, ?, ?, 'open', datetime('now'))
-  `).bind(customerId, subject, description, priority).run();
+    INSERT INTO tickets (ticket_number, customer_id, subject, description, priority, status, created_at)
+    VALUES (?, ?, ?, ?, ?, 'open', datetime('now'))
+  `).bind(ticketNumber, customerId, subject, description, priority).run();
+}
+
+export async function getTickets(db: D1Database) {
+  const { results } = await db.prepare(`
+    SELECT t.id, t.ticket_number, t.customer_id, t.subject, t.description,
+      t.priority, t.status, t.assigned_to, t.created_at, t.updated_at,
+      c.name AS customer_name, c.phone AS customer_phone
+    FROM tickets t
+    LEFT JOIN customers c ON c.id = t.customer_id
+    ORDER BY
+      CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
+      t.created_at DESC
+    LIMIT 100
+  `).all();
+  return results;
 }
 
