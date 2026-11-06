@@ -19,7 +19,7 @@ export async function loader({ context }: LoaderFunctionArgs) {
       COALESCE(SUM(CASE WHEN status='paid' THEN amount ELSE 0 END),0) AS collected,
       COALESCE(SUM(CASE WHEN status IN ('unpaid','overdue') THEN amount ELSE 0 END),0) AS due,
       COALESCE(SUM(amount),0) AS billed
-      FROM invoices`).first().catch(()=>null)
+      FROM invoices`).first().catch(()=>null),
     db.prepare("SELECT status,COUNT(*) AS total FROM customers GROUP BY status").all().then(r=>r.results).catch(()=>[]),
     db.prepare(`SELECT
       SUM(CASE WHEN lower(type) LIKE '%olt%' THEN 1 ELSE 0 END) AS olts,
@@ -51,7 +51,8 @@ export default function DashboardPage() {
     ["Total Invoices",stats.invoices,"Invoices recorded","blue","▤"],
     ["Open Support Tickets",stats.openTickets,"Need support attention","orange","✉"],
     ["Online Network Devices",stats.onlineDevices,"Of "+stats.devices+" registered devices","teal","⌁"],
-    ["Registered Staff",stats.staff,"Active staff accounts","purple","♧"],\n    ["OLT Devices",Number(network.olts||0),"Registered OLT devices","dark","▣"],\n    ["MikroTik / Routers",Number(network.routers||0),"Registered routers","blue","⌁"],\n    ["POP Locations",Number(network.pops||0),"Devices marked as POP","teal","⌖"],\n    ["PON Ports",Number(operations[0]?.total||0),"Registered OLT PON ports","purple","▤"],\n    ["ONU Records",Number(operations[1]?.total||0),"ONT/ONU customer records","orange","◉"],\n    ["Splitters",Number(operations[2]?.total||0),"Registered fiber splitters","dark","⑂"]
+    ["Registered Staff",stats.staff,"Active staff accounts","purple","♧"],
+    ["OLT Devices",Number(network.olts||0),"Registered OLT devices","dark","▣"],\n    ["MikroTik / Routers",Number(network.routers||0),"Registered routers","blue","⌁"],\n    ["POP Locations",Number(network.pops||0),"Devices marked as POP","teal","⌖"],\n    ["PON Ports",Number(operations[0]?.total||0),"Registered OLT PON ports","purple","▤"],\n    ["ONU Records",Number(operations[1]?.total||0),"ONT/ONU customer records","orange","◉"],\n    ["Splitters",Number(operations[2]?.total||0),"Registered fiber splitters","dark","⑂"]
   ];
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString("en",{month:"short"});};
