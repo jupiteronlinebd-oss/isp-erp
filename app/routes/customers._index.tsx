@@ -1,0 +1,255 @@
+
+import { Form, Link, useLoaderData } from "react-router";
+import type { LoaderFunctionArgs } from "react-router";
+import { getCustomers } from "../lib/db";
+
+const PAGE_SIZE = 20;
+
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as Env;
+  const url = new URL(request.url);
+
+  const search = url.searchParams.get("q") || "";
+  const requestedPage = Math.max(
+    1,
+    Number(url.searchParams.get("page")) || 1
+  );
+
+  const customers = await getCustomers(env.DB, search);
+  const total = customers.length;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const page = Math.min(requestedPage, totalPages);
+
+  const data = customers.slice(
+    (page - 1) * PAGE_SIZE,
+    page * PAGE_SIZE
+  );
+
+  return {
+    data,
+    search,
+    page,
+    total,
+    totalPages,
+    pageSize: PAGE_SIZE,
+  };
+}
+
+export default function CustomersPage() {
+  const { data, search, page, total, totalPages } =
+    useLoaderData<typeof loader>();
+
+  const money = (value: number | string) =>
+    "৳" + Number(value || 0).toLocaleString("en-BD");
+
+  const pageUrl = (number: number) =>
+    `/customers?page=${number}&q=${encodeURIComponent(search)}`;
+
+  return (
+    <div className="customers-page">
+      <style>{`
+        .customers-page { width:100%; color:#1e293b; }
+        .customer-header {
+          display:flex; justify-content:space-between;
+          align-items:center; gap:15px; flex-wrap:wrap;
+          margin-bottom:24px;
+        }
+        .customer-header h1 { font-size:25px; margin-bottom:5px; }
+        .customer-muted { color:#64748b; font-size:13px; }
+        .customer-btn {
+          display:inline-block; padding:11px 17px;
+          background:#2563eb; color:white; border-radius:8px;
+          font-weight:600; font-size:14px;
+        }
+        .customer-card {
+          background:white; border-radius:12px;
+          padding:20px; border:1px solid #e2e8f0;
+          margin-bottom:18px;
+        }
+        .customer-search {
+          display:flex; gap:10px; flex-wrap:wrap;
+        }
+        .customer-search input {
+          flex:1; min-width:180px; padding:11px 13px;
+          border:1px solid #cbd5e1; border-radius:8px;
+          font-size:14px;
+        }
+        .customer-search button {
+          border:0; background:#1e293b; color:white;
+          border-radius:8px; padding:11px 20px;
+          cursor:pointer;
+        }
+        .customer-table-wrap { overflow-x:auto; }
+        .customer-table {
+          width:100%; border-collapse:collapse;
+          min-width:750px; font-size:13px;
+        }
+        .customer-table th {
+          text-align:left; background:#f8fafc;
+          padding:13px 12px; color:#475569;
+          border-bottom:1px solid #e2e8f0;
+        }
+        .customer-table td {
+          padding:13px 12px; border-bottom:1px solid #f1f5f9;
+        }
+        .customer-table tr:hover { background:#f8fafc; }
+        .customer-status {
+          display:inline-block; padding:4px 9px;
+          border-radius:20px; font-size:12px;
+          background:#e2e8f0; color:#475569;
+        }
+        .customer-status.active {
+          background:#dcfce7; color:#166534;
+        }
+        .customer-pagination {
+          display:flex; justify-content:space-between;
+          align-items:center; gap:12px; flex-wrap:wrap;
+          margin-top:18px;
+        }
+        .customer-pages { display:flex; gap:7px; }
+        .customer-pages a {
+          padding:8px 12px; border:1px solid #cbd5e1;
+          border-radius:7px; font-size:13px;
+        }
+        .customer-pages a.current {
+          background:#2563eb; color:white;
+          border-color:#2563eb;
+        }
+        .customer-pages a.disabled {
+          opacity:.4; pointer-events:none;
+        }
+        @media(max-width:600px) {
+          .customer-card { padding:13px; }
+          .customer-header h1 { font-size:21px; }
+        }
+      `}</style>
+
+      <div className="customer-header">
+        <div>
+          <h1>👥 Customers</h1>
+          <div className="customer-muted">
+            Customer Management System
+          </div>
+        </div>
+
+        <Link className="customer-btn" to="/customers/new">
+          + Add Customer
+        </Link>
+      </div>
+
+      <div className="customer-card">
+        <Form method="get" action="/customers" className="customer-search">
+          <input
+            type="search"
+            name="q"
+            defaultValue={search}
+            placeholder="Search name, phone or email..."
+          />
+          <button type="submit">Search</button>
+          {search && (
+            <Link className="customer-btn" to="/customers">
+              Clear
+            </Link>
+          )}
+        </Form>
+      </div>
+
+      <div className="customer-card">
+        <div className="customer-header">
+          <div>
+            <strong>Customer List</strong>
+            <div className="customer-muted">
+              {total} customers found
+            </div>
+          </div>
+          <div className="customer-muted">
+            Page {page} of {totalPages}
+          </div>
+        </div>
+
+        <div className="customer-table-wrap">
+          <table className="customer-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Customer Name</th>
+                <th>Phone</th>
+                <th>Package</th>
+                <th>Monthly Bill</th>
+                <th>Balance</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+
+            <tbody>
+              {data.length > 0 ? (
+                data.map((customer: any) => (
+                  <tr key={customer.id}>
+                    <td>#{customer.id}</td>
+                    <td>
+                      <strong>{customer.name}</strong>
+                      <div className="customer-muted">
+                        {customer.email || "No email"}
+                      </div>
+                    </td>
+                    <td>{customer.phone}</td>
+                    <td>
+                      {customer.package_name || "No package"}
+                      {customer.speed_mbps
+                        ? ` (${customer.speed_mbps} Mbps)`
+                        : ""}
+                    </td>
+                    <td>{money(customer.monthly_bill)}</td>
+                    <td>{money(customer.balance)}</td>
+                    <td>
+                      <span
+                        className={
+                          "customer-status " +
+                          (customer.status === "active" ? "active" : "")
+                        }
+                      >
+                        {customer.status || "Unknown"}
+                      </span>
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan={7} style={{ textAlign: "center", padding: 35 }}>
+                    No customers found.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="customer-pagination">
+          <div className="customer-muted">
+            Showing {total === 0 ? 0 : (page - 1) * 20 + 1}
+            {" - "}
+            {Math.min(page * 20, total)} of {total}
+          </div>
+
+          <div className="customer-pages">
+            <a
+              className={page <= 1 ? "disabled" : ""}
+              href={pageUrl(page - 1)}
+            >
+              Previous
+            </a>
+
+            <a className="current">{page}</a>
+
+            <a
+              className={page >= totalPages ? "disabled" : ""}
+              href={pageUrl(page + 1)}
+            >
+              Next
+            </a>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
