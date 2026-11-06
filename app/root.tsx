@@ -1,37 +1,90 @@
-﻿import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData } from "react-router";
+import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getDashboardStats } from "./lib/db";
-export const meta: MetaFunction = () => [{ title: "ISP ERP" }, { name: "description", content: "ISP Management System" }];
+
+export const meta: MetaFunction = () => [
+  { title: "JupiterBD | ISP Management" },
+  { name: "description", content: "JupiterBD ISP Management System" },
+];
+
 export async function loader({ context }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const stats = await getDashboardStats(env.DB);
   return { stats };
 }
+
 export function Layout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="bn"><head><meta charSet="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><Meta /><Links />
-    <style>{`*{margin:0;padding:0;box-sizing:border-box}body{font-family:system-ui,sans-serif;background:#f0f2f5;color:#1a1a2e}a{text-decoration:none;color:inherit}:root{--sidebar-bg:#1e293b;--sidebar-active:#2563eb}`}</style>
-    </head><body>{children}<ScrollRestoration /><Scripts /></body></html>
+    <html lang="bn">
+      <head>
+        <meta charSet="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <Meta />
+        <Links />
+        <style>{`
+          @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Hind+Siliguri:wght@400;500;600;700&display=swap');
+          :root{font-family:Inter,'Hind Siliguri',sans-serif;color:#172033;background:#f5f7fb;font-synthesis:none}
+          *{box-sizing:border-box}html,body{margin:0;min-height:100%;}body{font-size:14px}a{color:inherit;text-decoration:none}button,input{font:inherit}
+          :root{--navy:#101b36;--navy2:#172647;--blue:#2563eb;--muted:#74809a;--line:#e8edf5;--surface:#fff}
+          .j-shell{min-height:100vh;display:flex;background:#f5f7fb}
+          .j-sidebar{width:258px;background:linear-gradient(180deg,#111d3a 0%,#172849 100%);color:#dbe5f7;display:flex;flex-direction:column;flex-shrink:0;min-height:100vh;position:sticky;top:0;height:100vh}
+          .j-brand{height:82px;padding:18px 22px;display:flex;align-items:center;gap:12px;border-bottom:1px solid #ffffff16}
+          .j-brand-mark{width:42px;height:42px;border-radius:13px;background:linear-gradient(135deg,#3b82f6,#22c1c3);display:grid;place-items:center;color:white;font-weight:800;font-size:19px;box-shadow:0 7px 18px #0003}
+          .j-brand-name{font-size:17px;font-weight:800;letter-spacing:.2px;color:#fff}.j-brand-sub{font-size:10px;color:#9fb0ce;letter-spacing:1.5px;margin-top:3px}
+          .j-nav{padding:20px 13px;overflow:auto;flex:1}.j-nav-label{font-size:10px;font-weight:700;letter-spacing:1.4px;color:#8294b6;padding:12px 12px 8px}
+          .j-nav a{display:flex;align-items:center;gap:12px;padding:11px 13px;border-radius:10px;color:#aebbd2;margin:3px 0;font-size:13px;font-weight:600;transition:.18s}
+          .j-nav a:hover{background:#ffffff12;color:#fff}.j-nav a.active{background:linear-gradient(90deg,#2563eb,#3979ee);color:white;box-shadow:0 7px 18px #1454c544}
+          .j-nav-icon{width:20px;text-align:center;font-size:16px}.j-side-foot{padding:16px 18px;border-top:1px solid #ffffff16;font-size:11px;color:#8fa1c1}
+          .j-main{min-width:0;flex:1}.j-topbar{height:76px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 32px;gap:18px}
+          .j-top-title{font-weight:700;font-size:15px;color:#202b43}.j-top-sub{font-size:11px;color:#8792a8;margin-top:4px}
+          .j-top-right{display:flex;align-items:center;gap:16px}.j-live{display:flex;align-items:center;gap:7px;color:#16845a;font-size:12px;font-weight:700;background:#eaf8f1;padding:8px 11px;border-radius:20px}
+          .j-live-dot{width:7px;height:7px;border-radius:50%;background:#20b879;box-shadow:0 0 0 3px #20b87922}
+          .j-avatar{width:36px;height:36px;border-radius:12px;background:#eaf0ff;color:#275bd4;display:grid;place-items:center;font-weight:800}
+          .j-content{padding:28px 32px;max-width:1600px;margin:0 auto}
+          @media(max-width:900px){.j-sidebar{width:220px}.j-topbar{padding:0 20px}.j-content{padding:22px 20px}}
+          @media(max-width:640px){.j-shell{display:block}.j-sidebar{position:relative;width:100%;height:auto;min-height:0}.j-brand{height:66px}.j-nav{display:flex;gap:5px;padding:9px 12px;overflow-x:auto}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:nowrap;padding:9px 12px;margin:0}.j-topbar{height:62px;padding:0 16px}.j-top-sub{display:none}.j-content{padding:18px 14px}}
+        `}</style>
+      </head>
+      <body>{children}<ScrollRestoration /><Scripts /></body>
+    </html>
   );
 }
+
 const navItems = [
-  { to: "/", label: "Dashboard", icon: "📊" },{ to: "/customers", label: "Customers", icon: "👥" },{ to: "/packages", label: "Packages", icon: "📦" },{ to: "/billing", label: "Billing", icon: "💳" },{ to: "/tickets", label: "Tickets", icon: "🎫" },{ to: "/staff", label: "Staff", icon: "🧑‍💼" },{ to: "/reports", label: "Reports", icon: "📈" },
+  { to: "/", label: "Overview", icon: "▦", end: true },
+  { to: "/customers", label: "Customers", icon: "♙" },
 ];
+
 export default function App() {
   const { stats } = useLoaderData<typeof loader>();
   return (
-    <div style={{display:"flex",minHeight:"100vh"}}>
-      <aside style={{width:"240px",background:"var(--sidebar-bg)",color:"#cbd5e1",flexShrink:0,position:"sticky",top:0,height:"100vh",overflowY:"auto"}}>
-        <div style={{padding:"20px 24px",fontSize:"22px",fontWeight:700,color:"#fff",borderBottom:"1px solid #334155"}}>🌐 ISP ERP</div>
-        <nav style={{padding:"12px 0"}}>
+    <div className="j-shell">
+      <aside className="j-sidebar">
+        <div className="j-brand">
+          <div className="j-brand-mark">J</div>
+          <div><div className="j-brand-name">JupiterBD</div><div className="j-brand-sub">ISP MANAGEMENT</div></div>
+        </div>
+        <nav className="j-nav">
+          <div className="j-nav-label">WORKSPACE</div>
           {navItems.map((item) => (
-            <NavLink key={item.to} to={item.to} end={item.to === "/"} style={({isActive}) => ({display:"flex",alignItems:"center",gap:"12px",padding:"12px 24px",color:isActive?"#fff":"#94a3b8",background:isActive?"var(--sidebar-active)":"transparent",fontWeight:isActive?600:400,borderLeft:isActive?"3px solid #60a5fa":"3px solid transparent"})}>
-              <span style={{fontSize:"18px"}}>{item.icon}</span>{item.label}
+            <NavLink key={item.to} to={item.to} end={item.end}>
+              <span className="j-nav-icon">{item.icon}</span>{item.label}
             </NavLink>
           ))}
+          <div className="j-nav-label">MANAGEMENT</div>
+          <div style={{padding:"8px 13px",color:"#8294b6",fontSize:12,lineHeight:1.8}}>
+            Billing · Packages · Payments<br/>Network · OLT/ONU · Support<br/>Reports · Staff · Settings
+          </div>
         </nav>
+        <div className="j-side-foot">JupiterBD ISP ERP · Control Center</div>
       </aside>
-      <main style={{flex:1,padding:"24px 32px",overflowY:"auto"}}><Outlet context={{stats}} /></main>
+      <section className="j-main">
+        <header className="j-topbar">
+          <div><div className="j-top-title">ISP Control Center</div><div className="j-top-sub">Manage your network and subscribers</div></div>
+          <div className="j-top-right"><div className="j-live"><span className="j-live-dot"></span> System Workspace</div><div className="j-avatar">JB</div></div>
+        </header>
+        <main className="j-content"><Outlet context={{ stats }} /></main>
+      </section>
     </div>
   );
 }
