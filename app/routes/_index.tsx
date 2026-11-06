@@ -52,7 +52,12 @@ export default function DashboardPage() {
     ["Open Support Tickets",stats.openTickets,"Need support attention","orange","✉"],
     ["Online Network Devices",stats.onlineDevices,"Of "+stats.devices+" registered devices","teal","⌁"],
     ["Registered Staff",stats.staff,"Active staff accounts","purple","♧"],
-    ["OLT Devices",Number(network.olts||0),"Registered OLT devices","dark","▣"],\n    ["MikroTik / Routers",Number(network.routers||0),"Registered routers","blue","⌁"],\n    ["POP Locations",Number(network.pops||0),"Devices marked as POP","teal","⌖"],\n    ["PON Ports",Number(operations[0]?.total||0),"Registered OLT PON ports","purple","▤"],\n    ["ONU Records",Number(operations[1]?.total||0),"ONT/ONU customer records","orange","◉"],\n    ["Splitters",Number(operations[2]?.total||0),"Registered fiber splitters","dark","⑂"]
+    ["OLT Devices",Number(network.olts||0),"Registered OLT devices","dark","▣"],
+    ["MikroTik / Routers",Number(network.routers||0),"Registered routers","blue","⌁"],
+    ["POP Locations",Number(network.pops||0),"Devices marked as POP","teal","⌖"],
+    ["PON Ports",Number(operations[0]?.total||0),"Registered OLT PON ports","purple","▤"],
+    ["ONU Records",Number(operations[1]?.total||0),"ONT/ONU customer records","orange","◉"],
+    ["Splitters",Number(operations[2]?.total||0),"Registered fiber splitters","dark","⑂"]
   ];
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString("en",{month:"short"});};
