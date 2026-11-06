@@ -61,6 +61,7 @@ const navItems = [
 
 export default function App() {
   const { stats } = useLoaderData<typeof loader>();
+  if (useLocation().pathname === "/login") return <Outlet context={{ stats }} />;
   return (
     <div className="j-shell">
       <aside className="j-sidebar">
