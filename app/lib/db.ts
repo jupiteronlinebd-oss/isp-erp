@@ -176,3 +176,47 @@ export async function getDashboardStats(db: D1Database) {
     staff
   };
 }
+
+/**
+ * Read-only daily bandwidth history for one customer.
+ * Missing optional telemetry tables return an empty series.
+ */
+export async function getCustomerBandwidth(
+  db: D1Database,
+  customerId: number,
+  days = 30
+) {
+  const safeCustomerId = Math.floor(Number(customerId));
+  const safeDays = Math.min(365, Math.max(1, Math.floor(Number(days) || 30)));
+
+  if (!Number.isSafeInteger(safeCustomerId) || safeCustomerId <= 0) {
+    return [];
+  }
+
+  try {
+    const { results } = await db
+      .prepare(`
+        SELECT
+          date,
+          download_bytes,
+          upload_bytes,
+          total_bytes,
+          download_mbps,
+          upload_mbps,
+          peak_download_mbps,
+          online_hours,
+          ip_address
+        FROM bandwidth_usage
+        WHERE customer_id = ?
+          AND date >= date('now', ?)
+        ORDER BY date ASC
+        LIMIT ?
+      `)
+      .bind(safeCustomerId, `-${safeDays} days`, safeDays)
+      .all();
+
+    return results;
+  } catch {
+    return [];
+  }
+}
