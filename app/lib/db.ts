@@ -59,7 +59,8 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 150) : "";
   const phone = typeof input.phone === "string" ? input.phone.trim().slice(0, 30) : "";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
-  const address = typeof input.address === "string" ? input.address.trim().slice(0, 500) : null;
+  const addressSource = typeof input.address === "string" && input.address.trim() ? input.address : input.present_address;
+  const address = typeof addressSource === "string" ? addressSource.trim().slice(0, 500) : null;
   const rawPackageId = input.package_id;
   const packageId = rawPackageId == null || rawPackageId === "" ? null : Number(rawPackageId);
   const rawBoxId = input.box_id;
@@ -101,7 +102,7 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     "occupation","special_note","nid_number","registration_form_no","gender","date_of_birth","father_name","mother_name",
     "latitude","longitude","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number",
     "facebook_url","linkedin_url","twitter_url","server_name","protocol_type","connection_type","cable_requirement_m","fiber_code",
-    "core_number","core_color","device_type","device_serial","vendor","purchase_date","client_code","client_type","billing_status",
+    "core_number","core_color","device_type","device_serial","vendor","purchase_date","client_code","client_profile","client_type","username","billing_status",
     "billing_start_month","expire_date","reference_by","is_vip","connected_by","assigned_to","affiliate_id"
   ];
   const values = [
@@ -112,7 +113,7 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     value("road_number",40),value("house_number",40),value("facebook_url",500),value("linkedin_url",500),value("twitter_url",500),
     value("server_name",100),value("protocol_type",40),value("connection_type",60),cableMeters,value("fiber_code",80),
     value("core_number",40),value("core_color",40),value("device_type",80),value("device_serial",120),value("vendor",100),
-    value("purchase_date",10),value("client_code",60),value("client_type",60),value("billing_status",30)||"pending",
+    value("purchase_date",10),value("client_code",60),value("client_profile",60),value("client_type",60),value("username",100),value("billing_status",30)||"pending",
     value("billing_start_month",10),value("expire_date",10),value("reference_by",150),isVip,value("connected_by",150),
     value("assigned_to",150),value("affiliate_id",60)
   ];
