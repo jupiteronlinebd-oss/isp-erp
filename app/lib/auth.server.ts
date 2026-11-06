@@ -63,7 +63,7 @@ export async function hashPassword(password: string): Promise<{
   let salt: Uint8Array;
   try {
     salt = crypto.getRandomValues(new Uint8Array(16));
-  } catch (error) {
+  } catch {
     const failure = new Error("Secure salt generation failed");
     failure.name = "PasswordSaltGenerationError";
     throw failure;
@@ -109,7 +109,12 @@ export async function verifyPassword(
   iterationsValue: number
 ): Promise<boolean> {
   try {
-    const iterations = Math.min(PASSWORD_ITERATIONS, Math.max(1, Math.floor(Number(iterationsValue) || PASSWORD_ITERATIONS)));
+    const iterations = Number(iterationsValue);
+    // Reject malformed or weaker/unsupported stored parameters instead of silently
+    // reducing the work factor and accepting a potentially downgraded hash.
+    if (iterations !== PASSWORD_ITERATIONS) return false;
+    if (!/^[0-9a-f]{64}$/i.test(expectedHash) || !/^[0-9a-f]{32}$/i.test(saltHex)) return false;
+
     const key = await crypto.subtle.importKey(
       "raw",
       new TextEncoder().encode(password),

@@ -1,25 +1,38 @@
 # Secure administrator access — deployment notes
 
-## What this change does
+## Current administrator security baseline
 
-- Protects all application pages and API routes behind an administrator session.
-- Uses an opaque random session token stored in the existing Cloudflare KV binding.
-- Uses HttpOnly, Secure, SameSite=Strict cookies with an eight-hour expiry.
-- Hashes administrator passwords with PBKDF2-HMAC-SHA-256, a per-password random salt, and 210,000 iterations.
-- Adds login throttling and same-origin checks for state-changing requests.
-- Restricts the current release to active users whose staff role is \`admin\`. Other staff roles remain blocked until route-specific permissions are implemented.
-- Leaves SMS sending and payment confirmation disabled.
+- Application pages and API routes are protected by the Worker-level administrator session check.
+- Sessions use a random opaque token stored in the Cloudflare KV binding.
+- Session cookies are HttpOnly, Secure, SameSite=Strict, and expire after eight hours.
+- Administrator passwords use PBKDF2-HMAC-SHA-256 with a per-password random 16-byte salt.
+- The current Cloudflare Workers-compatible PBKDF2 work factor is 100,000 iterations. This is a compatibility workaround for the Workers Web Crypto limit, not the desired long-term production password-hashing target. Before real customer/financial production use, migrate to a stronger supported password-hashing implementation (prefer Argon2id or scrypt after runtime compatibility and load testing).
+- Login attempts are throttled per hashed IP/email key for 15 minutes.
+- State-changing authenticated requests require a same-origin Origin header.
+- The current release is administrator-only. Non-admin staff roles are blocked until route-specific permissions are implemented.
+- SMS sending and online payment confirmation remain disabled.
 
-## First-time setup required after deployment
+## First-time administrator setup
 
 1. In Cloudflare Dashboard, open **Workers & Pages → isp-erp → Settings → Variables and Secrets**.
-2. Add a **Secret** named \`ADMIN_SETUP_TOKEN\`. Use a unique random value of at least 32 characters. Do not put this value in GitHub source code or send it in chat.
-3. Open the ERP \`/login\` page and expand **First-time administrator setup**.
-4. Enter the secret, administrator name, email, and a unique password of at least 14 characters.
-5. After the one-time setup succeeds, sign in with that email and password. The setup endpoint permanently closes after the first administrator is created.
+2. Add a **Secret** named ADMIN_SETUP_TOKEN. Use a unique random value of at least 32 characters. Do not put this value in GitHub source code or send it in chat.
+3. Open https://erp.jupiterbd.net/login and expand **First-time administrator setup**.
+4. Enter the secret, administrator name, email, and a unique password. Use at least 14 characters.
+5. After setup succeeds, sign in with that email and password. The setup endpoint closes after the first administrator has been created.
 
-The migration is additive: it creates only \`staff_auth\` and \`auth_bootstrap\`; it does not alter or delete customer, invoice, payment, or network records. The GitHub Actions deployment workflow applies pending D1 migrations before deploying the Worker.
+## Scheduled jobs — safe defaults
 
-## Current scope / follow-up
+- Automatic customer suspension is disabled unless the D1 setting auto_suspend_enabled is explicitly set to the exact value true.
+- Automatic data cleanup is disabled unless cleanup_enabled is explicitly set to the exact value true.
+- Do not enable either setting until billing rules, grace periods, retention requirements, backups, and customer-notification policy have been reviewed.
 
-This is an administrator-only security baseline. Fine-grained staff roles, customer self-care authentication, password reset, and provider-verified bKash/Nagad callbacks require separate implementation. The old customer password-change endpoint remains disabled. Do not enable payment or SMS operations until their authorization and provider verification are completed.
+## Database and payment safety
+
+- The administrator migration is additive; it creates authentication tables and does not delete customer, invoice, payment, or network records.
+- The deployment workflow applies pending D1 migrations before deploying the Worker.
+- Online payment confirmation must remain disabled until bKash/Nagad server-to-server verification, callback signature checks, duplicate-event handling, and reconciliation are implemented.
+- SMS sending must remain disabled until staff authorization, provider credentials, spending limits, and audit logging are implemented.
+
+## Production readiness still required
+
+This is not a production certification. Before onboarding real customers, complete an independent security review, verify backup/restore, test rate limits and session revocation, migrate to a stronger supported password hash, implement role-based permissions and customer self-care authentication, and run end-to-end billing and network integration tests.
