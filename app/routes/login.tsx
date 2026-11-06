@@ -83,7 +83,7 @@ export default function LoginPage() {
               <label>Administrator name</label><input name="name" required maxLength={150}/>
               <label>Email</label><input name="setupEmail" type="email" required maxLength={254}/>
               <label>Phone (optional)</label><input name="phone" type="tel" maxLength={30}/>
-              <label>Password (minimum 14 characters)</label><input name="setupPassword" type="password" autoComplete="new-password" required minLength={14} maxLength={256}/>
+              <label>Password (minimum 10 characters)</label><input name="setupPassword" type="password" autoComplete="new-password" required minLength={10} maxLength={256}/>
               <button disabled={busy}>{busy ? "Please wait..." : "Create administrator once"}</button>
             </form>
           </details>
