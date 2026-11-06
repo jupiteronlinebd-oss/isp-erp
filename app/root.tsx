@@ -61,7 +61,10 @@ const navGroups = [
       {to:"/configuration/zone",label:"Zone"},{to:"/configuration/sub-zone",label:"Sub Zone"},{to:"/configuration/box",label:"Box"},{to:"/configuration/connection-type",label:"Connection Type"},{to:"/configuration/client-type",label:"Client Type"},{to:"/configuration/protocol-type",label:"Protocol Type"},{to:"/configuration/billing-status",label:"Billing Status"},{to:"/configuration/package",label:"Package"},{to:"/configuration/district",label:"District"},{to:"/configuration/upazila",label:"Upazila"}
     ] },
     { to: "/modules/vas", label: "VAS", icon: "▣" },
-    { to: "/customers", label: "Client", icon: "♙" },
+    { to: "/customers", label: "Client", icon: "♙", children: [
+      { to: "/customers", label: "Client List" },
+      { to: "/customers/new", label: "Add New Client" },
+    ] },
     { to: "/modules/billing", label: "Billing", icon: "▤" },
     { to: "/modules/mikrotik", label: "Mikrotik Server", icon: "⌁" },
     { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧" },
