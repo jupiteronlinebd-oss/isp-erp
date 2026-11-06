@@ -16,11 +16,7 @@ export async function loader({ context }: LoaderFunctionArgs) {
 
 export async function action({ context, request }: ActionFunctionArgs) {
   const form = await request.formData();
-  const input = {
-    name: form.get("name"), phone: form.get("phone"), email: form.get("email"),
-    address: form.get("address"), package_id: form.get("package_id"),
-    connection_date: form.get("connection_date"), box_id: form.get("box_id")
-  };
+  const input = Object.fromEntries(form.entries()) as Record<string, unknown>;
   try {
     const env = context.cloudflare.env as Env;
     await createCustomer(env.DB, input);
@@ -30,60 +26,106 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 }
 
+const inputStyle: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"border-box",padding:"10px 11px",border:"1px solid #d7dee7",borderRadius:9,background:"#fff",fontSize:13,color:"#263548" };
+const labelStyle: React.CSSProperties = { display:"grid",gap:6,fontSize:11,color:"#66758a",fontWeight:600,minWidth:0 };
+function Field({label,name,type="text",required=false,placeholder="",children}:any) {
+  return <label style={labelStyle}>{label}{required&&<span style={{color:"#dc2626",display:"inline"}}> *</span>}
+    {children || <input name={name} type={type} required={required} placeholder={placeholder} style={inputStyle}/>}
+  </label>;
+}
+function Section({title,subtitle,children}:any) {
+  return <section style={{background:"#fff",border:"1px solid #e1e7ee",borderRadius:12,overflow:"hidden",marginBottom:15}}>
+    <header style={{background:"#21465e",color:"#fff",padding:"11px 15px"}}>
+      <strong style={{fontSize:13}}>▣ {title}</strong><div style={{fontSize:10,opacity:.85,marginTop:3}}>{subtitle}</div>
+    </header>
+    <div className="registration-grid" style={{padding:15,display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:14}}>{children}</div>
+  </section>;
+}
+
 export default function NewCustomerPage() {
   const { packages,zones,subZones,boxes } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const [zoneId,setZoneId] = useState("");
   const [subZoneId,setSubZoneId] = useState("");
+  const [sameAddress,setSameAddress] = useState(false);
   const filteredSubZones = subZones.filter((item:any)=>String(item.parent_id)===zoneId);
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
-  const field: React.CSSProperties = { width:"100%",boxSizing:"border-box",padding:"11px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#fff" };
-  return <main style={{maxWidth:760,margin:"0 auto",color:"#1e293b"}}>
-    <div style={{marginBottom:20}}>
-      <Link to="/customers" style={{color:"#2563eb",fontSize:13}}>← Customers</Link>
-      <h1 style={{fontSize:25,margin:"10px 0 5px"}}>Add Customer</h1>
-      <p style={{color:"#64748b",margin:0}}>Create a customer profile and assign its network location.</p>
+  return <main style={{maxWidth:1100,margin:"0 auto",color:"#243448"}}>
+    <style>{`
+      .registration-grid>*{min-width:0}
+      .registration-grid .wide{grid-column:span 2}
+      .registration-grid .full{grid-column:1/-1}
+      @media(max-width:700px){.registration-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:11px!important;padding:12px!important}.registration-grid .wide{grid-column:span 2}}
+      @media(max-width:420px){.registration-grid{grid-template-columns:1fr!important}.registration-grid .wide{grid-column:span 1}}
+    `}</style>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:15}}>
+      <div><Link to="/customers" style={{color:"#2563eb",fontSize:12}}>← Client List</Link><h1 style={{fontSize:23,margin:"7px 0 3px"}}>Add New Client</h1><div style={{fontSize:12,color:"#748196"}}>Customer profile, network location and service information</div></div>
+      <span style={{fontSize:11,color:"#64748b"}}>* Required fields</span>
     </div>
-    <Form method="post" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20,display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:14}}>
-      {result?.error&&<p role="alert" style={{color:"#b91c1c",gridColumn:"1 / -1"}}>{result.error}</p>}
-      <label style={{display:"grid",gap:6,fontSize:13}}>Customer name *
-        <input name="name" required maxLength={150} style={field}/>
-      </label>
-      <label style={{display:"grid",gap:6,fontSize:13}}>Phone *
-        <input name="phone" required maxLength={30} inputMode="tel" style={field}/>
-      </label>
-      <label style={{display:"grid",gap:6,fontSize:13}}>Email
-        <input name="email" type="email" maxLength={254} style={field}/>
-      </label>
-      <label style={{display:"grid",gap:6,fontSize:13}}>Package
-        <select name="package_id" defaultValue="" style={field}><option value="">Select later</option>
-          {packages.map((pkg:any)=><option key={pkg.id} value={pkg.id}>{pkg.name} · {pkg.speed_mbps} Mbps · ৳{pkg.price}</option>)}
-        </select>
-      </label>
-      <label style={{display:"grid",gap:6,fontSize:13}}>Zone
-        <select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={field}>
-          <option value="">Select Zone</option>{zones.map((item:any)=><option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </label>
-      <label style={{display:"grid",gap:6,fontSize:13}}>Sub Zone
-        <select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} disabled={!zoneId} style={field}>
-          <option value="">Select Sub Zone</option>{filteredSubZones.map((item:any)=><option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </label>
-      <label style={{display:"grid",gap:6,fontSize:13}}>Box
-        <select name="box_id" defaultValue="" disabled={!subZoneId} style={field}>
-          <option value="">Select Box (optional)</option>{filteredBoxes.map((item:any)=><option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </label>
-      <label style={{display:"grid",gap:6,fontSize:13}}>Connection date
-        <input name="connection_date" type="date" style={field}/>
-      </label>
-      <label style={{display:"grid",gap:6,fontSize:13,gridColumn:"1 / -1"}}>Address
-        <textarea name="address" maxLength={500} rows={3} style={{...field,resize:"vertical"}}/>
-      </label>
-      <div style={{display:"flex",gap:10,gridColumn:"1 / -1",flexWrap:"wrap"}}>
-        <button type="submit" style={{padding:"11px 18px",border:0,borderRadius:8,background:"#2563eb",color:"#fff",fontWeight:700}}>Create Customer</button>
-        <Link to="/customers" style={{padding:"11px 18px",border:"1px solid #cbd5e1",borderRadius:8}}>Cancel</Link>
+    <Form method="post">
+      {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
+      <Section title="Personal Information" subtitle="Fill in customer identity details">
+        <Field label="Customer Name" name="name" required/>
+        <Field label="Occupation" name="occupation"/>
+        <Field label="Special Note" name="special_note"/>
+        <Field label="National ID Number" name="nid_number"/>
+        <Field label="Registration Form No." name="registration_form_no"/>
+        <Field label="Gender" name="gender"><select name="gender" style={inputStyle}><option value="">Select</option><option value="male">Male</option><option value="female">Female</option><option value="other">Other</option></select></Field>
+        <Field label="Date of Birth" name="date_of_birth" type="date"/>
+        <Field label="Father's Name" name="father_name"/>
+        <Field label="Mother's Name" name="mother_name"/>
+      </Section>
+      <Section title="Contact Information" subtitle="Phone, address and contact details">
+        <Field label="Map Latitude" name="latitude" type="number"/>
+        <Field label="Mobile Number" name="mobile_number"/>
+        <Field label="Phone Number" name="phone" required/>
+        <Field label="District" name="district"/>
+        <Field label="Upazila / Thana" name="upazila"/>
+        <Field label="Road Number" name="road_number"/>
+        <Field label="House Number" name="house_number"/>
+        <Field label="Map Longitude" name="longitude" type="number"/>
+        <Field label="Email Address" name="email" type="email"/>
+        <Field label="Facebook URL" name="facebook_url"/>
+        <Field label="LinkedIn URL" name="linkedin_url"/>
+        <Field label="Twitter URL" name="twitter_url"/>
+        <Field label="Present Address" name="present_address"/>
+        <Field label="Permanent Address" name="permanent_address"/>
+      </Section>
+      <Section title="Network & Product Information" subtitle="Assign the customer to the physical network">
+        <Field label="Server" name="server_name"/>
+        <Field label="Protocol Type" name="protocol_type"><select name="protocol_type" style={inputStyle}><option value="">Select</option><option>PPPoE</option><option>Hotspot</option><option>Static IP</option><option>DHCP</option></select></Field>
+        <Field label="Zone" name="zone"><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={inputStyle}><option value="">Select Zone</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+        <Field label="Sub Zone" name="sub_zone"><select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} disabled={!zoneId} style={inputStyle}><option value="">Select Sub Zone</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+        <Field label="Box" name="box_id"><select name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">Select Box</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+        <Field label="Connection Type" name="connection_type"><select name="connection_type" style={inputStyle}><option value="">Select</option><option>Fiber</option><option>Wireless</option><option>Ethernet</option><option>Other</option></select></Field>
+        <Field label="Cable Requirement (Meter)" name="cable_requirement_m" type="number"/>
+        <Field label="Fiber Code" name="fiber_code"/>
+        <Field label="Number of Core" name="core_number"/>
+        <Field label="Core Color" name="core_color"/>
+        <Field label="Device" name="device_type"/>
+        <Field label="Device MAC / Serial No." name="device_serial"/>
+        <Field label="Vendor" name="vendor"/>
+        <Field label="Purchase Date" name="purchase_date" type="date"/>
+      </Section>
+      <Section title="Service Information" subtitle="Package, account and billing setup">
+        <Field label="Client Code" name="client_code"/>
+        <Field label="Package" name="package_id"><select name="package_id" style={inputStyle}><option value="">Select Package</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field>
+        <Field label="Client Profile" name="client_type"><select name="client_type" style={inputStyle}><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></select></Field>
+        <Field label="Client Type" name="client_type"><select name="client_type" style={inputStyle}><option value="">Select Type</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></select></Field>
+        <Field label="Billing Status" name="billing_status"><select name="billing_status" style={inputStyle}><option value="pending">Pending</option><option value="active">Active</option><option value="waived">Waived</option><option value="suspended">Suspended</option></select></Field>
+        <Field label="Username" name="username" placeholder="Portal / PPPoE username"/>
+        <Field label="Joining Date" name="connection_date" type="date"/>
+        <Field label="Billing Start Month" name="billing_start_month" type="month"/>
+        <Field label="Expire Date" name="expire_date" type="date"/>
+        <Field label="Reference By" name="reference_by"/>
+        <Field label="Connected By" name="connected_by"/>
+        <Field label="Assign To" name="assigned_to"/>
+        <Field label="Affiliate ID" name="affiliate_id"/>
+        <label style={{...labelStyle,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1"/> VIP Client</label>
+      </Section>
+      <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",padding:"4px 0 24px"}}>
+        <Link to="/customers" style={{padding:"11px 18px",border:"1px solid #cbd5e1",borderRadius:9,color:"#475569",fontSize:13}}>Go To List</Link>
+        <button type="submit" style={{padding:"11px 22px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontWeight:700,fontSize:13}}>Save Client</button>
       </div>
     </Form>
   </main>;
