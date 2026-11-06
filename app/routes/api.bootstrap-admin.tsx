@@ -37,9 +37,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
   if (!safeSecretEqual(setupToken, env.ADMIN_SETUP_TOKEN)) {
     return Response.json({ success: false, error: "Invalid setup token" }, { status: 403 });
   }
-  if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 14 || password.length > 256) {
+  if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 10 || password.length > 256) {
     return Response.json(
-      { success: false, error: "Provide a name, valid email, and a password of at least 14 characters." },
+      { success: false, error: "Provide a name, valid email, and a password of at least 10 characters." },
       { status: 400 }
     );
   }
