@@ -7,7 +7,11 @@ export const meta: MetaFunction = () => [
   { name: "description", content: "JupiterBD ISP Management System" },
 ];
 
-export async function loader({ context }: LoaderFunctionArgs) {
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const pathname = new URL(request.url).pathname;
+  if (pathname === "/login" || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
+    return { stats: null };
+  }
   const env = context.cloudflare.env as Env;
   const stats = await getDashboardStats(env.DB);
   return { stats };
