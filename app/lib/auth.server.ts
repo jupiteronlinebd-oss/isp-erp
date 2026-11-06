@@ -1,5 +1,3 @@
-import { pbkdf2 } from "node:crypto";
-
 export type AuthEnv = {
   DB: D1Database;
   CACHE: KVNamespace;
@@ -61,18 +59,46 @@ export async function hashPassword(password: string): Promise<{
   passwordSalt: string;
   iterations: number;
 }> {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const passwordHash = await new Promise<Buffer>((resolve, reject) => {
-    pbkdf2(password, salt, PASSWORD_ITERATIONS, 32, "sha256", (error, derivedKey) => {
-      if (error) reject(error);
-      else resolve(derivedKey);
-    });
-  });
-  return {
-    passwordHash: passwordHash.toString("hex"),
-    passwordSalt: salt.toString("hex"),
-    iterations: PASSWORD_ITERATIONS,
-  };
+  let salt: Uint8Array;
+  try {
+    salt = crypto.getRandomValues(new Uint8Array(16));
+  } catch (error) {
+    const failure = new Error("Secure salt generation failed");
+    failure.name = "PasswordSaltGenerationError";
+    throw failure;
+  }
+
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(password),
+      { name: "PBKDF2" },
+      false,
+      ["deriveBits"]
+    );
+  } catch (error) {
+    const failure = new Error("PBKDF2 key import failed");
+    failure.name = "PBKDF2Import_" + (error instanceof Error ? error.name : "UnknownError");
+    throw failure;
+  }
+
+  try {
+    const bits = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", hash: "SHA-256", salt, iterations: PASSWORD_ITERATIONS },
+      key,
+      256
+    );
+    return {
+      passwordHash: bytesToHex(new Uint8Array(bits)),
+      passwordSalt: bytesToHex(salt),
+      iterations: PASSWORD_ITERATIONS,
+    };
+  } catch (error) {
+    const failure = new Error("PBKDF2 derivation failed");
+    failure.name = "PBKDF2Derive_" + (error instanceof Error ? error.name : "UnknownError");
+    throw failure;
+  }
 }
 
 export async function verifyPassword(
@@ -83,14 +109,19 @@ export async function verifyPassword(
 ): Promise<boolean> {
   try {
     const iterations = Math.min(600_000, Math.max(100_000, Math.floor(Number(iterationsValue) || PASSWORD_ITERATIONS)));
-    const salt = Buffer.from(hexToBytes(saltHex));
-    const derived = await new Promise<Buffer>((resolve, reject) => {
-      pbkdf2(password, salt, iterations, 32, "sha256", (error, derivedKey) => {
-        if (error) reject(error);
-        else resolve(derivedKey);
-      });
-    });
-    return constantTimeEqual(derived.toString("hex"), expectedHash);
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(password),
+      { name: "PBKDF2" },
+      false,
+      ["deriveBits"]
+    );
+    const bits = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", hash: "SHA-256", salt: hexToBytes(saltHex), iterations },
+      key,
+      256
+    );
+    return constantTimeEqual(bytesToHex(new Uint8Array(bits)), expectedHash);
   } catch {
     return false;
   }
