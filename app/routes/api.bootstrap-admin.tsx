@@ -57,8 +57,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
     return Response.json({ success: false, error: "Administrator setup has already been claimed." }, { status: 409 });
   }
 
+  let failureStage = "password-hash";
   try {
     const hashed = await hashPassword(password);
+    failureStage = "database-write";
     await env.DB.batch([
       env.DB.prepare(
         "INSERT INTO staff (name, email, phone, role, is_active) VALUES (?, ?, ?, 'admin', 1) " +
@@ -70,6 +72,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
       ).bind(hashed.passwordHash, hashed.passwordSalt, hashed.iterations, email),
     ]);
 
+    failureStage = "verify-account";
     const staff = await env.DB.prepare(
       "SELECT id, name, email FROM staff WHERE lower(email) = lower(?) AND role = 'admin' AND is_active = 1"
     ).bind(email).first<{ id: number; name: string; email: string }>();
@@ -77,13 +80,19 @@ export async function action({ request, context }: ActionFunctionArgs) {
       .bind(staff?.id || 0).first();
     if (!staff || !auth) throw new Error("Administrator account could not be created");
 
+    failureStage = "session-cache";
     const token = await createAdminSession(env, Number(staff.id));
     return Response.json(
       { success: true, message: "Administrator created. Save your credentials securely." },
       { headers: { "Set-Cookie": sessionCookie(token), "Cache-Control": "no-store" } }
     );
-  } catch {
-    await env.DB.prepare("DELETE FROM auth_bootstrap WHERE id = 1").run();
-    return Response.json({ success: false, error: "Administrator setup failed. Please retry after checking the database migration." }, { status: 500 });
+  } catch (error) {
+    console.error("Administrator bootstrap failed at stage:", failureStage, error);
+    try {
+      await env.DB.prepare("DELETE FROM auth_bootstrap WHERE id = 1").run();
+    } catch (cleanupError) {
+      console.error("Administrator bootstrap cleanup failed:", cleanupError);
+    }
+    return Response.json({ success: false, error: "Administrator setup failed at stage: " + failureStage + ". Do not retry yet; share this stage with support." }, { status: 500 });
   }
 }
