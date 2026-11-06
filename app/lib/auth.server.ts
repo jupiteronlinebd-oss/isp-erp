@@ -1,4 +1,4 @@
-import { pbkdf2, randomBytes } from "node:crypto";
+import { pbkdf2 } from "node:crypto";
 
 export type AuthEnv = {
   DB: D1Database;
@@ -61,7 +61,7 @@ export async function hashPassword(password: string): Promise<{
   passwordSalt: string;
   iterations: number;
 }> {
-  const salt = randomBytes(16);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
   const passwordHash = await new Promise<Buffer>((resolve, reject) => {
     pbkdf2(password, salt, PASSWORD_ITERATIONS, 32, "sha256", (error, derivedKey) => {
       if (error) reject(error);
