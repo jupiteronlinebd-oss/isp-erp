@@ -86,10 +86,38 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     `).bind(boxId).first();
     if (!box) throw new Error("Selected Box is not active or its Zone/Sub Zone hierarchy is invalid");
   }
-  const result = await db.prepare(`
-    INSERT INTO customers (name, phone, email, address, package_id, box_id, connection_date, status, monthly_bill, balance)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, 0)
-  `).bind(name, phone, email || null, address || null, packageId, boxId, connectionDate || null, monthlyBill).run();
+  const value = (key: string, max = 200) => typeof input[key] === "string" ? String(input[key]).trim().slice(0, max) || null : null;
+  const latitude = input.latitude === "" || input.latitude == null ? null : Number(input.latitude);
+  const longitude = input.longitude === "" || input.longitude == null ? null : Number(input.longitude);
+  const cableMeters = input.cable_requirement_m === "" || input.cable_requirement_m == null ? null : Number(input.cable_requirement_m);
+  if (latitude !== null && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90)) throw new Error("Invalid latitude");
+  if (longitude !== null && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180)) throw new Error("Invalid longitude");
+  if (cableMeters !== null && (!Number.isFinite(cableMeters) || cableMeters < 0 || cableMeters > 100000)) throw new Error("Invalid cable length");
+  const gender = value("gender", 20);
+  if (gender && !["male", "female", "other"].includes(gender.toLowerCase())) throw new Error("Invalid gender");
+  const isVip = input.is_vip === true || input.is_vip === "1" || input.is_vip === "on" ? 1 : 0;
+  const columns = [
+    "name","phone","email","address","package_id","box_id","connection_date","status","monthly_bill","balance",
+    "occupation","special_note","nid_number","registration_form_no","gender","date_of_birth","father_name","mother_name",
+    "latitude","longitude","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number",
+    "facebook_url","linkedin_url","twitter_url","server_name","protocol_type","connection_type","cable_requirement_m","fiber_code",
+    "core_number","core_color","device_type","device_serial","vendor","purchase_date","client_code","client_type","billing_status",
+    "billing_start_month","expire_date","reference_by","is_vip","connected_by","assigned_to","affiliate_id"
+  ];
+  const values = [
+    name,phone,email||null,address||null,packageId,boxId,connectionDate||null,"active",monthlyBill,0,
+    value("occupation"),value("special_note",1000),value("nid_number",40),value("registration_form_no",60),gender,
+    value("date_of_birth",10),value("father_name",150),value("mother_name",150),latitude,longitude,
+    value("mobile_number",30),value("district",100),value("upazila",100),value("present_address",500),value("permanent_address",500),
+    value("road_number",40),value("house_number",40),value("facebook_url",500),value("linkedin_url",500),value("twitter_url",500),
+    value("server_name",100),value("protocol_type",40),value("connection_type",60),cableMeters,value("fiber_code",80),
+    value("core_number",40),value("core_color",40),value("device_type",80),value("device_serial",120),value("vendor",100),
+    value("purchase_date",10),value("client_code",60),value("client_type",60),value("billing_status",30)||"pending",
+    value("billing_start_month",10),value("expire_date",10),value("reference_by",150),isVip,value("connected_by",150),
+    value("assigned_to",150),value("affiliate_id",60)
+  ];
+  const placeholders = columns.map(() => "?").join(", ");
+  const result = await db.prepare(`INSERT INTO customers (${columns.join(", ")}) VALUES (${placeholders})`).bind(...values).run();
   return { success: result.success, meta: result.meta };
 }
 
