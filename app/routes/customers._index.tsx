@@ -174,7 +174,8 @@ export default function CustomersPage() {
                 <th>Package</th>
                 <th>Monthly Bill</th>
                 <th>Balance</th>
-                <th>Status</th>\n                <th>Profile</th>
+                <th>Status</th>
+                <th>Profile</th>
               </tr>
             </thead>
 
@@ -184,7 +185,7 @@ export default function CustomersPage() {
                   <tr key={customer.id}>
                     <td>#{customer.id}</td>
                     <td>
-                      <strong>{customer.name}</strong>
+                      <Link to={`/customers/${customer.id}`} style={{color:"#1d4ed8",fontWeight:700}}>{customer.name}</Link>
                       <div className="customer-muted">
                         {customer.email || "No email"}
                       </div>
@@ -209,6 +210,7 @@ export default function CustomersPage() {
                         {customer.status || "Unknown"}
                       </span>
                     </td>
+                    <td><Link to={`/customers/${customer.id}`} style={{color:"#2563eb",fontWeight:600}}>View Profile →</Link></td>
                   </tr>
                 ))
               ) : (
