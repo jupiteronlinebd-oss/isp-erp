@@ -40,7 +40,7 @@ export default function CustomerProfile(){
  return <main style={{maxWidth:1100,margin:"0 auto",color:"#243448"}}>
   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:18}}>
    <div><Link to="/customers" style={{color:"#2563eb",fontSize:12}}>← Client List</Link><h1 style={{fontSize:24,margin:"8px 0 3px"}}>{c.name}</h1><div style={{fontSize:12,color:"#64748b"}}>Customer #{c.id} · {c.phone}</div></div>
-   <span style={{padding:"6px 12px",borderRadius:20,background:c.status==="active"?"#dcfce7":"#e2e8f0",color:c.status==="active"?"#166534":"#475569",fontSize:12}}>{c.status||"Unknown"}</span>
+   <Link to={`/customers/${c.id}/edit`} style={{padding:"10px 15px",background:"#2563eb",color:"#fff",borderRadius:8,fontSize:13,fontWeight:600}}>Edit Client</Link><span style={{padding:"6px 12px",borderRadius:20,background:c.status==="active"?"#dcfce7":"#e2e8f0",color:c.status==="active"?"#166534":"#475569",fontSize:12}}>{c.status||"Unknown"}</span>
   </div>
   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(260px,1fr))",gap:14}}>
    {sections.map(([title,items]:any)=><section key={title} style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:"14px 18px"}}><h2 style={{fontSize:15,margin:"0 0 8px"}}>{title}</h2><div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:"0 16px"}}>{items.map(([label,value]:any)=><Info key={label} label={label} value={value}/>)}</div></section>)}
