@@ -93,6 +93,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     } catch (cleanupError) {
       console.error("Administrator bootstrap cleanup failed:", cleanupError);
     }
-    return Response.json({ success: false, error: "Administrator setup failed at stage: " + failureStage + ". Do not retry yet; share this stage with support." }, { status: 500 });
+    const errorType = error instanceof Error ? error.name : "UnknownError";
+    return Response.json({ success: false, error: "Administrator setup failed at stage: " + failureStage + " (" + errorType + "). Do not retry until this is fixed." }, { status: 500 });
   }
 }
