@@ -175,3 +175,71 @@ export async function getCustomerBandwidth(
     return [];
   }
 }
+
+/** Return invoice records with customer and package labels for billing views. */
+export async function getInvoices(db: D1Database) {
+  const { results } = await db.prepare(`
+    SELECT i.id, i.invoice_number, i.customer_id, i.package_id, i.amount,
+      i.status, i.issue_date, i.due_date, i.paid_date, i.payment_method,
+      i.notes, i.created_at, c.name AS customer_name, c.phone AS customer_phone,
+      p.name AS package_name
+    FROM invoices i
+    LEFT JOIN customers c ON c.id = i.customer_id
+    LEFT JOIN packages p ON p.id = i.package_id
+    ORDER BY i.created_at DESC, i.id DESC
+    LIMIT 500
+  `).all();
+  return results;
+}
+
+/** Create an invoice using validated values and a collision-resistant invoice number. */
+export async function createInvoice(db: D1Database, input: Record<string, unknown>) {
+  const customerId = Number(input.customer_id);
+  const amount = Number(input.amount);
+  const packageId = input.package_id == null || input.package_id === "" ? null : Number(input.package_id);
+  const dueDate = typeof input.due_date === "string" ? input.due_date.trim() : "";
+  const notes = typeof input.notes === "string" ? input.notes.trim().slice(0, 1000) : null;
+
+  if (!Number.isSafeInteger(customerId) || customerId <= 0) throw new Error("Valid customer is required");
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000) throw new Error("Invalid invoice amount");
+  if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) throw new Error("Invalid package");
+  if (dueDate && !/^\\d{4}-\\d{2}-\\d{2}$/.test(dueDate)) throw new Error("Invalid due date");
+
+  const customer = await db.prepare("SELECT id FROM customers WHERE id = ?").bind(customerId).first();
+  if (!customer) throw new Error("Customer not found");
+
+  const invoiceNumber = `JBD-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  return db.prepare(`
+    INSERT INTO invoices (invoice_number, customer_id, package_id, amount, status, due_date, notes)
+    VALUES (?, ?, ?, ?, 'unpaid', ?, ?)
+  `).bind(invoiceNumber, customerId, packageId, amount, dueDate || null, notes || null).run();
+}
+
+/**
+ * Mark an invoice paid at most once. This is for verified/manual payments only;
+ * gateway callbacks must verify with the provider before calling this helper.
+ */
+export async function markInvoicePaid(db: D1Database, invoiceId: number, method: string) {
+  const id = Math.floor(Number(invoiceId));
+  const paymentMethod = String(method || "manual").trim().slice(0, 40);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Invalid invoice");
+  const invoice = await db.prepare(
+    "SELECT id, customer_id, amount, status FROM invoices WHERE id = ?"
+  ).bind(id).first<{ id: number; customer_id: number; amount: number; status: string }>();
+  if (!invoice) throw new Error("Invoice not found");
+  if (invoice.status === "paid") return { success: true, alreadyPaid: true };
+
+  const updated = await db.prepare(`
+    UPDATE invoices SET status = 'paid', paid_date = datetime('now'), payment_method = ?
+    WHERE id = ? AND status != 'paid'
+  `).bind(paymentMethod, id).run();
+
+  if (Number(updated.meta?.changes || 0) > 0) {
+    await db.prepare(`
+      INSERT INTO payments (invoice_id, customer_id, amount, payment_method)
+      VALUES (?, ?, ?, ?)
+    `).bind(id, invoice.customer_id, invoice.amount, paymentMethod).run();
+  }
+  return { success: true, alreadyPaid: Number(updated.meta?.changes || 0) === 0 };
+}
+
