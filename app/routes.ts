@@ -4,6 +4,7 @@ export default [
   index("routes/_index.tsx"),
   route("customers", "routes/customers._index.tsx"),
   route("network", "routes/network.tsx"),
+  route("configuration/:type", "routes/configuration.$type.tsx"),
   route("modules/:module", "routes/module-placeholder.tsx"),
   route("login", "routes/login.tsx"),
   route("api/bandwidth", "routes/api.bandwidth.tsx"),

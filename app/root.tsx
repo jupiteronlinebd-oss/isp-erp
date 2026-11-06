@@ -58,7 +58,7 @@ const navGroups = [
   { title: "MAIN MENU", items: [
     { to: "/", label: "Dashboard", icon: "⌂", end: true },
     { to: "/modules/configuration", label: "Configuration", icon: "⚙", children: [
-      {to:"/modules/config-zone",label:"Zone"},{to:"/modules/config-sub-zone",label:"Sub Zone"},{to:"/modules/config-box",label:"Box"},{to:"/modules/config-connection-type",label:"Connection Type"},{to:"/modules/config-client-type",label:"Client Type"},{to:"/modules/config-protocol-type",label:"Protocol Type"},{to:"/modules/config-billing-status",label:"Billing Status"},{to:"/modules/config-package",label:"Package"},{to:"/modules/config-district",label:"District"},{to:"/modules/config-upazila",label:"Upazila"}
+      {to:"/configuration/zone",label:"Zone"},{to:"/configuration/sub-zone",label:"Sub Zone"},{to:"/configuration/box",label:"Box"},{to:"/configuration/connection-type",label:"Connection Type"},{to:"/configuration/client-type",label:"Client Type"},{to:"/configuration/protocol-type",label:"Protocol Type"},{to:"/configuration/billing-status",label:"Billing Status"},{to:"/configuration/package",label:"Package"},{to:"/configuration/district",label:"District"},{to:"/configuration/upazila",label:"Upazila"}
     ] },
     { to: "/modules/vas", label: "VAS", icon: "▣" },
     { to: "/customers", label: "Client", icon: "♙" },
