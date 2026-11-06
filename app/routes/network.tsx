@@ -1,23 +1,143 @@
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 
-type Pon = { id:number; pon_number:number; pon_name?:string; status?:string; total_customers?:number; direct_customers?:{id:number;customer_name?:string;ont_status?:string;ont_serial?:string}[] };
-type Olt = { id:number; name:string; brand?:string; model?:string; ip_address?:string; status?:string; pons:Pon[]; total_customers:number };
-type Payload = { topology:Olt[]; stats:{total_olts:number;total_pon_ports:number;total_customers:number} };
+type CustomerLink = {
+  id: number;
+  customer_id?: number;
+  customer_name?: string;
+  ont_status?: string;
+  ont_serial?: string;
+  ont_id?: string;
+  ont_name?: string;
+};
+type SplitterOutput = CustomerLink & { output_port_number: number; status?: string };
+type Splitter = {
+  id: number;
+  name: string;
+  split_ratio: string;
+  output_count: number;
+  outputs: SplitterOutput[];
+  connected_customers: number;
+};
+type Pon = {
+  id: number;
+  pon_number: number;
+  pon_name?: string;
+  status?: string;
+  total_customers?: number;
+  direct_customers?: CustomerLink[];
+  splitters?: Splitter[];
+};
+type Olt = {
+  id: number;
+  name: string;
+  brand?: string;
+  model?: string;
+  ip_address?: string;
+  status?: string;
+  pons: Pon[];
+  total_customers: number;
+};
+type Payload = {
+  topology: Olt[];
+  stats: { total_olts: number; total_pon_ports: number; total_splitters?: number; total_customers: number };
+};
 
-export async function loader(){ return null; }
-export default function NetworkPage(){
- const [data,setData]=useState<Payload|null>(null);
- const [error,setError]=useState("");
- const [loading,setLoading]=useState(true);
- useEffect(()=>{let active=true;fetch("/api/network-topology",{headers:{Accept:"application/json"},cache:"no-store"}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw new Error(j.message||"Topology load failed");if(active)setData(j.data)}).catch(e=>{if(active)setError(e instanceof Error?e.message:"ডেটা লোড হয়নি")}).finally(()=>{if(active)setLoading(false)});return()=>{active=false}},[]);
- const card:CSSProperties={background:"#fff",border:"1px solid #e5eaf2",borderRadius:14,padding:16};
- const status=(s?:string)=>{const v=(s||"unknown").toLowerCase();return v==="online"||v==="active"?"#15966b":v==="offline"||v==="inactive"?"#dc5656":"#8792a6"};
- return <div style={{color:"#17233d"}}>
- <style>{`.nt-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:18px 0}.nt-stat{background:#fff;border:1px solid #e5eaf2;border-radius:12px;padding:15px}.nt-flow{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;padding:20px 8px}.nt-node{min-width:130px;text-align:center;border:1px solid #dce5f1;border-radius:12px;padding:14px;background:#f8faff}.nt-arrow{font-size:22px;color:#8090a8}.nt-olt{border:1px solid #dce5f1;border-radius:13px;padding:15px;margin-top:14px;background:#fff}.nt-pon{background:#f7f9fd;border:1px solid #e5eaf2;border-radius:10px;padding:12px;margin-top:10px}.nt-customer{display:inline-flex;gap:6px;align-items:center;background:#fff;border:1px solid #e5eaf2;border-radius:20px;padding:6px 9px;margin:5px 5px 0 0;font-size:12px}.nt-dot{width:8px;height:8px;border-radius:50%;display:inline-block}@media(max-width:600px){.nt-grid{grid-template-columns:1fr 1fr}.nt-flow{gap:6px}.nt-node{min-width:100px;padding:10px;font-size:12px}.nt-arrow{font-size:16px}}`}</style>
- <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}><div><h1 style={{fontSize:25,margin:"0 0 5px"}}>Network Diagram</h1><p style={{margin:0,color:"#78869d"}}>Internet থেকে OLT, PON ও Customer পর্যন্ত নেটওয়ার্ক টপোলজি</p></div><button onClick={()=>location.reload()} style={{padding:"10px 14px",border:"1px solid #dce4ef",background:"#fff",borderRadius:9}}>↻ Refresh</button></div>
- <div className="nt-grid">{[{l:"Registered OLT",v:data?.stats.total_olts??"—"},{l:"PON Ports",v:data?.stats.total_pon_ports??"—"},{l:"Mapped Customers",v:data?.stats.total_customers??"—"}].map(x=><div className="nt-stat" key={x.l}><div style={{fontSize:12,color:"#78869d"}}>{x.l}</div><strong style={{fontSize:25}}>{x.v}</strong></div>)}</div>
- <section style={card}><h2 style={{fontSize:16,margin:"0 0 8px"}}>Logical Network Flow</h2><div className="nt-flow">{["Internet / Upstream","Core MikroTik","OLT","Splitter","ONU / Customer"].map((x,i)=><><div className="nt-node" key={x}><strong>{x}</strong><div style={{fontSize:10,color:"#8792a6",marginTop:5}}>{i===0?"Provider link":i===1?"Router / PPPoE":i===2?"Optical line":i===3?"Fiber distribution":"Subscriber endpoint"}</div></div>{i<4&&<span className="nt-arrow" key={x+"a"}>→</span>}</>)}</div><p style={{fontSize:11,color:"#8792a6",margin:"0 0 4px"}}>এটি logical layout; live link state কেবল সংযুক্ত monitoring/API থেকে পাওয়া গেলে দেখানো হবে।</p></section>
- <section style={{marginTop:16}}><h2 style={{fontSize:17}}>Registered OLT Topology</h2>{loading?<p>Network data loading...</p>:error?<p style={{color:"#c24141"}}>{error}</p>:!data?.topology.length?<div style={card}><strong>এখনো কোনো OLT নিবন্ধিত নেই</strong><p style={{color:"#78869d",fontSize:13}}>OLT যোগ করলে তার PON port এবং customer mapping এখানে দেখা যাবে। বাস্তব ডিভাইস সংযোগ ছাড়া live status দেখানো হবে না।</p></div>:data.topology.map(olt=><article className="nt-olt" key={olt.id}><div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap"}}><div><strong>{olt.name}</strong><div style={{fontSize:12,color:"#78869d",marginTop:4}}>{[olt.brand,olt.model,olt.ip_address].filter(Boolean).join(" · ")||"Device details not configured"}</div></div><span style={{fontSize:12,color:status(olt.status),fontWeight:700}}><i className="nt-dot" style={{background:status(olt.status),marginRight:6}}/>{olt.status||"Unknown"}</span></div>{olt.pons?.length?olt.pons.map(pon=><div className="nt-pon" key={pon.id}><div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong>{pon.pon_name||"PON "+pon.pon_number}</strong><span style={{fontSize:12,color:"#78869d"}}>{pon.total_customers||0} mapped</span></div>{pon.direct_customers?.length?pon.direct_customers.map(c=><span className="nt-customer" key={c.id}><i className="nt-dot" style={{background:status(c.ont_status)}}/>{c.customer_name||"Customer"} · {c.ont_status||"Unknown"}</span>):<p style={{fontSize:12,color:"#8792a6",margin:"8px 0 0"}}>এই PON-এ কোনো Customer mapping নেই</p>}</div>):<p style={{fontSize:12,color:"#8792a6"}}>PON port এখনো যোগ করা হয়নি।</p>}</article>)}</section>
- </div>
+export async function loader() { return null; }
+
+export default function NetworkPage() {
+  const [data, setData] = useState<Payload | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/network-topology", { headers: { Accept: "application/json" }, cache: "no-store" })
+      .then(async (r) => {
+        const j = await r.json();
+        if (!r.ok || !j.success) throw new Error(j.message || "Topology load failed");
+        if (active) setData(j.data);
+      })
+      .catch((e) => { if (active) setError(e instanceof Error ? e.message : "ডেটা লোড হয়নি"); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  const card: CSSProperties = { background: "#fff", border: "1px solid #e5eaf2", borderRadius: 14, padding: 16 };
+  const statusColor = (s?: string) => {
+    const v = (s || "unknown").toLowerCase();
+    return v === "online" || v === "active" || v === "connected" ? "#15966b"
+      : v === "offline" || v === "inactive" || v === "disconnected" ? "#dc5656" : "#8792a6";
+  };
+  const customerPill = (c: CustomerLink, key: string) => (
+    <span className="nt-customer" key={key}>
+      <i className="nt-dot" style={{ background: statusColor(c.ont_status) }} />
+      {c.customer_name || c.ont_name || "Customer"}
+      {c.ont_serial ? " · " + c.ont_serial : ""}
+      {" · " + (c.ont_status || "Unknown")}
+    </span>
+  );
+
+  return <div style={{ color: "#17233d" }}>
+    <style>{`.nt-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}.nt-stat{background:#fff;border:1px solid #e5eaf2;border-radius:12px;padding:15px}.nt-flow{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;padding:20px 8px}.nt-node{min-width:130px;text-align:center;border:1px solid #dce5f1;border-radius:12px;padding:14px;background:#f8faff}.nt-arrow{font-size:22px;color:#8090a8}.nt-olt{border:1px solid #dce5f1;border-radius:13px;padding:15px;margin-top:14px;background:#fff}.nt-pon{background:#f7f9fd;border:1px solid #e5eaf2;border-radius:10px;padding:12px;margin-top:10px}.nt-splitter{background:#fff;border:1px dashed #cbd5e1;border-radius:9px;padding:10px;margin:10px 0 0 12px}.nt-customer{display:inline-flex;gap:6px;align-items:center;background:#fff;border:1px solid #e5eaf2;border-radius:20px;padding:6px 9px;margin:5px 5px 0 0;font-size:12px}.nt-dot{width:8px;height:8px;border-radius:50%;display:inline-block}@media(max-width:760px){.nt-grid{grid-template-columns:repeat(2,minmax(0,1fr)}}@media(max-width:600px){.nt-flow{gap:6px}.nt-node{min-width:100px;padding:10px;font-size:12px}.nt-arrow{font-size:16px}}`}</style>
+
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+      <div><h1 style={{ fontSize: 25, margin: "0 0 5px" }}>Network Diagram</h1><p style={{ margin: 0, color: "#78869d" }}>OLT → PON → Splitter → ONU → Customer topology</p></div>
+      <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ Refresh</button>
+    </div>
+
+    <div className="nt-grid">
+      {[
+        { l: "Registered OLT", v: data?.stats.total_olts ?? "—" },
+        { l: "PON Ports", v: data?.stats.total_pon_ports ?? "—" },
+        { l: "Splitters", v: data?.stats.total_splitters ?? "—" },
+        { l: "Mapped Customers", v: data?.stats.total_customers ?? "—" }
+      ].map((x) => <div className="nt-stat" key={x.l}><div style={{ fontSize: 12, color: "#78869d" }}>{x.l}</div><strong style={{ fontSize: 25 }}>{x.v}</strong></div>)}
+    </div>
+
+    <section style={card}>
+      <h2 style={{ fontSize: 16, margin: "0 0 8px" }}>Logical Network Flow</h2>
+      <div className="nt-flow">
+        {["Internet / Upstream", "Core MikroTik", "OLT", "PON", "Splitter", "ONU", "Customer"].map((x, i) => (
+          <span key={x} style={{ display: "contents" }}>
+            <div className="nt-node"><strong>{x}</strong><div style={{ fontSize: 10, color: "#8792a6", marginTop: 5 }}>{["Provider link", "Router / PPPoE", "Optical line", "PON port", "Fiber distribution", "Optical terminal", "Subscriber"][i]}</div></div>
+            {i < 6 && <span className="nt-arrow">→</span>}
+          </span>
+        ))}
+      </div>
+      <p style={{ fontSize: 11, color: "#8792a6", margin: "0 0 4px" }}>Logical layout; actual device/link status is shown only when recorded by a connected monitoring source.</p>
+    </section>
+
+    <section style={{ marginTop: 16 }}>
+      <h2 style={{ fontSize: 17 }}>Registered OLT Topology</h2>
+      {loading ? <p>Network data loading...</p> : error ? <p style={{ color: "#c24141" }}>{error}</p>
+        : !data?.topology.length ? <div style={card}><strong>এখনো কোনো OLT নিবন্ধিত নেই</strong><p style={{ color: "#78869d", fontSize: 13 }}>OLT যোগ করলে তার PON port, splitter এবং customer mapping এখানে দেখা যাবে। বাস্তব ডিভাইস সংযোগ ছাড়া live status দেখানো হবে না।</p></div>
+        : data.topology.map((olt) => <article className="nt-olt" key={olt.id}>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+            <div><strong>{olt.name}</strong><div style={{ fontSize: 12, color: "#78869d", marginTop: 4 }}>{[olt.brand, olt.model, olt.ip_address].filter(Boolean).join(" · ") || "Device details not configured"}</div></div>
+            <span style={{ fontSize: 12, color: statusColor(olt.status), fontWeight: 700 }}><i className="nt-dot" style={{ background: statusColor(olt.status), marginRight: 6 }} />{olt.status || "Unknown"}</span>
+          </div>
+          {olt.pons?.length ? olt.pons.map((pon) => <div className="nt-pon" key={pon.id}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+              <strong>{pon.pon_name || "PON " + pon.pon_number}</strong><span style={{ fontSize: 12, color: "#78869d" }}>{pon.total_customers || 0} mapped customers</span>
+            </div>
+            {pon.splitters?.length ? pon.splitters.map((splitter) => <div className="nt-splitter" key={splitter.id}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                <strong>{splitter.name}</strong><span style={{ fontSize: 12, color: "#78869d" }}>{splitter.split_ratio} · {splitter.connected_customers}/{splitter.output_count} outputs connected</span>
+              </div>
+              {splitter.outputs?.length ? <div>{splitter.outputs.map((output) => (
+                <span className="nt-customer" key={output.id}>
+                  <i className="nt-dot" style={{ background: statusColor(output.status || output.ont_status) }} />
+                  Port {output.output_port_number}: {output.customer_name || "Customer"}
+                  {output.ont_serial ? " · " + output.ont_serial : ""}
+                  {" · " + (output.status || output.ont_status || "Unknown")}
+                </span>
+              ))}</div> : <p style={{ fontSize: 12, color: "#8792a6", margin: "7px 0 0" }}>No customer mapped to splitter outputs.</p>}
+            </div>) : null}
+            {pon.direct_customers?.length ? <div style={{ marginTop: 8 }}><div style={{ fontSize: 12, color: "#78869d" }}>Direct PON mappings</div>{pon.direct_customers.map((c) => customerPill(c, "direct-" + c.id))}</div> : null}
+            {!pon.splitters?.length && !pon.direct_customers?.length ? <p style={{ fontSize: 12, color: "#8792a6", margin: "8px 0 0" }}>এই PON-এ কোনো splitter বা customer mapping নেই।</p> : null}
+          </div>) : <p style={{ fontSize: 12, color: "#8792a6" }}>PON port এখনো যোগ করা হয়নি।</p>}
+        </article>)}
+    </section>
+  </div>;
 }
