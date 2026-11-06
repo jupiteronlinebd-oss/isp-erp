@@ -1,5 +1,5 @@
 export async function getCustomers(db: D1Database, search?: string) {
-  const sql = \`
+  const sql = `
     SELECT c.id, c.name, c.phone, c.email, c.address, c.package_id,
       c.status, c.monthly_bill, c.balance, c.connection_date,
       c.created_at, c.updated_at, p.name AS package_name, p.speed_mbps,
@@ -9,16 +9,16 @@ export async function getCustomers(db: D1Database, search?: string) {
     LEFT JOIN config_options b ON b.id = c.box_id AND b.category = 'box'
     LEFT JOIN config_options sz ON sz.id = b.parent_id AND sz.category = 'sub-zone'
     LEFT JOIN config_options z ON z.id = sz.parent_id AND z.category = 'zone'
-  \`;
+  `;
   if (search && search.trim()) {
-    const term = \`%\${search.trim()}%\`;
-    const { results } = await db.prepare(sql + \`
+    const term = `%${search.trim()}%`;
+    const { results } = await db.prepare(sql + `
       WHERE c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ?
       ORDER BY c.created_at DESC LIMIT 500
-    \`).bind(term, term, term).all();
+    `).bind(term, term, term).all();
     return results;
   }
-  const { results } = await db.prepare(sql + \` ORDER BY c.created_at DESC LIMIT 500 \`).all();
+  const { results } = await db.prepare(sql + ` ORDER BY c.created_at DESC LIMIT 500 `).all();
   return results;
 }
 
@@ -27,13 +27,13 @@ export async function getCustomersPaginated(db: D1Database, search = "", page = 
   const safePageSize = Math.min(100, Math.max(1, Math.floor(Number(pageSize) || 20)));
   const term = search.trim().slice(0, 100);
   const where = term ? "WHERE c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ?" : "";
-  const searchParams = term ? [\`%\${term}%\`, \`%\${term}%\`, \`%\${term}%\`] : [];
-  const count = await db.prepare(\`SELECT COUNT(*) AS total FROM customers c \${where}\`).bind(...searchParams).first<{ total: number }>();
+  const searchParams = term ? [`%${term}%`, `%${term}%`, `%${term}%`] : [];
+  const count = await db.prepare(`SELECT COUNT(*) AS total FROM customers c ${where}`).bind(...searchParams).first<{ total: number }>();
   const total = Number(count?.total || 0);
   const totalPages = Math.ceil(total / safePageSize);
   const currentPage = Math.min(safePage, Math.max(1, totalPages));
   const offset = (currentPage - 1) * safePageSize;
-  const { results } = await db.prepare(\`
+  const { results } = await db.prepare(`
     SELECT c.id, c.name, c.phone, c.email, c.address, c.package_id,
       c.status, c.monthly_bill, c.balance, c.connection_date,
       c.created_at, c.updated_at, p.name AS package_name, p.speed_mbps,
@@ -43,9 +43,9 @@ export async function getCustomersPaginated(db: D1Database, search = "", page = 
     LEFT JOIN config_options b ON b.id = c.box_id AND b.category = 'box'
     LEFT JOIN config_options sz ON sz.id = b.parent_id AND sz.category = 'sub-zone'
     LEFT JOIN config_options z ON z.id = sz.parent_id AND z.category = 'zone'
-    \${where}
+    ${where}
     ORDER BY c.created_at DESC, c.id DESC LIMIT ? OFFSET ?
-  \`).bind(...searchParams, safePageSize, offset).all();
+  `).bind(...searchParams, safePageSize, offset).all();
   return { data: results, pagination: { page: currentPage, pageSize: safePageSize, total, totalPages, hasNext: currentPage < totalPages, hasPrevious: currentPage > 1 } };
 }
 
@@ -73,18 +73,18 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     monthlyBill = Number(pkg.price) || 0;
   }
   if (boxId !== null) {
-    const box = await db.prepare(\`
+    const box = await db.prepare(`
       SELECT b.id FROM config_options b
       JOIN config_options sz ON sz.id = b.parent_id AND sz.category = 'sub-zone' AND sz.status = 'active'
       JOIN config_options z ON z.id = sz.parent_id AND z.category = 'zone' AND z.status = 'active'
       WHERE b.id = ? AND b.category = 'box' AND b.status = 'active'
-    \`).bind(boxId).first();
+    `).bind(boxId).first();
     if (!box) throw new Error("Selected Box is not active or its Zone/Sub Zone hierarchy is invalid");
   }
-  const result = await db.prepare(\`
+  const result = await db.prepare(`
     INSERT INTO customers (name, phone, email, address, package_id, box_id, connection_date, status, monthly_bill, balance)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, 0)
-  \`).bind(name, phone, email || null, address || null, packageId, boxId, connectionDate || null, monthlyBill).run();
+  `).bind(name, phone, email || null, address || null, packageId, boxId, connectionDate || null, monthlyBill).run();
   return { success: result.success, meta: result.meta };
 }
 
