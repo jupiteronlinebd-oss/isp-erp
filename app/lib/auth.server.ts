@@ -1,3 +1,5 @@
+import { pbkdf2, randomBytes } from "node:crypto";
+
 export type AuthEnv = {
   DB: D1Database;
   CACHE: KVNamespace;
@@ -59,22 +61,16 @@ export async function hashPassword(password: string): Promise<{
   passwordSalt: string;
   iterations: number;
 }> {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(password),
-    "PBKDF2",
-    false,
-    ["deriveBits"]
-  );
-  const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt, iterations: PASSWORD_ITERATIONS },
-    key,
-    256
-  );
+  const salt = randomBytes(16);
+  const passwordHash = await new Promise<Buffer>((resolve, reject) => {
+    pbkdf2(password, salt, PASSWORD_ITERATIONS, 32, "sha256", (error, derivedKey) => {
+      if (error) reject(error);
+      else resolve(derivedKey);
+    });
+  });
   return {
-    passwordHash: bytesToHex(new Uint8Array(bits)),
-    passwordSalt: bytesToHex(salt),
+    passwordHash: passwordHash.toString("hex"),
+    passwordSalt: salt.toString("hex"),
     iterations: PASSWORD_ITERATIONS,
   };
 }
@@ -87,19 +83,14 @@ export async function verifyPassword(
 ): Promise<boolean> {
   try {
     const iterations = Math.min(600_000, Math.max(100_000, Math.floor(Number(iterationsValue) || PASSWORD_ITERATIONS)));
-    const key = await crypto.subtle.importKey(
-      "raw",
-      new TextEncoder().encode(password),
-      "PBKDF2",
-      false,
-      ["deriveBits"]
-    );
-    const bits = await crypto.subtle.deriveBits(
-      { name: "PBKDF2", hash: "SHA-256", salt: hexToBytes(saltHex), iterations },
-      key,
-      256
-    );
-    return constantTimeEqual(bytesToHex(new Uint8Array(bits)), expectedHash);
+    const salt = Buffer.from(hexToBytes(saltHex));
+    const derived = await new Promise<Buffer>((resolve, reject) => {
+      pbkdf2(password, salt, iterations, 32, "sha256", (error, derivedKey) => {
+        if (error) reject(error);
+        else resolve(derivedKey);
+      });
+    });
+    return constantTimeEqual(derived.toString("hex"), expectedHash);
   } catch {
     return false;
   }
