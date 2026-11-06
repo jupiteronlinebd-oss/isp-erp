@@ -14,8 +14,6 @@ export async function getCustomers(db: D1Database, search?: string) {
       c.connection_date,
       c.created_at,
       c.updated_at,
-      c.zone_id,
-      c.pop_id,
       p.name AS package_name,
       p.speed_mbps
     FROM customers c
@@ -103,8 +101,6 @@ export async function getCustomersPaginated(
         c.connection_date,
         c.created_at,
         c.updated_at,
-        c.zone_id,
-        c.pop_id,
         p.name AS package_name,
         p.speed_mbps
       FROM customers c
