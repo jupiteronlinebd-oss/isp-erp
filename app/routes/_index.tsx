@@ -5,28 +5,44 @@ import { getDashboardStats, getTickets } from "../lib/db";
 export async function loader({ context }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const db = env.DB;
-  const [stats, tickets, unpaid, monthly, finance] = await Promise.all([
+  const [stats, tickets, unpaid, monthly, finance, statuses, network, operations] = await Promise.all([
     getDashboardStats(db),
     getTickets(db).catch(() => []),
     db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS due
       FROM invoices i JOIN customers c ON c.id=i.customer_id
-      WHERE i.status='unpaid' GROUP BY c.id,c.name,c.phone
+      WHERE i.status IN ('unpaid','overdue') GROUP BY c.id,c.name,c.phone
       ORDER BY due DESC LIMIT 20`).all().then(r=>r.results).catch(()=>[]),
     db.prepare(`SELECT strftime('%Y-%m',created_at) AS month,COUNT(*) AS total
       FROM customers WHERE created_at >= date('now','-11 months','start of month')
       GROUP BY strftime('%Y-%m',created_at) ORDER BY month`).all().then(r=>r.results).catch(()=>[]),
     db.prepare(`SELECT
       COALESCE(SUM(CASE WHEN status='paid' THEN amount ELSE 0 END),0) AS collected,
-      COALESCE(SUM(CASE WHEN status='unpaid' THEN amount ELSE 0 END),0) AS due,
+      COALESCE(SUM(CASE WHEN status IN ('unpaid','overdue') THEN amount ELSE 0 END),0) AS due,
       COALESCE(SUM(amount),0) AS billed
       FROM invoices`).first().catch(()=>null)
+    db.prepare("SELECT status,COUNT(*) AS total FROM customers GROUP BY status").all().then(r=>r.results).catch(()=>[]),
+    db.prepare(`SELECT
+      SUM(CASE WHEN lower(type) LIKE '%olt%' THEN 1 ELSE 0 END) AS olts,
+      SUM(CASE WHEN lower(type) LIKE '%router%' OR lower(type) LIKE '%mikrotik%' THEN 1 ELSE 0 END) AS routers,
+      SUM(CASE WHEN lower(type) LIKE '%pop%' THEN 1 ELSE 0 END) AS pops,
+      SUM(CASE WHEN lower(status)='online' THEN 1 ELSE 0 END) AS online,
+      COUNT(*) AS total
+      FROM network_devices`).first().catch(()=>null),
+    Promise.all([
+      db.prepare("SELECT COUNT(*) AS total FROM olt_pon_ports").first().catch(()=>null),
+      db.prepare("SELECT COUNT(*) AS total FROM pon_port_customers").first().catch(()=>null),
+      db.prepare("SELECT COUNT(*) AS total FROM splitters").first().catch(()=>null),
+      db.prepare("SELECT COUNT(*) AS total FROM inventory_items WHERE quantity <= min_quantity").first().catch(()=>null),
+      db.prepare("SELECT COALESCE(SUM(net_salary),0) AS total FROM payroll WHERE status='pending'").first().catch(()=>null),
+      db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments").first().catch(()=>null)
+    ])
   ]);
-  return {stats,tickets,unpaid,monthly,finance:finance||{collected:0,due:0,billed:0}};
+  return {stats,tickets,unpaid,monthly,finance:finance||{collected:0,due:0,billed:0},statuses,network:network||{},operations};
 }
 
 const money=(v:unknown)=>"৳ "+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 export default function DashboardPage() {
-  const {stats,tickets,unpaid,monthly,finance}=useLoaderData<typeof loader>();
+  const {stats,tickets,unpaid,monthly,finance,statuses,network,operations}=useLoaderData<typeof loader>();
   const cards=[
     ["Total Client",stats.customers,"All registered customers","blue","♙"],
     ["Running Clients",stats.activeCustomers,"Active subscriptions","teal","✓"],
@@ -35,7 +51,7 @@ export default function DashboardPage() {
     ["Total Invoices",stats.invoices,"Invoices recorded","blue","▤"],
     ["Open Support Tickets",stats.openTickets,"Need support attention","orange","✉"],
     ["Online Network Devices",stats.onlineDevices,"Of "+stats.devices+" registered devices","teal","⌁"],
-    ["Registered Staff",stats.staff,"Active staff accounts","purple","♧"]
+    ["Registered Staff",stats.staff,"Active staff accounts","purple","♧"],\n    ["OLT Devices",Number(network.olts||0),"Registered OLT devices","dark","▣"],\n    ["MikroTik / Routers",Number(network.routers||0),"Registered routers","blue","⌁"],\n    ["POP Locations",Number(network.pops||0),"Devices marked as POP","teal","⌖"],\n    ["PON Ports",Number(operations[0]?.total||0),"Registered OLT PON ports","purple","▤"],\n    ["ONU Records",Number(operations[1]?.total||0),"ONT/ONU customer records","orange","◉"],\n    ["Splitters",Number(operations[2]?.total||0),"Registered fiber splitters","dark","⑂"]
   ];
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString("en",{month:"short"});};
@@ -58,8 +74,8 @@ export default function DashboardPage() {
     <section className="fd-grid">{cards.map(([label,value,note,color,icon])=><article className={"fd-card "+color} key={String(label)}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{label}</span></div><div className="fd-number">{Number(value||0).toLocaleString("en-BD")}</div><div className="fd-note">{note}</div></article>)}</section>
     <section className="fd-panel"><h2>Monthly New Client</h2><div className="fd-muted">Customer records created in the last 12 months</div><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">No monthly customer history available yet.</div>}</section>
     <section className="fd-panel"><h2>Billing & Collection Summary</h2><div className="fd-finance"><div className="fd-fin"><small>Total Billed</small><strong>{money(finance.billed)}</strong></div><div className="fd-fin"><small>Collected Bill</small><strong>{money(finance.collected)}</strong></div><div className="fd-fin"><small>Total Due</small><strong>{money(finance.due)}</strong></div><div className="fd-fin"><small>Recorded Payments</small><strong>{stats.payments.toLocaleString("en-BD")}</strong></div></div></section>
-    <section className="fd-panel"><h2>Top 20 Unpaid Clients</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>Client</th><th>Mobile</th><th>Due Amount</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td>{c.name}</td><td>{c.phone||"—"}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">No unpaid invoice records found.</div>}</div></section>
-    <div className="fd-two"><section className="fd-panel"><h2>Network & Operations</h2><div className="fd-finance"><div className="fd-fin"><small>Online Devices</small><strong>{stats.onlineDevices} / {stats.devices}</strong></div><div className="fd-fin"><small>Active Clients</small><strong>{stats.activeCustomers} / {stats.customers}</strong></div></div><div className="fd-muted">MikroTik / OLT live telemetry will appear after device integrations are configured.</div></section>
+    <section className="fd-panel"><h2>Top 20 Unpaid Clients</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>Client</th><th>Mobile</th><th>Bill / Due Amount</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td>{c.name}</td><td>{c.phone||"—"}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">No unpaid invoice records found.</div>}</div></section>
+    <div className="fd-two"><section className="fd-panel"><h2>Network & Operations</h2><div className="fd-finance"><div className="fd-fin"><small>Online Devices</small><strong>{stats.onlineDevices} / {stats.devices}</strong></div><div className="fd-fin"><small>Active Clients</small><strong>{stats.activeCustomers} / {stats.customers}</strong></div></div><div className="fd-muted">OLT: {Number(network.olts||0)} · Router: {Number(network.routers||0)} · POP: {Number(network.pops||0)} · PON: {Number(operations[0]?.total||0)} · ONU: {Number(operations[1]?.total||0)} · Splitter: {Number(operations[2]?.total||0)}</div><div className="fd-muted">Device counts come from registered records; live status requires device integration.</div></section>
     <section className="fd-panel"><h2>Recent Support Tickets</h2>{tickets.slice(0,6).map((t:any)=><div className="fd-ticket" key={t.id}><span><strong>{t.ticket_number}</strong> · {t.subject}<br/><small>{t.customer_name||"Customer"} · {t.status}</small></span><span className="fd-tag">{t.priority}</span></div>)}{!tickets.length&&<div className="fd-empty">No support tickets found.</div>}</section></div>
   </div>;
 }
