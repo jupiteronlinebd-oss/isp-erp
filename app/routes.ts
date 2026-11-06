@@ -3,6 +3,8 @@ import { index, route, type RouteConfig } from "@react-router/dev/routes";
 export default [
   index("routes/_index.tsx"),
   route("customers", "routes/customers._index.tsx"),
+  route("network", "routes/network.tsx"),
+  route("modules/:module", "routes/module-placeholder.tsx"),
   route("login", "routes/login.tsx"),
   route("api/bandwidth", "routes/api.bandwidth.tsx"),
   route("api/change-package", "routes/api.change-package.tsx"),

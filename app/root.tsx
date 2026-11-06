@@ -35,7 +35,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-brand{height:82px;padding:18px 22px;display:flex;align-items:center;gap:12px;border-bottom:1px solid #ffffff16}
           .j-brand-mark{width:42px;height:42px;border-radius:13px;background:linear-gradient(135deg,#3b82f6,#22c1c3);display:grid;place-items:center;color:white;font-weight:800;font-size:19px;box-shadow:0 7px 18px #0003}
           .j-brand-name{font-size:17px;font-weight:800;letter-spacing:.2px;color:#fff}.j-brand-sub{font-size:10px;color:#9fb0ce;letter-spacing:1.5px;margin-top:3px}
-          .j-nav{padding:20px 13px;overflow:auto;flex:1}.j-nav-label{font-size:10px;font-weight:700;letter-spacing:1.4px;color:#8294b6;padding:12px 12px 8px}
+          .j-nav{padding:16px 13px;overflow:auto;flex:1}.j-nav-group{margin-bottom:12px}.j-nav-label{font-size:10px;font-weight:700;letter-spacing:1.4px;color:#8294b6;padding:12px 12px 8px}
           .j-nav a{display:flex;align-items:center;gap:12px;padding:11px 13px;border-radius:10px;color:#aebbd2;margin:3px 0;font-size:13px;font-weight:600;transition:.18s}
           .j-nav a:hover{background:#ffffff12;color:#fff}.j-nav a.active{background:linear-gradient(90deg,#2563eb,#3979ee);color:white;box-shadow:0 7px 18px #1454c544}
           .j-nav-icon{width:20px;text-align:center;font-size:16px}.j-side-foot{padding:16px 18px;border-top:1px solid #ffffff16;font-size:11px;color:#8fa1c1}
@@ -46,7 +46,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-avatar{width:36px;height:36px;border-radius:12px;background:#eaf0ff;color:#275bd4;display:grid;place-items:center;font-weight:800}
           .j-content{padding:28px 32px;max-width:1600px;margin:0 auto}
           @media(max-width:900px){.j-sidebar{width:220px}.j-topbar{padding:0 20px}.j-content{padding:22px 20px}}
-          @media(max-width:640px){.j-shell{display:block}.j-sidebar{position:relative;width:100%;height:auto;min-height:0}.j-brand{height:66px}.j-nav{display:flex;gap:5px;padding:9px 12px;overflow-x:auto}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:nowrap;padding:9px 12px;margin:0}.j-topbar{height:62px;padding:0 16px}.j-top-sub{display:none}.j-content{padding:18px 14px}}
+          @media(max-width:640px){.j-shell{display:block}.j-sidebar{position:relative;width:100%;height:auto;min-height:0}.j-brand{height:66px}.j-nav{display:flex;gap:12px;padding:9px 12px;overflow-x:auto}.j-nav-group{display:flex;gap:5px;align-items:center;margin:0;flex-shrink:0}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:nowrap;padding:9px 12px;margin:0}.j-topbar{height:62px;padding:0 16px}.j-top-sub{display:none}.j-content{padding:18px 14px}}
         `}</style>
       </head>
       <body>{children}<ScrollRestoration /><Scripts /></body>
@@ -54,9 +54,36 @@ export function Layout({ children }: { children: React.ReactNode }) {
   );
 }
 
-const navItems = [
-  { to: "/", label: "Overview", icon: "▦", end: true },
-  { to: "/customers", label: "Customers", icon: "♙" },
+const navGroups = [
+  { title: "WORKSPACE", items: [
+    { to: "/", label: "Overview", icon: "▦", end: true },
+    { to: "/customers", label: "Customers", icon: "♙" },
+  ]},
+  { title: "BILLING & FINANCE", items: [
+    { to: "/modules/invoices", label: "Invoices", icon: "▤" },
+    { to: "/modules/payments", label: "Payments", icon: "৳" },
+    { to: "/modules/packages", label: "Packages", icon: "◈" },
+  ]},
+  { title: "NETWORK OPERATIONS", items: [
+    { to: "/network", label: "Network Diagram", icon: "⌘" },
+    { to: "/modules/mikrotik", label: "MikroTik Routers", icon: "⌁" },
+    { to: "/modules/olts", label: "OLT Management", icon: "▣" },
+    { to: "/modules/onus", label: "ONU / Splitters", icon: "⑂" },
+    { to: "/modules/bandwidth", label: "Bandwidth", icon: "⇅" },
+    { to: "/modules/radius", label: "RADIUS / PPPoE", icon: "◎" },
+  ]},
+  { title: "SUPPORT & COMMUNICATION", items: [
+    { to: "/modules/tickets", label: "Support Tickets", icon: "✉" },
+    { to: "/modules/sms", label: "SMS & Alerts", icon: "♧" },
+    { to: "/modules/ai-kormi", label: "AI Kormi", icon: "✦" },
+  ]},
+  { title: "ADMINISTRATION", items: [
+    { to: "/modules/staff", label: "Staff & HRM", icon: "♙" },
+    { to: "/modules/inventory", label: "Inventory", icon: "▦" },
+    { to: "/modules/reports", label: "Reports", icon: "▥" },
+    { to: "/modules/settings", label: "Settings", icon: "⚙" },
+    { to: "/modules/backup", label: "Backup & Audit", icon: "◷" },
+  ]},
 ];
 
 export default function App() {
@@ -70,16 +97,16 @@ export default function App() {
           <div><div className="j-brand-name">JupiterBD</div><div className="j-brand-sub">ISP MANAGEMENT</div></div>
         </div>
         <nav className="j-nav">
-          <div className="j-nav-label">WORKSPACE</div>
-          {navItems.map((item) => (
-            <NavLink key={item.to} to={item.to} end={item.end}>
-              <span className="j-nav-icon">{item.icon}</span>{item.label}
-            </NavLink>
+          {navGroups.map((group) => (
+            <section className="j-nav-group" key={group.title}>
+              <div className="j-nav-label">{group.title}</div>
+              {group.items.map((item) => (
+                <NavLink key={item.to} to={item.to} end={item.end}>
+                  <span className="j-nav-icon">{item.icon}</span>{item.label}
+                </NavLink>
+              ))}
+            </section>
           ))}
-          <div className="j-nav-label">MANAGEMENT</div>
-          <div style={{padding:"8px 13px",color:"#8294b6",fontSize:12,lineHeight:1.8}}>
-            Billing · Packages · Payments<br/>Network · OLT/ONU · Support<br/>Reports · Staff · Settings
-          </div>
         </nav>
         <div className="j-side-foot">JupiterBD ISP ERP · Control Center</div>
       </aside>
