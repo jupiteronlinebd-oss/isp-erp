@@ -4,89 +4,62 @@ import { getDashboardStats, getTickets } from "../lib/db";
 
 export async function loader({ context }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
-  const [stats, tickets] = await Promise.all([
-    getDashboardStats(env.DB),
-    getTickets(env.DB).catch(() => [])
+  const db = env.DB;
+  const [stats, tickets, unpaid, monthly, finance] = await Promise.all([
+    getDashboardStats(db),
+    getTickets(db).catch(() => []),
+    db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS due
+      FROM invoices i JOIN customers c ON c.id=i.customer_id
+      WHERE i.status='unpaid' GROUP BY c.id,c.name,c.phone
+      ORDER BY due DESC LIMIT 20`).all().then(r=>r.results).catch(()=>[]),
+    db.prepare(`SELECT strftime('%Y-%m',created_at) AS month,COUNT(*) AS total
+      FROM customers WHERE created_at >= date('now','-11 months','start of month')
+      GROUP BY strftime('%Y-%m',created_at) ORDER BY month`).all().then(r=>r.results).catch(()=>[]),
+    db.prepare(`SELECT
+      COALESCE(SUM(CASE WHEN status='paid' THEN amount ELSE 0 END),0) AS collected,
+      COALESCE(SUM(CASE WHEN status='unpaid' THEN amount ELSE 0 END),0) AS due,
+      COALESCE(SUM(amount),0) AS billed
+      FROM invoices`).first().catch(()=>null)
   ]);
-  return { stats, tickets };
+  return {stats,tickets,unpaid,monthly,finance:finance||{collected:0,due:0,billed:0}};
 }
 
+const money=(v:unknown)=>"৳ "+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 export default function DashboardPage() {
-  const { stats, tickets } = useLoaderData<typeof loader>();
-  const cards = [
-    { label: "Total Clients", value: stats.customers, note: "Registered customers", icon: "♙", color: "blue" },
-    { label: "Active Clients", value: stats.activeCustomers, note: "Active subscriptions", icon: "◉", color: "green" },
-    { label: "Unpaid Invoices", value: stats.unpaidInvoices, note: "Invoices awaiting payment", icon: "▤", color: "orange" },
-    { label: "Open Tickets", value: stats.openTickets, note: "Needs support attention", icon: "✉", color: "purple" },
-    { label: "Network Devices", value: stats.devices, note: "Registered devices", icon: "⌁", color: "cyan" },
-    { label: "Online Devices", value: stats.onlineDevices, note: "Reported online", icon: "⌁", color: "teal" },
+  const {stats,tickets,unpaid,monthly,finance}=useLoaderData<typeof loader>();
+  const cards=[
+    ["Total Client",stats.customers,"All registered customers","blue","♙"],
+    ["Running Clients",stats.activeCustomers,"Active subscriptions","teal","✓"],
+    ["Inactive Clients",Math.max(0,stats.customers-stats.activeCustomers),"Not currently active","purple","⊗"],
+    ["Unpaid Clients",unpaid.length,"Customers with unpaid invoices","dark","৳"],
+    ["Total Invoices",stats.invoices,"Invoices recorded","blue","▤"],
+    ["Open Support Tickets",stats.openTickets,"Need support attention","orange","✉"],
+    ["Online Network Devices",stats.onlineDevices,"Of "+stats.devices+" registered devices","teal","⌁"],
+    ["Registered Staff",stats.staff,"Active staff accounts","purple","♧"]
   ];
-  return (
-    <div className="dash">
-      <style>{`
-        .dash{color:#17233d}.dash-head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:22px;flex-wrap:wrap}
-        .dash h1{font-size:25px;margin:0 0 5px;font-weight:800;letter-spacing:-.5px}.dash-sub{color:#7b879d;font-size:13px}
-        .dash-date{border:1px solid #e4eaf3;background:#fff;padding:10px 13px;border-radius:10px;color:#52617a;font-size:12px;font-weight:600}
-        .dash-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:18px}
-        .dash-stat{padding:19px;border-radius:13px;color:#fff;min-height:122px;box-shadow:0 8px 20px #1d35570d;position:relative;overflow:hidden}
-        .dash-stat:after{content:"";position:absolute;width:105px;height:105px;border:1px solid #ffffff30;border-radius:50%;right:-24px;top:-34px}
-        .dash-stat.blue{background:linear-gradient(130deg,#1684ed,#1459d9)}.dash-stat.green{background:linear-gradient(130deg,#20b978,#07966d)}
-        .dash-stat.orange{background:linear-gradient(130deg,#ff9b24,#ed6b12)}.dash-stat.purple{background:linear-gradient(130deg,#8660e8,#6342c8)}
-        .dash-stat.cyan{background:linear-gradient(130deg,#13a9c7,#087f9e)}.dash-stat.teal{background:linear-gradient(130deg,#12a88a,#07836c)}
-        .dash-stat-top{display:flex;justify-content:space-between;align-items:center}.dash-stat-label{font-size:13px;font-weight:700;opacity:.94}
-        .dash-icon{font-size:23px;background:#ffffff25;width:39px;height:39px;border-radius:11px;display:grid;place-items:center}
-        .dash-value{font-size:29px;font-weight:800;margin-top:12px;letter-spacing:-.5px}.dash-note{font-size:11px;opacity:.85;margin-top:3px}
-        .dash-panels{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(280px,1fr);gap:16px}
-        .dash-panel{background:#fff;border:1px solid #e7ecf4;border-radius:13px;padding:19px;min-width:0;box-shadow:0 4px 15px #1d355708}
-        .dash-panel h2{font-size:15px;margin:0 0 4px;font-weight:800}.dash-panel-sub{font-size:11px;color:#8792a6;margin-bottom:16px}
-        .dash-health{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-        .dash-health-item{background:#f7f9fd;border:1px solid #edf1f7;border-radius:10px;padding:14px}
-        .dash-health-label{font-size:11px;color:#78869d}.dash-health-value{font-size:22px;font-weight:800;margin-top:5px;color:#1c2b49}
-        .dash-progress{height:7px;border-radius:8px;background:#e8edf5;margin-top:10px;overflow:hidden}.dash-progress span{display:block;height:100%;background:#1da879;border-radius:8px}
-        .dash-ticket{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #eff2f7;align-items:flex-start}
-        .dash-ticket:last-child{border-bottom:0}.dash-ticket-title{font-size:12px;font-weight:700;color:#293750}.dash-ticket-meta{font-size:10px;color:#8994a8;margin-top:4px}
-        .dash-pill{font-size:10px;font-weight:700;padding:4px 7px;border-radius:20px;background:#fff1df;color:#c16b12;white-space:nowrap}
-        .dash-empty{padding:22px 8px;text-align:center;color:#8a96a9;font-size:12px}
-        .dash-bottom{margin-top:16px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-        .dash-mini{background:#fff;border:1px solid #e7ecf4;border-radius:12px;padding:15px}.dash-mini-label{font-size:11px;color:#7c899f}.dash-mini-value{font-size:20px;font-weight:800;margin-top:5px}
-        @media(max-width:900px){.dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.dash-panels{grid-template-columns:1fr}}
-        @media(max-width:560px){.dash-grid{grid-template-columns:1fr 1fr;gap:9px}.dash-stat{padding:13px;min-height:110px}.dash-value{font-size:23px}.dash-stat-label{font-size:11px}.dash-icon{width:32px;height:32px;font-size:18px}.dash-panel{padding:14px}.dash-bottom{grid-template-columns:1fr 1fr}.dash h1{font-size:22px}}
-        @media(max-width:380px){.dash-grid{grid-template-columns:1fr}.dash-bottom{grid-template-columns:1fr}}
-      `}</style>
-      <div className="dash-head">
-        <div><h1>Dashboard</h1><div className="dash-sub">Welcome to JupiterBD ISP Management System</div></div>
-        <div className="dash-date">◷ &nbsp; Live database summary</div>
-      </div>
-      <section className="dash-grid">
-        {cards.map((card) => <article className={`dash-stat ${card.color}`} key={card.label}>
-          <div className="dash-stat-top"><span className="dash-stat-label">{card.label}</span><span className="dash-icon">{card.icon}</span></div>
-          <div className="dash-value">{Number(card.value || 0).toLocaleString("en-BD")}</div>
-          <div className="dash-note">{card.note}</div>
-        </article>)}
-      </section>
-      <section className="dash-panels">
-        <article className="dash-panel">
-          <h2>Network &amp; Operations Overview</h2><div className="dash-panel-sub">Current counts reported by the ERP database</div>
-          <div className="dash-health">
-            <div className="dash-health-item"><div className="dash-health-label">Online network devices</div><div className="dash-health-value">{stats.onlineDevices} / {stats.devices}</div><div className="dash-progress"><span style={{width:`${stats.devices ? Math.min(100,stats.onlineDevices/stats.devices*100) : 0}%`}} /></div></div>
-            <div className="dash-health-item"><div className="dash-health-label">Active customers</div><div className="dash-health-value">{stats.activeCustomers} / {stats.customers}</div><div className="dash-progress"><span style={{width:`${stats.customers ? Math.min(100,stats.activeCustomers/stats.customers*100) : 0}%`}} /></div></div>
-            <div className="dash-health-item"><div className="dash-health-label">Registered staff</div><div className="dash-health-value">{stats.staff}</div></div>
-            <div className="dash-health-item"><div className="dash-health-label">Recorded payments</div><div className="dash-health-value">{stats.payments}</div></div>
-          </div>
-        </article>
-        <article className="dash-panel">
-          <h2>Recent Support Tickets</h2><div className="dash-panel-sub">Latest tickets from the database</div>
-          {tickets.length ? tickets.slice(0,5).map((ticket: any) => <div className="dash-ticket" key={ticket.id}>
-            <div><div className="dash-ticket-title">{ticket.ticket_number} · {ticket.subject}</div><div className="dash-ticket-meta">{ticket.customer_name || `Customer #${ticket.customer_id}`} · {ticket.status}</div></div>
-            <span className="dash-pill">{ticket.priority}</span>
-          </div>) : <div className="dash-empty">No support tickets found.</div>}
-        </article>
-      </section>
-      <section className="dash-bottom">
-        <div className="dash-mini"><div className="dash-mini-label">Total Invoices</div><div className="dash-mini-value">{stats.invoices.toLocaleString("en-BD")}</div></div>
-        <div className="dash-mini"><div className="dash-mini-label">Open Support Tickets</div><div className="dash-mini-value">{stats.openTickets.toLocaleString("en-BD")}</div></div>
-        <div className="dash-mini"><div className="dash-mini-label">Registered Network Devices</div><div className="dash-mini-value">{stats.devices.toLocaleString("en-BD")}</div></div>
-      </section>
-    </div>
-  );
+  const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
+  const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString("en",{month:"short"});};
+  return <div className="full-dash">
+    <style>{`
+      .full-dash{color:#243248}.fd-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:17px}.fd-head h1{font-size:24px;margin:0;font-weight:800}.fd-muted{font-size:11px;color:#7d899b;margin-top:4px}
+      .fd-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:16px}
+      .fd-card{color:white;border-radius:7px;min-height:84px;padding:12px 13px;box-shadow:0 3px 8px #17233d22;position:relative;overflow:hidden}
+      .fd-card.blue{background:linear-gradient(120deg,#079dd0,#22b8c8)}.fd-card.teal{background:linear-gradient(120deg,#20aaa7,#2db9b4)}.fd-card.purple{background:linear-gradient(120deg,#7954d4,#8d79d9)}.fd-card.dark{background:linear-gradient(120deg,#4d5964,#626c75)}.fd-card.orange{background:linear-gradient(120deg,#db7914,#e9a12b)}
+      .fd-cardtop{display:flex;align-items:center;gap:9px}.fd-icon{font-size:23px;font-weight:700}.fd-label{font-size:12px;opacity:.96}.fd-number{font-size:24px;font-weight:700;margin-left:33px}.fd-note{font-size:9px;opacity:.86;text-align:center;margin-top:4px}
+      .fd-panel{background:white;border:1px solid #dce3ea;border-radius:7px;margin:13px 0;padding:14px;box-shadow:0 2px 5px #15243a0b;min-width:0}.fd-panel h2{font-size:15px;margin:0 0 12px;font-weight:700}
+      .fd-chart{height:175px;display:flex;align-items:end;gap:7px;padding:8px 4px 0;border-bottom:1px solid #ccd4de;overflow-x:auto}.fd-barwrap{flex:1;min-width:20px;height:100%;display:flex;flex-direction:column;justify-content:end;align-items:center;gap:5px}.fd-bar{width:min(100%,30px);border-radius:3px 3px 0 0;background:linear-gradient(#17b5c4,#1676cf);min-height:2px}.fd-barval{font-size:9px;color:#657286}.fd-month{font-size:10px;color:#68768a}
+      .fd-finance{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.fd-fin{padding:13px;border-radius:6px;background:#f0f4f8;border-left:4px solid #1aa9bd}.fd-fin small{display:block;color:#69778b;font-size:10px}.fd-fin strong{display:block;font-size:18px;margin-top:5px;overflow-wrap:anywhere}
+      .fd-tablewrap{overflow-x:auto} .fd-table{border-collapse:collapse;width:100%;font-size:11px;min-width:430px}.fd-table th{background:#24465d;color:white;text-align:left;padding:10px 8px}.fd-table td{padding:9px 8px;border-bottom:1px solid #e9edf1}.fd-empty{text-align:center;color:#8995a5;padding:22px;font-size:12px}
+      .fd-two{display:grid;grid-template-columns:1fr;gap:0}.fd-ticket{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid #edf0f4;font-size:11px}.fd-tag{font-size:9px;background:#fff0d9;color:#9c5b12;padding:4px 7px;border-radius:12px;height:max-content}
+      @media(min-width:760px){.fd-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.fd-two{grid-template-columns:1fr 1fr;gap:14px}.fd-chart{height:220px}}
+      @media(max-width:360px){.fd-grid{grid-template-columns:1fr}.fd-finance{grid-template-columns:1fr}}
+    `}</style>
+    <header className="fd-head"><div><h1>ISP Control Center</h1><div className="fd-muted">JupiterBD · Live database dashboard</div></div><span className="fd-muted">Operational summary</span></header>
+    <section className="fd-grid">{cards.map(([label,value,note,color,icon])=><article className={"fd-card "+color} key={String(label)}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{label}</span></div><div className="fd-number">{Number(value||0).toLocaleString("en-BD")}</div><div className="fd-note">{note}</div></article>)}</section>
+    <section className="fd-panel"><h2>Monthly New Client</h2><div className="fd-muted">Customer records created in the last 12 months</div><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">No monthly customer history available yet.</div>}</section>
+    <section className="fd-panel"><h2>Billing & Collection Summary</h2><div className="fd-finance"><div className="fd-fin"><small>Total Billed</small><strong>{money(finance.billed)}</strong></div><div className="fd-fin"><small>Collected Bill</small><strong>{money(finance.collected)}</strong></div><div className="fd-fin"><small>Total Due</small><strong>{money(finance.due)}</strong></div><div className="fd-fin"><small>Recorded Payments</small><strong>{stats.payments.toLocaleString("en-BD")}</strong></div></div></section>
+    <section className="fd-panel"><h2>Top 20 Unpaid Clients</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>Client</th><th>Mobile</th><th>Due Amount</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td>{c.name}</td><td>{c.phone||"—"}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">No unpaid invoice records found.</div>}</div></section>
+    <div className="fd-two"><section className="fd-panel"><h2>Network & Operations</h2><div className="fd-finance"><div className="fd-fin"><small>Online Devices</small><strong>{stats.onlineDevices} / {stats.devices}</strong></div><div className="fd-fin"><small>Active Clients</small><strong>{stats.activeCustomers} / {stats.customers}</strong></div></div><div className="fd-muted">MikroTik / OLT live telemetry will appear after device integrations are configured.</div></section>
+    <section className="fd-panel"><h2>Recent Support Tickets</h2>{tickets.slice(0,6).map((t:any)=><div className="fd-ticket" key={t.id}><span><strong>{t.ticket_number}</strong> · {t.subject}<br/><small>{t.customer_name||"Customer"} · {t.status}</small></span><span className="fd-tag">{t.priority}</span></div>)}{!tickets.length&&<div className="fd-empty">No support tickets found.</div>}</section></div>
+  </div>;
 }
