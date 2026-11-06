@@ -19,11 +19,11 @@ export async function loader({context,params}:LoaderFunctionArgs){
  const category=categories[type];
  if(!category) throw new Response("Not found",{status:404});
  const env=context.cloudflare.env as Env;
- const {results}=await env.DB.prepare(\`
+ const {results}=await env.DB.prepare(`
    SELECT c.id,c.name,c.code,c.description,c.status,c.parent_id,c.created_at,p.name AS parent_name
    FROM config_options c LEFT JOIN config_options p ON p.id=c.parent_id
    WHERE c.category=? ORDER BY c.name
- \`).bind(type).all();
+ `).bind(type).all();
  let parents:any[]=[];
  if(type==="sub-zone") {
    const r=await env.DB.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all();
