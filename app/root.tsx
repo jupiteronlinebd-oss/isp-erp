@@ -62,7 +62,7 @@ const navGroups = [
     ] },
     { to: "/modules/vas", label: "VAS", icon: "▣" },
     { to: "/customers", label: "Client", icon: "♙", children: [
-      { to: "/modules/client-new-request", label: "New Request" },
+      { to: "/customers/requests", label: "New Request" },
       { to: "/customers/new", label: "Add New" },
       { to: "/customers", label: "Client List" },
       { to: "/customers?status=left", label: "Left Client" },
