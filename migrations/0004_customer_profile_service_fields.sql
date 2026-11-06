@@ -1,0 +1,46 @@
+-- Expanded customer profile and service provisioning fields.
+-- All additions are nullable/defaulted so existing customer rows remain valid.
+ALTER TABLE customers ADD COLUMN occupation TEXT;
+ALTER TABLE customers ADD COLUMN special_note TEXT;
+ALTER TABLE customers ADD COLUMN nid_number TEXT;
+ALTER TABLE customers ADD COLUMN registration_form_no TEXT;
+ALTER TABLE customers ADD COLUMN gender TEXT;
+ALTER TABLE customers ADD COLUMN date_of_birth TEXT;
+ALTER TABLE customers ADD COLUMN father_name TEXT;
+ALTER TABLE customers ADD COLUMN mother_name TEXT;
+ALTER TABLE customers ADD COLUMN latitude REAL;
+ALTER TABLE customers ADD COLUMN longitude REAL;
+ALTER TABLE customers ADD COLUMN mobile_number TEXT;
+ALTER TABLE customers ADD COLUMN district TEXT;
+ALTER TABLE customers ADD COLUMN upazila TEXT;
+ALTER TABLE customers ADD COLUMN present_address TEXT;
+ALTER TABLE customers ADD COLUMN permanent_address TEXT;
+ALTER TABLE customers ADD COLUMN road_number TEXT;
+ALTER TABLE customers ADD COLUMN house_number TEXT;
+ALTER TABLE customers ADD COLUMN facebook_url TEXT;
+ALTER TABLE customers ADD COLUMN linkedin_url TEXT;
+ALTER TABLE customers ADD COLUMN twitter_url TEXT;
+ALTER TABLE customers ADD COLUMN server_name TEXT;
+ALTER TABLE customers ADD COLUMN protocol_type TEXT;
+ALTER TABLE customers ADD COLUMN connection_type TEXT;
+ALTER TABLE customers ADD COLUMN cable_requirement_m REAL;
+ALTER TABLE customers ADD COLUMN fiber_code TEXT;
+ALTER TABLE customers ADD COLUMN core_number TEXT;
+ALTER TABLE customers ADD COLUMN core_color TEXT;
+ALTER TABLE customers ADD COLUMN device_type TEXT;
+ALTER TABLE customers ADD COLUMN device_serial TEXT;
+ALTER TABLE customers ADD COLUMN vendor TEXT;
+ALTER TABLE customers ADD COLUMN purchase_date TEXT;
+ALTER TABLE customers ADD COLUMN client_code TEXT;
+ALTER TABLE customers ADD COLUMN client_type TEXT;
+ALTER TABLE customers ADD COLUMN billing_status TEXT NOT NULL DEFAULT 'pending';
+ALTER TABLE customers ADD COLUMN billing_start_month TEXT;
+ALTER TABLE customers ADD COLUMN expire_date TEXT;
+ALTER TABLE customers ADD COLUMN reference_by TEXT;
+ALTER TABLE customers ADD COLUMN is_vip INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE customers ADD COLUMN connected_by TEXT;
+ALTER TABLE customers ADD COLUMN assigned_to TEXT;
+ALTER TABLE customers ADD COLUMN affiliate_id TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_customers_client_code ON customers(client_code);
+CREATE INDEX IF NOT EXISTS idx_customers_billing_status ON customers(billing_status);
