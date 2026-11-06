@@ -174,7 +174,7 @@ export default function CustomersPage() {
                 <th>Package</th>
                 <th>Monthly Bill</th>
                 <th>Balance</th>
-                <th>Status</th>
+                <th>Status</th>\n                <th>Profile</th>
               </tr>
             </thead>
 
@@ -213,7 +213,7 @@ export default function CustomersPage() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={8} style={{ textAlign: "center", padding: 35 }}>
+                  <td colSpan={9} style={{ textAlign: "center", padding: 35 }}>
                     No customers found.
                   </td>
                 </tr>
