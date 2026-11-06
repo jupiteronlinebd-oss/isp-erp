@@ -1,7 +1,7 @@
 
 import { Form, Link, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
-import { getCustomers } from "../lib/db";
+import { getCustomersPaginated } from "../lib/db";
 
 const PAGE_SIZE = 20;
 
@@ -15,22 +15,15 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     Number(url.searchParams.get("page")) || 1
   );
 
-  const customers = await getCustomers(env.DB, search);
-  const total = customers.length;
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const page = Math.min(requestedPage, totalPages);
-
-  const data = customers.slice(
-    (page - 1) * PAGE_SIZE,
-    page * PAGE_SIZE
-  );
+  const result = await getCustomersPaginated(env.DB, search, requestedPage, PAGE_SIZE);
+  const { data, pagination } = result;
 
   return {
     data,
     search,
-    page,
-    total,
-    totalPages,
+    page: pagination.page,
+    total: pagination.total,
+    totalPages: Math.max(1, pagination.totalPages),
     pageSize: PAGE_SIZE,
   };
 }
