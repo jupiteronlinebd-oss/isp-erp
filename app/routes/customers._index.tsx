@@ -167,6 +167,7 @@ export default function CustomersPage() {
                 <th>ID</th>
                 <th>Customer Name</th>
                 <th>Phone</th>
+                <th>Zone / Sub Zone / Box</th>
                 <th>Package</th>
                 <th>Monthly Bill</th>
                 <th>Balance</th>
@@ -186,6 +187,7 @@ export default function CustomersPage() {
                       </div>
                     </td>
                     <td>{customer.phone}</td>
+                    <td>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || "Not assigned"}</td>
                     <td>
                       {customer.package_name || "No package"}
                       {customer.speed_mbps
@@ -208,7 +210,7 @@ export default function CustomersPage() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: "center", padding: 35 }}>
+                  <td colSpan={8} style={{ textAlign: "center", padding: 35 }}>
                     No customers found.
                   </td>
                 </tr>
