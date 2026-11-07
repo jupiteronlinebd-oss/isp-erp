@@ -25,3 +25,4 @@ CREATE TABLE IF NOT EXISTS customer_network_devices (
 CREATE INDEX IF NOT EXISTS idx_customer_network_devices_customer ON customer_network_devices(customer_id,status);
 CREATE INDEX IF NOT EXISTS idx_customer_network_devices_mac ON customer_network_devices(mac_address);
 CREATE INDEX IF NOT EXISTS idx_customer_network_devices_ip ON customer_network_devices(ip_address);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_network_devices_active_mac_unique ON customer_network_devices(lower(mac_address)) WHERE mac_address IS NOT NULL AND status!='retired';\n
