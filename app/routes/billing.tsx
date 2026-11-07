@@ -1,4 +1,4 @@
-import { Form, useFetcher, useLoaderData, useSearchParams } from "react-router";
+import { Form, useFetcher, useLoaderData, useSearchParams, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { useEffect, useState } from "react";
 
@@ -20,7 +20,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const current = Math.min(page,pages);
   const {results: invoices} = await db.prepare(`
     SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,i.issue_date,i.due_date,i.paid_date,
-      i.payment_method,c.name AS customer_name,c.phone AS customer_phone
+      i.payment_method,c.name AS customer_name,c.phone AS customer_phone,\n      (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='sms' ORDER BY n.id DESC LIMIT 1) AS sms_status,\n      (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='email' ORDER BY n.id DESC LIMIT 1) AS email_status
     FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ${where}
     ORDER BY i.created_at DESC,i.id DESC LIMIT ? OFFSET ?
   `).bind(...args,PAGE_SIZE,(current-1)*PAGE_SIZE).all();
@@ -36,14 +36,14 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
 export default function BillingPage(){
  const data=useLoaderData<typeof loader>();
- const fetcher=useFetcher<any>();
+ const fetcher=useFetcher<any>();\n const revalidator=useRevalidator();
  const [searchParams]=useSearchParams();
  const [customerId,setCustomerId]=useState("");
  const [amount,setAmount]=useState("");
  const [dueDate,setDueDate]=useState("");
  const [notes,setNotes]=useState("");
  const [notice,setNotice]=useState("");
- useEffect(()=>{ if(fetcher.data){setNotice(fetcher.data.success ? "Invoice created. SMS: "+(fetcher.data.sms_sent?"sent": "not sent")+" · Email: "+(fetcher.data.email_status||"unknown") : (fetcher.data.message||fetcher.data.error||"Invoice creation failed")); if(fetcher.data.success){setCustomerId("");setAmount("");setDueDate("");setNotes("");}} },[fetcher.data]);
+ useEffect(()=>{ if(fetcher.data){setNotice(fetcher.data.success ? "Invoice created. SMS: "+(fetcher.data.sms_sent?"sent": "not sent")+" · Email: "+(fetcher.data.email_status||"unknown") : (fetcher.data.message||fetcher.data.error||"Invoice creation failed")); if(fetcher.data.success){setCustomerId("");setAmount("");setDueDate("");setNotes("");revalidator.revalidate();}} },[fetcher.data]);
  const submit=(event:React.FormEvent<HTMLFormElement>)=>{event.preventDefault();setNotice("");fetcher.submit({customer_id:Number(customerId),amount:Number(amount),due_date:dueDate,notes},{method:"post",action:"/api/invoices",encType:"application/json"});};
  const pageUrl=(p:number)=>"/billing?page="+p+"&status="+encodeURIComponent(data.status)+"&q="+encodeURIComponent(data.q);
  return <div className="bill-page">
@@ -60,7 +60,7 @@ export default function BillingPage(){
  {notice&&<div className="bill-notice" role="status">{notice}</div>}
  <p className="bill-muted">SMS/Email delivery depends on provider configuration. Invoice link supports print / save as PDF.</p></section>
  <section className="bill-card"><h2>Invoice Records</h2><Form method="get" action="/billing" className="bill-filter"><input name="q" defaultValue={data.q} placeholder="Search invoice, customer, phone"/><select name="status" defaultValue={data.status}><option value="">All statuses</option><option value="unpaid">Unpaid</option><option value="overdue">Overdue</option><option value="paid">Paid</option><option value="cancelled">Cancelled</option></select><button style={{border:0,borderRadius:7,padding:"9px 13px",background:"#1e293b",color:"#fff"}}>Filter</button></Form>
- <div className="bill-table-wrap"><table className="bill-table"><thead><tr><th>Invoice</th><th>Customer</th><th>Amount</th><th>Due</th><th>Status</th></tr></thead><tbody>{data.invoices.map((i:any)=><tr key={i.id}><td><b>{i.invoice_number}</b><div className="bill-muted">#{i.id}</div></td><td>{i.customer_name||"—"}<div className="bill-muted">{i.customer_phone||""}</div></td><td>{money(i.amount)}</td><td>{i.due_date||"—"}</td><td><span className={"bill-status "+(i.status==="paid"?"paid":"")}>{i.status}</span></td></tr>)}</tbody></table>{!data.invoices.length&&<div className="bill-empty">No invoice records found.</div>}</div>
+ <div className="bill-table-wrap"><table className="bill-table"><thead><tr><th>Invoice</th><th>Customer</th><th>Amount</th><th>Due</th><th>Status</th><th>SMS</th><th>Email</th></tr></thead><tbody>{data.invoices.map((i:any)=><tr key={i.id}><td><b>{i.invoice_number}</b><div className="bill-muted">#{i.id}</div></td><td>{i.customer_name||"—"}<div className="bill-muted">{i.customer_phone||""}</div></td><td>{money(i.amount)}</td><td>{i.due_date||"—"}</td><td><span className={"bill-status "+(i.status==="paid"?"paid":"")}>{i.status}</span></td><td>{i.sms_status||"—"}</td><td>{i.email_status||"—"}</td></tr>)}</tbody></table>{!data.invoices.length&&<div className="bill-empty">No invoice records found.</div>}</div>
  <div className="bill-pages"><span>Page {data.page} of {data.pages} · {data.total} records</span><span><a href={pageUrl(Math.max(1,data.page-1))}>Previous</a> <a href={pageUrl(Math.min(data.pages,data.page+1))}>Next</a></span></div>
  </section></div></div>;
 }
