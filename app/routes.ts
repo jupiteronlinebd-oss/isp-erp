@@ -6,6 +6,8 @@ export default [
   route("billing", "routes/billing.tsx"),
   route("billing/list", "routes/billing-list.tsx"),
   route("billing/collections", "routes/daily-collection.tsx"),
+  route("payments/approvals", "routes/payments-approvals.tsx"),
+  route("payments/transfers", "routes/payments-transfers.tsx"),
   route("support", "routes/support.tsx"),
   route("customers/new", "routes/customers.new.tsx"),
   route("customers/requests", "routes/customer-requests.tsx"),
