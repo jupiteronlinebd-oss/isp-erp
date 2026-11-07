@@ -1,0 +1,79 @@
+import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
+import { getStaffSession, hasPermission } from "../lib/auth.server";
+
+function json(data: unknown, status = 200) {
+  return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+}
+function validIpv4(value: string): boolean {
+  const parts = value.split(".");
+  return parts.length === 4 && parts.every(part => /^\\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255);
+}
+function ipNumber(value: string): number {
+  return value.split(".").reduce((n, part) => ((n << 8) | Number(part)) >>> 0, 0);
+}
+function rangeFor(cidr: string): { start: number; end: number; prefix: number } | null {
+  const parts = cidr.split("/");
+  if (parts.length !== 2 || !validIpv4(parts[0]) || !/^\\d{1,2}$/.test(parts[1])) return null;
+  const prefix = Number(parts[1]);
+  if (prefix < 0 || prefix > 32) return null;
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+  const start = (ipNumber(parts[0]) & mask) >>> 0;
+  return { start, end: (start | (~mask >>> 0)) >>> 0, prefix };
+}
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as Env;
+  const session = await getStaffSession(env, request);
+  if (!session) return json({ success: false, error: "Unauthorized" }, 401);
+  if (!hasPermission(session, "network.view")) return json({ success: false, error: "Forbidden" }, 403);
+  const networkId = Number(new URL(request.url).searchParams.get("network_id"));
+  if (!Number.isSafeInteger(networkId) || networkId <= 0) return json({ success: false, error: "Valid network_id is required" }, 400);
+  const result = await env.DB.prepare(
+    "SELECT a.id,a.network_id,a.ip_address,a.customer_id,c.name AS customer_name,a.allocation_type,a.label,a.status,a.created_at FROM ip_address_allocations a LEFT JOIN customers c ON c.id=a.customer_id WHERE a.network_id=? ORDER BY a.ip_address LIMIT 1000"
+  ).bind(networkId).all();
+  return json({ success: true, data: result.results || [] });
+}
+export async function action({ context, request }: ActionFunctionArgs) {
+  const env = context.cloudflare.env as Env;
+  const session = await getStaffSession(env, request);
+  if (!session) return json({ success: false, error: "Unauthorized" }, 401);
+  if (!hasPermission(session, "network.manage")) return json({ success: false, error: "Forbidden" }, 403);
+  if (request.method === "DELETE") {
+    const id = Number(new URL(request.url).searchParams.get("id"));
+    if (!Number.isSafeInteger(id) || id <= 0) return json({ success: false, error: "Invalid allocation ID" }, 400);
+    const result = await env.DB.prepare("UPDATE ip_address_allocations SET status='released' WHERE id=? AND status!='released'").bind(id).run();
+    if (!result.meta?.changes) return json({ success: false, error: "Active allocation not found" }, 404);
+    return json({ success: true });
+  }
+  if (request.method !== "POST") return json({ success: false, error: "Method not allowed" }, 405);
+  if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) return json({ success: false, error: "JSON body required" }, 415);
+  let body: any;
+  try { body = await request.json(); } catch { return json({ success: false, error: "Malformed JSON" }, 400); }
+  const networkId = Number(body?.network_id);
+  const ip = typeof body?.ip_address === "string" ? body.ip_address.trim() : "";
+  const customerId = body?.customer_id === "" || body?.customer_id == null ? null : Number(body.customer_id);
+  const type = typeof body?.allocation_type === "string" ? body.allocation_type : "reserved";
+  const label = typeof body?.label === "string" ? body.label.trim().slice(0, 120) : null;
+  if (!Number.isSafeInteger(networkId) || networkId <= 0 || !validIpv4(ip)) return json({ success: false, error: "Valid network and IPv4 address are required" }, 400);
+  if (customerId !== null && (!Number.isSafeInteger(customerId) || customerId <= 0)) return json({ success: false, error: "Invalid customer ID" }, 400);
+  if (!["gateway","reserved","static","dhcp_lease","pppoe","management"].includes(type)) return json({ success: false, error: "Invalid allocation type" }, 400);
+  const network = await env.DB.prepare("SELECT network_cidr,gateway_ip,status FROM ip_networks WHERE id=?").bind(networkId).first<{network_cidr:string;gateway_ip:string|null;status:string}>();
+  if (!network) return json({ success: false, error: "IP network not found" }, 404);
+  if (network.status !== "active") return json({ success: false, error: "Only active IP networks can receive allocations" }, 409);
+  const range = rangeFor(network.network_cidr);
+  const value = ipNumber(ip);
+  if (!range || value < range.start || value > range.end) return json({ success: false, error: "IP address is outside the selected subnet" }, 400);
+  if (range.prefix <= 30 && (value === range.start || value === range.end)) return json({ success: false, error: "Network and broadcast addresses cannot be allocated" }, 400);
+  if (network.gateway_ip === ip && type !== "gateway") return json({ success: false, error: "This address is reserved as the subnet gateway" }, 409);
+  if (customerId !== null) {
+    const customer = await env.DB.prepare("SELECT id FROM customers WHERE id=?").bind(customerId).first();
+    if (!customer) return json({ success: false, error: "Customer not found" }, 404);
+  }
+  const duplicate = await env.DB.prepare("SELECT id FROM ip_address_allocations WHERE ip_address=? AND status IN ('reserved','allocated') LIMIT 1").bind(ip).first();
+  if (duplicate) return json({ success: false, error: "This IP address is already reserved or allocated" }, 409);
+  try {
+    const result = await env.DB.prepare("INSERT INTO ip_address_allocations (network_id,ip_address,customer_id,allocation_type,label,status) VALUES (?,?,?,?,?,'allocated')").bind(networkId,ip,customerId,type,label || null).run();
+    return json({ success: true, id: result.meta?.last_row_id || null }, 201);
+  } catch {
+    return json({ success: false, error: "Could not save IP allocation" }, 500);
+  }
+}
