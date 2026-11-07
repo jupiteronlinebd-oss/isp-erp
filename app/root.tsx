@@ -151,10 +151,10 @@ export default function App() {
     <div className="j-shell">
       <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
       <aside className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
-        <NavLink to="/" className="j-brand" aria-label="Jupiter Online Services dashboard" onClick={() => setSidebarOpen(false)}>
+        <a href="/" className="j-brand" aria-label="Jupiter Online Services dashboard">
           <div className="j-brand-mark">J</div>
           <div><div className="j-brand-name">Jupiter Online Services</div><div className="j-brand-sub">ISP Management</div></div>
-        </NavLink>
+        </a>
         <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setSidebarOpen(false); }}>
           {navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
@@ -165,9 +165,15 @@ export default function App() {
                   <div className="j-subnav">{item.children.map((child) => <NavLink key={child.to} to={child.to}><span className="j-nav-icon">◦</span>{child.label}</NavLink>)}</div>
                 </details>
               ) : (
+                item.to === "/" ? (
+                <a key={item.to} href="/" className={location.pathname === "/" ? "active" : ""} aria-current={location.pathname === "/" ? "page" : undefined}>
+                  <span className="j-nav-icon">{item.icon}</span>{item.label}
+                </a>
+              ) : (
                 <NavLink key={item.to} to={item.to} end={item.end}>
                   <span className="j-nav-icon">{item.icon}</span>{item.label}
                 </NavLink>
+              )
               ))}
             </section>
           ))}
