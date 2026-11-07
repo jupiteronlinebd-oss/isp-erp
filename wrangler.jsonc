@@ -18,6 +18,9 @@
       "database_id": "12bd8dda-c561-44aa-ba1b-8786ff61e6ae"
     }
   ],
+  "r2_buckets": [
+    { "binding": "CUSTOMER_DOCUMENTS", "bucket_name": "isp-erp-customer-documents" }
+  ],
   "kv_namespaces": [
     {
       "binding": "CACHE",
