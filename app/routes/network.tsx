@@ -51,6 +51,51 @@ export default function NetworkPage() {
   const [loading, setLoading] = useState(true);
   const [monitoring, setMonitoring] = useState<any>(null);
   const [monitorError, setMonitorError] = useState("");
+  const [ingestData, setIngestData] = useState<any>(null);
+  const [ingestRouter, setIngestRouter] = useState("");
+  const [ingestRouterName, setIngestRouterName] = useState("");
+  const [ingestDevices, setIngestDevices] = useState<number[]>([]);
+  const [ingestToken, setIngestToken] = useState("");
+  const [ingestBusy, setIngestBusy] = useState(false);
+  const [ingestMessage, setIngestMessage] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/network-ingest/status", { headers: { Accept: "application/json" }, cache: "no-store" })
+      .then(async r => { const j = await r.json(); if (!r.ok || !j.success) throw new Error(j.error || "Telemetry setup load failed"); if (active) setIngestData(j); })
+      .catch(e => { if (active) setIngestMessage(e instanceof Error ? e.message : "Telemetry setup unavailable"); });
+    return () => { active = false; };
+  }, []);
+
+  const addIngestRouter = async () => {
+    if (!ingestRouterName.trim()) { setIngestMessage("Router-এর নাম লিখুন।"); return; }
+    setIngestBusy(true); setIngestMessage("");
+    try {
+      const r = await fetch("/api/network-ingest/routers", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ name: ingestRouterName.trim() }) });
+      const j = await r.json();
+      if (!r.ok || !j.success) throw new Error(j.error || "Router যোগ করা যায়নি।");
+      setIngestRouterName(""); setIngestRouter(String(j.router.id));
+      const refresh = await fetch("/api/network-ingest/status", { cache: "no-store" });
+      const data = await refresh.json(); if (data.success) setIngestData(data);
+      setIngestMessage("CGNAT-friendly telemetry router যোগ হয়েছে। এখন Token তৈরি করুন।");
+    } catch(e) { setIngestMessage(e instanceof Error ? e.message : "Router যোগ করা যায়নি।"); }
+    finally { setIngestBusy(false); }
+  };
+
+  const issueIngestToken = async () => {
+    if (!ingestRouter) { setIngestMessage("আগে MikroTik Router নির্বাচন করুন।"); return; }
+    setIngestBusy(true); setIngestToken(""); setIngestMessage("");
+    try {
+      const r = await fetch("/api/network-ingest/credentials", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ router_id: Number(ingestRouter), device_ids: ingestDevices }) });
+      const j = await r.json();
+      if (!r.ok || !j.success) throw new Error(j.error || "Token তৈরি করা যায়নি।");
+      setIngestToken(j.token);
+      setIngestMessage("Token তৈরি হয়েছে। এখনই কপি করে Router-এর নিরাপদ Script-এ সংরক্ষণ করুন; পরে আর দেখানো হবে না।");
+      const refresh = await fetch("/api/network-ingest/status", { cache: "no-store" });
+      const data = await refresh.json(); if (data.success) setIngestData(data);
+    } catch (e) { setIngestMessage(e instanceof Error ? e.message : "Token তৈরি করা যায়নি।"); }
+    finally { setIngestBusy(false); }
+  };
 
   useEffect(() => {
     let active = true;
@@ -97,6 +142,37 @@ export default function NetworkPage() {
 
     <section style={{ ...card, marginTop: 16 }}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+    <section style={{ ...card, marginTop: 16 }}>
+      <h2 style={{fontSize:18,margin:"0 0 5px"}}>Cloudflare HTTPS Telemetry Setup</h2>
+      <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>CGNAT/Private IP friendly: Router নিজে HTTPS দিয়ে Cloudflare-এ heartbeat ও device status পাঠাবে। কোনো inbound UDP বা public router port দরকার নেই।</p>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
+        <input value={ingestRouterName} onChange={e=>setIngestRouterName(e.target.value)} placeholder="Router name (e.g. Core-MT-01)" style={{flex:"1 1 220px",minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8}}/>
+        <button disabled={ingestBusy||!ingestRouterName.trim()} onClick={addIngestRouter} style={{padding:"10px 14px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff",fontWeight:650}}>Add CGNAT Router</button>
+      </div>
+      <label style={{fontSize:12,fontWeight:650}}>MikroTik Router
+        <select value={ingestRouter} onChange={e=>setIngestRouter(e.target.value)} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
+          <option value="">Router নির্বাচন করুন</option>
+          {(ingestData?.routers||[]).filter((r:any)=>r.is_active).map((r:any)=><option key={r.id} value={r.id}>{r.name} · {r.host}</option>)}
+        </select>
+      </label>
+      <div style={{marginTop:12}}><strong style={{fontSize:13}}>এই Router কোন Device-এর status পাঠাবে?</strong>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:6,marginTop:8,maxHeight:190,overflowY:"auto"}}>
+          {(ingestData?.devices||[]).map((d:any)=><label key={d.id} style={{fontSize:12,display:"flex",gap:7,alignItems:"center",padding:7,border:"1px solid #e5eaf2",borderRadius:8}}>
+            <input type="checkbox" checked={ingestDevices.includes(d.id)} onChange={e=>setIngestDevices(old=>e.target.checked?[...old,d.id]:old.filter(x=>x!==d.id))}/>
+            <span>{d.name} <small style={{color:"#8792a6"}}>({d.type}{d.ip_address?" · "+d.ip_address:""})</small></span>
+          </label>)}
+          {!ingestData?.devices?.length ? <span style={{fontSize:12,color:"#8792a6"}}>কোনো Network Device নিবন্ধিত নেই।</span> : null}
+        </div>
+      </div>
+      <button disabled={ingestBusy||!ingestRouter} onClick={issueIngestToken} style={{marginTop:12,padding:"10px 14px",border:0,borderRadius:8,background:"#1d4ed8",color:"#fff",fontWeight:650,opacity:(ingestBusy||!ingestRouter)?0.55:1}}>{ingestBusy?"Token তৈরি হচ্ছে…":"Generate / Rotate Router Token"}</button>
+      {ingestMessage ? <p role="status" style={{fontSize:12,color:ingestToken?"#15803d":"#b45309"}}>{ingestMessage}</p> : null}
+      {ingestToken ? <div style={{marginTop:8,padding:10,border:"1px solid #f0d28a",borderRadius:8,background:"#fffbeb"}}>
+        <strong style={{fontSize:12}}>One-time Router Token</strong><code style={{display:"block",overflowWrap:"anywhere",fontSize:11,margin:"7px 0"}}>{ingestToken}</code>
+        <button onClick={()=>navigator.clipboard.writeText(ingestToken)} style={{padding:"7px 10px",border:"1px solid #d6b96d",borderRadius:7,background:"#fff"}}>Copy Token</button>
+      </div> : null}
+      <p style={{fontSize:11,color:"#8792a6",marginBottom:0}}>Token D1-তে plaintext হিসেবে রাখা হয় না। Token rotate করলে আগের token সঙ্গে সঙ্গে অকার্যকর হবে।</p>
+    </section>
+
         <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>Router-originated Live Ping</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>ICMP probe runs from your connected MikroTik router · refreshes every 30 seconds</p></div>
         <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?"● LIVE ROUTER PROBES":"● NOT CONNECTED"}</span>
       </div>
