@@ -26,7 +26,7 @@ const modules:Record<string,{title:string;description:string;status:string}>={
  radius:{title:"RADIUS / PPPoE",description:"RADIUS accounting and session records.",status:"Use MikroTik User Manager on a compatible router; no separate database required"},
  tickets:{title:"Support Tickets",description:"Customer complaints, assignment and resolution.",status:"Support management page is planned"},
  sms:{title:"SMS & Alerts",description:"Bulk SMS, device alerts and payment reminders.",status:"Sending is disabled until provider and spending controls are configured"},
- "ai-kormi":{title:"AI Kormi",description:"Bengali voice support and automated customer assistance.",status:"Integration is not connected"},
+ "ai-kormi":{title:"Jos AI",description:"Super Admin-directed ERP assistant; staff receive permission-scoped usage guidance.",status:"Open Jos AI Assistant from the main menu. Live AI requires the OPENAI_API_KEY Worker Secret."},
  staff:{title:"Staff & HRM",description:"Staff, attendance, leave and payroll.",status:"HRM page is planned"},
  inventory:{title:"Inventory",description:"OLT, ONU, router, cable and stock management.",status:"Inventory page is planned"},
  reports:{title:"Reports",description:"Operational, billing, network and usage reports.",status:"Reports page is planned"},
