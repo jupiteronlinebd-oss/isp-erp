@@ -1,52 +1,63 @@
-import { Link, useLoaderData } from "react-router";
+import { Link, useLoaderData, useSearchParams } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 
 export async function loader({ context, params }: LoaderFunctionArgs) {
-  const id = Number(params.customerId);
-  if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
-  const db = (context.cloudflare.env as Env).DB;
-  const customer = await db.prepare(`
-    SELECT c.*, p.name AS package_name, p.speed_mbps,
-      b.name AS box_name, sz.name AS sub_zone_name, z.name AS zone_name
-    FROM customers c
-    LEFT JOIN packages p ON p.id=c.package_id
-    LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box'
-    LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone'
-    LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'
-    WHERE c.id=?
-  `).bind(id).first<any>();
-  if (!customer) throw new Response("Customer not found", { status: 404 });
-  const invoices = await db.prepare(`
-    SELECT id, invoice_number, amount, status, issue_date, due_date, paid_date
-    FROM invoices WHERE customer_id=? ORDER BY id DESC LIMIT 10
-  `).bind(id).all();
-  const tickets = await db.prepare(`
-    SELECT id, ticket_number, subject, priority, status, created_at
-    FROM tickets WHERE customer_id=? ORDER BY id DESC LIMIT 5
-  `).bind(id).all();
-  return { customer, invoices: invoices.results, tickets: tickets.results };
+ const id=Number(params.customerId);
+ if(!Number.isSafeInteger(id)||id<=0) throw new Response("Customer not found",{status:404});
+ const db=(context.cloudflare.env as Env).DB;
+ const customer=await db.prepare(`
+ SELECT c.*,p.name AS package_name,p.speed_mbps,b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name
+ FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+ LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box'
+ LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone'
+ LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE c.id=?`).bind(id).first<any>();
+ if(!customer) throw new Response("Customer not found",{status:404});
+ const [invoices,payments,tickets,usage,sessions]=await Promise.all([
+ db.prepare("SELECT id,invoice_number,amount,status,issue_date,due_date,paid_date FROM invoices WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all(),
+ db.prepare("SELECT id,invoice_id,amount,payment_method,transaction_id,payment_date FROM payments WHERE customer_id=? ORDER BY payment_date DESC,id DESC LIMIT 50").bind(id).all(),
+ db.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all(),
+ db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? ORDER BY date DESC LIMIT 30").bind(id).all(),
+ db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? ORDER BY session_start DESC LIMIT 30").bind(id).all()
+ ]);
+ return {customer,invoices:invoices.results,payments:payments.results,tickets:tickets.results,usage:usage.results,sessions:sessions.results};
 }
-
 const money=(v:any)=>"৳"+Number(v||0).toLocaleString("en-BD");
-function Info({label,value}:any){return <div style={{padding:"10px 0",borderBottom:"1px solid #edf1f5"}}><div style={{fontSize:11,color:"#64748b",marginBottom:4}}>{label}</div><div style={{fontSize:13,fontWeight:600,overflowWrap:"anywhere"}}>{value==null||value===""?"—":String(value)}</div></div>}
+const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
+const bytes=(v:any)=>{let n=Number(v||0);if(n<1024)return n+" B";const u=["KB","MB","GB","TB"];let i=0;n/=1024;while(n>=1024&&i<3){n/=1024;i++;}return n.toFixed(2)+" "+u[i];};
+const th:any={padding:10,background:"#24465e",color:"#fff",fontSize:11,textAlign:"left",whiteSpace:"nowrap"};
+const td:any={padding:10,borderBottom:"1px solid #edf1f5",fontSize:12,verticalAlign:"top"};
+function Info({items}:any){return <div className="cp-info">{items.map(([k,v]:any)=><div key={k}><small>{k}</small><b>{v==null||v===""?"—":String(v)}</b></div>)}</div>}
+function Table({headers,rows,empty}:any){return <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:600,borderCollapse:"collapse"}}><thead><tr>{headers.map((x:string)=><th key={x} style={th}>{x}</th>)}</tr></thead><tbody>{rows.length?rows.map((r:any)=><tr key={r.id}>{r.cells.map((v:any,i:number)=><td key={i} style={td}>{v??"—"}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",color:"#64748b"}}>{empty||"No records found."}</td></tr>}</tbody></table></div>}
 export default function CustomerProfile(){
- const {customer:c,invoices,tickets}=useLoaderData<typeof loader>();
- const sections=[
-  ["Personal Information",[["Name",c.name],["Gender",c.gender],["Date of Birth",c.date_of_birth],["NID",c.nid_number],["Registration Form",c.registration_form_no],["Occupation",c.occupation],["Father",c.father_name],["Mother",c.mother_name],["Note",c.special_note]]],
-  ["Contact Information",[["Phone",c.phone],["Mobile",c.mobile_number],["Email",c.email],["District",c.district],["Upazila",c.upazila],["Present Address",c.present_address],["Permanent Address",c.permanent_address],["Latitude",c.latitude],["Longitude",c.longitude]]],
-  ["Network & Service",[["Zone",c.zone_name],["Sub Zone",c.sub_zone_name],["Box",c.box_name],["Server",c.server_name],["Protocol",c.protocol_type],["Connection",c.connection_type],["Username",c.username],["Client Code",c.client_code],["Device",c.device_type],["Device Serial",c.device_serial],["Fiber Code",c.fiber_code]]],
-  ["Billing",[["Package",c.package_name],["Monthly Bill",money(c.monthly_bill)],["Balance",money(c.balance)],["Billing Status",c.billing_status],["Client Status",c.status],["Billing Start",c.billing_start_month],["Expiry",c.expire_date]]]
- ];
- return <main style={{maxWidth:1100,margin:"0 auto",color:"#243448"}}>
-  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:18}}>
-   <div><Link to="/customers" style={{color:"#2563eb",fontSize:12}}>← Client List</Link><h1 style={{fontSize:24,margin:"8px 0 3px"}}>{c.name}</h1><div style={{fontSize:12,color:"#64748b"}}>Customer #{c.id} · {c.phone}</div></div>
-   <span style={{padding:"6px 12px",borderRadius:20,background:c.status==="active"?"#dcfce7":"#e2e8f0",color:c.status==="active"?"#166534":"#475569",fontSize:12}}>{c.status||"Unknown"}</span>
-  </div>
-  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(260px,1fr))",gap:14}}>
-   {sections.map(([title,items]:any)=><section key={title} style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:"14px 18px"}}><h2 style={{fontSize:15,margin:"0 0 8px"}}>{title}</h2><div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:"0 16px"}}>{items.map(([label,value]:any)=><Info key={label} label={label} value={value}/>)}</div></section>)}
-  </div>
-  <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:16,marginTop:15,overflowX:"auto"}}><h2 style={{fontSize:15,marginTop:0}}>Recent Invoices</h2><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:500}}><thead><tr>{["Invoice","Amount","Status","Issue Date","Due Date"].map(x=><th key={x} style={{textAlign:"left",padding:9,background:"#f8fafc"}}>{x}</th>)}</tr></thead><tbody>{invoices.map((i:any)=><tr key={i.id}>{[i.invoice_number,money(i.amount),i.status,i.issue_date,i.due_date].map((v:any,n)=><td key={n} style={{padding:9,borderBottom:"1px solid #edf1f5"}}>{v||"—"}</td>)}</tr>)}{!invoices.length&&<tr><td colSpan={5} style={{padding:14,color:"#64748b"}}>No invoices recorded.</td></tr>}</tbody></table></section>
-  <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:16,marginTop:15}}><h2 style={{fontSize:15,marginTop:0}}>Recent Support Tickets</h2>{tickets.length?tickets.map((t:any)=><div key={t.id} style={{padding:"9px 0",borderBottom:"1px solid #edf1f5",fontSize:13}}><strong>{t.ticket_number}</strong> · {t.subject} <span style={{color:"#64748b"}}>({t.status})</span></div>):<div style={{fontSize:13,color:"#64748b"}}>No support tickets recorded.</div>}</section>
-  <p style={{fontSize:11,color:"#64748b",marginTop:14}}>This is a read-only customer profile. Changes to financial balances and payment records must be made through verified billing workflows.</p>
- </main>;
+ const {customer:c,invoices,payments,tickets,usage,sessions}=useLoaderData<typeof loader>();
+ const [params,setParams]=useSearchParams();
+ const tabs=[["service","Service Information"],["network","Network & Product"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["usage","Usage & Sessions"],["messages","Message History"],["logs","Remarks & Change Log"]];
+ const active=params.get("tab")||"service";
+ const title=tabs.find(([k])=>k===active)?.[1]||"Service Information";
+ const setTab=(k:string)=>setParams(k==="service"?{}:{tab:k});
+ const info=(items:any)=><Info items={items}/>;
+ const section=(name:string,body:any)=><section style={{marginBottom:18}}><h2 className="cp-bar">{name}</h2>{body}</section>;
+ const invoiceRows=invoices.map((i:any)=>({id:i.id,cells:[i.invoice_number,money(i.amount),i.status,date(i.issue_date),date(i.due_date),date(i.paid_date)]}));
+ const paymentRows=payments.map((p:any)=>({id:p.id,cells:[date(p.payment_date),money(p.amount),p.payment_method,p.transaction_id,p.invoice_id]}));
+ const ticketRows=tickets.map((t:any)=>({id:t.id,cells:[t.ticket_number,t.subject,t.priority,t.status,date(t.created_at),date(t.updated_at)]}));
+ const usageRows=usage.map((u:any)=>({id:u.date,cells:[u.date,bytes(u.download_bytes),bytes(u.upload_bytes),bytes(u.total_bytes),u.peak_download_mbps,u.online_hours,u.ip_address]}));
+ const sessionRows=sessions.map((s:any,i:number)=>({id:i,cells:[date(s.session_start),date(s.session_end),s.duration_sec,bytes(s.download_bytes),bytes(s.upload_bytes),s.ip_address,s.status]}));
+ return <main className="customer-profile"><style>{`
+ .customer-profile{max-width:1280px;margin:auto;color:#243448;min-width:0}.cp-layout{display:grid;grid-template-columns:225px minmax(0,1fr);gap:15px;align-items:start}.cp-side,.cp-main{background:white;border:1px solid #dfe5eb;border-radius:9px;overflow:hidden}.cp-cover{height:70px;background:#21465e}.cp-avatar{width:92px;height:92px;border-radius:50%;border:5px solid white;background:#e3e9ee;color:#21465e;display:grid;place-items:center;font-size:30px;font-weight:800;margin:-43px auto 10px;position:relative}.cp-name{text-align:center;font-size:18px;margin:0 8px 12px}.cp-summary{padding:0 13px 14px}.cp-summary div{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #edf1f5;font-size:11px}.cp-summary b{text-align:right;overflow-wrap:anywhere}.cp-actions{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:12px}.cp-actions a{background:#21465e;color:white;text-align:center;padding:9px 4px;border-radius:5px;font-size:10px;font-weight:700}.cp-tabs{display:flex;flex-wrap:wrap;gap:0 17px;padding:12px 15px 0;border-bottom:1px solid #e5eaf0}.cp-tabs a{font-size:11px;color:#64748b;padding:9px 0;border-bottom:2px solid transparent}.cp-tabs a.active{color:#21465e;border-color:#159cc1;font-weight:800}.cp-content{padding:15px}.cp-bar{background:#21465e;color:white;border-radius:7px;padding:9px 12px;font-size:12px;margin:0 0 12px}.cp-info{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid #edf1f5}.cp-info>div{display:flex;justify-content:space-between;gap:10px;padding:11px;background:#f6f8fa;border-bottom:1px solid white;font-size:11px}.cp-info>div:nth-child(4n+2),.cp-info>div:nth-child(4n+3){background:#e9eef2}.cp-info small{color:#536273}.cp-info b{text-align:right;overflow-wrap:anywhere;font-weight:600}.cp-muted{font-size:11px;color:#64748b;line-height:1.5}
+ @media(max-width:760px){.cp-layout{grid-template-columns:1fr}.cp-side{display:grid;grid-template-columns:100px minmax(0,1fr);align-items:center}.cp-cover{display:none}.cp-avatar{width:72px;height:72px;margin:12px;font-size:24px}.cp-name{text-align:left;margin:0 0 8px}.cp-summary{padding:8px 12px}.cp-summary div{padding:5px 0}.cp-actions{grid-column:1/-1}.cp-content{padding:11px}.cp-tabs{gap:0 13px}}
+ @media(max-width:420px){.cp-info{grid-template-columns:1fr}.cp-side{grid-template-columns:82px minmax(0,1fr)}.cp-avatar{width:60px;height:60px;margin:10px;font-size:20px}}
+ `}</style>
+ <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",marginBottom:12}}><div><Link to="/customers" style={{fontSize:12,color:"#2563eb"}}>← Client List</Link><div className="cp-muted">Client &gt; Client List &gt; Profile</div></div><Link to={`/customers/${c.id}/edit`} style={{background:"#21465e",color:"white",padding:"9px 12px",borderRadius:6,fontSize:11}}>Update Information</Link></div>
+ <div className="cp-layout"><aside className="cp-side"><div className="cp-cover"/><div className="cp-avatar">{String(c.name||"C").trim().split(/\\s+/).slice(0,2).map((x:string)=>x[0]).join("").toUpperCase()}</div><div><h1 className="cp-name">{c.name}</h1><div className="cp-summary"><div><span>Customer Code</span><b>{c.client_code||"—"}</b></div><div><span>Client ID / PPPoE</span><b>{c.username||"—"}</b></div><div><span>Billing Status</span><b>{c.billing_status||"—"}</b></div><div><span>Client Status</span><b>{c.status||"—"}</b></div><div><span>Creation Date</span><b>{date(c.created_at)}</b></div><div className="cp-actions"><a href={`tel:${encodeURIComponent(c.phone||"")}`}>Call</a><a href={`sms:${encodeURIComponent(c.phone||"")}`}>Send SMS</a><Link to="/billing">Invoice Management</Link><Link to="/billing/list">Billing List</Link><Link to="/support">Support Tickets</Link><Link to="/customers">Client List</Link></div></div></div></aside>
+ <section className="cp-main"><nav className="cp-tabs">{tabs.map(([k,label])=><a key={k} href={k==="service"?"?":"?tab="+k} className={active===k?"active":""} onClick={e=>{e.preventDefault();setTab(k);}}>{label}</a>)}</nav><div className="cp-content">
+ {active==="service"&&<>{section("Internet Service Information",info([["Package",c.package_name],["Profile",c.client_profile],["Joining Date",date(c.connection_date)],["Client Type",c.client_type],["Billing Start Month",c.billing_start_month],["Username / IP",c.username],["Expire Date",c.expire_date],["Monthly Bill",money(c.monthly_bill)],["Balance Due",money(c.balance)],["Reference By",c.reference_by],["Connection Setup By",c.connected_by],["Assigned To Employees",c.assigned_to],["Server",c.server_name],["Protocol",c.protocol_type],["Connection Type",c.connection_type]]))}{section("Installation Charge Information",<p className="cp-muted">Installation-charge fields are not currently available in the customer database. No amounts are assumed.</p>)}</>}
+ {active==="network"&&<>{section("Network & Product Information",info([["Zone",c.zone_name],["Sub Zone",c.sub_zone_name],["Box",c.box_name],["Server",c.server_name],["Protocol",c.protocol_type],["Connection",c.connection_type],["Device Type",c.device_type],["Vendor",c.vendor],["Device Serial",c.device_serial],["Fiber Code",c.fiber_code],["Core Number",c.core_number],["Core Color",c.core_color],["Cable Requirement (m)",c.cable_requirement_m],["Latitude",c.latitude],["Longitude",c.longitude]]))}<p className="cp-muted">Live ONU / MikroTik status will appear after the router and OLT integrations are connected.</p></>}
+ {active==="personal"&&section("Personal Information",info([["Name",c.name],["Phone",c.phone],["Mobile",c.mobile_number],["Email",c.email],["Gender",c.gender],["Date of Birth",c.date_of_birth],["NID",c.nid_number],["Registration Form",c.registration_form_no],["Occupation",c.occupation],["Father",c.father_name],["Mother",c.mother_name],["District",c.district],["Upazila",c.upazila],["Present Address",c.present_address||c.address],["Permanent Address",c.permanent_address],["Road",c.road_number],["House",c.house_number],["Special Note",c.special_note]]))}
+ {active==="invoices"&&section("Generated & Updated Bill / Invoices",<Table headers={["Invoice","Amount","Status","Issue Date","Due Date","Paid Date"]} rows={invoiceRows}/>)}
+ {active==="payments"&&section("Received Bill History",<Table headers={["Date","Amount","Method","Transaction ID","Invoice ID"]} rows={paymentRows}/>)}
+ {active==="tickets"&&section("Complain History",<Table headers={["Ticket","Subject","Priority","Status","Created","Updated"]} rows={ticketRows}/>)}
+ {active==="usage"&&<>{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration (sec)","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
+ {active==="messages"&&section("Message History",<p className="cp-muted">SMS delivery history is not yet connected to a customer-specific message log. This section is reserved for the verified SMS log integration.</p>)}
+ {active==="logs"&&section("Remarks & Customer Change Log",<><p className="cp-muted">A customer audit-log table is not yet present in the current database. No historical changes are fabricated.</p>{info([["Last Updated",date(c.updated_at)],["Created",date(c.created_at)],["Special Note",c.special_note]])}</>)}
+ </div></section></div></main>;
 }
