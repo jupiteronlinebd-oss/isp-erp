@@ -1,5 +1,5 @@
 import { Form, Link, redirect, useLoaderData, useActionData } from "react-router";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer } from "../lib/db";
 
@@ -55,6 +55,70 @@ function Section({title,subtitle,children}:any) {
   </section>;
 }
 
+function CustomerMapPicker() {
+  const mapElement = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<any>(null);
+  const markerRef = useRef<any>(null);
+  const [latitude, setLatitude] = useState("");
+  const [longitude, setLongitude] = useState("");
+  const [status, setStatus] = useState("ম্যাপে গ্রাহকের অবস্থানে ক্লিক করে Pin বসান");
+  useEffect(() => {
+    let cancelled = false;
+    const w = window as any;
+    const loadMap = async () => {
+      if (!document.getElementById("leaflet-css")) {
+        const link = document.createElement("link"); link.id = "leaflet-css"; link.rel = "stylesheet";
+        link.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"; document.head.appendChild(link);
+      }
+      const ensureScript = () => new Promise<void>((resolve, reject) => {
+        if (w.L) return resolve();
+        const existing = document.getElementById("leaflet-js") as HTMLScriptElement | null;
+        if (existing) { existing.addEventListener("load", () => resolve(), { once:true }); existing.addEventListener("error", () => reject(), { once:true }); return; }
+        const script = document.createElement("script"); script.id = "leaflet-js"; script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+        script.onload = () => resolve(); script.onerror = () => reject(); document.body.appendChild(script);
+      });
+      try {
+        await ensureScript();
+        if (cancelled || !mapElement.current || mapRef.current) return;
+        const map = w.L.map(mapElement.current).setView([23.8103, 90.4125], 12);
+        mapRef.current = map;
+        w.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom:19, attribution:"&copy; OpenStreetMap contributors" }).addTo(map);
+        const placePin = (lat:number, lng:number) => {
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+          if (!markerRef.current) markerRef.current = w.L.marker([lat,lng], {draggable:true}).addTo(map);
+          else markerRef.current.setLatLng([lat,lng]);
+          markerRef.current.off("dragend");
+          markerRef.current.on("dragend", () => { const p=markerRef.current.getLatLng(); setLatitude(p.lat.toFixed(6)); setLongitude(p.lng.toFixed(6)); setStatus("অবস্থান নির্বাচন করা হয়েছে"); });
+          setLatitude(lat.toFixed(6)); setLongitude(lng.toFixed(6)); setStatus("অবস্থান নির্বাচন করা হয়েছে");
+        };
+        map.on("click", (e:any) => placePin(e.latlng.lat,e.latlng.lng));
+        (map as any).__placePin = placePin;
+        setTimeout(() => map.invalidateSize(), 100);
+      } catch { if (!cancelled) setStatus("ম্যাপ লোড হয়নি। ইন্টারনেট সংযোগ পরীক্ষা করুন।"); }
+    };
+    loadMap();
+    return () => { cancelled = true; if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; markerRef.current = null; } };
+  }, []);
+  const useMyLocation = () => {
+    if (!navigator.geolocation) { setStatus("এই ডিভাইসে GPS পাওয়া যাচ্ছে না"); return; }
+    setStatus("GPS অবস্থান নেওয়া হচ্ছে…");
+    navigator.geolocation.getCurrentPosition(pos => {
+      const lat=pos.coords.latitude, lng=pos.coords.longitude;
+      const map=mapRef.current; if (map) { map.setView([lat,lng],18); map.__placePin(lat,lng); }
+    }, () => setStatus("GPS অনুমতি পাওয়া যায়নি। ম্যাপে ক্লিক করে Pin বসান।"), {enableHighAccuracy:true,timeout:15000});
+  };
+  return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+      <strong style={{fontSize:12,color:"#334155"}}>Customer Real Location Map</strong>
+      <button type="button" onClick={useMyLocation} style={{border:"1px solid #cbd5e1",borderRadius:8,padding:"8px 12px",background:"#fff",color:"#21465e",fontSize:12}}>◎ Use Current GPS Location</button>
+    </div>
+    <div ref={mapElement} style={{height:320,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
+    <div style={{fontSize:12,color:"#475569"}}>{status}{latitude && longitude ? " · "+latitude+", "+longitude : ""}</div>
+    <input type="hidden" name="latitude" value={latitude}/>
+    <input type="hidden" name="longitude" value={longitude}/>
+  </div>;
+}
+
 export default function NewCustomerPage() {
   const { packages,zones,subZones,boxes } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
@@ -92,14 +156,13 @@ export default function NewCustomerPage() {
         <Field label="NID Photo (JPG/PNG/WebP, max 5 MB)" name="nid_photo" type="file"/>
       </Section>
       <Section title="Contact Information" subtitle="Phone, address and contact details">
-        <Field label="Map Latitude" name="latitude" type="number"/>
+        <CustomerMapPicker/>
         <Field label="Mobile Number" name="mobile_number"/>
         <Field label="Phone Number" name="phone" required/>
         <Field label="District" name="district"/>
         <Field label="Upazila / Thana" name="upazila"/>
         <Field label="Road Number" name="road_number"/>
         <Field label="House Number" name="house_number"/>
-        <Field label="Map Longitude" name="longitude" type="number"/>
         <Field label="Email Address" name="email" type="email"/>
         <Field label="Facebook URL" name="facebook_url"/>
         <Field label="LinkedIn URL" name="linkedin_url"/>
