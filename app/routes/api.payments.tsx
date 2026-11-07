@@ -68,7 +68,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const method = typeof input.payment_method === "string" ? input.payment_method.trim().toLowerCase() : "";
   const reference = typeof input.reference === "string" ? input.reference.trim().slice(0,100) : "";
   const notes = typeof input.notes === "string" ? input.notes.trim().slice(0,500) : "";
-  if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) return Response.json({success:false,error:"Select a valid invoice"},{status:400});
+  const customerCode = typeof input.customer_code === "string" ? input.customer_code.trim().slice(0,80) : "";
+  const payerName = typeof input.payer_name === "string" ? input.payer_name.trim().slice(0,120) : "";
+  const payerPhone = typeof input.payer_phone === "string" ? input.payer_phone.trim().slice(0,30) : "";
+  if (!customerCode) return Response.json({success:false,error:"Customer Code is required. PPPoE Username is not accepted as a substitute."},{status:400});
   if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000) return Response.json({success:false,error:"Enter a valid payment amount"},{status:400});
   if (!METHODS.has(method)) return Response.json({success:false,error:"Select a valid payment method"},{status:400});
   if (reference && !/^[A-Za-z0-9._/-]{3,100}$/.test(reference)) return Response.json({success:false,error:"Reference must be 3-100 letters, numbers or . _ / -"},{status:400});
@@ -77,10 +80,39 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const session = await getStaffSession(env, request);
   if (!session || !hasPermission(session, "payments.create")) return Response.json({success:false,error:"Payment entry permission required"},{status:403});
   const db = env.DB;
-  const invoice = await db.prepare("SELECT id,customer_id,amount,status FROM invoices WHERE id=?").bind(invoiceId)
+  const customer = await db.prepare("SELECT id,client_code FROM customers WHERE lower(trim(client_code))=lower(trim(?)) AND archived_at IS NULL LIMIT 1").bind(customerCode)
+    .first<{id:number;client_code:string}>();
+  if (!customer) {
+    if (reference) {
+      const exists = await db.prepare("SELECT id FROM payment_reference_registry WHERE normalized_reference=lower(trim(?))").bind(reference).first();
+      if (exists) return Response.json({success:false,error:"This transaction reference has already been recorded"},{status:409});
+    }
+    const receipt = "UNM-"+crypto.randomUUID().slice(0,12).toUpperCase();
+    try {
+      await db.batch([
+        db.prepare("INSERT INTO unmatched_payments(receipt_number,entered_customer_code,payer_name,payer_phone,amount,payment_method,transaction_reference,notes,created_by) VALUES(?,?,?,?,?,?,?,?,?)")
+          .bind(receipt,customerCode,payerName||null,payerPhone||null,amount,method,reference||null,notes||null,session.staffId),
+        ...(reference?[db.prepare("INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(lower(trim(?)),'unmatched_payment',?)").bind(reference,receipt)]:[]),
+        db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+          .bind(session.staffId,"payment.unmatched.created","payments","unmatched_payment",receipt,JSON.stringify({customer_code:customerCode,amount,method,reference,payer_name:payerName,payer_phone:payerPhone}))
+      ]);
+    } catch(error) {
+      const message=error instanceof Error?error.message:"";
+      return Response.json({success:false,error:/unique|constraint/i.test(message)?"This transaction reference has already been recorded":"Unmatched payment could not be saved"},{status:/unique|constraint/i.test(message)?409:500});
+    }
+    return Response.json({success:true,unmatched:true,message:"Customer Code not found. Payment safely saved as Unmatched; no invoice was settled.",receipt_id:receipt,remaining:null},{status:201,headers:{"Cache-Control":"no-store"}});
+  }
+
+  if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) return Response.json({success:false,error:"Select an invoice belonging to the Customer Code"},{status:400});
+  const invoice = await db.prepare("SELECT id,customer_id,amount,status FROM invoices WHERE id=? AND archived_at IS NULL").bind(invoiceId)
     .first<{id:number;customer_id:number;amount:number;status:string}>();
   if (!invoice) return Response.json({success:false,error:"Invoice not found"},{status:404});
+  if (Number(invoice.customer_id)!==Number(customer.id)) return Response.json({success:false,error:"Selected invoice does not belong to the entered Customer Code"},{status:409});
   if (invoice.status === "cancelled") return Response.json({success:false,error:"Cancelled invoices cannot receive payments"},{status:409});
+  if (reference) {
+    const exists = await db.prepare("SELECT id FROM payment_reference_registry WHERE normalized_reference=lower(trim(?))").bind(reference).first();
+    if (exists) return Response.json({success:false,error:"This transaction reference has already been recorded"},{status:409});
+  }
   const paid = await db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE invoice_id=? AND payment_status IN ('completed','pending')").bind(invoiceId).first<{total:number}>();
   const remaining = Math.max(0, Number(invoice.amount) - Number(paid?.total || 0));
   if (amount > remaining + 0.00001) return Response.json({success:false,error:"Payment exceeds outstanding invoice balance",remaining},{status:409});
@@ -88,13 +120,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const paymentId = crypto.randomUUID();
   try {
     await db.batch([
-      db.prepare(`INSERT INTO payments (invoice_id,customer_id,amount,payment_method,transaction_id,reference,notes,payment_status,received_by)
-        VALUES (?,?,?,?,?,?,?,'pending',?)`).bind(invoiceId,invoice.customer_id,amount,method,paymentId,reference || null,notes || null,session.staffId),
-      db.prepare(`UPDATE invoices SET status=CASE
-        WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed' AND invoice_id=?) >= amount THEN 'paid'
-        ELSE CASE WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed' AND invoice_id=?)>0 THEN 'partial' ELSE 'unpaid' END END,
-        paid_date=CASE WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed' AND invoice_id=?) >= amount THEN datetime('now') ELSE paid_date END,
-        payment_method=? WHERE id=?`).bind(invoiceId,invoiceId,invoiceId,method,invoiceId)
+      db.prepare("INSERT INTO payments (invoice_id,customer_id,amount,payment_method,transaction_id,reference,notes,payment_status,received_by,entered_customer_code,payer_name,payer_phone) VALUES (?,?,?,?,?,?,?,'pending',?,?,?,?)")
+        .bind(invoiceId,customer.id,amount,method,paymentId,reference||null,notes||null,session.staffId,customerCode,payerName||null,payerPhone||null),
+      ...(reference?[db.prepare("INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(lower(trim(?)),'payment',?)").bind(reference,paymentId)]:[]),
+      db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+        .bind(session.staffId,"payment.created","payments","payment",paymentId,JSON.stringify({customer_id:customer.id,customer_code:customerCode,invoice_id:invoiceId,amount,method,reference,payer_name:payerName,payer_phone:payerPhone}))
     ]);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Payment could not be recorded";
