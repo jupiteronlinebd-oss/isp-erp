@@ -1,5 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getInvoices } from "../lib/db";
+import { sendSms } from "../lib/sms";
 
 /**
  * Admin-only invoice list/create API.
@@ -54,8 +55,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   const env = context.cloudflare.env as Env;
-  const customer = await env.DB.prepare("SELECT id FROM customers WHERE id = ?")
-    .bind(customerId).first();
+  const customer = await env.DB.prepare("SELECT id,name,phone,email FROM customers WHERE id = ?")
+    .bind(customerId).first<{id:number;name:string;phone:string;email:string|null}>();
   if (!customer) {
     return Response.json({ success: false, message: "Customer not found" }, { status: 404 });
   }
@@ -71,8 +72,26 @@ export async function action({ context, request }: ActionFunctionArgs) {
     VALUES (?, ?, ?, ?, 'unpaid', ?, ?)
   `).bind(invoiceNumber, customerId, packageId, amount, dueDate || null, notes || null).run();
 
+  const invoiceId = Number(result.meta?.last_row_id || 0);
+  const tokenBytes = crypto.getRandomValues(new Uint8Array(32));
+  const accessToken = Array.from(tokenBytes, b => b.toString(16).padStart(2, "0")).join("");
+  const tokenDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(accessToken));
+  const tokenHash = Array.from(new Uint8Array(tokenDigest), b => b.toString(16).padStart(2, "0")).join("");
+  await env.DB.prepare("UPDATE invoices SET access_token_hash=?, access_expires_at=datetime('now','+90 days') WHERE id=?")
+    .bind(tokenHash, invoiceId).run();
+
+  const invoiceUrl = new URL("/invoice/view/" + accessToken, request.url).toString();
+  const smsMessage = `JupiterBD: Invoice ${invoiceNumber} for BDT ${amount.toFixed(2)} is generated. Due: ${dueDate || "Please check invoice"}. View/download: ${invoiceUrl}`;
+  const smsResult = customer.phone ? await sendSms(env.DB, customer.phone, smsMessage) : {success:false,error:"Customer phone missing"};
+  await env.DB.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
+    .bind(invoiceId,"sms",customer.phone||"missing",smsResult.success?"sent":(smsResult.error==="SMS gateway not configured"?"not_configured":"failed"),smsResult.error||null).run();
+  if(customer.email) {
+    await env.DB.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
+      .bind(invoiceId,"email",customer.email,"not_configured","Email provider is not configured; invoice email was not sent.").run();
+  }
+
   return Response.json(
-    { success: true, message: "Invoice created", invoice_number: invoiceNumber, meta: result.meta },
+    { success: true, message: "Invoice created", invoice_number: invoiceNumber, invoice_url: invoiceUrl, sms_sent: smsResult.success, email_status: customer.email ? "not_configured" : "no_customer_email", meta: result.meta },
     { status: 201, headers: { "Cache-Control": "no-store" } }
   );
 }
