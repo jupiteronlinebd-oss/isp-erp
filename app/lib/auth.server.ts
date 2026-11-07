@@ -2,7 +2,7 @@ export type AuthEnv = { DB:D1Database; CACHE:KVNamespace; ADMIN_SETUP_TOKEN?:str
 export type StaffSession = { staffId:number; name:string; email:string; role:string; permissions:string[] };
 export type AdminSession = StaffSession;
 export const SESSION_TTL_SECONDS=300;
-export const REMEMBER_SESSION_TTL_SECONDS=300;
+export const REMEMBER_SESSION_TTL_SECONDS=30*24*60*60;
 const PASSWORD_ITERATIONS=100_000;
 function bytesToHex(bytes:Uint8Array):string{return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");}
 function hexToBytes(value:string):Uint8Array{if(!/^(?:[0-9a-f]{2})+$/i.test(value))throw new Error("Invalid encoded value");const bytes=new Uint8Array(value.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(value.slice(i*2,i*2+2),16);return bytes;}
@@ -13,7 +13,7 @@ export async function digestHex(value:string):Promise<string>{return bytesToHex(
 export async function hashPassword(password:string):Promise<{passwordHash:string;passwordSalt:string;iterations:number}>{const salt=crypto.getRandomValues(new Uint8Array(16));const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),{name:"PBKDF2"},false,["deriveBits"]);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations:PASSWORD_ITERATIONS},key,256);return{passwordHash:bytesToHex(new Uint8Array(bits)),passwordSalt:bytesToHex(salt),iterations:PASSWORD_ITERATIONS};}
 export async function verifyPassword(password:string,expectedHash:string,saltHex:string,iterationsValue:number):Promise<boolean>{try{const iterations=Number(iterationsValue);if(iterations!==PASSWORD_ITERATIONS||!/^[0-9a-f]{64}$/i.test(expectedHash)||!/^[0-9a-f]{32}$/i.test(saltHex))return false;const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),{name:"PBKDF2"},false,["deriveBits"]);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:hexToBytes(saltHex),iterations},key,256);return constantTimeEqual(bytesToHex(new Uint8Array(bits)),expectedHash);}catch{return false;}}
 function readSessionToken(request:Request):string|null{const cookie=request.headers.get("Cookie")||"";const entry=cookie.split(";").map(p=>p.trim()).find(p=>p.startsWith("jupiter_session="));const token=entry?.slice("jupiter_session=".length);return token&&/^[0-9a-f]{64}$/i.test(token)?token:null;}
-export function sessionCookie(token:string,rememberMe=false):string{return "jupiter_session="+token+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+(rememberMe?REMEMBER_SESSION_TTL_SECONDS*100:SESSION_TTL_SECONDS)+";"}
+export function sessionCookie(token:string,rememberMe=false):string{return "jupiter_session="+token+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+(rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS)+";"}
 export function expiredSessionCookie():string{return "jupiter_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0";}
 export async function createAdminSession(env:AuthEnv,staffId:number,_rememberMe=false):Promise<string>{const token=bytesToHex(crypto.getRandomValues(new Uint8Array(32)));await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId,createdAt:Date.now()}),{expirationTtl:SESSION_TTL_SECONDS});return token;}
 export const createStaffSession=createAdminSession;
