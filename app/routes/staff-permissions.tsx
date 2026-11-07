@@ -22,7 +22,7 @@ function permissionForLevel(action:string,level:AccessLevel) {
   const name=action.toLowerCase();
   const read=/(view|read|list|search|history|report|export|dashboard|status)/.test(name);
   if(level==="read") return read;
-  return read || /(create|add|update|edit|assign|manage|configure|upload|record|collect|receive|issue|reply|respond|resolve|close|process)/.test(name);
+  return read || /(create|add|update|edit|upload|record|collect|receive|issue|reply|respond|resolve|close)/.test(name);
 }
 
 export default function StaffPermissionsPage() {
