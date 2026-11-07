@@ -1,22 +1,27 @@
 import { useState, type FormEvent } from "react";
 export default function ClientLoginPage() {
-  const [busy,setBusy]=useState(false);
-  const [error,setError]=useState("");
+  const [busy,setBusy]=useState(false); const [error,setError]=useState("");
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError("");
     const form=new FormData(event.currentTarget);
-    try {
-      const response=await fetch("/api/client/login",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({customerCode:String(form.get("customerCode")||""),password:String(form.get("password")||"")})});
-      const result=await response.json() as {success?:boolean;error?:string};
-      if(!response.ok||!result.success){setError(result.error||"Login failed");return;}
-      window.location.assign("/client");
-    } catch { setError("Server connection failed. Please try again."); }
-    finally { setBusy(false); }
+    if (!navigator.geolocation) { setBusy(false); setError("এই ব্রাউজারে Location Verification নেই। GPS সমর্থিত ব্রাউজার ব্যবহার করুন।"); return; }
+    navigator.geolocation.getCurrentPosition(async position => {
+      try {
+        const response=await fetch("/api/client/login",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({customerCode:String(form.get("customerCode")||""),password:String(form.get("password")||""),latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy})});
+        const result=await response.json() as {success?:boolean;error?:string};
+        if(!response.ok||!result.success){setError(result.error||"Login failed");return;}
+        window.location.assign("/client");
+      } catch { setError("Server connection failed. Please try again."); }
+      finally { setBusy(false); }
+    }, locationError => {
+      setBusy(false);
+      setError(locationError.code===1?"Login করতে Location Permission Allow করতে হবে।":locationError.code===2?"GPS Location পাওয়া যায়নি। Device Location চালু করে আবার চেষ্টা করুন।":"Location Verification-এর সময় শেষ হয়েছে। আবার চেষ্টা করুন।");
+    }, {enableHighAccuracy:true,maximumAge:0,timeout:15000});
   }
   return <main style={{minHeight:"100vh",display:"grid",placeItems:"center",padding:20,background:"#f1f5f9"}}>
     <form onSubmit={submit} style={{width:"min(100%,420px)",background:"#fff",padding:28,borderRadius:12,boxShadow:"0 10px 35px #0f172a12"}}>
       <h1 style={{fontSize:24,color:"#21465e",margin:"0 0 8px"}}>JupiterBD Customer Portal</h1>
-      <p style={{fontSize:13,color:"#64748b",marginBottom:22}}>Sign in with your Customer Code and password.</p>
+      <p style={{fontSize:13,color:"#64748b",marginBottom:22}}>Customer Code ও password দিয়ে প্রবেশ করুন। Login-এর জন্য Location Permission প্রয়োজন।</p>
       {error&&<p role="alert" style={{color:"#b91c1c",fontSize:13}}>{error}</p>}
       <label style={{display:"block",fontSize:13,fontWeight:700,marginBottom:6}}>Customer Code</label>
       <input name="customerCode" required maxLength={40} autoComplete="username" style={{width:"100%",padding:12,border:"1px solid #cbd5e1",borderRadius:6,marginBottom:16}}/>
