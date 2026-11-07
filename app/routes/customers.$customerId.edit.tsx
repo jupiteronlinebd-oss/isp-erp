@@ -209,6 +209,11 @@ function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
         map.on("click", (e:any) => placePin(e.latlng.lat,e.latlng.lng));
         if (hasLocation) placePin(Number(latitude), Number(longitude));
         (map as any).__placePin = placePin;
+        const initialLat = Number(initialLatitude), initialLng = Number(initialLongitude);
+        if (initialLatitude != null && initialLongitude != null && Number.isFinite(initialLat) && Number.isFinite(initialLng) && initialLat >= -90 && initialLat <= 90 && initialLng >= -180 && initialLng <= 180) {
+          map.setView([initialLat, initialLng], 16);
+          placePin(initialLat, initialLng);
+        }
         setTimeout(() => map.invalidateSize(), 100);
 
       } catch { if (!cancelled) setStatus("ম্যাপ লোড হয়নি। ইন্টারনেট সংযোগ পরীক্ষা করুন।"); }
