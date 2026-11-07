@@ -1,7 +1,7 @@
 import { createRequestHandler } from "react-router";
 import { runAutoCleanup } from "../app/lib/cleanup";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
-import { getAdminSession, isSameOrigin, type AuthEnv } from "../app/lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../app/lib/auth.server";
 
 const requestHandler = createRequestHandler(
   () => import("virtual:react-router/server-build"),
@@ -15,11 +15,30 @@ function securityHeaders(response: Response): Response {
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   headers.set("Cache-Control", "no-store");
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+function requiredPermission(path: string, method: string): string | null {
+  if (path === "/" || path === "/api/dashboard") return "dashboard.view";
+  if (path.startsWith("/customers") || path === "/api/customers") {
+    if (path === "/api/customers" && method !== "GET" && method !== "HEAD") return "customers.create";
+    return "customers.view";
+  }
+  if (path.startsWith("/billing") || path === "/api/invoices") {
+    if (path === "/api/invoices" && method !== "GET" && method !== "HEAD") return "billing.create_invoice";
+    return "billing.view";
+  }
+  if (path === "/api/payments") {
+    if (method === "GET" || method === "HEAD") return "payments.view";
+    return "payments.create";
+  }
+  if (path === "/network" || path.startsWith("/network/") || path.startsWith("/api/network-") ||
+      path.startsWith("/api/map-devices") || path.startsWith("/api/map-fiber") ||
+      path.startsWith("/api/map-coverage") || path.startsWith("/api/map-customers") ||
+      path.startsWith("/api/olt-")) return "network.view";
+  if (path.startsWith("/configuration")) return "roles.manage";
+  // Fail closed: routes without an explicit permission mapping remain administrator-only.
+  return null;
 }
 
 export default {
@@ -29,35 +48,33 @@ export default {
     const isPublicInvoice = url.pathname.startsWith("/invoice/view/");
 
     if (!publicPaths.has(url.pathname) && !isPublicInvoice) {
-      const session = await getAdminSession(env as AuthEnv, request);
+      const session = await getStaffSession(env as AuthEnv, request);
       if (!session) {
         if (url.pathname.startsWith("/api/")) {
-          return securityHeaders(Response.json(
-            { success: false, error: "Authentication required" },
-            { status: 401 }
-          ));
+          return securityHeaders(Response.json({ success: false, error: "Authentication required" }, { status: 401 }));
         }
         return securityHeaders(Response.redirect(new URL("/login", request.url), 302));
       }
-
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
+        return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
+      }
+      const permission = requiredPermission(url.pathname, request.method);
+      if (permission && !hasPermission(session, permission)) {
         return securityHeaders(Response.json(
-          { success: false, error: "Cross-origin request blocked" },
+          { success: false, error: "You do not have permission to perform this action", required_permission: permission },
           { status: 403 }
         ));
       }
+      if (!permission && session.role !== "admin" && session.role !== "super_admin") {
+        return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
+      }
     }
 
-    const response = await requestHandler(request, {
-      cloudflare: { env, ctx },
-    });
+    const response = await requestHandler(request, { cloudflare: { env, ctx } });
     return securityHeaders(response);
   },
 
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    await Promise.all([
-      runAutoCleanup(env.DB),
-      runAutoSuspend(env.DB),
-    ]);
+    await Promise.all([runAutoCleanup(env.DB), runAutoSuspend(env.DB)]);
   },
 } satisfies ExportedHandler<Env>;
