@@ -3,6 +3,7 @@ import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getDashboardStats } from "./lib/db";
 import { getStaffSession, type AuthEnv } from "./lib/auth.server";
 import { useEffect, useState } from "react";
+import { translateText } from "./locales";
 
 export const meta: MetaFunction = () => [
   { title: "JupiterBD | ISP Management" },
@@ -147,39 +148,7 @@ export default function App() {
     window.dispatchEvent(new Event("jupiter-language-change"));
   }, [uiLanguage]);
   const toggleUiLanguage = () => setUiLanguage(current => current === "bn" ? "en" : "bn");
-  const t = (value: string) => {
-    if (uiLanguage === "en") return value;
-    const dictionary: Record<string,string> = {
-      "MAIN MENU":"প্রধান মেনু","Dashboard":"ড্যাশবোর্ড","Client & Billing":"ক্লায়েন্ট ও বিলিং",
-      "New Request":"নতুন আবেদন","Add New Client":"নতুন ক্লায়েন্ট যোগ","Client List":"ক্লায়েন্ট তালিকা",
-      "Left Client":"সেবা ত্যাগকারী ক্লায়েন্ট","Scheduler":"সময়সূচি","Change Request":"পরিবর্তনের আবেদন",
-      "Portal Manage":"পোর্টাল ব্যবস্থাপনা","Billing List":"বিলিং তালিকা","Invoice Management":"ইনভয়েস ব্যবস্থাপনা",
-      "Daily Bill Collection":"দৈনিক বিল আদায়","Payment Approvals":"পেমেন্ট অনুমোদন","Account Transfers":"হিসাব স্থানান্তর",
-      "Finance Ledger & Archive":"ফাইন্যান্স লেজার ও আর্কাইভ","DEMO Branch / POP Finance":"ডেমো শাখা / POP ফাইন্যান্স",
-      "HR & Payroll":"এইচআর ও বেতন","Leave Management":"ছুটি ব্যবস্থাপনা","Events & Holidays":"ইভেন্ট ও ছুটি",
-      "Affiliation":"অধিভুক্তি","Network":"নেটওয়ার্ক","Network Diagram":"নেটওয়ার্ক ডায়াগ্রাম",
-      "OLT Management":"OLT ব্যবস্থাপনা","Mikrotik Server":"MikroTik সার্ভার","Branch Management":"শাখা ব্যবস্থাপনা",
-      "POP":"POP","POP Package":"POP প্যাকেজ","POP Tariff Config":"POP ট্যারিফ কনফিগারেশন","Add POP":"POP যোগ করুন",
-      "POP List":"POP তালিকা","POP Funding":"POP ফান্ডিং","Client PGW Payments":"ক্লায়েন্ট PGW পেমেন্ট",
-      "PGW Transaction Settlement":"PGW লেনদেন নিষ্পত্তি","POP Notice":"POP নোটিশ","Support & Ticketing":"সাপোর্ট ও টিকিট",
-      "Task Management":"কাজ ব্যবস্থাপনা","Bandwidth Management":"ব্যান্ডউইথ ব্যবস্থাপনা","Bandwidth Buy":"ব্যান্ডউইথ ক্রয়",
-      "Bandwidth Sale":"ব্যান্ডউইথ বিক্রয়","Inventory":"ইনভেন্টরি","Inventory Overview":"ইনভেন্টরি সারসংক্ষেপ",
-      "Purchase":"ক্রয়","Assets":"সম্পদ","Sales & Service":"বিক্রয় ও সেবা","Accounting":"হিসাবরক্ষণ",
-      "Accounting Overview":"হিসাবরক্ষণ সারসংক্ষেপ","Income":"আয়","Expense":"ব্যয়","Daily Account":"দৈনিক হিসাব",
-      "Report":"রিপোর্ট","Settings":"সেটিংস","General Settings":"সাধারণ সেটিংস","Configuration":"কনফিগারেশন",
-      "SMS Service":"SMS সেবা","Staff & Permissions":"স্টাফ ও অনুমতি","Security Activity":"নিরাপত্তা কার্যক্রম",
-      "Tutorials":"টিউটোরিয়াল","JOS AI":"JOS AI","JOS AI CONTROL":"JOS AI নিয়ন্ত্রণ",
-      "Jos AI Assistant":"Jos AI সহকারী","Jos AI Activity & Logs":"Jos AI কার্যক্রম ও লগ",
-      "Search Customer":"ক্লায়েন্ট খুঁজুন","Searching customers…":"ক্লায়েন্ট খোঁজা হচ্ছে…",
-      "Search unavailable. Press Enter to open the customer list.":"সার্চ করা যাচ্ছে না। Enter চাপলে ক্লায়েন্ট তালিকা খুলবে।",
-      "See all matching customers":"মিল পাওয়া সব ক্লায়েন্ট দেখুন","No matching customers":"কোনো ক্লায়েন্ট পাওয়া যায়নি",
-      "You have an unpaid invoice":"আপনার একটি বকেয়া ইনভয়েস আছে","ⓘ Please Click for Details":"ⓘ বিস্তারিত দেখতে ক্লিক করুন",
-      "Next Bill.Date:":"পরবর্তী বিলের তারিখ:","Open Support Ticket":"সাপোর্ট টিকিট খুলুন",
-      "Online Client Monitoring":"অনলাইন ক্লায়েন্ট মনিটরিং","Logout":"লগআউট",
-      "JupiterBD ISP ERP · Control Center":"JupiterBD ISP ERP · নিয়ন্ত্রণ কেন্দ্র"
-    };
-    return dictionary[value] || value;
-  };
+  const t = (value: string) => translateText(value, uiLanguage);
     useEffect(() => { setSidebarOpen(false); setCustomerQuery(""); setCustomerMatches([]); }, [location.pathname]);
   useEffect(() => {
     if (["/login", "/forgot-password", "/client/login"].includes(location.pathname)) return;
