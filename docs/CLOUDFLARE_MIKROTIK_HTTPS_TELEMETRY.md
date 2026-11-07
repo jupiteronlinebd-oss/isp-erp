@@ -32,7 +32,7 @@ Create a script named `jupiterbd-telemetry-heartbeat`:
 :if ([:len $d] != 10) do={ :error "Unexpected date format; heartbeat not sent" }
 :local stamp ($d . "T" . $t . "+06:00")
 :local eventId ($d . "T" . $t)
-:local payload ("{\\"event_id\\":\\"" . $eventId . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")
+:local payload ("{\"event_id\":\"" . $eventId . "\",\"event_type\":\"heartbeat\",\"timestamp\":\"" . $stamp . "\"}")
 /tool fetch url=$endpoint http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes keep-result=no
 ```
 
@@ -68,7 +68,7 @@ Create a script named `jupiterbd-telemetry-heartbeat`:
 :local isoDate ($year . "-" . $mm . "-" . $day)
 :local stamp ($isoDate . "T" . $t . "+06:00")
 :local eventId ($isoDate . "T" . $t)
-:local payload ("{\\"event_id\\":\\"" . $eventId . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")
+:local payload ("{\"event_id\":\"" . $eventId . "\",\"event_type\":\"heartbeat\",\"timestamp\":\"" . $stamp . "\"}")
 /tool fetch url=$endpoint http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes keep-result=no
 ```
 
