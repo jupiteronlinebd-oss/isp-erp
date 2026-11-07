@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import { useEffect, useState } from "react";
 import { redirect, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
@@ -10,7 +11,8 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   return {customer:{name:session.name,customerCode:session.clientCode}};
 }
 export default function ClientPortalPage() {
-  const {customer}=useLoaderData<typeof loader>();
+    const { t } = useUiLanguage();
+const {customer}=useLoaderData<typeof loader>();
   const [busy,setBusy]=useState(false);
   const [nid,setNid]=useState("Loading…");
   const [nidAvailable,setNidAvailable]=useState(false);
@@ -63,7 +65,7 @@ export default function ClientPortalPage() {
   }
   return <main style={{maxWidth:900,margin:"40px auto",padding:20,color:"#243448"}}>
     <header style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",flexWrap:"wrap"}}>
-      <div><h1 style={{fontSize:24,margin:0}}>Customer Portal</h1><p style={{color:"#64748b"}}>Welcome, {customer.name}</p></div>
+      <div><h1 style={{fontSize:24,margin:0}}>{t("Customer Portal")}</h1><p style={{color:"#64748b"}}>Welcome, {customer.name}</p></div>
       <button onClick={logout} disabled={busy} style={{padding:"9px 14px",border:0,borderRadius:6,background:"#21465e",color:"#fff"}}>{busy?"Please wait…":"Logout"}</button>
     </header>
     <section style={{marginTop:16,padding:20,border:"1px solid #dbe7ef",borderRadius:10}}><h2 style={{fontSize:16,marginTop:0}}>Jos AI সহায়তা</h2><p style={{fontSize:13,color:"#64748b"}}>বিল ও Customer Portal ব্যবহারের সাধারণ নিয়ম জানতে Jos AI-কে প্রশ্ন করুন।</p><a href="/client/jos-ai" style={{display:"inline-block",padding:"9px 14px",borderRadius:7,background:"#21465e",color:"#fff"}}>Jos AI খুলুন</a></section>
@@ -74,18 +76,18 @@ export default function ClientPortalPage() {
       {locationStatus&&<p role="status" style={{fontSize:13,color:"#475569",marginBottom:0}}>{locationStatus}</p>}
     </section>
     <section style={{marginTop:24,padding:20,border:"1px solid #e2e8f0",borderRadius:10}}>
-      <h2 style={{fontSize:16,marginTop:0}}>Account</h2>
+      <h2 style={{fontSize:16,marginTop:0}}>{t("Account")}</h2>
       <p>Customer Code: <strong>{customer.customerCode}</strong></p>
     </section>
     <section style={{marginTop:16,padding:20,border:"1px solid #e2e8f0",borderRadius:10}}>
-      <h2 style={{fontSize:16,marginTop:0}}>My National ID (NID)</h2>
+      <h2 style={{fontSize:16,marginTop:0}}>{t("My National ID (NID)")}</h2>
       <p style={{fontSize:13,color:"#64748b"}}>Only the NID attached to your authenticated customer account can be shown. Re-enter your portal password to reveal the full number. Each full reveal is recorded.</p>
       <p style={{fontSize:18,fontWeight:700,letterSpacing:1,margin:"14px 0"}}>{nid}</p>
       {nidAvailable&&!revealed&&<div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
         <input type="password" value={password} onChange={e=>setPassword(e.target.value)} autoComplete="current-password" placeholder="Re-enter portal password" style={{flex:"1 1 220px",padding:10,border:"1px solid #cbd5e1",borderRadius:6}}/>
-        <button type="button" onClick={revealNid} disabled={busy} style={{padding:"10px 14px",border:0,borderRadius:6,background:"#21465e",color:"#fff"}}>Verify & Reveal</button>
+        <button type="button" onClick={revealNid} disabled={busy} style={{padding:"10px 14px",border:0,borderRadius:6,background:"#21465e",color:"#fff"}}>{t("Verify & Reveal")}</button>
       </div>}
-      {revealed&&<button type="button" onClick={()=>{setRevealed(false);setNid(nid.replace(/\d(?=\d{4})/g,"•"));}} style={{marginTop:8,padding:"8px 12px",border:"1px solid #cbd5e1",borderRadius:6,background:"#fff"}}>Hide NID</button>}
+      {revealed&&<button type="button" onClick={()=>{setRevealed(false);setNid(nid.replace(/\d(?=\d{4})/g,"•"));}} style={{marginTop:8,padding:"8px 12px",border:"1px solid #cbd5e1",borderRadius:6,background:"#fff"}}>{t("Hide NID")}</button>}
       {nidError&&<p role="alert" style={{fontSize:12,color:"#b91c1c"}}>{nidError}</p>}
       {!nidAvailable&&!revealed&&<p style={{fontSize:12,color:"#64748b"}}>Your NID has not yet been securely added to the portal.</p>}
     </section>
