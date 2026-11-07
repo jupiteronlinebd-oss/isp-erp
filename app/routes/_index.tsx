@@ -1,10 +1,12 @@
 import { Link, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
+import { getStaffSession, type AuthEnv } from "../lib/auth.server";
 import { getDashboardStats, getTickets } from "../lib/db";
 
-export async function loader({ context }: LoaderFunctionArgs) {
+export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const db = env.DB;
+  const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
   const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, billingCounts, statuses, network, operations] = await Promise.all([
     getDashboardStats(db),
     getTickets(db).catch(() => []),
@@ -46,12 +48,12 @@ export async function loader({ context }: LoaderFunctionArgs) {
       db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments").first().catch(()=>null)
     ])
   ]);
-  return {stats,tickets,unpaid,unpaidClientCount,monthly,finance:finance||{collected:0,due:0,billed:0},billingCounts:billingCounts||{billingClients:0,paidClients:0,partialClients:0},statuses,network:network||{},operations};
+  return {stats,tickets,unpaid,unpaidClientCount,monthly,finance:finance||{collected:0,due:0,billed:0},billingCounts:billingCounts||{billingClients:0,paidClients:0,partialClients:0},statuses,network:network||{},operations,cardPermissions:session?.permissions||[]};
 }
 
 const money=(v:unknown)=>"৳ "+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 export default function DashboardPage() {
-  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations}=useLoaderData<typeof loader>();
+  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,cardPermissions}=useLoaderData<typeof loader>();
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
   const cards=[
     ["Total Client",stats.customers,"All registered clients","blue","♙","/customers"],
@@ -75,6 +77,9 @@ export default function DashboardPage() {
     ["Enabled POP Clients","—","Enablement metrics unavailable","purple","✓","/pop/list"],
     ["Disabled POP Clients","—","Enablement metrics unavailable","dark","×","/pop/list"]
   ];
+  const dashboardKey=(label:unknown)=>"dashboard.cards."+String(label).toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"")+".view";
+  const allowedCards=new Set(cardPermissions as string[]);
+  const visibleCards=allowedCards.has("*")?cards:cards.filter(([label])=>allowedCards.has(dashboardKey(label)));
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString("en",{month:"short"});};
   return <div className="full-dash">
@@ -92,7 +97,7 @@ export default function DashboardPage() {
       @media(max-width:420px){.fd-grid{gap:9px}.fd-card{min-height:64px;padding:7px 7px 19px}.fd-icon{width:32px;font-size:23px}.fd-number{margin-left:42px;font-size:20px}.fd-label{font-size:11px}}
     `}</style>
     <header className="fd-head"><div><h1>Dashboard</h1><div className="fd-muted">JupiterBD · ISP Management</div></div><Link className="fd-action" to="/billing/list">▣ Accounting Dashboard</Link></header>
-    <section className="fd-grid">{cards.map(([label,value,note,color,icon,to])=><Link to={String(to)} className={"fd-card "+color} key={String(label)} title={"Open "+String(label)}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{label}</span></div><div className="fd-number">{typeof value==="number"?value.toLocaleString("en-BD"):value}</div><div className="fd-note">{note}</div></Link>)}</section>
+    <section className="fd-grid">{visibleCards.map(([label,value,note,color,icon,to])=><Link to={String(to)} className={"fd-card "+color} key={String(label)} title={"Open "+String(label)}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{label}</span></div><div className="fd-number">{typeof value==="number"?value.toLocaleString("en-BD"):value}</div><div className="fd-note">{note}</div></Link>)}</section>
     <div className="fd-two">
       <section className="fd-panel"><h2>Monthly New Client</h2><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">No monthly customer data.</div>}</section>
       <section className="fd-panel"><h2>Monthly Client Growth</h2><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%",background:"#42c3b0"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">No monthly performance data.</div>}</section>
