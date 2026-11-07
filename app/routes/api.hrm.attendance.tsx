@@ -19,7 +19,7 @@ export async function action({request,context}:ActionFunctionArgs){
  const punch=body?.punch_type;if(!["check_in","check_out"].includes(punch))return Response.json({success:false,error:"Choose check-in or check-out."},{status:400});
  const lat=Number(body.latitude),lon=Number(body.longitude),accuracy=Number(body.accuracy);
  if(!Number.isFinite(lat)||lat < -90||lat>90||!Number.isFinite(lon)||lon < -180||lon>180||!Number.isFinite(accuracy)||accuracy<=0||accuracy>1000)return Response.json({success:false,error:"Fresh precise location is required for attendance."},{status:400});
- const now=new Date();const date=now.toISOString().slice(0,10);const stamp=now.toISOString();const ip=request.headers.get("CF-Connecting-IP")||"unknown";const ua=(request.headers.get("User-Agent")||"").slice(0,512);
+ const now=new Date();const localBangladesh=new Date(now.getTime()+6*60*60*1000).toISOString();const date=localBangladesh.slice(0,10);const stamp=localBangladesh.replace("Z","+06:00");const ip=request.headers.get("CF-Connecting-IP")||"unknown";const ua=(request.headers.get("User-Agent")||"").slice(0,512);
  const existing=await env.DB.prepare("SELECT id,check_in,check_out FROM employee_attendance WHERE staff_id=? AND date=? LIMIT 1").bind(session.staffId,date).first<any>();
  if(punch==="check_in"&&existing?.check_in)return Response.json({success:false,error:"আজকের Check-in ইতোমধ্যে রেকর্ড হয়েছে।"},{status:409});
  if(punch==="check_out"&&!existing?.check_in)return Response.json({success:false,error:"Check-out-এর আগে Check-in করতে হবে।"},{status:409});
