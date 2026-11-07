@@ -8,7 +8,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   const session=await getStaffSession(env,request);
   if(!session || (session.role!=="admin" && session.role!=="super_admin")) throw new Response("Administrator permission required",{status:403});
   const [roles,staff,permissions]=await Promise.all([
-    env.DB.prepare("SELECT id,role_key,role_name,description FROM roles WHERE role_key<>'super_admin' ORDER BY role_name").all(),
+    env.DB.prepare("SELECT id,role_key,role_name,description FROM roles WHERE role_key NOT IN ('admin','super_admin') ORDER BY role_name").all(),
     env.DB.prepare("SELECT s.id,s.name,s.email,s.role,s.is_active,GROUP_CONCAT(r.role_key) AS assigned_roles FROM staff s LEFT JOIN staff_role_assignments a ON a.staff_id=s.id LEFT JOIN roles r ON r.id=a.role_id GROUP BY s.id ORDER BY s.name").all(),
     env.DB.prepare("SELECT p.permission_key,p.module,p.action,p.description,r.role_key,COALESCE(rp.allowed,0) AS allowed FROM permissions p CROSS JOIN roles r LEFT JOIN role_permissions rp ON rp.permission_id=p.id AND rp.role_id=r.id WHERE r.role_key NOT IN ('admin','super_admin') ORDER BY r.role_name,p.module,p.action").all()
   ]);
