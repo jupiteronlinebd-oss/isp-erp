@@ -19,7 +19,7 @@ export default function LoginPage() {
 
   function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = new FormData(event.currentTarget);
-    void submit("/api/login", { email: String(form.get("email") || ""), password: String(form.get("password") || "") });
+    void submit("/api/login", { email: String(form.get("email") || ""), password: String(form.get("password") || ""), rememberMe: form.get("rememberMe") === "on" ? "true" : "false" });
   }
   return (
     <main className="j-login">
@@ -63,7 +63,7 @@ export default function LoginPage() {
           <form onSubmit={login}>
             <div className="j-login-field"><label htmlFor="j-login-email">Email or username</label><input className="j-login-input" id="j-login-email" name="email" type="email" autoComplete="username" placeholder="Enter your email address" required maxLength={254}/></div>
             <div className="j-login-field"><label htmlFor="j-login-password">Password</label><input className="j-login-input" id="j-login-password" name="password" type="password" autoComplete="current-password" placeholder="Enter your password" required maxLength={256}/></div>
-            <div className="j-login-options"><label className="j-login-remember"><input type="checkbox" disabled/> Remember me</label><span className="j-login-forgot" title="Password reset is not enabled yet">Forgot password?</span></div>
+            <div className="j-login-options"><label className="j-login-remember"><input type="checkbox" name="rememberMe"/> Remember me</label><a className="j-login-forgot" href="/forgot-password">Forgot password?</a></div>
             <button className="j-login-submit" disabled={busy}>{busy ? "Signing in…" : "Sign in to dashboard"}</button>
           </form>
         </section>
