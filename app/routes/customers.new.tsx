@@ -248,6 +248,7 @@ export default function NewCustomerPage() {
         <Field label="Twitter URL" name="twitter_url"/>
         <Field label="Present Address" name="present_address" multiline/>
         <Field label="Permanent Address" name="permanent_address" multiline/>
+        <Field label="Address (legacy)" name="address" multiline/>
       </Section>
       <Section title="Network & Product Information" subtitle="Assign the customer to the physical network">
         <Field label="Server" name="server_name"/>
