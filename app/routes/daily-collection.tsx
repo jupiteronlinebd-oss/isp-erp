@@ -49,19 +49,20 @@ export async function loader({context,request}:LoaderFunctionArgs){
   ORDER BY i.due_date ASC,i.id DESC LIMIT 500
  `).all();
  const {results:staff}=await db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300").all();
- return {payments,invoices,staff,summary,due,total,page:current,pages,from,to,method,status,receivedBy,approvedBy,q};
+ const {results:unmatched}=await db.prepare("SELECT u.id,u.receipt_number,u.entered_customer_code,u.payer_name,u.payer_phone,u.amount,u.payment_method,u.reference,u.payment_status,u.created_at,s.name received_by_name FROM unmatched_payments u LEFT JOIN staff s ON s.id=u.received_by ORDER BY u.created_at DESC LIMIT 100").all();
+ return {payments,invoices,staff,unmatched,summary,due,total,page:current,pages,from,to,method,status,receivedBy,approvedBy,q};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
 const csvCell=(v:unknown)=>'"'+String(v??"").replace(/"/g,'""')+'"';
 export default function DailyCollection(){
  const data=useLoaderData<typeof loader>() as any;
  const fetcher=useFetcher<any>(); const revalidator=useRevalidator();
- const [invoiceId,setInvoiceId]=useState(""); const [amount,setAmount]=useState("");
+ const [invoiceId,setInvoiceId]=useState(""); const [customerCode,setCustomerCode]=useState(""); const [payerName,setPayerName]=useState(""); const [payerPhone,setPayerPhone]=useState(""); const [amount,setAmount]=useState("");
  const [method,setMethod]=useState("cash"); const [reference,setReference]=useState("");
  const [notes,setNotes]=useState(""); const [notice,setNotice]=useState("");
  const selected=data.invoices?.find((x:any)=>String(x.id)===invoiceId);
- useEffect(()=>{if(fetcher.data){setNotice(fetcher.data.success?("Payment saved. Remaining due: "+money(fetcher.data.remaining)):fetcher.data.error||"Payment failed");if(fetcher.data.success){setInvoiceId("");setAmount("");setReference("");setNotes("");revalidator.revalidate();}}},[fetcher.data]);
- const submit=(e:React.FormEvent<HTMLFormElement>)=>{e.preventDefault();setNotice("");fetcher.submit({invoice_id:Number(invoiceId),amount:Number(amount),payment_method:method,reference,notes},{method:"post",action:"/api/payments",encType:"application/json"});};
+ useEffect(()=>{if(fetcher.data){setNotice(fetcher.data.success?("Payment saved. Remaining due: "+money(fetcher.data.remaining)):fetcher.data.error||"Payment failed");if(fetcher.data.success){setInvoiceId("");setCustomerCode("");setPayerName("");setPayerPhone("");setAmount("");setReference("");setNotes("");revalidator.revalidate();}}},[fetcher.data]);
+ const submit=(e:React.FormEvent<HTMLFormElement>)=>{e.preventDefault();setNotice("");fetcher.submit({customer_code:customerCode,invoice_id:invoiceId?Number(invoiceId):null,payer_name:payerName,payer_phone:payerPhone,amount:Number(amount),payment_method:method,reference,notes},{method:"post",action:"/api/payments",encType:"application/json"});};
  const pageUrl=(p:number)=>{const params=new URLSearchParams();params.set("page",String(p));for(const [k,v] of [["from",data.from],["to",data.to],["method",data.method],["status",data.status],["received_by",data.receivedBy],["approved_by",data.approvedBy],["q",data.q]])if(v)params.set(k,v);return "/billing/collections?"+params.toString();};
  const exportCsv=()=>{const rows=[["Date","Customer Code","PPPoE Username","Customer Name","Mobile","Remarks","Monthly Bill","Received","Balance Due","Payment Method","Received By","Approved By"],...data.payments.map((p:any)=>[p.payment_date,p.client_code,p.username,p.customer_name,p.customer_phone,p.notes,p.monthly_bill,p.amount,p.balance_due,p.payment_method,p.received_by_name,p.approved_by_name])];const csv="\uFEFF"+rows.map((row:any[])=>row.map(csvCell).join(",")).join("\r\n");const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8;"}));const a=document.createElement("a");a.href=url;a.download="jupiterbd-daily-bill-collection.csv";a.click();URL.revokeObjectURL(url);};
  return <main className="collection">
@@ -75,11 +76,12 @@ export default function DailyCollection(){
  <section className="panel"><h2>Receive Bill</h2><div className="muted">Record cash, bank or mobile financial service collection against an invoice.</div>
  <form onSubmit={submit}><label>Invoice / Customer *</label><select required value={invoiceId} onChange={e=>{setInvoiceId(e.target.value);const inv=data.invoices.find((x:any)=>String(x.id)===e.target.value);if(inv)setAmount(String(Math.max(0,Number(inv.amount)-Number(inv.received||0)).toFixed(2)));}}><option value="">Select outstanding invoice</option>{data.invoices.map((i:any)=><option key={i.id} value={i.id}>{i.client_code||"No Code"} · {i.username||"No PPPoE"} · {i.invoice_number} · {i.customer_name} · Due {money(Number(i.amount)-Number(i.received||0))}</option>)}</select>
  {selected&&<p className="muted">Customer: {selected.customer_name} · {selected.customer_phone}<br/>Customer Code: {selected.client_code||"—"} · PPPoE: {selected.username||"—"}<br/>Invoice total: {money(selected.amount)} · Already received: {money(selected.received)}</p>}
+ <label>Payer name (optional)</label><input value={payerName} maxLength={120} onChange={e=>setPayerName(e.target.value)} placeholder="Who actually paid?"/><label>Payer mobile (optional)</label><input value={payerPhone} maxLength={30} onChange={e=>setPayerPhone(e.target.value)} placeholder="Payer phone number"/>
  <label>Received amount (BDT) *</label><input type="number" min="0.01" max="100000000" step="0.01" required value={amount} onChange={e=>setAmount(e.target.value)}/>
  <label>Payment method *</label><select value={method} onChange={e=>setMethod(e.target.value)}><option value="cash">Cash</option><option value="bank">Bank</option><option value="bkash">bKash</option><option value="nagad">Nagad</option><option value="other">Other</option></select>
  <label>Transaction / Reference</label><input value={reference} onChange={e=>setReference(e.target.value)} maxLength={100} placeholder="Optional receipt or transaction reference"/>
  <label>Note / Remarks</label><textarea rows={3} maxLength={500} value={notes} onChange={e=>setNotes(e.target.value)}/>
- <button type="submit" disabled={fetcher.state!=="idle"||!invoiceId||!amount}>{fetcher.state!=="idle"?"Saving...":"Receive Bill"}</button></form>
+ <button type="submit" disabled={fetcher.state!=="idle"||!customerCode.trim()||!amount}>{fetcher.state!=="idle"?"Saving...":"Receive Bill"}</button></form>
  {notice&&<div className="notice" role="status">{notice}</div>}
  </section>
  <section className="panel"><h2>Collection History</h2>
@@ -94,6 +96,7 @@ export default function DailyCollection(){
  </Form>
  <div className="actions"><button type="button" onClick={exportCsv}>Generate CSV (current page)</button><button type="button" onClick={()=>window.print()}>Print / Save PDF</button></div>
  <div className="tablewrap"><table><thead><tr><th>Date</th><th>Customer Code</th><th>PPPoE Username</th><th>Customer Name</th><th>Mobile No.</th><th>Note / Remarks</th><th>Monthly Bill</th><th>Received</th><th>Balance Due</th><th>Payment Method</th><th>Received By</th><th>Approved By</th><th>Status</th></tr></thead><tbody>{data.payments?.map((p:any)=><tr key={p.id}><td>{p.payment_date}</td><td><b>{p.client_code||"—"}</b></td><td>{p.username||"—"}</td><td>{p.customer_name||"—"}</td><td>{p.customer_phone||"—"}</td><td>{p.notes||p.reference||"—"}</td><td>{money(p.monthly_bill)}</td><td>{money(p.amount)}</td><td>{p.balance_due==null?"—":money(p.balance_due)}</td><td>{p.payment_method||"—"}</td><td>{p.received_by_name||"—"}</td><td>{p.approved_by_name||"—"}</td><td><span className={"status "+(p.payment_status==="pending"?"pending":"")}>{p.payment_status||"completed"}</span></td></tr>)}</tbody></table>{!data.payments?.length&&<p className="muted" style={{textAlign:"center",padding:20}}>No collection records found.</p>}</div>
+ <h2 style={{marginTop:20}}>Unmatched Payments</h2><p className="muted">Payments submitted with an unknown Customer Code are held here. No customer invoice is settled until the payment is matched and approved.</p><div className="tablewrap"><table><thead><tr><th>Receipt</th><th>Entered Customer Code</th><th>Actual Payer</th><th>Mobile</th><th>Amount</th><th>Method</th><th>Reference</th><th>Received By</th><th>Status</th></tr></thead><tbody>{data.unmatched?.map((u:any)=><tr key={u.id}><td>{u.receipt_number}</td><td><b>{u.entered_customer_code}</b></td><td>{u.payer_name||"—"}</td><td>{u.payer_phone||"—"}</td><td>{money(u.amount)}</td><td>{u.payment_method}</td><td>{u.reference||"—"}</td><td>{u.received_by_name||"—"}</td><td>{u.payment_status}</td></tr>)}</tbody></table>{!data.unmatched?.length&&<p className="muted">No unmatched payments.</p>}</div>
  <div className="pages"><span>Showing {data.total?((data.page-1)*PAGE_SIZE+1):0}–{Math.min(data.page*PAGE_SIZE,data.total)} of {data.total} records · Page {data.page} of {data.pages}</span><span><a href={pageUrl(Math.max(1,data.page-1))}>Previous</a> <a href={pageUrl(Math.min(data.pages,data.page+1))}>Next</a></span></div>
  </section></div></main>;
 }
