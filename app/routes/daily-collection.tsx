@@ -9,7 +9,9 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;
  const db=env.DB;
  const session=await getStaffSession(env,request);
- const canApprove=!!session&&hasPermission(session,"payments.approve");
+ if(!session || !hasPermission(session,"payments.view")) throw new Response("Payment view permission required",{status:403});
+ const canApprove=hasPermission(session,"payments.approve");
+ const canCreate=hasPermission(session,"payments.create");
  const url=new URL(request.url);
  const page=Math.max(1,Number.parseInt(url.searchParams.get("page")||"1",10)||1);
  const period=["daily","monthly","yearly","custom"].includes(url.searchParams.get("period")||"")?(url.searchParams.get("period")||""):"custom";
@@ -62,7 +64,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  `).all();
  const {results:staff}=await db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300").all();
  const {results:zones}=await db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all();
- return {payments,invoices,staff,zones,summary,methodTotals,due,total,page:current,pages,from,to,period,periodValue,method,status,receivedBy,approvedBy,q,zone,canApprove};
+ return {payments,invoices,staff,zones,summary,methodTotals,due,total,page:current,pages,from,to,period,periodValue,method,status,receivedBy,approvedBy,q,zone,canApprove,canCreate};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
 const csvCell=(v:unknown)=>'"'+String(v??"").replace(/"/g,'""')+'"';
