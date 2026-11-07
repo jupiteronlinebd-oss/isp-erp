@@ -6,7 +6,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
 const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id"] as const;
 
-export async function loader({ context, params }: LoaderFunctionArgs) {
+export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const id = Number(params.customerId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
   const db = (context.cloudflare.env as Env).DB;
@@ -16,7 +16,7 @@ export async function loader({ context, params }: LoaderFunctionArgs) {
     db.prepare("SELECT b.id,b.name FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY b.name").all()
   ]);
   if (!customer) throw new Response("Customer not found", { status: 404 });
-  const session = await getStaffSession(context.cloudflare.env as AuthEnv, new Request("https://erp.jupiterbd.net", { headers: { Cookie: request.headers.get("Cookie") || "" } }));
+  const session = await getStaffSession(context.cloudflare.env as AuthEnv, request);
   return { customer, packages: packages.results, boxes: boxes.results, canRevealSecret: session?.role === "admin" || session?.role === "super_admin" };
 }
 
@@ -25,7 +25,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const id = Number(params.customerId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
   const form = await request.formData();
-  const env = context.cloudflare.env as Env & AuthEnv;
+  const env = context.cloudflare.env as Env & AuthEnv & { PPPOE_ENCRYPTION_KEY?: string };
   const db = env.DB;
   if (String(form.get("intent") || "") === "reveal-secret") {
     if (!isSameOrigin(request)) return { error: "Invalid request origin." };
