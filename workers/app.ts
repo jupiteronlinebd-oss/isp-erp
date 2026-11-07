@@ -1,8 +1,101 @@
 import { createRequestHandler } from "react-router";
+import { connect } from "cloudflare:sockets";
 import { runAutoCleanup } from "../app/lib/cleanup";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../app/lib/auth.server";
 import { getClientSession } from "../app/lib/client-auth.server";
+
+
+function routerMasterKeyBytes(secret?: string): Uint8Array {
+  if (!secret || !/^[0-9a-f]{64}$/i.test(secret)) throw new Error("NID_ENCRYPTION_KEY must be configured as 64 hexadecimal characters.");
+  const out = new Uint8Array(32);
+  for (let i=0;i<32;i++) out[i]=parseInt(secret.slice(i*2,i*2+2),16);
+  return out;
+}
+async function routerCredentialKey(secret?: string, usage: KeyUsage[]=["encrypt"]): Promise<CryptoKey> {
+  const root=await crypto.subtle.importKey("raw",routerMasterKeyBytes(secret),"HKDF",false,["deriveKey"]);
+  return crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:new TextEncoder().encode("jupiterbd:erp:key-derivation:v1"),info:new TextEncoder().encode("mikrotik-api-credential:v1")},root,{name:"AES-GCM",length:256},false,usage);
+}
+function routerHex(bytes: Uint8Array): string { return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join(""); }
+async function encryptRouterPassword(value:string, secret?:string):Promise<string> {
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const key=await routerCredentialKey(secret,["encrypt"]);
+  const ciphertext=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:new TextEncoder().encode("jupiterbd:mikrotik-api-credential:v1")},key,new TextEncoder().encode(value)));
+  return "v1."+routerHex(iv)+"."+routerHex(ciphertext);
+}
+function routerHostIsPublic(host:string):boolean {
+  const value=host.toLowerCase();
+  if(!value||value==="localhost"||value.endsWith(".local")||value.endsWith(".localhost")||value.includes(":"))return false;
+  if(/^\d{1,3}(\.\d{1,3}){3}$/.test(value)){
+    const octets=value.split(".").map(Number); if(octets.some(x=>x<0||x>255))return false;
+    const [a,b,c]=octets;
+    if(a===0||a===10||a===127||a>=224||(a===169&&b===254)||(a===172&&b>=16&&b<=31)||(a===192&&(b===168||(b===0&&c===0)))||(a===100&&b>=64&&b<=127)||(a===198&&(b===18||b===19||b===51))||(a===203&&b===0&&c===113))return false;
+    return true;
+  }
+  return /^[a-z0-9.-]+$/.test(value)&&value.includes(".")&&!value.startsWith(".")&&!value.endsWith(".");
+}
+function validateRouterHost(host:string):string {
+  const value=host.trim().toLowerCase();
+  if(!routerHostIsPublic(value))throw new Error("Enter a public router IP address or DNS name. Private/LAN addresses are not reachable from ERP.");
+  return value;
+}
+const routerTextEncoder=new TextEncoder();
+const routerTextDecoder=new TextDecoder();
+function routerEncodeLength(length:number):Uint8Array {
+  if(length<0x80)return Uint8Array.of(length);
+  if(length<0x4000)return Uint8Array.of((length>>8)|0x80,length&255);
+  if(length<0x200000)return Uint8Array.of((length>>16)|0xc0,(length>>8)&255,length&255);
+  if(length<0x10000000)return Uint8Array.of((length>>24)|0xe0,(length>>16)&255,(length>>8)&255,length&255);
+  return Uint8Array.of(0xf0,(length>>>24)&255,(length>>>16)&255,(length>>>8)&255,length&255);
+}
+function routerEncodeSentence(words:string[]):Uint8Array {
+  const parts:Uint8Array[]=[];let size=1;
+  for(const word of words){const body=routerTextEncoder.encode(word);const length=routerEncodeLength(body.length);parts.push(length,body);size+=length.length+body.length;}
+  parts.push(Uint8Array.of(0));const result=new Uint8Array(size);let offset=0;
+  for(const part of parts){result.set(part,offset);offset+=part.length;}return result;
+}
+class RouterSentenceReader {
+  private buffer=new Uint8Array(0);private offset=0;
+  constructor(private reader:ReadableStreamDefaultReader<Uint8Array>){}
+  private async byte():Promise<number>{while(this.offset>=this.buffer.length){const next=await this.reader.read();if(next.done)throw new Error("Router closed the API connection.");this.buffer=next.value;this.offset=0;}return this.buffer[this.offset++];}
+  private async exact(size:number):Promise<Uint8Array>{const out=new Uint8Array(size);let written=0;while(written<size){if(this.offset>=this.buffer.length){const next=await this.reader.read();if(next.done)throw new Error("Router closed the API connection.");this.buffer=next.value;this.offset=0;}const count=Math.min(size-written,this.buffer.length-this.offset);out.set(this.buffer.subarray(this.offset,this.offset+count),written);this.offset+=count;written+=count;}return out;}
+  async sentence():Promise<string[]>{const words:string[]=[];while(true){const first=await this.byte();let length=first;if(first===0)return words;if(first<0x80){}else if((first&0xc0)===0x80)length=((first&0x3f)<<8)|await this.byte();else if((first&0xe0)===0xc0)length=((first&0x1f)<<16)|((await this.byte())<<8)|await this.byte();else if((first&0xf0)===0xe0)length=((first&0x0f)<<24)|((await this.byte())<<16)|((await this.byte())<<8)|await this.byte();else if(first===0xf0)length=(await this.byte())*0x1000000+(await this.byte())*0x10000+(await this.byte())*0x100+await this.byte();else throw new Error("Unsupported RouterOS API frame.");if(length===0)return words;words.push(routerTextDecoder.decode(await this.exact(length)));}}
+}
+function routerAttributes(words:string[]):Record<string,string>{const out:Record<string,string>={};for(const word of words){if(!word.startsWith("="))continue;const i=word.indexOf("=",1);if(i>1)out[word.slice(1,i)]=word.slice(i+1);}return out;}
+async function routerCommand(writer:WritableStreamDefaultWriter<Uint8Array>,reader:RouterSentenceReader,words:string[]):Promise<Record<string,string>[]>{
+  await writer.write(routerEncodeSentence(words));const rows:Record<string,string>[]=[];
+  while(true){const reply=await reader.sentence();if(reply[0]==="!re")rows.push(routerAttributes(reply.slice(1)));else if(reply[0]==="!trap"||reply[0]==="!fatal")throw new Error(routerAttributes(reply.slice(1)).message||"Router API rejected the request.");else if(reply[0]==="!done")return rows;}
+}
+async function testRouterApi(hostInput:string,port:number,username:string,password:string,timeoutSeconds:number):Promise<{version:string;boardName:string}>{
+  const host=validateRouterHost(hostInput);if(!Number.isInteger(port)||port<1||port>65535)throw new Error("API-SSL port must be between 1 and 65535.");
+  if(!username.trim()||username.length>128||!password||password.length>256)throw new Error("Router API username and password are required.");
+  const timeout=Math.max(5,Math.min(30,Math.floor(timeoutSeconds||10)));
+  const socket=connect({hostname:host,port},{secureTransport:"on",allowHalfOpen:false});
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try{
+    const work=async()=>{const reader=new RouterSentenceReader(socket.readable.getReader());const writer=socket.writable.getWriter();await routerCommand(writer,reader,["/login","=name="+username.trim(),"=password="+password]);const rows=await routerCommand(writer,reader,["/system/resource/print"]);const resource=rows[0]||{};if(!resource.version)throw new Error("RouterOS version was not returned.");return{version:resource.version,boardName:resource["board-name"]||"MikroTik"};};
+    return await Promise.race([work(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Connection timed out.")),timeout*1000);})]);
+  }catch(error){const message=error instanceof Error?error.message:"";if(/certificate|tls|handshake/i.test(message))throw new Error("TLS certificate check failed. Configure API-SSL with a trusted certificate.");if(/password|login|not permitted|permission/i.test(message))throw new Error("Router API login failed. Check the account and its permissions.");if(/timed out|abort/i.test(message))throw new Error("Connection timed out. Check the public API-SSL port and firewall.");if(/disallowed address|cannot connect|proxy request/i.test(message))throw new Error("Router address is unreachable from ERP. Use a public API-SSL address.");throw new Error("Router API connection failed. Check public IP/DNS, API-SSL port, TLS certificate, and API permissions.");}
+  finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
+}
+async function handleMikrotikRouters(request:Request,env:Env):Promise<Response>{
+  const db=env.DB;
+  if(request.method==="GET"){const rows=await db.prepare("SELECT id,name,host,port,username,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,is_active FROM erp_mikrotik_routers ORDER BY name").all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
+  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
+  const form=await request.formData();const op=String(form.get("op")||"");
+  if(op==="delete"){const id=Number(form.get("id"));if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid router."},{status:400});await db.prepare("DELETE FROM erp_mikrotik_routers WHERE id=?").bind(id).run();return Response.json({success:true,message:"Router removed."});}
+  if(op!=="save-test")return Response.json({success:false,error:"Unsupported operation."},{status:400});
+  const name=String(form.get("name")||"").trim().slice(0,80);const rawHost=String(form.get("host")||"");const username=String(form.get("username")||"").trim().slice(0,128);const password=String(form.get("password")||"");const port=Number(form.get("port")||8729);const timeout=Math.max(5,Math.min(30,Number(form.get("timeoutSeconds")||10)));
+  if(!name||!username||!password||password.length>256||!Number.isInteger(port)||port<1||port>65535||!Number.isInteger(timeout))return Response.json({success:false,error:"Server name, public address, username, password, valid port, and timeout are required."},{status:400});
+  let host:string;try{host=validateRouterHost(rawHost);}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Invalid router address."},{status:400});}
+  try{
+    const result=await testRouterApi(host,port,username,password,timeout);
+    const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
+    const ciphertext=await encryptRouterPassword(password,secret);const now=new Date().toISOString();
+    await db.prepare("INSERT INTO erp_mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at) VALUES (?,?,?,?,?,'v3',?,?,?,?, 'connected', ?, ?) ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version='v3',timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at").bind(name,host,port,username,ciphertext,timeout,result.version,result.boardName,now,result.version,now).run();
+    return Response.json({success:true,message:"Connected and saved. RouterOS "+result.version+" ("+result.boardName+")."});
+  }catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Router API connection failed."},{status:400});}
+}
 
 const requestHandler = createRequestHandler(
   () => import("virtual:react-router/server-build"),
@@ -93,6 +186,8 @@ export default {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
     }
+
+    if (path === "/api/mikrotik/routers") return securityHeaders(await handleMikrotikRouters(request, env));
 
     const response = await requestHandler(request, { cloudflare: { env, ctx } });
     return securityHeaders(response);
