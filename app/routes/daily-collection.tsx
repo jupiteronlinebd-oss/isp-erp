@@ -31,7 +31,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(/^\d+$/.test(approvedBy)){where.push("p.approved_by=?");args.push(Number(approvedBy));}
  if(q){where.push("(c.name LIKE ? OR c.phone LIKE ? OR c.client_code LIKE ? OR c.username LIKE ? OR i.invoice_number LIKE ? OR p.reference LIKE ? OR p.transaction_id LIKE ? OR p.notes LIKE ?)");args.push(...Array(8).fill("%"+q+"%"));}
  const clause=where.length?"WHERE "+where.join(" AND "):"";
- const count=await db.prepare(`SELECT COUNT(*) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' ${clause}`).bind(...args).first<{total:number}>();
+ const count=await db.prepare(`SELECT COUNT(*) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' ${clause}`).bind(...args).first<{total:number}>();
  const total=Number(count?.total||0); const pages=Math.max(1,Math.ceil(total/PAGE_SIZE)); const current=Math.min(page,pages);
  const {results:payments}=await db.prepare(`
   SELECT p.id,p.invoice_id,p.customer_id,p.amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.payment_status,p.notes,
@@ -41,14 +41,14 @@ export async function loader({context,request}:LoaderFunctionArgs){
    sr.name AS received_by_name,sa.name AS approved_by_name
   FROM payments p
   LEFT JOIN customers c ON c.id=p.customer_id
-  LEFT JOIN invoices i ON i.id=p.invoice_id
+  LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'
   LEFT JOIN staff sr ON sr.id=p.received_by
   LEFT JOIN staff sa ON sa.id=p.approved_by
   ${clause}
   ORDER BY p.payment_date DESC,p.id DESC LIMIT ? OFFSET ?
  `).bind(...args,PAGE_SIZE,(current-1)*PAGE_SIZE).all();
- const summary=await db.prepare(`SELECT COUNT(*) AS transactions,COALESCE(SUM(p.amount),0) AS received FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id ${clause}`).bind(...args).first();
- const {results:methodTotals}=await db.prepare(`SELECT lower(p.payment_method) AS method,COUNT(*) AS transactions,COALESCE(SUM(p.amount),0) AS received FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id ${clause} GROUP BY lower(p.payment_method) ORDER BY received DESC`).bind(...args).all();
+ const summary=await db.prepare(`SELECT COUNT(*) AS transactions,COALESCE(SUM(p.amount),0) AS received FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' ${clause}`).bind(...args).first();
+ const {results:methodTotals}=await db.prepare(`SELECT lower(p.payment_method) AS method,COUNT(*) AS transactions,COALESCE(SUM(p.amount),0) AS received FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' ${clause} GROUP BY lower(p.payment_method) ORDER BY received DESC`).bind(...args).all();
  const due=await db.prepare(`SELECT COALESCE(SUM(MAX(0,i.amount-COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status)='completed'),0))),0) AS due FROM invoices i WHERE i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')`).first();
  const {results:invoices}=await db.prepare(`
   SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
