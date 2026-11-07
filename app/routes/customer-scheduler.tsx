@@ -15,7 +15,7 @@ export async function action({context,request}:ActionFunctionArgs){
  const purpose=String(f.get("purpose")||"");const scheduledAt=String(f.get("scheduled_at")||"").trim();const notes=String(f.get("notes")||"").trim().slice(0,1500);
  if(!Number.isSafeInteger(customerId)||customerId<=0)return {error:"Customer নির্বাচন করুন।"};
  if(!["installation","maintenance","complaint_visit","relocation","other"].includes(purpose))return {error:"Visit purpose সঠিক নয়।"};
- if(!/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}$/.test(scheduledAt)||!Number.isFinite(Date.parse(scheduledAt)))return {error:"সঠিক schedule date ও time দিন।"};
+ if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(scheduledAt)||!Number.isFinite(Date.parse(scheduledAt)))return {error:"সঠিক schedule date ও time দিন।"};
  const customer=await env.DB.prepare("SELECT id FROM customers WHERE id=?").bind(customerId).first();if(!customer)return {error:"Customer পাওয়া যায়নি।"};
  if(staffId!==null){if(!Number.isSafeInteger(staffId)||staffId<=0)return {error:"Staff নির্বাচন সঠিক নয়।"};const staff=await env.DB.prepare("SELECT id FROM staff WHERE id=? AND is_active=1").bind(staffId).first();if(!staff)return {error:"Active staff পাওয়া যায়নি।"};}
  const number="JBD-SCH-"+crypto.randomUUID().slice(0,8).toUpperCase();
