@@ -126,6 +126,76 @@ async function handleNetworkMonitoring(request:Request,env:Env):Promise<Response
   }catch(error){return Response.json({success:false,error:"Router-originated monitoring failed. Verify router API-SSL reachability and credentials."},{status:503,headers:{"Cache-Control":"no-store"}});}
 }
 
+
+function ingestHex(bytes: Uint8Array): string { return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join(""); }
+async function ingestTokenHash(token: string): Promise<string> {
+  return ingestHex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))));
+}
+function ingestSafeEqual(a: string,b: string): boolean {
+  if(a.length!==b.length)return false;let diff=0;for(let i=0;i<a.length;i++)diff|=a.charCodeAt(i)^b.charCodeAt(i);return diff===0;
+}
+async function handleNetworkIngestCredentials(request:Request,env:Env,staffId:number):Promise<Response>{
+  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
+  let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
+  const routerId=Number(body?.router_id);
+  if(!Number.isSafeInteger(routerId)||routerId<=0)return Response.json({success:false,error:"Valid router_id is required."},{status:400});
+  const router=await env.DB.prepare("SELECT id,name FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<{id:number;name:string}>();
+  if(!router)return Response.json({success:false,error:"Active MikroTik router not found."},{status:404});
+  let deviceIds:number[]|null=null;
+  if(body?.device_ids!==undefined){
+    if(!Array.isArray(body.device_ids)||body.device_ids.length>500)return Response.json({success:false,error:"device_ids must be an array of at most 500 device IDs."},{status:400});
+    deviceIds=[...new Set(body.device_ids.map(Number))];
+    if(deviceIds.some(id=>!Number.isSafeInteger(id)||id<=0))return Response.json({success:false,error:"Invalid device_ids."},{status:400});
+    for(const id of deviceIds){const found=await env.DB.prepare("SELECT id FROM network_devices WHERE id=?").bind(id).first();if(!found)return Response.json({success:false,error:"One or more network devices were not found."},{status:404});}
+  }
+  const token=ingestHex(crypto.getRandomValues(new Uint8Array(32)));
+  const tokenHash=await ingestTokenHash(token);
+  await env.DB.prepare("INSERT INTO network_ingest_credentials (router_id,token_hash,created_by,created_at,updated_at) VALUES (?,?,?,datetime('now'),datetime('now')) ON CONFLICT(router_id) DO UPDATE SET token_hash=excluded.token_hash,created_by=excluded.created_by,updated_at=datetime('now')").bind(routerId,tokenHash,staffId).run();
+  if(deviceIds!==null){
+    const statements=[env.DB.prepare("DELETE FROM network_ingest_device_map WHERE router_id=?").bind(routerId),...deviceIds.map(id=>env.DB.prepare("INSERT INTO network_ingest_device_map (router_id,device_id,created_by) VALUES (?,?,?)").bind(routerId,id,staffId))];
+    await env.DB.batch(statements);
+  }
+  await env.DB.prepare("INSERT INTO system_logs (level,category,message,entity_type,entity_id,staff_id) VALUES ('warning','security','Network ingest token rotated','mikrotik_router',?,?)").bind(routerId,staffId).run();
+  return Response.json({success:true,router_id:routerId,router_name:router.name,token,warning:"Copy this token now. It will not be shown again."},{headers:{"Cache-Control":"no-store"}});
+}
+async function handleNetworkIngest(request:Request,env:Env,routerId:number):Promise<Response>{
+  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405,headers:{"Cache-Control":"no-store"}});
+  const authorization=request.headers.get("Authorization")||"";
+  const match=authorization.match(/^Bearer ([0-9a-f]{64})$/i);
+  if(!match)return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
+  const credential=await env.DB.prepare("SELECT token_hash FROM network_ingest_credentials WHERE router_id=?").bind(routerId).first<{token_hash:string}>();
+  if(!credential)return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
+  const suppliedHash=await ingestTokenHash(match[1]);
+  if(!ingestSafeEqual(suppliedHash,credential.token_hash))return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
+  const declaredLength=Number(request.headers.get("Content-Length")||0);
+  if(declaredLength>8192)return Response.json({success:false,error:"Payload too large."},{status:413});
+  const raw=await request.text();if(raw.length>8192)return Response.json({success:false,error:"Payload too large."},{status:413});
+  let body:any;try{body=JSON.parse(raw);}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
+  const eventId=typeof body?.event_id==="string"?body.event_id.trim():"";
+  const eventType=String(body?.event_type||"");
+  const sourceTimestamp=typeof body?.timestamp==="string"?body.timestamp:"";
+  const parsedTimestamp=Date.parse(sourceTimestamp);
+  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["heartbeat","device_status"].includes(eventType)||!Number.isFinite(parsedTimestamp)||Math.abs(Date.now()-parsedTimestamp)>5*60*1000)
+    return Response.json({success:false,error:"Invalid event_id, event_type, or timestamp."},{status:400});
+  let deviceId:number|null=null;let status:string|null=null;let latency:number|null=null;let loss:number|null=null;
+  if(eventType==="device_status"){
+    deviceId=Number(body?.device_id);status=String(body?.status||"").toLowerCase();
+    if(!Number.isSafeInteger(deviceId)||deviceId<=0||!["online","offline"].includes(status))return Response.json({success:false,error:"device_status requires a valid device_id and online/offline status."},{status:400});
+    if(body?.latency_ms!=null){latency=Number(body.latency_ms);if(!Number.isFinite(latency)||latency<0||latency>60000)return Response.json({success:false,error:"Invalid latency_ms."},{status:400});}
+    if(body?.packet_loss!=null){loss=Number(body.packet_loss);if(!Number.isFinite(loss)||loss<0||loss>100)return Response.json({success:false,error:"Invalid packet_loss."},{status:400});}
+    const device=await env.DB.prepare("SELECT device_id FROM network_ingest_device_map WHERE router_id=? AND device_id=?").bind(routerId,deviceId).first();
+    if(!device)return Response.json({success:false,error:"This device is not assigned to the reporting router."},{status:403});
+  }
+  const inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,new Date(parsedTimestamp).toISOString()).run();
+  if(Number(inserted.meta?.changes||0)===0)return Response.json({success:true,duplicate:true},{headers:{"Cache-Control":"no-store"}});
+  await env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId).run();
+  if(eventType==="device_status"&&deviceId&&status){
+    await env.DB.prepare("UPDATE network_devices SET status=?,last_seen=datetime('now'),updated_at=datetime('now') WHERE id=?").bind(status,deviceId).run();
+    await env.DB.prepare("INSERT INTO network_monitoring (device_id,status,latency_ms,checked_at) VALUES (?,?,?,datetime('now'))").bind(deviceId,status,latency).run();
+  }
+  return Response.json({success:true,accepted:true},{headers:{"Cache-Control":"no-store"}});
+}
+
 async function handleMikrotikRouters(request:Request,env:Env):Promise<Response>{
   const db=env.DB;
   if(request.method==="GET"){const rows=await db.prepare("SELECT id,name,host,port,username,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,is_active FROM erp_mikrotik_routers ORDER BY name").all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
@@ -164,6 +234,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/" || path === "/api/dashboard") return "dashboard.view";
   if (path === "/staff-permissions") return "roles.manage";
   if (path === "/api/client-portal/credentials") return "customers.portal.manage";
+  if (path === "/api/network-ingest/credentials") return "network.manage";
   if (path === "/payments/approvals" || path === "/api/payments/approvals") return "payments.approve";
   if (path === "/payments/transfers") return "payments.view";
   if (path === "/finance-controls") return "dashboard.view";
@@ -206,7 +277,13 @@ export default {
     const path = url.pathname;
     const publicPaths = new Set(["/login", "/api/login", "/api/bootstrap-admin", "/client/login", "/api/client/login"]);
     const isPublicInvoice = path.startsWith("/invoice/view/");
+    const publicNetworkIngest = path.match(/^\/api\/network-ingest\/(\d+)$/);
     const isClientOnlyPath = path === "/client" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid";
+
+    if (publicNetworkIngest) {
+      const id=Number(publicNetworkIngest[1]);
+      return securityHeaders(await handleNetworkIngest(request,env,id));
+    }
 
     if (isClientOnlyPath) {
       const client = await getClientSession(env as AuthEnv, request);
@@ -235,6 +312,12 @@ export default {
       }
     }
 
+    if (path === "/api/network-ingest/credentials") {
+      const staffSession=await getStaffSession(env as AuthEnv,request);
+      if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
+      if(!hasPermission(staffSession,"network.manage"))return securityHeaders(Response.json({success:false,error:"Network management permission required."},{status:403}));
+      return securityHeaders(await handleNetworkIngestCredentials(request,env,staffSession.staffId));
+    }
     if (path === "/api/mikrotik/routers") return securityHeaders(await handleMikrotikRouters(request, env));
     if (path === "/api/network-monitoring") return securityHeaders(await handleNetworkMonitoring(request, env));
 
