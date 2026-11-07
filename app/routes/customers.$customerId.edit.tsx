@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { encryptPppoeSecret } from "../lib/pppoe-secret.server";
+import { decryptPppoeSecret, encryptPppoeSecret } from "../lib/pppoe-secret.server";
+import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { Form, Link, redirect, useActionData, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
@@ -15,7 +16,8 @@ export async function loader({ context, params }: LoaderFunctionArgs) {
     db.prepare("SELECT b.id,b.name FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY b.name").all()
   ]);
   if (!customer) throw new Response("Customer not found", { status: 404 });
-  return { customer, packages: packages.results, boxes: boxes.results };
+  const session = await getStaffSession(context.cloudflare.env as AuthEnv, new Request("https://erp.jupiterbd.net", { headers: { Cookie: request.headers.get("Cookie") || "" } }));
+  return { customer, packages: packages.results, boxes: boxes.results, canRevealSecret: session?.role === "admin" || session?.role === "super_admin" };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -23,7 +25,25 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const id = Number(params.customerId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
   const form = await request.formData();
-  const db = (context.cloudflare.env as Env).DB;
+  const env = context.cloudflare.env as Env & AuthEnv;
+  const db = env.DB;
+  if (String(form.get("intent") || "") === "reveal-secret") {
+    if (!isSameOrigin(request)) return { error: "Invalid request origin." };
+    const session = await getStaffSession(env, request);
+    if (!session || (session.role !== "admin" && session.role !== "super_admin")) return { error: "Only Admin can reveal an existing PPPoE Secret." };
+    const row = await db.prepare("SELECT pppoe_secret_ciphertext FROM customers WHERE id=?").bind(id).first<{pppoe_secret_ciphertext:string|null}>();
+    if (!row) throw new Response("Customer not found", { status: 404 });
+    if (!row.pppoe_secret_ciphertext) return { error: "No PPPoE Secret is saved for this customer." };
+    try {
+      const key = env.PPPOE_ENCRYPTION_KEY;
+      const revealedSecret = await decryptPppoeSecret(row.pppoe_secret_ciphertext, key);
+      await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+        .bind(session.staffId, "customer.secret.reveal", "customers", "customer", String(id), JSON.stringify({ access: "admin_reveal" })).run();
+      return { revealedSecret };
+    } catch {
+      return { error: "Could not decrypt PPPoE Secret. Check encryption key configuration." };
+    }
+  }
   const current = await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
   if (!current) throw new Response("Customer not found", { status: 404 });
 
@@ -90,12 +110,14 @@ function PppoeSecretField(){ const [visible,setVisible]=useState(false); return 
 function Input({label,name,value,type="text",required=false}:any) { return <label style={field}>{label}<input style={control} name={name} type={type} defaultValue={value??""} required={required}/></label>; }
 
 export default function EditCustomerPage() {
-  const {customer:c,packages,boxes}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,canRevealSecret}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   return <main style={{maxWidth:900,margin:"0 auto",padding:"8px 0 30px",color:"#243448"}}>
     <Link to={`/customers/${c.id}`} style={{color:"#2563eb",fontSize:13}}>← Back to Profile</Link>
     <h1 style={{fontSize:23,margin:"12px 0 4px"}}>Edit Customer</h1>
     <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>Customer Code and PPPoE Username are separate unique fields. Balance and payment history cannot be edited here.</p>
+    {canRevealSecret && <section style={{background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:9,padding:12,marginBottom:14}}><strong style={{fontSize:13}}>Existing PPPoE Secret (Admin only)</strong><p style={{fontSize:12,color:"#7c2d12"}}>Reveal access is recorded in the audit log. Do not share this password.</p><Form method="post"><input type="hidden" name="intent" value="reveal-secret"/><button type="submit" style={{padding:"8px 12px",border:0,borderRadius:7,background:"#9a3412",color:"#fff",fontWeight:700}}>Reveal Existing Password</button></Form>{result?.revealedSecret && <p style={{marginTop:10,fontFamily:"monospace",overflowWrap:"anywhere"}}>{result.revealedSecret}</p>}{result?.error && <p role="alert" style={{color:"#b91c1c",fontSize:12}}>{result.error}</p>}</section>}
+    {!canRevealSecret && result?.error && <p role="alert" style={{color:"#b91c1c",fontSize:12}}>{result.error}</p>}
     <Form method="post" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:18,display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:14}}>
       {result?.error&&<div role="alert" style={{gridColumn:"1/-1",background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
       <Input label="Customer Name" name="name" value={c.name} required/>
