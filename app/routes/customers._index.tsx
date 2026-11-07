@@ -123,6 +123,10 @@ export default function CustomersPage() {
         @media(max-width:600px) {
           .customer-card { padding:13px; }
           .customer-header h1 { font-size:21px; }
+          .customer-table-wrap { display:none; }
+          .customer-mobile-list { display:block; }
+          .customer-mobile-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+          .customer-pagination { align-items:flex-start; }
         }
       `}</style>
 
