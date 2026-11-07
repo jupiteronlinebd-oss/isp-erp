@@ -1,8 +1,9 @@
 import type { ActionFunctionArgs } from "react-router";
 
 /**
- * Bulk customer status changes only. Financial records, invoices, payments,
- * service credentials and network settings are intentionally out of scope.
+ * Bulk customer operations are limited to status, Box, staff assignment and
+ * expiry date. Financial records, invoices, payments, service credentials and
+ * network settings are intentionally out of scope.
  * Authentication and same-origin write checks are enforced by Worker middleware.
  */
 export async function action({ context, request }: ActionFunctionArgs) {
@@ -54,7 +55,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   } else {
     const days = Number(input.days);
     if (!Number.isSafeInteger(days) || days < 1 || days > 365) return Response.json({ success: false, message: "Extension must be between 1 and 365 days" }, { status: 400 });
-    result = await db.prepare("UPDATE customers SET expire_date=date(CASE WHEN date(expire_date) IS NULL THEN date('now') ELSE date(expire_date) END, '+' || ? || ' days'), updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(days, ...ids).run();
+    result = await db.prepare("UPDATE customers SET expire_date=date(CASE WHEN date(expire_date) IS NULL OR date(expire_date) < date('now') THEN date('now') ELSE date(expire_date) END, '+' || ? || ' days'), updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(days, ...ids).run();
   }
   return Response.json({ success: true, message: "Bulk customer update completed", updated: Number(result.meta?.changes || 0) }, { headers: { "Cache-Control": "no-store" } });
 }
