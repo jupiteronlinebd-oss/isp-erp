@@ -70,7 +70,11 @@ const navGroups = [
       { to: "/customers/change-requests", label: "Change Request" },
       { to: "/modules/client-portal-manage", label: "Portal Manage" },
     ] },
-    { to: "/billing", label: "Billing & Invoice", icon: "▤" },
+    { to: "/billing/list", label: "Billing & Invoice", icon: "▤", children: [
+      { to: "/billing/list", label: "Billing List" },
+      { to: "/billing", label: "Invoice Management" },
+      { to: "/billing/collections", label: "Daily Bill Collection" }
+    ] },
     { to: "/modules/mikrotik", label: "Mikrotik Server", icon: "⌁" },
     { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧" },
     { to: "/modules/olts", label: "OLT Management", icon: "▣" },
