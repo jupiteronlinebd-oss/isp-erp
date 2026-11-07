@@ -65,7 +65,7 @@ export default {
     const path = url.pathname;
     const publicPaths = new Set(["/login", "/api/login", "/api/bootstrap-admin", "/client/login", "/api/client/login"]);
     const isPublicInvoice = path.startsWith("/invoice/view/");
-    const isClientOnlyPath = path === "/client" || path === "/api/client/me" || path === "/api/client/logout";
+    const isClientOnlyPath = path === "/client" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid";
 
     if (isClientOnlyPath) {
       const client = await getClientSession(env as AuthEnv, request);
