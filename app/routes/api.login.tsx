@@ -40,7 +40,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
   const staff = await env.DB.prepare(
     "SELECT s.id, s.name, s.email, s.role, a.password_hash, a.password_salt, a.iterations " +
     "FROM staff s JOIN staff_auth a ON a.staff_id = s.id " +
-    "WHERE lower(s.email) = ? AND s.is_active = 1 AND s.role = 'admin' LIMIT 1"
+    "WHERE lower(s.email) = ? AND s.is_active = 1 LIMIT 1"
   ).bind(email).first<{
     id: number;
     name: string;
@@ -66,7 +66,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
   await env.CACHE.delete(throttleKey);
   const token = await createAdminSession(env, Number(staff.id));
   return Response.json(
-    { success: true, user: { name: staff.name, email: staff.email, role: "admin" } },
+    { success: true, user: { name: staff.name, email: staff.email, role: staff.role } },
     { headers: { "Set-Cookie": sessionCookie(token), "Cache-Control": "no-store" } }
   );
 }
