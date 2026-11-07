@@ -112,8 +112,10 @@ async function handleNetworkMonitoring(request:Request,env:Env):Promise<Response
     if(!routers.results?.length)return Response.json({success:true,mode:"unconfigured",message:"Connect a MikroTik router to start router-originated ICMP monitoring.",checked_at:new Date().toISOString(),routers:[],targets:[]},{headers:{"Cache-Control":"no-store"}});
     const results:any[]=[];
     for(const router of routers.results){
-      const targets=[{name:"Google",address:"8.8.8.8",kind:"internet"},{name:"Facebook",address:"157.240.1.35",kind:"internet"},{name:"YouTube",address:"142.250.0.0",kind:"internet"}];
-      const devices=await db.prepare("SELECT id,name,ip_address,type FROM network_devices WHERE ip_address IS NOT NULL AND trim(ip_address)<>'' AND lower(type) IN ('olt','router','mikrotik') ORDER BY name").all<any>();
+      // Monitor only ISP devices explicitly registered in ERP. Public internet endpoints
+      // (Google/Facebook/YouTube) are intentionally not implicit ping targets.
+      const targets:any[]=[];
+      const devices=await db.prepare("SELECT id,name,ip_address,type FROM network_devices WHERE ip_address IS NOT NULL AND trim(ip_address)<>'' AND lower(type) IN ('olt','router','mikrotik','link','uplink','upstream') ORDER BY name").all<any>();
       for(const d of devices.results||[])targets.push({name:d.name,address:d.ip_address,kind:String(d.type||"device").toLowerCase(),device_id:d.id});
       const password=await decryptRouterPassword(router.password_ciphertext,secret);
       const probes=await Promise.all(targets.map(async target=>{
