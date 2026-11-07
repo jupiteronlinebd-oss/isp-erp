@@ -1,6 +1,7 @@
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useLocation } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getDashboardStats } from "./lib/db";
+import { getStaffSession, type AuthEnv } from "./lib/auth.server";
 import { useEffect, useState } from "react";
 
 export const meta: MetaFunction = () => [
@@ -11,14 +12,15 @@ export const meta: MetaFunction = () => [
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const pathname = new URL(request.url).pathname;
   if (pathname === "/login" || pathname === "/forgot-password" || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
-    return { stats: null, nextBillDate: null };
+    return { stats: null, nextBillDate: null, sessionRole: null };
   }
   const env = context.cloudflare.env as Env;
+  const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
   const [stats, nextBill] = await Promise.all([
     getDashboardStats(env.DB),
     env.DB.prepare("SELECT MIN(due_date) AS due_date FROM invoices WHERE archived_at IS NULL AND status IN ('unpaid','partial','overdue') AND due_date >= date('now')").first<{due_date:string|null}>().catch(()=>null)
   ]);
-  return { stats, nextBillDate: nextBill?.due_date || null };
+  return { stats, nextBillDate: nextBill?.due_date || null, sessionRole: session?.role || null };
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -128,7 +130,7 @@ const navGroups = [
 ];
 
 export default function App() {
-  const { stats, nextBillDate } = useLoaderData<typeof loader>();
+  const { stats, nextBillDate, sessionRole } = useLoaderData<typeof loader>();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [customerQuery, setCustomerQuery] = useState("");
@@ -214,6 +216,10 @@ export default function App() {
               ))}
             </section>
           ))}
+          {sessionRole === "super_admin" && <section className="j-nav-group">
+            <div className="j-nav-label">JOS AI CONTROL</div>
+            <NavLink to="/jos-ai-logs"><span className="j-nav-icon">✧</span>Jos AI Activity & Logs</NavLink>
+          </section>}
         </nav>
         <form className="j-mobile-logout" action="/api/logout" method="post"><button type="submit">↪ &nbsp; Logout</button></form>
         <div className="j-side-foot">JupiterBD ISP ERP · Control Center</div>
