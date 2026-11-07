@@ -17,7 +17,7 @@ export async function loader({ context }: LoaderFunctionArgs) {
 export async function action({ context, request }: ActionFunctionArgs) {
   const form = await request.formData();
   const input = Object.fromEntries(form.entries()) as Record<string, unknown>;
-  const env = context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
+  const env = context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
   const bucket = env.CUSTOMER_DOCUMENTS;
   const uploaded: string[] = [];
   try {
@@ -31,7 +31,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       await bucket!.put(key, item.file.stream(), { httpMetadata: { contentType: item.file.type, cacheControl: "private, no-store" } });
       uploaded.push(key); input[item.field] = key;
     }
-    await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY);
+    await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY);
     return redirect("/customers");
   } catch (error) {
     if (bucket) await Promise.all(uploaded.map(key => bucket.delete(key).catch(() => undefined)));
