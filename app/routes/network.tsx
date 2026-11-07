@@ -53,6 +53,7 @@ export default function NetworkPage() {
   const [monitorError, setMonitorError] = useState("");
   const [ingestData, setIngestData] = useState<any>(null);
   const [ingestRouter, setIngestRouter] = useState("");
+  const [ingestRouterName, setIngestRouterName] = useState("");
   const [ingestDevices, setIngestDevices] = useState<number[]>([]);
   const [ingestToken, setIngestToken] = useState("");
   const [ingestBusy, setIngestBusy] = useState(false);
@@ -65,6 +66,21 @@ export default function NetworkPage() {
       .catch(e => { if (active) setIngestMessage(e instanceof Error ? e.message : "Telemetry setup unavailable"); });
     return () => { active = false; };
   }, []);
+
+  const addIngestRouter = async () => {
+    if (!ingestRouterName.trim()) { setIngestMessage("Router-এর নাম লিখুন।"); return; }
+    setIngestBusy(true); setIngestMessage("");
+    try {
+      const r = await fetch("/api/network-ingest/routers", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ name: ingestRouterName.trim() }) });
+      const j = await r.json();
+      if (!r.ok || !j.success) throw new Error(j.error || "Router যোগ করা যায়নি।");
+      setIngestRouterName(""); setIngestRouter(String(j.router.id));
+      const refresh = await fetch("/api/network-ingest/status", { cache: "no-store" });
+      const data = await refresh.json(); if (data.success) setIngestData(data);
+      setIngestMessage("CGNAT-friendly telemetry router যোগ হয়েছে। এখন Token তৈরি করুন।");
+    } catch(e) { setIngestMessage(e instanceof Error ? e.message : "Router যোগ করা যায়নি।"); }
+    finally { setIngestBusy(false); }
+  };
 
   const issueIngestToken = async () => {
     if (!ingestRouter) { setIngestMessage("আগে MikroTik Router নির্বাচন করুন।"); return; }
@@ -129,6 +145,10 @@ export default function NetworkPage() {
     <section style={{ ...card, marginTop: 16 }}>
       <h2 style={{fontSize:18,margin:"0 0 5px"}}>Cloudflare HTTPS Telemetry Setup</h2>
       <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>CGNAT/Private IP friendly: Router নিজে HTTPS দিয়ে Cloudflare-এ heartbeat ও device status পাঠাবে। কোনো inbound UDP বা public router port দরকার নেই।</p>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
+        <input value={ingestRouterName} onChange={e=>setIngestRouterName(e.target.value)} placeholder="Router name (e.g. Core-MT-01)" style={{flex:"1 1 220px",minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8}}/>
+        <button disabled={ingestBusy||!ingestRouterName.trim()} onClick={addIngestRouter} style={{padding:"10px 14px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff",fontWeight:650}}>Add CGNAT Router</button>
+      </div>
       <label style={{fontSize:12,fontWeight:650}}>MikroTik Router
         <select value={ingestRouter} onChange={e=>setIngestRouter(e.target.value)} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
           <option value="">Router নির্বাচন করুন</option>
