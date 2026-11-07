@@ -60,6 +60,19 @@ for (const row of rows) {
   await query("UPDATE customers SET client_code = ? WHERE id = ? AND (client_code IS NULL OR trim(client_code) = '')", [code, row.id]);
 }
 
+// Recheck after backfilling generated codes so generated values cannot collide with PPPoE usernames.
+const postBackfillCollisions = await query(`
+  SELECT c.id AS customer_id, c.client_code, p.id AS pppoe_customer_id, p.username
+  FROM customers c
+  JOIN customers p ON lower(trim(c.client_code)) = lower(trim(p.username))
+  WHERE c.client_code IS NOT NULL AND trim(c.client_code) <> ''
+    AND p.username IS NOT NULL AND trim(p.username) <> ''
+  LIMIT 50
+`);
+if (postBackfillCollisions.length) {
+  throw new Error(`Generated Customer Codes collided with PPPoE usernames; review manually before continuing: ${JSON.stringify(postBackfillCollisions)}`);
+}
+
 await query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_client_code_unique
   ON customers(lower(trim(client_code)))
   WHERE client_code IS NOT NULL AND trim(client_code) <> ''`);
