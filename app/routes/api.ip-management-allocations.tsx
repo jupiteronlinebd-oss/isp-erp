@@ -1,5 +1,5 @@
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
-import { getStaffSession, hasPermission } from "../lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin } from "../lib/auth.server";
 
 function json(data: unknown, status = 200) {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -37,6 +37,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const session = await getStaffSession(env, request);
   if (!session) return json({ success: false, error: "Unauthorized" }, 401);
   if (!hasPermission(session, "network.manage")) return json({ success: false, error: "Forbidden" }, 403);
+  if (!isSameOrigin(request)) return json({ success: false, error: "Cross-origin request blocked" }, 403);
   if (request.method === "DELETE") {
     const id = Number(new URL(request.url).searchParams.get("id"));
     if (!Number.isSafeInteger(id) || id <= 0) return json({ success: false, error: "Invalid allocation ID" }, 400);
@@ -71,7 +72,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const duplicate = await env.DB.prepare("SELECT id FROM ip_address_allocations WHERE ip_address=? AND status IN ('reserved','allocated') LIMIT 1").bind(ip).first();
   if (duplicate) return json({ success: false, error: "This IP address is already reserved or allocated" }, 409);
   try {
-    const result = await env.DB.prepare("INSERT INTO ip_address_allocations (network_id,ip_address,customer_id,allocation_type,label,status) VALUES (?,?,?,?,?,'allocated')").bind(networkId,ip,customerId,type,label || null).run();
+    const result = await env.DB.prepare("INSERT INTO ip_address_allocations (network_id,ip_address,customer_id,allocation_type,label,status) VALUES (?,?,?,?,?,?)").bind(networkId,ip,customerId,type,label || null,type === "reserved" ? "reserved" : "allocated").run();
     return json({ success: true, id: result.meta?.last_row_id || null }, 201);
   } catch {
     return json({ success: false, error: "Could not save IP allocation" }, 500);
