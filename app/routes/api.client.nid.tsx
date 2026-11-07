@@ -28,8 +28,15 @@ export async function action({ request, context }: ActionFunctionArgs) {
   if(!body||typeof body!=="object"||Array.isArray(body)) return Response.json({success:false,error:"Invalid request body"},{status:400});
   const password=typeof (body as {password?:unknown}).password==="string"?(body as {password:string}).password:"";
   if(!password||password.length>256) return Response.json({success:false,error:"Enter your portal password to verify your identity."},{status:400});
+  const attemptKey="client-auth:nid-attempt:"+session.customerId;
+  const attempts=Number(await env.CACHE.get(attemptKey)||0);
+  if(attempts>=5) return Response.json({success:false,error:"Too many verification attempts. Try again in 15 minutes."},{status:429,headers:{"Cache-Control":"no-store","Retry-After":"900"}});
   const verifiedId=await verifyClientCredentials(env,session.clientCode,password);
-  if(!verifiedId||verifiedId!==session.customerId) return Response.json({success:false,error:"Password verification failed."},{status:401,headers:{"Cache-Control":"no-store"}});
+  if(!verifiedId||verifiedId!==session.customerId){
+    await env.CACHE.put(attemptKey,String(attempts+1),{expirationTtl:900});
+    return Response.json({success:false,error:"Password verification failed."},{status:401,headers:{"Cache-Control":"no-store"}});
+  }
+  await env.CACHE.delete(attemptKey);
   const row=await env.DB.prepare("SELECT nid_number_ciphertext FROM customers WHERE id=?").bind(session.customerId).first<{nid_number_ciphertext:string|null}>();
   if(!row?.nid_number_ciphertext) return Response.json({success:false,error:"NID is not available in the portal yet."},{status:404,headers:{"Cache-Control":"no-store"}});
   try {
