@@ -1,7 +1,7 @@
 export async function getCustomers(db: D1Database, search?: string) {
   const sql = `
     SELECT c.id, c.name, c.phone, c.email, c.address, c.package_id,
-      c.status, c.monthly_bill, c.balance, c.connection_date,
+      c.status, c.monthly_bill, c.balance, c.connection_date, c.client_code, c.username,
       c.created_at, c.updated_at, p.name AS package_name, p.speed_mbps,
       b.name AS box_name, sz.name AS sub_zone_name, z.name AS zone_name
     FROM customers c
@@ -30,7 +30,24 @@ export async function getCustomersPaginated(db: D1Database, search = "", page = 
   const safeStatus = allowedStatuses.has(status) ? status : "";
   const conditions: string[] = [];
   const searchParams: (string | number)[] = [];
-  if (term) { conditions.push("(c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ?)"); searchParams.push(`%${term}%`, `%${term}%`, `%${term}%`); }
+  if (term) {
+    const pattern = `%${term}%`;
+    conditions.push(`(
+      c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ? OR c.client_code LIKE ? OR
+      c.username LIKE ? OR c.mobile_number LIKE ? OR c.address LIKE ? OR
+      c.present_address LIKE ? OR c.permanent_address LIKE ? OR c.district LIKE ? OR
+      c.upazila LIKE ? OR c.fiber_code LIKE ? OR c.device_serial LIKE ? OR
+      c.registration_form_no LIKE ? OR c.nid_number LIKE ? OR
+      EXISTS (SELECT 1 FROM packages sp WHERE sp.id = c.package_id AND sp.name LIKE ?) OR
+      EXISTS (
+        SELECT 1 FROM config_options sb
+        LEFT JOIN config_options ssz ON ssz.id = sb.parent_id
+        LEFT JOIN config_options sz ON sz.id = ssz.parent_id
+        WHERE sb.id = c.box_id AND (sb.name LIKE ? OR ssz.name LIKE ? OR sz.name LIKE ?)
+      )
+    )`);
+    searchParams.push(...Array(19).fill(pattern));
+  }
   if (safeStatus) { conditions.push("c.status = ?"); searchParams.push(safeStatus); }
   const where = conditions.length ? "WHERE " + conditions.join(" AND ") : "";
   const count = await db.prepare(`SELECT COUNT(*) AS total FROM customers c ${where}`).bind(...searchParams).first<{ total: number }>();
@@ -97,6 +114,10 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   const gender = value("gender", 20);
   if (gender && !["male", "female", "other"].includes(gender.toLowerCase())) throw new Error("Invalid gender");
   const isVip = input.is_vip === true || input.is_vip === "1" || input.is_vip === "on" ? 1 : 0;
+  // Customer Code is stored in the legacy client_code column for backward compatibility.
+  // PPPoE Username remains independent; the two values are allowed to match.
+  const clientCode = value("client_code", 60) || `JBD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  const pppoeUsername = value("username", 100);
   const columns = [
     "name","phone","email","address","package_id","box_id","connection_date","status","monthly_bill","balance",
     "occupation","special_note","nid_number","registration_form_no","gender","date_of_birth","father_name","mother_name",
@@ -113,7 +134,7 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     value("road_number",40),value("house_number",40),value("facebook_url",500),value("linkedin_url",500),value("twitter_url",500),
     value("server_name",100),value("protocol_type",40),value("connection_type",60),cableMeters,value("fiber_code",80),
     value("core_number",40),value("core_color",40),value("device_type",80),value("device_serial",120),value("vendor",100),
-    value("purchase_date",10),value("client_code",60),value("client_profile",60),value("client_type",60),value("username",100),value("billing_status",30)||"pending",
+    value("purchase_date",10),clientCode,value("client_profile",60),value("client_type",60),pppoeUsername,value("billing_status",30)||"pending",
     value("billing_start_month",10),value("expire_date",10),value("reference_by",150),isVip,value("connected_by",150),
     value("assigned_to",150),value("affiliate_id",60)
   ];
