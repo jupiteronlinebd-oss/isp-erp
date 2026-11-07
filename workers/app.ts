@@ -257,9 +257,27 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
   const eventType=String(body?.event_type||"");
   const sourceTimestamp=typeof body?.timestamp==="string"?body.timestamp:"";
   const parsedTimestamp=Date.parse(sourceTimestamp);
-  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["heartbeat","device_status"].includes(eventType)||!Number.isFinite(parsedTimestamp)||Math.abs(Date.now()-parsedTimestamp)>5*60*1000)
+  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["heartbeat","device_status","subscriber_device"].includes(eventType)||!Number.isFinite(parsedTimestamp)||Math.abs(Date.now()-parsedTimestamp)>5*60*1000)
     return Response.json({success:false,error:"Invalid event_id, event_type, or timestamp."},{status:400});
   let deviceId:number|null=null;let status:string|null=null;let latency:number|null=null;let loss:number|null=null;
+  let subscriber:{customerId:number;username:string;mac:string;ip:string|null;hostname:string|null;vendor:string|null;deviceType:string;source:string}|null=null;
+  if(eventType==="subscriber_device"){
+    const username=typeof body?.pppoe_username==="string"?body.pppoe_username.trim().slice(0,128):"";
+    const mac=typeof body?.mac_address==="string"?body.mac_address.trim().toUpperCase():"";
+    const ip=typeof body?.ip_address==="string"?body.ip_address.trim().slice(0,64):"";
+    const hostname=typeof body?.hostname==="string"?body.hostname.trim().slice(0,128):"";
+    const vendor=typeof body?.vendor==="string"?body.vendor.trim().slice(0,128):"";
+    const deviceType=String(body?.device_type||"other");
+    const sourceType=String(body?.source_type||"mikrotik_pppoe");
+    if(!username||!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac)||!["onu_ont","router","wifi_router","switch","other"].includes(deviceType)||!["mikrotik_pppoe","mikrotik_dhcp","mikrotik_arp"].includes(sourceType))
+      return Response.json({success:false,error:"subscriber_device requires a valid PPPoE username, MAC, device_type and source_type."},{status:400});
+    if(ip&&!/^[0-9a-fA-F:.]{2,64}$/.test(ip))return Response.json({success:false,error:"Invalid IP address."},{status:400});
+    const customer=await env.DB.prepare("SELECT id FROM customers WHERE username=? LIMIT 2").bind(username).all<{id:number}>();
+    if(customer.results.length!==1)return Response.json({success:false,error:"PPPoE username did not resolve to exactly one customer."},{status:404});
+    subscriber={customerId:Number(customer.results[0].id),username,mac,ip:ip||null,hostname:hostname||null,vendor:vendor||null,deviceType,source:sourceType};
+    status=String(body?.status||"online").toLowerCase();
+    if(!["online","offline"].includes(status))return Response.json({success:false,error:"Invalid subscriber device status."},{status:400});
+  }
   if(eventType==="device_status"){
     deviceId=Number(body?.device_id);status=String(body?.status||"").toLowerCase();
     if(!Number.isSafeInteger(deviceId)||deviceId<=0||!["online","offline"].includes(status))return Response.json({success:false,error:"device_status requires a valid device_id and online/offline status."},{status:400});
@@ -270,6 +288,24 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
   }
   const inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,new Date(parsedTimestamp).toISOString()).run();
   if(Number(inserted.meta?.changes||0)===0)return Response.json({success:true,duplicate:true},{headers:{"Cache-Control":"no-store"}});
+  if(eventType==="subscriber_device"&&subscriber&&status){
+    const seenAt=new Date(parsedTimestamp).toISOString();
+    const router=await env.DB.prepare("SELECT name FROM network_ingest_routers WHERE id=?").bind(routerId).first<{name:string}>();
+    const subscriberEvent=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_subscriber_events (router_id,event_id,customer_id,mac_address,source_timestamp) VALUES (?,?,?,?,?)").bind(routerId,eventId,subscriber.customerId,subscriber.mac,seenAt).run();
+    if(Number(subscriberEvent.meta?.changes||0)>0){
+      await env.DB.prepare(`INSERT INTO customer_connected_devices
+        (customer_id,mac_address,ip_address,hostname,vendor,device_type,ownership,pppoe_username,router_id,router_name,source,status,last_seen_at,updated_at)
+        VALUES (?,?,?,?,?,?,'unknown',?,?,?,?,?,?,datetime('now'))
+        ON CONFLICT(customer_id,mac_address) DO UPDATE SET
+          ip_address=COALESCE(excluded.ip_address,customer_connected_devices.ip_address),
+          hostname=COALESCE(excluded.hostname,customer_connected_devices.hostname),
+          vendor=COALESCE(excluded.vendor,customer_connected_devices.vendor),
+          device_type=CASE WHEN excluded.device_type='other' THEN customer_connected_devices.device_type ELSE excluded.device_type END,
+          pppoe_username=excluded.pppoe_username,router_id=excluded.router_id,router_name=excluded.router_name,
+          source=excluded.source,status=excluded.status,last_seen_at=excluded.last_seen_at,is_current=1,updated_at=datetime('now')`)
+        .bind(subscriber.customerId,subscriber.mac,subscriber.ip,subscriber.hostname,subscriber.vendor,subscriber.deviceType,subscriber.username,routerId,router?.name||null,subscriber.source,status,seenAt).run();
+    }
+  }
   await env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId).run();
   await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId).run();
   if(eventType==="device_status"&&deviceId&&status){
