@@ -34,7 +34,7 @@ function Table({headers,rows,empty}:any){return <div style={{overflowX:"auto"}}>
 export default function CustomerProfile(){
  const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages}=useLoaderData<typeof loader>();
  const [params,setParams]=useSearchParams();
- const tabs=[["service","Service Information"],["network","Network & Product"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["usage","Usage & Sessions"],["messages","Message History"],["logs","Remarks & Change Log"]];
+ const tabs=[["service","Service Information"],["network","Network & Product Information"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["remarks","Remarks History"],["messages","Message History"],["changelog","Customer Change Log"],["statuslog","Customer Enable/Disable Log"],["sales","Product & Service Sales Invoices"],["usage","Usage & Sessions"]];
  const active=params.get("tab")||"service";
  const title=tabs.find(([k])=>k===active)?.[1]||"Service Information";
  const setTab=(k:string)=>setParams(k==="service"?{}:{tab:k});
