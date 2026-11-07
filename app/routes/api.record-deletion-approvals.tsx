@@ -19,6 +19,10 @@ export async function action({context,request}:ActionFunctionArgs){
  if(row.status!=="pending")return Response.json({success:false,error:"Request already reviewed"},{status:409});
  if(Number(row.requested_by)===s.staffId)return Response.json({success:false,error:"Requester cannot approve their own archive request"},{status:403});
  const table=row.entity_type==="customer"?"customers":"invoices";
+ if(decision==="approved"&&row.entity_type==="invoice"){
+  const pending=await env.DB.prepare("SELECT COUNT(*) AS n FROM payments WHERE invoice_id=? AND payment_status='pending'").bind(row.entity_id).first<{n:number}>();
+  if(Number(pending?.n||0)>0)return Response.json({success:false,error:"Invoice has pending payments; resolve them before archiving"},{status:409});
+ }
  try{
   const statements=[];
   if(decision==="approved")statements.push(env.DB.prepare("UPDATE "+table+" SET archived_at=datetime('now') WHERE id=? AND archived_at IS NULL").bind(row.entity_id));
