@@ -18,7 +18,7 @@
 - Ciphertext format is versioned (`v1`) and uses a fresh random 96-bit IV per value plus fixed AAD.
 - The encryption key is a 32-byte random key encoded as 64 hex characters. Never commit it or put it in source code.
 - Client portal displays a masked NID by default. Full NID requires re-entering the current portal password; repeated verification attempts are rate-limited and each full reveal is audited in `customer_nid_access_logs`.
-- Staff NID viewing and NID document downloads require `customers.nid.view`, initially granted only to Admin and Super Admin. Other staff see a masked NID in the profile.
+- Staff NID viewing and NID document downloads require `customers.nid.view`, initially granted only to Admin and Super Admin. Other staff see a masked NID in the profile. Authorized staff profile views and NID document access are recorded separately in `customer_nid_staff_access_logs` with the staff and customer IDs.
 - The NID endpoint accepts no customer ID parameter, so changing a URL or request body cannot switch the account whose NID is read.
 - Responses use `Cache-Control: no-store`.
 
