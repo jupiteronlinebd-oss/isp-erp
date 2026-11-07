@@ -4,12 +4,26 @@ import { useEffect, useState } from "react";
 
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
 export async function loader({context,request}:LoaderFunctionArgs){
+ const db=(context.cloudflare.env as Env).DB;
  const url=new URL(request.url);
- const query=new URLSearchParams();
- for(const key of ["page","from","to","method","q"]){const v=url.searchParams.get(key);if(v)query.set(key,v);}
- const res=await fetch(new URL("/api/payments?"+query.toString(),request.url),{headers:{Cookie:request.headers.get("Cookie")||""}});
- if(!res.ok) throw new Response("Could not load payment records",{status:res.status});
- return res.json();
+ const rawPage=url.searchParams.get("page")||"1";
+ const page=Math.max(1,Number.parseInt(rawPage,10)||1);
+ const from=(url.searchParams.get("from")||"").slice(0,10);
+ const to=(url.searchParams.get("to")||"").slice(0,10);
+ const method=(url.searchParams.get("method")||"").toLowerCase();
+ const q=(url.searchParams.get("q")||"").trim().slice(0,80);
+ const where:string[]=[]; const args:(string|number)[]=[];
+ if(from && /^\\d{4}-\\d{2}-\\d{2}$/.test(from)){where.push("date(p.payment_date)>=date(?)");args.push(from);}
+ if(to && /^\\d{4}-\\d{2}-\\d{2}$/.test(to)){where.push("date(p.payment_date)<=date(?)");args.push(to);}
+ if(["cash","bank","bkash","nagad","other"].includes(method)){where.push("lower(p.payment_method)=?");args.push(method);}
+ if(q){where.push("(c.name LIKE ? OR c.phone LIKE ? OR i.invoice_number LIKE ? OR p.reference LIKE ? OR p.transaction_id LIKE ?)");args.push(...Array(5).fill("%"+q+"%"));}
+ const clause=where.length?"WHERE "+where.join(" AND "):"";
+ const count=await db.prepare(`SELECT COUNT(*) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id ${clause}`).bind(...args).first<{total:number}>();
+ const total=Number(count?.total||0); const pages=Math.max(1,Math.ceil(total/25)); const current=Math.min(page,pages);
+ const {results:payments}=await db.prepare(`SELECT p.id,p.invoice_id,p.customer_id,p.amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.payment_status,p.notes,c.name AS customer_name,c.phone AS customer_phone,i.invoice_number FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id ${clause} ORDER BY p.payment_date DESC,p.id DESC LIMIT 25 OFFSET ?`).bind(...args,(current-1)*25).all();
+ const summary=await db.prepare("SELECT COUNT(*) AS transactions,COALESCE(SUM(amount),0) AS collected FROM payments WHERE date(payment_date)=date('now')").first();
+ const {results:invoices}=await db.prepare(`SELECT i.id,i.invoice_number,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=i.id),0) AS received FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.status IN ('unpaid','partial','overdue') ORDER BY i.due_date ASC,i.id DESC LIMIT 500`).all();
+ return {payments,invoices,summary,total,page:current,pages,from,to,method,q};
 }
 export default function DailyCollection(){
  const data=useLoaderData<typeof loader>() as any;
