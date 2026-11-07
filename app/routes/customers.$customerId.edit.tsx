@@ -1,23 +1,27 @@
 import React, { useEffect, useRef, useState } from "react";
 import { decryptPppoeSecret, encryptPppoeSecret } from "../lib/pppoe-secret.server";
+import { encryptNid } from "../lib/nid-encryption.server";
 import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { Form, Link, redirect, useActionData, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
-const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id"] as const;
+const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","server_name","protocol_type","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","billing_start_month","reference_by","connected_by","assigned_to","affiliate_id"] as const;
 
 export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const id = Number(params.customerId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
   const db = (context.cloudflare.env as Env).DB;
-  const [customer, packages, boxes] = await Promise.all([
-    db.prepare("SELECT id,name,phone,email,address,client_code,username,package_id,status,billing_status,connection_date,expire_date,box_id,latitude,longitude FROM customers WHERE id=?").bind(id).first<any>(),
+  const [customer, packages, boxes, zones, subZones] = await Promise.all([
+    db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>(),
     db.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY price").all(),
-    db.prepare("SELECT b.id,b.name FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY b.name").all()
+    db.prepare("SELECT b.id,b.name,b.parent_id AS sub_zone_id,sz.parent_id AS zone_id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY b.name").all(),
+    db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
+    db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all()
   ]);
   if (!customer) throw new Response("Customer not found", { status: 404 });
   const session = await getStaffSession(context.cloudflare.env as AuthEnv, request);
-  return { customer, packages: packages.results, boxes: boxes.results, canRevealSecret: session?.role === "admin" || session?.role === "super_admin" };
+  const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", canRevealSecret: session?.role === "admin" || session?.role === "super_admin" };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -25,7 +29,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const id = Number(params.customerId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
   const form = await request.formData();
-  const env = context.cloudflare.env as Env & AuthEnv & { PPPOE_ENCRYPTION_KEY?: string };
+  const env = context.cloudflare.env as Env & AuthEnv & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string };
   const db = env.DB;
   if (String(form.get("intent") || "") === "reveal-secret") {
     if (!isSameOrigin(request)) return { error: "Invalid request origin." };
@@ -74,6 +78,14 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const pppoeMatchesCode = input.username ? await db.prepare("SELECT id FROM customers WHERE lower(trim(client_code))=lower(trim(?)) AND id<>? LIMIT 1").bind(input.username,id).first() : null;
   if (pppoeMatchesCode) return { error: "This PPPoE Username is already used as another customer's Customer Code." };
 
+  const nidNumber = String(form.get("nid_number") ?? "").trim();
+  if (nidNumber.length > 40) return { error: "NID number must be 40 characters or fewer." };
+  let encryptedNid: string | null = null;
+  if (nidNumber) {
+    try { encryptedNid = await encryptNid(nidNumber, env.NID_ENCRYPTION_KEY); }
+    catch (error) { return { error: error instanceof Error ? error.message : "Could not encrypt NID." }; }
+  }
+
   const secret = String(form.get("pppoe_secret") ?? "").trim();
   if (secret.length > 256) return { error: "PPPoE Secret must be 256 characters or fewer." };
   let encryptedSecret: string | null = null;
@@ -107,14 +119,19 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   }
   if (String(current.latitude ?? "") !== String(latitude ?? "")) changes.latitude = { from: current.latitude ?? null, to: latitude };
   if (String(current.longitude ?? "") !== String(longitude ?? "")) changes.longitude = { from: current.longitude ?? null, to: longitude };
-  if (Object.keys(changes).length === 0 && !encryptedSecret) return redirect(`/customers/${id}`);
+  if (encryptedNid) changes.nid_number = { from: current.nid_number_ciphertext ? "[encrypted value]" : null, to: "[updated encrypted value]" };
+  if (Object.keys(changes).length === 0 && !encryptedSecret && !encryptedNid) return redirect(`/customers/${id}`);
 
+  const profileColumns = editable.filter((key) => !["package_id","box_id"].includes(key));
+  const profileValues = profileColumns.map((key) => input[key] || null);
+  const assignments = profileColumns.map((key) => `${key}=?`).join(",");
   await db.batch([
-    db.prepare(`UPDATE customers SET name=?,phone=?,email=?,address=?,client_code=?,username=?,package_id=?,monthly_bill=?,status=?,billing_status=?,connection_date=?,expire_date=?,box_id=?,latitude=?,longitude=?,pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),updated_at=datetime('now') WHERE id=?`)
-      .bind(input.name,input.phone,input.email||null,input.address||null,input.client_code||null,input.username||null,packageId,monthlyBill,input.status,input.billing_status,input.connection_date||null,input.expire_date||null,boxId,latitude,longitude,encryptedSecret,id),
+    db.prepare(`UPDATE customers SET ${assignments},package_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=NULL,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),is_vip=?,updated_at=datetime('now') WHERE id=?`)
+      .bind(...profileValues,packageId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedSecret,form.get("is_vip") === "1" ? 1 : 0,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
       .bind(id,JSON.stringify(changes)),
-    ...(encryptedSecret ? [db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?,?)").bind(id,current.pppoe_secret_ciphertext ? "secret_changed" : "secret_set")] : [])
+    ...(encryptedSecret ? [db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?,?)").bind(id,current.pppoe_secret_ciphertext ? "secret_changed" : "secret_set")] : []),
+    ...(encryptedNid ? [db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind((await getStaffSession(env, request))?.staffId ?? null,"customer.nid.updated","customers","customer",String(id),JSON.stringify({updated:true}))] : [])
   ]);
   return redirect(`/customers/${id}?tab=logs`);
 }
