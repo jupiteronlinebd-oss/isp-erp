@@ -1,109 +1,38 @@
-export type AuthEnv = {
-  DB: D1Database;
-  CACHE: KVNamespace;
-  ADMIN_SETUP_TOKEN?: string;
-};
-
-export type StaffSession = {
-  staffId: number;
-  name: string;
-  email: string;
-  role: string;
-  permissions: string[];
-};
+export type AuthEnv = { DB:D1Database; CACHE:KVNamespace; ADMIN_SETUP_TOKEN?:string };
+export type StaffSession = { staffId:number; name:string; email:string; role:string; permissions:string[] };
 export type AdminSession = StaffSession;
-
-const COOKIE_NAME = "jupiter_session";
-export const SESSION_TTL_SECONDS = 8 * 60 * 60;
-export const REMEMBER_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
-const PASSWORD_ITERATIONS = 100_000;
-
-function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+export const SESSION_TTL_SECONDS=600;
+export const REMEMBER_SESSION_TTL_SECONDS=30*24*60*60;
+const PASSWORD_ITERATIONS=100_000;
+function bytesToHex(bytes:Uint8Array):string{return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");}
+function hexToBytes(value:string):Uint8Array{if(!/^(?:[0-9a-f]{2})+$/i.test(value))throw new Error("Invalid encoded value");const bytes=new Uint8Array(value.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(value.slice(i*2,i*2+2),16);return bytes;}
+function constantTimeEqual(a:string,b:string):boolean{let diff=a.length^b.length;const length=Math.max(a.length,b.length);for(let i=0;i<length;i++)diff|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return diff===0;}
+export function safeSecretEqual(a:string,b:string):boolean{return constantTimeEqual(a,b);}
+export function isSameOrigin(request:Request):boolean{const origin=request.headers.get("Origin");if(!origin)return false;try{return new URL(origin).origin===new URL(request.url).origin;}catch{return false;}}
+export async function digestHex(value:string):Promise<string>{return bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))));}
+export async function hashPassword(password:string):Promise<{passwordHash:string;passwordSalt:string;iterations:number}>{const salt=crypto.getRandomValues(new Uint8Array(16));const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),{name:"PBKDF2"},false,["deriveBits"]);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations:PASSWORD_ITERATIONS},key,256);return{passwordHash:bytesToHex(new Uint8Array(bits)),passwordSalt:bytesToHex(salt),iterations:PASSWORD_ITERATIONS};}
+export async function verifyPassword(password:string,expectedHash:string,saltHex:string,iterationsValue:number):Promise<boolean>{try{const iterations=Number(iterationsValue);if(iterations!==PASSWORD_ITERATIONS||!/^[0-9a-f]{64}$/i.test(expectedHash)||!/^[0-9a-f]{32}$/i.test(saltHex))return false;const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),{name:"PBKDF2"},false,["deriveBits"]);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:hexToBytes(saltHex),iterations},key,256);return constantTimeEqual(bytesToHex(new Uint8Array(bits)),expectedHash);}catch{return false;}}
+function readSessionToken(request:Request):string|null{const cookie=request.headers.get("Cookie")||"";const entry=cookie.split(";").map(p=>p.trim()).find(p=>p.startsWith("jupiter_session="));const token=entry?.slice("jupiter_session=".length);return token&&/^[0-9a-f]{64}$/i.test(token)?token:null;}
+export function sessionCookie(token:string,rememberMe=false):string{return "jupiter_session="+token+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+(rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS)+";"}
+export function expiredSessionCookie():string{return "jupiter_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0";}
+export async function createAdminSession(env:AuthEnv,staffId:number,_rememberMe=false):Promise<string>{const token=bytesToHex(crypto.getRandomValues(new Uint8Array(32)));await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId,createdAt:Date.now()}),{expirationTtl:SESSION_TTL_SECONDS});return token;}
+export const createStaffSession=createAdminSession;
+export async function destroyAdminSession(env:AuthEnv,request:Request):Promise<void>{const token=readSessionToken(request);if(token)await env.CACHE.delete("auth:session:"+token);}
+export const destroyStaffSession=destroyAdminSession;
+export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=false):Promise<StaffSession|null>{
+ const token=readSessionToken(request);if(!token)return null;
+ try{
+  const key="auth:session:"+token;const stored=await env.CACHE.get(key);if(!stored)return null;
+  const parsed=JSON.parse(stored) as {staffId?:number};const staffId=Number(parsed.staffId);
+  if(!Number.isSafeInteger(staffId)||staffId<=0){await env.CACHE.delete(key);return null;}
+  const staff=await env.DB.prepare("SELECT id,name,email,role,is_active FROM staff WHERE id=?").bind(staffId).first<{id:number;name:string;email:string;role:string;is_active:number}>();
+  if(!staff||Number(staff.is_active)!==1){await env.CACHE.delete(key);return null;}
+  // Only the explicit activity heartbeat extends the idle TTL; background API traffic does not.
+  if(touchActivity)await env.CACHE.put(key,JSON.stringify({staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:SESSION_TTL_SECONDS});
+  if(staff.role==="admin"||staff.role==="super_admin")return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:["*"]};
+  const {results}=await env.DB.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>();
+  return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:results.map(x=>x.permission_key)};
+ }catch{return null;}
 }
-function hexToBytes(value: string): Uint8Array {
-  if (!/^(?:[0-9a-f]{2})+$/i.test(value)) throw new Error("Invalid encoded value");
-  const bytes = new Uint8Array(value.length / 2);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(value.slice(i * 2, i * 2 + 2), 16);
-  return bytes;
-}
-function constantTimeEqual(a: string, b: string): boolean {
-  let diff = a.length ^ b.length;
-  const length = Math.max(a.length, b.length);
-  for (let i = 0; i < length; i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
-  return diff === 0;
-}
-export function safeSecretEqual(a: string, b: string): boolean { return constantTimeEqual(a, b); }
-export function isSameOrigin(request: Request): boolean {
-  const origin = request.headers.get("Origin");
-  if (!origin) return false;
-  try { return new URL(origin).origin === new URL(request.url).origin; } catch { return false; }
-}
-export async function digestHex(value: string): Promise<string> {
-  return bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))));
-}
-export async function hashPassword(password: string): Promise<{passwordHash:string;passwordSalt:string;iterations:number}> {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), {name:"PBKDF2"}, false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations:PASSWORD_ITERATIONS},key,256);
-  return {passwordHash:bytesToHex(new Uint8Array(bits)),passwordSalt:bytesToHex(salt),iterations:PASSWORD_ITERATIONS};
-}
-export async function verifyPassword(password:string, expectedHash:string, saltHex:string, iterationsValue:number):Promise<boolean> {
-  try {
-    const iterations=Number(iterationsValue);
-    if(iterations!==PASSWORD_ITERATIONS || !/^[0-9a-f]{64}$/i.test(expectedHash) || !/^[0-9a-f]{32}$/i.test(saltHex)) return false;
-    const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),{name:"PBKDF2"},false,["deriveBits"]);
-    const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:hexToBytes(saltHex),iterations},key,256);
-    return constantTimeEqual(bytesToHex(new Uint8Array(bits)),expectedHash);
-  } catch { return false; }
-}
-function readSessionToken(request:Request):string|null {
-  const cookie=request.headers.get("Cookie")||"";
-  const entry=cookie.split(";").map(p=>p.trim()).find(p=>p.startsWith(COOKIE_NAME+"="));
-  const token=entry?.slice(COOKIE_NAME.length+1);
-  return token&&/^[0-9a-f]{64}$/i.test(token)?token:null;
-}
-export function sessionCookie(token:string, rememberMe = false):string {
-  const base = COOKIE_NAME+"="+token+"; Path=/; HttpOnly; Secure; SameSite=Strict";
-  return rememberMe ? base+"; Max-Age="+REMEMBER_SESSION_TTL_SECONDS : base;
-}
-export function expiredSessionCookie():string { return COOKIE_NAME+"=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"; }
-export async function createAdminSession(env:AuthEnv,staffId:number,rememberMe = false):Promise<string> {
-  const token=bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-  const ttl = rememberMe ? REMEMBER_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
-  await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId}),{expirationTtl:ttl});
-  return token;
-}
-export const createStaffSession = createAdminSession;
-export async function destroyAdminSession(env:AuthEnv,request:Request):Promise<void> {
-  const token=readSessionToken(request); if(token) await env.CACHE.delete("auth:session:"+token);
-}
-export const destroyStaffSession = destroyAdminSession;
-
-export async function getStaffSession(env:AuthEnv,request:Request):Promise<StaffSession|null> {
-  const token=readSessionToken(request); if(!token) return null;
-  try {
-    const stored=await env.CACHE.get("auth:session:"+token); if(!stored) return null;
-    const parsed=JSON.parse(stored) as {staffId?:number};
-    const staffId=Number(parsed.staffId);
-    if(!Number.isSafeInteger(staffId)||staffId<=0){await env.CACHE.delete("auth:session:"+token);return null;}
-    const staff=await env.DB.prepare("SELECT id,name,email,role,is_active FROM staff WHERE id=?")
-      .bind(staffId).first<{id:number;name:string;email:string;role:string;is_active:number}>();
-    if(!staff||Number(staff.is_active)!==1){await env.CACHE.delete("auth:session:"+token);return null;}
-    if(staff.role==="admin"||staff.role==="super_admin"){
-      return {staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:["*"]};
-    }
-    const {results}=await env.DB.prepare(
-      "SELECT DISTINCT p.permission_key FROM staff_role_assignments sra "+
-      "JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id "+
-      "JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1"
-    ).bind(staffId).all<{permission_key:string}>();
-    return {staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:results.map(x=>x.permission_key)};
-  } catch { return null; }
-}
-export async function getAdminSession(env:AuthEnv,request:Request):Promise<AdminSession|null> {
-  return getStaffSession(env,request);
-}
-export function hasPermission(session:StaffSession,permission:string):boolean {
-  return session.permissions.includes("*")||session.permissions.includes(permission);
-}
+export async function getAdminSession(env:AuthEnv,request:Request):Promise<AdminSession|null>{return getStaffSession(env,request);}
+export function hasPermission(session:StaffSession,permission:string):boolean{return session.permissions.includes("*")||session.permissions.includes(permission);}

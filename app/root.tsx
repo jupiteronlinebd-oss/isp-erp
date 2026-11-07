@@ -10,7 +10,7 @@ export const meta: MetaFunction = () => [
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const pathname = new URL(request.url).pathname;
-  if (pathname === "/login" || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
+  if (pathname === "/login" || pathname === "/forgot-password" || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
     return { stats: null, nextBillDate: null };
   }
   const env = context.cloudflare.env as Env;
@@ -62,7 +62,6 @@ const navGroups = [
     { to: "/modules/configuration", label: "Configuration", icon: "⚙", children: [
       {to:"/configuration/zone",label:"Zone"},{to:"/configuration/sub-zone",label:"Sub Zone"},{to:"/configuration/box",label:"Box"},{to:"/configuration/connection-type",label:"Connection Type"},{to:"/configuration/client-type",label:"Client Type"},{to:"/configuration/protocol-type",label:"Protocol Type"},{to:"/configuration/billing-status",label:"Billing Status"},{to:"/configuration/package",label:"Package"},{to:"/configuration/district",label:"District"},{to:"/configuration/upazila",label:"Upazila"}
     ] },
-    { to: "/modules/vas", label: "VAS", icon: "▣" },
     { to: "/customers", label: "Client", icon: "♙", children: [
       { to: "/customers/requests", label: "New Request" },
       { to: "/customers/new", label: "Add New" },
@@ -82,14 +81,17 @@ const navGroups = [
       { to: "/demo-finance", label: "DEMO Branch / POP Finance" }
     ] },
     { to: "/modules/mikrotik", label: "Mikrotik Server", icon: "⌁" },
-    { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧" },
-    { to: "/modules/olts", label: "OLT Management", icon: "▣" },
-    { to: "/network", label: "Network Diagram", icon: "⌘" },
-    { to: "/modules/leave", label: "Leave Management", icon: "◷" },
-    { to: "/branches", label: "Branch Management", icon: "▥" },
-    { to: "/pop/list", label: "POP", icon: "⌖", children: [
-      {to:"/pop/package",label:"Package"},
-      {to:"/pop/tariff-config",label:"Tariff Config"},
+    { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧", children: [
+      {to:"/modules/leave",label:"Leave Management"}
+    ] },
+    { to: "/network", label: "Network", icon: "⌘", children: [
+      {to:"/network",label:"Network Diagram"},
+      {to:"/modules/olts",label:"OLT Management"}
+    ] },
+    { to: "/branches", label: "Branch Management", icon: "▥", children: [
+      {to:"/pop/list",label:"POP"},
+      {to:"/pop/package",label:"POP Package"},
+      {to:"/pop/tariff-config",label:"POP Tariff Config"},
       {to:"/pop/add",label:"Add POP"},
       {to:"/pop/list",label:"POP List"},
       {to:"/pop/funding",label:"POP Funding"},
@@ -115,8 +117,8 @@ const navGroups = [
     { to: "/modules/affiliation", label: "Affiliation", icon: "♙" },
     { to: "/modules/settings", label: "Settings", icon: "⚙" },
     { to: "/staff-permissions", label: "Staff & Permissions", icon: "🔐" },
+    { to: "/security-activity", label: "Security Activity", icon: "🛡" },
     { to: "/modules/tutorials", label: "Tutorials", icon: "▶" },
-    { to: "/modules/release", label: "Release (v8.2.4)", icon: "⚒" },
   ]},
 ];
 
@@ -128,6 +130,36 @@ export default function App() {
   const [customerMatches, setCustomerMatches] = useState<any[]>([]);
   const [customerSearchState, setCustomerSearchState] = useState<"idle"|"loading"|"ready"|"error">("idle");
   useEffect(() => { setSidebarOpen(false); setCustomerQuery(""); setCustomerMatches([]); }, [location.pathname]);
+  useEffect(() => {
+    if (["/login", "/forgot-password", "/client/login"].includes(location.pathname)) return;
+    let idleTimer: number;
+    let activitySinceHeartbeat = true;
+    const expire = async () => {
+      try { await fetch("/api/logout?reason=idle_timeout", { method: "POST", credentials: "same-origin" }); }
+      finally { window.location.assign("/login?reason=idle"); }
+    };
+    const resetIdle = () => {
+      activitySinceHeartbeat = true;
+      window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => { void expire(); }, 10 * 60 * 1000);
+    };
+    const events: Array<keyof WindowEventMap> = ["pointerdown", "keydown", "touchstart", "scroll", "mousemove"];
+    events.forEach(event => window.addEventListener(event, resetIdle, { passive: true }));
+    resetIdle();
+    const heartbeat = window.setInterval(async () => {
+      if (!activitySinceHeartbeat) return;
+      activitySinceHeartbeat = false;
+      try {
+        const response = await fetch("/api/session-heartbeat", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
+        if (response.status === 401) window.location.assign("/login?reason=expired");
+      } catch { /* transient network failure; idle timer remains authoritative */ }
+    }, 60 * 1000);
+    return () => {
+      window.clearTimeout(idleTimer);
+      window.clearInterval(heartbeat);
+      events.forEach(event => window.removeEventListener(event, resetIdle));
+    };
+  }, [location.pathname]);
   useEffect(() => {
     const query = customerQuery.trim();
     if (query.length < 2) { setCustomerMatches([]); setCustomerSearchState("idle"); return; }
@@ -146,7 +178,7 @@ export default function App() {
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [customerQuery]);
-  if (location.pathname === "/login") return <Outlet context={{ stats }} />;
+  if (location.pathname === "/login" || location.pathname === "/forgot-password" || location.pathname === "/client/login") return <Outlet context={{ stats }} />;
   return (
     <div className="j-shell">
       <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
