@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, redirect, useActionData, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
@@ -26,14 +27,15 @@ export async function action({context,request}:ActionFunctionArgs) {
  return redirect("/customers/change-requests");
 }
 export default function ChangeRequestsPage(){
+  const { t } = useUiLanguage();
  const {customers,packages,requests}=useLoaderData<typeof loader>(); const result=useActionData<typeof action>();
  const field={width:"100%",padding:10,border:"1px solid #cbd5e1",borderRadius:8,boxSizing:"border-box" as const};
  return <div style={{maxWidth:1150,margin:"0 auto"}}><Link to="/customers" style={{color:"#2563eb"}}>← Client List</Link><h1>Customer Change Requests</h1><p style={{color:"#64748b"}}>Package পরিবর্তন, relocation, service change ও disconnection আবেদন নথিভুক্ত করুন।</p>
  <section style={{background:"#fff",padding:18,border:"1px solid #e2e8f0",borderRadius:12,marginBottom:18}}>{result?.error&&<p role="alert" style={{color:"#b91c1c"}}>{result.error}</p>}
  <Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12}}>
- <label>Customer<select name="customer_id" required style={field}><option value="">Select customer</option>{customers.map((c:any)=><option key={c.id} value={c.id}>#{c.id} · {c.name} · {c.phone}</option>)}</select></label>
+ <label>{t("Customer")}<select name="customer_id" required style={field}><option value="">{t("Select customer")}</option>{customers.map((c:any)=><option key={c.id} value={c.id}>#{c.id} · {c.name} · {c.phone}</option>)}</select></label>
  <label>Request Type<select name="request_type" required style={field}><option value="package_change">Package Change</option><option value="relocation">Relocation</option><option value="service_change">Service Change</option><option value="disconnection">Disconnection</option></select></label>
  <label>Requested Package<select name="requested_package_id" style={field}><option value="">Not applicable</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · ৳{p.price}</option>)}</select></label>
- <label style={{gridColumn:"1/-1"}}>Details<textarea name="details" maxLength={2000} style={field}/></label><button type="submit" style={{padding:"11px 18px",background:"#2563eb",color:"#fff",border:0,borderRadius:8,fontWeight:700}}>Submit Request</button></Form></section>
+ <label style={{gridColumn:"1/-1"}}>{t("Details")}<textarea name="details" maxLength={2000} style={field}/></label><button type="submit" style={{padding:"11px 18px",background:"#2563eb",color:"#fff",border:0,borderRadius:8,fontWeight:700}}>Submit Request</button></Form></section>
  <section style={{background:"#fff",padding:18,border:"1px solid #e2e8f0",borderRadius:12,overflowX:"auto"}}><h2>Recent Requests ({requests.length})</h2><table style={{width:"100%",borderCollapse:"collapse",minWidth:750}}><thead><tr>{["Request","Customer","Phone","Type","New Package","Status","Created"].map(x=><th key={x} style={{textAlign:"left",padding:10,borderBottom:"1px solid #e2e8f0"}}>{x}</th>)}</tr></thead><tbody>{requests.map((r:any)=><tr key={r.id}>{[r.request_number,r.customer_name,r.phone,r.request_type.replaceAll("_"," "),r.requested_package||"—",r.status,r.created_at].map((v:any,i)=><td key={i} style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{v}</td>)}</tr>)}{requests.length===0&&<tr><td colSpan={7} style={{padding:20,textAlign:"center"}}>No requests yet.</td></tr>}</tbody></table></section></div>;
 }
