@@ -37,7 +37,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if (!session) return json({ success: false, error: "Unauthorized" }, 401);
   if (!hasPermission(session, "network.view")) return json({ success: false, error: "Forbidden" }, 403);
   const { results } = await env.DB.prepare(
-    "SELECT n.*, (SELECT COUNT(*) FROM ip_address_allocations a WHERE a.network_id=n.id AND a.status='allocated') AS allocated_count FROM ip_networks n ORDER BY n.created_at DESC, n.id DESC LIMIT 500"
+    "SELECT n.*, (SELECT COUNT(*) FROM ip_address_allocations a WHERE a.network_id=n.id AND a.status IN ('allocated','reserved')) AS allocated_count FROM ip_networks n ORDER BY n.created_at DESC, n.id DESC LIMIT 500"
   ).all();
   return json({ success: true, data: results });
 }
