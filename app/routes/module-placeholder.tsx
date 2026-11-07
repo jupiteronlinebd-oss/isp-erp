@@ -8,7 +8,7 @@ type RouterRow = { id: number; name: string; host: string; port: number; usernam
 export async function loader({ context, params }: LoaderFunctionArgs) {
   if (params.module !== "mikrotik") return { routers: [] as RouterRow[] };
   const db = (context.cloudflare.env as Env).DB;
-  const result = await db.prepare("SELECT id,name,host,port,username,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,is_active FROM mikrotik_routers ORDER BY name").all<RouterRow>();
+  const result = await db.prepare("SELECT id,name,host,port,username,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,is_active FROM erp_mikrotik_routers ORDER BY name").all<RouterRow>();
   return { routers: result.results || [] };
 }
 
@@ -22,7 +22,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (op === "delete") {
     const id = Number(form.get("id"));
     if (!Number.isSafeInteger(id) || id < 1) return Response.json({ success: false, error: "Invalid router." }, { status: 400 });
-    await db.prepare("DELETE FROM mikrotik_routers WHERE id=?").bind(id).run();
+    await db.prepare("DELETE FROM erp_mikrotik_routers WHERE id=?").bind(id).run();
     return Response.json({ success: true, message: "Router removed." });
   }
   if (op !== "save-test") return Response.json({ success: false, error: "Unsupported operation." }, { status: 400 });
@@ -43,7 +43,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     const ciphertext = await encryptRouterPassword(password, env.NID_ENCRYPTION_KEY);
     const now = new Date().toISOString();
     await db.prepare(
-      "INSERT INTO mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at) VALUES (?,?,?,?,?,'v3',?,?,?,?, 'connected', ?, ?) ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version=excluded.protocol_version,timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at"
+      "INSERT INTO erp_mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at) VALUES (?,?,?,?,?,'v3',?,?,?,?, 'connected', ?, ?) ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version=excluded.protocol_version,timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at"
     ).bind(name,host,port,username,ciphertext,timeoutSeconds,test.version,test.boardName,now,test.version,now).run();
     return Response.json({ success: true, message: "Connected and saved. RouterOS " + test.version + " (" + test.boardName + ")." });
   } catch (error) {
