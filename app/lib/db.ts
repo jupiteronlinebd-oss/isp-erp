@@ -152,6 +152,10 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   }
   const placeholders = columns.map(() => "?").join(", ");
   const result = await db.prepare(`INSERT INTO customers (${columns.join(", ")}) VALUES (${placeholders})`).bind(...values).run();
+  const customerId = Number(result.meta?.last_row_id || 0);
+  if (encryptedSecret && customerId > 0) {
+    await db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?, 'secret_set')").bind(customerId).run();
+  }
   return { success: result.success, meta: result.meta };
 }
 
