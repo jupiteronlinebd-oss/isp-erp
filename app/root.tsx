@@ -37,7 +37,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-shell{min-height:100vh;display:flex;background:#e9e9e9}
           .j-sidebar{width:205px;background:#f1f1f1;color:#173047;display:flex;flex-direction:column;flex-shrink:0;min-height:100vh;position:sticky;top:0;height:100vh}
           .j-brand{height:62px;min-height:62px;padding:10px 14px;display:flex;align-items:center;gap:10px;background:#1e415c;border-bottom:1px solid #ffffff20}
-          .j-brand-mark{width:34px;height:34px;border-radius:50%;background:#fff1;display:grid;place-items:center;color:white;font-weight:800;font-size:17px}
+          .j-brand-logo{width:42px;height:42px;object-fit:cover;object-position:center;border-radius:10px;background:#fff;flex-shrink:0}
           .j-brand-name{font-size:14px;font-weight:700;letter-spacing:0;color:#fff}.j-brand-sub{font-size:11px;color:#d0deea;letter-spacing:0;margin-top:2px}
           .j-nav{padding:8px 5px;overflow:auto;flex:1}.j-nav-group{margin-bottom:12px}.j-nav-label{font-size:11px;font-weight:700;letter-spacing:1px;color:#788693;padding:9px 10px 6px}
           .j-nav a{display:flex;align-items:center;gap:10px;padding:10px;border-radius:4px;color:#173047;margin:1px 0;font-size:13px;font-weight:600;transition:.18s}
@@ -152,7 +152,7 @@ export default function App() {
       <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
       <aside className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
         <a href="/" className="j-brand" aria-label="Jupiter Online Services dashboard">
-          <div className="j-brand-mark">J</div>
+          <img className="j-brand-logo" src="/jupiter-logo.png" alt="Jupiter Online Services" />
           <div><div className="j-brand-name">Jupiter Online Services</div><div className="j-brand-sub">ISP Management</div></div>
         </a>
         <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setSidebarOpen(false); }}>
