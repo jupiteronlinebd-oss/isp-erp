@@ -48,7 +48,7 @@ export default function NewCustomerPage() {
   const [zoneId,setZoneId] = useState("");
   const [subZoneId,setSubZoneId] = useState("");
   const [sameAddress,setSameAddress] = useState(false);
-  const [showPppoeSecret,setShowPppoeSecret] = useState(false);\n  const [showPppoeSecret,setShowPppoeSecret] = useState(false);
+  const [showPppoeSecret,setShowPppoeSecret] = useState(false);
   const filteredSubZones = subZones.filter((item:any)=>String(item.parent_id)===zoneId);
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
   return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 22px",color:"#243448"}}>
