@@ -61,10 +61,19 @@ export default function NetworkPage() {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/network-ingest/status", { headers: { Accept: "application/json" }, cache: "no-store" })
-      .then(async r => { const j = await r.json(); if (!r.ok || !j.success) throw new Error(j.error || "Telemetry setup load failed"); if (active) setIngestData(j); })
-      .catch(e => { if (active) setIngestMessage(e instanceof Error ? e.message : "Telemetry setup unavailable"); });
-    return () => { active = false; };
+    const refresh = async () => {
+      try {
+        const r = await fetch("/api/network-ingest/status", { headers: { Accept: "application/json" }, cache: "no-store" });
+        const j = await r.json();
+        if (!r.ok || !j.success) throw new Error(j.error || "Telemetry setup load failed");
+        if (active) { setIngestData(j); setIngestMessage(current => current === "Telemetry setup unavailable" ? "" : current); }
+      } catch (e) {
+        if (active) setIngestMessage(e instanceof Error ? e.message : "Telemetry setup unavailable");
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(refresh, 30000);
+    return () => { active = false; window.clearInterval(timer); };
   }, []);
 
   const addIngestRouter = async () => {
@@ -152,9 +161,22 @@ export default function NetworkPage() {
       <label style={{fontSize:12,fontWeight:650}}>MikroTik Router
         <select value={ingestRouter} onChange={e=>setIngestRouter(e.target.value)} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
           <option value="">Router নির্বাচন করুন</option>
-          {(ingestData?.routers||[]).filter((r:any)=>r.is_active).map((r:any)=><option key={r.id} value={r.id}>{r.name} · {r.host}</option>)}
+          {(ingestData?.routers||[]).filter((r:any)=>r.is_active).map((r:any)=><option key={r.id} value={r.id}>{r.name} · HTTPS</option>)}
         </select>
       </label>
+      {(ingestData?.routers||[]).length > 0 ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:8,marginTop:10}}>
+        {(ingestData?.routers||[]).filter((r:any)=>r.is_active).map((r:any)=>{
+          const seen = r.last_seen_at ? Date.parse(r.last_seen_at + (String(r.last_seen_at).endsWith("Z") ? "" : "Z")) : NaN;
+          const fresh = Number.isFinite(seen) && Date.now() - seen <= 180000;
+          return <div key={r.id} style={{border:"1px solid #e5eaf2",borderRadius:9,padding:10,background:"#fbfdff"}}>
+            <div style={{display:"flex",justifyContent:"space-between",gap:8,alignItems:"center"}}>
+              <strong style={{fontSize:12}}>{r.name}</strong>
+              <span style={{fontSize:10,fontWeight:700,color:fresh?"#15966b":"#b7791f"}}>{fresh?"HEARTBEAT OK":r.last_seen_at?"STALE":"WAITING"}</span>
+            </div>
+            <div style={{fontSize:11,color:"#78869d",marginTop:5}}>{r.last_seen_at ? "Last heartbeat: "+new Date(seen).toLocaleString() : "এখনো কোনো heartbeat পাওয়া যায়নি"}</div>
+          </div>;
+        })}
+      </div> : null}
       <div style={{marginTop:12}}><strong style={{fontSize:13}}>এই Router কোন Device-এর status পাঠাবে?</strong>
         <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:6,marginTop:8,maxHeight:190,overflowY:"auto"}}>
           {(ingestData?.devices||[]).map((d:any)=><label key={d.id} style={{fontSize:12,display:"flex",gap:7,alignItems:"center",padding:7,border:"1px solid #e5eaf2",borderRadius:8}}>
