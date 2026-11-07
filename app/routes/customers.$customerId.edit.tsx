@@ -162,6 +162,33 @@ function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
         if (hasLocation) placePin(Number(latitude), Number(longitude));
         (map as any).__placePin = placePin;
         setTimeout(() => map.invalidateSize(), 100);
+        // Best-effort automatic centering: previously granted browser permission
+        // locates the map immediately; otherwise the browser may ask the user.
+        // The blue dot is only a location hint. A map click places the saved pin.
+        if (window.isSecureContext && navigator.geolocation) {
+          setStatus("আপনার বর্তমান অবস্থান খোঁজা হচ্ছে… Browser permission চাইলে Allow দিন।");
+          navigator.geolocation.getCurrentPosition(pos => {
+            if (cancelled || !mapRef.current) return;
+            const lat=pos.coords.latitude, lng=pos.coords.longitude;
+            map.setView([lat,lng],18);
+            if (!(map as any).__currentLocationMarker) {
+              (map as any).__currentLocationMarker = w.L.circleMarker([lat,lng], {
+                radius:8, color:"#ffffff", weight:3, fillColor:"#2563eb", fillOpacity:1
+              }).addTo(map).bindTooltip("আপনার বর্তমান অবস্থান");
+            } else {
+              (map as any).__currentLocationMarker.setLatLng([lat,lng]);
+            }
+            setStatus("আপনার বর্তমান অবস্থান দেখানো হয়েছে। সঠিক জায়গায় Map-এ ক্লিক করে Customer Pin বসান।");
+          }, error => {
+            if (cancelled) return;
+            if (error.code === 1) setStatus("Browser Location permission বন্ধ আছে। Site Settings → Location → Allow করুন। তারপর GPS বাটন চাপুন; অথবা Map-এ ক্লিক করে Pin বসান।");
+            else if (error.code === 2) setStatus("বর্তমান অবস্থান পাওয়া যায়নি। ফোনের GPS চালু করুন, অথবা Map-এ ক্লিক করে Pin বসান।");
+            else if (error.code === 3) setStatus("GPS পেতে সময় শেষ হয়েছে। GPS বাটন চাপুন অথবা Map-এ ক্লিক করে Pin বসান।");
+            else setStatus("বর্তমান অবস্থান পাওয়া যায়নি। GPS বাটন বা Map-এ ক্লিক করে Pin বসান।");
+          }, {enableHighAccuracy:true,timeout:20000,maximumAge:60000});
+        } else if (!window.isSecureContext) {
+          setStatus("GPS-এর জন্য HTTPS প্রয়োজন। Map-এ ক্লিক করে Pin বসাতে পারবেন।");
+        }
       } catch { if (!cancelled) setStatus("ম্যাপ লোড হয়নি। ইন্টারনেট সংযোগ পরীক্ষা করুন।"); }
     };
     loadMap();
