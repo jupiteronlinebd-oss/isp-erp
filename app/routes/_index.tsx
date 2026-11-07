@@ -125,6 +125,35 @@ export default function DashboardPage() {
       .fd-tablewrap{overflow:auto;max-height:300px}.fd-table{border-collapse:collapse;width:100%;font-size:11px;min-width:440px}.fd-table th{background:#24465d;color:#fff;text-align:left;padding:10px 8px;position:sticky;top:0}.fd-table td{padding:9px 8px;border-bottom:1px solid #e9edf1}.fd-empty{text-align:center;color:#8995a5;padding:22px;font-size:13px}.fd-section-title{font-size:20px;margin:18px 0 10px}
       @media(min-width:1000px){.fd-ops-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}@media(min-width:760px){.fd-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.fd-two{grid-template-columns:1fr 1fr}.fd-chart{height:220px}.fd-finance{grid-template-columns:repeat(4,minmax(0,1fr))}}
       @media(max-width:420px){.fd-grid{gap:9px}.fd-card{min-height:72px;padding:8px 7px 20px}.fd-icon{width:30px;height:30px;font-size:16px}.fd-number{margin-left:39px;font-size:21px}.fd-label{font-size:11px}.fd-monitor{padding:11px}.fd-monitor-grid{gap:7px}.fd-monitor-card{padding:9px}.fd-monitor-value{font-size:18px}}
+      /* Touch-first dashboard layout: keep cards readable even when mobile browsers request desktop layout. */
+      @media (pointer:coarse) and (max-width:1100px){
+        .fd-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:16px}
+        .fd-card{min-height:78px;padding:9px 8px 21px}
+        .fd-number{font-size:22px}
+        .fd-ops-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:14px}
+        .fd-ops-grid>.fd-panel{min-height:0;padding:12px}
+        .fd-ops-grid>.fd-status-stack{grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none;gap:8px}
+        .fd-empty{padding:12px 8px}
+        .fd-panel h2{font-size:15px}
+        .fd-two{gap:10px;margin-bottom:14px}
+        .fd-two>.fd-panel{min-height:0}
+        .fd-chart{height:160px}
+        .fd-finance{gap:10px}
+        .fd-monitor{margin-bottom:14px}
+      }
+      @media (pointer:coarse) and (min-width:700px) and (max-width:1100px) and (min-height:901px){
+        .fd-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+        .fd-ops-grid>.fd-status-stack{grid-column:auto;grid-template-columns:1fr;grid-template-rows:repeat(4,1fr)}
+        .fd-two{grid-template-columns:1fr 1fr}
+        .fd-finance{grid-template-columns:repeat(3,minmax(0,1fr))}
+      }
+      @media (pointer:coarse) and (max-height:900px) and (max-width:1100px){
+        .fd-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+        .fd-ops-grid>.fd-status-stack{grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none}
+        .fd-two{grid-template-columns:1fr}
+        .fd-finance{grid-template-columns:repeat(2,minmax(0,1fr))}
+      }
+
     `}</style>
     <header className="fd-head"><div><h1>Dashboard</h1><div className="fd-muted">JupiterBD · ISP Management</div></div></header>
     <section className="fd-monitor">
