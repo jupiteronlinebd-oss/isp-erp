@@ -21,6 +21,10 @@ function securityHeaders(response: Response): Response {
 function requiredPermission(path: string, method: string): string | null {
   if (path === "/" || path === "/api/dashboard") return "dashboard.view";
   if (path === "/staff-permissions") return "roles.manage";
+  if (path === "/payments/approvals" || path === "/api/payments/approvals") return "payments.approve";
+  if (path === "/payments/transfers") return "payments.view";
+  if (path === "/api/payment-transfers") return method === "GET" || method === "HEAD" ? "payments.view" : "payments.transfer.request";
+  if (path === "/api/payment-transfers/approvals") return "payments.transfer.approve";
   if (path.startsWith("/customers") || path === "/api/customers") {
     if (method === "DELETE") return "customers.delete";
     if (method !== "GET" && method !== "HEAD") {
