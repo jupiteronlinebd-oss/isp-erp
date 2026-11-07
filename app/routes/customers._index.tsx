@@ -76,7 +76,7 @@ export default function CustomersPage() {
           border:1px solid #cbd5e1; border-radius:8px;
           font-size:14px;
         }
-        .customer-search select { padding:11px 12px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; font-size:14px; }\n        .customer-search button {
+        .customer-search select { padding:11px 12px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; font-size:14px; }        .customer-search button {
           border:0; background:#1e293b; color:white;
           border-radius:8px; padding:11px 20px;
           cursor:pointer;
@@ -152,7 +152,7 @@ export default function CustomersPage() {
             defaultValue={search}
             placeholder="Search any customer detail: code, name, mobile, PPPoE, package, zone..."
           />
-          <select name="status" defaultValue={status} aria-label="Filter customer status">\n            <option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="left">Left</option><option value="blocked">Blocked</option>\n          </select>\n          <button type="submit">Search</button>
+          <select name="status" defaultValue={status} aria-label="Filter customer status">            <option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="left">Left</option><option value="blocked">Blocked</option>          </select>          <button type="submit">Search</button>
           {search && (
             <Link className="customer-btn" to="/customers">
               Clear
