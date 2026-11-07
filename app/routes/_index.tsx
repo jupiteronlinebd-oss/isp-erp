@@ -58,28 +58,28 @@ export default function DashboardPage() {
     ["Running Clients",stats.activeCustomers,"Active subscriptions","teal","✓","/customers?status=active"],
     ["Inactive Clients",Math.max(0,stats.customers-stats.activeCustomers),"Not currently active","purple","⊗","/customers?status=inactive"],
     ["Waiver Clients",customerStatusCount("waiver"),"Waiver status clients","dark","⊘","/customers"],
-    ["New Client",Number(stats.newCustomers||0),"Recently registered","blue","+","/customers/new"],
-    ["Renewed Clients",Number(stats.renewedCustomers||0),"Renewals recorded this month","teal","↻","/billing/collections"],
+    ["New Client",Number(monthly.find((m:any)=>String(m.month)===new Date().toISOString().slice(0,7))?.total||0),"Recently registered this month","blue","+","/customers/new"],
+    ["Renewed Clients","—","Renewal metrics unavailable","teal","↻","/billing/collections"],
     ["Deactivated Clients",customerStatusCount("deactivated"),"Deactivated status clients","purple","◉","/customers?status=inactive"],
     ["Left Clients",customerStatusCount("left"),"Clients marked as left","dark","↩","/customers?status=left"],
     ["Billing Clients",Number(billingCounts.billingClients||0),"Clients with invoices","blue","▤","/billing/list"],
     ["Paid Clients",Number(billingCounts.paidClients||0),"Clients with paid invoices","teal","✓","/billing/list?payment_status=paid"],
     ["Partially Paid",Number(billingCounts.partialClients||0),"Clients with partial payment","purple","◒","/billing/list?payment_status=partial"],
     ["Unpaid Clients",unpaidClientCount,"Clients with an outstanding balance","dark","৳","/billing/list?payment_status=due"],
-    ["Online Clients",Number(stats.onlineDevices||0),"Online registered network devices","blue","▥","/network"],
+    ["Online Devices",Number(stats.onlineDevices||0),"Online registered network devices","blue","▥","/network"],
     ["Blocked Clients",customerStatusCount("blocked"),"Clients marked as blocked","teal","⊘","/customers?status=blocked"],
-    ["Bill Date Expire",Number(stats.expiredCustomers||0),"Client expiry dates passed","purple","◷","/billing/list"],
-    ["Unpaid Extension",Number(stats.extendedUnpaid||0),"Extended unpaid accounts","dark","◷","/billing/list?payment_status=due"],
+    ["Bill Date Expire","—","Expiry metrics unavailable","purple","◷","/billing/list"],
+    ["Unpaid Extension","—","Extension metrics unavailable","dark","◷","/billing/list?payment_status=due"],
     ["Total POP",Number(network.pops||0),"Registered POP locations","blue","⌖","/pop/list"],
     ["Total POP Clients",Number(operations[1]?.total||0),"Customer records linked to PON ports","teal","♧","/pop/list"],
-    ["Enabled POP Clients",Number(operations[6]?.total||0),"Enabled POP client records","purple","✓","/pop/list"],
-    ["Disabled POP Clients",Number(operations[7]?.total||0),"Disabled POP client records","dark","×","/pop/list"]
+    ["Enabled POP Clients","—","Enablement metrics unavailable","purple","✓","/pop/list"],
+    ["Disabled POP Clients","—","Enablement metrics unavailable","dark","×","/pop/list"]
   ];
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString("en",{month:"short"});};
   return <div className="full-dash">
     <style>{`
-      .full-dash{color:#173047}.fd-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 14px}.fd-head h1{font-size:22px;margin:0;font-weight:700}.fd-muted{font-size:11px;color:#6b7786;margin-top:4px}
+      .full-dash{color:#173047}.fd-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 14px}.fd-head h1{font-size:22px;margin:0;font-weight:700}.fd-action{background:#1e415c;color:#fff;padding:8px 12px;border-radius:18px;font-size:11px;font-weight:700}.fd-muted{font-size:11px;color:#6b7786;margin-top:4px}
       .fd-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 16px;margin-bottom:22px}
       .fd-card{color:#fff;border-radius:5px;min-height:68px;padding:8px 10px 20px;box-shadow:0 3px 7px #17233d26;position:relative;overflow:hidden;display:block;transition:transform .14s,filter .14s}.fd-card:hover{transform:translateY(-2px);filter:brightness(1.04)}
       .fd-card.blue{background:linear-gradient(115deg,#0099c9,#22bbcc)}.fd-card.teal{background:linear-gradient(115deg,#21aaa7,#2bb9b2)}.fd-card.purple{background:linear-gradient(115deg,#7652d1,#9180d7)}.fd-card.dark{background:linear-gradient(115deg,#4e5962,#626c74)}.fd-card.orange{background:linear-gradient(115deg,#e44736,#f15b44)}
@@ -92,17 +92,17 @@ export default function DashboardPage() {
       @media(max-width:420px){.fd-grid{gap:9px}.fd-card{min-height:64px;padding:7px 7px 19px}.fd-icon{width:32px;font-size:23px}.fd-number{margin-left:42px;font-size:20px}.fd-label{font-size:11px}}
     `}</style>
     <header className="fd-head"><div><h1>Dashboard</h1><div className="fd-muted">JupiterBD · ISP Management</div></div><Link className="fd-action" to="/billing/list">▣ Accounting Dashboard</Link></header>
-    <section className="fd-grid">{cards.map(([label,value,note,color,icon,to])=><Link to={String(to)} className={"fd-card "+color} key={String(label)} title={"Open "+String(label)}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{label}</span></div><div className="fd-number">{Number(value||0).toLocaleString("en-BD")}</div><div className="fd-note">{note}</div></Link>)}</section>
+    <section className="fd-grid">{cards.map(([label,value,note,color,icon,to])=><Link to={String(to)} className={"fd-card "+color} key={String(label)} title={"Open "+String(label)}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{label}</span></div><div className="fd-number">{typeof value==="number"?value.toLocaleString("en-BD"):value}</div><div className="fd-note">{note}</div></Link>)}</section>
     <div className="fd-two">
       <section className="fd-panel"><h2>Monthly New Client</h2><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">No monthly customer data.</div>}</section>
-      <section className="fd-panel"><h2>Company Performance (Active Client)</h2><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%",background:"#42c3b0"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">No monthly performance data.</div>}</section>
+      <section className="fd-panel"><h2>Monthly Client Growth</h2><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%",background:"#42c3b0"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">No monthly performance data.</div>}</section>
     </div>
     <section className="fd-panel" style={{marginBottom:16}}><h2>Top 20 Unpaid Client</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>User Name</th><th>Mobile</th><th>Bill Amount</th><th>Due Amount</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td><Link to={"/customers/"+c.id}>{c.name}</Link></td><td>{c.phone||"—"}</td><td>{money(c.due)}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">No unpaid invoice records.</div>}</div></section>
     <h2 className="fd-section-title">Monthly Account Summary</h2>
     <section className="fd-finance">
       {[
-        ["Monthly Bill",money(finance.billed),"Customer billing","/billing/list"],
-        ["Collected Bill",money(finance.collected),"Received payments","/billing/collections"],
+        ["Total Billed",money(finance.billed),"Customer billing","/billing/list"],
+        ["Total Collected",money(finance.collected),"Received payments","/billing/collections"],
         ["Discount","—","Discount records","/billing/list"],
         ["Total Due",money(finance.due),"Outstanding invoices","/billing/list?payment_status=due"],
         ["Service Sales Invoice","—","Service sales","/modules/sales-service"],
