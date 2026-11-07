@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS mikrotik_routers (
+CREATE TABLE IF NOT EXISTS erp_mikrotik_routers (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   host TEXT NOT NULL,
@@ -17,4 +17,4 @@ CREATE TABLE IF NOT EXISTS mikrotik_routers (
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(host, port)
 );
-CREATE INDEX IF NOT EXISTS idx_mikrotik_routers_active ON mikrotik_routers(is_active, name);
+CREATE INDEX IF NOT EXISTS idx_erp_mikrotik_routers_active ON erp_mikrotik_routers(is_active, name);
