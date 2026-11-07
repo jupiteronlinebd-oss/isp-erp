@@ -148,3 +148,10 @@ WHEN NEW.status IN ('approved','rejected')
 BEGIN
   SELECT RAISE(ABORT, 'Requester cannot approve or reject their own transfer request');
 END;
+
+-- Dashboard access for operational roles.
+INSERT OR IGNORE INTO permissions (permission_key,module,action,description)
+VALUES ('dashboard.view','dashboard','view','View the operational dashboard');
+INSERT OR IGNORE INTO role_permissions (role_id, permission_id, allowed)
+SELECT r.id,p.id,1 FROM roles r JOIN permissions p ON p.permission_key='dashboard.view'
+WHERE r.role_key IN ('manager','accounts','billing_staff','support_staff','network_engineer','hr_manager','viewer');
