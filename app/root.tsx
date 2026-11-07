@@ -76,7 +76,8 @@ const navGroups = [
       { to: "/billing/collections", label: "Daily Bill Collection" },
       { to: "/payments/approvals", label: "Payment Approvals" },
       { to: "/payments/transfers", label: "Account Transfers" },
-      { to: "/finance-controls", label: "Finance Ledger & Archive" }
+      { to: "/finance-controls", label: "Finance Ledger & Archive" },
+      { to: "/demo-finance", label: "DEMO Branch / POP Finance" }
     ] },
     { to: "/modules/mikrotik", label: "Mikrotik Server", icon: "⌁" },
     { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧" },
