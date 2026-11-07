@@ -46,18 +46,18 @@ export async function action({context,request}:ActionFunctionArgs) {
           accountIds.set(method,account.id);
         }
       }
-      const update=await env.DB.prepare("UPDATE payments SET payment_status=?,approved_by=?,approved_at=datetime('now') WHERE id IN ("+placeholders+") AND payment_status='pending' AND (received_by IS NULL OR received_by<>?) AND (SELECT COUNT(*) FROM payments WHERE id IN ("+placeholders+") AND payment_status='pending' AND (received_by IS NULL OR received_by<>?))=?")
-        .bind(decision,session.staffId,...ids,session.staffId,...ids,session.staffId,ids.length).run();
-      if(Number(update.meta?.changes||0)!==ids.length)
-        return Response.json({success:false,error:"Selection changed during approval. No complete batch was processed; refresh and retry."},{status:409});
       const invoiceIds=[...new Set(rows.results.map(p=>p.invoice_id))];
       const statements:any[]=[];
+      statements.push(env.DB.prepare("UPDATE payments SET payment_status=?,approved_by=?,approved_at=datetime('now') WHERE id IN ("+placeholders+") AND payment_status='pending' AND (received_by IS NULL OR received_by<>?) AND (SELECT COUNT(*) FROM payments WHERE id IN ("+placeholders+") AND payment_status='pending' AND (received_by IS NULL OR received_by<>?))=?")
+        .bind(decision,session.staffId,...ids,session.staffId,...ids,session.staffId,ids.length));
       for(const invoiceId of invoiceIds) statements.push(env.DB.prepare("UPDATE invoices SET status=CASE WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN 'paid' WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>0 THEN 'partial' ELSE 'unpaid' END,paid_date=CASE WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN datetime('now') ELSE NULL END WHERE id=?").bind(invoiceId,invoiceId,invoiceId,invoiceId));
       for(const p of rows.results){
-        if(decision==="completed") statements.push(env.DB.prepare("INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) VALUES(?,'in',?,'BDT','customer_payment','payment',?,?,?)").bind(accountIds.get(p.payment_method.toLowerCase()),p.amount,String(p.id),"Approved customer payment via "+p.payment_method,session.staffId));
-        statements.push(env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(session.staffId,"payment."+decision,"payments","payment",String(p.id),JSON.stringify({decision,batch:true,selected_count:ids.length,reason:typeof input.reason==="string"?input.reason.slice(0,500):null})));
+        if(decision==="completed") statements.push(env.DB.prepare("INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) SELECT ?,'in',?,'BDT','customer_payment','payment',?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by=?)").bind(accountIds.get(p.payment_method.toLowerCase()),p.amount,String(p.id),"Approved customer payment via "+p.payment_method,session.staffId,p.id,session.staffId));
+        statements.push(env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,?,?, ?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status=? AND approved_by=?)").bind(session.staffId,"payment."+decision,"payments","payment",String(p.id),JSON.stringify({decision,batch:true,selected_count:ids.length,reason:typeof input.reason==="string"?input.reason.slice(0,500):null}),p.id,decision,session.staffId));
       }
-      await env.DB.batch(statements);
+      const results=await env.DB.batch(statements);
+      if(Number(results[0]?.meta?.changes||0)!==ids.length)
+        return Response.json({success:false,error:"Selected payments changed before approval; no batch changes were committed. Refresh and retry."},{status:409});
       return Response.json({success:true,message:ids.length+" selected payment(s) "+(decision==="completed"?"approved":"rejected")},{headers:{"Cache-Control":"no-store"}});
     } catch {
       return Response.json({success:false,error:"Bulk payment decision could not be fully recorded. Contact an administrator before retrying."},{status:500});
