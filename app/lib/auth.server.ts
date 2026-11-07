@@ -15,6 +15,7 @@ export type AdminSession = StaffSession;
 
 const COOKIE_NAME = "jupiter_session";
 export const SESSION_TTL_SECONDS = 8 * 60 * 60;
+export const REMEMBER_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 const PASSWORD_ITERATIONS = 100_000;
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -62,13 +63,15 @@ function readSessionToken(request:Request):string|null {
   const token=entry?.slice(COOKIE_NAME.length+1);
   return token&&/^[0-9a-f]{64}$/i.test(token)?token:null;
 }
-export function sessionCookie(token:string):string {
-  return COOKIE_NAME+"="+token+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+SESSION_TTL_SECONDS;
+export function sessionCookie(token:string, rememberMe = false):string {
+  const base = COOKIE_NAME+"="+token+"; Path=/; HttpOnly; Secure; SameSite=Strict";
+  return rememberMe ? base+"; Max-Age="+REMEMBER_SESSION_TTL_SECONDS : base;
 }
 export function expiredSessionCookie():string { return COOKIE_NAME+"=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"; }
-export async function createAdminSession(env:AuthEnv,staffId:number):Promise<string> {
+export async function createAdminSession(env:AuthEnv,staffId:number,rememberMe = false):Promise<string> {
   const token=bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-  await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId}),{expirationTtl:SESSION_TTL_SECONDS});
+  const ttl = rememberMe ? REMEMBER_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
+  await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId}),{expirationTtl:ttl});
   return token;
 }
 export const createStaffSession = createAdminSession;
