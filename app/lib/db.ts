@@ -1,4 +1,5 @@
-import { encryptPppoeSecret } from "./pppoe-secret.server";\nexport async function getCustomers(db: D1Database, search?: string) {
+import { encryptPppoeSecret } from "./pppoe-secret.server";
+export async function getCustomers(db: D1Database, search?: string) {
   const sql = `
     SELECT c.id, c.name, c.phone, c.email, c.address, c.package_id,
       c.status, c.monthly_bill, c.balance, c.connection_date, c.client_code, c.username,
@@ -117,14 +118,16 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   // Customer Code is stored in the legacy client_code column for backward compatibility.
   // PPPoE Username remains independent; the two values are allowed to match.
   const clientCode = value("client_code", 60) || `JBD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-  const pppoeUsername = value("username", 100);\n  const pppoeSecret = value("pppoe_secret", 256);\n  const encryptedSecret = pppoeSecret ? await encryptPppoeSecret(pppoeSecret, encryptionKey) : null;
+  const pppoeUsername = value("username", 100);
+  const pppoeSecret = value("pppoe_secret", 256);
+  const encryptedSecret = pppoeSecret ? await encryptPppoeSecret(pppoeSecret, encryptionKey) : null;\n  const pppoeSecret = value("pppoe_secret", 256);\n  const encryptedSecret = pppoeSecret ? await encryptPppoeSecret(pppoeSecret, encryptionKey) : null;
   const columns = [
     "name","phone","email","address","package_id","box_id","connection_date","status","monthly_bill","balance",
     "occupation","special_note","nid_number","registration_form_no","gender","date_of_birth","father_name","mother_name",
     "latitude","longitude","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number",
     "facebook_url","linkedin_url","twitter_url","server_name","protocol_type","connection_type","cable_requirement_m","fiber_code",
     "core_number","core_color","device_type","device_serial","vendor","purchase_date","client_code","client_profile","client_type","username","billing_status",
-    "billing_start_month","expire_date","reference_by","is_vip","connected_by","assigned_to","affiliate_id","pppoe_secret_ciphertext"
+    "billing_start_month","expire_date","reference_by","is_vip","connected_by","assigned_to","affiliate_id","pppoe_secret_ciphertext","pppoe_secret_ciphertext"
   ];
   const values = [
     name,phone,email||null,address||null,packageId,boxId,connectionDate||null,"active",monthlyBill,0,
@@ -136,7 +139,7 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     value("core_number",40),value("core_color",40),value("device_type",80),value("device_serial",120),value("vendor",100),
     value("purchase_date",10),clientCode,value("client_profile",60),value("client_type",60),pppoeUsername,value("billing_status",30)||"pending",
     value("billing_start_month",10),value("expire_date",10),value("reference_by",150),isVip,value("connected_by",150),
-    value("assigned_to",150),value("affiliate_id",60)
+    value("assigned_to",150),value("affiliate_id",60),encryptedSecret
   ];
   const duplicate = await db.prepare(`
     SELECT id, client_code, username FROM customers
