@@ -1,5 +1,5 @@
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
-import { getStaffSession, hasPermission } from "../lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin } from "../lib/auth.server";
 
 function json(data: unknown, status = 200) {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -46,6 +46,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const session = await getStaffSession(env, request);
   if (!session) return json({ success: false, error: "Unauthorized" }, 401);
   if (!hasPermission(session, "network.manage")) return json({ success: false, error: "Forbidden" }, 403);
+  if (!isSameOrigin(request)) return json({ success: false, error: "Cross-origin request blocked" }, 403);
   if (request.method === "DELETE") {
     const id = Number(new URL(request.url).searchParams.get("id"));
     if (!Number.isSafeInteger(id) || id <= 0) return json({ success: false, error: "Invalid network ID" }, 400);
@@ -69,7 +70,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if ([gateway,poolStart,poolEnd].some(x => x !== null && !validIpv4(x))) return json({ success: false, error: "Gateway and pool values must be valid IPv4 addresses" }, 400);
   const range = cidrRange(cidr);
   if (!range) return json({ success: false, error: "Invalid IPv4 subnet" }, 400);
-  const canonicalCidr = (range.start >>> 0) + "/" + range.prefix;
   if (ipv4Number(cidr.split("/")[0]) !== range.start) return json({ success: false, error: "CIDR must use the subnet network address, e.g. 10.10.0.0/24" }, 400);
   if (gateway && !inRange(gateway, range)) return json({ success: false, error: "Gateway must belong to the selected subnet" }, 400);
   if (poolStart && !inRange(poolStart, range)) return json({ success: false, error: "Pool start IP must belong to the selected subnet" }, 400);
