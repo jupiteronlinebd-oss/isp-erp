@@ -1,0 +1,66 @@
+import { Form, useFetcher, useLoaderData, useSearchParams } from "react-router";
+import type { LoaderFunctionArgs } from "react-router";
+import { useEffect, useState } from "react";
+
+const PAGE_SIZE = 20;
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const db = (context.cloudflare.env as Env).DB;
+  const url = new URL(request.url);
+  const page = Math.max(1, Math.floor(Number(url.searchParams.get("page")) || 1));
+  const status = ["unpaid","paid","overdue","cancelled"].includes(url.searchParams.get("status") || "") ? url.searchParams.get("status")! : "";
+  const q = (url.searchParams.get("q") || "").trim().slice(0,100);
+  const clauses: string[] = [];
+  const args: (string|number)[] = [];
+  if (status) { clauses.push("i.status = ?"); args.push(status); }
+  if (q) { clauses.push("(i.invoice_number LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)"); args.push("%"+q+"%","%"+q+"%","%"+q+"%"); }
+  const where = clauses.length ? "WHERE "+clauses.join(" AND ") : "";
+  const count = await db.prepare(`SELECT COUNT(*) AS total FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ${where}`).bind(...args).first<{total:number}>();
+  const total = Number(count?.total || 0);
+  const pages = Math.max(1,Math.ceil(total/PAGE_SIZE));
+  const current = Math.min(page,pages);
+  const {results: invoices} = await db.prepare(`
+    SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,i.issue_date,i.due_date,i.paid_date,
+      i.payment_method,c.name AS customer_name,c.phone AS customer_phone
+    FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ${where}
+    ORDER BY i.created_at DESC,i.id DESC LIMIT ? OFFSET ?
+  `).bind(...args,PAGE_SIZE,(current-1)*PAGE_SIZE).all();
+  const {results: customers} = await db.prepare("SELECT id,name,phone,monthly_bill,package_id FROM customers WHERE status != 'left' ORDER BY name LIMIT 500").all();
+  const summary = await db.prepare(`SELECT
+    COUNT(*) AS total,
+    COALESCE(SUM(CASE WHEN status IN ('unpaid','overdue') THEN amount ELSE 0 END),0) AS due,
+    COALESCE(SUM(CASE WHEN status='paid' THEN amount ELSE 0 END),0) AS collected
+    FROM invoices`).first();
+  return {invoices,customers,summary,total,page:current,pages,status,q};
+}
+
+const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
+export default function BillingPage(){
+ const data=useLoaderData<typeof loader>();
+ const fetcher=useFetcher<any>();
+ const [searchParams]=useSearchParams();
+ const [customerId,setCustomerId]=useState("");
+ const [amount,setAmount]=useState("");
+ const [dueDate,setDueDate]=useState("");
+ const [notes,setNotes]=useState("");
+ const [notice,setNotice]=useState("");
+ useEffect(()=>{ if(fetcher.data){setNotice(fetcher.data.success ? "Invoice created. SMS: "+(fetcher.data.sms_sent?"sent": "not sent")+" · Email: "+(fetcher.data.email_status||"unknown") : (fetcher.data.message||fetcher.data.error||"Invoice creation failed")); if(fetcher.data.success){setCustomerId("");setAmount("");setDueDate("");setNotes("");}} },[fetcher.data]);
+ const submit=(event:React.FormEvent<HTMLFormElement>)=>{event.preventDefault();setNotice("");fetcher.submit({customer_id:Number(customerId),amount:Number(amount),due_date:dueDate,notes},{method:"post",action:"/api/invoices",encType:"application/json"});};
+ const pageUrl=(p:number)=>"/billing?page="+p+"&status="+encodeURIComponent(data.status)+"&q="+encodeURIComponent(data.q);
+ return <div className="bill-page">
+ <style>{`
+ .bill-page{color:#1e293b}.bill-head{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:18px}.bill-head h1{font-size:24px;margin:0}.bill-muted{color:#718096;font-size:12px}.bill-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:16px 0}.bill-stat,.bill-card{background:#fff;border:1px solid #e2e8f0;border-radius:11px;padding:15px}.bill-stat small{display:block;color:#64748b}.bill-stat strong{display:block;font-size:20px;margin-top:6px;overflow-wrap:anywhere}.bill-grid{display:grid;grid-template-columns:minmax(260px,340px) minmax(0,1fr);gap:14px;align-items:start}.bill-card h2{font-size:16px;margin:0 0 13px}.bill-form label{display:block;font-size:12px;font-weight:700;margin:10px 0 5px}.bill-form input,.bill-form select,.bill-form textarea,.bill-filter input,.bill-filter select{width:100%;border:1px solid #cbd5e1;border-radius:7px;padding:10px;background:#fff;color:#1e293b}.bill-form button{width:100%;border:0;border-radius:8px;background:#1d4ed8;color:#fff;padding:11px;margin-top:13px;font-weight:700}.bill-form button:disabled{opacity:.55}.bill-filter{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.bill-filter input{flex:1;min-width:150px}.bill-filter select{width:auto}.bill-table-wrap{overflow:auto}.bill-table{width:100%;border-collapse:collapse;min-width:690px;font-size:12px}.bill-table th{text-align:left;background:#f8fafc;color:#475569;padding:11px 9px}.bill-table td{padding:11px 9px;border-bottom:1px solid #edf0f4}.bill-status{padding:4px 8px;border-radius:20px;background:#fff7ed;color:#9a5410;font-size:10px}.bill-status.paid{background:#dcfce7;color:#166534}.bill-pages{display:flex;justify-content:space-between;gap:10px;align-items:center;margin-top:13px;font-size:12px}.bill-pages a{border:1px solid #cbd5e1;border-radius:6px;padding:7px 10px}.bill-notice{background:#eff6ff;color:#1e40af;padding:10px;border-radius:8px;font-size:12px;margin:10px 0}.bill-empty{text-align:center;padding:24px;color:#94a3b8}@media(max-width:900px){.bill-grid{grid-template-columns:1fr}.bill-stats{grid-template-columns:1fr 1fr 1fr}}@media(max-width:520px){.bill-stats{grid-template-columns:1fr}.bill-card{padding:12px}}`}</style>
+ <header className="bill-head"><div><h1>Billing & Invoice</h1><div className="bill-muted">Invoice generation, due tracking and delivery status</div></div><span className="bill-muted">{data.total} invoices</span></header>
+ <section className="bill-stats"><div className="bill-stat"><small>Total invoices</small><strong>{Number((data.summary as any)?.total||0).toLocaleString("en-BD")}</strong></div><div className="bill-stat"><small>Total collected</small><strong>{money((data.summary as any)?.collected)}</strong></div><div className="bill-stat"><small>Outstanding due</small><strong>{money((data.summary as any)?.due)}</strong></div></section>
+ <div className="bill-grid"><section className="bill-card"><h2>Create Invoice</h2><div className="bill-muted">Customer bill will be saved before delivery attempts.</div>
+ <form className="bill-form" onSubmit={submit}><label>Customer *</label><select required value={customerId} onChange={e=>{setCustomerId(e.target.value);const c=data.customers.find((x:any)=>String(x.id)===e.target.value) as any;if(c)setAmount(String(c.monthly_bill||""));}}><option value="">Select customer</option>{data.customers.map((c:any)=><option key={c.id} value={c.id}>{c.name} · {c.phone}</option>)}</select>
+ <label>Invoice amount (BDT) *</label><input type="number" min="0.01" max="100000000" step="0.01" required value={amount} onChange={e=>setAmount(e.target.value)} placeholder="e.g. 1000"/>
+ <label>Due date</label><input type="date" value={dueDate} onChange={e=>setDueDate(e.target.value)}/>
+ <label>Notes</label><textarea rows={3} maxLength={1000} value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Optional note"/>
+ <button type="submit" disabled={fetcher.state!=="idle"||!customerId||!amount}>{fetcher.state!=="idle"?"Creating...":"Create & Send Invoice"}</button></form>
+ {notice&&<div className="bill-notice" role="status">{notice}</div>}
+ <p className="bill-muted">SMS/Email delivery depends on provider configuration. Invoice link supports print / save as PDF.</p></section>
+ <section className="bill-card"><h2>Invoice Records</h2><Form method="get" action="/billing" className="bill-filter"><input name="q" defaultValue={data.q} placeholder="Search invoice, customer, phone"/><select name="status" defaultValue={data.status}><option value="">All statuses</option><option value="unpaid">Unpaid</option><option value="overdue">Overdue</option><option value="paid">Paid</option><option value="cancelled">Cancelled</option></select><button style={{border:0,borderRadius:7,padding:"9px 13px",background:"#1e293b",color:"#fff"}}>Filter</button></Form>
+ <div className="bill-table-wrap"><table className="bill-table"><thead><tr><th>Invoice</th><th>Customer</th><th>Amount</th><th>Due</th><th>Status</th></tr></thead><tbody>{data.invoices.map((i:any)=><tr key={i.id}><td><b>{i.invoice_number}</b><div className="bill-muted">#{i.id}</div></td><td>{i.customer_name||"—"}<div className="bill-muted">{i.customer_phone||""}</div></td><td>{money(i.amount)}</td><td>{i.due_date||"—"}</td><td><span className={"bill-status "+(i.status==="paid"?"paid":"")}>{i.status}</span></td></tr>)}</tbody></table>{!data.invoices.length&&<div className="bill-empty">No invoice records found.</div>}</div>
+ <div className="bill-pages"><span>Page {data.page} of {data.pages} · {data.total} records</span><span><a href={pageUrl(Math.max(1,data.page-1))}>Previous</a> <a href={pageUrl(Math.min(data.pages,data.page+1))}>Next</a></span></div>
+ </section></div></div>;
+}
