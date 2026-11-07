@@ -1,0 +1,116 @@
+import { Form, Link, useLoaderData, useSearchParams } from "react-router";
+import type { LoaderFunctionArgs } from "react-router";
+import { useState } from "react";
+
+const PAGE_SIZES = [25, 50, 100];
+const textParam = (v: string | null) => (v || "").trim().slice(0, 80);
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const db = (context.cloudflare.env as Env).DB;
+  const u = new URL(request.url);
+  const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
+  const limitRaw = Number(u.searchParams.get("limit")) || 100;
+  const limit = PAGE_SIZES.includes(limitRaw) ? limitRaw : 100;
+  const f = {
+    q:textParam(u.searchParams.get("q")), server:textParam(u.searchParams.get("server")),
+    protocol:textParam(u.searchParams.get("protocol")), zone:textParam(u.searchParams.get("zone")),
+    sub:textParam(u.searchParams.get("sub_zone")), box:textParam(u.searchParams.get("box")),
+    pkg:textParam(u.searchParams.get("package")), billing:textParam(u.searchParams.get("billing_status")),
+    payment:textParam(u.searchParams.get("payment_status")), connection:textParam(u.searchParams.get("connection_type")),
+    client:textParam(u.searchParams.get("client_type")), status:textParam(u.searchParams.get("customer_status")),
+    from:textParam(u.searchParams.get("expire_from")), to:textParam(u.searchParams.get("expire_to"))
+  };
+  const where:string[]=[]; const args:(string|number)[]=[];
+  if(f.q){const p="%"+f.q+"%";where.push("(c.client_code LIKE ? OR c.username LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR c.mobile_number LIKE ? OR c.email LIKE ? OR c.fiber_code LIKE ? OR c.device_serial LIKE ? OR c.server_name LIKE ? OR p.name LIKE ? OR b.name LIKE ? OR sz.name LIKE ? OR z.name LIKE ?)");args.push(...Array(13).fill(p));}
+  for(const [col,val] of [["c.server_name",f.server],["c.protocol_type",f.protocol],["c.billing_status",f.billing],["c.connection_type",f.connection],["c.client_type",f.client],["c.status",f.status]] as Array<[string,string]>) if(val){where.push(col+" = ?");args.push(val);}
+  for(const [col,val] of [["z.id",f.zone],["sz.id",f.sub],["b.id",f.box],["c.package_id",f.pkg]] as Array<[string,string]>) if(val){where.push(col+" = ?");args.push(Number(val));}
+  if(f.from){where.push("date(c.expire_date)>=date(?)");args.push(f.from);}
+  if(f.to){where.push("date(c.expire_date)<=date(?)");args.push(f.to);}
+  if(f.payment==="paid")where.push("COALESCE(inv.due,0)=0 AND COALESCE(inv.paid_count,0)>0");
+  if(f.payment==="due")where.push("COALESCE(inv.due,0)>0");
+  if(f.payment==="no-invoice")where.push("COALESCE(inv.invoice_count,0)=0");
+  const w=where.length?"WHERE "+where.join(" AND "):"";
+  const joins=`FROM customers c
+    LEFT JOIN packages p ON p.id=c.package_id
+    LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box'
+    LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone'
+    LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'
+    LEFT JOIN (SELECT i.customer_id,COUNT(*) invoice_count,
+      SUM(CASE WHEN i.status='paid' THEN 1 ELSE 0 END) paid_count,
+      SUM(CASE WHEN i.status IN ('unpaid','overdue') THEN MAX(i.amount-COALESCE((SELECT SUM(py.amount) FROM payments py WHERE py.invoice_id=i.id AND py.payment_status='completed'),0),0) ELSE 0 END) due,
+      SUM(CASE WHEN i.status='paid' THEN i.amount ELSE 0 END) paid
+      FROM invoices i GROUP BY i.customer_id) inv ON inv.customer_id=c.id
+    LEFT JOIN (SELECT customer_id,SUM(amount) received,MAX(payment_date) last_payment FROM payments WHERE payment_status='completed' GROUP BY customer_id) pay ON pay.customer_id=c.id`;
+  const count=await db.prepare(`SELECT COUNT(*) total ${joins} ${w}`).bind(...args).first<{total:number}>();
+  const total=Number(count?.total||0), pages=Math.max(1,Math.ceil(total/limit)), current=Math.min(page,pages);
+  const rows=await db.prepare(`SELECT c.id,c.client_code,c.username,c.name,c.phone,c.mobile_number,c.status,c.billing_status,c.server_name,c.protocol_type,c.connection_type,c.client_type,c.expire_date,c.monthly_bill,p.name package_name,p.speed_mbps,b.name box_name,sz.name sub_zone_name,z.name zone_name,COALESCE(inv.due,0) due,COALESCE(pay.received,0) received,pay.last_payment
+    ${joins} ${w} ORDER BY c.created_at DESC,c.id DESC LIMIT ? OFFSET ?`).bind(...args,limit,(current-1)*limit).all();
+  const summary=await db.prepare(`SELECT
+    (SELECT COUNT(*) FROM customers WHERE status='active') active,
+    (SELECT COUNT(*) FROM invoices WHERE status='paid') paid_count,
+    (SELECT COUNT(*) FROM invoices WHERE status IN ('unpaid','overdue')) due_count,
+    (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed') received,
+    (SELECT COALESCE(SUM(MAX(i.amount-COALESCE((SELECT SUM(py.amount) FROM payments py WHERE py.invoice_id=i.id AND py.payment_status='completed'),0),0)),0) FROM invoices i WHERE i.status IN ('unpaid','overdue')) due,
+    (SELECT COALESCE(SUM(monthly_bill),0) FROM customers WHERE status='active') monthly`).first();
+  const [servers,protocols,zones,subs,boxes,packages,billings,connections,clients]=await Promise.all([
+    db.prepare("SELECT DISTINCT server_name value FROM customers WHERE server_name IS NOT NULL AND trim(server_name)<>'' ORDER BY value").all(),
+    db.prepare("SELECT DISTINCT protocol_type value FROM customers WHERE protocol_type IS NOT NULL AND trim(protocol_type)<>'' ORDER BY value").all(),
+    db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
+    db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
+    db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='box' AND status='active' ORDER BY name").all(),
+    db.prepare("SELECT id,name FROM packages WHERE is_active=1 ORDER BY name").all(),
+    db.prepare("SELECT DISTINCT billing_status value FROM customers WHERE billing_status IS NOT NULL AND trim(billing_status)<>'' ORDER BY value").all(),
+    db.prepare("SELECT DISTINCT connection_type value FROM customers WHERE connection_type IS NOT NULL AND trim(connection_type)<>'' ORDER BY value").all(),
+    db.prepare("SELECT DISTINCT client_type value FROM customers WHERE client_type IS NOT NULL AND trim(client_type)<>'' ORDER BY value").all()
+  ]);
+  return {rows:rows.results,summary,total,pages,page:current,limit,f,servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results};
+}
+const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
+const dateText=(v:unknown)=>v?String(v).slice(0,10):"—";
+export default function BillingListPage(){
+  const d=useLoaderData<typeof loader>(); const [params]=useSearchParams(); const [expanded,setExpanded]=useState(true);
+  const urlFor=(p:number)=>{const x=new URLSearchParams(params);x.set("page",String(p));return "/billing/list?"+x.toString();};
+  const csv=()=>{const h=["Customer Code","PPPoE Username","Customer Name","Mobile","Zone","Sub Zone","Box","Package","Speed","Monthly Bill","Received","Due","Expire Date","Billing Status"];const rows=(d.rows as any[]).map(r=>[r.client_code,r.username,r.name,r.mobile_number||r.phone,r.zone_name,r.sub_zone_name,r.box_name,r.package_name,r.speed_mbps,r.monthly_bill,r.received,r.due,r.expire_date,r.billing_status]);const q=(v:unknown)=>'"'+String(v??"").replace(/"/g,'""')+'"';const blob=new Blob(["\uFEFF"+[h,...rows].map(a=>a.map(q).join(",")).join("\r\n")],{type:"text/csv;charset=utf-8"});const a=document.createElement("a");const u=URL.createObjectURL(blob);a.href=u;a.download="jupiterbd-billing-list.csv";a.click();URL.revokeObjectURL(u);};
+  const s:any=d.summary||{};
+  return <main className="bl-page"><style>{`
+    .bl-page{width:100%;min-width:0;color:#1e293b}.bl-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.bl-head h1{font-size:23px;margin:0 0 4px}.bl-muted{font-size:11px;color:#718096}.bl-actions{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.bl-btn{border:0;border-radius:22px;background:#1e3a52;color:white;padding:9px 14px;font-size:11px;font-weight:700;cursor:pointer;display:inline-block}.bl-blue{background:#2563eb}.bl-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:14px}.bl-stat{border-radius:8px;padding:13px 15px;color:white;min-height:70px;box-shadow:0 3px 8px #0f172a20}.bl-stat small{font-size:11px}.bl-stat strong{display:block;font-size:19px;margin-top:4px}.bl-stat:nth-child(1){background:linear-gradient(110deg,#0e9cc7,#26bdd0)}.bl-stat:nth-child(2){background:linear-gradient(110deg,#159e9b,#31b6b0)}.bl-stat:nth-child(3){background:linear-gradient(110deg,#7552ca,#9273dc)}.bl-stat:nth-child(4){background:linear-gradient(110deg,#505a62,#66717a)}.bl-stat:nth-child(5){background:linear-gradient(110deg,#0e9cc7,#26bdd0)}.bl-stat:nth-child(6){background:linear-gradient(110deg,#7552ca,#9273dc)}.bl-card{background:white;border:1px solid #e5eaf0;border-radius:8px;padding:13px;margin-bottom:14px}.bl-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 12px}.bl-field label{display:block;font-size:10px;color:#586579;margin-bottom:4px;text-transform:uppercase}.bl-field input,.bl-field select,.bl-search input,.bl-size select{width:100%;height:35px;border:1px solid #cbd5e1;border-radius:5px;padding:6px 8px;font-size:11px;background:white;color:#334155;min-width:0}.bl-search{margin-top:10px}.bl-filter-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}.bl-toolbar{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0}.bl-wrap{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;border:1px solid #e5eaf0}.bl-table{border-collapse:collapse;width:100%;min-width:1200px;font-size:11px}.bl-table th{background:#24465e;color:white;text-align:left;padding:10px 8px;white-space:nowrap}.bl-table td{padding:9px 8px;border-bottom:1px solid #edf0f4;white-space:nowrap}.bl-table tr:hover td{background:#f8fbff}.bl-code{font-weight:700;color:#1e3a5f}.bl-pill{display:inline-block;padding:4px 7px;border-radius:4px;background:#e2e8f0;font-size:10px}.bl-paid{background:#dcfce7;color:#166534}.bl-due{background:#fee2e2;color:#b91c1c}.bl-menu{position:relative}.bl-menu summary{list-style:none;cursor:pointer;font-size:22px;font-weight:bold}.bl-menu summary::-webkit-details-marker{display:none}.bl-menu nav{position:absolute;right:0;top:22px;z-index:20;min-width:140px;background:white;border:1px solid #dbe2ea;border-radius:7px;box-shadow:0 8px 25px #0f172a22;padding:5px}.bl-menu a{display:block;padding:8px;font-size:11px}.bl-pages{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:12px;font-size:11px;color:#64748b}.bl-pages a{padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;margin-left:4px}@media(max-width:700px){.bl-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.bl-card{padding:10px}.bl-head h1{font-size:19px}}@media(max-width:390px){.bl-fields{grid-template-columns:1fr}.bl-stats{grid-template-columns:1fr 1fr}.bl-stat{padding:10px}.bl-stat strong{font-size:16px}}@media print{.bl-actions,.bl-filter,.bl-toolbar,.bl-pages,.bl-head a{display:none!important}.bl-table{min-width:0;font-size:8px}}
+  `}</style>
+  <header className="bl-head"><div><h1>Billing List</h1><div className="bl-muted">Customer billing overview · Customer Code and PPPoE Username remain separate</div></div><Link className="bl-btn" to="/billing">Invoice Management</Link></header>
+  <div className="bl-actions"><button className="bl-btn" onClick={csv}>▣ Generate Excel (Current Page)</button><button className="bl-btn" onClick={()=>window.print()}>▣ Generate PDF / Print</button><Link className="bl-btn" to="/billing/collections">↻ Daily Bill Collection</Link></div>
+  <section className="bl-stats">
+    <div className="bl-stat"><small>Active Clients</small><strong>{Number(s.active||0).toLocaleString("en-BD")}</strong></div><div className="bl-stat"><small>Paid Invoices</small><strong>{Number(s.paid_count||0).toLocaleString("en-BD")}</strong></div>
+    <div className="bl-stat"><small>Received Bill</small><strong>{money(s.received)}</strong></div><div className="bl-stat"><small>Outstanding Due</small><strong>{money(s.due)}</strong></div>
+    <div className="bl-stat"><small>Due Invoices</small><strong>{Number(s.due_count||0).toLocaleString("en-BD")}</strong></div><div className="bl-stat"><small>Monthly Bill Total</small><strong>{money(s.monthly)}</strong></div>
+  </section>
+  <section className="bl-card bl-filter">
+    <button type="button" className="bl-btn" onClick={()=>setExpanded(v=>!v)}>{expanded?"Hide Filters ⌃":"Show Filters ⌄"}</button>
+    {expanded&&<Form method="get" action="/billing/list" style={{marginTop:12}}>
+      <input type="hidden" name="limit" value={String(d.limit)}/>
+      <div className="bl-fields">
+        <div className="bl-field"><label>Server</label><select name="server" defaultValue={d.f.server}><option value="">All Servers</option>{(d.servers as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
+        <div className="bl-field"><label>Protocol Type</label><select name="protocol" defaultValue={d.f.protocol}><option value="">All Protocols</option>{(d.protocols as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
+        <div className="bl-field"><label>Zone</label><select name="zone" defaultValue={d.f.zone}><option value="">All Zones</option>{(d.zones as any[]).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
+        <div className="bl-field"><label>Sub Zone</label><select name="sub_zone" defaultValue={d.f.sub}><option value="">All Sub Zones</option>{(d.subs as any[]).filter((x:any)=>!d.f.zone||String(x.parent_id)===d.f.zone).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
+        <div className="bl-field"><label>Box</label><select name="box" defaultValue={d.f.box}><option value="">All Boxes</option>{(d.boxes as any[]).filter((x:any)=>!d.f.sub||String(x.parent_id)===d.f.sub).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
+        <div className="bl-field"><label>Package</label><select name="package" defaultValue={d.f.pkg}><option value="">All Packages</option>{(d.packages as any[]).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
+        <div className="bl-field"><label>Billing Status</label><select name="billing_status" defaultValue={d.f.billing}><option value="">All</option>{(d.billings as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
+        <div className="bl-field"><label>Payment Status</label><select name="payment_status" defaultValue={d.f.payment}><option value="">All</option><option value="paid">Paid</option><option value="due">Due</option><option value="no-invoice">No Invoice</option></select></div>
+        <div className="bl-field"><label>Connection Type</label><select name="connection_type" defaultValue={d.f.connection}><option value="">All</option>{(d.connections as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
+        <div className="bl-field"><label>Client Type</label><select name="client_type" defaultValue={d.f.client}><option value="">All</option>{(d.clients as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
+        <div className="bl-field"><label>Customer Status</label><select name="customer_status" defaultValue={d.f.status}><option value="">All</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="blocked">Blocked</option><option value="left">Left</option></select></div>
+        <div className="bl-field"><label>Expire From</label><input type="date" name="expire_from" defaultValue={d.f.from}/></div>
+        <div className="bl-field"><label>Expire To</label><input type="date" name="expire_to" defaultValue={d.f.to}/></div>
+      </div>
+      <div className="bl-search"><input name="q" defaultValue={d.f.q} placeholder="Search Customer Code, PPPoE, name, mobile, package, server, fiber code..."/></div>
+      <div className="bl-filter-actions"><Link className="bl-btn" to="/billing/list">Reset</Link><button className="bl-btn bl-blue" type="submit">Apply Filters</button></div>
+    </Form>}
+  </section>
+  <section className="bl-card">
+    <div className="bl-toolbar"><Form method="get" action="/billing/list"><input type="hidden" name="q" value={d.f.q}/><label className="bl-muted">Show <select name="limit" defaultValue={String(d.limit)} onChange={e=>e.currentTarget.form?.requestSubmit()}>{PAGE_SIZES.map(n=><option key={n} value={n}>{n}</option>)}</select> entries</label></Form><Form method="get" action="/billing/list"><input type="hidden" name="limit" value={String(d.limit)}/><input name="q" defaultValue={d.f.q} placeholder="Search..." /></Form></div>
+    <div className="bl-wrap"><table className="bl-table"><thead><tr><th>Customer Code</th><th>ID / PPPoE</th><th>Customer Name</th><th>Mobile Number</th><th>Zone</th><th>Sub Zone</th><th>Box</th><th>Client Type</th><th>Connection</th><th>Package</th><th>Speed</th><th>Expire Date</th><th>Monthly Bill</th><th>Received</th><th>Balance Due</th><th>Payment Date</th><th>Server</th><th>Billing Status</th><th>Action</th></tr></thead><tbody>
+      {(d.rows as any[]).map(r=><tr key={r.id}><td className="bl-code">{r.client_code||"—"}</td><td>{r.username||"—"}</td><td><b>{r.name}</b><div className="bl-muted">#{r.id}</div></td><td>{r.mobile_number||r.phone||"—"}</td><td>{r.zone_name||"—"}</td><td>{r.sub_zone_name||"—"}</td><td>{r.box_name||"—"}</td><td>{r.client_type||"—"}</td><td>{r.connection_type||"—"}</td><td>{r.package_name||"—"}</td><td>{r.speed_mbps?r.speed_mbps+" Mbps":"—"}</td><td>{dateText(r.expire_date)}</td><td>{money(r.monthly_bill)}</td><td>{money(r.received)}</td><td><span className={"bl-pill "+(Number(r.due)>0?"bl-due":"bl-paid")}>{money(r.due)}</span></td><td>{dateText(r.last_payment)}</td><td>{r.server_name||"—"}</td><td><span className={"bl-pill "+(r.billing_status==="paid"?"bl-paid":r.billing_status==="due"?"bl-due":"")}>{r.billing_status||"pending"}</span></td><td><details className="bl-menu"><summary aria-label="Customer actions">⋮</summary><nav><Link to={`/customers/${r.id}`}>View / Edit Customer</Link><Link to={`/billing?customer=${r.id}`}>Invoice Management</Link></nav></details></td></tr>)}
+      {!d.rows.length&&<tr><td colSpan={19} style={{textAlign:"center",padding:25,color:"#94a3b8"}}>No billing records found.</td></tr>}
+    </tbody></table></div>
+    <div className="bl-pages"><span>Showing {d.total?(d.page-1)*d.limit+1:0}–{Math.min(d.page*d.limit,d.total)} of {d.total} customers · Page {d.page} of {d.pages}</span><span><Link to={urlFor(Math.max(1,d.page-1))}>Previous</Link><Link to={urlFor(Math.min(d.pages,d.page+1))}>Next</Link></span></div>
+  </section>
+  </main>;
+}
