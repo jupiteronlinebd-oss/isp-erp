@@ -76,7 +76,16 @@ const navGroups = [
     { to: "/modules/olts", label: "OLT Management", icon: "▣" },
     { to: "/network", label: "Network Diagram", icon: "⌘" },
     { to: "/modules/leave", label: "Leave Management", icon: "◷" },
-    { to: "/modules/pop", label: "POP", icon: "⌖" },
+    { to: "/pop/list", label: "POP", icon: "⌖", children: [
+      {to:"/pop/package",label:"Package"},
+      {to:"/pop/tariff-config",label:"Tariff Config"},
+      {to:"/pop/add",label:"Add POP"},
+      {to:"/pop/list",label:"POP List"},
+      {to:"/pop/funding",label:"POP Funding"},
+      {to:"/pop/payments",label:"Client PGW Payments"},
+      {to:"/pop/settlement",label:"PGW Transaction Settlement"},
+      {to:"/pop/notice",label:"POP Notice"}
+    ] },
     { to: "/modules/events", label: "Events & Holidays", icon: "▦" },
     { to: "/modules/tickets", label: "Support & Ticketing", icon: "✉" },
     { to: "/modules/tasks", label: "Task Management", icon: "☷" },
