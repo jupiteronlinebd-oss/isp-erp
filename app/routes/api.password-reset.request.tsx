@@ -11,6 +11,7 @@ export async function action({request,context}:ActionFunctionArgs){
  const channel=body?.channel==="mobile"?"mobile":"email";
  const identity=typeof body?.identity==="string"?body.identity.trim().slice(0,254):"";
  if(!identity) return Response.json({success:false,error:"Enter your email or mobile number."},{status:400});
+ if(channel==="mobile"&&(!env.SMS_GATEWAY_URL||!env.SMS_GATEWAY_TOKEN)) return Response.json({success:false,error:"Mobile recovery will be enabled after the SMS Gateway is connected. Please use Email recovery for now."},{status:503,headers:{"Cache-Control":"no-store"}});
  const ip=request.headers.get("CF-Connecting-IP")||"unknown";
  const identityHash=await digestHex(channel+"|"+identity.toLowerCase());
  const ipHash=await digestHex("reset-ip|"+ip);
@@ -35,7 +36,7 @@ export async function action({request,context}:ActionFunctionArgs){
  }else{
   if(!env.SMS_GATEWAY_URL||!env.SMS_GATEWAY_TOKEN||!staff.phone) return Response.json({success:false,error:"Mobile recovery is not active yet. Please use Email recovery until the SMS Gateway is connected."},{status:503,headers:{"Cache-Control":"no-store"}});
   const otp=String(crypto.getRandomValues(new Uint32Array(1))[0]%1000000).padStart(6,"0");
-  const otpHash=await digestHex(tokenHash+"|"+otp);
+  const otpHash=await digestHex("mobile-reset|"+staff.id+"|"+otp);
   await env.DB.prepare("UPDATE staff_password_resets SET token_hash=? WHERE token_hash=?").bind(otpHash,tokenHash).run();
   const sent=await fetch(env.SMS_GATEWAY_URL,{method:"POST",headers:{"Authorization":"Bearer "+env.SMS_GATEWAY_TOKEN,"Content-Type":"application/json"},body:JSON.stringify({to:staff.phone,message:"Your JupiterBD ERP password reset OTP is "+otp+". It expires in 5 minutes."})});
   if(!sent.ok){await env.DB.prepare("UPDATE staff_password_resets SET used_at=datetime('now') WHERE token_hash=?").bind(otpHash).run();return Response.json({success:false,error:"SMS could not be sent. Please try Email recovery."},{status:503});}
