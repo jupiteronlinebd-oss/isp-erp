@@ -65,7 +65,13 @@ export default function NetworkPage() {
     return () => { active = false; };
   }, []);
 
-  useEffect(() => {\n    let active = true;\n    const poll = async () => { try { const r = await fetch("/api/network-monitoring", { headers: { Accept: "application/json" }, cache: "no-store" }); const j = await r.json(); if (!r.ok || !j.success) throw new Error(j.error || "Monitoring unavailable"); if (active) { setMonitoring(j); setMonitorError(""); } } catch (e) { if (active) setMonitorError(e instanceof Error ? e.message : "Monitoring unavailable"); } };\n    void poll(); const timer = window.setInterval(poll, 30000); return () => { active = false; window.clearInterval(timer); };\n  }, []);\n\n  const card: CSSProperties = { background: "#fff", border: "1px solid #e5eaf2", borderRadius: 14, padding: 16 };
+  useEffect(() => {
+    let active = true;
+    const poll = async () => { try { const r = await fetch("/api/network-monitoring", { headers: { Accept: "application/json" }, cache: "no-store" }); const j = await r.json(); if (!r.ok || !j.success) throw new Error(j.error || "Monitoring unavailable"); if (active) { setMonitoring(j); setMonitorError(""); } } catch (e) { if (active) setMonitorError(e instanceof Error ? e.message : "Monitoring unavailable"); } };
+    void poll(); const timer = window.setInterval(poll, 30000); return () => { active = false; window.clearInterval(timer); };
+  }, []);
+
+  const card: CSSProperties = { background: "#fff", border: "1px solid #e5eaf2", borderRadius: 14, padding: 16 };
   const statusColor = (s?: string) => {
     const v = (s || "unknown").toLowerCase();
     return v === "online" || v === "active" || v === "connected" ? "#15966b"
