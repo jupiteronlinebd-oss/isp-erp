@@ -28,7 +28,7 @@ export async function getCustomersPaginated(db: D1Database, search = "", page = 
   const term = search.trim().slice(0, 100);
   const allowedStatuses = new Set(["active", "inactive", "left", "blocked"]);
   const safeStatus = allowedStatuses.has(status) ? status : "";
-  const conditions: string[] = [];
+  const conditions: string[] = ["c.archived_at IS NULL"];
   const searchParams: (string | number)[] = [];
   if (term) {
     const pattern = `%${term}%`;
@@ -219,6 +219,7 @@ export async function getInvoices(db: D1Database) {
     FROM invoices i
     LEFT JOIN customers c ON c.id = i.customer_id
     LEFT JOIN packages p ON p.id = i.package_id
+    WHERE i.archived_at IS NULL
     ORDER BY i.created_at DESC, i.id DESC
     LIMIT 500
   `).all();
