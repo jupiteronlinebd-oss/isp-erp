@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useLoaderData } from "react-router";
 import type { FormEvent } from "react";
 import { redirect } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
@@ -10,6 +11,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  return {customerName:session.name};
 }
 export default function ClientJosAiPage(){
+ const {customerName}=useLoaderData<typeof loader>();
  const [prompt,setPrompt]=useState("");const [answer,setAnswer]=useState("");const [error,setError]=useState("");const [busy,setBusy]=useState(false);
  async function submit(e:FormEvent){e.preventDefault();if(busy||!prompt.trim())return;setBusy(true);setError("");setAnswer("");try{const r=await fetch("/api/jos-ai",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify({prompt})});const d=await r.json();if(!r.ok||!d.success)throw new Error(d.error||"Jos AI unavailable");setAnswer(d.answer||"");setPrompt("");}catch(e){setError(e instanceof Error?e.message:"Jos AI unavailable");}finally{setBusy(false);}}
  return <main style={{maxWidth:850,margin:"28px auto",padding:18,color:"#243448",display:"grid",gap:14}}>
