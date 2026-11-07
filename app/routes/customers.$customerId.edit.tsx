@@ -209,6 +209,11 @@ function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
         map.on("click", (e:any) => placePin(e.latlng.lat,e.latlng.lng));
         if (hasLocation) placePin(Number(latitude), Number(longitude));
         (map as any).__placePin = placePin;
+        const initialLat = Number(initialLatitude), initialLng = Number(initialLongitude);
+        if (initialLatitude != null && initialLongitude != null && Number.isFinite(initialLat) && Number.isFinite(initialLng) && initialLat >= -90 && initialLat <= 90 && initialLng >= -180 && initialLng <= 180) {
+          map.setView([initialLat, initialLng], 16);
+          placePin(initialLat, initialLng);
+        }
         setTimeout(() => map.invalidateSize(), 100);
 
       } catch { if (!cancelled) setStatus("ম্যাপ লোড হয়নি। ইন্টারনেট সংযোগ পরীক্ষা করুন।"); }
@@ -376,8 +381,8 @@ export default function EditCustomerPage() {
         <Input label="Server" name="server_name" value={c.server_name}/>
         <SelectField label="Protocol Type" name="protocol_type" value={c.protocol_type}><option value="">Select</option><option>PPPoE</option><option>Hotspot</option><option>Static IP</option><option>DHCP</option></SelectField>
         <label style={field}>Zone<select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");setBoxId("");}} style={control}><option value="">Select Zone</option>{(zones as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-        <label style={field}>Sub Zone<select value={subZoneId} onChange={e=>{setSubZoneId(e.target.value);setBoxId("");}} style={control}><option value="">Select Sub Zone</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-        <label style={field}>Box<select name="box_id" value={boxId} onChange={e=>setBoxId(e.target.value)} style={control}><option value="">Unassigned</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
+        <label style={field}>Sub Zone<select value={subZoneId} onChange={e=>{setSubZoneId(e.target.value);setBoxId("");}} disabled={!zoneId} style={control}><option value="">Select Sub Zone</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+        <label style={field}>Box<select name="box_id" value={boxId} onChange={e=>setBoxId(e.target.value)} disabled={!subZoneId} style={control}><option value="">Unassigned</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
         <SelectField label="Connection Type" name="connection_type" value={c.connection_type}><option value="">Select</option><option>Fiber</option><option>Wireless</option><option>Ethernet</option><option>Other</option></SelectField>
         <Input label="Cable Requirement (Meter)" name="cable_requirement_m" value={c.cable_requirement_m} type="number"/>
         <Input label="Fiber Code" name="fiber_code" value={c.fiber_code}/>
