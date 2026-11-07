@@ -91,3 +91,9 @@ WHERE r.role_key IN ('manager','hr_manager','accounts','billing_staff','support_
 INSERT OR IGNORE INTO role_permissions(role_id,permission_id,allowed)
 SELECT r.id,p.id,1 FROM roles r JOIN permissions p ON p.permission_key IN ('hrm.payroll.view','hrm.payroll.generate','hrm.payroll.approve','hrm.devices.view','hrm.devices.manage')
 WHERE r.role_key IN ('hr_manager');
+
+INSERT OR IGNORE INTO permissions(permission_key,module,action,description) VALUES
+ ('hrm.view','hrm','view','Open HRM workspace and own attendance page');
+INSERT OR IGNORE INTO role_permissions(role_id,permission_id,allowed)
+SELECT r.id,p.id,1 FROM roles r JOIN permissions p ON p.permission_key='hrm.view'
+WHERE r.role_key IN ('manager','hr_manager','accounts','billing_staff','support_staff','network_engineer','viewer');
