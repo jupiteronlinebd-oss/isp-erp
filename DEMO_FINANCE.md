@@ -1,32 +1,16 @@
-# DEMO Branch / POP Finance Suite
+# DEMO Branch / POP Finance
 
-This is an isolated sample dataset for local UI and workflow testing. It is not production accounting data.
+All sample records are stored only in dedicated `demo_*` tables. They do not enter live `branches`, `pops`, `finance_accounts`, `finance_ledger_entries`, payment, customer, invoice, staff or payroll tables.
 
-## Included sample scope
-
-- Two demo branches: Dhaka and Chattogram.
-- Three demo POPs: Mirpur, Uttara and Agrabad.
-- Separate DEMO branch-wide and POP cash/bank accounts.
-- DEMO-only opening ledger entries with small sample amounts.
-- One pending branch-to-POP transfer request (only when an admin staff record exists).
-- Separate `demo_branch_pop_operations` register with sample SMS credit sale, expense, refund, salary, salary advance, purchase and inventory receipt rows.
-
-All sample codes and references begin with `DEMO-`; descriptions explicitly identify the entries as demo. No customers, invoices, actual payment records, employees, vendors, gateway charges, or real payroll records are inserted.
-
-## Run locally only
-
-1. Use a disposable local D1 database.
-2. Apply the repository migrations locally first.
-3. Run:
-
+## Install (disposable local D1 only)
 ```bash
 npx wrangler d1 execute isp-erp-db --local --file=./scripts/seed-demo-branch-finance.sql
 ```
 
-4. The script is idempotent for its fixed demo codes and references.
+## Remove all sample rows
+```bash
+npx wrangler d1 execute isp-erp-db --local --file=./scripts/delete-demo-branch-finance.sql
+```
+The delete script clears only rows in the dedicated demo tables and leaves their empty table structure. No real accounting rows are deleted.
 
-**Never run this script against the remote/production D1 database.** The script is not referenced by deployment workflows and is not run automatically. To reset a demo database, discard/recreate the local database rather than deleting ledger rows manually.
-
-## Workflow status
-
-The operational register is sample/test data, not a production posting engine. Approvals, balance movements, SMS provider delivery, payroll disbursement, refunds and purchase settlement must be implemented and validated as independent server-side workflows before real use. Existing transfer UI/API is separate and must not be treated as production-ready branch/POP transfer posting solely because the demo request row exists.
+The demo suite includes 2 branches, 3 POPs, 5 demo accounts, 5 sample opening ledger entries, a pending sample transfer and operations for SMS credits, expenses, refunds, salary/advance, purchase and inventory. These are illustrative only: no actual money, SMS, gateway, employee, vendor or customer transaction occurs.
