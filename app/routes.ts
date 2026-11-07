@@ -25,6 +25,8 @@ export default [
   route("configuration/:type", "routes/configuration.$type.tsx"),
   route("staff-permissions", "routes/staff-permissions.tsx"),
   route("security-activity", "routes/security-activity.tsx"),
+  route("jos-ai", "routes/jos-ai.tsx"),
+  route("api/jos-ai", "routes/api.jos-ai.tsx"),
   route("jos-ai-logs", "routes/jos-ai-logs.tsx"),
   route("api/jos-ai-logs", "routes/api.jos-ai-logs.tsx"),
   route("modules/:module", "routes/module-placeholder.tsx"),
