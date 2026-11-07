@@ -1,0 +1,35 @@
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+function allowed(session:any, permission:string){return session.role==="admin"||session.role==="super_admin"||hasPermission(session,permission);}
+function validMonth(value:unknown):value is string{return typeof value==="string"&&/^20\d{2}-(0[1-9]|1[0-2])$/.test(value);}
+export async function loader({request,context}:LoaderFunctionArgs){
+ const env=context.cloudflare.env as AuthEnv;const session=await getStaffSession(env,request);
+ if(!session)return Response.json({success:false,error:"Authentication required"},{status:401});
+ if(!allowed(session,"hrm.payroll.view"))return Response.json({success:false,error:"HRM payroll view permission required"},{status:403});
+ const month=new URL(request.url).searchParams.get("month");
+ if(!validMonth(month))return Response.json({success:false,error:"A valid payroll month (YYYY-MM) is required."},{status:400});
+ const {results}=await env.DB.prepare("SELECT p.id,p.staff_id,s.name AS staff_name,p.month,p.basic_salary,p.overtime_pay,p.deductions,p.bonus,p.net_salary,p.status,p.present_days,p.absent_days,p.overtime_hours,p.generated_at FROM payroll p JOIN staff s ON s.id=p.staff_id WHERE p.month=? ORDER BY s.name").bind(month).all();
+ return Response.json({success:true,payroll:results||[]},{headers:{"Cache-Control":"no-store"}});
+}
+export async function action({request,context}:ActionFunctionArgs){
+ if(request.method!=="POST"||!isSameOrigin(request))return Response.json({success:false,error:"Invalid request"},{status:403});
+ const env=context.cloudflare.env as AuthEnv;const session=await getStaffSession(env,request);
+ if(!session)return Response.json({success:false,error:"Authentication required"},{status:401});
+ if(!allowed(session,"hrm.payroll.generate"))return Response.json({success:false,error:"HRM payroll generation permission required"},{status:403});
+ let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON"},{status:400});}
+ const month=body?.month;if(!validMonth(month))return Response.json({success:false,error:"A valid payroll month (YYYY-MM) is required."},{status:400});
+ const [year,monthNumber]=month.split("-").map(Number);const periodStart=month+"-01";const periodEnd=new Date(Date.UTC(year,monthNumber,0)).toISOString().slice(0,10);
+ const rule=await env.DB.prepare("SELECT monthly_working_days,standard_work_hours,overtime_multiplier,absent_deduction_enabled FROM hrm_payroll_rules WHERE is_default=1 AND is_active=1 LIMIT 1").first<any>();
+ const workingDays=Math.max(1,Number(rule?.monthly_working_days||26));const workHours=Math.max(1,Number(rule?.standard_work_hours||8));const multiplier=Math.max(1,Number(rule?.overtime_multiplier||1.5));
+ const {results}=await env.DB.prepare("SELECT s.id,s.salary,COALESCE(SUM(CASE WHEN lower(e.status) IN ('present','late','half_day') THEN 1 ELSE 0 END),0) AS present_days,COALESCE(SUM(CASE WHEN lower(e.status)='absent' THEN 1 ELSE 0 END),0) AS absent_days,COALESCE(SUM(e.overtime_hours),0) AS overtime_hours FROM staff s LEFT JOIN employee_attendance e ON e.staff_id=s.id AND substr(e.date,1,7)=? WHERE s.is_active=1 GROUP BY s.id,s.salary").bind(month).all<any>();
+ let created=0,existing=0;
+ for(const row of results||[]){
+  const salary=Math.max(0,Number(row.salary||0));const present=Number(row.present_days||0),absent=Number(row.absent_days||0),overtime=Number(row.overtime_hours||0);
+  const deduction=Number(rule?.absent_deduction_enabled===0?0:(salary/workingDays)*absent);
+  const overtimePay=salary/(workingDays*workHours)*overtime*multiplier;
+  const net=Math.max(0,salary+overtimePay-deduction);
+  const result=await env.DB.prepare("INSERT OR IGNORE INTO payroll(staff_id,month,basic_salary,overtime_pay,deductions,bonus,net_salary,status,period_start,period_end,present_days,absent_days,overtime_hours,generated_at,generated_by) VALUES(?,?,?,?,?,0,?,'pending',?,?,?,?,?,datetime('now'),?)").bind(row.id,month,salary,overtimePay,deduction,net,periodStart,periodEnd,present,absent,overtime,session.staffId).run();
+  if(Number(result.meta?.changes||0)>0)created++;else existing++;
+ }
+ return Response.json({success:true,message:"Payroll draft generated. Existing payroll rows were left unchanged; approval and payment are separate authorized steps.",created,existing,month},{headers:{"Cache-Control":"no-store"}});
+}
