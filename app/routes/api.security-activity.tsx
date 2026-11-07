@@ -4,6 +4,6 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;const session=await getAdminSession(env,request);
  if(!session)return Response.json({success:false,error:"Unauthorized"},{status:401,headers:{"Cache-Control":"no-store"}});
  if(session.role!=="admin"&&session.role!=="super_admin"&&!hasPermission(session,"security.activity.view"))return Response.json({success:false,error:"Forbidden"},{status:403,headers:{"Cache-Control":"no-store"}});
- const {results}=await env.DB.prepare("SELECT a.id,a.staff_id,COALESCE(s.name,'Unknown / unavailable') AS staff_name,COALESCE(s.email,'') AS staff_email,a.event_type,a.ip_address,a.user_agent,a.latitude,a.longitude,a.location_accuracy,a.created_at FROM staff_login_activity a LEFT JOIN staff s ON s.id=a.staff_id ORDER BY a.id DESC LIMIT 200").all();
+ const {results}=await env.DB.prepare("SELECT a.id,a.staff_id,COALESCE(a.actor_type,'staff') AS actor_type,COALESCE(a.actor_label,s.name,c.name,'Unknown / unavailable') AS actor_label,COALESCE(a.actor_identifier,s.email,c.portal_username,'') AS actor_identifier,a.event_type,a.ip_address,a.user_agent,a.latitude,a.longitude,a.location_accuracy,a.created_at FROM staff_login_activity a LEFT JOIN staff s ON s.id=a.staff_id LEFT JOIN customers c ON c.id=CAST(a.actor_id AS INTEGER) WHERE COALESCE(a.actor_type,'staff') IN ('staff','customer') ORDER BY a.id DESC LIMIT 200").all();
  return Response.json({success:true,events:results},{headers:{"Cache-Control":"no-store"}});
 }
