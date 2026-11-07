@@ -24,7 +24,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
   }
 
   const env = context.cloudflare.env as AuthEnv;
-  let body: { email?: unknown; password?: unknown };
+  let body: { email?: unknown; password?: unknown; rememberMe?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -36,6 +36,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
 
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase().slice(0, 254) : "";
   const password = typeof body.password === "string" ? body.password : "";
+  const rememberMe = body.rememberMe === true;
   if (!email || !password || password.length > 256) {
     return Response.json({ success: false, error: "Email and password are required" }, { status: 400 });
   }
@@ -94,9 +95,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
   }
 
   await env.CACHE.delete(throttleKey);
-  const token = await createAdminSession(env, Number(staff.id));
+  const token = await createAdminSession(env, Number(staff.id), rememberMe);
   return Response.json(
     { success: true, user: { name: staff.name, email: staff.email, role: staff.role } },
-    { headers: { "Set-Cookie": sessionCookie(token), "Cache-Control": "no-store" } }
+    { headers: { "Set-Cookie": sessionCookie(token, rememberMe), "Cache-Control": "no-store" } }
   );
 }
