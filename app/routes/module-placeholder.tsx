@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLoaderData, useParams } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
@@ -140,9 +140,67 @@ function MikroTikPage({ routers, routerLoadError }: { routers: RouterRow[]; rout
   </div>;
 }
 
+
+type AdminRow={id:number;name:string;email:string;phone?:string|null;is_active:number;created_at?:string};
+function AdminSecuritySettings(){
+  const [admins,setAdmins]=useState<AdminRow[]>([]);
+  const [loading,setLoading]=useState(true);
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState("");
+  const [error,setError]=useState("");
+  const [form,setForm]=useState({name:"",email:"",phone:"",password:""});
+  async function load(){
+    setLoading(true);setError("");
+    try{const response=await fetch("/api/admin-users",{credentials:"same-origin",headers:{Accept:"application/json"}});
+      const data=await response.json() as {success?:boolean;admins?:AdminRow[];error?:string};
+      if(!response.ok||!data.success)throw new Error(data.error||"Could not load administrator accounts.");
+      setAdmins(data.admins||[]);
+    }catch(e){setError(e instanceof Error?e.message:"Could not load administrator accounts.");}
+    finally{setLoading(false);}
+  }
+  useEffect(()=>{void load();},[]);
+  async function create(event:React.FormEvent<HTMLFormElement>){
+    event.preventDefault();setBusy(true);setNotice("");setError("");
+    try{
+      const response=await fetch("/api/admin-users",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify(form)});
+      const data=await response.json() as {success?:boolean;message?:string;error?:string};
+      if(!response.ok||!data.success)throw new Error(data.error||"Could not create administrator.");
+      setNotice(data.message||"Administrator account created.");setForm({name:"",email:"",phone:"",password:""});await load();
+    }catch(e){setError(e instanceof Error?e.message:"Could not create administrator.");}
+    finally{setBusy(false);}
+  }
+  const input:React.CSSProperties={width:"100%",height:43,boxSizing:"border-box",border:"1px solid #d8e2ea",borderRadius:9,padding:"0 12px",fontSize:14,background:"#fff"};
+  const label:React.CSSProperties={display:"grid",gap:6,fontSize:12,fontWeight:700,color:"#405568"};
+  return <main style={{maxWidth:1100,display:"grid",gap:16,color:"#18364d"}}>
+    <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / Settings / Security</div><h1 style={{fontSize:25,margin:"7px 0"}}>Admin & Security</h1><p style={{margin:0,color:"#64748b",fontSize:13}}>Manage administrator accounts and protect privileged access.</p></header>
+    {notice&&<div role="status" style={{padding:12,borderRadius:9,background:"#ecfdf5",color:"#047857",fontSize:13}}>{notice}</div>}
+    {error&&<div role="alert" style={{padding:12,borderRadius:9,background:"#fff1f0",color:"#a33b35",fontSize:13}}>{error}</div>}
+    <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:13,padding:20}}>
+      <h2 style={{fontSize:18,margin:"0 0 6px"}}>Create administrator account</h2>
+      <p style={{fontSize:13,color:"#64748b",lineHeight:1.6,margin:"0 0 16px"}}>Only the Super Admin can create another Admin. Administrator accounts have broad ERP access; create them only for trusted personnel. The new user must sign in with the credentials you provide.</p>
+      <form onSubmit={create} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
+        <label style={label}>Full name<input style={input} value={form.name} onChange={e=>setForm(v=>({...v,name:e.target.value}))} required maxLength={150}/></label>
+        <label style={label}>Email address<input style={input} type="email" value={form.email} onChange={e=>setForm(v=>({...v,email:e.target.value}))} required maxLength={254}/></label>
+        <label style={label}>Phone (optional)<input style={input} value={form.phone} onChange={e=>setForm(v=>({...v,phone:e.target.value}))} maxLength={30}/></label>
+        <label style={label}>Temporary password<input style={input} type="password" autoComplete="new-password" value={form.password} onChange={e=>setForm(v=>({...v,password:e.target.value}))} required minLength={10} maxLength={256}/></label>
+        <button type="submit" disabled={busy} style={{height:43,border:0,borderRadius:9,padding:"0 18px",background:"#174b64",color:"#fff",fontWeight:700,cursor:busy?"wait":"pointer"}}>{busy?"Creating…":"Create Admin"}</button>
+      </form>
+      <p style={{fontSize:11,color:"#8795a3",margin:"12px 0 0"}}>Passwords are stored as salted PBKDF2 hashes. Plain-text passwords are not saved. Duplicate email addresses are rejected.</p>
+    </section>
+    <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:13,padding:20}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}><div><h2 style={{fontSize:18,margin:"0 0 5px"}}>Administrator accounts</h2><p style={{fontSize:12,color:"#64748b",margin:0}}>Super Admin and Admin account directory</p></div><button onClick={()=>void load()} disabled={loading} style={{border:"1px solid #cbd5e1",background:"#fff",borderRadius:8,padding:"8px 12px",cursor:"pointer"}}>Refresh</button></div>
+      {loading?<p style={{fontSize:13,color:"#64748b"}}>Loading administrator accounts…</p>:admins.length===0?<p style={{fontSize:13,color:"#64748b"}}>No administrator accounts were returned.</p>:<div style={{overflowX:"auto",marginTop:14}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13,minWidth:480}}><thead><tr>{["Administrator","Email","Phone","Status"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#f4f7fa",borderBottom:"1px solid #e2e8f0"}}>{x}</th>)}</tr></thead><tbody>{admins.map(a=><tr key={a.id}><td style={{padding:10,borderBottom:"1px solid #edf1f5"}}>{a.name}</td><td style={{padding:10,borderBottom:"1px solid #edf1f5"}}>{a.email}</td><td style={{padding:10,borderBottom:"1px solid #edf1f5"}}>{a.phone||"—"}</td><td style={{padding:10,borderBottom:"1px solid #edf1f5"}}>{a.is_active?"Active":"Inactive"}</td></tr>)}</tbody></table></div>}
+    </section>
+    <section style={{background:"#f7fafc",border:"1px solid #e2e8f0",borderRadius:12,padding:16,fontSize:12,color:"#526579",lineHeight:1.6}}>
+      <strong>Security rules</strong><ul style={{margin:"8px 0 0",paddingLeft:18}}><li>Admin creation is enforced on the server and restricted to Super Admin.</li><li>Every new administrator account is recorded in the security audit log.</li><li>Initial system bootstrap remains token-protected and cannot be repeated after the first account is created.</li></ul>
+    </section>
+  </main>;
+}
+
 export default function ModulePlaceholder() {
   const { module = "" } = useParams();
   const data = useLoaderData<typeof loader>();
+  if (module === "settings") return <AdminSecuritySettings/>;
   if (module === "mikrotik") { const moduleData = data as { routers: RouterRow[]; routerLoadError?: boolean }; return <MikroTikPage routers={moduleData.routers || []} routerLoadError={Boolean(moduleData.routerLoadError)}/>; }
   const item = modules[module] || { title:"Module",description:"ERP module",status:"Not configured" };
   return <div style={{background:"#fff",border:"1px solid #e5eaf2",borderRadius:14,padding:24,maxWidth:760}}><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / Module</div><h1 style={{fontSize:25,margin:"8px 0"}}>{item.title}</h1><p style={{color:"#64748b"}}>{item.description}</p><div style={{padding:14,background:"#f6f8fc",borderRadius:10,color:"#475569",fontSize:13}}>{item.status}</div><p style={{fontSize:12,color:"#8792a6"}}>এই মেনুটি Navigation-এ রাখা হয়েছে; সংশ্লিষ্ট কার্যকরী পেজ ও API আলাদাভাবে audit ও implement না করা পর্যন্ত কোনো পরিবর্তন বা live action চালু করা হচ্ছে না।</p></div>;
