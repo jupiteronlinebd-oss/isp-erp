@@ -59,6 +59,7 @@ function CustomerMapPicker() {
   const mapElement = useRef<HTMLDivElement>(null);
   const mapRef = useRef<any>(null);
   const markerRef = useRef<any>(null);
+  const gpsMarkerRef = useRef<any>(null);
   const [latitude, setLatitude] = useState("");
   const [longitude, setLongitude] = useState("");
   const [status, setStatus] = useState("ম্যাপে গ্রাহকের অবস্থানে ক্লিক করে Pin বসান");
@@ -114,17 +115,25 @@ function CustomerMapPicker() {
     navigator.geolocation.getCurrentPosition(pos => {
       const lat=pos.coords.latitude, lng=pos.coords.longitude;
       const map=mapRef.current;
-      if (map) { map.setView([lat,lng],18); map.__placePin(lat,lng); }
-      else setStatus("GPS পাওয়া গেছে, কিন্তু ম্যাপ প্রস্তুত নয়। আবার চেষ্টা করুন।");
+      if (map) {
+        map.setView([lat,lng],18);
+        map.invalidateSize();
+        const w = window as any;
+        if (!gpsMarkerRef.current) {
+          gpsMarkerRef.current = w.L.circleMarker([lat,lng], {radius:9,color:"#ffffff",weight:3,fillColor:"#2563eb",fillOpacity:1}).addTo(map);
+          gpsMarkerRef.current.bindTooltip("আপনার বর্তমান অবস্থান");
+        } else gpsMarkerRef.current.setLatLng([lat,lng]);
+        setStatus("GPS অবস্থান পাওয়া গেছে। নীল চিহ্নটি আপনার বর্তমান অবস্থান; গ্রাহকের Pin বসাতে ম্যাপে সঠিক জায়গায় ট্যাপ করুন।");
+      } else setStatus("GPS পাওয়া গেছে, কিন্তু ম্যাপ প্রস্তুত নয়। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।");
     }, error => {
       if (error.code === 1) {
-        setStatus("Browser Location permission Blocked। Address bar-এর 🔒/site settings → Location → Allow করুন; Android Settings → Apps → Chrome → Permissions → Location-ও Allow থাকতে হবে। তারপর পেজ Reload করে আবার GPS চাপুন।");
+        setStatus("অনুমতি দেওয়া হয়নি। Chrome-এ এই সাইটের address bar-এর সাইট তথ্য → Permissions → Location → Allow করুন। Android Settings → Apps → Chrome → Permissions → Location-ও Allow দিন; এরপর পেজ Reload করে GPS চাপুন।");
       } else if (error.code === 2) {
-        setStatus("বর্তমান অবস্থান পাওয়া যাচ্ছে না। ফোনের Location/GPS চালু করে আবার চেষ্টা করুন, অথবা ম্যাপে Pin বসান।");
+        setStatus("ফোনের অবস্থান পাওয়া যাচ্ছে না। ফোনের Location চালু করুন, Precise location নির্বাচন করুন এবং বাইরে/জানালার কাছে গিয়ে আবার চেষ্টা করুন। চাইলে ম্যাপে হাতে Pin বসাতে পারবেন।");
       } else if (error.code === 3) {
-        setStatus("GPS পেতে সময় শেষ হয়েছে। ফোনের Location চালু রেখে আবার চেষ্টা করুন, অথবা ম্যাপে Pin বসান।");
+        setStatus("GPS পেতে ৩০ সেকেন্ডেও সাড়া মেলেনি। ফোনের Location ও Precise location চালু রেখে আবার চেষ্টা করুন; অথবা ম্যাপে হাতে Pin বসান।");
       } else {
-        setStatus("Location পাওয়া যায়নি। Browser ও ফোনের Location permission পরীক্ষা করে আবার চেষ্টা করুন।");
+        setStatus("অবস্থান পাওয়া যায়নি। Chrome-এর Site settings এবং Android-এর App location permission পরীক্ষা করে আবার চেষ্টা করুন।");
       }
     }, {enableHighAccuracy:true,timeout:20000,maximumAge:0});
   };
