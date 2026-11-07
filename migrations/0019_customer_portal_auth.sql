@@ -10,3 +10,10 @@ CREATE TABLE IF NOT EXISTS customer_portal_auth (
 );
 CREATE INDEX IF NOT EXISTS idx_customer_portal_auth_enabled
   ON customer_portal_auth(is_enabled, customer_id);
+
+INSERT OR IGNORE INTO permissions (permission_key,module,action,description)
+VALUES ('customers.portal.manage','customers','portal_manage','Create, reset and disable customer portal credentials');
+INSERT OR IGNORE INTO role_permissions (role_id,permission_id,allowed)
+SELECT r.id,p.id,1 FROM roles r JOIN permissions p
+  ON p.permission_key='customers.portal.manage'
+WHERE r.role_key IN ('admin','super_admin');
