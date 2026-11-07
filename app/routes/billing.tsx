@@ -12,7 +12,24 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const clauses: string[] = [];
   const args: (string|number)[] = [];
   if (status) { clauses.push("i.status = ?"); args.push(status); }
-  if (q) { clauses.push("(i.invoice_number LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)"); args.push("%"+q+"%","%"+q+"%","%"+q+"%"); }
+  if (q) {
+    const pattern = "%"+q+"%";
+    clauses.push(`(
+      i.invoice_number LIKE ? OR CAST(i.id AS TEXT) LIKE ? OR
+      c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ? OR
+      c.client_code LIKE ? OR c.username LIKE ? OR c.mobile_number LIKE ? OR
+      c.address LIKE ? OR c.present_address LIKE ? OR c.permanent_address LIKE ? OR
+      EXISTS (SELECT 1 FROM packages sp WHERE sp.id=c.package_id AND sp.name LIKE ?) OR
+      EXISTS (SELECT 1 FROM payments pay WHERE pay.invoice_id=i.id AND pay.transaction_id LIKE ?) OR
+      EXISTS (
+        SELECT 1 FROM config_options sb
+        LEFT JOIN config_options ssz ON ssz.id=sb.parent_id
+        LEFT JOIN config_options sz ON sz.id=ssz.parent_id
+        WHERE sb.id=c.box_id AND (sb.name LIKE ? OR ssz.name LIKE ? OR sz.name LIKE ?)
+      )
+    )`);
+    args.push(...Array(16).fill(pattern));
+  }
   const where = clauses.length ? "WHERE "+clauses.join(" AND ") : "";
   const count = await db.prepare(`SELECT COUNT(*) AS total FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ${where}`).bind(...args).first<{total:number}>();
   const total = Number(count?.total || 0);
@@ -20,7 +37,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const current = Math.min(page,pages);
   const {results: invoices} = await db.prepare(`
     SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,i.issue_date,i.due_date,i.paid_date,
-      i.payment_method,c.name AS customer_name,c.phone AS customer_phone,\n      (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='sms' ORDER BY n.id DESC LIMIT 1) AS sms_status,\n      (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='email' ORDER BY n.id DESC LIMIT 1) AS email_status
+      i.payment_method,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,\n      (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='sms' ORDER BY n.id DESC LIMIT 1) AS sms_status,\n      (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='email' ORDER BY n.id DESC LIMIT 1) AS email_status
     FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ${where}
     ORDER BY i.created_at DESC,i.id DESC LIMIT ? OFFSET ?
   `).bind(...args,PAGE_SIZE,(current-1)*PAGE_SIZE).all();
@@ -60,8 +77,8 @@ export default function BillingPage(){
  <button type="submit" disabled={fetcher.state!=="idle"||!customerId||!amount}>{fetcher.state!=="idle"?"Creating...":"Create & Send Invoice"}</button></form>
  {notice&&<div className="bill-notice" role="status">{notice}</div>}
  <p className="bill-muted">SMS/Email delivery depends on provider configuration. Invoice link supports print / save as PDF.</p></section>
- <section className="bill-card"><h2>Invoice Records</h2><Form method="get" action="/billing" className="bill-filter"><input name="q" defaultValue={data.q} placeholder="Search invoice, customer, phone"/><select name="status" defaultValue={data.status}><option value="">All statuses</option><option value="unpaid">Unpaid</option><option value="overdue">Overdue</option><option value="paid">Paid</option><option value="cancelled">Cancelled</option></select><button style={{border:0,borderRadius:7,padding:"9px 13px",background:"#1e293b",color:"#fff"}}>Filter</button></Form>
- <div className="bill-table-wrap"><table className="bill-table"><thead><tr><th>Invoice</th><th>Customer</th><th>Amount</th><th>Due</th><th>Status</th><th>SMS</th><th>Email</th></tr></thead><tbody>{data.invoices.map((i:any)=><tr key={i.id}><td><b>{i.invoice_number}</b><div className="bill-muted">#{i.id}</div></td><td>{i.customer_name||"—"}<div className="bill-muted">{i.customer_phone||""}</div></td><td>{money(i.amount)}</td><td>{i.due_date||"—"}</td><td><span className={"bill-status "+(i.status==="paid"?"paid":"")}>{i.status}</span></td><td>{i.sms_status||"—"}</td><td>{i.email_status||"—"}</td></tr>)}</tbody></table>{!data.invoices.length&&<div className="bill-empty">No invoice records found.</div>}</div>
+ <section className="bill-card"><h2>Invoice Records</h2><Form method="get" action="/billing" className="bill-filter"><input name="q" defaultValue={data.q} placeholder="Search invoice, Customer Code, name, mobile, PPPoE, package, transaction ID..."/><select name="status" defaultValue={data.status}><option value="">All statuses</option><option value="unpaid">Unpaid</option><option value="overdue">Overdue</option><option value="paid">Paid</option><option value="cancelled">Cancelled</option></select><button style={{border:0,borderRadius:7,padding:"9px 13px",background:"#1e293b",color:"#fff"}}>Filter</button></Form>
+ <div className="bill-table-wrap"><table className="bill-table"><thead><tr><th>Invoice</th><th>Customer</th><th>Amount</th><th>Due</th><th>Status</th><th>SMS</th><th>Email</th></tr></thead><tbody>{data.invoices.map((i:any)=><tr key={i.id}><td><b>{i.invoice_number}</b><div className="bill-muted">#{i.id}</div></td><td>{i.customer_name||"—"}<div className="bill-muted">{i.client_code ? `Code: ${i.client_code}` : ""}{i.customer_phone ? ` · ${i.customer_phone}` : ""}{i.username ? ` · PPPoE: ${i.username}` : ""}</div></td><td>{money(i.amount)}</td><td>{i.due_date||"—"}</td><td><span className={"bill-status "+(i.status==="paid"?"paid":"")}>{i.status}</span></td><td>{i.sms_status||"—"}</td><td>{i.email_status||"—"}</td></tr>)}</tbody></table>{!data.invoices.length&&<div className="bill-empty">No invoice records found.</div>}</div>
  <div className="bill-pages"><span>Page {data.page} of {data.pages} · {data.total} records</span><span><a href={pageUrl(Math.max(1,data.page-1))}>Previous</a> <a href={pageUrl(Math.min(data.pages,data.page+1))}>Next</a></span></div>
  </section></div></div>;
 }
