@@ -38,6 +38,8 @@ export default [
   route("api/client/login", "routes/api.client.login.tsx"),
   route("api/hrm/devices", "routes/api.hrm.devices.tsx"),
   route("api/hrm/payroll", "routes/api.hrm.payroll.tsx"),
+  route("api/hrm/attendance", "routes/api.hrm.attendance.tsx"),
+  route("api/hrm/payroll/approve", "routes/api.hrm.payroll.approve.tsx"),
   route("api/client/logout", "routes/api.client.logout.tsx"),
   route("api/client/me", "routes/api.client.me.tsx"),
   route("api/client/nid", "routes/api.client.nid.tsx"),
