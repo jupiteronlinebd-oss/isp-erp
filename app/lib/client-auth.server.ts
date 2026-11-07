@@ -68,7 +68,21 @@ export async function setClientPassword(env: AuthEnv, customerId: number, passwo
     "ON CONFLICT(customer_id) DO UPDATE SET password_hash=excluded.password_hash,password_salt=excluded.password_salt," +
     "iterations=excluded.iterations,is_enabled=1,password_changed_at=datetime('now'),updated_at=datetime('now')"
   ).bind(customerId, hashed.passwordHash, hashed.passwordSalt, hashed.iterations).run();
-  // Revoke every existing customer session after a credential reset.
-  // KV has no prefix-delete operation; sessions are short-lived and each request
-  // also checks the current credential record is enabled.
+
+  // KV does not support prefix deletion, so enumerate this bounded, short-lived session namespace.
+  let cursor: string | undefined;
+  do {
+    const page = await env.CACHE.list({ prefix: "client-auth:session:", cursor });
+    for (const key of page.keys) {
+      const value = await env.CACHE.get(key.name);
+      if (!value) continue;
+      try {
+        const session = JSON.parse(value) as { customerId?: number };
+        if (Number(session.customerId) === customerId) await env.CACHE.delete(key.name);
+      } catch {
+        await env.CACHE.delete(key.name);
+      }
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
 }
