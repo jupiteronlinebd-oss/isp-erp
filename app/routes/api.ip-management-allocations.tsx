@@ -6,14 +6,14 @@ function json(data: unknown, status = 200) {
 }
 function validIpv4(value: string): boolean {
   const parts = value.split(".");
-  return parts.length === 4 && parts.every(part => /^\\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255);
+  return parts.length === 4 && parts.every(part => /^\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255);
 }
 function ipNumber(value: string): number {
   return value.split(".").reduce((n, part) => ((n << 8) | Number(part)) >>> 0, 0);
 }
 function rangeFor(cidr: string): { start: number; end: number; prefix: number } | null {
   const parts = cidr.split("/");
-  if (parts.length !== 2 || !validIpv4(parts[0]) || !/^\\d{1,2}$/.test(parts[1])) return null;
+  if (parts.length !== 2 || !validIpv4(parts[0]) || !/^\d{1,2}$/.test(parts[1])) return null;
   const prefix = Number(parts[1]);
   if (prefix < 0 || prefix > 32) return null;
   const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
