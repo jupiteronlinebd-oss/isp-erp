@@ -158,6 +158,17 @@ async function handleNetworkIngestCredentials(request:Request,env:Env,staffId:nu
   await env.DB.prepare("INSERT INTO system_logs (level,category,message,entity_type,entity_id,staff_id) VALUES ('warning','security','Network ingest token rotated','mikrotik_router',?,?)").bind(routerId,staffId).run();
   return Response.json({success:true,router_id:routerId,router_name:router.name,token,warning:"Copy this token now. It will not be shown again."},{headers:{"Cache-Control":"no-store"}});
 }
+
+async function handleNetworkIngestStatus(request:Request,env:Env):Promise<Response>{
+  if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
+  const [routers,devices,mappings]=await Promise.all([
+    env.DB.prepare("SELECT r.id,r.name,r.host,r.is_active,c.last_seen_at FROM erp_mikrotik_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.name").all<any>(),
+    env.DB.prepare("SELECT id,name,type,ip_address,status FROM network_devices ORDER BY type,name").all<any>(),
+    env.DB.prepare("SELECT router_id,device_id FROM network_ingest_device_map ORDER BY router_id,device_id").all<any>()
+  ]);
+  return Response.json({success:true,routers:routers.results||[],devices:devices.results||[],mappings:mappings.results||[]},{headers:{"Cache-Control":"no-store"}});
+}
+
 async function handleNetworkIngest(request:Request,env:Env,routerId:number):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405,headers:{"Cache-Control":"no-store"}});
   const authorization=request.headers.get("Authorization")||"";
@@ -312,6 +323,7 @@ export default {
       }
     }
 
+    if (path === "/api/network-ingest/status") return securityHeaders(await handleNetworkIngestStatus(request,env));
     if (path === "/api/network-ingest/credentials") {
       const staffSession=await getStaffSession(env as AuthEnv,request);
       if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
