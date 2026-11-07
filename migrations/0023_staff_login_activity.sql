@@ -1,7 +1,7 @@
 CREATE TABLE IF NOT EXISTS staff_login_activity (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  staff_id INTEGER REFERENCES staff(id) ON DELETE SET NULL,
- event_type TEXT NOT NULL CHECK(event_type IN ('login','logout','idle_timeout','password_reset')),
+ event_type TEXT NOT NULL CHECK(event_type IN ('login','login_failed','logout','idle_timeout','password_reset')),
  ip_address TEXT NOT NULL,
  user_agent TEXT,
  latitude REAL,
