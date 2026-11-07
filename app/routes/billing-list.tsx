@@ -76,11 +76,55 @@ export default function BillingListPage(){
   const toggleAll=(checked:boolean)=>setSelected(checked?pageIds:[]);
   const toggleOne=(id:number,checked:boolean)=>setSelected(old=>checked?[...new Set([...old,id])]:old.filter(x=>x!==id));
   const bulkStatus=async(status:"active"|"inactive")=>{if(!selected.length||bulkBusy)return;const verb=status==="active"?"enable":"disable";if(!window.confirm(`${selected.length} selected customer(s) ${verb} করবেন? শুধু customer status বদলাবে; invoice/payment/balance অপরিবর্তিত থাকবে।`))return;setBulkBusy(true);try{const response=await fetch("/api/customers/bulk",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"set-status",ids:selected,status})});const result=await response.json() as {success?:boolean;message?:string;updated?:number};if(!response.ok||!result.success)throw new Error(result.message||"Bulk update failed");window.alert(`${result.updated||0} customer status updated.`);setSelected([]);revalidator.revalidate();}catch(error){window.alert(error instanceof Error?error.message:"Bulk update failed");}finally{setBulkBusy(false);}};
+
+  const runBulk = async (action: string, extra: Record<string, unknown>, label: string) => {
+    if (!selected.length || bulkBusy) return;
+    if (!window.confirm(`${selected.length} selected customer(s): ${label}?`)) return;
+    setBulkBusy(true);
+    try {
+      const response = await fetch("/api/customers/bulk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, ids: selected, ...extra })
+      });
+      const result = await response.json() as { success?: boolean; message?: string; updated?: number };
+      if (!response.ok || !result.success) throw new Error(result.message || "Bulk update failed");
+      window.alert(`${result.updated || 0} customer(s) updated.`);
+      setSelected([]);
+      revalidator.revalidate();
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Bulk update failed");
+    } finally { setBulkBusy(false); }
+  };
   return <main className="bl-page"><style>{`
     .bl-page{width:100%;min-width:0;color:#1e293b}.bl-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.bl-head h1{font-size:23px;margin:0 0 4px}.bl-muted{font-size:11px;color:#718096}.bl-actions{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.bl-btn{border:0;border-radius:22px;background:#1e3a52;color:white;padding:9px 14px;font-size:11px;font-weight:700;cursor:pointer;display:inline-block}.bl-blue{background:#2563eb}.bl-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:14px}.bl-stat{border-radius:8px;padding:13px 15px;color:white;min-height:70px;box-shadow:0 3px 8px #0f172a20}.bl-stat small{font-size:11px}.bl-stat strong{display:block;font-size:19px;margin-top:4px}.bl-stat:nth-child(1){background:linear-gradient(110deg,#0e9cc7,#26bdd0)}.bl-stat:nth-child(2){background:linear-gradient(110deg,#159e9b,#31b6b0)}.bl-stat:nth-child(3){background:linear-gradient(110deg,#7552ca,#9273dc)}.bl-stat:nth-child(4){background:linear-gradient(110deg,#505a62,#66717a)}.bl-stat:nth-child(5){background:linear-gradient(110deg,#0e9cc7,#26bdd0)}.bl-stat:nth-child(6){background:linear-gradient(110deg,#7552ca,#9273dc)}.bl-card{background:white;border:1px solid #e5eaf0;border-radius:8px;padding:13px;margin-bottom:14px}.bl-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 12px}.bl-field label{display:block;font-size:10px;color:#586579;margin-bottom:4px;text-transform:uppercase}.bl-field input,.bl-field select,.bl-search input,.bl-size select{width:100%;height:35px;border:1px solid #cbd5e1;border-radius:5px;padding:6px 8px;font-size:11px;background:white;color:#334155;min-width:0}.bl-search{margin-top:10px}.bl-filter-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}.bl-toolbar{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0}.bl-wrap{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;border:1px solid #e5eaf0}.bl-table{border-collapse:collapse;width:100%;min-width:1200px;font-size:11px}.bl-table th{background:#24465e;color:white;text-align:left;padding:10px 8px;white-space:nowrap}.bl-table td{padding:9px 8px;border-bottom:1px solid #edf0f4;white-space:nowrap}.bl-table tr:hover td{background:#f8fbff}.bl-code{font-weight:700;color:#1e3a5f}.bl-pill{display:inline-block;padding:4px 7px;border-radius:4px;background:#e2e8f0;font-size:10px}.bl-paid{background:#dcfce7;color:#166534}.bl-due{background:#fee2e2;color:#b91c1c}.bl-menu{position:relative}.bl-menu summary{list-style:none;cursor:pointer;font-size:22px;font-weight:bold}.bl-menu summary::-webkit-details-marker{display:none}.bl-menu nav{position:absolute;right:0;top:22px;z-index:20;min-width:140px;background:white;border:1px solid #dbe2ea;border-radius:7px;box-shadow:0 8px 25px #0f172a22;padding:5px}.bl-menu a{display:block;padding:8px;font-size:11px}.bl-pages{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:12px;font-size:11px;color:#64748b}.bl-pages a{padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;margin-left:4px}@media(max-width:700px){.bl-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.bl-card{padding:10px}.bl-head h1{font-size:19px}}@media(max-width:390px){.bl-fields{grid-template-columns:1fr}.bl-stats{grid-template-columns:1fr 1fr}.bl-stat{padding:10px}.bl-stat strong{font-size:16px}}@media print{.bl-actions,.bl-filter,.bl-toolbar,.bl-pages,.bl-head a{display:none!important}.bl-table{min-width:0;font-size:8px}}
   `}</style>
   <header className="bl-head"><div><h1>Billing List</h1><div className="bl-muted">Customer billing overview · Customer Code and PPPoE Username remain separate</div></div><Link className="bl-btn" to="/billing">Invoice Management</Link></header>
   <div className="bl-actions"><button className="bl-btn" onClick={csv}>▣ Generate Excel (Current Page)</button><button className="bl-btn" onClick={()=>window.print()}>▣ Generate PDF / Print</button><Link className="bl-btn" to="/billing/collections">↻ Daily Bill Collection</Link></div><div className="bl-actions" style={{alignItems:"center"}}><span className="bl-muted">{selected.length} selected</span><button className="bl-btn bl-blue" disabled={!selected.length||bulkBusy} onClick={()=>bulkStatus("active")}>✓ Enable Selected Clients</button><button className="bl-btn" disabled={!selected.length||bulkBusy} onClick={()=>bulkStatus("inactive")}>⊘ Disable Selected Clients</button></div>
+
+  <section className="bl-card" style={{display:"flex",gap:10,flexWrap:"wrap",alignItems:"end"}}>
+    <div className="bl-field" style={{minWidth:190,flex:"1 1 190px"}}>
+      <label>Bulk Zone / Box Change</label>
+      <select value={bulkBox} onChange={e=>setBulkBox(e.currentTarget.value)}>
+        <option value="">Select destination Box</option>
+        {(d.boxes as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}
+      </select>
+      <button className="bl-btn" disabled={!selected.length||!bulkBox||bulkBusy} onClick={()=>runBulk("set-box",{boxId:Number(bulkBox)},"move to selected Box")}>Bulk Zone Change</button>
+    </div>
+    <div className="bl-field" style={{minWidth:190,flex:"1 1 190px"}}>
+      <label>Assign to Employee</label>
+      <select value={bulkStaff} onChange={e=>setBulkStaff(e.currentTarget.value)}>
+        <option value="">Select Employee</option>
+        {(d.staff as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}
+      </select>
+      <button className="bl-btn" disabled={!selected.length||!bulkStaff||bulkBusy} onClick={()=>runBulk("assign-employee",{staffId:Number(bulkStaff)},"assign employee")}>Assign to Employee</button>
+    </div>
+    <div className="bl-field" style={{minWidth:150,flex:"1 1 150px"}}>
+      <label>Extend Billing Date (Days)</label>
+      <input type="number" min="1" max="365" value={extendDays} onChange={e=>setExtendDays(e.currentTarget.value)}/>
+      <button className="bl-btn" disabled={!selected.length||!extendDays||Number(extendDays)<1||Number(extendDays)>365||bulkBusy} onClick={()=>runBulk("extend-expiry",{days:Number(extendDays)},`extend expiry by ${extendDays} days`)}>Bulk Billing Date Extend</button>
+    </div>
+  </section>
   <section className="bl-stats">
     <div className="bl-stat"><small>Active Clients</small><strong>{Number(s.active||0).toLocaleString("en-BD")}</strong></div><div className="bl-stat"><small>Paid Invoices</small><strong>{Number(s.paid_count||0).toLocaleString("en-BD")}</strong></div>
     <div className="bl-stat"><small>Received Bill</small><strong>{money(s.received)}</strong></div><div className="bl-stat"><small>Outstanding Due</small><strong>{money(s.due)}</strong></div>
