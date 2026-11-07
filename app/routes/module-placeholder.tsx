@@ -1,4 +1,5 @@
-import { useFetcher, useLoaderData, useParams } from "react-router";
+import { useState } from "react";
+import { useLoaderData, useParams } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
 type RouterRow = { id: number; name: string; host: string; port: number; username: string; protocol_version: string; timeout_seconds: number; routeros_version: string | null; board_name: string | null; last_test_at: string | null; last_test_status: string; last_test_message: string | null; is_active: number };
@@ -54,9 +55,50 @@ const modules:Record<string,{title:string;description:string;status:string}>={
 };
 
 function MikroTikPage({ routers, routerLoadError }: { routers: RouterRow[]; routerLoadError: boolean }) {
-  const fetcher = useFetcher<typeof action>();
-  const pending = fetcher.state !== "idle";
-  const result = fetcher.data as { success?: boolean; message?: string; error?: string } | undefined;
+  const [savedRouters, setSavedRouters] = useState(routers);
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<{ success?: boolean; message?: string; error?: string }>();
+  const reloadRouters = async () => {
+    const response = await fetch("/api/mikrotik/routers", { credentials: "same-origin", headers: { Accept: "application/json" } });
+    const payload = await response.json().catch(() => ({})) as { success?: boolean; data?: RouterRow[]; error?: string };
+    if (!response.ok || !payload.success) throw new Error(payload.error || "Could not refresh the router list.");
+    setSavedRouters(Array.isArray(payload.data) ? payload.data : []);
+  };
+  const saveRouter = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    setPending(true);
+    setResult(undefined);
+    try {
+      const response = await fetch("/api/mikrotik/routers", { method: "POST", body: new FormData(form), credentials: "same-origin", headers: { Accept: "application/json" } });
+      const payload = await response.json().catch(() => ({})) as { success?: boolean; message?: string; error?: string };
+      if (!response.ok || !payload.success) throw new Error(payload.error || "Router API request failed.");
+      setResult({ success: true, message: payload.message || "Router connected and saved." });
+      form.reset();
+      await reloadRouters();
+    } catch (error) {
+      setResult({ error: error instanceof Error ? error.message : "Router API request failed." });
+    } finally {
+      setPending(false);
+    }
+  };
+  const removeRouter = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!window.confirm("Remove this router from ERP? Router settings on the device will not be changed.")) return;
+    setPending(true);
+    setResult(undefined);
+    try {
+      const response = await fetch("/api/mikrotik/routers", { method: "POST", body: new FormData(event.currentTarget), credentials: "same-origin", headers: { Accept: "application/json" } });
+      const payload = await response.json().catch(() => ({})) as { success?: boolean; message?: string; error?: string };
+      if (!response.ok || !payload.success) throw new Error(payload.error || "Router removal failed.");
+      setResult({ success: true, message: payload.message || "Router removed." });
+      await reloadRouters();
+    } catch (error) {
+      setResult({ error: error instanceof Error ? error.message : "Router removal failed." });
+    } finally {
+      setPending(false);
+    }
+  };
   const input: React.CSSProperties = { width:"100%",height:42,border:"1px solid #d8e0e8",borderRadius:8,padding:"0 11px",fontSize:14 };
   const label: React.CSSProperties = { display:"grid",gap:6,fontSize:13,fontWeight:600,color:"#34465a" };
   const button: React.CSSProperties = { border:0,borderRadius:8,padding:"11px 16px",background:"#1e415c",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer" };
@@ -65,7 +107,7 @@ function MikroTikPage({ routers, routerLoadError }: { routers: RouterRow[]; rout
       <div style={{fontSize:12,color:"#718096"}}>MikroTik Server / RouterOS API</div>
       <h1 style={{fontSize:24,margin:"7px 0 6px",color:"#18364d"}}>MikroTik Server</h1>
       <p style={{fontSize:14,color:"#64748b",margin:"0 0 16px"}}>RouterOS API v3 over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save.</p>
-      <fetcher.Form method="post" action="/api/mikrotik/routers" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
+      <form method="post" action="/api/mikrotik/routers" onSubmit={saveRouter} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
         <input type="hidden" name="op" value="save-test"/>
         <label style={label}>Server name<input style={input} name="name" placeholder="e.g. Main POP" required maxLength={80}/></label>
         <label style={label}>Public IP / DNS<input style={input} name="host" placeholder="router.example.com" required maxLength={253}/></label>
@@ -77,18 +119,18 @@ function MikroTikPage({ routers, routerLoadError }: { routers: RouterRow[]; rout
           <button style={button} type="submit" disabled={pending}>{pending?"Testing…":"Test & Save Router"}</button>
           <span style={{fontSize:13,color:result?.success?"#087443":result?.error?"#a33b35":"#68778a"}}>{result?.success?result.message:result?.error||"Saving runs a read-only /system/resource/print check first."}</span>
         </div>
-      </fetcher.Form>
+      </form>
     </section>
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20}}>
       <h2 style={{fontSize:18,margin:"0 0 6px",color:"#18364d"}}>Saved Routers</h2>
       <p style={{fontSize:13,color:"#64748b",margin:"0 0 12px"}}>RouterOS API-SSL must be reachable from ERP through a public address with a trusted TLS certificate. Private LAN addresses are blocked.</p>
       {routerLoadError && <div role="alert" style={{padding:12,marginBottom:12,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,color:"#9a3412",fontSize:13}}>Saved router details could not be loaded. The setup form is still available; refresh this page and retry if saving reports an error.</div>}
-      {routers.length===0?<div style={{padding:16,background:"#f6f8fc",borderRadius:8,color:"#64748b",fontSize:14}}>No routers connected yet.</div>:<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Server","API endpoint","RouterOS","Last test","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{x}</th>)}</tr></thead><tbody>{routers.map(router=><tr key={router.id}>
+      {savedRouters.length===0?<div style={{padding:16,background:"#f6f8fc",borderRadius:8,color:"#64748b",fontSize:14}}>No routers connected yet.</div>:<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Server","API endpoint","RouterOS","Last test","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{x}</th>)}</tr></thead><tbody>{savedRouters.map(router=><tr key={router.id}>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><strong>{router.name}</strong><div style={{fontSize:11,color:"#6b7786"}}>User: {router.username}</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.host}:{router.port}<div style={{fontSize:11,color:"#6b7786"}}>API {router.protocol_version} · timeout {router.timeout_seconds}s</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.routeros_version||"—"}<div style={{fontSize:11,color:"#6b7786"}}>{router.board_name||""}</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1",color:router.last_test_status==="connected"?"#087443":"#9a6700"}}>{router.last_test_status==="connected"?"Connected":router.last_test_status}<div style={{fontSize:11,color:"#6b7786"}}>{router.last_test_at||""}</div></td>
-        <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><fetcher.Form method="post" action="/api/mikrotik/routers" onSubmit={event=>{if(!window.confirm("Remove this router from ERP? Router settings on the device will not be changed."))event.preventDefault();}}><input type="hidden" name="op" value="delete"/><input type="hidden" name="id" value={router.id}/><button type="submit" style={{...button,background:"#b42318",padding:"7px 10px"}} disabled={pending}>Remove</button></fetcher.Form></td>
+        <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><form method="post" action="/api/mikrotik/routers" onSubmit={removeRouter}><input type="hidden" name="op" value="delete"/><input type="hidden" name="id" value={router.id}/><button type="submit" style={{...button,background:"#b42318",padding:"7px 10px"}} disabled={pending}>Remove</button></form></td>
       </tr>)}</tbody></table></div>}
     </section>
     <section style={{background:"#eff8ff",border:"1px solid #bae6fd",borderRadius:12,padding:18}}>
