@@ -1,19 +1,37 @@
-# Staff password recovery setup
+# Staff password recovery and login security
 
-The staff password recovery flow supports email links and mobile OTP through an outbound SMS adapter.
+## Password recovery
+- Email recovery sends a cryptographically random, single-use reset link.
+- Mobile recovery sends a six-digit OTP through a configurable HTTPS SMS adapter.
+- Both methods expire after five minutes. OTP verification is rate-limited.
+- Reset tokens/OTP verifiers are stored as SHA-256 hashes; passwords use the existing PBKDF2 password hasher.
+- Successful password reset invalidates all active staff sessions.
 
 ## Email (Resend)
 Configure these Cloudflare Worker secrets/vars:
 - `RESEND_API_KEY` (secret): Resend API key.
 - `EMAIL_FROM` (var): verified sender, e.g. `JupiterBD ERP <security@jupiterbd.net>`.
-- `APP_BASE_URL` (var): `https://your-erp-hostname` (must match the deployed ERP origin).
+- `APP_BASE_URL` (var): exact HTTPS origin of the deployed ERP.
 
-Email links expire after five minutes and are single-use. The API returns a generic response to avoid account enumeration.
+Email delivery is not enabled until these values are configured and the sender domain is verified.
 
 ## SMS gateway (later)
-- `SMS_GATEWAY_URL` (var): gateway HTTPS endpoint accepting JSON `{ "to": "...", "message": "..." }`.
+- `SMS_GATEWAY_URL` (var): trusted HTTPS gateway endpoint accepting JSON `{ "to": "...", "message": "..." }`.
 - `SMS_GATEWAY_TOKEN` (secret): bearer token.
-The adapter sends a six-digit OTP; the database stores only a SHA-256 hash. Do not enable an untrusted or plain-HTTP gateway.
+Mobile OTP recovery remains disabled until both values are configured. Never use an untrusted or plain-HTTP SMS endpoint.
 
-## Deploy
-The additive migration is applied by the existing GitHub Actions deploy workflow. Configure Resend secrets before enabling production email recovery. Mobile recovery remains unavailable until the SMS adapter settings are configured.
+## Login location and audit
+- Every staff login requires a fresh browser geolocation fix. Denied/unavailable location blocks login.
+- The server records the Cloudflare-observed client IP, user agent, latitude, longitude, accuracy, timestamp, and event type.
+- Admins can review the latest 200 events at `/security-activity`.
+- Browser location is device-provided and may be approximate; IP-derived location is not a substitute for GPS.
+- Activity logs contain personal/security information and are restricted to admins or staff granted `security.activity.view`.
+
+## Five-minute idle timeout
+- Staff sessions expire after five minutes without authenticated server activity.
+- The app sends an authenticated heartbeat once per minute while open.
+- The browser signs out after five minutes without user interaction; server-side KV expiry remains authoritative.
+- Remember Me keeps the cookie persistent but does not bypass the five-minute idle timeout.
+
+## Deployment
+The additive D1 migrations `0022_staff_password_recovery.sql` and `0023_staff_login_activity.sql` are applied by the existing GitHub Actions deployment workflow. Configure Resend secrets before enabling production email recovery. Configure the SMS adapter later to enable mobile recovery.
