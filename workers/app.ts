@@ -301,7 +301,12 @@ export default {
       }
     }
 
-    if (path === "/api/network-ingest/credentials") return securityHeaders(await handleNetworkIngestCredentials(request,env,session.staffId));
+    if (path === "/api/network-ingest/credentials") {
+      const staffSession=await getStaffSession(env as AuthEnv,request);
+      if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
+      if(!hasPermission(staffSession,"network.manage"))return securityHeaders(Response.json({success:false,error:"Network management permission required."},{status:403}));
+      return securityHeaders(await handleNetworkIngestCredentials(request,env,staffSession.staffId));
+    }
     if (path === "/api/mikrotik/routers") return securityHeaders(await handleMikrotikRouters(request, env));
     if (path === "/api/network-monitoring") return securityHeaders(await handleNetworkMonitoring(request, env));
 
