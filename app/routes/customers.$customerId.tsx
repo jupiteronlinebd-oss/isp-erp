@@ -48,12 +48,16 @@ const td:any={padding:10,borderBottom:"1px solid #edf1f5",fontSize:12,verticalAl
 function Info({items}:any){return <div className="cp-info">{items.map(([k,v]:any)=><div key={k}><small>{k}</small><b>{v==null||v===""?"—":String(v)}</b></div>)}</div>}
 function Table({headers,rows,empty}:any){return <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:600,borderCollapse:"collapse"}}><thead><tr>{headers.map((x:string)=><th key={x} style={th}>{x}</th>)}</tr></thead><tbody>{rows.length?rows.map((r:any)=><tr key={r.id}>{r.cells.map((v:any,i:number)=><td key={i} style={td}>{v??"—"}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",color:"#64748b"}}>{empty||"No records found."}</td></tr>}</tbody></table></div>}
 export default function CustomerProfile(){
- const {customer:c,billingStatus,invoices,payments,tickets,usage,sessions,audit,messages,remarks}=useLoaderData<typeof loader>();\n const actionData=useActionData<typeof action>();
- const [params,setParams]=useSearchParams();\n const tabsContainerRef=useRef<HTMLElement|null>(null);\n const activeTabRef=useRef<HTMLAnchorElement|null>(null);
+ const {customer:c,billingStatus,invoices,payments,tickets,usage,sessions,audit,messages,remarks}=useLoaderData<typeof loader>();
+ const actionData=useActionData<typeof action>();
+ const [params,setParams]=useSearchParams();
+ const tabsContainerRef=useRef<HTMLElement|null>(null);
+ const activeTabRef=useRef<HTMLAnchorElement|null>(null);
  const tabs=[["service","Service Information"],["network","Network & Product Information"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["remarks","Remarks History"],["messages","Message History"],["changelog","Customer Change Log"],["statuslog","Customer Enable/Disable Log"],["sales","Product & Service Sales Invoices"],["usage","Usage & Sessions"]];
  const active=params.get("tab")||"service";
  const title=tabs.find(([k])=>k===active)?.[1]||"Service Information";
- const setTab=(k:string)=>setParams(k==="service"?{}:{tab:k});\n useEffect(()=>{activeTabRef.current?.scrollIntoView({block:"nearest",inline:"center",behavior:"smooth"});},[active]);
+ const setTab=(k:string)=>setParams(k==="service"?{}:{tab:k});
+ useEffect(()=>{activeTabRef.current?.scrollIntoView({block:"nearest",inline:"center",behavior:"smooth"});},[active]);
  const info=(items:any)=><Info items={items}/>;
  const section=(name:string,body:any)=><section style={{marginBottom:18}}><h2 className="cp-bar">{name}</h2>{body}</section>;
  const invoiceRows=invoices.map((i:any)=>({id:i.id,cells:[i.invoice_number,money(i.amount),i.status,date(i.issue_date),date(i.due_date),date(i.paid_date)]}));
