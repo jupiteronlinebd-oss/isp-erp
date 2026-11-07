@@ -32,6 +32,8 @@ export async function action({context,request}:ActionFunctionArgs) {
         env.DB.prepare("SELECT id FROM finance_accounts WHERE account_name=? COLLATE NOCASE AND status='active'").bind(transfer.to_account).first<{id:number}>()
       ]);
       if(!from||!to)return Response.json({success:false,error:"Both source and destination must be created as active Finance Accounts before approval"},{status:409});
+      const balance=await env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0) AS amount FROM finance_ledger_entries WHERE account_id=?").bind(from.id).first<{amount:number}>();
+      if(Number(balance?.amount||0)+0.00001<Number(transfer.amount))return Response.json({success:false,error:"Insufficient ledger balance in the source account"},{status:409});
       const results=await env.DB.batch([
         env.DB.prepare("UPDATE payment_transfer_requests SET status='completed',approved_by=?,approved_at=datetime('now'),completed_at=datetime('now'),updated_at=datetime('now') WHERE id=? AND status='pending' AND requested_by<>?").bind(session.staffId,id,session.staffId),
         env.DB.prepare("INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) VALUES(?,'out',?,'BDT','account_transfer','payment_transfer',?,?,?)").bind(from.id,transfer.amount,transfer.request_number,"Transfer to "+transfer.to_account,session.staffId),
