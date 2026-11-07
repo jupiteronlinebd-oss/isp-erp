@@ -4,6 +4,7 @@ export default [
   index("routes/_index.tsx"),
   route("customers", "routes/customers._index.tsx"),
   route("billing", "routes/billing.tsx"),
+  route("billing/collections", "routes/daily-collection.tsx"),
   route("support", "routes/support.tsx"),
   route("customers/new", "routes/customers.new.tsx"),
   route("customers/requests", "routes/customer-requests.tsx"),
