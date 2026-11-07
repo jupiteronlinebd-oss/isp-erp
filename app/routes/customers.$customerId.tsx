@@ -1,4 +1,5 @@
-import { Form, Link, useActionData, useLoaderData, useSearchParams } from "react-router";\nimport { useEffect, useRef } from "react";
+import { Form, Link, useActionData, useLoaderData, useSearchParams } from "react-router";
+import { useEffect, useRef } from "react";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
 export async function loader({ context, params }: LoaderFunctionArgs) {
