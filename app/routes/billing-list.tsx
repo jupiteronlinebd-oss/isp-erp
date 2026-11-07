@@ -109,7 +109,7 @@ export default function BillingListPage(){
         <option value="">Select destination Box</option>
         {(d.boxes as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}
       </select>
-      <button className="bl-btn" disabled={!selected.length||!bulkBox||bulkBusy} onClick={()=>runBulk("set-box",{boxId:Number(bulkBox)},"move to selected Box")}>Bulk Zone Change</button>
+      <button className="bl-btn" disabled={!selected.length||!bulkBox||bulkBusy} onClick={()=>runBulk("set-box",{boxId:Number(bulkBox)},"move to selected Box")}>Bulk Box Change</button>
     </div>
     <div className="bl-field" style={{minWidth:190,flex:"1 1 190px"}}>
       <label>Assign to Employee</label>
