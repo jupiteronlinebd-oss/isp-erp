@@ -34,6 +34,7 @@ export default [
   route("forgot-password", "routes/forgot-password.tsx"),
   route("client/login", "routes/client-login.tsx"),
   route("client", "routes/client-portal.tsx"),
+  route("client/jos-ai", "routes/client-jos-ai.tsx"),
   route("api/client/login", "routes/api.client.login.tsx"),
   route("api/client/logout", "routes/api.client.logout.tsx"),
   route("api/client/me", "routes/api.client.me.tsx"),
