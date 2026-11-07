@@ -18,6 +18,7 @@ export default [
   route("customers/:customerId", "routes/customers.$customerId.tsx"),
   route("network", "routes/network.tsx"),
   route("pop/:section", "routes/pop.$section.tsx"),
+  route("branches", "routes/branches.tsx"),
   route("invoice/view/:token", "routes/invoice-view.$token.tsx"),
   route("configuration/:type", "routes/configuration.$type.tsx"),
   route("staff-permissions", "routes/staff-permissions.tsx"),
