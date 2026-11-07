@@ -58,7 +58,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
   if (source !== "manual") return json({ success: false, error: "Live source records can only be written by a verified network connector" }, 400);
   if (mac && !validMac(mac)) return json({ success: false, error: "Invalid MAC address" }, 400);
   if (ip && ip.includes(".") && !validIpv4(ip)) return json({ success: false, error: "Invalid IPv4 address" }, 400);
-  const routerId = body?.router_id == null || body.router_id === "" ? null : Number(body.router_id);\n  if (routerId !== null && (!Number.isSafeInteger(routerId) || routerId <= 0)) return json({ success: false, error: "Invalid router ID" }, 400);\n  if (routerId !== null) { const router = await env.DB.prepare("SELECT id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first(); if (!router) return json({ success: false, error: "Active MikroTik router not found" }, 404); }\n  const customer = await env.DB.prepare("SELECT id FROM customers WHERE id=?").bind(customerId).first();
+  const routerId = body?.router_id == null || body.router_id === "" ? null : Number(body.router_id);
+  if (routerId !== null && (!Number.isSafeInteger(routerId) || routerId <= 0)) return json({ success: false, error: "Invalid router ID" }, 400);
+  if (routerId !== null) { const router = await env.DB.prepare("SELECT id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first(); if (!router) return json({ success: false, error: "Active MikroTik router not found" }, 404); }
+  const customer = await env.DB.prepare("SELECT id FROM customers WHERE id=?").bind(customerId).first();
   if (!customer) return json({ success: false, error: "Customer not found" }, 404);
   if (mac) {
     const duplicate = await env.DB.prepare("SELECT id FROM customer_network_devices WHERE lower(mac_address)=lower(?) AND status!='retired' LIMIT 1").bind(mac).first();
