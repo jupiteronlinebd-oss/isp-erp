@@ -138,7 +138,7 @@ export default function App() {
     };
     const resetIdle = () => {
       window.clearTimeout(idleTimer);
-      idleTimer = window.setTimeout(() => { void expire(); }, 5 * 60 * 1000);
+      idleTimer = window.setTimeout(() => { void expire(); }, 10 * 60 * 1000);
     };
     const events: Array<keyof WindowEventMap> = ["pointerdown", "keydown", "touchstart", "scroll", "mousemove"];
     events.forEach(event => window.addEventListener(event, resetIdle, { passive: true }));
