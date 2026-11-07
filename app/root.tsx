@@ -59,19 +59,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
 const navGroups = [
   { title: "MAIN MENU", items: [
     { to: "/", label: "Dashboard", icon: "⌂", end: true },
-    { to: "/modules/configuration", label: "Configuration", icon: "⚙", children: [
-      {to:"/configuration/zone",label:"Zone"},{to:"/configuration/sub-zone",label:"Sub Zone"},{to:"/configuration/box",label:"Box"},{to:"/configuration/connection-type",label:"Connection Type"},{to:"/configuration/client-type",label:"Client Type"},{to:"/configuration/protocol-type",label:"Protocol Type"},{to:"/configuration/billing-status",label:"Billing Status"},{to:"/configuration/package",label:"Package"},{to:"/configuration/district",label:"District"},{to:"/configuration/upazila",label:"Upazila"}
-    ] },
-    { to: "/customers", label: "Client", icon: "♙", children: [
+    { to: "/customers", label: "Client & Billing", icon: "♙", children: [
       { to: "/customers/requests", label: "New Request" },
-      { to: "/customers/new", label: "Add New" },
+      { to: "/customers/new", label: "Add New Client" },
       { to: "/customers", label: "Client List" },
       { to: "/customers?status=left", label: "Left Client" },
       { to: "/customers/scheduler", label: "Scheduler" },
       { to: "/customers/change-requests", label: "Change Request" },
       { to: "/modules/client-portal-manage", label: "Portal Manage" },
-    ] },
-    { to: "/billing/list", label: "Billing & Invoice", icon: "▤", children: [
       { to: "/billing/list", label: "Billing List" },
       { to: "/billing", label: "Invoice Management" },
       { to: "/billing/collections", label: "Daily Bill Collection" },
@@ -80,13 +75,15 @@ const navGroups = [
       { to: "/finance-controls", label: "Finance Ledger & Archive" },
       { to: "/demo-finance", label: "DEMO Branch / POP Finance" }
     ] },
-    { to: "/modules/mikrotik", label: "Mikrotik Server", icon: "⌁" },
     { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧", children: [
-      {to:"/modules/leave",label:"Leave Management"}
+      { to: "/modules/leave", label: "Leave Management" },
+      { to: "/modules/events", label: "Events & Holidays" },
+      { to: "/modules/affiliation", label: "Affiliation" }
     ] },
     { to: "/network", label: "Network", icon: "⌘", children: [
       {to:"/network",label:"Network Diagram"},
-      {to:"/modules/olts",label:"OLT Management"}
+      {to:"/modules/olts",label:"OLT Management"},
+      {to:"/modules/mikrotik",label:"Mikrotik Server"}
     ] },
     { to: "/branches", label: "Branch Management", icon: "▥", children: [
       {to:"/pop/list",label:"POP"},
@@ -99,25 +96,33 @@ const navGroups = [
       {to:"/pop/settlement",label:"PGW Transaction Settlement"},
       {to:"/pop/notice",label:"POP Notice"}
     ] },
-    { to: "/modules/events", label: "Events & Holidays", icon: "▦" },
-    { to: "/support", label: "Support & Ticketing", icon: "✉" },
-    { to: "/modules/tasks", label: "Task Management", icon: "☷" },
-    { to: "/modules/bandwidth-buy", label: "Bandwidth Buy", icon: "⇅" },
-    { to: "/modules/bandwidth-sale", label: "Bandwidth Sale", icon: "⇧" },
-    { to: "/modules/purchase", label: "Purchase", icon: "🛒" },
-    { to: "/modules/inventory", label: "Inventory", icon: "▦" },
-    { to: "/modules/assets", label: "Assets", icon: "▣" },
-    { to: "/modules/sales-service", label: "Sales & Service", icon: "♧" },
-    { to: "/modules/income", label: "Income", icon: "↗" },
-    { to: "/modules/expense", label: "Expense", icon: "↘" },
-    { to: "/modules/daily-account", label: "Daily Account", icon: "▤" },
-    { to: "/modules/accounting", label: "Accounting", icon: "৳" },
+    { to: "/support", label: "Support & Ticketing", icon: "✉", children: [
+      { to: "/modules/tasks", label: "Task Management" }
+    ] },
+    { to: "/modules/bandwidth-buy", label: "Bandwidth Management", icon: "⇅", children: [
+      { to: "/modules/bandwidth-buy", label: "Bandwidth Buy" },
+      { to: "/modules/bandwidth-sale", label: "Bandwidth Sale" }
+    ] },
+    { to: "/modules/inventory", label: "Inventory", icon: "▦", children: [
+      { to: "/modules/inventory", label: "Inventory Overview" },
+      { to: "/modules/purchase", label: "Purchase" },
+      { to: "/modules/assets", label: "Assets" },
+      { to: "/modules/sales-service", label: "Sales & Service" }
+    ] },
+    { to: "/modules/accounting", label: "Accounting", icon: "৳", children: [
+      { to: "/modules/accounting", label: "Accounting Overview" },
+      { to: "/modules/income", label: "Income" },
+      { to: "/modules/expense", label: "Expense" },
+      { to: "/modules/daily-account", label: "Daily Account" }
+    ] },
     { to: "/modules/reports", label: "Report", icon: "▥" },
-    { to: "/modules/sms", label: "SMS Service", icon: "♧" },
-    { to: "/modules/affiliation", label: "Affiliation", icon: "♙" },
-    { to: "/modules/settings", label: "Settings", icon: "⚙" },
-    { to: "/staff-permissions", label: "Staff & Permissions", icon: "🔐" },
-    { to: "/security-activity", label: "Security Activity", icon: "🛡" },
+    { to: "/modules/settings", label: "Settings", icon: "⚙", children: [
+      {to:"/modules/settings",label:"General Settings"},
+      {to:"/modules/configuration",label:"Configuration"},
+      {to:"/modules/sms",label:"SMS Service"},
+      {to:"/staff-permissions",label:"Staff & Permissions"},
+      {to:"/security-activity",label:"Security Activity"}
+    ] },
     { to: "/modules/tutorials", label: "Tutorials", icon: "▶" },
   ]},
 ];
