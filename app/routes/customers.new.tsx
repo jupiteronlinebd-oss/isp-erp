@@ -100,17 +100,36 @@ function CustomerMapPicker() {
     return () => { cancelled = true; if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; markerRef.current = null; } };
   }, []);
   const useMyLocation = () => {
-    if (!navigator.geolocation) { setStatus("এই ডিভাইসে GPS পাওয়া যাচ্ছে না"); return; }
-    setStatus("GPS অবস্থান নেওয়া হচ্ছে…");
+    if (!window.isSecureContext) {
+      setStatus("GPS ব্যবহারের জন্য HTTPS প্রয়োজন। নিরাপদ https:// ঠিকানা দিয়ে পেজটি খুলুন।");
+      return;
+    }
+    if (!navigator.geolocation) {
+      setStatus("এই ব্রাউজারে Location/GPS সুবিধা নেই। Chrome-এর Location permission ও ফোনের Location চালু করুন।");
+      return;
+    }
+    setStatus("ব্রাউজারের Location permission চাইছি… Allow চাপুন।");
     navigator.geolocation.getCurrentPosition(pos => {
       const lat=pos.coords.latitude, lng=pos.coords.longitude;
-      const map=mapRef.current; if (map) { map.setView([lat,lng],18); map.__placePin(lat,lng); }
-    }, () => setStatus("GPS অনুমতি পাওয়া যায়নি। ম্যাপে ক্লিক করে Pin বসান।"), {enableHighAccuracy:true,timeout:15000});
+      const map=mapRef.current;
+      if (map) { map.setView([lat,lng],18); map.__placePin(lat,lng); }
+      else setStatus("GPS পাওয়া গেছে, কিন্তু ম্যাপ প্রস্তুত নয়। আবার চেষ্টা করুন।");
+    }, error => {
+      if (error.code === 1) {
+        setStatus("Browser Location permission Blocked। Address bar-এর 🔒/site settings → Location → Allow করুন; Android Settings → Apps → Chrome → Permissions → Location-ও Allow থাকতে হবে। তারপর পেজ Reload করে আবার GPS চাপুন।");
+      } else if (error.code === 2) {
+        setStatus("বর্তমান অবস্থান পাওয়া যাচ্ছে না। ফোনের Location/GPS চালু করে আবার চেষ্টা করুন, অথবা ম্যাপে Pin বসান।");
+      } else if (error.code === 3) {
+        setStatus("GPS পেতে সময় শেষ হয়েছে। ফোনের Location চালু রেখে আবার চেষ্টা করুন, অথবা ম্যাপে Pin বসান।");
+      } else {
+        setStatus("Location পাওয়া যায়নি। Browser ও ফোনের Location permission পরীক্ষা করে আবার চেষ্টা করুন।");
+      }
+    }, {enableHighAccuracy:true,timeout:20000,maximumAge:0});
   };
   return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
       <strong style={{fontSize:12,color:"#334155"}}>Customer Real Location Map</strong>
-      <button type="button" onClick={useMyLocation} style={{border:"1px solid #cbd5e1",borderRadius:8,padding:"8px 12px",background:"#fff",color:"#21465e",fontSize:12}}>◎ Use Current GPS Location</button>
+      <button type="button" onClick={useMyLocation} style={{border:"1px solid #cbd5e1",borderRadius:8,padding:"8px 12px",background:"#fff",color:"#21465e",fontSize:12}}>◎ Allow Browser Location / Use GPS</button>
     </div>
     <div ref={mapElement} style={{height:320,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
     <div style={{fontSize:12,color:"#475569"}}>{status}{latitude && longitude ? " · "+latitude+", "+longitude : ""}</div>
