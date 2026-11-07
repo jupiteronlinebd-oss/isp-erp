@@ -113,7 +113,7 @@ const navGroups = [
     { to: "/modules/reports", label: "Report", icon: "▥" },
     { to: "/modules/sms", label: "SMS Service", icon: "♧" },
     { to: "/modules/affiliation", label: "Affiliation", icon: "♙" },
-    { to: "/modules/settings", label: "System", icon: "⚙" },
+    { to: "/modules/settings", label: "Settings", icon: "⚙" },
     { to: "/staff-permissions", label: "Staff & Permissions", icon: "🔐" },
     { to: "/modules/tutorials", label: "Tutorials", icon: "▶" },
     { to: "/modules/release", label: "Release (v8.2.4)", icon: "⚒" },
