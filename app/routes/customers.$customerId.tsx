@@ -12,14 +12,14 @@ export async function loader({ context, params }: LoaderFunctionArgs) {
  LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone'
  LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE c.id=?`).bind(id).first<any>();
  if(!customer) throw new Response("Customer not found",{status:404});
- const [invoices,payments,tickets,usage,sessions]=await Promise.all([
+ const [invoices,payments,tickets,usage,sessions,audit]=await Promise.all([
  db.prepare("SELECT id,invoice_number,amount,status,issue_date,due_date,paid_date FROM invoices WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all(),
  db.prepare("SELECT id,invoice_id,amount,payment_method,transaction_id,payment_date FROM payments WHERE customer_id=? ORDER BY payment_date DESC,id DESC LIMIT 50").bind(id).all(),
  db.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all(),
  db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? ORDER BY date DESC LIMIT 30").bind(id).all(),
  db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? ORDER BY session_start DESC LIMIT 30").bind(id).all()
  ]);
- return {customer,invoices:invoices.results,payments:payments.results,tickets:tickets.results,usage:usage.results,sessions:sessions.results};
+ return {customer,invoices:invoices.results,payments:payments.results,tickets:tickets.results,usage:usage.results,sessions:sessions.results,audit:audit.results};
 }
 const money=(v:any)=>"৳"+Number(v||0).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
@@ -29,7 +29,7 @@ const td:any={padding:10,borderBottom:"1px solid #edf1f5",fontSize:12,verticalAl
 function Info({items}:any){return <div className="cp-info">{items.map(([k,v]:any)=><div key={k}><small>{k}</small><b>{v==null||v===""?"—":String(v)}</b></div>)}</div>}
 function Table({headers,rows,empty}:any){return <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:600,borderCollapse:"collapse"}}><thead><tr>{headers.map((x:string)=><th key={x} style={th}>{x}</th>)}</tr></thead><tbody>{rows.length?rows.map((r:any)=><tr key={r.id}>{r.cells.map((v:any,i:number)=><td key={i} style={td}>{v??"—"}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",color:"#64748b"}}>{empty||"No records found."}</td></tr>}</tbody></table></div>}
 export default function CustomerProfile(){
- const {customer:c,invoices,payments,tickets,usage,sessions}=useLoaderData<typeof loader>();
+ const {customer:c,invoices,payments,tickets,usage,sessions,audit}=useLoaderData<typeof loader>();
  const [params,setParams]=useSearchParams();
  const tabs=[["service","Service Information"],["network","Network & Product"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["usage","Usage & Sessions"],["messages","Message History"],["logs","Remarks & Change Log"]];
  const active=params.get("tab")||"service";
@@ -47,7 +47,7 @@ export default function CustomerProfile(){
  @media(max-width:760px){.cp-layout{grid-template-columns:1fr}.cp-side{display:grid;grid-template-columns:100px minmax(0,1fr);align-items:center}.cp-cover{display:none}.cp-avatar{width:72px;height:72px;margin:12px;font-size:24px}.cp-name{text-align:left;margin:0 0 8px}.cp-summary{padding:8px 12px}.cp-summary div{padding:5px 0}.cp-actions{grid-column:1/-1}.cp-content{padding:11px}.cp-tabs{gap:0 13px}}
  @media(max-width:420px){.cp-info{grid-template-columns:1fr}.cp-side{grid-template-columns:82px minmax(0,1fr)}.cp-avatar{width:60px;height:60px;margin:10px;font-size:20px}}
  `}</style>
- <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",marginBottom:12}}><div><Link to="/customers" style={{fontSize:12,color:"#2563eb"}}>← Client List</Link><div className="cp-muted">Client &gt; Client List &gt; Profile</div></div><span style={{background:"#e8eef3",color:"#536273",padding:"9px 12px",borderRadius:6,fontSize:11}}>Profile · Read Only</span></div>
+ <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",marginBottom:12}}><div><Link to="/customers" style={{fontSize:12,color:"#2563eb"}}>← Client List</Link><div className="cp-muted">Client &gt; Client List &gt; Profile</div></div><Link to={`/customers/${c.id}/edit`} style={{background:"#21465e",color:"#fff",padding:"9px 12px",borderRadius:6,fontSize:11,fontWeight:700}}>Edit Customer</Link></div>
  <div className="cp-layout"><aside className="cp-side"><div className="cp-cover"/><div className="cp-avatar">{String(c.name||"C").trim().split(/\\s+/).slice(0,2).map((x:string)=>x[0]).join("").toUpperCase()}</div><div><h1 className="cp-name">{c.name}</h1><div className="cp-summary"><div><span>Customer Code</span><b>{c.client_code||"—"}</b></div><div><span>Client ID / PPPoE</span><b>{c.username||"—"}</b></div><div><span>Billing Status</span><b>{c.billing_status||"—"}</b></div><div><span>Client Status</span><b>{c.status||"—"}</b></div><div><span>Creation Date</span><b>{date(c.created_at)}</b></div><div className="cp-actions"><a href={`tel:${encodeURIComponent(c.phone||"")}`}>Call</a><a href={`sms:${encodeURIComponent(c.phone||"")}`}>Send SMS</a><Link to="/billing">Invoice Management</Link><Link to="/billing/list">Billing List</Link><Link to="/support">Support Tickets</Link><Link to="/customers">Client List</Link></div></div></div></aside>
  <section className="cp-main"><nav className="cp-tabs">{tabs.map(([k,label])=><a key={k} href={k==="service"?"?":"?tab="+k} className={active===k?"active":""} onClick={e=>{e.preventDefault();setTab(k);}}>{label}</a>)}</nav><div className="cp-content">
  {active==="service"&&<>{section("Internet Service Information",info([["Package",c.package_name],["Profile",c.client_profile],["Joining Date",date(c.connection_date)],["Client Type",c.client_type],["Billing Start Month",c.billing_start_month],["Username / IP",c.username],["Expire Date",c.expire_date],["Monthly Bill",money(c.monthly_bill)],["Balance Due",money(c.balance)],["Reference By",c.reference_by],["Connection Setup By",c.connected_by],["Assigned To Employees",c.assigned_to],["Server",c.server_name],["Protocol",c.protocol_type],["Connection Type",c.connection_type]]))}{section("Installation Charge Information",<p className="cp-muted">Installation-charge fields are not currently available in the customer database. No amounts are assumed.</p>)}</>}
@@ -58,6 +58,6 @@ export default function CustomerProfile(){
  {active==="tickets"&&section("Complain History",<Table headers={["Ticket","Subject","Priority","Status","Created","Updated"]} rows={ticketRows}/>)}
  {active==="usage"&&<>{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration (sec)","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
  {active==="messages"&&section("Message History",<p className="cp-muted">SMS delivery history is not yet connected to a customer-specific message log. This section is reserved for the verified SMS log integration.</p>)}
- {active==="logs"&&section("Remarks & Customer Change Log",<><p className="cp-muted">A customer audit-log table is not yet present in the current database. No historical changes are fabricated.</p>{info([["Last Updated",date(c.updated_at)],["Created",date(c.created_at)],["Special Note",c.special_note]])}</>)}
+ {active==="logs"&&section("Remarks & Customer Change Log",<><Table headers={["Date","Action","Changed Fields"]} rows={audit.map((a:any,i:number)=>({id:i,cells:[date(a.created_at),a.action,Object.entries(JSON.parse(a.changes_json||"{}")).map(([k,v]:any)=>`${k}: ${v.from??"—"} → ${v.to??"—"}`).join("; ")]}))}/>{info([["Last Updated",date(c.updated_at)],["Created",date(c.created_at)],["Special Note",c.special_note]])}</>)}
  </div></section></div></main>;
 }
