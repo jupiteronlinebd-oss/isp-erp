@@ -87,7 +87,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       db.prepare(`INSERT INTO payments (invoice_id,customer_id,amount,payment_method,transaction_id,reference,notes,payment_status,received_by)
         VALUES (?,?,?,?,?,?,?,'pending',?)`).bind(invoiceId,invoice.customer_id,amount,method,paymentId,reference || null,notes || null,session.staffId),
       db.prepare(`UPDATE invoices SET status=CASE
-        WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=?) >= amount THEN 'paid'
+        WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed' AND invoice_id=?) >= amount THEN 'paid'
         ELSE 'partial' END,
         paid_date=CASE WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=?) >= amount THEN datetime('now') ELSE paid_date END,
         payment_method=? WHERE id=?`).bind(invoiceId,invoiceId,method,invoiceId)
