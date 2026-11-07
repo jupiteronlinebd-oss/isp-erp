@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS payment_reassignment_requests (
 );
 CREATE INDEX IF NOT EXISTS idx_payment_reassignment_status
   ON payment_reassignment_requests(status,created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_reassignment_pending_unique
+  ON payment_reassignment_requests(payment_id) WHERE status='pending';
 
 INSERT OR IGNORE INTO permissions(permission_key,module,action,description) VALUES
  ('payments.unmatched.view','payments','unmatched_view','View unmatched payments'),
