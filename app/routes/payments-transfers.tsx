@@ -1,8 +1,10 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import { useEffect, useState } from "react";
 
 type Account={id:number;account_name:string;account_type:string;balance:number};
 type Transfer={id:number;request_number:string;from_account:string;to_account:string;amount:number;currency:string;reference:string|null;reason:string;status:string;created_at:string;requested_by:number;approved_by:number|null};
 export default function PaymentTransfersPage(){
+  const { t } = useUiLanguage();
  const [rows,setRows]=useState<Transfer[]>([]);const [accounts,setAccounts]=useState<Account[]>([]);const [loading,setLoading]=useState(true);const [saving,setSaving]=useState(false);const [error,setError]=useState("");const [notice,setNotice]=useState("");
  const [from,setFrom]=useState("");const [to,setTo]=useState("");const [amount,setAmount]=useState("");const [reference,setReference]=useState("");const [reason,setReason]=useState("");
  async function load(){setLoading(true);try{const r=await fetch("/api/payment-transfers",{credentials:"same-origin",cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Transfer list unavailable");setRows(j.data||[]);}catch(e){setError(e instanceof Error?e.message:"Could not load transfers");}finally{setLoading(false);}}
@@ -25,7 +27,7 @@ export default function PaymentTransfersPage(){
    </form>
   </section>
   <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}>
-   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}><h2 style={{fontSize:17,margin:0}}>Transfer request history</h2><button onClick={()=>void load()} disabled={loading} style={{padding:"8px 12px",border:0,borderRadius:7,background:"#334155",color:"#fff"}}>Refresh</button></div>
+   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}><h2 style={{fontSize:17,margin:0}}>Transfer request history</h2><button onClick={()=>void load()} disabled={loading} style={{padding:"8px 12px",border:0,borderRadius:7,background:"#334155",color:"#fff"}}>{t("Refresh")}</button></div>
    {loading?<p>Loading…</p>:rows.length===0?<p style={{color:"#64748b"}}>No transfer requests yet.</p>:<div style={{overflowX:"auto",marginTop:12}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:700}}><thead><tr>{["Request","From → To","Reason","Date","Amount","Status"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#f8fafc",borderBottom:"1px solid #e2e8f0"}}>{x}</th>)}</tr></thead><tbody>{rows.map(t=><tr key={t.id}><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{t.request_number}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{t.from_account} → {t.to_account}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{t.reason}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{String(t.created_at||"").slice(0,16)}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{money(t.amount)}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9",fontWeight:700,textTransform:"capitalize"}}>{t.status}</td></tr>)}</tbody></table></div>}
   </section>
  </main>;
