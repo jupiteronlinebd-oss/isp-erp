@@ -37,7 +37,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const current = Math.min(page,pages);
   const {results: invoices} = await db.prepare(`
     SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,i.issue_date,i.due_date,i.paid_date,
-      i.payment_method,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,\n      (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='sms' ORDER BY n.id DESC LIMIT 1) AS sms_status,\n      (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='email' ORDER BY n.id DESC LIMIT 1) AS email_status
+      i.payment_method,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
+      (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='sms' ORDER BY n.id DESC LIMIT 1) AS sms_status,
+      (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='email' ORDER BY n.id DESC LIMIT 1) AS email_status
     FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ${where}
     ORDER BY i.created_at DESC,i.id DESC LIMIT ? OFFSET ?
   `).bind(...args,PAGE_SIZE,(current-1)*PAGE_SIZE).all();
