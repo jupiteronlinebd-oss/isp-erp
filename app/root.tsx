@@ -89,16 +89,15 @@ const navGroups = [
       {to:"/modules/olts",label:"OLT Management"}
     ] },
     { to: "/branches", label: "Branch Management", icon: "▥", children: [
-      {to:"/pop/list",label:"POP", children: [
-        {to:"/pop/package",label:"Package"},
-        {to:"/pop/tariff-config",label:"Tariff Config"},
-        {to:"/pop/add",label:"Add POP"},
-        {to:"/pop/list",label:"POP List"},
-        {to:"/pop/funding",label:"POP Funding"},
-        {to:"/pop/payments",label:"Client PGW Payments"},
-        {to:"/pop/settlement",label:"PGW Transaction Settlement"},
-        {to:"/pop/notice",label:"POP Notice"}
-      ]}
+      {to:"/pop/list",label:"POP"},
+      {to:"/pop/package",label:"POP Package"},
+      {to:"/pop/tariff-config",label:"POP Tariff Config"},
+      {to:"/pop/add",label:"Add POP"},
+      {to:"/pop/list",label:"POP List"},
+      {to:"/pop/funding",label:"POP Funding"},
+      {to:"/pop/payments",label:"Client PGW Payments"},
+      {to:"/pop/settlement",label:"PGW Transaction Settlement"},
+      {to:"/pop/notice",label:"POP Notice"}
     ] },
     { to: "/modules/events", label: "Events & Holidays", icon: "▦" },
     { to: "/support", label: "Support & Ticketing", icon: "✉" },
