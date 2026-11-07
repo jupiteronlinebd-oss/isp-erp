@@ -1,5 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { Form, useLoaderData } from "react-router";
+import { useMemo, useState } from "react";
 
 const categories: Record<string,{title:string;description:string}> = {
   zone:{title:"Zone",description:"Top-level service area"},
@@ -25,8 +26,10 @@ export async function loader({context,params}:LoaderFunctionArgs){
    items=r.results as any[];
  }else{
    const r=await db.prepare(`
-     SELECT c.id,c.name,c.code,c.description,c.status,c.parent_id,c.created_at,p.name AS parent_name,c.operational_id
-     FROM config_options c LEFT JOIN config_options p ON p.id=c.parent_id
+     SELECT c.id,c.name,c.code,c.description,c.status,c.parent_id,c.created_at,p.name AS parent_name,c.operational_id,z.name AS zone_name,z.id AS zone_id
+     FROM config_options c
+     LEFT JOIN config_options p ON p.id=c.parent_id
+     LEFT JOIN config_options z ON z.id=p.parent_id AND z.category='zone'
      WHERE c.category=? ORDER BY c.name
    `).bind(type).all();
    items=r.results as any[];
@@ -36,7 +39,7 @@ export async function loader({context,params}:LoaderFunctionArgs){
    const r=await db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all();
    parents=r.results as any[];
  } else if(type==="box") {
-   const r=await db.prepare("SELECT id,name FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all();
+   const r=await db.prepare("SELECT sz.id,sz.name,sz.parent_id AS zone_id,z.name AS zone_name FROM config_options sz JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE sz.category='sub-zone' AND sz.status='active' ORDER BY z.name,sz.name").all();
    parents=r.results as any[];
  }
  return {type,category,items,parents};
@@ -129,11 +132,80 @@ export async function action({context,params,request}:ActionFunctionArgs){
  return Response.redirect(new URL("/configuration/"+type,request.url).toString(),303);
 }
 
+type BoxItem={id:number;name:string;description:string|null;status:string;parent_id:number;parent_name:string;zone_id:number;zone_name:string};
+type BoxParent={id:number;name:string;zone_id:number;zone_name:string};
+
+function BoxConfiguration({items,parents}:{items:BoxItem[];parents:BoxParent[]}){
+ const [modalOpen,setModalOpen]=useState(false);
+ const [editing,setEditing]=useState<BoxItem|null>(null);
+ const [zoneId,setZoneId]=useState("");
+ const [subZoneId,setSubZoneId]=useState("");
+ const [formKey,setFormKey]=useState(0);
+ const [search,setSearch]=useState("");
+ const [page,setPage]=useState(1);
+ const pageSize=10;
+ const zones=useMemo(()=>Array.from(new Map(parents.map((p)=>[p.zone_id,{id:p.zone_id,name:p.zone_name}])).values()),[parents]);
+ const filtered=useMemo(()=>items.filter((item)=>[item.name,item.parent_name,item.zone_name,item.description||""].some((v)=>v.toLowerCase().includes(search.trim().toLowerCase()))),[items,search]);
+ const pageCount=Math.max(1,Math.ceil(filtered.length/pageSize));
+ const visible=filtered.slice((page-1)*pageSize,page*pageSize);
+ function openAdd(){setEditing(null);setZoneId("");setSubZoneId("");setFormKey((n)=>n+1);setModalOpen(true);}
+ function openEdit(item:BoxItem){setEditing(item);setZoneId(String(item.zone_id));setSubZoneId(String(item.parent_id));setFormKey((n)=>n+1);setModalOpen(true);}
+ return <div style={{maxWidth:1100}}>
+  <div style={{marginBottom:20,display:"flex",alignItems:"flex-end",justifyContent:"space-between",gap:16,flexWrap:"wrap"}}>
+   <div><div style={{fontSize:12,color:"#718096"}}>Configuration / Box</div><h1 style={{fontSize:25,margin:"7px 0"}}>Configure Box</h1></div>
+   <button type="button" onClick={openAdd} style={button}>＋ Add Box</button>
+  </div>
+  <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}>
+   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:14,marginBottom:14,flexWrap:"wrap"}}>
+    <label style={{fontSize:12,color:"#41566c"}}>Show <select aria-label="Rows per page" defaultValue="10" disabled style={{...input,width:75,padding:"7px 8px",margin:"0 5px"}}><option>10</option></select> entries</label>
+    <label style={{fontSize:12,color:"#41566c"}}>Search: <input value={search} onChange={(e)=>{setSearch(e.target.value);setPage(1);}} style={{...input,width:190,marginLeft:6}}/></label>
+   </div>
+   <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",minWidth:720}}>
+    <thead><tr>{["Serial","Box","Sub Zone","Zone","Details","Action"].map((title)=><th key={title} style={boxTh}>{title}</th>)}</tr></thead>
+    <tbody>{visible.map((item,index)=><tr key={item.id}>
+     <td style={boxTd}>{(page-1)*pageSize+index+1}</td><td style={boxTd}><strong>{item.name}</strong></td><td style={boxTd}>{item.parent_name||"—"}</td><td style={boxTd}>{item.zone_name||"—"}</td><td style={boxTd}>{item.description||"—"}</td>
+     <td style={boxTd}><div style={{display:"flex",gap:8}}>
+      <button type="button" aria-label={"Edit "+item.name} onClick={()=>openEdit(item)} style={editButton}>✎</button>
+      <Form method="post" onSubmit={(event)=>{if(!window.confirm("Delete this Box?"))event.preventDefault();}}><input type="hidden" name="intent" value="delete"/><input type="hidden" name="id" value={item.id}/><button type="submit" aria-label={"Delete "+item.name} style={deleteButton}>🗑</button></Form>
+     </div></td>
+    </tr>)}
+    {visible.length===0&&<tr><td colSpan={6} style={{...boxTd,textAlign:"center",padding:28,color:"#64748b"}}>No Box records found.</td></tr>}
+    </tbody></table></div>
+   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,marginTop:14,color:"#526273",fontSize:13,flexWrap:"wrap"}}>
+    <span>Showing {filtered.length?((page-1)*pageSize+1):0} to {Math.min(page*pageSize,filtered.length)} of {filtered.length} entries</span>
+    <div style={{display:"flex",gap:6,alignItems:"center"}}>
+     <button type="button" disabled={page<=1} onClick={()=>setPage(page-1)} style={pageButton}>Previous</button><span style={{padding:"7px 11px",background:"#2196f3",color:"white",borderRadius:4}}>{page} / {pageCount}</span><button type="button" disabled={page>=pageCount} onClick={()=>setPage(page+1)} style={pageButton}>Next</button>
+    </div>
+   </div>
+  </section>
+  {modalOpen&&<div role="presentation" onMouseDown={(event)=>{if(event.target===event.currentTarget)setModalOpen(false);}} style={modalBackdrop}>
+   <section role="dialog" aria-modal="true" aria-labelledby="box-dialog-title" style={modalPanel}>
+    <header style={modalHeader}><h2 id="box-dialog-title" style={{margin:0,fontSize:18}}>{editing?"Edit Box":"Add Box"}</h2><button type="button" aria-label="Close" onClick={()=>setModalOpen(false)} style={modalClose}>×</button></header>
+    <Form key={formKey} method="post" onSubmit={()=>setModalOpen(false)} style={{padding:20}}>
+     <input type="hidden" name="intent" value={editing?"update":"create"}/>{editing&&<input type="hidden" name="id" value={editing.id}/>}
+     <input type="hidden" name="status" value={editing?.status||"active"}/><input type="hidden" name="code" value={editing?.code||""}/>
+     <div style={{display:"grid",gap:14}}>
+      <label style={fieldLabel}>Zone <span style={{color:"#dc2626"}}>*</span><select required value={zoneId} onChange={(e)=>{setZoneId(e.target.value);setSubZoneId("");}} style={fieldInput}><option value="">Select</option>{zones.map((z)=><option key={z.id} value={z.id}>{z.name}</option>)}</select></label>
+      <label style={fieldLabel}>Sub Zone <span style={{color:"#dc2626"}}>*</span><select required name="parent_id" value={subZoneId} onChange={(e)=>setSubZoneId(e.target.value)} style={fieldInput}><option value="">Select</option>{parents.filter((p)=>String(p.zone_id)===zoneId).map((p)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+      <label style={fieldLabel}>Box <span style={{color:"#dc2626"}}>*</span><input name="name" required maxLength={120} defaultValue={editing?.name||""} style={fieldInput}/></label>
+      <label style={fieldLabel}>Details <span style={{fontWeight:400,color:"#738196"}}>(optional)</span><textarea name="description" maxLength={500} defaultValue={editing?.description||""} rows={3} style={{...fieldInput,resize:"vertical"}}/></label>
+     </div>
+     <footer style={{display:"flex",justifyContent:"space-between",gap:12,marginTop:22}}>
+      <button type="button" onClick={()=>{setEditing(null);setZoneId("");setSubZoneId("");setFormKey((n)=>n+1);}} style={clearButton}>Reset/Clear</button>
+      <div style={{display:"flex",gap:10}}><button type="button" onClick={()=>setModalOpen(false)} style={pageButton}>Close</button><button type="submit" style={button}>{editing?"Update":"Save"}</button></div>
+     </footer>
+    </Form>
+   </section>
+  </div>}
+ </div>;
+}
+
 export default function ConfigurationPage(){
  const {type,category,items,parents}=useLoaderData<typeof loader>();
  const hasParent=type==="sub-zone"||type==="box";
  const isPackage=type==="package";
  const parentLabel=type==="sub-zone"?"Parent Zone":"Parent Sub Zone";
+ if(type==="box") return <BoxConfiguration items={items} parents={parents}/>;
  return <div style={{maxWidth:1100}}>
   <div style={{marginBottom:20}}><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / Configuration</div><h1 style={{fontSize:25,margin:"7px 0"}}>{category.title}</h1><p style={{color:"#64748b"}}>{category.description}</p></div>
   {(type==="zone"||type==="sub-zone"||type==="box")&&<div style={{background:"#eff6ff",border:"1px solid #bfdbfe",borderRadius:10,padding:13,marginBottom:16,color:"#1e40af",fontWeight:600}}>Location hierarchy: Zone → Sub Zone → Box</div>}
@@ -173,3 +245,16 @@ const button:React.CSSProperties={padding:"10px 14px",border:0,borderRadius:8,ba
 const danger:React.CSSProperties={...button,background:"#b91c1c"};
 const th:React.CSSProperties={textAlign:"left",padding:10,background:"#f1f5f9",fontSize:12};
 const td:React.CSSProperties={padding:10,borderBottom:"1px solid #e2e8f0",fontSize:13,verticalAlign:"top"};
+
+const boxTh:React.CSSProperties={textAlign:"left",padding:"11px 10px",background:"#1e415c",color:"#fff",fontSize:12,border:"1px solid #e2e8f0"};
+const boxTd:React.CSSProperties={padding:"11px 10px",borderBottom:"1px solid #e2e8f0",fontSize:13,verticalAlign:"middle"};
+const editButton:React.CSSProperties={border:0,background:"transparent",color:"#16a34a",fontSize:18,cursor:"pointer"};
+const deleteButton:React.CSSProperties={border:0,background:"transparent",color:"#dc2626",fontSize:16,cursor:"pointer"};
+const pageButton:React.CSSProperties={padding:"7px 10px",border:"1px solid #cbd5e1",borderRadius:5,background:"#fff",color:"#43536a",cursor:"pointer"};
+const fieldLabel:React.CSSProperties={display:"grid",gap:6,fontSize:12,fontWeight:700,color:"#52677c",textTransform:"uppercase"};
+const fieldInput:React.CSSProperties={width:"100%",padding:"10px 11px",border:"1px solid #cbd5e1",borderRadius:5,fontSize:14,fontWeight:400,color:"#243447",textTransform:"none"};
+const modalBackdrop:React.CSSProperties={position:"fixed",inset:0,zIndex:1000,background:"rgba(15,23,42,.45)",display:"flex",justifyContent:"center",alignItems:"center",padding:16};
+const modalPanel:React.CSSProperties={width:"min(820px,100%)",maxHeight:"calc(100vh - 32px)",overflowY:"auto",background:"#fff",borderRadius:4,boxShadow:"0 12px 40px rgba(15,23,42,.25)"};
+const modalHeader:React.CSSProperties={background:"#1e415c",color:"#fff",padding:"13px 20px",display:"flex",alignItems:"center",justifyContent:"space-between"};
+const modalClose:React.CSSProperties={background:"transparent",border:0,color:"#fff",fontSize:26,cursor:"pointer",lineHeight:1};
+const clearButton:React.CSSProperties={padding:"9px 18px",border:"1px solid #ef4444",borderRadius:20,background:"#fff",color:"#ef4444",fontWeight:700,cursor:"pointer"};
