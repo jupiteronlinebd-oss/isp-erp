@@ -227,7 +227,7 @@ export async function createInvoice(db: D1Database, input: Record<string, unknow
   if (!Number.isSafeInteger(customerId) || customerId <= 0) throw new Error("Valid customer is required");
   if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000) throw new Error("Invalid invoice amount");
   if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) throw new Error("Invalid package");
-  if (dueDate && !/^\\d{4}-\\d{2}-\\d{2}$/.test(dueDate)) throw new Error("Invalid due date");
+  if (dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) throw new Error("Invalid due date");
 
   const customer = await db.prepare("SELECT id FROM customers WHERE id = ?").bind(customerId).first();
   if (!customer) throw new Error("Customer not found");
