@@ -59,6 +59,9 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const longitude = longitudeRaw ? Number(longitudeRaw) : null;
   if ((latitudeRaw && (!Number.isFinite(latitude) || latitude! < -90 || latitude! > 90)) || (longitudeRaw && (!Number.isFinite(longitude) || longitude! < -180 || longitude! > 180))) return { error: "Invalid map coordinates." };
   if ((latitude === null) !== (longitude === null)) return { error: "Select both latitude and longitude on the map." };
+  if (String(latitude ?? "") !== String(current.latitude ?? "") || String(longitude ?? "") !== String(current.longitude ?? "")) {
+    return { error: "Customer location can only be updated from the customer's own authenticated portal after live PPPoE session verification." };
+  }
   if (!input.name || !input.phone || !input.client_code) return { error: "Customer name, phone and Customer Code are required." };
   if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
   for (const key of ["connection_date","expire_date","date_of_birth","purchase_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replaceAll("_"," ") + "." };
