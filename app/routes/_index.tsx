@@ -128,7 +128,7 @@ export default function DashboardPage() {
     `}</style>
     <header className="fd-head"><div><h1>Dashboard</h1><div className="fd-muted">JupiterBD · ISP Management</div></div></header>
     <section className="fd-monitor">
-      <div className="fd-monitor-head"><h2>Network Operations Center</h2><span>LIVE CHECK · EDGE PROBE</span></div>
+      <div className="fd-monitor-head"><h2>Network Operations Center</h2><span>DEVICE SETUP READY</span></div>
       <div className="fd-monitor-grid">
         {internetChecks.map((item:any)=><div className="fd-monitor-card" key={item.name}>
           <div className="fd-monitor-top"><span className="fd-monitor-name">{item.name} HTTP Ping</span><span className={"fd-monitor-pill "+(item.status==="reachable"?"up":"down")}>{item.status==="reachable"?"REACHABLE":"UNREACHABLE"}</span></div>
@@ -136,18 +136,18 @@ export default function DashboardPage() {
         </div>)}
         <Link to="/network" className="fd-monitor-card">
           <div className="fd-monitor-top"><span className="fd-monitor-name">OLT Monitoring</span><span className="fd-monitor-pill">{Number(network.olts||0)} REGISTERED</span></div>
-          <div className="fd-monitor-value">{Number(network.onlineOlts||0)} / {Number(network.olts||0)}</div><div className="fd-monitor-meta">Recorded online / registered OLT</div>
+          <div className="fd-monitor-value">{Number(network.olts||0)>0?`${Number(network.onlineOlts||0)} / ${Number(network.olts||0)}`:"Not configured"}</div><div className="fd-monitor-meta">{Number(network.olts||0)>0?"Last saved ERP status · Add SNMP polling for live health":"Add OLT later from Network configuration"}</div>
         </Link>
         <Link to="/network" className="fd-monitor-card">
           <div className="fd-monitor-top"><span className="fd-monitor-name">Core Router</span><span className="fd-monitor-pill">{Number(network.routers||0)} REGISTERED</span></div>
-          <div className="fd-monitor-value">{Number(network.onlineRouters||0)} / {Number(network.routers||0)}</div><div className="fd-monitor-meta">Recorded online / registered routers</div>
+          <div className="fd-monitor-value">{Number(network.routers||0)>0?`${Number(network.onlineRouters||0)} / ${Number(network.routers||0)}`:"Not configured"}</div><div className="fd-monitor-meta">{Number(network.routers||0)>0?"Last saved ERP status · Live polling requires connection":"Add MikroTik later from Network configuration"}</div>
         </Link>
         <Link to="/network" className="fd-monitor-card">
           <div className="fd-monitor-top"><span className="fd-monitor-name">Link Monitoring</span><span className="fd-monitor-pill">{Number(network.onlineLinks||0)+Number(network.offlineLinks||0)} TRACKED</span></div>
-          <div className="fd-monitor-value">{Number(network.onlineLinks||0)} <span style={{fontSize:12,color:"#9cf0ce"}}>UP</span> · {Number(network.offlineLinks||0)} <span style={{fontSize:12,color:"#ffc0c7"}}>DOWN</span></div><div className="fd-monitor-meta">Registered link / uplink records only</div>
+          <div className="fd-monitor-value">{Number(network.onlineLinks||0)+Number(network.offlineLinks||0)>0? <>{Number(network.onlineLinks||0)} <span style={{fontSize:12,color:"#9cf0ce"}}>UP</span> · {Number(network.offlineLinks||0)} <span style={{fontSize:12,color:"#ffc0c7"}}>DOWN</span></>:"Not configured"}</div><div className="fd-monitor-meta">Add network links later to enable status tracking</div>
         </Link>
       </div>
-      <div className="fd-monitor-foot">Google / Facebook / YouTube checks measure HTTP response from the Cloudflare edge, not ICMP ping or the local ISP router path. OLT, router and link figures reflect the latest status stored in ERP; SNMP / MikroTik polling must be configured for automatic device health.</div>
+      <div className="fd-monitor-foot">Google / Facebook / YouTube values are Cloudflare-edge HTTP response checks only; they are not ISP-router ping or customer-network latency. Device counts stay as “Not configured” until you add hardware. Live MikroTik ping and OLT SNMP monitoring will activate after device setup; no device is required to use the ERP dashboard now.</div>
     </section>
     <section className="fd-grid">{visibleCards.map(([label,value,note,color,icon,to])=><Link to={String(to)} className={"fd-card "+color} key={String(label)} title={"Open "+String(label)}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{label}</span></div><div className="fd-number">{typeof value==="number"?value.toLocaleString("en-BD"):value}</div><div className="fd-note">{note}</div></Link>)}</section>
     <section className="fd-ops-grid">
