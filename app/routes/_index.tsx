@@ -1,4 +1,4 @@
-import { useLoaderData } from "react-router";
+import { Link, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getDashboardStats, getTickets } from "../lib/db";
 
@@ -54,49 +54,74 @@ export default function DashboardPage() {
   const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations}=useLoaderData<typeof loader>();
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
   const cards=[
-    ["Total Client",stats.customers,"All registered customers","blue","♙"],
-    ["Running Clients",stats.activeCustomers,"Active subscriptions","teal","✓"],
-    ["Inactive Clients",Math.max(0,stats.customers-stats.activeCustomers),"Not currently active","purple","⊗"],
-    ["Left Clients",customerStatusCount("left"),"Customers marked as left","dark","↩"],
-    ["Billing Clients",Number(billingCounts.billingClients||0),"Customers with invoices","blue","▤"],
-    ["Paid Clients",Number(billingCounts.paidClients||0),"Customers with paid invoices","teal","✓"],
-    ["Partially Paid Clients",Number(billingCounts.partialClients||0),"Customers with an outstanding partial invoice","purple","◒"],
-    ["Clients With Due",unpaidClientCount,"Customers with an outstanding balance","dark","৳"],
-    ["Total Invoices",stats.invoices,"Invoices recorded","blue","▤"],
-    ["Open Support Tickets",stats.openTickets,"Need support attention","orange","✉"],
-    ["Online Network Devices",stats.onlineDevices,"Of "+stats.devices+" registered devices","teal","⌁"],
-    ["Blocked Clients",customerStatusCount("blocked"),"Customers marked as blocked","orange","⊘"],
-    ["Registered Staff",stats.staff,"Active staff accounts","purple","♧"],
-    ["OLT Devices",Number(network.olts||0),"Registered OLT devices","dark","▣"],
-    ["MikroTik / Routers",Number(network.routers||0),"Registered routers","blue","⌁"],
-    ["POP Locations",Number(network.pops||0),"Devices marked as POP","teal","⌖"],
-    ["PON Ports",Number(operations[0]?.total||0),"Registered OLT PON ports","purple","▤"],
-    ["ONU Records",Number(operations[1]?.total||0),"ONT/ONU customer records","orange","◉"],
-    ["Splitters",Number(operations[2]?.total||0),"Registered fiber splitters","dark","⑂"]
+    ["Total Client",stats.customers,"All registered clients","blue","♙","/customers"],
+    ["Running Clients",stats.activeCustomers,"Active subscriptions","teal","✓","/customers?status=active"],
+    ["Inactive Clients",Math.max(0,stats.customers-stats.activeCustomers),"Not currently active","purple","⊗","/customers?status=inactive"],
+    ["Waiver Clients",customerStatusCount("waiver"),"Waiver status clients","dark","⊘","/customers"],
+    ["New Client",Number(stats.newCustomers||0),"Recently registered","blue","+","/customers/new"],
+    ["Renewed Clients",Number(stats.renewedCustomers||0),"Renewals recorded this month","teal","↻","/billing/collections"],
+    ["Deactivated Clients",customerStatusCount("deactivated"),"Deactivated status clients","purple","◉","/customers?status=inactive"],
+    ["Left Clients",customerStatusCount("left"),"Clients marked as left","dark","↩","/customers?status=left"],
+    ["Billing Clients",Number(billingCounts.billingClients||0),"Clients with invoices","blue","▤","/billing/list"],
+    ["Paid Clients",Number(billingCounts.paidClients||0),"Clients with paid invoices","teal","✓","/billing/list?payment_status=paid"],
+    ["Partially Paid",Number(billingCounts.partialClients||0),"Clients with partial payment","purple","◒","/billing/list?payment_status=partial"],
+    ["Unpaid Clients",unpaidClientCount,"Clients with an outstanding balance","dark","৳","/billing/list?payment_status=due"],
+    ["Online Clients",Number(stats.onlineDevices||0),"Online registered network devices","blue","▥","/network"],
+    ["Blocked Clients",customerStatusCount("blocked"),"Clients marked as blocked","teal","⊘","/customers?status=blocked"],
+    ["Bill Date Expire",Number(stats.expiredCustomers||0),"Client expiry dates passed","purple","◷","/billing/list"],
+    ["Unpaid Extension",Number(stats.extendedUnpaid||0),"Extended unpaid accounts","dark","◷","/billing/list?payment_status=due"],
+    ["Total POP",Number(network.pops||0),"Registered POP locations","blue","⌖","/pop/list"],
+    ["Total POP Clients",Number(operations[1]?.total||0),"Customer records linked to PON ports","teal","♧","/pop/list"],
+    ["Enabled POP Clients",Number(operations[6]?.total||0),"Enabled POP client records","purple","✓","/pop/list"],
+    ["Disabled POP Clients",Number(operations[7]?.total||0),"Disabled POP client records","dark","×","/pop/list"]
   ];
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString("en",{month:"short"});};
   return <div className="full-dash">
     <style>{`
-      .full-dash{color:#243248}.fd-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:17px}.fd-head h1{font-size:24px;margin:0;font-weight:800}.fd-muted{font-size:11px;color:#7d899b;margin-top:4px}
-      .fd-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:16px}
-      .fd-card{color:white;border-radius:7px;min-height:84px;padding:12px 13px;box-shadow:0 3px 8px #17233d22;position:relative;overflow:hidden}
-      .fd-card.blue{background:linear-gradient(120deg,#079dd0,#22b8c8)}.fd-card.teal{background:linear-gradient(120deg,#20aaa7,#2db9b4)}.fd-card.purple{background:linear-gradient(120deg,#7954d4,#8d79d9)}.fd-card.dark{background:linear-gradient(120deg,#4d5964,#626c75)}.fd-card.orange{background:linear-gradient(120deg,#db7914,#e9a12b)}
-      .fd-cardtop{display:flex;align-items:center;gap:9px}.fd-icon{font-size:23px;font-weight:700}.fd-label{font-size:12px;opacity:.96}.fd-number{font-size:24px;font-weight:700;margin-left:33px}.fd-note{font-size:9px;opacity:.86;text-align:center;margin-top:4px}
-      .fd-panel{background:white;border:1px solid #dce3ea;border-radius:7px;margin:13px 0;padding:14px;box-shadow:0 2px 5px #15243a0b;min-width:0}.fd-panel h2{font-size:15px;margin:0 0 12px;font-weight:700}
-      .fd-chart{height:175px;display:flex;align-items:end;gap:7px;padding:8px 4px 0;border-bottom:1px solid #ccd4de;overflow-x:auto}.fd-barwrap{flex:1;min-width:20px;height:100%;display:flex;flex-direction:column;justify-content:end;align-items:center;gap:5px}.fd-bar{width:min(100%,30px);border-radius:3px 3px 0 0;background:linear-gradient(#17b5c4,#1676cf);min-height:2px}.fd-barval{font-size:9px;color:#657286}.fd-month{font-size:10px;color:#68768a}
-      .fd-finance{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.fd-fin{padding:13px;border-radius:6px;background:#f0f4f8;border-left:4px solid #1aa9bd}.fd-fin small{display:block;color:#69778b;font-size:10px}.fd-fin strong{display:block;font-size:18px;margin-top:5px;overflow-wrap:anywhere}
-      .fd-tablewrap{overflow-x:auto} .fd-table{border-collapse:collapse;width:100%;font-size:11px;min-width:430px}.fd-table th{background:#24465d;color:white;text-align:left;padding:10px 8px}.fd-table td{padding:9px 8px;border-bottom:1px solid #e9edf1}.fd-empty{text-align:center;color:#8995a5;padding:22px;font-size:12px}
-      .fd-two{display:grid;grid-template-columns:1fr;gap:0}.fd-ticket{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid #edf0f4;font-size:11px}.fd-tag{font-size:9px;background:#fff0d9;color:#9c5b12;padding:4px 7px;border-radius:12px;height:max-content}
-      @media(min-width:760px){.fd-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.fd-two{grid-template-columns:1fr 1fr;gap:14px}.fd-chart{height:220px}}
-      @media(max-width:360px){.fd-grid{grid-template-columns:1fr}.fd-finance{grid-template-columns:1fr}}
+      .full-dash{color:#173047}.fd-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 14px}.fd-head h1{font-size:22px;margin:0;font-weight:700}.fd-muted{font-size:11px;color:#6b7786;margin-top:4px}
+      .fd-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 16px;margin-bottom:22px}
+      .fd-card{color:#fff;border-radius:5px;min-height:68px;padding:8px 10px 20px;box-shadow:0 3px 7px #17233d26;position:relative;overflow:hidden;display:block;transition:transform .14s,filter .14s}.fd-card:hover{transform:translateY(-2px);filter:brightness(1.04)}
+      .fd-card.blue{background:linear-gradient(115deg,#0099c9,#22bbcc)}.fd-card.teal{background:linear-gradient(115deg,#21aaa7,#2bb9b2)}.fd-card.purple{background:linear-gradient(115deg,#7652d1,#9180d7)}.fd-card.dark{background:linear-gradient(115deg,#4e5962,#626c74)}.fd-card.orange{background:linear-gradient(115deg,#e44736,#f15b44)}
+      .fd-cardtop{display:flex;align-items:center;gap:10px}.fd-icon{font-size:29px;font-weight:700;width:42px;text-align:center;line-height:1}.fd-label{font-size:12px;line-height:1.1}.fd-number{font-size:23px;line-height:1.08;margin-left:52px;font-weight:500}.fd-note{position:absolute;bottom:0;left:0;right:0;background:#00000017;font-size:9px;text-align:center;padding:3px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .fd-panel{background:#fff;border:1px solid #d4d4d4;border-radius:5px;margin:0;padding:14px;box-shadow:0 1px 3px #10182015;min-width:0}.fd-panel h2{font-size:15px;margin:0 0 12px;font-weight:700}
+      .fd-two{display:grid;grid-template-columns:1fr;gap:14px;margin:0 0 18px}.fd-two .fd-panel{min-height:235px}.fd-chart{height:190px;display:flex;align-items:end;gap:7px;padding:8px 4px 0;border-bottom:1px solid #cfd5dc;overflow-x:auto}.fd-barwrap{flex:1;min-width:20px;height:100%;display:flex;flex-direction:column;justify-content:end;align-items:center;gap:4px}.fd-bar{width:min(100%,28px);border-radius:0;background:#0c9fe5;min-height:2px}.fd-barval{font-size:9px;color:#657286}.fd-month{font-size:10px;color:#25364a}
+      .fd-finance{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 16px;margin-bottom:15px}.fd-fin{color:#fff;padding:9px 10px 22px;min-height:67px;border-radius:5px;background:linear-gradient(115deg,#0099c9,#22bbcc);position:relative;box-shadow:0 3px 7px #17233d26}.fd-fin:nth-child(4n+2){background:linear-gradient(115deg,#21aaa7,#2bb9b2)}.fd-fin:nth-child(4n+3){background:linear-gradient(115deg,#7652d1,#9180d7)}.fd-fin:nth-child(4n){background:linear-gradient(115deg,#4e5962,#626c74)}.fd-fin small{font-size:11px}.fd-fin strong{display:block;font-size:20px;margin-top:2px;line-height:1.05}.fd-fin em{position:absolute;bottom:0;left:0;right:0;background:#00000017;text-align:center;font-size:9px;padding:3px;font-style:normal}
+      .fd-tablewrap{overflow:auto;max-height:300px}.fd-table{border-collapse:collapse;width:100%;font-size:11px;min-width:440px}.fd-table th{background:#24465d;color:#fff;text-align:left;padding:10px 8px;position:sticky;top:0}.fd-table td{padding:9px 8px;border-bottom:1px solid #e9edf1}.fd-empty{text-align:center;color:#8995a5;padding:22px;font-size:12px}.fd-section-title{font-size:18px;margin:18px 0 10px}
+      @media(min-width:760px){.fd-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.fd-two{grid-template-columns:1fr 1fr}.fd-chart{height:220px}.fd-finance{grid-template-columns:repeat(4,minmax(0,1fr))}}
+      @media(max-width:420px){.fd-grid{gap:9px}.fd-card{min-height:64px;padding:7px 7px 19px}.fd-icon{width:32px;font-size:23px}.fd-number{margin-left:42px;font-size:20px}.fd-label{font-size:11px}}
     `}</style>
-    <header className="fd-head"><div><h1>ISP Control Center</h1><div className="fd-muted">JupiterBD · Live database dashboard</div></div><span className="fd-muted">Operational summary</span></header>
-    <section className="fd-grid">{cards.map(([label,value,note,color,icon])=><article className={"fd-card "+color} key={String(label)}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{label}</span></div><div className="fd-number">{Number(value||0).toLocaleString("en-BD")}</div><div className="fd-note">{note}</div></article>)}</section>
-    <section className="fd-panel"><h2>Monthly New Client</h2><div className="fd-muted">Customer records created in the last 12 months</div><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">No monthly customer history available yet.</div>}</section>
-    <section className="fd-panel"><h2>Billing & Collection Summary</h2><div className="fd-finance"><div className="fd-fin"><small>Total Billed</small><strong>{money(finance.billed)}</strong></div><div className="fd-fin"><small>Collected Bill</small><strong>{money(finance.collected)}</strong></div><div className="fd-fin"><small>Total Due</small><strong>{money(finance.due)}</strong></div><div className="fd-fin"><small>Recorded Payments</small><strong>{stats.payments.toLocaleString("en-BD")}</strong></div></div></section>
-    <section className="fd-panel"><h2>Top 20 Unpaid Clients</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>Client</th><th>Mobile</th><th>Bill / Due Amount</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td>{c.name}</td><td>{c.phone||"—"}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">No unpaid invoice records found.</div>}</div></section>
-    <div className="fd-two"><section className="fd-panel"><h2>Network & Operations</h2><div className="fd-finance"><div className="fd-fin"><small>Online Devices</small><strong>{stats.onlineDevices} / {stats.devices}</strong></div><div className="fd-fin"><small>Active Clients</small><strong>{stats.activeCustomers} / {stats.customers}</strong></div></div><div className="fd-muted">OLT: {Number(network.olts||0)} · Router: {Number(network.routers||0)} · POP: {Number(network.pops||0)} · PON: {Number(operations[0]?.total||0)} · ONU: {Number(operations[1]?.total||0)} · Splitter: {Number(operations[2]?.total||0)}</div><div className="fd-muted">Device counts come from registered records; live status requires device integration.</div></section>
-    <section className="fd-panel"><h2>Recent Support Tickets</h2>{tickets.slice(0,6).map((t:any)=><div className="fd-ticket" key={t.id}><span><strong>{t.ticket_number}</strong> · {t.subject}<br/><small>{t.customer_name||"Customer"} · {t.status}</small></span><span className="fd-tag">{t.priority}</span></div>)}{!tickets.length&&<div className="fd-empty">No support tickets found.</div>}</section></div>
+    <header className="fd-head"><div><h1>Dashboard</h1><div className="fd-muted">JupiterBD · ISP Management</div></div><Link className="fd-action" to="/billing/list">▣ Accounting Dashboard</Link></header>
+    <section className="fd-grid">{cards.map(([label,value,note,color,icon,to])=><Link to={String(to)} className={"fd-card "+color} key={String(label)} title={"Open "+String(label)}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{label}</span></div><div className="fd-number">{Number(value||0).toLocaleString("en-BD")}</div><div className="fd-note">{note}</div></Link>)}</section>
+    <div className="fd-two">
+      <section className="fd-panel"><h2>Monthly New Client</h2><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">No monthly customer data.</div>}</section>
+      <section className="fd-panel"><h2>Company Performance (Active Client)</h2><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%",background:"#42c3b0"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">No monthly performance data.</div>}</section>
+    </div>
+    <section className="fd-panel" style={{marginBottom:16}}><h2>Top 20 Unpaid Client</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>User Name</th><th>Mobile</th><th>Bill Amount</th><th>Due Amount</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td><Link to={"/customers/"+c.id}>{c.name}</Link></td><td>{c.phone||"—"}</td><td>{money(c.due)}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">No unpaid invoice records.</div>}</div></section>
+    <h2 className="fd-section-title">Monthly Account Summary</h2>
+    <section className="fd-finance">
+      {[
+        ["Monthly Bill",money(finance.billed),"Customer billing","/billing/list"],
+        ["Collected Bill",money(finance.collected),"Received payments","/billing/collections"],
+        ["Discount","—","Discount records","/billing/list"],
+        ["Total Due",money(finance.due),"Outstanding invoices","/billing/list?payment_status=due"],
+        ["Service Sales Invoice","—","Service sales","/modules/sales-service"],
+        ["Product Sales Invoice","—","Product sales","/modules/sales-service"],
+        ["Income","—","Income records","/modules/income"],
+        ["Expense","—","Expense records","/modules/expense"],
+        ["Credited Amount","—","POP credit records","/pop/funding"],
+        ["POP Fund","—","POP funds","/pop/funding"],
+        ["POP Bill","—","POP billing","/pop/payments"],
+        ["Receivable Amount","—","POP receivables","/pop/settlement"],
+        ["Bandwidth Provider Bill","—","Provider billing","/modules/bandwidth-buy"],
+        ["Bandwidth Provider Due","—","Provider due","/modules/bandwidth-buy"],
+        ["Bandwidth POP Bill","—","POP bandwidth billing","/modules/bandwidth-sale"],
+        ["Paid Salary","—","Payroll","/modules/hr-payroll"],
+        ["SMS Balance","—","SMS service","/modules/sms"],
+        ["Purchase Payable Due","—","Purchase payables","/modules/purchase"],
+        ["Purchase Paid Amount","—","Purchase payments","/modules/purchase"],
+        ["Cash On Hand","—","Daily account","/modules/daily-account"]
+      ].map(([label,value,note,to])=><Link to={String(to)} className="fd-fin" key={String(label)}><small>{label}</small><strong>{value}</strong><em>{note} · Open</em></Link>)}
+    </section>
   </div>;
 }
