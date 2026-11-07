@@ -23,6 +23,7 @@ export async function action({request,context}:ActionFunctionArgs){
   reset=await env.DB.prepare("SELECT id,staff_id FROM staff_password_resets WHERE token_hash=? AND channel='email' AND used_at IS NULL AND expires_at>datetime('now') LIMIT 1").bind(tokenHash).first<{id:number;staff_id:number}>();
  }
  if(!reset)return Response.json({success:false,error:"This reset link or OTP is invalid or expired."},{status:400});
+ if(body?.channel==="mobile"){const phone=String(body.identity||"");const ip=request.headers.get("CF-Connecting-IP")||"unknown";await env.CACHE.delete("auth:otp-complete:"+await digestHex(ip+"|"+phone));}
  const hashed=await hashPassword(password);
  const result=await env.DB.prepare("UPDATE staff_password_resets SET used_at=datetime('now') WHERE id=? AND used_at IS NULL AND expires_at>datetime('now')").bind(reset.id).run();
  if(!result.meta.changes)return Response.json({success:false,error:"This reset link or OTP has already been used."},{status:400});
