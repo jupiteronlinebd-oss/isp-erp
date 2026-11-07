@@ -7,10 +7,14 @@ export async function action({ request, context }: ActionFunctionArgs) {
   const env = context.cloudflare.env as AuthEnv;
   const staff = await getStaffSession(env, request);
   if (!staff || !hasPermission(staff, "customers.portal.manage")) return Response.json({ success: false, error: "Permission denied" }, { status: 403 });
-  let body: { customerId?: unknown; password?: unknown };
+  let body: unknown;
   try { body = await request.json(); } catch { return Response.json({ success: false, error: "Invalid request body" }, { status: 400 }); }
-  const customerId = Number(body.customerId);
-  const password = typeof body.password === "string" ? body.password : "";
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return Response.json({ success: false, error: "Invalid request body" }, { status: 400 });
+  }
+  const input = body as { customerId?: unknown; password?: unknown };
+  const customerId = Number(input.customerId);
+  const password = typeof input.password === "string" ? input.password : "";
   if (!Number.isSafeInteger(customerId) || customerId <= 0 || password.length < 12 || password.length > 256) {
     return Response.json({ success: false, error: "A valid customer and password of at least 12 characters are required" }, { status: 400 });
   }
