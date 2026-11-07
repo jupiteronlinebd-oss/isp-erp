@@ -1,3 +1,19 @@
-﻿import type { ActionFunctionArgs } from "react-router";
+import type { ActionFunctionArgs } from "react-router";
 import { createTicket } from "../lib/db";
-export async function action({ request, context }: ActionFunctionArgs) { const env = context.cloudflare.env as Env; const d = await request.json(); await createTicket(env.DB, d); return Response.json({ success: true, message: "Ticket created" }); }
+
+export async function action({ request, context }: ActionFunctionArgs) {
+  if (request.method !== "POST") return Response.json({ success: false, message: "Method not allowed" }, { status: 405 });
+  if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) return Response.json({ success: false, message: "JSON request body required" }, { status: 415 });
+  let input: unknown;
+  try { input = await request.json(); } catch { return Response.json({ success: false, message: "Malformed JSON" }, { status: 400 }); }
+  if (!input || typeof input !== "object" || Array.isArray(input)) return Response.json({ success: false, message: "Invalid request body" }, { status: 400 });
+  try {
+    const env = context.cloudflare.env as Env;
+    const result = await createTicket(env.DB, input as Record<string, unknown>);
+    return Response.json({ success: true, message: "Ticket created", meta: result.meta }, { status: 201, headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Ticket creation failed";
+    const status = message === "Valid customer is required" || message === "Ticket subject and description are required" ? 400 : message === "Customer not found" ? 404 : 500;
+    return Response.json({ success: false, message: status === 500 ? "Ticket could not be created" : message }, { status });
+  }
+}
