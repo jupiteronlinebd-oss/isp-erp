@@ -62,7 +62,7 @@ function CustomerMapPicker() {
   const gpsMarkerRef = useRef<any>(null);
   const [latitude, setLatitude] = useState("");
   const [longitude, setLongitude] = useState("");
-  const [status, setStatus] = useState("ম্যাপে গ্রাহকের অবস্থানে ক্লিক করে Pin বসান");
+  const [status, setStatus] = useState("Save করলে GPS থেকে গ্রাহকের Pin স্বয়ংক্রিয়ভাবে বসবে; প্রয়োজনে ম্যাপে ট্যাপ করুন");
   const [gpsPromptOpen, setGpsPromptOpen] = useState(false);
   useEffect(() => {
     let cancelled = false;
@@ -123,7 +123,7 @@ function CustomerMapPicker() {
           gpsMarkerRef.current = w.L.circleMarker([lat,lng], {radius:9,color:"#ffffff",weight:3,fillColor:"#2563eb",fillOpacity:1}).addTo(map);
           gpsMarkerRef.current.bindTooltip("আপনার বর্তমান অবস্থান");
         } else gpsMarkerRef.current.setLatLng([lat,lng]);
-        setStatus("GPS অবস্থান পাওয়া গেছে। নীল চিহ্নটি আপনার বর্তমান অবস্থান; গ্রাহকের Pin বসাতে ম্যাপে সঠিক জায়গায় ট্যাপ করুন।");
+        if ((map as any).__placePin) (map as any).__placePin(lat,lng);\n        setStatus("GPS অবস্থান পাওয়া গেছে; গ্রাহকের Pin স্বয়ংক্রিয়ভাবে বসানো হয়েছে।");
       } else setStatus("GPS পাওয়া গেছে, কিন্তু ম্যাপ প্রস্তুত নয়। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।");
     }, error => {
       if (error.code === 1) {
@@ -137,6 +137,37 @@ function CustomerMapPicker() {
       }
     }, {enableHighAccuracy:true,timeout:20000,maximumAge:0});
   };
+  // On Save, automatically capture this device's GPS unless a customer pin already exists.
+  useEffect(() => {
+    const form = mapElement.current?.closest("form");
+    if (!form) return;
+    const onSubmit = (event: Event) => {
+      const latInput = form.querySelector<HTMLInputElement>('input[name="latitude"]');
+      const lngInput = form.querySelector<HTMLInputElement>('input[name="longitude"]');
+      if (latInput?.value && lngInput?.value) return;
+      event.preventDefault();
+      if (!window.isSecureContext || !navigator.geolocation) {
+        setStatus("স্বয়ংক্রিয় GPS-এর জন্য HTTPS, ফোনের Location এবং Browser permission প্রয়োজন। ম্যাপে একবার গ্রাহকের অবস্থানে Pin বসিয়ে আবার Save করুন।");
+        return;
+      }
+      setStatus("Save করার আগে GPS অবস্থান নেওয়া হচ্ছে… Browser permission চাইলে Allow দিন।");
+      navigator.geolocation.getCurrentPosition(pos => {
+        const lat = pos.coords.latitude, lng = pos.coords.longitude;
+        if (latInput) latInput.value = lat.toFixed(6);
+        if (lngInput) lngInput.value = lng.toFixed(6);
+        setLatitude(lat.toFixed(6)); setLongitude(lng.toFixed(6));
+        const map = mapRef.current;
+        if (map) { map.setView([lat,lng],18); (map as any).__placePin?.(lat,lng); }
+        setStatus("GPS অবস্থান পাওয়া গেছে এবং Customer Save-এর সঙ্গে সংরক্ষণ করা হচ্ছে।");
+        form.requestSubmit();
+      }, error => {
+        const message = error.code === 1 ? "Location permission দেওয়া হয়নি। Browser ও Android Settings-এ Location Allow করুন।" : error.code === 3 ? "GPS পেতে সময় শেষ হয়েছে। Location চালু রেখে আবার Save করুন।" : "ফোনের GPS অবস্থান পাওয়া যায়নি। Location চালু করে আবার চেষ্টা করুন।";
+        setStatus(message + " বিকল্পভাবে ম্যাপে গ্রাহকের জায়গায় একবার Pin বসিয়ে Save করতে পারবেন।");
+      }, { enableHighAccuracy:true, timeout:25000, maximumAge:0 });
+    };
+    form.addEventListener("submit", onSubmit);
+    return () => form.removeEventListener("submit", onSubmit);
+  }, []);
   const useMyLocation = () => setGpsPromptOpen(true);
   return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
