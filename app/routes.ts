@@ -30,6 +30,7 @@ export default [
   route("api/client/login", "routes/api.client.login.tsx"),
   route("api/client/logout", "routes/api.client.logout.tsx"),
   route("api/client/me", "routes/api.client.me.tsx"),
+  route("api/client/nid", "routes/api.client.nid.tsx"),
   route("api/client-portal/credentials", "routes/api.client-portal-credentials.tsx"),
   route("api/bandwidth", "routes/api.bandwidth.tsx"),
   route("api/change-package", "routes/api.change-package.tsx"),
