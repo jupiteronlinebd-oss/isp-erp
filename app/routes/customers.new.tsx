@@ -123,7 +123,8 @@ function CustomerMapPicker() {
           gpsMarkerRef.current = w.L.circleMarker([lat,lng], {radius:9,color:"#ffffff",weight:3,fillColor:"#2563eb",fillOpacity:1}).addTo(map);
           gpsMarkerRef.current.bindTooltip("আপনার বর্তমান অবস্থান");
         } else gpsMarkerRef.current.setLatLng([lat,lng]);
-        if ((map as any).__placePin) (map as any).__placePin(lat,lng);\n        setStatus("GPS অবস্থান পাওয়া গেছে; গ্রাহকের Pin স্বয়ংক্রিয়ভাবে বসানো হয়েছে।");
+        if ((map as any).__placePin) (map as any).__placePin(lat,lng);
+        setStatus("GPS অবস্থান পাওয়া গেছে; গ্রাহকের Pin স্বয়ংক্রিয়ভাবে বসানো হয়েছে।");
       } else setStatus("GPS পাওয়া গেছে, কিন্তু ম্যাপ প্রস্তুত নয়। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।");
     }, error => {
       if (error.code === 1) {
