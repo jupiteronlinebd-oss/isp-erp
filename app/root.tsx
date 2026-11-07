@@ -77,13 +77,13 @@ const navGroups = [
     ] },
     { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧", children: [
       { to: "/modules/leave", label: "Leave Management" },
-      { to: "/modules/mikrotik", label: "Mikrotik Server" },
       { to: "/modules/events", label: "Events & Holidays" },
       { to: "/modules/affiliation", label: "Affiliation" }
     ] },
     { to: "/network", label: "Network", icon: "⌘", children: [
       {to:"/network",label:"Network Diagram"},
-      {to:"/modules/olts",label:"OLT Management"}
+      {to:"/modules/olts",label:"OLT Management"},
+      {to:"/modules/mikrotik",label:"Mikrotik Server"}
     ] },
     { to: "/branches", label: "Branch Management", icon: "▥", children: [
       {to:"/pop/list",label:"POP"},
