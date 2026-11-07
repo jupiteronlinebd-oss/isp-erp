@@ -46,8 +46,32 @@ export default function CustomerProfile(){
  const sessionRows=sessions.map((s:any,i:number)=>({id:i,cells:[date(s.session_start),date(s.session_end),s.duration_sec,bytes(s.download_bytes),bytes(s.upload_bytes),s.ip_address,s.status]}));
  return <main className="customer-profile"><style>{`
  .customer-profile{max-width:1280px;margin:auto;color:#243448;min-width:0}.cp-layout{display:grid;grid-template-columns:225px minmax(0,1fr);gap:15px;align-items:start}.cp-side,.cp-main{background:white;border:1px solid #dfe5eb;border-radius:9px;overflow:hidden}.cp-cover{height:70px;background:#21465e}.cp-avatar{width:92px;height:92px;border-radius:50%;border:5px solid white;background:#e3e9ee;color:#21465e;display:grid;place-items:center;font-size:30px;font-weight:800;margin:-43px auto 10px;position:relative}.cp-name{text-align:center;font-size:18px;margin:0 8px 12px}.cp-summary{padding:0 13px 14px}.cp-summary div{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #edf1f5;font-size:11px}.cp-summary b{text-align:right;overflow-wrap:anywhere}.cp-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:12px}.cp-summary .cp-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;justify-content:stretch;align-items:stretch}.cp-actions a{background:#21465e;color:white;text-align:center;padding:10px 5px;border-radius:5px;font-size:11px;font-weight:700;min-width:0;overflow-wrap:anywhere}.cp-tabs{display:flex;flex-wrap:wrap;gap:0 17px;padding:12px 15px 0;border-bottom:1px solid #e5eaf0}.cp-tabs a{font-size:11px;color:#64748b;padding:9px 0;border-bottom:2px solid transparent}.cp-tabs a.active{color:#21465e;border-color:#159cc1;font-weight:800}.cp-content{padding:15px}.cp-bar{background:#21465e;color:white;border-radius:7px;padding:9px 12px;font-size:12px;margin:0 0 12px}.cp-info{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid #edf1f5}.cp-info>div{display:flex;justify-content:space-between;gap:10px;padding:11px;background:#f6f8fa;border-bottom:1px solid white;font-size:11px}.cp-info>div:nth-child(4n+2),.cp-info>div:nth-child(4n+3){background:#e9eef2}.cp-info small{color:#536273}.cp-info b{text-align:right;overflow-wrap:anywhere;font-weight:600}.cp-muted{font-size:11px;color:#64748b;line-height:1.5}
- @media(max-width:980px){.cp-layout{grid-template-columns:1fr}.cp-side{display:grid;grid-template-columns:100px minmax(0,1fr);align-items:center}.cp-cover{display:none}.cp-avatar{width:72px;height:72px;margin:12px;font-size:24px}.cp-name{text-align:left;margin:0 0 8px}.cp-summary{padding:8px 12px}.cp-summary div{padding:5px 0}.cp-actions{grid-column:1/-1}.cp-content{padding:11px}.cp-tabs{gap:0 13px}}
- @media(max-width:520px){.cp-info{grid-template-columns:1fr}.cp-side{grid-template-columns:82px minmax(0,1fr)}.cp-avatar{width:60px;height:60px;margin:10px;font-size:20px}}
+ @media(max-width:1100px){
+  .customer-profile .cp-layout{grid-template-columns:minmax(0,1fr)!important;gap:12px}
+  .customer-profile .cp-side{display:block;width:100%;min-width:0}
+  .customer-profile .cp-cover{display:block;height:48px}
+  .customer-profile .cp-avatar{width:68px;height:68px;margin:-32px auto 8px;font-size:23px}
+  .customer-profile .cp-name{text-align:center;margin:0 8px 10px;font-size:17px}
+  .customer-profile .cp-summary{padding:0 12px 12px}
+  .customer-profile .cp-summary>div:not(.cp-actions){display:flex;justify-content:space-between;gap:12px}
+  .customer-profile .cp-actions{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:7px;width:100%;margin-top:12px}
+  .customer-profile .cp-actions a{display:flex;align-items:center;justify-content:center;min-height:42px;padding:8px 5px;font-size:11px;white-space:normal;overflow-wrap:anywhere}
+  .customer-profile .cp-main{width:100%;min-width:0}
+  .customer-profile .cp-tabs{display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;gap:0 18px;padding:8px 12px 0;white-space:nowrap;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
+  .customer-profile .cp-tabs a{flex:0 0 auto;white-space:nowrap;padding:11px 0}
+  .customer-profile .cp-content{padding:12px;min-width:0}
+  .customer-profile .cp-info{grid-template-columns:repeat(2,minmax(0,1fr))}
+ }
+ @media(max-width:600px){
+  .customer-profile .cp-info{grid-template-columns:minmax(0,1fr)}
+  .customer-profile .cp-info>div{min-width:0;gap:8px}
+  .customer-profile .cp-info small{max-width:48%;overflow-wrap:anywhere}
+  .customer-profile .cp-info b{max-width:52%;overflow-wrap:anywhere}
+  .customer-profile .cp-bar{font-size:12px}
+  .customer-profile .cp-content{padding:10px}
+  .customer-profile .cp-actions{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+ }
+ @media(min-width:1101px){.customer-profile .cp-layout{grid-template-columns:225px minmax(0,1fr)}}
  `}</style>
  <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",marginBottom:12}}><div><Link to="/customers" style={{fontSize:12,color:"#2563eb"}}>← Client List</Link><div className="cp-muted">Client &gt; Client List &gt; Profile</div></div><Link to={`/customers/${c.id}/edit`} style={{background:"#21465e",color:"#fff",padding:"9px 12px",borderRadius:6,fontSize:11,fontWeight:700}}>Edit Customer</Link></div>
  <div className="cp-layout"><aside className="cp-side"><div className="cp-cover"/><div className="cp-avatar">{String(c.name||"C").trim().split(/\\s+/).slice(0,2).map((x:string)=>x[0]).join("").toUpperCase()}</div><div><h1 className="cp-name">{c.name}</h1><div className="cp-summary"><div><span>Customer Code</span><b>{c.client_code||"—"}</b></div><div><span>Client ID / PPPoE</span><b>{c.username||"—"}</b></div><div><span>Billing Status</span><b>{c.billing_status||"—"}</b></div><div><span>Client Status</span><b>{c.status||"—"}</b></div><div><span>Creation Date</span><b>{date(c.created_at)}</b></div><div className="cp-actions"><a href={`tel:${encodeURIComponent(c.phone||"")}`}>Call</a><a href={`sms:${encodeURIComponent(c.phone||"")}`}>Send SMS</a><Link to="/billing">Invoice Management</Link><Link to="/billing/list">Billing List</Link><Link to="/support">Support Tickets</Link><Link to="/customers">Client List</Link></div></div></div></aside>
