@@ -1,6 +1,7 @@
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useLocation } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getDashboardStats } from "./lib/db";
+import { useState } from "react";
 
 export const meta: MetaFunction = () => [
   { title: "JupiterBD | ISP Management" },
@@ -40,13 +41,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-nav a:hover{background:#ffffff12;color:#fff}.j-nav a.active{background:linear-gradient(90deg,#2563eb,#3979ee);color:white;box-shadow:0 7px 18px #1454c544}.j-nav details{margin:3px 0}.j-nav summary{display:flex;align-items:center;gap:12px;padding:11px 13px;border-radius:10px;color:#aebbd2;font-size:13px;font-weight:600;cursor:pointer;list-style:none}.j-nav summary::-webkit-details-marker{display:none}.j-nav summary:hover{background:#ffffff12;color:#fff}.j-nav .j-subnav{padding:3px 0 5px 24px}.j-nav .j-subnav a{font-size:12px;padding:8px 12px;margin:2px 0;border-radius:7px}
           .j-nav-icon{width:20px;text-align:center;font-size:16px}.j-side-foot{padding:16px 18px;border-top:1px solid #ffffff16;font-size:11px;color:#8fa1c1}
           .j-main{min-width:0;flex:1}.j-topbar{height:76px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 32px;gap:18px}
-          .j-top-title{font-weight:700;font-size:15px;color:#202b43}.j-top-sub{font-size:11px;color:#8792a8;margin-top:4px}
+          .j-menu-toggle{display:none;width:40px;height:40px;border:1px solid var(--line);border-radius:10px;background:#fff;color:#24324b;font-size:21px;cursor:pointer;align-items:center;justify-content:center;flex-shrink:0}.j-sidebar-backdrop{display:none}\n          .j-top-title{font-weight:700;font-size:15px;color:#202b43}.j-top-sub{font-size:11px;color:#8792a8;margin-top:4px}
           .j-top-right{display:flex;align-items:center;gap:16px}.j-live{display:flex;align-items:center;gap:7px;color:#16845a;font-size:12px;font-weight:700;background:#eaf8f1;padding:8px 11px;border-radius:20px}
           .j-live-dot{width:7px;height:7px;border-radius:50%;background:#20b879;box-shadow:0 0 0 3px #20b87922}
           .j-avatar{width:36px;height:36px;border-radius:12px;background:#eaf0ff;color:#275bd4;display:grid;place-items:center;font-weight:800}
           .j-content{padding:28px 32px;max-width:1600px;margin:0 auto}
           @media(max-width:900px){.j-sidebar{width:220px}.j-topbar{padding:0 20px}.j-content{padding:22px 20px}}
-          @media(max-width:640px){.j-shell{display:block}.j-sidebar{position:relative;width:100%;height:auto;min-height:0}.j-brand{height:66px}.j-nav{display:flex;gap:12px;padding:9px 12px;overflow-x:auto}.j-nav-group{display:flex;gap:5px;align-items:center;margin:0;flex-shrink:0}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:nowrap;padding:9px 12px;margin:0}.j-topbar{height:62px;padding:0 16px}.j-top-sub{display:none}.j-content{padding:18px 14px}}
+          @media(max-width:640px){.j-shell{display:block}.j-sidebar{position:fixed;z-index:1001;left:0;top:0;bottom:0;width:min(82vw,320px);height:100dvh;min-height:0;transform:translateX(-105%);transition:transform .24s ease;box-shadow:12px 0 35px #07142c35}.j-sidebar.j-sidebar-open{transform:translateX(0)}.j-brand{height:66px;flex-shrink:0}.j-nav{display:block;gap:0;padding:10px 12px;overflow-y:auto;overflow-x:hidden}.j-nav-group{display:block;margin:0 0 10px}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:normal;padding:11px 13px;margin:3px 0}.j-nav summary{padding:11px 13px}.j-sidebar-backdrop{display:block;position:fixed;inset:0;z-index:1000;background:#08132680;opacity:0;visibility:hidden;transition:opacity .2s ease,visibility .2s ease}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-menu-toggle{display:inline-flex}.j-topbar{height:62px;padding:0 14px;justify-content:flex-start}.j-topbar>div:first-child{min-width:0;flex:1}.j-top-sub{display:none}.j-top-right{gap:8px}.j-live{display:none}.j-content{padding:18px 14px}}
         `}</style>
       </head>
       <body>{children}<ScrollRestoration /><Scripts /></body>
@@ -118,7 +119,7 @@ export default function App() {
           <div className="j-brand-mark">J</div>
           <div><div className="j-brand-name">JupiterBD</div><div className="j-brand-sub">ISP MANAGEMENT</div></div>
         </div>
-        <nav className="j-nav">
+        <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setSidebarOpen(false); }}>
           {navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
               <div className="j-nav-label">{group.title}</div>
