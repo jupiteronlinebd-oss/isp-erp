@@ -78,6 +78,54 @@ async function testRouterApi(hostInput:string,port:number,username:string,passwo
   }catch(error){const message=error instanceof Error?error.message:"";if(/certificate|tls|handshake/i.test(message))throw new Error("TLS certificate check failed. Configure API-SSL with a trusted certificate.");if(/password|login|not permitted|permission/i.test(message))throw new Error("Router API login failed. Check the account and its permissions.");if(/timed out|abort/i.test(message))throw new Error("Connection timed out. Check the public API-SSL port and firewall.");if(/disallowed address|cannot connect|proxy request/i.test(message))throw new Error("Router address is unreachable from ERP. Use a public API-SSL address.");throw new Error("Router API connection failed. Check public IP/DNS, API-SSL port, TLS certificate, and API permissions.");}
   finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
 }
+
+async function decryptRouterPassword(value:string,secret?:string):Promise<string>{
+  const parts=value.split(".");if(parts.length!==3||parts[0]!=="v1")throw new Error("Unsupported encrypted router credential.");
+  const fromHex=(s:string)=>{if(!/^(?:[0-9a-f]{2})+$/i.test(s))throw new Error("Invalid encrypted router credential.");const out=new Uint8Array(s.length/2);for(let i=0;i<out.length;i++)out[i]=parseInt(s.slice(i*2,i*2+2),16);return out;};
+  const key=await routerCredentialKey(secret,["decrypt"]);
+  const plain=await crypto.subtle.decrypt({name:"AES-GCM",iv:fromHex(parts[1]),additionalData:new TextEncoder().encode("jupiterbd:mikrotik-api-credential:v1")},key,fromHex(parts[2]));
+  return new TextDecoder().decode(plain);
+}
+async function routerPing(host:string,port:number,username:string,password:string,timeoutSeconds:number,target:string):Promise<{online:boolean;latency_ms:number|null;packet_loss:number|null;sent:number;received:number;raw:string}>{
+  const socket=connect({hostname:host,port},{secureTransport:"on",allowHalfOpen:false});let timer:ReturnType<typeof setTimeout>|undefined;
+  try{
+    const work=async()=>{
+      const reader=new RouterSentenceReader(socket.readable.getReader());const writer=socket.writable.getWriter();
+      await routerCommand(writer,reader,["/login","=name="+username,"=password="+password]);
+      const rows=await routerCommand(writer,reader,["/ping","=address="+target,"=count=4"]);
+      const last=rows[rows.length-1]||{};const first=rows[0]||{};
+      const sent=Number(last.sent||last["sent-count"]||4);const received=Number(last.received||last["received-count"]||rows.filter(x=>x.time||x["avg-rtt"]).length);
+      const raw=JSON.stringify(rows);const rtt=String(last["avg-rtt"]||last.time||first.time||"");
+      const parsed=rtt.match(/([0-9]+(?:\.[0-9]+)?)\s*ms/i);
+      const latency=parsed?Number(parsed[1]):null;
+      const loss=Number.isFinite(Number(last["packet-loss"]))?Number(last["packet-loss"]):Math.max(0,Math.min(100,((sent-received)/Math.max(1,sent))*100));
+      return {online:received>0,latency_ms:latency,packet_loss:loss,sent,received,raw};
+    };
+    return await Promise.race([work(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Router ping timed out.")),Math.max(5,Math.min(30,timeoutSeconds))*1000);})]);
+  }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
+}
+async function handleNetworkMonitoring(request:Request,env:Env):Promise<Response>{
+  if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
+  const db=env.DB;const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
+  try{
+    const routers=await db.prepare("SELECT id,name,host,port,username,password_ciphertext,timeout_seconds,routeros_version FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY name").all<any>();
+    if(!routers.results?.length)return Response.json({success:true,mode:"unconfigured",message:"Connect a MikroTik router to start router-originated ICMP monitoring.",checked_at:new Date().toISOString(),routers:[],targets:[]},{headers:{"Cache-Control":"no-store"}});
+    const results:any[]=[];
+    for(const router of routers.results){
+      const targets=[{name:"Google",address:"8.8.8.8",kind:"internet"},{name:"Facebook",address:"157.240.1.35",kind:"internet"},{name:"YouTube",address:"142.250.0.0",kind:"internet"}];
+      const devices=await db.prepare("SELECT id,name,ip_address,type FROM network_devices WHERE ip_address IS NOT NULL AND trim(ip_address)<>'' AND lower(type) IN ('olt','router','mikrotik') ORDER BY name").all<any>();
+      for(const d of devices.results||[])targets.push({name:d.name,address:d.ip_address,kind:String(d.type||"device").toLowerCase(),device_id:d.id});
+      const password=await decryptRouterPassword(router.password_ciphertext,secret);
+      const probes=await Promise.all(targets.map(async target=>{
+        try{const p=await routerPing(router.host,router.port,router.username,password,router.timeout_seconds,target.address);return {...target,...p,source_router:router.name,source_router_id:router.id,checked_at:new Date().toISOString()};}
+        catch{return {...target,online:false,latency_ms:null,packet_loss:100,sent:4,received:0,source_router:router.name,source_router_id:router.id,checked_at:new Date().toISOString()};}
+      }));
+      results.push({id:router.id,name:router.name,host:router.host,version:router.routeros_version,targets:probes});
+    }
+    return Response.json({success:true,mode:"live",checked_at:new Date().toISOString(),routers:results,targets:results.flatMap(r=>r.targets)},{headers:{"Cache-Control":"no-store"}});
+  }catch(error){return Response.json({success:false,error:"Router-originated monitoring failed. Verify router API-SSL reachability and credentials."},{status:503,headers:{"Cache-Control":"no-store"}});}
+}
+
 async function handleMikrotikRouters(request:Request,env:Env):Promise<Response>{
   const db=env.DB;
   if(request.method==="GET"){const rows=await db.prepare("SELECT id,name,host,port,username,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,is_active FROM erp_mikrotik_routers ORDER BY name").all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
@@ -188,6 +236,7 @@ export default {
     }
 
     if (path === "/api/mikrotik/routers") return securityHeaders(await handleMikrotikRouters(request, env));
+    if (path === "/api/network-monitoring") return securityHeaders(await handleNetworkMonitoring(request, env));
 
     const response = await requestHandler(request, { cloudflare: { env, ctx } });
     return securityHeaders(response);
