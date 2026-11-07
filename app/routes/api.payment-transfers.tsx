@@ -26,6 +26,11 @@ export async function action({context,request}:ActionFunctionArgs) {
   const reason=typeof input.reason==="string"?input.reason.trim().slice(0,500):"";
   const reference=typeof input.reference==="string"?input.reference.trim().slice(0,100):"";
   if(!from||!to||from===to||!reason||!Number.isFinite(amount)||amount<=0||amount>100000000) return Response.json({success:false,error:"Provide different source/destination accounts, a valid amount and reason"},{status:400});
+  const [fromAccount,toAccount]=await Promise.all([
+    env.DB.prepare("SELECT id FROM finance_accounts WHERE account_name=? COLLATE NOCASE AND status='active'").bind(from).first(),
+    env.DB.prepare("SELECT id FROM finance_accounts WHERE account_name=? COLLATE NOCASE AND status='active'").bind(to).first()
+  ]);
+  if(!fromAccount||!toAccount) return Response.json({success:false,error:"Create both source and destination as active Finance Accounts before requesting a transfer"},{status:400});
   const requestNumber="PTR-"+new Date().getFullYear()+"-"+crypto.randomUUID().slice(0,8).toUpperCase();
   try{
     await env.DB.batch([

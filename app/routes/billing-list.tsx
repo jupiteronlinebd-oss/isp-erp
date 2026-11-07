@@ -19,7 +19,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     client:textParam(u.searchParams.get("client_type")), status:textParam(u.searchParams.get("customer_status")),
     from:textParam(u.searchParams.get("expire_from")), to:textParam(u.searchParams.get("expire_to"))
   };
-  const where:string[]=[]; const args:(string|number)[]=[];
+  const where:string[]=["c.archived_at IS NULL"]; const args:(string|number)[]=[];
   if(f.q){const p="%"+f.q+"%";where.push("(c.client_code LIKE ? OR c.username LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR c.mobile_number LIKE ? OR c.email LIKE ? OR c.fiber_code LIKE ? OR c.device_serial LIKE ? OR c.server_name LIKE ? OR p.name LIKE ? OR b.name LIKE ? OR sz.name LIKE ? OR z.name LIKE ?)");args.push(...Array(13).fill(p));}
   for(const [col,val] of [["c.server_name",f.server],["c.protocol_type",f.protocol],["c.billing_status",f.billing],["c.connection_type",f.connection],["c.client_type",f.client],["c.status",f.status]] as Array<[string,string]>) if(val){where.push(col+" = ?");args.push(val);}
   for(const [col,val] of [["z.id",f.zone],["sz.id",f.sub],["b.id",f.box],["c.package_id",f.pkg]] as Array<[string,string]>) if(val){where.push(col+" = ?");args.push(Number(val));}
@@ -38,19 +38,19 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       SUM(CASE WHEN i.status='paid' THEN 1 ELSE 0 END) paid_count,
       SUM(CASE WHEN i.status IN ('unpaid','overdue') THEN MAX(i.amount-COALESCE((SELECT SUM(py.amount) FROM payments py WHERE py.invoice_id=i.id AND py.payment_status='completed'),0),0) ELSE 0 END) due,
       SUM(CASE WHEN i.status='paid' THEN i.amount ELSE 0 END) paid
-      FROM invoices i GROUP BY i.customer_id) inv ON inv.customer_id=c.id
+      FROM invoices i WHERE i.archived_at IS NULL GROUP BY i.customer_id) inv ON inv.customer_id=c.id
     LEFT JOIN (SELECT customer_id,SUM(amount) received,MAX(payment_date) last_payment FROM payments WHERE payment_status='completed' GROUP BY customer_id) pay ON pay.customer_id=c.id`;
   const count=await db.prepare(`SELECT COUNT(*) total ${joins} ${w}`).bind(...args).first<{total:number}>();
   const total=Number(count?.total||0), pages=Math.max(1,Math.ceil(total/limit)), current=Math.min(page,pages);
   const rows=await db.prepare(`SELECT c.id,c.client_code,c.username,c.name,c.phone,c.mobile_number,c.status,c.billing_status,c.server_name,c.protocol_type,c.connection_type,c.client_type,c.assigned_to,c.expire_date,c.monthly_bill,p.name package_name,p.speed_mbps,b.name box_name,sz.name sub_zone_name,z.name zone_name,COALESCE(inv.due,0) due,COALESCE(pay.received,0) received,pay.last_payment
     ${joins} ${w} ORDER BY c.created_at DESC,c.id DESC LIMIT ? OFFSET ?`).bind(...args,limit,(current-1)*limit).all();
   const summary=await db.prepare(`SELECT
-    (SELECT COUNT(*) FROM customers WHERE status='active') active,
-    (SELECT COUNT(*) FROM invoices WHERE status='paid') paid_count,
-    (SELECT COUNT(*) FROM invoices WHERE status IN ('unpaid','overdue')) due_count,
+    (SELECT COUNT(*) FROM customers WHERE archived_at IS NULL AND status='active') active,
+    (SELECT COUNT(*) FROM invoices WHERE archived_at IS NULL AND status='paid') paid_count,
+    (SELECT COUNT(*) FROM invoices WHERE archived_at IS NULL AND status IN ('unpaid','overdue')) due_count,
     (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed') received,
-    (SELECT COALESCE(SUM(MAX(i.amount-COALESCE((SELECT SUM(py.amount) FROM payments py WHERE py.invoice_id=i.id AND py.payment_status='completed'),0),0)),0) FROM invoices i WHERE i.status IN ('unpaid','overdue')) due,
-    (SELECT COALESCE(SUM(monthly_bill),0) FROM customers WHERE status='active') monthly`).first();
+    (SELECT COALESCE(SUM(MAX(i.amount-COALESCE((SELECT SUM(py.amount) FROM payments py WHERE py.invoice_id=i.id AND py.payment_status='completed'),0),0)),0) FROM invoices i WHERE i.archived_at IS NULL AND i.status IN ('unpaid','overdue')) due,
+    (SELECT COALESCE(SUM(monthly_bill),0) FROM customers WHERE archived_at IS NULL AND status='active') monthly`).first();
   const [servers,protocols,zones,subs,boxes,packages,billings,connections,clients,staff]=await Promise.all([
     db.prepare("SELECT DISTINCT server_name value FROM customers WHERE server_name IS NOT NULL AND trim(server_name)<>'' ORDER BY value").all(),
     db.prepare("SELECT DISTINCT protocol_type value FROM customers WHERE protocol_type IS NOT NULL AND trim(protocol_type)<>'' ORDER BY value").all(),
