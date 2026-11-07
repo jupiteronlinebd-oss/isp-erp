@@ -1,16 +1,39 @@
 # Customer Portal authentication and NID privacy
 
-## Implemented foundation (feature branch)
+## Customer Portal authentication
 
-- Client sign-in uses the unique Customer Code and a password; PPPoE username is not used as the account identifier.
-- Customer credentials are stored separately in `customer_portal_auth`; the legacy `portal_password` column is not read.
-- Passwords use the existing PBKDF2-HMAC-SHA-256 password utility with a random per-password salt.
-- Client sessions use a separate opaque KV token and a dedicated HttpOnly, Secure, SameSite=Strict cookie. Staff sessions and client sessions are not interchangeable.
-- Client sessions expire after eight hours and are checked against the active customer and enabled portal-credential record on every protected request.
-- Login attempts are throttled by hashed IP and Customer Code.
-- Password reset invalidates the customer's existing portal sessions.
-- Only staff with `customers.portal.manage` can provision/reset a customer's portal password. The migration grants this permission initially only to Admin and Super Admin; additional roles must be explicitly granted it.
-- The client portal currently shows only the authenticated account name and Customer Code.
+- Client signs in with unique Customer Code + password. PPPoE username is not used as a portal identity.
+- Password hashes are stored separately in `customer_portal_auth` using the existing PBKDF2-HMAC-SHA-256 helper and per-password random salt.
+- Client sessions use opaque KV tokens and a separate HttpOnly, Secure, SameSite=Strict cookie. Staff and client sessions are not interchangeable.
+- Client sessions expire after eight hours and are checked against the active customer and enabled portal credential on every protected request.
+- Login and NID re-verification attempts are throttled.
+- Password reset revokes all sessions for that customer.
+- Staff portal credential provisioning requires `customers.portal.manage`, initially granted only to Admin and Super Admin.
+- NID is never exposed from a client-supplied customer ID. The client NID endpoint derives the customer ID only from the authenticated client session.
+
+## NID encryption and access rules
+
+- New NID numbers are encrypted with AES-256-GCM before database insertion; the plaintext `nid_number` field is left NULL for new records.
+- Existing NID values are backfilled by `scripts/migrate-customer-nid-encryption.mjs`, which writes authenticated ciphertext and clears plaintext only after encryption.
+- Ciphertext format is versioned (`v1`) and uses a fresh random 96-bit IV per value plus fixed AAD.
+- The encryption key is a 32-byte random key encoded as 64 hex characters. Never commit it or put it in source code.
+- Client portal displays a masked NID by default. Full NID requires re-entering the current portal password; repeated verification attempts are rate-limited and each full reveal is audited in `customer_nid_access_logs`.
+- Staff NID viewing and NID document downloads require `customers.nid.view`, initially granted only to Admin and Super Admin. Other staff see a masked NID in the profile.
+- The NID endpoint accepts no customer ID parameter, so changing a URL or request body cannot switch the account whose NID is read.
+- Responses use `Cache-Control: no-store`.
+
+## Required deployment setup — do not skip
+
+Before merging/deploying the NID encryption migration:
+
+1. Take a fresh D1 backup and verify that it can be restored. Do not rely only on the automatic migration.
+2. Generate a strong key locally: `openssl rand -hex 32`. Keep the output private.
+3. Add the exact same value as a GitHub Actions repository secret named `NID_ENCRYPTION_KEY`. The deployment workflow uses it to encrypt existing production NID values.
+4. Add the same value as a Cloudflare Worker secret named `NID_ENCRYPTION_KEY` for the `isp-erp` Worker (Worker Settings → Variables and Secrets → Add secret). This is what the running application uses to encrypt/decrypt NID.
+5. Do not merge until both secrets are set and the backup is verified. If the GitHub secret is missing or malformed, the backfill step fails before Worker deployment. If the Worker secret is missing, NID reads/writes fail closed.
+6. After deployment, verify that the migration reports zero non-empty plaintext NID values, test a new customer NID, test masked and full client view, and test a second customer's ID tampering attempt. Keep the backup until all checks pass.
+
+Do not rotate `NID_ENCRYPTION_KEY` without first re-encrypting every stored NID with a planned key-rotation migration. Losing the key makes encrypted NID values unrecoverable.
 
 ## Provision a customer portal password
 
@@ -20,17 +43,8 @@ After migration 0019 is applied, an authorized staff session can POST JSON to `/
 { "customerId": 123, "password": "use-a-unique-password-at-least-12-chars" }
 ```
 
-Do not send passwords through chat, email, or an untrusted channel. Deliver the initial password to the verified customer using an approved secure process and require a customer password-change flow before broad rollout.
+Do not send passwords through chat, email, or an untrusted channel. Deliver the initial password to the verified customer using an approved secure process.
 
-## NID remains disabled for clients
+## Release status
 
-Do not add a client NID endpoint or display NID in the client portal yet. The existing customer record contains a plain-text `nid_number` field, and the uploaded NID image is stored in the private customer-document bucket. Before client NID access is enabled:
-
-1. Design and apply a dedicated encryption-at-rest migration for existing and new NID values, using a Cloudflare Worker secret for the encryption key and authenticated encryption (AES-GCM).
-2. Verify and retain a tested backup before migrating existing NID values; never overwrite or discard source values until verification succeeds.
-3. Keep the existing staff-only document endpoint protected and add an explicit staff permission plus audit logging for NID viewing.
-4. Add a client NID endpoint that derives customer ID only from the verified client session. It must not accept a customer ID from URL, query string, or request body.
-5. Return only the authenticated customer's NID; default to masked output and require recent re-authentication before revealing the full value.
-6. Test cross-account access attempts, guessed IDs, API parameter tampering, disabled accounts, session expiry, password reset, and cache behavior.
-
-The portal authentication work is not a production security certification. Run the CI build and review the deployment/migration result before merging or deploying.
+This branch contains the authentication and NID privacy implementation. It is not production-ready until the CI build passes, the D1 backup is verified, both NID encryption secrets are configured, and the deployment verification tests are completed. Do not expose NID in any other client-facing endpoint.
