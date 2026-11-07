@@ -61,9 +61,6 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if ((latitude === null) !== (longitude === null)) return { error: "Select both latitude and longitude on the map." };
   if (!input.name || !input.phone || !input.client_code) return { error: "Customer name, phone and Customer Code are required." };
   if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
-  if (input.username && input.client_code.trim().toLowerCase() === input.username.trim().toLowerCase()) {
-    return { error: "Customer Code and PPPoE Username must be different." };
-  }
   for (const key of ["connection_date","expire_date","date_of_birth","purchase_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replaceAll("_"," ") + "." };
   if (input.billing_start_month && !/^\d{4}-\d{2}$/.test(input.billing_start_month)) return { error: "Invalid billing start month." };
   if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
