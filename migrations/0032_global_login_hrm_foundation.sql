@@ -79,3 +79,15 @@ INSERT OR IGNORE INTO role_permissions(role_id,permission_id,allowed)
 SELECT r.id,p.id,1 FROM roles r JOIN permissions p
  ON p.permission_key IN ('hrm.devices.view','hrm.devices.manage','hrm.payroll.view','hrm.payroll.generate')
 WHERE r.role_key IN ('admin','super_admin');
+
+ALTER TABLE payroll ADD COLUMN approved_by INTEGER REFERENCES staff(id) ON DELETE SET NULL;
+ALTER TABLE payroll ADD COLUMN approved_at TEXT;
+INSERT OR IGNORE INTO permissions(permission_key,module,action,description) VALUES
+ ('hrm.attendance.self','hrm','attendance_self','Record and view own GPS-verified attendance'),
+ ('hrm.payroll.approve','hrm','payroll_approve','Approve generated payroll drafts');
+INSERT OR IGNORE INTO role_permissions(role_id,permission_id,allowed)
+SELECT r.id,p.id,1 FROM roles r JOIN permissions p ON p.permission_key IN ('hrm.attendance.self')
+WHERE r.role_key IN ('manager','hr_manager','accounts','billing_staff','support_staff','network_engineer','viewer');
+INSERT OR IGNORE INTO role_permissions(role_id,permission_id,allowed)
+SELECT r.id,p.id,1 FROM roles r JOIN permissions p ON p.permission_key IN ('hrm.payroll.view','hrm.payroll.generate','hrm.payroll.approve','hrm.devices.view','hrm.devices.manage')
+WHERE r.role_key IN ('hr_manager');
