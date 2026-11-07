@@ -36,6 +36,8 @@ export default [
   route("client", "routes/client-portal.tsx"),
   route("client/jos-ai", "routes/client-jos-ai.tsx"),
   route("api/client/login", "routes/api.client.login.tsx"),
+  route("api/hrm/devices", "routes/api.hrm.devices.tsx"),
+  route("api/hrm/payroll", "routes/api.hrm.payroll.tsx"),
   route("api/client/logout", "routes/api.client.logout.tsx"),
   route("api/client/me", "routes/api.client.me.tsx"),
   route("api/client/nid", "routes/api.client.nid.tsx"),
