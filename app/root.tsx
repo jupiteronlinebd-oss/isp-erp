@@ -1,7 +1,7 @@
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useLocation } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getDashboardStats } from "./lib/db";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export const meta: MetaFunction = () => [
   { title: "JupiterBD | ISP Management" },
@@ -46,8 +46,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-live-dot{width:7px;height:7px;border-radius:50%;background:#20b879;box-shadow:0 0 0 3px #20b87922}
           .j-avatar{width:36px;height:36px;border-radius:12px;background:#eaf0ff;color:#275bd4;display:grid;place-items:center;font-weight:800}
           .j-content{padding:28px 32px;max-width:1600px;margin:0 auto}
-          @media(max-width:900px){.j-sidebar{width:220px}.j-topbar{padding:0 20px}.j-content{padding:22px 20px}}
-          @media(max-width:640px){.j-shell{display:block}.j-sidebar{position:fixed;z-index:1001;left:0;top:0;bottom:0;width:min(82vw,320px);height:100dvh;min-height:0;transform:translateX(-105%);transition:transform .24s ease;box-shadow:12px 0 35px #07142c35}.j-sidebar.j-sidebar-open{transform:translateX(0)}.j-brand{height:66px;flex-shrink:0}.j-nav{display:block;gap:0;padding:10px 12px;overflow-y:auto;overflow-x:hidden}.j-nav-group{display:block;margin:0 0 10px}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:normal;padding:11px 13px;margin:3px 0}.j-nav summary{padding:11px 13px}.j-sidebar-backdrop{display:block;position:fixed;inset:0;z-index:1000;background:#08132680;opacity:0;visibility:hidden;transition:opacity .2s ease,visibility .2s ease}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-menu-toggle{display:inline-flex}.j-topbar{height:62px;padding:0 14px;justify-content:flex-start}.j-topbar>div:first-child{min-width:0;flex:1}.j-top-sub{display:none}.j-top-right{gap:8px}.j-live{display:none}.j-content{padding:18px 14px}}
+          @media(max-width:900px){.j-shell{display:block}.j-sidebar{position:fixed;z-index:1001;left:0;top:0;bottom:0;width:min(82vw,320px);height:100dvh;min-height:0;transform:translateX(-105%);transition:transform .24s ease;box-shadow:12px 0 35px #07142c35}.j-sidebar.j-sidebar-open{transform:translateX(0)}.j-brand{height:66px;flex-shrink:0}.j-nav{display:block;gap:0;padding:10px 12px;overflow-y:auto;overflow-x:hidden}.j-nav-group{display:block;margin:0 0 10px}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:normal;padding:11px 13px;margin:3px 0}.j-nav summary{padding:11px 13px}.j-sidebar-backdrop{display:block;position:fixed;inset:0;z-index:1000;background:#08132680;opacity:0;visibility:hidden;transition:opacity .2s ease,visibility .2s ease}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-menu-toggle{display:inline-flex}.j-topbar{height:62px;padding:0 14px;justify-content:flex-start}.j-topbar>div:first-child{min-width:0;flex:1}.j-top-sub{display:none}.j-top-right{gap:8px}.j-live{display:none}.j-content{padding:18px 14px}}@media(min-width:901px){.j-sidebar{transform:none!important}.j-sidebar-backdrop{display:none!important}}
         `}</style>
       </head>
       <body>{children}<ScrollRestoration /><Scripts /></body>
@@ -141,7 +140,7 @@ export default function App() {
       <section className="j-main">
         <header className="j-topbar">
           <div><div className="j-top-title">ISP Control Center</div><div className="j-top-sub">Manage your network and subscribers</div></div>
-          <div className="j-top-right"><div className="j-live"><span className="j-live-dot"></span> System Workspace</div><div className="j-avatar">JB</div>{useLocation().pathname !== "/login" && <form action="/api/logout" method="post" style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}}>Logout</button></form>}</div>
+          <div className="j-top-right"><div className="j-live"><span className="j-live-dot"></span> System Workspace</div><div className="j-avatar">JB</div>{location.pathname !== "/login" && <form action="/api/logout" method="post" style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}}>Logout</button></form>}</div>
         </header>
         <main className="j-content"><Outlet context={{ stats }} /></main>
       </section>
