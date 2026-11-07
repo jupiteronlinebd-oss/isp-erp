@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import { useState } from "react";
 import { useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
@@ -26,7 +27,8 @@ function permissionForLevel(action:string,level:AccessLevel) {
 }
 
 export default function StaffPermissionsPage() {
-  const {roles,staff,permissions}=useLoaderData<typeof loader>();
+    const { t } = useUiLanguage();
+const {roles,staff,permissions}=useLoaderData<typeof loader>();
   const [staffId,setStaffId]=useState("");
   const [staffRole,setStaffRole]=useState("billing_staff");
   const [roleKey,setRoleKey]=useState("billing_staff");
@@ -65,22 +67,22 @@ export default function StaffPermissionsPage() {
   const groups=new Map<string,any[]>();
   for(const p of selected){if(!groups.has(p.module))groups.set(p.module,[]);groups.get(p.module)!.push(p);}
   return <main style={{maxWidth:1150,margin:"0 auto",color:"#1e293b"}}>
-    <header style={{marginBottom:20}}><div style={{fontSize:12,color:"#64748b"}}>JupiterBD ERP / Security</div><h1 style={{fontSize:25,margin:"6px 0"}}>Staff Roles & Permissions</h1><p style={{color:"#64748b",margin:0}}>Control staff access by role and module with Read, Write and Full access levels.</p></header>
+    <header style={{marginBottom:20}}><div style={{fontSize:12,color:"#64748b"}}>JupiterBD ERP / Security</div><h1 style={{fontSize:25,margin:"6px 0"}}>{t("Staff Roles & Permissions")}</h1><p style={{color:"#64748b",margin:0}}>Control staff access by role and module with Read, Write and Full access levels.</p></header>
     {notice&&<p role="status" style={{padding:12,background:"#ecfdf5",color:"#047857",borderRadius:8}}>{notice}</p>}
     {error&&<p role="alert" style={{padding:12,background:"#fef2f2",color:"#b91c1c",borderRadius:8}}>{error}</p>}
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18,marginBottom:16}}>
-      <h2 style={{fontSize:17,marginTop:0}}>Assign staff role</h2>
+      <h2 style={{fontSize:17,marginTop:0}}>{t("Assign staff role")}</h2>
       <p style={{fontSize:12,color:"#64748b"}}>A staff member receives the permissions attached to the selected role. Built-in administrator access is protected.</p>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(190px,1fr))",gap:10}}>
-        <label style={{display:"grid",gap:6,fontSize:12}}>Staff member<select value={staffId} onChange={e=>setStaffId(e.target.value)} style={control}><option value="">Select staff</option>{(staff as any[]).map(s=><option key={s.id} value={s.id}>{s.name} · {s.email} {s.is_active? "":"(inactive)"}</option>)}</select></label>
-        <label style={{display:"grid",gap:6,fontSize:12}}>Role<select value={staffRole} onChange={e=>setStaffRole(e.target.value)} style={control}>{(roles as any[]).map(r=><option key={r.role_key} value={r.role_key}>{r.role_name}</option>)}</select></label>
+        <label style={{display:"grid",gap:6,fontSize:12}}>{t("Staff member")}<select value={staffId} onChange={e=>setStaffId(e.target.value)} style={control}><option value="">{t("Select staff")}</option>{(staff as any[]).map(s=><option key={s.id} value={s.id}>{s.name} · {s.email} {s.is_active? "":"(inactive)"}</option>)}</select></label>
+        <label style={{display:"grid",gap:6,fontSize:12}}>{t("Role")}<select value={staffRole} onChange={e=>setStaffRole(e.target.value)} style={control}>{(roles as any[]).map(r=><option key={r.role_key} value={r.role_key}>{r.role_name}</option>)}</select></label>
         <button disabled={!staffId||!!saving} onClick={()=>post("/api/staff/roles",{staff_id:Number(staffId),role_key:staffRole})} style={primary}>{saving==="/api/staff/roles"?"Saving…":"Assign Role"}</button>
       </div>
-      <div style={{overflowX:"auto",marginTop:15}}><table style={table}><thead><tr><th style={th}>Staff</th><th style={th}>Current Role</th><th style={th}>Status</th></tr></thead><tbody>{(staff as any[]).map(s=><tr key={s.id}><td style={td}>{s.name}<div style={{fontSize:11,color:"#64748b"}}>{s.email}</div></td><td style={td}>{s.role==="admin"?"Admin":s.role==="super_admin"?"Super Admin":s.assigned_roles||"Not assigned"}</td><td style={td}>{s.is_active?"Active":"Inactive"}</td></tr>)}</tbody></table></div>
+      <div style={{overflowX:"auto",marginTop:15}}><table style={table}><thead><tr><th style={th}>{t("Staff")}</th><th style={th}>{t("Current Role")}</th><th style={th}>{t("Status")}</th></tr></thead><tbody>{(staff as any[]).map(s=><tr key={s.id}><td style={td}>{s.name}<div style={{fontSize:11,color:"#64748b"}}>{s.email}</div></td><td style={td}>{s.role==="admin"?"Admin":s.role==="super_admin"?"Super Admin":s.assigned_roles||"Not assigned"}</td><td style={td}>{s.is_active?"Active":"Inactive"}</td></tr>)}</tbody></table></div>
     </section>
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}>
-      <h2 style={{fontSize:17,marginTop:0}}>Role permission matrix</h2>
-      <label style={{display:"grid",gap:6,maxWidth:320,fontSize:12}}>Choose role<select value={roleKey} onChange={e=>{setRoleKey(e.target.value);setOverrides({});setLevels({});}} style={control}>{(roles as any[]).map(r=><option key={r.role_key} value={r.role_key}>{r.role_name}</option>)}</select></label>
+      <h2 style={{fontSize:17,marginTop:0}}>{t("Role permission matrix")}</h2>
+      <label style={{display:"grid",gap:6,maxWidth:320,fontSize:12}}>{t("Choose role")}<select value={roleKey} onChange={e=>{setRoleKey(e.target.value);setOverrides({});setLevels({});}} style={control}>{(roles as any[]).map(r=><option key={r.role_key} value={r.role_key}>{r.role_name}</option>)}</select></label>
       <div style={{display:"flex",flexWrap:"wrap",gap:12,margin:"14px 0",fontSize:12,color:"#475569"}}><span><b>Read:</b> View records only</span><span><b>Write:</b> Read + Create + Update</span><span><b>Full:</b> All module actions, including delete/approval</span></div>
       <p style={{fontSize:12,color:"#64748b"}}>Choose an access level for each module and press Apply. You can still customize individual permissions below. Full access should be limited to trusted roles.</p>
       {[...groups.entries()].map(([module,items])=><div key={module} style={{marginTop:16,border:"1px solid #e2e8f0",borderRadius:9,padding:"12px 14px"}}>
@@ -88,7 +90,7 @@ export default function StaffPermissionsPage() {
           <h3 style={{fontSize:14,textTransform:"capitalize",margin:0}}>{module}</h3>
           <div style={{display:"flex",gap:7,alignItems:"center",flexWrap:"wrap"}}>
             <select aria-label={module+" access level"} value={levels[module]||"custom"} onChange={e=>setLevels(o=>({...o,[module]:e.target.value as AccessLevel}))} style={{...control,width:"auto",minWidth:112,padding:7}}>
-              <option value="custom">Custom</option><option value="none">No Access</option><option value="read">Read</option><option value="write">Write</option><option value="full">Full</option>
+              <option value="custom">{t("Custom")}</option><option value="none">{t("No Access")}</option><option value="read">{t("Read")}</option><option value="write">{t("Write")}</option><option value="full">{t("Full")}</option>
             </select>
             <button disabled={!levels[module]||levels[module]==="custom"||!!saving} onClick={()=>applyLevel(module,levels[module])} style={smallButton}>{saving==="level:"+module?"Applying…":"Apply"}</button>
           </div>
