@@ -28,9 +28,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
 const inputStyle: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"border-box",padding:"11px 13px",border:"1px solid #d8dce1",borderRadius:22,background:"#f8f8f8",fontSize:13,color:"#263548",minHeight:42,outlineColor:"#21465e" };
 const labelStyle: React.CSSProperties = { display:"grid",gap:6,fontSize:10,color:"#84909a",fontWeight:500,minWidth:0,textTransform:"uppercase",letterSpacing:".15px" };
-function Field({label,name,type="text",required=false,placeholder="",children}:any) {
+function Field({label,name,type="text",required=false,placeholder="",multiline=false,children}:any) {
   return <label style={labelStyle}>{label}{required&&<span style={{color:"#dc2626",display:"inline"}}> *</span>}
-    {children || <input name={name} type={type} required={required} placeholder={placeholder} style={inputStyle}/>}
+    {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={3} style={{...inputStyle,borderRadius:12,resize:"vertical",minHeight:76}}/> : <input name={name} type={type} required={required} placeholder={placeholder} style={inputStyle}/>)}
   </label>;
 }
 function Section({title,subtitle,children}:any) {
@@ -67,7 +67,7 @@ export default function NewCustomerPage() {
       <Section title="Personal Information" subtitle="Fill in customer identity details">
         <Field label="Customer Name" name="name" required/>
         <Field label="Occupation" name="occupation"/>
-        <Field label="Special Note" name="special_note"/>
+        <Field label="Remarks / Special Note" name="special_note" multiline/>
         <Field label="National ID Number" name="nid_number"/>
         <Field label="Registration Form No." name="registration_form_no"/>
         <Field label="Gender" name="gender"><select name="gender" style={inputStyle}><option value="">Select</option><option value="male">Male</option><option value="female">Female</option><option value="other">Other</option></select></Field>
@@ -88,8 +88,8 @@ export default function NewCustomerPage() {
         <Field label="Facebook URL" name="facebook_url"/>
         <Field label="LinkedIn URL" name="linkedin_url"/>
         <Field label="Twitter URL" name="twitter_url"/>
-        <Field label="Present Address" name="present_address"/>
-        <Field label="Permanent Address" name="permanent_address"/>
+        <Field label="Present Address" name="present_address" multiline/>
+        <Field label="Permanent Address" name="permanent_address" multiline/>
       </Section>
       <Section title="Network & Product Information" subtitle="Assign the customer to the physical network">
         <Field label="Server" name="server_name"/>
