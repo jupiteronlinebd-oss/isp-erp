@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 
+type Account={id:number;account_name:string;account_type:string;balance:number};
 type Transfer={id:number;request_number:string;from_account:string;to_account:string;amount:number;currency:string;reference:string|null;reason:string;status:string;created_at:string;requested_by:number;approved_by:number|null};
 export default function PaymentTransfersPage(){
- const [rows,setRows]=useState<Transfer[]>([]);const [loading,setLoading]=useState(true);const [saving,setSaving]=useState(false);const [error,setError]=useState("");const [notice,setNotice]=useState("");
+ const [rows,setRows]=useState<Transfer[]>([]);const [accounts,setAccounts]=useState<Account[]>([]);const [loading,setLoading]=useState(true);const [saving,setSaving]=useState(false);const [error,setError]=useState("");const [notice,setNotice]=useState("");
  const [from,setFrom]=useState("");const [to,setTo]=useState("");const [amount,setAmount]=useState("");const [reference,setReference]=useState("");const [reason,setReason]=useState("");
  async function load(){setLoading(true);try{const r=await fetch("/api/payment-transfers",{credentials:"same-origin",cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Transfer list unavailable");setRows(j.data||[]);}catch(e){setError(e instanceof Error?e.message:"Could not load transfers");}finally{setLoading(false);}}
- useEffect(()=>{void load();},[]);
+ useEffect(()=>{void load();void fetch("/api/finance-accounts",{credentials:"same-origin",cache:"no-store"}).then(r=>r.ok?r.json():null).then(j=>{if(j?.success)setAccounts(j.data||[])}).catch(()=>{});},[]);
  async function submit(e:React.FormEvent){e.preventDefault();setSaving(true);setError("");setNotice("");try{const r=await fetch("/api/payment-transfers",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({from_account:from,to_account:to,amount:Number(amount),reference,reason})});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Transfer request failed");setNotice(j.message||("Request "+j.request_number+" submitted"));setFrom("");setTo("");setAmount("");setReference("");setReason("");await load();}catch(e){setError(e instanceof Error?e.message:"Could not submit transfer");}finally{setSaving(false);}}
  const money=(v:number)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
  const field:React.CSSProperties={width:"100%",padding:10,border:"1px solid #cbd5e1",borderRadius:8,background:"#fff",marginTop:5};
@@ -13,10 +14,10 @@ export default function PaymentTransfersPage(){
   <header style={{marginBottom:18}}><div style={{fontSize:12,color:"#64748b"}}>Finance / Controls</div><h1 style={{fontSize:25,margin:"5px 0"}}>Payment Account Transfers</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>Submit inter-account transfer requests. Every request requires a different authorized approver.</p></header>
   {notice&&<p role="status" style={{background:"#ecfdf5",color:"#047857",padding:11,borderRadius:8}}>{notice}</p>}{error&&<p role="alert" style={{background:"#fef2f2",color:"#b91c1c",padding:11,borderRadius:8}}>{error}</p>}
   <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18,marginBottom:16}}>
-   <h2 style={{fontSize:17,margin:"0 0 12px"}}>New transfer request</h2>
+   <h2 style={{fontSize:17,margin:"0 0 12px"}}>New transfer request</h2><p style={{fontSize:12,color:"#64748b"}}>Only registered active Finance Accounts are accepted. Add/manage accounts from Finance Ledger & Archive Controls first.</p><datalist id="finance-account-options">{accounts.map(a=><option key={a.id} value={a.account_name}/>)}</datalist>
    <form onSubmit={submit} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(190px,1fr))",gap:12}}>
-    <label style={{fontSize:12,fontWeight:700}}>From account<input required maxLength={100} value={from} onChange={e=>setFrom(e.target.value)} placeholder="e.g. Cash" style={field}/></label>
-    <label style={{fontSize:12,fontWeight:700}}>To account<input required maxLength={100} value={to} onChange={e=>setTo(e.target.value)} placeholder="e.g. Bank" style={field}/></label>
+    <label style={{fontSize:12,fontWeight:700}}>From account<input required maxLength={100} value={from} onChange={e=>setFrom(e.target.value)} placeholder="Choose registered account" list="finance-account-options" style={field}/></label>
+    <label style={{fontSize:12,fontWeight:700}}>To account<input required maxLength={100} value={to} onChange={e=>setTo(e.target.value)} placeholder="Choose registered account" list="finance-account-options" style={field}/></label>
     <label style={{fontSize:12,fontWeight:700}}>Amount (BDT)<input required type="number" min="0.01" max="100000000" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} style={field}/></label>
     <label style={{fontSize:12,fontWeight:700}}>Reference (optional)<input maxLength={100} value={reference} onChange={e=>setReference(e.target.value)} style={field}/></label>
     <label style={{fontSize:12,fontWeight:700,gridColumn:"1/-1"}}>Reason<textarea required maxLength={500} rows={2} value={reason} onChange={e=>setReason(e.target.value)} style={field}/></label>
