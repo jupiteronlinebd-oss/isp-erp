@@ -1,10 +1,12 @@
 import { Link, useLoaderData, useSearchParams } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
+import { decryptNid } from "../lib/nid-encryption.server";
 
 export async function loader({ context, params }: LoaderFunctionArgs) {
  const id=Number(params.customerId);
  if(!Number.isSafeInteger(id)||id<=0) throw new Response("Customer not found",{status:404});
- const db=(context.cloudflare.env as Env).DB;
+ const env=context.cloudflare.env as Env & { NID_ENCRYPTION_KEY?: string };
+ const db=env.DB;
  const customer=await db.prepare(`
  SELECT c.*,p.name AS package_name,p.speed_mbps,b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name
  FROM customers c LEFT JOIN packages p ON p.id=c.package_id
@@ -12,6 +14,10 @@ export async function loader({ context, params }: LoaderFunctionArgs) {
  LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone'
  LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE c.id=?`).bind(id).first<any>();
  if(!customer) throw new Response("Customer not found",{status:404});
+ if(customer.nid_number_ciphertext){
+  try { customer.nid_number=await decryptNid(String(customer.nid_number_ciphertext),env.NID_ENCRYPTION_KEY); }
+  catch { customer.nid_number="[Encrypted NID unavailable: check NID_ENCRYPTION_KEY]"; }
+ }
  const [invoices,payments,tickets,usage,sessions,audit,messages]=await Promise.all([
  db.prepare("SELECT id,invoice_number,amount,status,issue_date,due_date,paid_date FROM invoices WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all(),
  db.prepare("SELECT id,invoice_id,amount,payment_method,transaction_id,payment_date FROM payments WHERE customer_id=? ORDER BY payment_date DESC,id DESC LIMIT 50").bind(id).all(),
