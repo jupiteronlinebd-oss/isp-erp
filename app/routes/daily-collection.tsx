@@ -49,7 +49,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   ORDER BY i.due_date ASC,i.id DESC LIMIT 500
  `).all();
  const {results:staff}=await db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300").all();
- const {results:unmatched}=await db.prepare("SELECT u.id,u.receipt_number,u.entered_customer_code,u.payer_name,u.payer_phone,u.amount,u.payment_method,u.reference,u.payment_status,u.created_at,s.name received_by_name FROM unmatched_payments u LEFT JOIN staff s ON s.id=u.received_by ORDER BY u.created_at DESC LIMIT 100").all();
+ const {results:unmatched}=await db.prepare("SELECT u.id,u.receipt_number,u.entered_customer_code,u.payer_name,u.payer_phone,u.amount,u.payment_method,u.reference,u.payment_status,u.created_at,s.name received_by_name FROM unmatched_payments u LEFT JOIN staff s ON s.id=u.received_by WHERE u.payment_status='unmatched' ORDER BY u.created_at DESC LIMIT 100").all();
  return {payments,invoices,staff,unmatched,summary,due,total,page:current,pages,from,to,method,status,receivedBy,approvedBy,q};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
