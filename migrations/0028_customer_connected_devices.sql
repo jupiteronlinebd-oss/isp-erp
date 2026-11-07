@@ -101,3 +101,18 @@ BEGIN
        'olt_name',NEW.olt_name,'pon_port_id',NEW.pon_port_id,'pon_name',NEW.pon_name,
        'source',NEW.source,'status',NEW.status), NEW.source);
 END;
+
+-- Separate idempotency ledger for subscriber device telemetry. The existing
+-- network_ingest_events event_type CHECK remains unchanged for compatibility.
+CREATE TABLE IF NOT EXISTS network_ingest_subscriber_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  router_id INTEGER NOT NULL,
+  event_id TEXT NOT NULL,
+  customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+  mac_address TEXT NOT NULL,
+  source_timestamp TEXT NOT NULL,
+  received_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(router_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS idx_network_ingest_subscriber_events_customer
+  ON network_ingest_subscriber_events(customer_id, received_at DESC);
