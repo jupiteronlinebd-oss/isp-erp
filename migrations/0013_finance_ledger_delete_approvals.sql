@@ -50,3 +50,6 @@ SELECT r.id,p.id,1 FROM roles r JOIN permissions p ON
  (r.role_key='accounts' AND p.permission_key IN ('payments.ledger.view')) OR
  (r.role_key='manager' AND p.permission_key IN ('records.delete.approve','payments.ledger.view')) OR
  (r.role_key='billing_staff' AND p.permission_key IN ('records.delete.request'));
+
+ALTER TABLE customers ADD COLUMN archived_at TEXT;
+ALTER TABLE invoices ADD COLUMN archived_at TEXT;
