@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import React, { useEffect, useRef, useState } from "react";
 import { decryptPppoeSecret, encryptPppoeSecret } from "../lib/pppoe-secret.server";
 import { encryptNid } from "../lib/nid-encryption.server";
@@ -331,6 +332,7 @@ function SelectField({label,name,value,children}:any) {
   return <label style={field}>{label}<select name={name} defaultValue={value??""} style={control}>{children}</select></label>;
 }
 export default function EditCustomerPage() {
+  const { t } = useUiLanguage();
   const {customer:c,packages,boxes,zones,subZones,selectedZoneId,selectedSubZoneId,canRevealSecret}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
@@ -340,7 +342,7 @@ export default function EditCustomerPage() {
   return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 30px",color:"#243448"}}>
     <style>{".edit-grid>*{min-width:0}@media(max-width:700px){.edit-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}@media(max-width:430px){.edit-grid{grid-template-columns:1fr!important}}"}</style>
     <Link to={"/customers/"+c.id} style={{color:"#2563eb",fontSize:13}}>← Back to Profile</Link>
-    <h1 style={{fontSize:23,margin:"12px 0 4px"}}>Edit Customer</h1>
+    <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1>
     <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>New Customer-এর মতো Personal, Contact, Network ও Service Information এখানে সম্পাদনা করা যাবে। Balance, payment history ও invoice amount এই ফর্মে পরিবর্তন করা যাবে না।</p>
     {canRevealSecret && <section style={{background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:9,padding:12,marginBottom:14}}><strong style={{fontSize:13}}>Existing PPPoE Secret (Admin only)</strong><p style={{fontSize:12,color:"#7c2d12"}}>Reveal access is recorded in the audit log. Do not share this password.</p><Form method="post"><input type="hidden" name="intent" value="reveal-secret"/><button type="submit" style={{padding:"8px 12px",border:0,borderRadius:7,background:"#9a3412",color:"#fff",fontWeight:700}}>Reveal Existing Password</button></Form>{result?.revealedSecret && <p style={{marginTop:10,fontFamily:"monospace",overflowWrap:"anywhere"}}>{result.revealedSecret}</p>}{result?.error && <p role="alert" style={{color:"#b91c1c",fontSize:12}}>{result.error}</p>}</section>}
     <Form method="post" encType="multipart/form-data" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:14,display:"grid",gap:12}}>
@@ -377,9 +379,9 @@ export default function EditCustomerPage() {
       <Section title="Network & Product Information">
         <Input label="Server" name="server_name" value={c.server_name}/>
         <SelectField label="Protocol Type" name="protocol_type" value={c.protocol_type}><option value="">Select</option><option>PPPoE</option><option>Hotspot</option><option>Static IP</option><option>DHCP</option></SelectField>
-        <label style={field}>Zone<select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={control}><option value="">Select Zone</option>{(zones as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-        <label style={field}>Sub Zone<select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} style={control}><option value="">Select Sub Zone</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-        <label style={field}>Box<select name="box_id" defaultValue={c.box_id??""} style={control}><option value="">Unassigned</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
+        <label style={field}>{t("Zone")}<select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={control}><option value="">Select Zone</option>{(zones as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+        <label style={field}>{t("Sub Zone")}<select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} style={control}><option value="">Select Sub Zone</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+        <label style={field}>Box<select name="box_id" defaultValue={c.box_id??""} style={control}><option value="">{t("Unassigned")}</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
         <SelectField label="Connection Type" name="connection_type" value={c.connection_type}><option value="">Select</option><option>Fiber</option><option>Wireless</option><option>Ethernet</option><option>Other</option></SelectField>
         <Input label="Cable Requirement (Meter)" name="cable_requirement_m" value={c.cable_requirement_m} type="number"/>
         <Input label="Fiber Code" name="fiber_code" value={c.fiber_code}/>
@@ -397,8 +399,8 @@ export default function EditCustomerPage() {
         <SelectField label="Package" name="package_id" value={c.package_id}><option value="">No package</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</SelectField>
         <SelectField label="Client Profile" name="client_profile" value={c.client_profile}><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></SelectField>
         <SelectField label="Client Type" name="client_type" value={c.client_type}><option value="">Select Type</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></SelectField>
-        <SelectField label="Customer Status" name="status" value={c.status}><option value="active">Active</option><option value="inactive">Inactive</option><option value="left">Left</option><option value="blocked">Blocked</option></SelectField>
-        <SelectField label="Billing Status" name="billing_status" value={c.billing_status}><option value="pending">Pending</option><option value="active">Active</option><option value="waived">Waived</option><option value="suspended">Suspended</option></SelectField>
+        <SelectField label="Customer Status" name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
+        <SelectField label="Billing Status" name="billing_status" value={c.billing_status}><option value="pending">{t("Pending")}</option><option value="active">{t("Active")}</option><option value="waived">Waived</option><option value="suspended">Suspended</option></SelectField>
         <Input label="Joining / Connection Date" name="connection_date" value={c.connection_date} type="date"/>
         <Input label="Billing Start Month" name="billing_start_month" value={c.billing_start_month} type="month"/>
         <Input label="Expire Date" name="expire_date" value={c.expire_date} type="date"/>
