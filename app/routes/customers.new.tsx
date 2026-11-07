@@ -19,7 +19,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const input = Object.fromEntries(form.entries()) as Record<string, unknown>;
   try {
     const env = context.cloudflare.env as Env;
-    await createCustomer(env.DB, input);
+    await createCustomer(env.DB, input, (env as Env & { PPPOE_ENCRYPTION_KEY?: string }).PPPOE_ENCRYPTION_KEY);
     return redirect("/customers");
   } catch (error) {
     return { error: error instanceof Error ? error.message : "Customer could not be created" };
@@ -48,6 +48,7 @@ export default function NewCustomerPage() {
   const [zoneId,setZoneId] = useState("");
   const [subZoneId,setSubZoneId] = useState("");
   const [sameAddress,setSameAddress] = useState(false);
+  const [showPppoeSecret,setShowPppoeSecret] = useState(false);
   const filteredSubZones = subZones.filter((item:any)=>String(item.parent_id)===zoneId);
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
   return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 22px",color:"#243448"}}>
@@ -114,6 +115,7 @@ export default function NewCustomerPage() {
         <Field label="Client Type" name="client_type"><select name="client_type" style={inputStyle}><option value="">Select Type</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></select></Field>
         <Field label="Billing Status" name="billing_status"><select name="billing_status" style={inputStyle}><option value="pending">Pending</option><option value="active">Active</option><option value="waived">Waived</option><option value="suspended">Suspended</option></select></Field>
         <Field label="PPPoE Username" name="username" placeholder="PPPoE login username"/>
+        <label style={labelStyle}>PPPoE Secret / Password<div style={{display:"flex",gap:6}}><input name="pppoe_secret" type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder="Enter PPPoE password" style={{...inputStyle,flex:1}}/><button type="button" onClick={()=>setShowPppoeSecret(v=>!v)} aria-label={showPppoeSecret?"Hide PPPoE Secret":"Show PPPoE Secret"} style={{border:"1px solid #d8dce1",borderRadius:10,padding:"0 10px",background:"#fff",color:"#21465e"}}>{showPppoeSecret?"Hide":"Show"}</button></div></label>\n        <label style={labelStyle}>PPPoE Secret / Password<div style={{display:"flex",gap:6}}><input name="pppoe_secret" type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder="Enter PPPoE password" style={{...inputStyle,flex:1}}/><button type="button" onClick={()=>setShowPppoeSecret(v=>!v)} aria-label={showPppoeSecret?"Hide PPPoE Secret":"Show PPPoE Secret"} style={{border:"1px solid #d8dce1",borderRadius:10,padding:"0 10px",background:"#fff",color:"#21465e"}}>{showPppoeSecret?"Hide":"Show"}</button></div></label>
         <Field label="Joining Date" name="connection_date" type="date"/>
         <Field label="Billing Start Month" name="billing_start_month" type="month"/>
         <Field label="Expire Date" name="expire_date" type="date"/>

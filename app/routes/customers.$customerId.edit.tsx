@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { encryptPppoeSecret } from "../lib/pppoe-secret.server";
 import { Form, Link, redirect, useActionData, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
@@ -39,6 +41,15 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const duplicatePppoe = input.username ? await db.prepare("SELECT id FROM customers WHERE lower(username)=lower(?) AND id<>? LIMIT 1").bind(input.username,id).first() : null;
   if (duplicatePppoe) return { error: "PPPoE Username already exists." };
 
+  const secret = String(form.get("pppoe_secret") ?? "").trim();
+  if (secret.length > 256) return { error: "PPPoE Secret must be 256 characters or fewer." };
+  let encryptedSecret: string | null = null;
+  if (secret) {
+    const key = (context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string }).PPPOE_ENCRYPTION_KEY;
+    try { encryptedSecret = await encryptPppoeSecret(secret, key); }
+    catch (error) { return { error: error instanceof Error ? error.message : "Could not encrypt PPPoE Secret." }; }
+  }
+
   const packageId = input.package_id ? Number(input.package_id) : null;
   if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) return { error: "Invalid package." };
   let monthlyBill = Number(current.monthly_bill || 0);
@@ -61,19 +72,21 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     const old = current[key] ?? null;
     if (String(old ?? "") !== String(next ?? "")) changes[key] = { from: old, to: next };
   }
-  if (Object.keys(changes).length === 0) return redirect(`/customers/${id}`);
+  if (Object.keys(changes).length === 0 && !encryptedSecret) return redirect(`/customers/${id}`);
 
   await db.batch([
-    db.prepare(`UPDATE customers SET name=?,phone=?,email=?,address=?,client_code=?,username=?,package_id=?,monthly_bill=?,status=?,billing_status=?,connection_date=?,expire_date=?,box_id=?,updated_at=datetime('now') WHERE id=?`)
-      .bind(input.name,input.phone,input.email||null,input.address||null,input.client_code||null,input.username||null,packageId,monthlyBill,input.status,input.billing_status,input.connection_date||null,input.expire_date||null,boxId,id),
+    db.prepare(`UPDATE customers SET name=?,phone=?,email=?,address=?,client_code=?,username=?,package_id=?,monthly_bill=?,status=?,billing_status=?,connection_date=?,expire_date=?,box_id=?,pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),updated_at=datetime('now') WHERE id=?`)
+      .bind(input.name,input.phone,input.email||null,input.address||null,input.client_code||null,input.username||null,packageId,monthlyBill,input.status,input.billing_status,input.connection_date||null,input.expire_date||null,boxId,encryptedSecret,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
-      .bind(id,JSON.stringify(changes))
+      .bind(id,JSON.stringify(changes)),
+    ...(encryptedSecret ? [db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?,?)").bind(id,current.pppoe_secret_ciphertext ? "secret_changed" : "secret_set")] : [])
   ]);
   return redirect(`/customers/${id}?tab=logs`);
 }
 
 const field: React.CSSProperties = { display:"grid",gap:6,fontSize:12,color:"#475569" };
 const control: React.CSSProperties = { width:"100%",boxSizing:"border-box",padding:10,border:"1px solid #cbd5e1",borderRadius:7,fontSize:14,background:"#fff" };
+function PppoeSecretField(){ const [visible,setVisible]=useState(false); return <label style={field}>PPPoE Secret / Password<input name="pppoe_secret" type={visible?"text":"password"} autoComplete="new-password" maxLength={256} placeholder="Leave blank to keep current secret" style={control}/><button type="button" onClick={()=>setVisible(v=>!v)} style={{justifySelf:"start",border:"1px solid #cbd5e1",borderRadius:6,padding:"5px 10px",background:"#fff"}}>{visible?"Hide":"Show"} password</button></label>; }
 function Input({label,name,value,type="text",required=false}:any) { return <label style={field}>{label}<input style={control} name={name} type={type} defaultValue={value??""} required={required}/></label>; }
 
 export default function EditCustomerPage() {
@@ -91,6 +104,7 @@ export default function EditCustomerPage() {
       <Input label="Address" name="address" value={c.address}/>
       <Input label="Customer Code" name="client_code" value={c.client_code}/>
       <Input label="PPPoE Username" name="username" value={c.username}/>
+      <PppoeSecretField/>
       <label style={field}>Package<select name="package_id" defaultValue={c.package_id??""} style={control}><option value="">No package</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></label>
       <label style={field}>Box<select name="box_id" defaultValue={c.box_id??""} style={control}><option value="">Unassigned</option>{boxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
       <label style={field}>Customer Status<select name="status" defaultValue={c.status} style={control}><option value="active">Active</option><option value="inactive">Inactive</option><option value="left">Left</option><option value="blocked">Blocked</option></select></label>
