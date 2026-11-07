@@ -155,3 +155,13 @@ VALUES ('dashboard.view','dashboard','view','View the operational dashboard');
 INSERT OR IGNORE INTO role_permissions (role_id, permission_id, allowed)
 SELECT r.id,p.id,1 FROM roles r JOIN permissions p ON p.permission_key='dashboard.view'
 WHERE r.role_key IN ('manager','accounts','billing_staff','support_staff','network_engineer','hr_manager','viewer');
+
+-- Enforce payment separation of duties even if an API path is accidentally bypassed.
+CREATE TRIGGER IF NOT EXISTS trg_payment_no_self_approval
+BEFORE UPDATE OF payment_status, approved_by ON payments
+WHEN NEW.payment_status IN ('completed','rejected')
+ AND NEW.approved_by IS NOT NULL
+ AND NEW.approved_by = NEW.received_by
+BEGIN
+  SELECT RAISE(ABORT, 'Payment receiver cannot approve or reject their own payment');
+END;
