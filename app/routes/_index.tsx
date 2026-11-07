@@ -5,22 +5,30 @@ import { getDashboardStats, getTickets } from "../lib/db";
 export async function loader({ context }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const db = env.DB;
-  const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, statuses, network, operations] = await Promise.all([
+  const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, billingCounts, statuses, network, operations] = await Promise.all([
     getDashboardStats(db),
     getTickets(db).catch(() => []),
-    db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS due
+    db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(MAX(0,i.amount-COALESCE(p.received,0))),0) AS due
       FROM invoices i JOIN customers c ON c.id=i.customer_id
-      WHERE i.status IN ('unpaid','overdue') GROUP BY c.id,c.name,c.phone
-      ORDER BY due DESC LIMIT 20`).all().then(r=>r.results).catch(()=>[]),
-    db.prepare(`SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i WHERE i.status IN ('unpaid','overdue')`).first().then(r=>Number(r?.total||0)).catch(()=>0),
+      LEFT JOIN (SELECT invoice_id,SUM(amount) AS received FROM payments WHERE lower(payment_status)='completed' GROUP BY invoice_id) p ON p.invoice_id=i.id
+      WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL
+      GROUP BY c.id,c.name,c.phone ORDER BY due DESC LIMIT 20`).all().then(r=>r.results).catch(()=>[]),
+    db.prepare(`SELECT COUNT(DISTINCT customer_id) AS total FROM invoices WHERE status IN ('unpaid','partial','overdue') AND archived_at IS NULL`).first().then(r=>Number(r?.total||0)).catch(()=>0),
     db.prepare(`SELECT strftime('%Y-%m',created_at) AS month,COUNT(*) AS total
       FROM customers WHERE created_at >= date('now','-11 months','start of month')
       GROUP BY strftime('%Y-%m',created_at) ORDER BY month`).all().then(r=>r.results).catch(()=>[]),
     db.prepare(`SELECT
-      COALESCE(SUM(CASE WHEN status='paid' THEN amount ELSE 0 END),0) AS collected,
-      COALESCE(SUM(CASE WHEN status IN ('unpaid','overdue') THEN amount ELSE 0 END),0) AS due,
-      COALESCE(SUM(amount),0) AS billed
-      FROM invoices`).first().catch(()=>null),
+      COALESCE(SUM(i.amount),0) AS billed,
+      COALESCE(SUM(CASE WHEN i.status='paid' THEN i.amount ELSE COALESCE(p.received,0) END),0) AS collected,
+      COALESCE(SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(0,i.amount-COALESCE(p.received,0)) ELSE 0 END),0) AS due
+      FROM invoices i
+      LEFT JOIN (SELECT invoice_id,SUM(amount) AS received FROM payments WHERE lower(payment_status)='completed' GROUP BY invoice_id) p ON p.invoice_id=i.id
+      WHERE i.archived_at IS NULL`).first().catch(()=>null),
+    db.prepare(`SELECT
+      COUNT(DISTINCT customer_id) AS billingClients,
+      COUNT(DISTINCT CASE WHEN status='paid' THEN customer_id END) AS paidClients,
+      COUNT(DISTINCT CASE WHEN status='partial' THEN customer_id END) AS partialClients
+      FROM invoices WHERE archived_at IS NULL`).first().catch(()=>null),
     db.prepare("SELECT status,COUNT(*) AS total FROM customers GROUP BY status").all().then(r=>r.results).catch(()=>[]),
     db.prepare(`SELECT
       SUM(CASE WHEN lower(type) LIKE '%olt%' THEN 1 ELSE 0 END) AS olts,
@@ -38,20 +46,26 @@ export async function loader({ context }: LoaderFunctionArgs) {
       db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments").first().catch(()=>null)
     ])
   ]);
-  return {stats,tickets,unpaid,monthly,finance:finance||{collected:0,due:0,billed:0},statuses,network:network||{},operations};
+  return {stats,tickets,unpaid,unpaidClientCount,monthly,finance:finance||{collected:0,due:0,billed:0},billingCounts:billingCounts||{billingClients:0,paidClients:0,partialClients:0},statuses,network:network||{},operations};
 }
 
 const money=(v:unknown)=>"৳ "+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 export default function DashboardPage() {
-  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,statuses,network,operations}=useLoaderData<typeof loader>();
+  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations}=useLoaderData<typeof loader>();
+  const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
   const cards=[
     ["Total Client",stats.customers,"All registered customers","blue","♙"],
     ["Running Clients",stats.activeCustomers,"Active subscriptions","teal","✓"],
     ["Inactive Clients",Math.max(0,stats.customers-stats.activeCustomers),"Not currently active","purple","⊗"],
-    ["Unpaid Clients",unpaidClientCount,"Customers with unpaid invoices","dark","৳"],
+    ["Left Clients",customerStatusCount("left"),"Customers marked as left","dark","↩"],
+    ["Billing Clients",Number(billingCounts.billingClients||0),"Customers with invoices","blue","▤"],
+    ["Paid Clients",Number(billingCounts.paidClients||0),"Customers with paid invoices","teal","✓"],
+    ["Partially Paid Clients",Number(billingCounts.partialClients||0),"Customers with an outstanding partial invoice","purple","◒"],
+    ["Clients With Due",unpaidClientCount,"Customers with an outstanding balance","dark","৳"],
     ["Total Invoices",stats.invoices,"Invoices recorded","blue","▤"],
     ["Open Support Tickets",stats.openTickets,"Need support attention","orange","✉"],
     ["Online Network Devices",stats.onlineDevices,"Of "+stats.devices+" registered devices","teal","⌁"],
+    ["Blocked Clients",customerStatusCount("blocked"),"Customers marked as blocked","orange","⊘"],
     ["Registered Staff",stats.staff,"Active staff accounts","purple","♧"],
     ["OLT Devices",Number(network.olts||0),"Registered OLT devices","dark","▣"],
     ["MikroTik / Routers",Number(network.routers||0),"Registered routers","blue","⌁"],
