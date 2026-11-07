@@ -17,11 +17,24 @@ export async function loader({ context }: LoaderFunctionArgs) {
 export async function action({ context, request }: ActionFunctionArgs) {
   const form = await request.formData();
   const input = Object.fromEntries(form.entries()) as Record<string, unknown>;
+  const env = context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
+  const bucket = env.CUSTOMER_DOCUMENTS;
+  const uploaded: string[] = [];
   try {
-    const env = context.cloudflare.env as Env;
-    await createCustomer(env.DB, input, (env as Env & { PPPOE_ENCRYPTION_KEY?: string }).PPPOE_ENCRYPTION_KEY);
+    const files = [{ file: form.get("customer_photo"), kind: "photo", field: "customer_photo_key" }, { file: form.get("nid_photo"), kind: "nid", field: "nid_photo_key" }];
+    if (files.some(x => x.file instanceof File && x.file.size > 0) && !bucket) throw new Error("Customer document storage is not configured. Please contact the system administrator.");
+    for (const item of files) {
+      if (!(item.file instanceof File) || item.file.size === 0) continue;
+      if (item.file.size > 5 * 1024 * 1024) throw new Error("Each customer image must be 5 MB or smaller.");
+      if (!["image/jpeg", "image/png", "image/webp"].includes(item.file.type)) throw new Error("Only JPG, PNG or WebP images are allowed.");
+      const key = "customers/pending/" + crypto.randomUUID() + "-" + item.kind;
+      await bucket!.put(key, item.file.stream(), { httpMetadata: { contentType: item.file.type, cacheControl: "private, no-store" } });
+      uploaded.push(key); input[item.field] = key;
+    }
+    await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY);
     return redirect("/customers");
   } catch (error) {
+    if (bucket) await Promise.all(uploaded.map(key => bucket.delete(key).catch(() => undefined)));
     return { error: error instanceof Error ? error.message : "Customer could not be created" };
   }
 }
@@ -63,7 +76,7 @@ export default function NewCustomerPage() {
       <div><Link to="/customers" style={{color:"#2563eb",fontSize:12}}>← Client List</Link><h1 style={{fontSize:22,fontWeight:700,margin:"7px 0 3px",color:"#21465e"}}>Add New Client</h1><div style={{fontSize:12,color:"#748196"}}>Customer profile, network location and service information</div></div>
       <span style={{fontSize:11,color:"#64748b"}}>* Required fields</span>
     </div>
-    <Form method="post" style={{background:"#f1f2f3",borderRadius:18,padding:0}}>
+    <Form method="post" encType="multipart/form-data" style={{background:"#f1f2f3",borderRadius:18,padding:0}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <Section title="Personal Information" subtitle="Fill in customer identity details">
         <Field label="Customer Name" name="name" required/>
@@ -75,6 +88,8 @@ export default function NewCustomerPage() {
         <Field label="Date of Birth" name="date_of_birth" type="date"/>
         <Field label="Father's Name" name="father_name"/>
         <Field label="Mother's Name" name="mother_name"/>
+        <Field label="Customer Photo (JPG/PNG/WebP, max 5 MB)" name="customer_photo" type="file"/>
+        <Field label="NID Photo (JPG/PNG/WebP, max 5 MB)" name="nid_photo" type="file"/>
       </Section>
       <Section title="Contact Information" subtitle="Phone, address and contact details">
         <Field label="Map Latitude" name="latitude" type="number"/>
