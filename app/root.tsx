@@ -144,6 +144,7 @@ export default function App() {
   useEffect(() => {
     document.documentElement.lang = uiLanguage;
     window.localStorage.setItem("jupiter-ui-language", uiLanguage);
+    window.dispatchEvent(new Event("jupiter-language-change"));
   }, [uiLanguage]);
   const toggleUiLanguage = () => setUiLanguage(current => current === "bn" ? "en" : "bn");
   const t = (value: string) => {
