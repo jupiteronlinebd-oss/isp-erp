@@ -47,6 +47,7 @@ export default function ClientPortalPage() {
       <div><h1 style={{fontSize:24,margin:0}}>Customer Portal</h1><p style={{color:"#64748b"}}>Welcome, {customer.name}</p></div>
       <button onClick={logout} disabled={busy} style={{padding:"9px 14px",border:0,borderRadius:6,background:"#21465e",color:"#fff"}}>{busy?"Please wait…":"Logout"}</button>
     </header>
+    <section style={{marginTop:16,padding:20,border:"1px solid #dbe7ef",borderRadius:10}}><h2 style={{fontSize:16,marginTop:0}}>Jos AI সহায়তা</h2><p style={{fontSize:13,color:"#64748b"}}>বিল ও Customer Portal ব্যবহারের সাধারণ নিয়ম জানতে Jos AI-কে প্রশ্ন করুন।</p><a href="/client/jos-ai" style={{display:"inline-block",padding:"9px 14px",borderRadius:7,background:"#21465e",color:"#fff"}}>Jos AI খুলুন</a></section>
     <section style={{marginTop:24,padding:20,border:"1px solid #e2e8f0",borderRadius:10}}>
       <h2 style={{fontSize:16,marginTop:0}}>Account</h2>
       <p>Customer Code: <strong>{customer.customerCode}</strong></p>
