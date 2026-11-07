@@ -105,7 +105,7 @@ export default function DashboardPage() {
       @media(min-width:1000px){.fd-ops-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}@media(min-width:760px){.fd-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.fd-two{grid-template-columns:1fr 1fr}.fd-chart{height:220px}.fd-finance{grid-template-columns:repeat(4,minmax(0,1fr))}}
       @media(max-width:420px){.fd-grid{gap:9px}.fd-card{min-height:64px;padding:7px 7px 19px}.fd-icon{width:32px;font-size:23px}.fd-number{margin-left:42px;font-size:21px}.fd-label{font-size:12px}}
     `}</style>
-    <header className="fd-head"><div><h1>Dashboard</h1><div className="fd-muted">JupiterBD · ISP Management</div></div><Link className="fd-action" to="/billing/list">▣ Accounting Dashboard</Link></header>
+    <header className="fd-head"><div><h1>Dashboard</h1><div className="fd-muted">JupiterBD · ISP Management</div></div></header>
     <section className="fd-grid">{visibleCards.map(([label,value,note,color,icon,to])=><Link to={String(to)} className={"fd-card "+color} key={String(label)} title={"Open "+String(label)}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{label}</span></div><div className="fd-number">{typeof value==="number"?value.toLocaleString("en-BD"):value}</div><div className="fd-note">{note}</div></Link>)}</section>
     <section className="fd-ops-grid">
       <div className="fd-panel"><h2>Zone Wise Problem Occurrence</h2>{operations[10]?.length?<div className="fd-data-list">{operations[10].map((row:any)=><div key={row.name}><span>{row.name}</span><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">No data</div>}</div>
