@@ -26,6 +26,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/finance-controls") return "dashboard.view";
   if (path === "/api/payment-transfers" || path === "/api/payment-reassignments") return method === "GET" || method === "HEAD" ? "payments.view" : "payments.transfer.request";
   if (path === "/api/payment-reassignment-approvals") return "payments.transfer.approve";
+  if (path === "/api/unmatched-payments") return method === "GET" || method === "HEAD" ? "payments.unmatched.view" : "payments.unmatched.assign";
   if (path === "/api/payment-transfers/approvals") return "payments.transfer.approve";
   if (path === "/api/finance-accounts") return method === "GET" || method === "HEAD" ? "payments.ledger.view" : "payments.accounts.manage";
   if (path === "/api/finance-ledger") return "payments.ledger.view";
