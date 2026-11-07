@@ -5,6 +5,8 @@ export default [
   route("customers", "routes/customers._index.tsx"),
   route("customers/new", "routes/customers.new.tsx"),
   route("customers/requests", "routes/customer-requests.tsx"),
+  route("customers/change-requests", "routes/customer-change-requests.tsx"),
+  route("customers/scheduler", "routes/customer-scheduler.tsx"),
   route("customers/:customerId", "routes/customers.$customerId.tsx"),
   route("network", "routes/network.tsx"),
   route("configuration/:type", "routes/configuration.$type.tsx"),
