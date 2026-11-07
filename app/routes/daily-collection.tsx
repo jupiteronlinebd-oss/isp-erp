@@ -45,8 +45,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const {results:invoices}=await db.prepare(`
   SELECT i.id,i.invoice_number,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
    COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status)='completed'),0) AS received
-  FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.archived_at IS NULL AND c.archived_at IS NULL
-  WHERE i.status IN ('unpaid','partial','overdue')
+  FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')
   ORDER BY i.due_date ASC,i.id DESC LIMIT 500
  `).all();
  const {results:staff}=await db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300").all();
