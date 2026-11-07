@@ -31,6 +31,7 @@ export default [
   route("api/payment-transfers", "routes/api.payment-transfers.tsx"),
   route("api/payment-transfers/approvals", "routes/api.payment-transfer-approvals.tsx"),
   route("api/staff/roles", "routes/api.staff-roles.tsx"),
+  route("api/roles/permissions", "routes/api.role-permissions.tsx"),
   route("api/login", "routes/api.login.tsx"),
   route("api/bootstrap-admin", "routes/api.bootstrap-admin.tsx"),
   route("api/logout", "routes/api.logout.tsx"),
