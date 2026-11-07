@@ -177,7 +177,7 @@ function AdminSecuritySettings(){
     {error&&<div role="alert" style={{padding:12,borderRadius:9,background:"#fff1f0",color:"#a33b35",fontSize:13}}>{error}</div>}
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:13,padding:20}}>
       <h2 style={{fontSize:18,margin:"0 0 6px"}}>Create administrator account</h2>
-      <p style={{fontSize:13,color:"#64748b",lineHeight:1.6,margin:"0 0 16px"}}>Only the Super Admin can create another Admin. Administrator accounts have broad ERP access; create them only for trusted personnel. The new user must sign in with the credentials you provide.</p>
+      <p style={{fontSize:13,color:"#64748b",lineHeight:1.6,margin:"0 0 16px"}}>Only an existing Admin or Super Admin can create another administrator account. Administrator accounts have broad ERP access; create them only for trusted personnel. The new user must sign in with the credentials you provide.</p>
       <form onSubmit={create} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
         <label style={label}>Full name<input style={input} value={form.name} onChange={e=>setForm(v=>({...v,name:e.target.value}))} required maxLength={150}/></label>
         <label style={label}>Email address<input style={input} type="email" value={form.email} onChange={e=>setForm(v=>({...v,email:e.target.value}))} required maxLength={254}/></label>
@@ -188,11 +188,11 @@ function AdminSecuritySettings(){
       <p style={{fontSize:11,color:"#8795a3",margin:"12px 0 0"}}>Passwords are stored as salted PBKDF2 hashes. Plain-text passwords are not saved. Duplicate email addresses are rejected.</p>
     </section>
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:13,padding:20}}>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}><div><h2 style={{fontSize:18,margin:"0 0 5px"}}>Administrator accounts</h2><p style={{fontSize:12,color:"#64748b",margin:0}}>Super Admin and Admin account directory</p></div><button onClick={()=>void load()} disabled={loading} style={{border:"1px solid #cbd5e1",background:"#fff",borderRadius:8,padding:"8px 12px",cursor:"pointer"}}>Refresh</button></div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}><div><h2 style={{fontSize:18,margin:"0 0 5px"}}>Administrator accounts</h2><p style={{fontSize:12,color:"#64748b",margin:0}}>Admin and Super Admin account directory</p></div><button onClick={()=>void load()} disabled={loading} style={{border:"1px solid #cbd5e1",background:"#fff",borderRadius:8,padding:"8px 12px",cursor:"pointer"}}>Refresh</button></div>
       {loading?<p style={{fontSize:13,color:"#64748b"}}>Loading administrator accounts…</p>:admins.length===0?<p style={{fontSize:13,color:"#64748b"}}>No administrator accounts were returned.</p>:<div style={{overflowX:"auto",marginTop:14}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13,minWidth:480}}><thead><tr>{["Administrator","Email","Phone","Status"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#f4f7fa",borderBottom:"1px solid #e2e8f0"}}>{x}</th>)}</tr></thead><tbody>{admins.map(a=><tr key={a.id}><td style={{padding:10,borderBottom:"1px solid #edf1f5"}}>{a.name}</td><td style={{padding:10,borderBottom:"1px solid #edf1f5"}}>{a.email}</td><td style={{padding:10,borderBottom:"1px solid #edf1f5"}}>{a.phone||"—"}</td><td style={{padding:10,borderBottom:"1px solid #edf1f5"}}>{a.is_active?"Active":"Inactive"}</td></tr>)}</tbody></table></div>}
     </section>
     <section style={{background:"#f7fafc",border:"1px solid #e2e8f0",borderRadius:12,padding:16,fontSize:12,color:"#526579",lineHeight:1.6}}>
-      <strong>Security rules</strong><ul style={{margin:"8px 0 0",paddingLeft:18}}><li>Admin creation is enforced on the server and restricted to Super Admin.</li><li>Every new administrator account is recorded in the security audit log.</li><li>Initial system bootstrap remains token-protected and cannot be repeated after the first account is created.</li></ul>
+      <strong>Security rules</strong><ul style={{margin:"8px 0 0",paddingLeft:18}}><li>Admin creation is enforced on the server and restricted to existing Admin / Super Admin sessions.</li><li>Every new administrator account is recorded in the security audit log.</li><li>Initial system bootstrap remains token-protected and cannot be repeated after the first account is created.</li></ul>
     </section>
   </main>;
 }
