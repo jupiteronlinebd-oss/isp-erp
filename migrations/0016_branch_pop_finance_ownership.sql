@@ -25,9 +25,20 @@ BEGIN SELECT RAISE(ABORT,'Finance account POP must belong to its branch'); END;
 
 CREATE TRIGGER IF NOT EXISTS trg_finance_ledger_owner_matches_account
 BEFORE INSERT ON finance_ledger_entries
-WHEN (SELECT branch_id FROM finance_accounts WHERE id=NEW.account_id) IS NOT NEW.branch_id
- OR (SELECT pop_id FROM finance_accounts WHERE id=NEW.account_id) IS NOT NEW.pop_id
+WHEN (NEW.branch_id IS NOT NULL AND (SELECT branch_id FROM finance_accounts WHERE id=NEW.account_id) IS NOT NEW.branch_id)
+ OR (NEW.pop_id IS NOT NULL AND (SELECT pop_id FROM finance_accounts WHERE id=NEW.account_id) IS NOT NEW.pop_id)
 BEGIN SELECT RAISE(ABORT,'Ledger ownership must match finance account ownership'); END;
+
+-- Existing payment/transfer posting code may omit ownership columns; derive them from the owning account.
+CREATE TRIGGER IF NOT EXISTS trg_finance_ledger_inherit_account_owner
+AFTER INSERT ON finance_ledger_entries
+WHEN NEW.branch_id IS NULL AND NEW.pop_id IS NULL
+BEGIN
+ UPDATE finance_ledger_entries
+ SET branch_id=(SELECT branch_id FROM finance_accounts WHERE id=NEW.account_id),
+     pop_id=(SELECT pop_id FROM finance_accounts WHERE id=NEW.account_id)
+ WHERE id=NEW.id;
+END;
 
 INSERT OR IGNORE INTO permissions(permission_key,module,action,description) VALUES
  ('payments.branch_accounts.manage','payments','branch_accounts_manage','Manage branch and POP finance accounts'),
