@@ -1,5 +1,6 @@
 import {useEffect,useState} from "react";
-type Account={id:number;account_name:string;account_type:string;status:string;balance:number;branch_id:number;pop_id:number|null;branch_name:string;pop_name:string|null};\ntype Branch={id:number;branch_code:string;name:string};type Pop={id:number;pop_code:string;name:string;branch_id:number};
+type Account={id:number;account_name:string;account_type:string;status:string;balance:number;branch_id:number;pop_id:number|null;branch_name:string;pop_name:string|null};
+type Branch={id:number;branch_code:string;name:string};type Pop={id:number;pop_code:string;name:string;branch_id:number};
 type Ledger={id:number;direction:string;amount:number;account_name:string;entry_type:string;reference_id:string;description:string;created_at:string};
 type Archive={id:number;entity_type:string;entity_id:number;reason:string;requester_name:string;created_at:string};
 export default function FinanceControls(){
