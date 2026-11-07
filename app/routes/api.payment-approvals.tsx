@@ -6,7 +6,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   const session=await getStaffSession(env,request);
   if(!session || !hasPermission(session,"payments.approve")) return Response.json({success:false,error:"Payment approval permission required"},{status:403});
   const {results}=await env.DB.prepare(
-    "SELECT p.id,p.invoice_id,p.customer_id,p.amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.received_by,"+
+    "SELECT p.id,p.invoice_id,p.customer_id,p.amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.received_by,p.payer_name,p.payer_phone,p.entered_customer_code,"+
     "c.name AS customer_name,i.invoice_number FROM payments p "+
     "LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id "+
     "WHERE p.payment_status='pending' ORDER BY p.payment_date ASC,p.id ASC LIMIT 100"
