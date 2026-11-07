@@ -138,6 +138,15 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     value("billing_start_month",10),value("expire_date",10),value("reference_by",150),isVip,value("connected_by",150),
     value("assigned_to",150),value("affiliate_id",60)
   ];
+  const duplicate = await db.prepare(`
+    SELECT id, client_code, username FROM customers
+    WHERE lower(client_code) = lower(?) OR (? IS NOT NULL AND lower(username) = lower(?))
+    LIMIT 1
+  `).bind(clientCode, pppoeUsername, pppoeUsername).first<{ id: number; client_code: string; username: string }>();
+  if (duplicate) {
+    if (String(duplicate.client_code || "").toLowerCase() === clientCode.toLowerCase()) throw new Error("Customer Code already exists");
+    throw new Error("PPPoE Username already exists");
+  }
   const placeholders = columns.map(() => "?").join(", ");
   const result = await db.prepare(`INSERT INTO customers (${columns.join(", ")}) VALUES (${placeholders})`).bind(...values).run();
   return { success: result.success, meta: result.meta };
