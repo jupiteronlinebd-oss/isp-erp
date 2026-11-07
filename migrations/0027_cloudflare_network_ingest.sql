@@ -23,3 +23,14 @@ CREATE INDEX IF NOT EXISTS idx_network_ingest_events_received
   ON network_ingest_events(received_at DESC);
 CREATE INDEX IF NOT EXISTS idx_network_ingest_events_router
   ON network_ingest_events(router_id, received_at DESC);
+
+CREATE TABLE IF NOT EXISTS network_ingest_device_map (
+  router_id INTEGER NOT NULL,
+  device_id INTEGER NOT NULL REFERENCES network_devices(id) ON DELETE CASCADE,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (router_id, device_id),
+  UNIQUE (device_id)
+);
+CREATE INDEX IF NOT EXISTS idx_network_ingest_device_map_device
+  ON network_ingest_device_map(device_id);
