@@ -125,7 +125,7 @@ async function handleClientLocationUpdate(request:Request,env:Env):Promise<Respo
   if(!customer||!pppoe)return Response.json({success:false,error:"Your PPPoE Username is not configured. Contact support."},{status:409});
   const verification=await verifyActivePppoeSession(env,pppoe);
   if(!verification.verified)return Response.json({success:false,error:"Your own PPPoE connection could not be verified from a live MikroTik Active Session. Location was not saved."},{status:403});
-  await env.DB.prepare("INSERT INTO customer_locations (customer_id,latitude,longitude,accuracy_m,verified,updated_at) VALUES (?,?,?,?,1,datetime('now')) ON CONFLICT(customer_id) DO UPDATE SET latitude=excluded.latitude,longitude=excluded.longitude,accuracy_m=excluded.accuracy_m,verified=1,updated_at=datetime('now')").bind(client.customerId,latitude,longitude).run();
+  await env.DB.prepare("INSERT INTO customer_locations (customer_id,latitude,longitude,accuracy_m,verified,updated_at) VALUES (?,?,?,?,1,datetime('now')) ON CONFLICT(customer_id) DO UPDATE SET latitude=excluded.latitude,longitude=excluded.longitude,accuracy_m=excluded.accuracy_m,verified=1,updated_at=datetime('now')").bind(client.customerId,latitude,longitude,accuracy).run();
   await env.DB.prepare("INSERT INTO system_logs (level,category,message,entity_type,entity_id) VALUES ('info','security','Customer location updated after verified active PPPoE session','customer',?)").bind(client.customerId).run();
   return Response.json({success:true,message:"Location updated after PPPoE verification.",verified_pppoe:true},{headers:{"Cache-Control":"no-store"}});
 }
