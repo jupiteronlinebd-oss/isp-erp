@@ -22,6 +22,7 @@ export default [
   route("api/change-package", "routes/api.change-package.tsx"),
   route("api/change-password", "routes/api.change-password.tsx"),
   route("api/customers", "routes/api.customers.tsx"),
+  route("api/customers/bulk", "routes/api.customers-bulk.tsx"),
   route("api/dashboard", "routes/api.dashboard.tsx"),
   route("api/invoices", "routes/api.invoices.tsx"),
   route("api/payments", "routes/api.payments.tsx"),
