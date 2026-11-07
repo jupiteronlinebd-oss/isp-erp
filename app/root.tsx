@@ -84,6 +84,7 @@ const navGroups = [
     ] },
     { to: "/network", label: "Network", icon: "⌘", children: [
       {to:"/network",label:"Network Diagram"},
+      {to:"/network/ip-management",label:"IP Management"},
       {to:"/modules/olts",label:"OLT Management"},
       {to:"/modules/mikrotik",label:"Mikrotik Server"}
     ] },
