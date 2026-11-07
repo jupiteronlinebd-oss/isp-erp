@@ -8,8 +8,13 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const db=(context.cloudflare.env as Env).DB;
  const url=new URL(request.url);
  const page=Math.max(1,Number.parseInt(url.searchParams.get("page")||"1",10)||1);
- const from=(url.searchParams.get("from")||"").slice(0,10);
- const to=(url.searchParams.get("to")||"").slice(0,10);
+ const period=["daily","monthly","yearly","custom"].includes(url.searchParams.get("period")||"")?(url.searchParams.get("period")||""):"custom";
+ const periodValue=(url.searchParams.get("period_value")||"").slice(0,10);
+ let from=(url.searchParams.get("from")||"").slice(0,10);
+ let to=(url.searchParams.get("to")||"").slice(0,10);
+ if(period==="daily"&&/^\d{4}-\d{2}-\d{2}$/.test(periodValue)){from=periodValue;to=periodValue;}
+ if(period==="monthly"&&/^\d{4}-\d{2}$/.test(periodValue)){const [y,m]=periodValue.split("-").map(Number);from=periodValue+"-01";to=new Date(Date.UTC(y,m,0)).toISOString().slice(0,10);}
+ if(period==="yearly"&&/^\d{4}$/.test(periodValue)){from=periodValue+"-01-01";to=periodValue+"-12-31";}
  const method=(url.searchParams.get("method")||"").toLowerCase();
  const status=(url.searchParams.get("status")||"").toLowerCase();
  const receivedBy=(url.searchParams.get("received_by")||"").slice(0,20);
@@ -41,6 +46,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   ORDER BY p.payment_date DESC,p.id DESC LIMIT ? OFFSET ?
  `).bind(...args,PAGE_SIZE,(current-1)*PAGE_SIZE).all();
  const summary=await db.prepare(`SELECT COUNT(*) AS transactions,COALESCE(SUM(p.amount),0) AS received FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id ${clause}`).bind(...args).first();
+ const {results:methodTotals}=await db.prepare(`SELECT lower(p.payment_method) AS method,COUNT(*) AS transactions,COALESCE(SUM(p.amount),0) AS received FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id ${clause} GROUP BY lower(p.payment_method) ORDER BY received DESC`).bind(...args).all();
  const due=await db.prepare(`SELECT COALESCE(SUM(MAX(0,i.amount-COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status)='completed'),0))),0) AS due FROM invoices i WHERE i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')`).first();
  const {results:invoices}=await db.prepare(`
   SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
@@ -49,7 +55,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   ORDER BY i.due_date ASC,i.id DESC LIMIT 500
  `).all();
  const {results:staff}=await db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300").all();
- return {payments,invoices,staff,summary,due,total,page:current,pages,from,to,method,status,receivedBy,approvedBy,q};
+ return {payments,invoices,staff,summary,methodTotals,due,total,page:current,pages,from,to,period,periodValue,method,status,receivedBy,approvedBy,q};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
 const csvCell=(v:unknown)=>'"'+String(v??"").replace(/"/g,'""')+'"';
@@ -79,7 +85,8 @@ export default function DailyCollection(){
  <div className="layout">
  <section className="panel"><h2>Collection History</h2>
  <Form method="get" action="/billing/collections" className="filters">
- <input type="date" name="from" aria-label="From date" defaultValue={data.from}/><input type="date" name="to" aria-label="To date" defaultValue={data.to}/>
+ <select name="period" defaultValue={data.period} aria-label="Collection period"><option value="daily">Daily</option><option value="monthly">Monthly</option><option value="yearly">Yearly</option><option value="custom">Custom date range</option></select>
+ {data.period==="daily"?<input type="date" name="period_value" aria-label="Collection day" defaultValue={data.periodValue||data.to||data.from||new Date().toISOString().slice(0,10)}/>:data.period==="monthly"?<input type="month" name="period_value" aria-label="Collection month" defaultValue={data.periodValue||data.to?.slice(0,7)||new Date().toISOString().slice(0,7)}/>:data.period==="yearly"?<input type="number" name="period_value" aria-label="Collection year" min="2000" max="2100" placeholder="YYYY" defaultValue={data.periodValue||data.to?.slice(0,4)||new Date().getFullYear()}/>:<><input type="date" name="from" aria-label="From date" defaultValue={data.from}/><input type="date" name="to" aria-label="To date" defaultValue={data.to}/></>}
  <select name="received_by" defaultValue={data.receivedBy}><option value="">All Received By</option>{data.staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select>
  <select name="approved_by" defaultValue={data.approvedBy}><option value="">All Approved By</option>{data.staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select>
  <select name="status" defaultValue={data.status}><option value="">All statuses</option><option value="completed">Completed</option><option value="pending">Pending</option><option value="failed">Failed</option><option value="refunded">Refunded</option></select>
@@ -87,6 +94,7 @@ export default function DailyCollection(){
  <input name="q" defaultValue={data.q} placeholder="Search Customer Code, PPPoE, name, mobile, invoice, reference"/>
  <button type="submit">Apply Filters</button>
  </Form>
+ <div className="method-summary" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(120px,1fr))",gap:8,margin:"12px 0"}}>{(data.methodTotals||[]).map((m:any)=><div key={m.method} className="stat" style={{padding:10}}><span className="muted">{String(m.method||"other").toUpperCase()} · {m.transactions} tx</span><strong style={{fontSize:16}}>{money(m.received)}</strong></div>)}</div>
  <div className="actions"><button className="receive-cta" type="button" onClick={()=>{setCustomerQuery("");setCustomerModal(true);}}>＋ Receive Bill</button><button className="export-action" type="button" onClick={exportCsv}>Generate CSV (current page)</button><button className="export-action" type="button" onClick={()=>window.print()}>Print / Save PDF</button></div>
  <div className="tablewrap"><table><thead><tr><th>Date</th><th>Customer Code</th><th>PPPoE Username</th><th>Customer Name</th><th>Mobile No.</th><th>Note / Remarks</th><th>Monthly Bill</th><th>Received</th><th>Balance Due</th><th>Payment Method</th><th>Received By</th><th>Approved By</th><th>Status</th></tr></thead><tbody>{data.payments?.map((p:any)=><tr key={p.id}><td>{p.payment_date}</td><td><b>{p.client_code||"—"}</b></td><td>{p.username||"—"}</td><td>{p.customer_name||"—"}</td><td>{p.customer_phone||"—"}</td><td>{p.notes||p.reference||"—"}</td><td>{money(p.monthly_bill)}</td><td>{money(p.amount)}</td><td>{p.balance_due==null?"—":money(p.balance_due)}</td><td>{p.payment_method||"—"}</td><td>{p.received_by_name||"—"}</td><td>{p.approved_by_name||"—"}</td><td><span className={"status "+(p.payment_status==="pending"?"pending":"")}>{p.payment_status||"completed"}</span></td></tr>)}</tbody></table>{!data.payments?.length&&<p className="muted" style={{textAlign:"center",padding:20}}>No collection records found.</p>}</div>
  <div className="pages"><span>Showing {data.total?((data.page-1)*PAGE_SIZE+1):0}–{Math.min(data.page*PAGE_SIZE,data.total)} of {data.total} records · Page {data.page} of {data.pages}</span><span><a href={pageUrl(Math.max(1,data.page-1))}>Previous</a> <a href={pageUrl(Math.min(data.pages,data.page+1))}>Next</a></span></div>
