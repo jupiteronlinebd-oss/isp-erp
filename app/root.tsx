@@ -77,6 +77,7 @@ const navGroups = [
       { to: "/payments/approvals", label: "Payment Approvals" },
       { to: "/payments/transfers", label: "Account Transfers" },
       { to: "/payments/reassignments", label: "Customer Payment Reassignment" },
+      { to: "/payments/unmatched", label: "Unmatched Payments" },
       { to: "/finance-controls", label: "Finance Ledger & Archive" }
     ] },
     { to: "/modules/mikrotik", label: "Mikrotik Server", icon: "⌁" },
