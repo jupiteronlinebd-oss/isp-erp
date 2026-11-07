@@ -10,7 +10,7 @@ export const meta: MetaFunction = () => [
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const pathname = new URL(request.url).pathname;
-  if (pathname === "/login" || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
+  if (pathname === "/login" || pathname === "/forgot-password" || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
     return { stats: null, nextBillDate: null };
   }
   const env = context.cloudflare.env as Env;
@@ -129,6 +129,32 @@ export default function App() {
   const [customerSearchState, setCustomerSearchState] = useState<"idle"|"loading"|"ready"|"error">("idle");
   useEffect(() => { setSidebarOpen(false); setCustomerQuery(""); setCustomerMatches([]); }, [location.pathname]);
   useEffect(() => {
+    if (["/login", "/forgot-password", "/client/login"].includes(location.pathname)) return;
+    let idleTimer: number;
+    const expire = async () => {
+      try { await fetch("/api/logout?reason=idle_timeout", { method: "POST", credentials: "same-origin" }); }
+      finally { window.location.assign("/login?reason=idle"); }
+    };
+    const resetIdle = () => {
+      window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => { void expire(); }, 5 * 60 * 1000);
+    };
+    const events = ["pointerdown", "keydown", "touchstart", "scroll", "mousemove"];
+    events.forEach(event => window.addEventListener(event, resetIdle, { passive: true }));
+    resetIdle();
+    const heartbeat = window.setInterval(async () => {
+      try {
+        const response = await fetch("/api/session-heartbeat", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
+        if (response.status === 401) window.location.assign("/login?reason=expired");
+      } catch { /* transient network failure; idle timer remains authoritative */ }
+    }, 60 * 1000);
+    return () => {
+      window.clearTimeout(idleTimer);
+      window.clearInterval(heartbeat);
+      events.forEach(event => window.removeEventListener(event, resetIdle));
+    };
+  }, [location.pathname]);
+  useEffect(() => {
     const query = customerQuery.trim();
     if (query.length < 2) { setCustomerMatches([]); setCustomerSearchState("idle"); return; }
     const controller = new AbortController();
@@ -146,7 +172,7 @@ export default function App() {
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [customerQuery]);
-  if (location.pathname === "/login") return <Outlet context={{ stats }} />;
+  if (location.pathname === "/login" || location.pathname === "/forgot-password" || location.pathname === "/client/login") return <Outlet context={{ stats }} />;
   return (
     <div className="j-shell">
       <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
