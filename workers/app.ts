@@ -286,12 +286,15 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     const device=await env.DB.prepare("SELECT device_id FROM network_ingest_device_map WHERE router_id=? AND device_id=?").bind(routerId,deviceId).first();
     if(!device)return Response.json({success:false,error:"This device is not assigned to the reporting router."},{status:403});
   }
-  const inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,new Date(parsedTimestamp).toISOString()).run();
+  const inserted=eventType==="subscriber_device"
+    ? {meta:{changes:1}}
+    : await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,new Date(parsedTimestamp).toISOString()).run();
   if(Number(inserted.meta?.changes||0)===0)return Response.json({success:true,duplicate:true},{headers:{"Cache-Control":"no-store"}});
   if(eventType==="subscriber_device"&&subscriber&&status){
     const seenAt=new Date(parsedTimestamp).toISOString();
     const router=await env.DB.prepare("SELECT name FROM network_ingest_routers WHERE id=?").bind(routerId).first<{name:string}>();
     const subscriberEvent=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_subscriber_events (router_id,event_id,customer_id,mac_address,source_timestamp) VALUES (?,?,?,?,?)").bind(routerId,eventId,subscriber.customerId,subscriber.mac,seenAt).run();
+    if(Number(subscriberEvent.meta?.changes||0)===0)return Response.json({success:true,duplicate:true},{headers:{"Cache-Control":"no-store"}});
     if(Number(subscriberEvent.meta?.changes||0)>0){
       await env.DB.prepare(`INSERT INTO customer_connected_devices
         (customer_id,mac_address,ip_address,hostname,vendor,device_type,ownership,pppoe_username,router_id,router_name,source,status,last_seen_at,updated_at)
