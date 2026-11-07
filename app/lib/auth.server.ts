@@ -1,7 +1,7 @@
 export type AuthEnv = { DB:D1Database; CACHE:KVNamespace; ADMIN_SETUP_TOKEN?:string };
 export type StaffSession = { staffId:number; name:string; email:string; role:string; permissions:string[] };
 export type AdminSession = StaffSession;
-export const SESSION_TTL_SECONDS=300;
+export const SESSION_TTL_SECONDS=600;
 export const REMEMBER_SESSION_TTL_SECONDS=30*24*60*60;
 const PASSWORD_ITERATIONS=100_000;
 function bytesToHex(bytes:Uint8Array):string{return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");}
@@ -27,7 +27,7 @@ export async function getStaffSession(env:AuthEnv,request:Request):Promise<Staff
   if(!Number.isSafeInteger(staffId)||staffId<=0){await env.CACHE.delete(key);return null;}
   const staff=await env.DB.prepare("SELECT id,name,email,role,is_active FROM staff WHERE id=?").bind(staffId).first<{id:number;name:string;email:string;role:string;is_active:number}>();
   if(!staff||Number(staff.is_active)!==1){await env.CACHE.delete(key);return null;}
-  // Sliding five-minute idle timeout: every authenticated server request refreshes the TTL.
+  // Sliding ten-minute idle timeout: every authenticated server request refreshes the TTL.
   await env.CACHE.put(key,JSON.stringify({staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:SESSION_TTL_SECONDS});
   if(staff.role==="admin"||staff.role==="super_admin")return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:["*"]};
   const {results}=await env.DB.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>();
