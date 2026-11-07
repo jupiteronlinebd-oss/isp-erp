@@ -37,6 +37,13 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       SUM(CASE WHEN lower(type) LIKE '%router%' OR lower(type) LIKE '%mikrotik%' THEN 1 ELSE 0 END) AS routers,
       SUM(CASE WHEN lower(type) LIKE '%pop%' THEN 1 ELSE 0 END) AS pops,
       SUM(CASE WHEN lower(status)='online' THEN 1 ELSE 0 END) AS online,
+      SUM(CASE WHEN lower(status)='offline' THEN 1 ELSE 0 END) AS offline,
+      SUM(CASE WHEN lower(type) LIKE '%olt%' AND lower(status)='online' THEN 1 ELSE 0 END) AS onlineOlts,
+      SUM(CASE WHEN lower(type) LIKE '%olt%' AND lower(status)='offline' THEN 1 ELSE 0 END) AS offlineOlts,
+      SUM(CASE WHEN (lower(type) LIKE '%router%' OR lower(type) LIKE '%mikrotik%') AND lower(status)='online' THEN 1 ELSE 0 END) AS onlineRouters,
+      SUM(CASE WHEN (lower(type) LIKE '%router%' OR lower(type) LIKE '%mikrotik%') AND lower(status)='offline' THEN 1 ELSE 0 END) AS offlineRouters,
+      SUM(CASE WHEN (lower(type) LIKE '%link%' OR lower(type) LIKE '%uplink%' OR lower(type) LIKE '%upstream%') AND lower(status)='online' THEN 1 ELSE 0 END) AS onlineLinks,
+      SUM(CASE WHEN (lower(type) LIKE '%link%' OR lower(type) LIKE '%uplink%' OR lower(type) LIKE '%upstream%') AND lower(status)='offline' THEN 1 ELSE 0 END) AS offlineLinks,
       COUNT(*) AS total
       FROM network_devices`).first().catch(()=>null),
     Promise.all([
@@ -56,12 +63,25 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       db.prepare(`SELECT subject AS name,COUNT(*) AS total FROM tickets WHERE created_at >= date('now','start of month') GROUP BY subject ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[])
     ])
   ]);
-  return {stats,tickets,unpaid,unpaidClientCount,monthly,finance:finance||{collected:0,due:0,billed:0},billingCounts:billingCounts||{billingClients:0,paidClients:0,partialClients:0},statuses,network:network||{},operations,cardPermissions:session?.permissions||[]};
+  const internetChecks = await Promise.all([
+    ["Google","https://www.google.com/generate_204"],
+    ["Facebook","https://www.facebook.com/"],
+    ["YouTube","https://www.youtube.com/generate_204"]
+  ].map(async ([name, endpoint]) => {
+    const started = Date.now();
+    try {
+      const response = await fetch(endpoint, { method: "HEAD", signal: AbortSignal.timeout(3500), redirect: "follow" });
+      return { name, status: response.status < 500 ? "reachable" : "unreachable", latency: Date.now() - started };
+    } catch {
+      return { name, status: "unreachable", latency: null };
+    }
+  }));
+  return {stats,tickets,unpaid,unpaidClientCount,monthly,finance:finance||{collected:0,due:0,billed:0},billingCounts:billingCounts||{billingClients:0,paidClients:0,partialClients:0},statuses,network:network||{},operations,internetChecks,cardPermissions:session?.permissions||[]};
 }
 
 const money=(v:unknown)=>"৳ "+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 export default function DashboardPage() {
-  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,cardPermissions}=useLoaderData<typeof loader>();
+  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions}=useLoaderData<typeof loader>();
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
   const cards=[
     ["Total Client",stats.customers,"All registered clients","blue","♙","/customers"],
@@ -94,18 +114,41 @@ export default function DashboardPage() {
     <style>{`
       .full-dash{color:#173047}.fd-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 14px}.fd-head h1{font-size:24px;margin:0;font-weight:700}.fd-action{background:#1e415c;color:#fff;padding:8px 12px;border-radius:18px;font-size:13px;font-weight:700}.fd-muted{font-size:12px;color:#6b7786;margin-top:4px}
       .fd-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 16px;margin-bottom:22px}
-      .fd-card{color:#fff;border-radius:11px;min-height:68px;padding:8px 10px 20px;box-shadow:0 3px 7px #17233d26;position:relative;overflow:hidden;display:block;transition:transform .14s,filter .14s}.fd-card:hover{transform:translateY(-2px);filter:brightness(1.04)}
-      .fd-card.blue{background:linear-gradient(125deg,#075985 0%,#0891b2 58%,#22c5c9 100%)}.fd-card.teal{background:linear-gradient(125deg,#087f8c 0%,#0d9488 58%,#34c6ad 100%)}.fd-card.purple{background:linear-gradient(125deg,#49318c 0%,#6941b5 58%,#9570db 100%)}.fd-card.dark{background:linear-gradient(125deg,#18354d 0%,#31566c 58%,#54788b 100%)}.fd-card.orange{background:linear-gradient(125deg,#a34126 0%,#d05b32 58%,#ee9650 100%)}
-      .fd-cardtop{display:flex;align-items:center;gap:10px}.fd-icon{font-size:29px;font-weight:700;width:42px;text-align:center;line-height:1}.fd-label{font-size:14px;line-height:1.2;font-weight:500}.fd-number{font-size:25px;line-height:1.08;margin-left:52px;font-weight:500}.fd-note{position:absolute;bottom:0;left:0;right:0;background:#00000017;font-size:11px;text-align:center;padding:3px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .fd-card{color:#173047;border-radius:14px;min-height:82px;padding:11px 11px 22px;background:linear-gradient(145deg,#fff,#f8fbfd);border:1px solid #dce7ee;box-shadow:0 5px 16px #123c560d;position:relative;overflow:hidden;display:block;transition:transform .16s,box-shadow .16s}.fd-card:before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:#0b91a5}.fd-card:hover{transform:translateY(-2px);box-shadow:0 9px 22px #123c561a}
+      .fd-card.blue:before{background:#0788b5}.fd-card.teal:before{background:#0b9b8d}.fd-card.purple:before{background:#7756c8}.fd-card.dark:before{background:#31566c}.fd-card.orange:before{background:#d97736}
+      .fd-cardtop{display:flex;align-items:center;gap:9px}.fd-icon{font-size:18px;font-weight:800;width:34px;height:34px;display:grid;place-items:center;border-radius:10px;background:#e7f4f7;color:#087f99;line-height:1}.fd-card.teal .fd-icon{background:#e5f7f2;color:#0b897c}.fd-card.purple .fd-icon{background:#f0ebfb;color:#6d4ab8}.fd-card.dark .fd-icon{background:#eaf0f4;color:#31566c}.fd-card.orange .fd-icon{background:#fff1e6;color:#bd5b27}.fd-label{font-size:12px;line-height:1.2;font-weight:700;color:#526777}.fd-number{font-size:24px;line-height:1.08;margin:6px 0 0 43px;font-weight:800;letter-spacing:-.4px;color:#173047}.fd-note{position:absolute;bottom:0;left:0;right:0;background:#f1f6f8;color:#738593;font-size:10px;text-align:left;padding:4px 8px 4px 12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .fd-monitor{margin:0 0 18px;padding:15px;border-radius:17px;background:linear-gradient(135deg,#102d43,#174b63 60%,#126b78);color:#f4fbff;box-shadow:0 10px 28px #123c5624}.fd-monitor-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}.fd-monitor-head h2{font-size:17px;margin:0;font-weight:800}.fd-monitor-head span{font-size:10px;color:#b9dce5}.fd-monitor-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.fd-monitor-card{min-width:0;padding:11px;border:1px solid #ffffff20;border-radius:12px;background:#ffffff0c}.fd-monitor-top{display:flex;align-items:center;justify-content:space-between;gap:5px}.fd-monitor-name{font-size:12px;font-weight:700;color:#eaf7fb}.fd-monitor-value{font-size:21px;font-weight:800;margin-top:8px;line-height:1.1}.fd-monitor-meta{font-size:10px;color:#b7d2dc;margin-top:5px}.fd-monitor-pill{font-size:9px;padding:3px 6px;border-radius:20px;background:#ffffff16;color:#d5eaf0;white-space:nowrap}.fd-monitor-pill.up{background:#0d8b6b45;color:#9cf0ce}.fd-monitor-pill.down{background:#a52e3d55;color:#ffc0c7}.fd-monitor-foot{font-size:10px;color:#a9c8d3;margin-top:11px;line-height:1.45}
       .fd-panel{background:#fff;border:1px solid #d9e5ed;border-radius:12px;margin:0;padding:14px;box-shadow:0 5px 18px #123c5610;min-width:0}.fd-panel h2{font-size:17px;margin:0 0 12px;font-weight:700}
       .fd-two{display:grid;grid-template-columns:1fr;gap:14px;margin:0 0 18px}.fd-two .fd-panel{min-height:235px}.fd-chart{height:190px;display:flex;align-items:end;gap:7px;padding:8px 4px 0;border-bottom:1px solid #cfd5dc;overflow-x:auto}.fd-barwrap{flex:1;min-width:20px;height:100%;display:flex;flex-direction:column;justify-content:end;align-items:center;gap:4px}.fd-bar{width:min(100%,28px);border-radius:0;background:#0c9fe5;min-height:2px}.fd-barval{font-size:11px;color:#657286}.fd-month{font-size:11px;color:#25364a}
       .fd-finance{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 16px;margin-bottom:15px}.fd-fin{color:#fff;padding:9px 10px 22px;min-height:67px;border-radius:5px;background:linear-gradient(115deg,#0099c9,#22bbcc);position:relative;box-shadow:0 3px 7px #17233d26}.fd-fin:nth-child(4n+2){background:linear-gradient(115deg,#21aaa7,#2bb9b2)}.fd-fin:nth-child(4n+3){background:linear-gradient(115deg,#7652d1,#9180d7)}.fd-fin:nth-child(4n){background:linear-gradient(115deg,#4e5962,#626c74)}.fd-fin small{font-size:13px}.fd-fin strong{display:block;font-size:22px;margin-top:2px;line-height:1.1}.fd-fin em{position:absolute;bottom:0;left:0;right:0;background:#00000017;text-align:center;font-size:11px;padding:3px;font-style:normal}
       .fd-ops-grid{display:grid;grid-template-columns:1fr;gap:14px;margin:0 0 18px}.fd-ops-grid>.fd-panel{min-height:210px}.fd-data-list{display:grid;gap:8px}.fd-data-list>div{display:flex;justify-content:space-between;border-bottom:1px solid #e8edf1;padding:8px;font-size:13px}.fd-data-list strong{color:#1385b0}.fd-status-stack{display:grid;grid-template-rows:repeat(4,1fr);gap:6px}.fd-mini{display:flex;align-items:center;gap:12px;color:white;padding:7px 10px;border-radius:5px;box-shadow:0 3px 7px #17233d26}.fd-mini.red{background:linear-gradient(110deg,#df3329,#c5241d)}.fd-mini.orange{background:linear-gradient(110deg,#ef8d00,#b57317)}.fd-mini>b{font-size:28px;line-height:1}.fd-mini span{font-size:13px;flex:1}.fd-mini strong{display:block;font-size:20px;line-height:1.05}.fd-mini small{display:block;text-align:center;font-size:9px;background:#00000017;margin:3px -10px -7px;padding:3px;font-size:11px}.fd-solver-chart{display:grid;gap:12px;padding:10px 4px}.fd-solver-row{display:grid;grid-template-columns:110px 1fr 28px;align-items:center;gap:8px;font-size:11px}.fd-solver-row>div{height:12px;border-left:1px solid #cfd5dc;border-bottom:1px solid #cfd5dc}.fd-solver-row i{display:block;height:11px;background:#159be5;min-width:3px}.fd-solver-row strong{text-align:right;color:#159be5}.fd-active-chart{height:190px;display:flex;align-items:end;justify-content:center;border-bottom:1px solid #cfd5dc}.fd-active-chart>div{height:90%;width:90px;display:flex;flex-direction:column;align-items:center;justify-content:end;gap:4px}.fd-active-chart span{font-size:12px;color:#16845a}.fd-active-chart i{display:block;width:38px;background:#42c3b0;min-height:3px}.fd-active-chart small{font-size:10px}
       .fd-tablewrap{overflow:auto;max-height:300px}.fd-table{border-collapse:collapse;width:100%;font-size:11px;min-width:440px}.fd-table th{background:#24465d;color:#fff;text-align:left;padding:10px 8px;position:sticky;top:0}.fd-table td{padding:9px 8px;border-bottom:1px solid #e9edf1}.fd-empty{text-align:center;color:#8995a5;padding:22px;font-size:13px}.fd-section-title{font-size:20px;margin:18px 0 10px}
       @media(min-width:1000px){.fd-ops-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}@media(min-width:760px){.fd-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.fd-two{grid-template-columns:1fr 1fr}.fd-chart{height:220px}.fd-finance{grid-template-columns:repeat(4,minmax(0,1fr))}}
-      @media(max-width:420px){.fd-grid{gap:9px}.fd-card{min-height:64px;padding:7px 7px 19px}.fd-icon{width:32px;font-size:23px}.fd-number{margin-left:42px;font-size:21px}.fd-label{font-size:12px}}
+      @media(max-width:420px){.fd-grid{gap:9px}.fd-card{min-height:72px;padding:8px 7px 20px}.fd-icon{width:30px;height:30px;font-size:16px}.fd-number{margin-left:39px;font-size:21px}.fd-label{font-size:11px}.fd-monitor{padding:11px}.fd-monitor-grid{gap:7px}.fd-monitor-card{padding:9px}.fd-monitor-value{font-size:18px}}
     `}</style>
     <header className="fd-head"><div><h1>Dashboard</h1><div className="fd-muted">JupiterBD · ISP Management</div></div></header>
+    <section className="fd-monitor">
+      <div className="fd-monitor-head"><h2>Network Operations Center</h2><span>LIVE CHECK · EDGE PROBE</span></div>
+      <div className="fd-monitor-grid">
+        {internetChecks.map((item:any)=><div className="fd-monitor-card" key={item.name}>
+          <div className="fd-monitor-top"><span className="fd-monitor-name">{item.name} HTTP Ping</span><span className={"fd-monitor-pill "+(item.status==="reachable"?"up":"down")}>{item.status==="reachable"?"REACHABLE":"UNREACHABLE"}</span></div>
+          <div className="fd-monitor-value">{item.latency===null?"—":item.latency+" ms"}</div><div className="fd-monitor-meta">Cloud edge response time</div>
+        </div>)}
+        <Link to="/network" className="fd-monitor-card">
+          <div className="fd-monitor-top"><span className="fd-monitor-name">OLT Monitoring</span><span className="fd-monitor-pill">{Number(network.olts||0)} REGISTERED</span></div>
+          <div className="fd-monitor-value">{Number(network.onlineOlts||0)} / {Number(network.olts||0)}</div><div className="fd-monitor-meta">Recorded online / registered OLT</div>
+        </Link>
+        <Link to="/network" className="fd-monitor-card">
+          <div className="fd-monitor-top"><span className="fd-monitor-name">Core Router</span><span className="fd-monitor-pill">{Number(network.routers||0)} REGISTERED</span></div>
+          <div className="fd-monitor-value">{Number(network.onlineRouters||0)} / {Number(network.routers||0)}</div><div className="fd-monitor-meta">Recorded online / registered routers</div>
+        </Link>
+        <Link to="/network" className="fd-monitor-card">
+          <div className="fd-monitor-top"><span className="fd-monitor-name">Link Monitoring</span><span className="fd-monitor-pill">{Number(network.onlineLinks||0)+Number(network.offlineLinks||0)} TRACKED</span></div>
+          <div className="fd-monitor-value">{Number(network.onlineLinks||0)} <span style={{fontSize:12,color:"#9cf0ce"}}>UP</span> · {Number(network.offlineLinks||0)} <span style={{fontSize:12,color:"#ffc0c7"}}>DOWN</span></div><div className="fd-monitor-meta">Registered link / uplink records only</div>
+        </Link>
+      </div>
+      <div className="fd-monitor-foot">Google / Facebook / YouTube checks measure HTTP response from the Cloudflare edge, not ICMP ping or the local ISP router path. OLT, router and link figures reflect the latest status stored in ERP; SNMP / MikroTik polling must be configured for automatic device health.</div>
+    </section>
     <section className="fd-grid">{visibleCards.map(([label,value,note,color,icon,to])=><Link to={String(to)} className={"fd-card "+color} key={String(label)} title={"Open "+String(label)}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{label}</span></div><div className="fd-number">{typeof value==="number"?value.toLocaleString("en-BD"):value}</div><div className="fd-note">{note}</div></Link>)}</section>
     <section className="fd-ops-grid">
       <div className="fd-panel"><h2>Zone Wise Problem Occurrence</h2>{operations[10]?.length?<div className="fd-data-list">{operations[10].map((row:any)=><div key={row.name}><span>{row.name}</span><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">No data</div>}</div>
