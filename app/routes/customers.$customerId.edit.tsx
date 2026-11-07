@@ -57,6 +57,9 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if ((latitude === null) !== (longitude === null)) return { error: "Select both latitude and longitude on the map." };
   if (!input.name || !input.phone || !input.client_code) return { error: "Customer name, phone and Customer Code are required." };
   if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
+  if (input.username && input.client_code.trim().toLowerCase() === input.username.trim().toLowerCase()) {
+    return { error: "Customer Code and PPPoE Username must be different." };
+  }
   for (const key of ["connection_date","expire_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replace("_"," ") + "." };
   if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
   if (!["active","inactive","left","blocked"].includes(input.status)) return { error: "Invalid customer status." };
@@ -64,8 +67,12 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
   const duplicateCode = await db.prepare("SELECT id FROM customers WHERE lower(client_code)=lower(?) AND id<>? LIMIT 1").bind(input.client_code,id).first();
   if (input.client_code && duplicateCode) return { error: "Customer Code already exists." };
-  const duplicatePppoe = input.username ? await db.prepare("SELECT id FROM customers WHERE lower(username)=lower(?) AND id<>? LIMIT 1").bind(input.username,id).first() : null;
+  const duplicatePppoe = input.username ? await db.prepare("SELECT id FROM customers WHERE lower(trim(username))=lower(trim(?)) AND id<>? LIMIT 1").bind(input.username,id).first() : null;
   if (duplicatePppoe) return { error: "PPPoE Username already exists." };
+  const codeMatchesPppoe = await db.prepare("SELECT id FROM customers WHERE lower(trim(username))=lower(trim(?)) AND id<>? LIMIT 1").bind(input.client_code,id).first();
+  if (codeMatchesPppoe) return { error: "This Customer Code is already used as another customer's PPPoE Username." };
+  const pppoeMatchesCode = input.username ? await db.prepare("SELECT id FROM customers WHERE lower(trim(client_code))=lower(trim(?)) AND id<>? LIMIT 1").bind(input.username,id).first() : null;
+  if (pppoeMatchesCode) return { error: "This PPPoE Username is already used as another customer's Customer Code." };
 
   const secret = String(form.get("pppoe_secret") ?? "").trim();
   if (secret.length > 256) return { error: "PPPoE Secret must be 256 characters or fewer." };
