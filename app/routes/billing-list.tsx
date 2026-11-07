@@ -51,7 +51,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed') received,
     (SELECT COALESCE(SUM(MAX(i.amount-COALESCE((SELECT SUM(py.amount) FROM payments py WHERE py.invoice_id=i.id AND py.payment_status='completed'),0),0)),0) FROM invoices i WHERE i.status IN ('unpaid','overdue')) due,
     (SELECT COALESCE(SUM(monthly_bill),0) FROM customers WHERE status='active') monthly`).first();
-  const [servers,protocols,zones,subs,boxes,packages,billings,connections,clients]=await Promise.all([
+  const [servers,protocols,zones,subs,boxes,packages,billings,connections,clients,staff]=await Promise.all([
     db.prepare("SELECT DISTINCT server_name value FROM customers WHERE server_name IS NOT NULL AND trim(server_name)<>'' ORDER BY value").all(),
     db.prepare("SELECT DISTINCT protocol_type value FROM customers WHERE protocol_type IS NOT NULL AND trim(protocol_type)<>'' ORDER BY value").all(),
     db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
@@ -60,14 +60,15 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare("SELECT id,name FROM packages WHERE is_active=1 ORDER BY name").all(),
     db.prepare("SELECT DISTINCT billing_status value FROM customers WHERE billing_status IS NOT NULL AND trim(billing_status)<>'' ORDER BY value").all(),
     db.prepare("SELECT DISTINCT connection_type value FROM customers WHERE connection_type IS NOT NULL AND trim(connection_type)<>'' ORDER BY value").all(),
-    db.prepare("SELECT DISTINCT client_type value FROM customers WHERE client_type IS NOT NULL AND trim(client_type)<>'' ORDER BY value").all()
+    db.prepare("SELECT DISTINCT client_type value FROM customers WHERE client_type IS NOT NULL AND trim(client_type)<>'' ORDER BY value").all(),
+    db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name").all()
   ]);
-  return {rows:rows.results,summary,total,pages,page:current,limit,f,servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results};
+  return {rows:rows.results,summary,total,pages,page:current,limit,f,servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 const dateText=(v:unknown)=>v?String(v).slice(0,10):"—";
 export default function BillingListPage(){
-  const d=useLoaderData<typeof loader>(); const [params]=useSearchParams(); const [expanded,setExpanded]=useState(true); const [selected,setSelected]=useState<number[]>([]); const [bulkBusy,setBulkBusy]=useState(false); const revalidator=useRevalidator();
+  const d=useLoaderData<typeof loader>(); const [params]=useSearchParams(); const [expanded,setExpanded]=useState(true); const [selected,setSelected]=useState<number[]>([]); const [bulkBusy,setBulkBusy]=useState(false); const [bulkBox,setBulkBox]=useState(""); const [bulkStaff,setBulkStaff]=useState(""); const [extendDays,setExtendDays]=useState("30"); const revalidator=useRevalidator();
   const urlFor=(p:number)=>{const x=new URLSearchParams(params);x.set("page",String(p));return "/billing/list?"+x.toString();};
   const csv=()=>{const h=["Customer Code","PPPoE Username","Customer Name","Mobile","Zone","Sub Zone","Box","Package","Speed","Monthly Bill","Received","Due","Expire Date","Billing Status"];const rows=(d.rows as any[]).map(r=>[r.client_code,r.username,r.name,r.mobile_number||r.phone,r.zone_name,r.sub_zone_name,r.box_name,r.package_name,r.speed_mbps,r.monthly_bill,r.received,r.due,r.expire_date,r.billing_status]);const q=(v:unknown)=>'"'+String(v??"").replace(/"/g,'""')+'"';const blob=new Blob(["\uFEFF"+[h,...rows].map(a=>a.map(q).join(",")).join("\r\n")],{type:"text/csv;charset=utf-8"});const a=document.createElement("a");const u=URL.createObjectURL(blob);a.href=u;a.download="jupiterbd-billing-list.csv";a.click();URL.revokeObjectURL(u);};
   const s:any=d.summary||{};
