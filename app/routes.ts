@@ -10,6 +10,7 @@ export default [
   route("customers/:customerId", "routes/customers.$customerId.tsx"),
   route("network", "routes/network.tsx"),
   route("pop/:section", "routes/pop.$section.tsx"),
+  route("invoice/view/:token", "routes/invoice-view.$token.tsx"),
   route("configuration/:type", "routes/configuration.$type.tsx"),
   route("modules/:module", "routes/module-placeholder.tsx"),
   route("login", "routes/login.tsx"),
