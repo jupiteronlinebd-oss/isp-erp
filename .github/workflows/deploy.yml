@@ -48,6 +48,14 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: "4cef4754dcb4078128b3ce8bc10269a8"
 
+      - name: Encrypt legacy customer NID values
+        if: github.event_name != 'pull_request' && !contains(github.event.head_commit.message, '[skip-db-migrations]')
+        run: node scripts/migrate-customer-nid-encryption.mjs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: "4cef4754dcb4078128b3ce8bc10269a8"
+          NID_ENCRYPTION_KEY: ${{ secrets.NID_ENCRYPTION_KEY }}
+
       - name: Enforce unique Customer Code and PPPoE Username
         if: github.event_name != 'pull_request' && !contains(github.event.head_commit.message, '[skip-db-migrations]')
         run: node scripts/migrate-customer-identifiers.mjs

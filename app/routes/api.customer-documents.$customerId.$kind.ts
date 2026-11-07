@@ -1,10 +1,17 @@
 import type { LoaderFunctionArgs } from "react-router";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
-export async function loader({ context, params }: LoaderFunctionArgs) {
+export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const customerId = Number(params.customerId);
   const kind = params.kind;
   if (!Number.isSafeInteger(customerId) || customerId <= 0 || !["photo", "nid"].includes(String(kind))) {
     throw new Response("Document not found", { status: 404 });
+  }
+  const authEnv = context.cloudflare.env as AuthEnv;
+  if (kind === "nid") {
+    const staff = await getStaffSession(authEnv, request);
+    if (!staff || !hasPermission(staff, "customers.nid.view")) throw new Response("Forbidden", { status: 403 });
+    await authEnv.DB.prepare("INSERT INTO customer_nid_staff_access_logs(customer_id,staff_id,access_type) VALUES(?,?,'staff_document')").bind(customerId,staff.staffId).run();
   }
   const env = context.cloudflare.env as Env & { CUSTOMER_DOCUMENTS?: R2Bucket };
   if (!env.CUSTOMER_DOCUMENTS) throw new Response("Document storage is not configured", { status: 503 });

@@ -1,4 +1,5 @@
 import { encryptPppoeSecret } from "./pppoe-secret.server";
+import { encryptNid } from "./nid-encryption.server";
 export async function getCustomers(db: D1Database, search?: string) {
   const sql = `
     SELECT c.id, c.name, c.phone, c.email, c.address, c.package_id,
@@ -73,7 +74,7 @@ export async function getCustomersPaginated(db: D1Database, search = "", page = 
 }
 
 /** Insert a customer from an allowlist of profile fields. Financial values remain server-controlled. */
-export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string) {
+export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string) {
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 150) : "";
   const phone = typeof input.phone === "string" ? input.phone.trim().slice(0, 30) : "";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
@@ -126,9 +127,11 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   if (protocolType === "pppoe" && !pppoeUsername) throw new Error("PPPoE Username is required for PPPoE connections.");
   if (protocolType === "pppoe" && !pppoeSecret) throw new Error("PPPoE Secret is required for PPPoE connections.");
   const encryptedSecret = pppoeSecret ? await encryptPppoeSecret(pppoeSecret, encryptionKey) : null;
+  const nidNumber = value("nid_number", 40);
+  const encryptedNid = nidNumber ? await encryptNid(nidNumber, nidEncryptionKey) : null;
   const columns = [
     "name","phone","email","address","package_id","box_id","connection_date","status","monthly_bill","balance",
-    "occupation","special_note","nid_number","registration_form_no","gender","date_of_birth","father_name","mother_name",
+    "occupation","special_note","nid_number","nid_number_ciphertext","registration_form_no","gender","date_of_birth","father_name","mother_name",
     "latitude","longitude","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number",
     "facebook_url","linkedin_url","twitter_url","server_name","protocol_type","connection_type","cable_requirement_m","fiber_code",
     "core_number","core_color","device_type","device_serial","vendor","purchase_date","client_code","client_profile","client_type","username","billing_status",
@@ -136,7 +139,7 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   ];
   const values = [
     name,phone,email||null,address||null,packageId,boxId,connectionDate||null,"active",monthlyBill,0,
-    value("occupation"),value("special_note",1000),value("nid_number",40),value("registration_form_no",60),gender,
+    value("occupation"),value("special_note",1000),null,encryptedNid,value("registration_form_no",60),gender,
     value("date_of_birth",10),value("father_name",150),value("mother_name",150),latitude,longitude,
     value("mobile_number",30),value("district",100),value("upazila",100),value("present_address",500),value("permanent_address",500),
     value("road_number",40),value("house_number",40),value("facebook_url",500),value("linkedin_url",500),value("twitter_url",500),
