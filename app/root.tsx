@@ -138,39 +138,48 @@ export default function App() {
   const [customerSearchState, setCustomerSearchState] = useState<"idle"|"loading"|"ready"|"error">("idle");
   const [uiLanguage, setUiLanguage] = useState<"bn"|"en">("bn");
   useEffect(() => {
-    const cookie = document.cookie.split(";").map(x => x.trim()).find(x => x.startsWith("googtrans="));
-    if (cookie && decodeURIComponent(cookie).endsWith("/en")) setUiLanguage("en");
-    const mount = () => {
-      const google = (window as any).google;
-      if (!google?.translate?.TranslateElement) return;
-      if (!(window as any).__jupiterTranslateReady) {
-        new google.translate.TranslateElement({ pageLanguage: "bn", includedLanguages: "bn,en", autoDisplay: false }, "google_translate_element");
-        (window as any).__jupiterTranslateReady = true;
-      }
-    };
-    if (!(window as any).__jupiterTranslateScript) {
-      const script = document.createElement("script");
-      script.src = "https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit";
-      script.async = true;
-      (window as any).googleTranslateElementInit = mount;
-      (window as any).__jupiterTranslateScript = true;
-      document.head.appendChild(script);
-    } else mount();
+    const saved = window.localStorage.getItem("jupiter-ui-language");
+    if (saved === "bn" || saved === "en") setUiLanguage(saved);
   }, []);
-  const toggleUiLanguage = () => {
-    const next = uiLanguage === "bn" ? "en" : "bn";
-    const select = document.querySelector<HTMLSelectElement>(".goog-te-combo");
-    if (select) {
-      select.value = next;
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-      setUiLanguage(next);
-    } else {
-      const path = next === "en" ? "/bn/en" : "/bn/bn";
-      document.cookie = "googtrans=" + path + ";path=/;max-age=31536000;SameSite=Lax";
-      window.location.reload();
-    }
+  useEffect(() => {
+    document.documentElement.lang = uiLanguage;
+    window.localStorage.setItem("jupiter-ui-language", uiLanguage);
+  }, [uiLanguage]);
+  const toggleUiLanguage = () => setUiLanguage(current => current === "bn" ? "en" : "bn");
+  const t = (value: string) => {
+    if (uiLanguage === "en") return value;
+    const dictionary: Record<string,string> = {
+      "MAIN MENU":"প্রধান মেনু","Dashboard":"ড্যাশবোর্ড","Client & Billing":"ক্লায়েন্ট ও বিলিং",
+      "New Request":"নতুন আবেদন","Add New Client":"নতুন ক্লায়েন্ট যোগ","Client List":"ক্লায়েন্ট তালিকা",
+      "Left Client":"সেবা ত্যাগকারী ক্লায়েন্ট","Scheduler":"সময়সূচি","Change Request":"পরিবর্তনের আবেদন",
+      "Portal Manage":"পোর্টাল ব্যবস্থাপনা","Billing List":"বিলিং তালিকা","Invoice Management":"ইনভয়েস ব্যবস্থাপনা",
+      "Daily Bill Collection":"দৈনিক বিল আদায়","Payment Approvals":"পেমেন্ট অনুমোদন","Account Transfers":"হিসাব স্থানান্তর",
+      "Finance Ledger & Archive":"ফাইন্যান্স লেজার ও আর্কাইভ","DEMO Branch / POP Finance":"ডেমো শাখা / POP ফাইন্যান্স",
+      "HR & Payroll":"এইচআর ও বেতন","Leave Management":"ছুটি ব্যবস্থাপনা","Events & Holidays":"ইভেন্ট ও ছুটি",
+      "Affiliation":"অধিভুক্তি","Network":"নেটওয়ার্ক","Network Diagram":"নেটওয়ার্ক ডায়াগ্রাম",
+      "OLT Management":"OLT ব্যবস্থাপনা","Mikrotik Server":"MikroTik সার্ভার","Branch Management":"শাখা ব্যবস্থাপনা",
+      "POP":"POP","POP Package":"POP প্যাকেজ","POP Tariff Config":"POP ট্যারিফ কনফিগারেশন","Add POP":"POP যোগ করুন",
+      "POP List":"POP তালিকা","POP Funding":"POP ফান্ডিং","Client PGW Payments":"ক্লায়েন্ট PGW পেমেন্ট",
+      "PGW Transaction Settlement":"PGW লেনদেন নিষ্পত্তি","POP Notice":"POP নোটিশ","Support & Ticketing":"সাপোর্ট ও টিকিট",
+      "Task Management":"কাজ ব্যবস্থাপনা","Bandwidth Management":"ব্যান্ডউইথ ব্যবস্থাপনা","Bandwidth Buy":"ব্যান্ডউইথ ক্রয়",
+      "Bandwidth Sale":"ব্যান্ডউইথ বিক্রয়","Inventory":"ইনভেন্টরি","Inventory Overview":"ইনভেন্টরি সারসংক্ষেপ",
+      "Purchase":"ক্রয়","Assets":"সম্পদ","Sales & Service":"বিক্রয় ও সেবা","Accounting":"হিসাবরক্ষণ",
+      "Accounting Overview":"হিসাবরক্ষণ সারসংক্ষেপ","Income":"আয়","Expense":"ব্যয়","Daily Account":"দৈনিক হিসাব",
+      "Report":"রিপোর্ট","Settings":"সেটিংস","General Settings":"সাধারণ সেটিংস","Configuration":"কনফিগারেশন",
+      "SMS Service":"SMS সেবা","Staff & Permissions":"স্টাফ ও অনুমতি","Security Activity":"নিরাপত্তা কার্যক্রম",
+      "Tutorials":"টিউটোরিয়াল","JOS AI":"JOS AI","JOS AI CONTROL":"JOS AI নিয়ন্ত্রণ",
+      "Jos AI Assistant":"Jos AI সহকারী","Jos AI Activity & Logs":"Jos AI কার্যক্রম ও লগ",
+      "Search Customer":"ক্লায়েন্ট খুঁজুন","Searching customers…":"ক্লায়েন্ট খোঁজা হচ্ছে…",
+      "Search unavailable. Press Enter to open the customer list.":"সার্চ করা যাচ্ছে না। Enter চাপলে ক্লায়েন্ট তালিকা খুলবে।",
+      "See all matching customers":"মিল পাওয়া সব ক্লায়েন্ট দেখুন","No matching customers":"কোনো ক্লায়েন্ট পাওয়া যায়নি",
+      "You have an unpaid invoice":"আপনার একটি বকেয়া ইনভয়েস আছে","ⓘ Please Click for Details":"ⓘ বিস্তারিত দেখতে ক্লিক করুন",
+      "Next Bill.Date:":"পরবর্তী বিলের তারিখ:","Open Support Ticket":"সাপোর্ট টিকিট খুলুন",
+      "Online Client Monitoring":"অনলাইন ক্লায়েন্ট মনিটরিং","Logout":"লগআউট",
+      "JupiterBD ISP ERP · Control Center":"JupiterBD ISP ERP · নিয়ন্ত্রণ কেন্দ্র"
+    };
+    return dictionary[value] || value;
   };
-  useEffect(() => { setSidebarOpen(false); setCustomerQuery(""); setCustomerMatches([]); }, [location.pathname]);
+    useEffect(() => { setSidebarOpen(false); setCustomerQuery(""); setCustomerMatches([]); }, [location.pathname]);
   useEffect(() => {
     if (["/login", "/forgot-password", "/client/login"].includes(location.pathname)) return;
     let idleTimer: number;
@@ -231,11 +240,11 @@ export default function App() {
         <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setSidebarOpen(false); }}>
           {navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
-              <div className="j-nav-label">{group.title}</div>
+              <div className="j-nav-label">{t(group.title)}</div>
               {group.items.map((item) => item.children ? (
                 <details key={item.to} className="j-nav-parent">
-                  <summary><span className="j-nav-icon">{item.icon}</span>{item.label}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-                  <div className="j-subnav">{item.children.map((child) => <NavLink key={child.to} to={child.to}><span className="j-nav-icon">◦</span>{child.label}</NavLink>)}</div>
+                  <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                  <div className="j-subnav">{item.children.map((child) => <NavLink key={child.to} to={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
                 </details>
               ) : (
                 item.to === "/" ? (
@@ -252,22 +261,22 @@ export default function App() {
           ))}
           {sessionRole && <section className="j-nav-group">
             <div className="j-nav-label">JOS AI</div>
-            <NavLink to="/jos-ai"><span className="j-nav-icon">✧</span>Jos AI Assistant</NavLink>
+            <NavLink to="/jos-ai"><span className="j-nav-icon">✧</span>{t("Jos AI Assistant")}</NavLink>
           </section>}
           {sessionRole === "super_admin" && <section className="j-nav-group">
             <div className="j-nav-label">JOS AI CONTROL</div>
-            <NavLink to="/jos-ai-logs"><span className="j-nav-icon">✧</span>Jos AI Activity & Logs</NavLink>
+            <NavLink to="/jos-ai-logs"><span className="j-nav-icon">✧</span>{t("Jos AI Activity & Logs")}</NavLink>
           </section>}
         </nav>
-        <form className="j-mobile-logout" action="/api/logout" method="post"><button type="submit">↪ &nbsp; Logout</button></form>
+        <form className="j-mobile-logout" action="/api/logout" method="post"><button type="submit">↪ &nbsp; {t("Logout")}</button></form>
         <div className="j-side-foot">JupiterBD ISP ERP · Control Center</div>
       </aside>
       <section className="j-main">
         <header className="j-topbar">
-          <div id="google_translate_element" aria-hidden="true" style={{position:"absolute",width:1,height:1,overflow:"hidden",clipPath:"inset(50%)"}} />
+          
           <button type="button" className="j-menu-toggle" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
-          <div className="j-top-search-wrap"><form action="/customers" method="get" className="j-top-search"><input name="q" value={customerQuery} onChange={event=>setCustomerQuery(event.currentTarget.value)} placeholder="Search Customer" aria-label="Search customer" autoComplete="off" role="combobox" aria-autocomplete="list" aria-expanded={customerQuery.trim().length>=2} /><button type="submit" aria-label="Search customers">⌕</button></form>{customerQuery.trim().length>=2&&<div className="j-search-results" role="listbox">{customerSearchState==="loading"?<div className="j-search-state">Searching customers…</div>:customerSearchState==="error"?<div className="j-search-state">Search unavailable. Press Enter to open the customer list.</div>:customerMatches.length? <>{customerMatches.map(customer=><NavLink className="j-search-result" role="option" key={customer.id} to={"/customers/"+customer.id}><strong>{customer.name}</strong><small>{[customer.client_code,customer.phone,customer.username].filter(Boolean).join(" · ")}</small></NavLink>)}<NavLink className="j-search-all" to={"/customers?q="+encodeURIComponent(customerQuery.trim())}>See all matching customers</NavLink></>:<div className="j-search-state">No matching customers</div>}</div>}</div>
-          <div className="j-top-actions"><button type="button" className="j-language-toggle" onClick={toggleUiLanguage} aria-label={uiLanguage==="bn"?"Switch language to English":"বাংলায় পরিবর্তন করুন"} title={uiLanguage==="bn"?"Switch to English":"বাংলায় পরিবর্তন করুন"}>{uiLanguage==="bn"?"বাংলা | English":"English | বাংলা"}</button>{Number(stats?.unpaidInvoices||0)>0&&<><span className="j-invoice-message">You have an unpaid invoice</span><NavLink className="j-top-alert" to="/billing/list?payment_status=due">ⓘ Please Click for Details</NavLink></>}{nextBillDate&&<span className="j-next-bill">▣ Next Bill.Date: {(()=>{const [y,m,d]=String(nextBillDate).slice(0,10).split("-").map(Number);const months=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];return d+" "+(months[m-1]||"")+" "+y;})()}</span>}<NavLink className="j-top-link" to="/support">▣ Open Support Ticket</NavLink><NavLink className="j-top-link" to="/network">▣ Online Client Monitoring</NavLink><NavLink className="j-top-icon" to="/support" aria-label="Open tickets">♧<small>{Number(stats?.openTickets||0)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">ⓘ<small>{Number(stats?.unpaidInvoices||0)}</small></NavLink><div className="j-avatar" title="JupiterBD user">JB</div>{location.pathname !== "/login" && <form className="j-logout" action="/api/logout" method="post" style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}} title="Logout" aria-label="Logout">↪</button></form>}</div>
+          <div className="j-top-search-wrap"><form action="/customers" method="get" className="j-top-search"><input name="q" value={customerQuery} onChange={event=>setCustomerQuery(event.currentTarget.value)} placeholder={t("Search Customer")} aria-label="Search customer" autoComplete="off" role="combobox" aria-autocomplete="list" aria-expanded={customerQuery.trim().length>=2} /><button type="submit" aria-label="Search customers">⌕</button></form>{customerQuery.trim().length>=2&&<div className="j-search-results" role="listbox">{customerSearchState==="loading"?<div className="j-search-state">{t("Searching customers…")}</div>:customerSearchState==="error"?<div className="j-search-state">{t("Search unavailable. Press Enter to open the customer list.")}</div>:customerMatches.length? <>{customerMatches.map(customer=><NavLink className="j-search-result" role="option" key={customer.id} to={"/customers/"+customer.id}><strong>{customer.name}</strong><small>{[customer.client_code,customer.phone,customer.username].filter(Boolean).join(" · ")}</small></NavLink>)}<NavLink className="j-search-all" to={"/customers?q="+encodeURIComponent(customerQuery.trim())}>{t("See all matching customers")}</NavLink></>:<div className="j-search-state">{t("No matching customers")}</div>}</div>}</div>
+          <div className="j-top-actions"><button type="button" className="j-language-toggle" onClick={toggleUiLanguage} aria-label={uiLanguage==="bn"?"Switch language to English":"বাংলায় পরিবর্তন করুন"} title={uiLanguage==="bn"?"Switch to English":"বাংলায় পরিবর্তন করুন"}>{uiLanguage==="bn"?"বাংলা | English":"English | বাংলা"}</button>{Number(stats?.unpaidInvoices||0)>0&&<><span className="j-invoice-message">{t("You have an unpaid invoice")}</span><NavLink className="j-top-alert" to="/billing/list?payment_status=due">{t("ⓘ Please Click for Details")}</NavLink></>}{nextBillDate&&<span className="j-next-bill">▣ {t("Next Bill.Date:")} {(()=>{const [y,m,d]=String(nextBillDate).slice(0,10).split("-").map(Number);const months=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];return d+" "+(months[m-1]||"")+" "+y;})()}</span>}<NavLink className="j-top-link" to="/support">▣ {t("Open Support Ticket")}</NavLink><NavLink className="j-top-link" to="/network">▣ {t("Online Client Monitoring")}</NavLink><NavLink className="j-top-icon" to="/support" aria-label="Open tickets">♧<small>{Number(stats?.openTickets||0)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">ⓘ<small>{Number(stats?.unpaidInvoices||0)}</small></NavLink><div className="j-avatar" title="JupiterBD user">JB</div>{location.pathname !== "/login" && <form className="j-logout" action="/api/logout" method="post" style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}} title="Logout" aria-label={t("Logout")}>↪</button></form>}</div>
         </header>
         <main className="j-content"><Outlet context={{ stats }} /></main>
       </section>
