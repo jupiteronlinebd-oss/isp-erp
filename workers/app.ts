@@ -30,6 +30,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/finance-ledger") return "payments.ledger.view";
   if (path === "/api/record-deletion-requests") return method === "GET" || method === "HEAD" ? "records.delete.request" : "records.delete.request";
   if (path === "/api/record-deletion-approvals") return "records.delete.approve";
+  if (path.startsWith("/api/customer-documents/")) return "customers.view";
   if (path.startsWith("/customers") || path === "/api/customers") {
     if (method === "DELETE") return "customers.delete";
     if (method !== "GET" && method !== "HEAD") {
