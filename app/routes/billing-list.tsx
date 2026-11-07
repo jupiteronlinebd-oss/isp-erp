@@ -38,19 +38,19 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       SUM(CASE WHEN i.status='paid' THEN 1 ELSE 0 END) paid_count,
       SUM(CASE WHEN i.status IN ('unpaid','overdue') THEN MAX(i.amount-COALESCE((SELECT SUM(py.amount) FROM payments py WHERE py.invoice_id=i.id AND py.payment_status='completed'),0),0) ELSE 0 END) due,
       SUM(CASE WHEN i.status='paid' THEN i.amount ELSE 0 END) paid
-      FROM invoices i GROUP BY i.customer_id) inv ON inv.customer_id=c.id
+      FROM invoices i WHERE i.archived_at IS NULL GROUP BY i.customer_id) inv ON inv.customer_id=c.id
     LEFT JOIN (SELECT customer_id,SUM(amount) received,MAX(payment_date) last_payment FROM payments WHERE payment_status='completed' GROUP BY customer_id) pay ON pay.customer_id=c.id`;
   const count=await db.prepare(`SELECT COUNT(*) total ${joins} ${w}`).bind(...args).first<{total:number}>();
   const total=Number(count?.total||0), pages=Math.max(1,Math.ceil(total/limit)), current=Math.min(page,pages);
   const rows=await db.prepare(`SELECT c.id,c.client_code,c.username,c.name,c.phone,c.mobile_number,c.status,c.billing_status,c.server_name,c.protocol_type,c.connection_type,c.client_type,c.assigned_to,c.expire_date,c.monthly_bill,p.name package_name,p.speed_mbps,b.name box_name,sz.name sub_zone_name,z.name zone_name,COALESCE(inv.due,0) due,COALESCE(pay.received,0) received,pay.last_payment
     ${joins} ${w} ORDER BY c.created_at DESC,c.id DESC LIMIT ? OFFSET ?`).bind(...args,limit,(current-1)*limit).all();
   const summary=await db.prepare(`SELECT
-    (SELECT COUNT(*) FROM customers WHERE status='active') active,
-    (SELECT COUNT(*) FROM invoices WHERE status='paid') paid_count,
-    (SELECT COUNT(*) FROM invoices WHERE status IN ('unpaid','overdue')) due_count,
+    (SELECT COUNT(*) FROM customers WHERE archived_at IS NULL AND status='active') active,
+    (SELECT COUNT(*) FROM invoices WHERE archived_at IS NULL AND status='paid') paid_count,
+    (SELECT COUNT(*) FROM invoices WHERE archived_at IS NULL AND status IN ('unpaid','overdue')) due_count,
     (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed') received,
-    (SELECT COALESCE(SUM(MAX(i.amount-COALESCE((SELECT SUM(py.amount) FROM payments py WHERE py.invoice_id=i.id AND py.payment_status='completed'),0),0)),0) FROM invoices i WHERE i.status IN ('unpaid','overdue')) due,
-    (SELECT COALESCE(SUM(monthly_bill),0) FROM customers WHERE status='active') monthly`).first();
+    (SELECT COALESCE(SUM(MAX(i.amount-COALESCE((SELECT SUM(py.amount) FROM payments py WHERE py.invoice_id=i.id AND py.payment_status='completed'),0),0)),0) FROM invoices i WHERE i.archived_at IS NULL AND i.status IN ('unpaid','overdue')) due,
+    (SELECT COALESCE(SUM(monthly_bill),0) FROM customers WHERE archived_at IS NULL AND status='active') monthly`).first();
   const [servers,protocols,zones,subs,boxes,packages,billings,connections,clients,staff]=await Promise.all([
     db.prepare("SELECT DISTINCT server_name value FROM customers WHERE server_name IS NOT NULL AND trim(server_name)<>'' ORDER BY value").all(),
     db.prepare("SELECT DISTINCT protocol_type value FROM customers WHERE protocol_type IS NOT NULL AND trim(protocol_type)<>'' ORDER BY value").all(),
