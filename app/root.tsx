@@ -110,10 +110,14 @@ const navGroups = [
 
 export default function App() {
   const { stats } = useLoaderData<typeof loader>();
-  if (useLocation().pathname === "/login") return <Outlet context={{ stats }} />;
+  const location = useLocation();
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  useEffect(() => { setSidebarOpen(false); }, [location.pathname]);
+  if (location.pathname === "/login") return <Outlet context={{ stats }} />;
   return (
     <div className="j-shell">
-      <aside className="j-sidebar">
+      <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
+      <aside className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
         <div className="j-brand">
           <div className="j-brand-mark">J</div>
           <div><div className="j-brand-name">JupiterBD</div><div className="j-brand-sub">ISP MANAGEMENT</div></div>
@@ -139,6 +143,7 @@ export default function App() {
       </aside>
       <section className="j-main">
         <header className="j-topbar">
+          <button type="button" className="j-menu-toggle" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
           <div><div className="j-top-title">ISP Control Center</div><div className="j-top-sub">Manage your network and subscribers</div></div>
           <div className="j-top-right"><div className="j-live"><span className="j-live-dot"></span> System Workspace</div><div className="j-avatar">JB</div>{location.pathname !== "/login" && <form action="/api/logout" method="post" style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}}>Logout</button></form>}</div>
         </header>
