@@ -27,11 +27,11 @@ Mobile OTP recovery remains disabled until both values are configured. Never use
 - Browser location is device-provided and may be approximate; IP-derived location is not a substitute for GPS.
 - Activity logs contain personal/security information and are restricted to admins or staff granted `security.activity.view`.
 
-## Five-minute idle timeout
-- Staff sessions expire after five minutes without authenticated server activity.
+## Ten-minute idle timeout
+- Staff sessions expire after ten minutes without authenticated server activity.
 - The app sends an authenticated heartbeat once per minute while open.
-- The browser signs out after five minutes without user interaction; server-side KV expiry remains authoritative.
-- Remember Me keeps the cookie persistent but does not bypass the five-minute idle timeout.
+- The browser signs out after ten minutes without user interaction; server-side KV expiry remains authoritative.
+- Remember Me keeps the cookie persistent but does not bypass the ten-minute idle timeout.
 
 ## Deployment
 The additive D1 migrations `0022_staff_password_recovery.sql` and `0023_staff_login_activity.sql` are applied by the existing GitHub Actions deployment workflow. Configure Resend secrets before enabling production email recovery. Configure the SMS adapter later to enable mobile recovery.
