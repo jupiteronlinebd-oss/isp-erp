@@ -90,7 +90,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
         WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed' AND invoice_id=?) >= amount THEN 'paid'
         ELSE CASE WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed' AND invoice_id=?)>0 THEN 'partial' ELSE 'unpaid' END END,
         paid_date=CASE WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed' AND invoice_id=?) >= amount THEN datetime('now') ELSE paid_date END,
-        payment_method=? WHERE id=?`).bind(invoiceId,invoiceId,method,invoiceId)
+        payment_method=? WHERE id=?`).bind(invoiceId,invoiceId,invoiceId,method,invoiceId)
     ]);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Payment could not be recorded";
