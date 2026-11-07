@@ -12,15 +12,16 @@ export async function loader({ context, params }: LoaderFunctionArgs) {
  LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone'
  LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE c.id=?`).bind(id).first<any>();
  if(!customer) throw new Response("Customer not found",{status:404});
- const [invoices,payments,tickets,usage,sessions,audit]=await Promise.all([
+ const [invoices,payments,tickets,usage,sessions,audit,messages]=await Promise.all([
  db.prepare("SELECT id,invoice_number,amount,status,issue_date,due_date,paid_date FROM invoices WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all(),
  db.prepare("SELECT id,invoice_id,amount,payment_method,transaction_id,payment_date FROM payments WHERE customer_id=? ORDER BY payment_date DESC,id DESC LIMIT 50").bind(id).all(),
  db.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all(),
  db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? ORDER BY date DESC LIMIT 30").bind(id).all(),
  db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? ORDER BY session_start DESC LIMIT 30").bind(id).all(),
- db.prepare("SELECT id,action,changes_json,created_at FROM customer_audit_logs WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 100").bind(id).all()
+ db.prepare("SELECT id,action,changes_json,created_at FROM customer_audit_logs WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 100").bind(id).all(),
+ db.prepare("SELECT n.id,n.channel,n.recipient,n.status,n.detail,n.created_at,i.invoice_number FROM invoice_notifications n JOIN invoices i ON i.id=n.invoice_id WHERE i.customer_id=? ORDER BY n.created_at DESC,n.id DESC LIMIT 100").bind(id).all()
  ]);
- return {customer,invoices:invoices.results,payments:payments.results,tickets:tickets.results,usage:usage.results,sessions:sessions.results,audit:audit.results};
+ return {customer,invoices:invoices.results,payments:payments.results,tickets:tickets.results,usage:usage.results,sessions:sessions.results,audit:audit.results,messages:messages.results};
 }
 const money=(v:any)=>"৳"+Number(v||0).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
@@ -31,7 +32,7 @@ const td:any={padding:10,borderBottom:"1px solid #edf1f5",fontSize:12,verticalAl
 function Info({items}:any){return <div className="cp-info">{items.map(([k,v]:any)=><div key={k}><small>{k}</small><b>{v==null||v===""?"—":String(v)}</b></div>)}</div>}
 function Table({headers,rows,empty}:any){return <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:600,borderCollapse:"collapse"}}><thead><tr>{headers.map((x:string)=><th key={x} style={th}>{x}</th>)}</tr></thead><tbody>{rows.length?rows.map((r:any)=><tr key={r.id}>{r.cells.map((v:any,i:number)=><td key={i} style={td}>{v??"—"}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",color:"#64748b"}}>{empty||"No records found."}</td></tr>}</tbody></table></div>}
 export default function CustomerProfile(){
- const {customer:c,invoices,payments,tickets,usage,sessions,audit}=useLoaderData<typeof loader>();
+ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages}=useLoaderData<typeof loader>();
  const [params,setParams]=useSearchParams();
  const tabs=[["service","Service Information"],["network","Network & Product"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["usage","Usage & Sessions"],["messages","Message History"],["logs","Remarks & Change Log"]];
  const active=params.get("tab")||"service";
@@ -83,7 +84,10 @@ export default function CustomerProfile(){
  {active==="payments"&&section("Received Bill History",<Table headers={["Date","Amount","Method","Transaction ID","Invoice ID"]} rows={paymentRows}/>)}
  {active==="tickets"&&section("Complain History",<Table headers={["Ticket","Subject","Priority","Status","Created","Updated"]} rows={ticketRows}/>)}
  {active==="usage"&&<>{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration (sec)","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
- {active==="messages"&&section("Message History",<p className="cp-muted">SMS delivery history is not yet connected to a customer-specific message log. This section is reserved for the verified SMS log integration.</p>)}
- {active==="logs"&&section("Remarks & Customer Change Log",<><Table headers={["Date","Action","Changed Fields"]} rows={audit.map((a:any,i:number)=>({id:i,cells:[date(a.created_at),a.action,Object.entries(safeChanges(a.changes_json)).map(([k,v]:any)=>`${k}: ${v.from??"—"} → ${v.to??"—"}`).join("; ")]}))}/>{info([["Last Updated",date(c.updated_at)],["Created",date(c.created_at)],["Special Note",c.special_note]])}</>)}
+ {active==="remarks"&&section("Remarks History",<>{info([["Current Customer Remark",c.special_note||"No remark recorded"]])}<p className="cp-muted">Historical remarks are not stored in a dedicated customer-remarks table yet. This view does not invent historical entries.</p></>)}
+ {active==="messages"&&section("Message History",<Table headers={["Date","Channel","Recipient","Status","Invoice","Details"]} rows={messages.map((m:any)=>({id:m.id,cells:[date(m.created_at),m.channel,m.recipient,m.status,m.invoice_number,m.detail]}))} empty="No SMS or email delivery records found."/>) }
+ {active==="changelog"&&section("Customer Change Log",<Table headers={["Date","Action","Changed Fields"]} rows={audit.map((a:any)=>({id:a.id,cells:[date(a.created_at),a.action,Object.entries(safeChanges(a.changes_json)).map(([k,v]:any)=>`${k}: ${v.from??"—"} → ${v.to??"—"}`).join("; ")]}))}/>) }
+ {active==="statuslog"&&section("Customer Enable/Disable Log",<Table headers={["Date","Status Change"]} rows={audit.filter((a:any)=>{const changes=safeChanges(a.changes_json);return Object.keys(changes).some(k=>["status","billing_status"].includes(k));}).map((a:any)=>({id:a.id,cells:[date(a.created_at),Object.entries(safeChanges(a.changes_json)).filter(([k])=>["status","billing_status"].includes(k)).map(([k,v]:any)=>`${k}: ${v.from??"—"} → ${v.to??"—"}`).join("; ")]}))} empty="No customer enable/disable changes recorded."/>) }
+ {active==="sales"&&section("Product & Service Sales Invoices",<p className="cp-muted">A separate product/service sales invoice source is not yet available in the database. Billing invoices are shown in the Generated & Updated Bill/Invoices tab and are not duplicated here.</p>)}
  </div></section></div></main>;
 }
