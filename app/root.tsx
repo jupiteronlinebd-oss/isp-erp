@@ -27,8 +27,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <Meta />
         <Links />
         <style>{`
-          @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Hind+Siliguri:wght@400;500;600;700&display=swap');
-          :root{font-family:Inter,'Hind Siliguri',sans-serif;color:#172033;background:#f5f7fb;font-synthesis:none}
+          @import url('https://fonts.googleapis.com/css2?family=Lato:wght@400;700&family=Hind+Siliguri:wght@400;500;600;700&display=swap');
+          :root{font-family:'Lato','Hind Siliguri',Arial,Tahoma,sans-serif;color:#172033;background:#f5f7fb;font-synthesis:none}
           *{box-sizing:border-box}html,body{margin:0;min-height:100%;}body{font-size:14px}a{color:inherit;text-decoration:none}button,input{font:inherit}
           :root{--navy:#101b36;--navy2:#172647;--blue:#2563eb;--muted:#74809a;--line:#e8edf5;--surface:#fff}
           .j-shell{min-height:100vh;display:flex;background:#e9e9e9}
