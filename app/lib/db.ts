@@ -57,7 +57,7 @@ export async function getCustomersPaginated(db: D1Database, search = "", page = 
   const offset = (currentPage - 1) * safePageSize;
   const { results } = await db.prepare(`
     SELECT c.id, c.name, c.phone, c.email, c.address, c.package_id,
-      c.status, c.monthly_bill, c.balance, c.connection_date,
+      c.status, c.monthly_bill, c.balance, c.connection_date, c.client_code, c.username,
       c.created_at, c.updated_at, p.name AS package_name, p.speed_mbps,
       b.name AS box_name, sz.name AS sub_zone_name, z.name AS zone_name
     FROM customers c
