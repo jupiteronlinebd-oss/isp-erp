@@ -55,7 +55,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
   try {
     const env = context.cloudflare.env as Env;
-    const result = await createCustomer(env.DB, input);
+    const result = await createCustomer(env.DB, input, (env as Env & { PPPOE_ENCRYPTION_KEY?: string }).PPPOE_ENCRYPTION_KEY);
     return Response.json(
       { success: true, message: "Customer created", meta: result.meta },
       { status: 201, headers: { "Cache-Control": "no-store" } }
