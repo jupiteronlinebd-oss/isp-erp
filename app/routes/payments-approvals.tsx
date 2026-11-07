@@ -11,6 +11,8 @@ export default function PaymentApprovalsPage(){
  const [busy,setBusy]=useState("");
  const [notice,setNotice]=useState("");
  const [error,setError]=useState("");
+ const [paymentAccess,setPaymentAccess]=useState(true);
+ const [transferAccess,setTransferAccess]=useState(true);
  async function load(){
   setLoading(true);setError("");
   try{
@@ -19,9 +21,10 @@ export default function PaymentApprovalsPage(){
     fetch("/api/payment-transfers/approvals",{credentials:"same-origin",cache:"no-store"})
    ]);
    const [pj,tj]=await Promise.all([p.json() as Promise<ApiResult<Payment[]>>,t.json() as Promise<ApiResult<Transfer[]>>]);
-   if(!p.ok||!pj.success) throw new Error(pj.error||"Payment approval list could not be loaded");
-   if(!t.ok||!tj.success) throw new Error(tj.error||"Transfer approval list could not be loaded");
-   setPayments(pj.data||[]);setTransfers(tj.data||[]);
+   if(!p.ok && p.status!==403) throw new Error(pj.error||"Payment approval list could not be loaded");
+   if(!t.ok && t.status!==403) throw new Error(tj.error||"Transfer approval list could not be loaded");
+   setPaymentAccess(p.ok&&pj.success);setTransferAccess(t.ok&&tj.success);
+   setPayments(p.ok&&pj.success?pj.data||[]:[]);setTransfers(t.ok&&tj.success?tj.data||[]:[]);
   }catch(e){setError(e instanceof Error?e.message:"Could not load approvals");}
   finally{setLoading(false);}
  }
@@ -48,7 +51,7 @@ export default function PaymentApprovalsPage(){
   </header>
   {notice&&<p role="status" style={{background:"#ecfdf5",color:"#047857",padding:11,borderRadius:8}}>{notice}</p>}
   {error&&<p role="alert" style={{background:"#fef2f2",color:"#b91c1c",padding:11,borderRadius:8}}>{error}</p>}
-  <section style={panel}>
+  {paymentAccess&&<section style={panel}>
    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}><h2 style={{fontSize:17,margin:0}}>Pending customer payments</h2><strong>{payments.length}</strong></div>
    {loading?<p style={{color:"#64748b"}}>Loading…</p>:payments.length===0?<p style={{color:"#64748b"}}>No pending customer payments.</p>:
     <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:760}}><thead><tr>{["Date","Invoice","Customer","Method / Reference","Amount","Decision"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#f8fafc",borderBottom:"1px solid #e2e8f0"}}>{x}</th>)}</tr></thead><tbody>{payments.map(p=><tr key={p.id}>
@@ -59,14 +62,15 @@ export default function PaymentApprovalsPage(){
      <td style={{padding:10,borderBottom:"1px solid #f1f5f9",fontWeight:700}}>{money(p.amount)}</td>
      <td style={{padding:10,borderBottom:"1px solid #f1f5f9",whiteSpace:"nowrap"}}><button disabled={!!busy} onClick={()=>void decide("payment",p.id,"approve")} style={btn("#15803d")}>{busy==="payment:"+p.id?"…":"Approve"}</button> <button disabled={!!busy} onClick={()=>void decide("payment",p.id,"reject")} style={btn("#b91c1c")}>Reject</button></td>
     </tr>)}</tbody></table></div>}
-  </section>
-  <section style={panel}>
+  </section>}
+  {transferAccess&&<section style={panel}>
    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}><h2 style={{fontSize:17,margin:0}}>Pending account transfers</h2><strong>{transfers.length}</strong></div>
    {loading?<p style={{color:"#64748b"}}>Loading…</p>:transfers.length===0?<p style={{color:"#64748b"}}>No pending transfer requests.</p>:
     <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:760}}><thead><tr>{["Request","From → To","Reason / Reference","Requested","Amount","Decision"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#f8fafc",borderBottom:"1px solid #e2e8f0"}}>{x}</th>)}</tr></thead><tbody>{transfers.map(t=><tr key={t.id}>
      <td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{t.request_number}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{t.from_account} → {t.to_account}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{t.reason}<div style={{color:"#64748b"}}>{t.reference||"—"}</div></td><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{String(t.created_at||"").slice(0,16)}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9",fontWeight:700}}>{money(t.amount)}</td>
      <td style={{padding:10,borderBottom:"1px solid #f1f5f9",whiteSpace:"nowrap"}}><button disabled={!!busy} onClick={()=>void decide("transfer",t.id,"approve")} style={btn("#15803d")}>{busy==="transfer:"+t.id?"…":"Approve"}</button> <button disabled={!!busy} onClick={()=>void decide("transfer",t.id,"reject")} style={btn("#b91c1c")}>Reject</button></td>
     </tr>)}</tbody></table></div>}
-  </section>
+  </section>}
+  {!paymentAccess&&!transferAccess&&<p style={{color:"#64748b"}}>Your account does not have approval permissions.</p>}
  </main>;
 }
