@@ -6,8 +6,12 @@ type RouterRow = { id: number; name: string; host: string; port: number; usernam
 export async function loader({ context, params }: LoaderFunctionArgs) {
   if (params.module !== "mikrotik") return { routers: [] as RouterRow[] };
   const db = (context.cloudflare.env as Env).DB;
-  const result = await db.prepare("SELECT id,name,host,port,username,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,is_active FROM erp_mikrotik_routers ORDER BY name").all<RouterRow>();
-  return { routers: result.results || [] };
+  try {
+    const result = await db.prepare("SELECT id,name,host,port,username,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,is_active FROM erp_mikrotik_routers ORDER BY name").all<RouterRow>();
+    return { routers: result.results || [], routerLoadError: false };
+  } catch {
+    return { routers: [] as RouterRow[], routerLoadError: true };
+  }
 }
 
 const modules:Record<string,{title:string;description:string;status:string}>={
@@ -49,7 +53,7 @@ const modules:Record<string,{title:string;description:string;status:string}>={
  release:{title:"Release Notes",description:"Application version and release history.",status:"Release history is planned"},
 };
 
-function MikroTikPage({ routers }: { routers: RouterRow[] }) {
+function MikroTikPage({ routers, routerLoadError }: { routers: RouterRow[]; routerLoadError: boolean }) {
   const fetcher = useFetcher<typeof action>();
   const pending = fetcher.state !== "idle";
   const result = fetcher.data as { success?: boolean; message?: string; error?: string } | undefined;
@@ -78,6 +82,7 @@ function MikroTikPage({ routers }: { routers: RouterRow[] }) {
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20}}>
       <h2 style={{fontSize:18,margin:"0 0 6px",color:"#18364d"}}>Saved Routers</h2>
       <p style={{fontSize:13,color:"#64748b",margin:"0 0 12px"}}>RouterOS API-SSL must be reachable from ERP through a public address with a trusted TLS certificate. Private LAN addresses are blocked.</p>
+      {routerLoadError && <div role="alert" style={{padding:12,marginBottom:12,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,color:"#9a3412",fontSize:13}}>Saved router details could not be loaded. The setup form is still available; refresh this page and retry if saving reports an error.</div>}
       {routers.length===0?<div style={{padding:16,background:"#f6f8fc",borderRadius:8,color:"#64748b",fontSize:14}}>No routers connected yet.</div>:<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Server","API endpoint","RouterOS","Last test","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{x}</th>)}</tr></thead><tbody>{routers.map(router=><tr key={router.id}>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><strong>{router.name}</strong><div style={{fontSize:11,color:"#6b7786"}}>User: {router.username}</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.host}:{router.port}<div style={{fontSize:11,color:"#6b7786"}}>API {router.protocol_version} · timeout {router.timeout_seconds}s</div></td>
@@ -96,7 +101,7 @@ function MikroTikPage({ routers }: { routers: RouterRow[] }) {
 export default function ModulePlaceholder() {
   const { module = "" } = useParams();
   const data = useLoaderData<typeof loader>();
-  if (module === "mikrotik") return <MikroTikPage routers={(data as {routers:RouterRow[]}).routers || []}/>;
+  if (module === "mikrotik") { const moduleData = data as { routers: RouterRow[]; routerLoadError?: boolean }; return <MikroTikPage routers={moduleData.routers || []} routerLoadError={Boolean(moduleData.routerLoadError)}/>; }
   const item = modules[module] || { title:"Module",description:"ERP module",status:"Not configured" };
   return <div style={{background:"#fff",border:"1px solid #e5eaf2",borderRadius:14,padding:24,maxWidth:760}}><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / Module</div><h1 style={{fontSize:25,margin:"8px 0"}}>{item.title}</h1><p style={{color:"#64748b"}}>{item.description}</p><div style={{padding:14,background:"#f6f8fc",borderRadius:10,color:"#475569",fontSize:13}}>{item.status}</div><p style={{fontSize:12,color:"#8792a6"}}>এই মেনুটি Navigation-এ রাখা হয়েছে; সংশ্লিষ্ট কার্যকরী পেজ ও API আলাদাভাবে audit ও implement না করা পর্যন্ত কোনো পরিবর্তন বা live action চালু করা হচ্ছে না।</p></div>;
 }
