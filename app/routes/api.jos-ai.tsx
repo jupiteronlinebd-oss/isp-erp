@@ -8,9 +8,9 @@ const json = (body: unknown, status = 200) => Response.json(body, { status, head
 const safeText = (v: unknown, max: number) => typeof v === "string" ? v.trim().slice(0,max) : "";
 function redactSecrets(value:string){
  return value
-  .replace(/\\b(sk-[A-Za-z0-9_-]{12,})\\b/g,"[REDACTED_API_KEY]")
-  .replace(/\\b(Bearer\\s+)[A-Za-z0-9._~-]{12,}/gi,"$1[REDACTED_TOKEN]")
-  .replace(/((?:password|passcode|api[_ -]?key|secret|otp|pin)\\s*[:=]\\s*)[^\\s,;]+/gi,"$1[REDACTED]");
+  .replace(/\b(sk-[A-Za-z0-9_-]{12,})\b/g,"[REDACTED_API_KEY]")
+  .replace(/\b(Bearer\s+)[A-Za-z0-9._~-]{12,}/gi,"$1[REDACTED_TOKEN]")
+  .replace(/((?:password|passcode|api[_ -]?key|secret|otp|pin)\s*[:=]\s*)[^\s,;]+/gi,"$1[REDACTED]");
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
