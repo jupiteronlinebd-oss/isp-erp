@@ -189,7 +189,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
   const suppliedHash=await ingestTokenHash(match[1]);
   if(!ingestSafeEqual(suppliedHash,credential.token_hash))return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
   const contentType=request.headers.get("Content-Type")||"";
-  if(!/^application\\/json(?:\\s*;|$)/i.test(contentType))return Response.json({success:false,error:"Content-Type must be application/json."},{status:415});
+  if(contentType.split(";")[0].trim().toLowerCase()!=="application/json")return Response.json({success:false,error:"Content-Type must be application/json."},{status:415});
   const declaredLength=Number(request.headers.get("Content-Length")||0);
   if(declaredLength>8192)return Response.json({success:false,error:"Payload too large."},{status:413});
   if(!request.body)return Response.json({success:false,error:"Request body is required."},{status:400});
