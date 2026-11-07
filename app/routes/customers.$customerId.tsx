@@ -17,12 +17,14 @@ export async function loader({ context, params }: LoaderFunctionArgs) {
  db.prepare("SELECT id,invoice_id,amount,payment_method,transaction_id,payment_date FROM payments WHERE customer_id=? ORDER BY payment_date DESC,id DESC LIMIT 50").bind(id).all(),
  db.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all(),
  db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? ORDER BY date DESC LIMIT 30").bind(id).all(),
- db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? ORDER BY session_start DESC LIMIT 30").bind(id).all()
+ db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? ORDER BY session_start DESC LIMIT 30").bind(id).all(),
+ db.prepare("SELECT id,action,changes_json,created_at FROM customer_audit_logs WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 100").bind(id).all()
  ]);
  return {customer,invoices:invoices.results,payments:payments.results,tickets:tickets.results,usage:usage.results,sessions:sessions.results,audit:audit.results};
 }
 const money=(v:any)=>"৳"+Number(v||0).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
+const safeChanges=(value:any)=>{try{const parsed=JSON.parse(String(value||"{}"));return parsed&&typeof parsed==="object"&&!Array.isArray(parsed)?parsed:{}}catch{return {}};};
 const bytes=(v:any)=>{let n=Number(v||0);if(n<1024)return n+" B";const u=["KB","MB","GB","TB"];let i=0;n/=1024;while(n>=1024&&i<3){n/=1024;i++;}return n.toFixed(2)+" "+u[i];};
 const th:any={padding:10,background:"#24465e",color:"#fff",fontSize:11,textAlign:"left",whiteSpace:"nowrap"};
 const td:any={padding:10,borderBottom:"1px solid #edf1f5",fontSize:12,verticalAlign:"top"};
@@ -58,6 +60,6 @@ export default function CustomerProfile(){
  {active==="tickets"&&section("Complain History",<Table headers={["Ticket","Subject","Priority","Status","Created","Updated"]} rows={ticketRows}/>)}
  {active==="usage"&&<>{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration (sec)","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
  {active==="messages"&&section("Message History",<p className="cp-muted">SMS delivery history is not yet connected to a customer-specific message log. This section is reserved for the verified SMS log integration.</p>)}
- {active==="logs"&&section("Remarks & Customer Change Log",<><Table headers={["Date","Action","Changed Fields"]} rows={audit.map((a:any,i:number)=>({id:i,cells:[date(a.created_at),a.action,Object.entries(JSON.parse(a.changes_json||"{}")).map(([k,v]:any)=>`${k}: ${v.from??"—"} → ${v.to??"—"}`).join("; ")]}))}/>{info([["Last Updated",date(c.updated_at)],["Created",date(c.created_at)],["Special Note",c.special_note]])}</>)}
+ {active==="logs"&&section("Remarks & Customer Change Log",<><Table headers={["Date","Action","Changed Fields"]} rows={audit.map((a:any,i:number)=>({id:i,cells:[date(a.created_at),a.action,Object.entries(safeChanges(a.changes_json)).map(([k,v]:any)=>`${k}: ${v.from??"—"} → ${v.to??"—"}`).join("; ")]}))}/>{info([["Last Updated",date(c.updated_at)],["Created",date(c.created_at)],["Special Note",c.special_note]])}</>)}
  </div></section></div></main>;
 }
