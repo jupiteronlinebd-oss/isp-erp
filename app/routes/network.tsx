@@ -91,6 +91,7 @@ export default function NetworkPage() {
 
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
       <div><h1 style={{ fontSize: 25, margin: "0 0 5px" }}>Network Diagram</h1><p style={{ margin: 0, color: "#78869d" }}>OLT → PON → Splitter → ONU → Customer topology</p></div>
+      <a href="/network/ip-management" style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9, textDecoration: "none", color: "#1d4ed8", fontWeight: 650 }}>IP Management</a>
       <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ Refresh</button>
     </div>
 
