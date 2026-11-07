@@ -27,6 +27,7 @@ export default [
   route("api/dashboard", "routes/api.dashboard.tsx"),
   route("api/invoices", "routes/api.invoices.tsx"),
   route("api/payments", "routes/api.payments.tsx"),
+  route("api/staff/roles", "routes/api.staff-roles.tsx"),
   route("api/login", "routes/api.login.tsx"),
   route("api/bootstrap-admin", "routes/api.bootstrap-admin.tsx"),
   route("api/logout", "routes/api.logout.tsx"),
