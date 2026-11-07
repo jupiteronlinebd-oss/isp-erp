@@ -29,7 +29,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const id = Number(params.customerId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
   const form = await request.formData();
-  const env = context.cloudflare.env as Env & AuthEnv & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string };
+  const env = context.cloudflare.env as Env & AuthEnv & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
   const db = env.DB;
   if (String(form.get("intent") || "") === "reveal-secret") {
     if (!isSameOrigin(request)) return { error: "Invalid request origin." };
@@ -64,7 +64,8 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (input.username && input.client_code.trim().toLowerCase() === input.username.trim().toLowerCase()) {
     return { error: "Customer Code and PPPoE Username must be different." };
   }
-  for (const key of ["connection_date","expire_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replace("_"," ") + "." };
+  for (const key of ["connection_date","expire_date","date_of_birth","purchase_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replaceAll("_"," ") + "." };
+  if (input.billing_start_month && !/^\d{4}-\d{2}$/.test(input.billing_start_month)) return { error: "Invalid billing start month." };
   if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
   if (!["active","inactive","left","blocked"].includes(input.status)) return { error: "Invalid customer status." };
   if (!["pending","active","waived","suspended"].includes(input.billing_status)) return { error: "Invalid billing status." };
@@ -111,6 +112,30 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     if (!validBox) return { error: "Selected Box is unavailable." };
   }
 
+  const bucket = env.CUSTOMER_DOCUMENTS;
+  const documentUploads = [
+    { field: "customer_photo", column: "customer_photo_key", kind: "photo" },
+    { field: "nid_photo", column: "nid_photo_key", kind: "nid" }
+  ];
+  const newDocumentKeys: string[] = [];
+  const documentChanges: Record<string,string> = {};
+  for (const item of documentUploads) {
+    const file = form.get(item.field);
+    if (!(file instanceof File) || file.size === 0) continue;
+    if (!bucket) return { error: "Customer document storage is not configured. Please contact the system administrator." };
+    if (file.size > 5 * 1024 * 1024) return { error: "Each customer image must be 5 MB or smaller." };
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) return { error: "Only JPG, PNG or WebP images are allowed." };
+    const key = `customers/${id}/${crypto.randomUUID()}-${item.kind}`;
+    try {
+      await bucket.put(key, file.stream(), { httpMetadata: { contentType: file.type, cacheControl: "private, no-store" } });
+      newDocumentKeys.push(key);
+      documentChanges[item.column] = key;
+    } catch {
+      await Promise.all(newDocumentKeys.map(k => bucket.delete(k).catch(() => undefined)));
+      return { error: "Could not upload customer document. Please try again." };
+    }
+  }
+
   const changes: Record<string,{from:unknown,to:unknown}> = {};
   for (const key of editable) {
     const next = key === "package_id" || key === "box_id" ? (input[key] ? Number(input[key]) : null) : (input[key] || null);
@@ -120,6 +145,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (String(current.latitude ?? "") !== String(latitude ?? "")) changes.latitude = { from: current.latitude ?? null, to: latitude };
   if (String(current.longitude ?? "") !== String(longitude ?? "")) changes.longitude = { from: current.longitude ?? null, to: longitude };
   if (encryptedNid) changes.nid_number = { from: current.nid_number_ciphertext ? "[encrypted value]" : null, to: "[updated encrypted value]" };
+  for (const column of Object.keys(documentChanges)) changes[column] = { from: current[column] ? "[existing file]" : null, to: "[new file uploaded]" };
   const nextVip = form.get("is_vip") === "1" ? 1 : 0;
   if (Number(current.is_vip || 0) !== nextVip) changes.is_vip = { from: Number(current.is_vip || 0), to: nextVip };
   if (Object.keys(changes).length === 0 && !encryptedSecret && !encryptedNid) return redirect(`/customers/${id}`);
@@ -128,13 +154,17 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const profileValues = profileColumns.map((key) => input[key] || null);
   const assignments = profileColumns.map((key) => `${key}=?`).join(",");
   await db.batch([
-    db.prepare(`UPDATE customers SET ${assignments},package_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),is_vip=?,updated_at=datetime('now') WHERE id=?`)
-      .bind(...profileValues,packageId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,nextVip,id),
+    db.prepare(`UPDATE customers SET ${assignments},package_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
+      .bind(...profileValues,packageId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,nextVip,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
       .bind(id,JSON.stringify(changes)),
     ...(encryptedSecret ? [db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?,?)").bind(id,current.pppoe_secret_ciphertext ? "secret_changed" : "secret_set")] : []),
     ...(encryptedNid ? [db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind((await getStaffSession(env, request))?.staffId ?? null,"customer.nid.updated","customers","customer",String(id),JSON.stringify({updated:true}))] : [])
   ]);
+  if (bucket) {
+    const oldKeys = documentUploads.filter(item => documentChanges[item.column]).map(item => current[item.column]).filter(Boolean);
+    await Promise.all(oldKeys.map((key:any) => bucket.delete(String(key)).catch(() => undefined)));
+  }
   return redirect(`/customers/${id}?tab=logs`);
 }
 
@@ -313,7 +343,7 @@ export default function EditCustomerPage() {
     <h1 style={{fontSize:23,margin:"12px 0 4px"}}>Edit Customer</h1>
     <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>New Customer-এর মতো Personal, Contact, Network ও Service Information এখানে সম্পাদনা করা যাবে। Balance, payment history ও invoice amount এই ফর্মে পরিবর্তন করা যাবে না।</p>
     {canRevealSecret && <section style={{background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:9,padding:12,marginBottom:14}}><strong style={{fontSize:13}}>Existing PPPoE Secret (Admin only)</strong><p style={{fontSize:12,color:"#7c2d12"}}>Reveal access is recorded in the audit log. Do not share this password.</p><Form method="post"><input type="hidden" name="intent" value="reveal-secret"/><button type="submit" style={{padding:"8px 12px",border:0,borderRadius:7,background:"#9a3412",color:"#fff",fontWeight:700}}>Reveal Existing Password</button></Form>{result?.revealedSecret && <p style={{marginTop:10,fontFamily:"monospace",overflowWrap:"anywhere"}}>{result.revealedSecret}</p>}{result?.error && <p role="alert" style={{color:"#b91c1c",fontSize:12}}>{result.error}</p>}</section>}
-    <Form method="post" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:14,display:"grid",gap:12}}>
+    <Form method="post" encType="multipart/form-data" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:14,display:"grid",gap:12}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
       <Section title="Personal Information">
         <Input label="Customer Name" name="name" value={c.name} required/>
@@ -325,6 +355,8 @@ export default function EditCustomerPage() {
         <Input label="Date of Birth" name="date_of_birth" value={c.date_of_birth} type="date"/>
         <Input label="Father's Name" name="father_name" value={c.father_name}/>
         <Input label="Mother's Name" name="mother_name" value={c.mother_name}/>
+        <Input label={c.customer_photo_key ? "Replace Customer Photo (JPG/PNG/WebP, max 5 MB)" : "Customer Photo (JPG/PNG/WebP, max 5 MB)"} name="customer_photo" type="file"/>
+        <Input label={c.nid_photo_key ? "Replace NID Photo (JPG/PNG/WebP, max 5 MB)" : "NID Photo (JPG/PNG/WebP, max 5 MB)"} name="nid_photo" type="file"/>
       </Section>
       <Section title="Contact Information">
         <CustomerMapPicker initialLatitude={c.latitude} initialLongitude={c.longitude}/>
