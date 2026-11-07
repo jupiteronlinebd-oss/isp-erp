@@ -23,7 +23,7 @@ export async function action({request,context}:ActionFunctionArgs){
  const location=typeof body?.location_name==="string"?body.location_name.trim().slice(0,150):"";
  if(!name||!uid||!["ZKTeco","Hikvision","Mobile GPS","Other"].includes(vendor))return Response.json({success:false,error:"Device name, unique Device ID and supported vendor are required."},{status:400});
  try{
-  await env.DB.prepare("INSERT INTO hrm_attendance_devices(device_name,vendor,vendor_label,model,firmware_version,adapter_code,serial_number,device_uid,branch_name,location_name,connection_mode,status,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',?)").bind(name,vendor,model||null,serial||null,uid,branch||null,location||null,vendor==="Mobile GPS"?"mobile_gps":"on_premise_agent",session.staffId).run();
+  await env.DB.prepare("INSERT INTO hrm_attendance_devices(device_name,vendor,vendor_label,model,firmware_version,adapter_code,serial_number,device_uid,branch_name,location_name,connection_mode,status,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',?)").bind(name,vendor,vendorLabel,model||null,firmware||null,adapterCode||null,serial||null,uid,branch||null,location||null,vendor==="Mobile GPS"?"mobile_gps":"on_premise_agent",session.staffId).run();
   return Response.json({success:true,message:"Device registered. It remains Pending until a secure connector is enrolled and sends a verified test event."});
  }catch(error){return Response.json({success:false,error:"Device ID already exists or could not be saved."},{status:409});}
 }
