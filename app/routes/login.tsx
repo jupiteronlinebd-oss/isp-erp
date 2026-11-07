@@ -21,11 +21,6 @@ export default function LoginPage() {
     event.preventDefault(); const form = new FormData(event.currentTarget);
     void submit("/api/login", { email: String(form.get("email") || ""), password: String(form.get("password") || "") });
   }
-  function setup(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); const form = new FormData(event.currentTarget);
-    void submit("/api/bootstrap-admin", { setupToken: String(form.get("setupToken") || ""), name: String(form.get("name") || ""), email: String(form.get("setupEmail") || ""), phone: String(form.get("phone") || ""), password: String(form.get("setupPassword") || "") });
-  }
-
   return (
     <main className="j-login">
       <style>{`
@@ -52,10 +47,6 @@ export default function LoginPage() {
         .j-login-submit:hover{filter:brightness(1.06);transform:translateY(-1px)}.j-login-submit:disabled{opacity:.65;cursor:wait;transform:none}
         .j-login-notice{padding:11px 13px;border-radius:10px;font-size:12px;line-height:1.5;margin:0 0 16px}.j-login-notice.error{background:#fff0ef;color:#a33b35}.j-login-notice.success{background:#eaf8f1;color:#087443}
         .j-login-foot{display:flex;justify-content:center;gap:7px;align-items:center;color:#8ba0a9;font-size:11px;margin-top:19px}.j-login-foot i{width:6px;height:6px;border-radius:50%;background:#17aaa1}
-        .j-login-setup{margin-top:18px;border-top:1px solid #e4eeee;padding-top:15px}.j-login-setup summary{font-size:12px;font-weight:700;cursor:pointer;color:#28616a}
-        .j-login-setup p{font-size:12px;line-height:1.55;color:#718394}.j-login-setup label{display:block;font-size:12px;font-weight:700;margin:10px 0 5px}
-        .j-login-setup input{width:100%;height:43px;box-sizing:border-box;border:1px solid #d6e3e9;border-radius:9px;padding:0 10px;background:#fff}
-        .j-login-setup button{width:100%;margin-top:14px;padding:13px;border:0;border-radius:9px;background:#123c56;color:#fff;font-weight:700;cursor:pointer}
         @media(max-width:420px){.j-login{padding:20px 15px}.j-login-brand{margin-bottom:18px}.j-login-mark{width:50px;height:50px;border-radius:15px}.j-login-mark img{width:39px;height:39px}.j-login-brand strong{font-size:16px}.j-login-card{border-radius:22px}.j-login-title{font-size:25px}}
       `}</style>
       <div className="j-login-glow" />
@@ -75,18 +66,6 @@ export default function LoginPage() {
             <div className="j-login-options"><label className="j-login-remember"><input type="checkbox" disabled/> Remember me</label><span className="j-login-forgot" title="Password reset is not enabled yet">Forgot password?</span></div>
             <button className="j-login-submit" disabled={busy}>{busy ? "Signing in…" : "Sign in to dashboard"}</button>
           </form>
-          <details className="j-login-setup">
-            <summary>First-time administrator setup</summary>
-            <p>This can be completed only once. Configure the ADMIN_SETUP_TOKEN secret in Cloudflare Worker settings first. Use a unique token of at least 32 characters.</p>
-            <form onSubmit={setup}>
-              <label>Setup token</label><input name="setupToken" type="password" autoComplete="off" required/>
-              <label>Administrator name</label><input name="name" required maxLength={150}/>
-              <label>Email</label><input name="setupEmail" type="email" required maxLength={254}/>
-              <label>Phone (optional)</label><input name="phone" type="tel" maxLength={30}/>
-              <label>Password (minimum 10 characters)</label><input name="setupPassword" type="password" autoComplete="new-password" required minLength={10} maxLength={256}/>
-              <button disabled={busy}>{busy ? "Please wait…" : "Create administrator once"}</button>
-            </form>
-          </details>
         </section>
         <footer className="j-login-foot"><i/> JupiterBD ERP <span>·</span> Authorized personnel only</footer>
       </div>
