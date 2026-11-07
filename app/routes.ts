@@ -57,6 +57,7 @@ export default [
   route("api/password-reset/complete", "routes/api.password-reset.complete.tsx"),
   route("api/bootstrap-admin", "routes/api.bootstrap-admin.tsx"),
   route("api/logout", "routes/api.logout.tsx"),
+  route("api/session-heartbeat", "routes/api.session-heartbeat.tsx"),
   route("api/map-coverage", "routes/api.map-coverage.tsx"),
   route("api/map-customers", "routes/api.map-customers.tsx"),
   route("api/map-devices", "routes/api.map-devices.tsx"),
