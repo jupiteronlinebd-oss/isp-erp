@@ -63,7 +63,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       db.prepare(`SELECT subject AS name,COUNT(*) AS total FROM tickets WHERE created_at >= date('now','start of month') GROUP BY subject ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[])
     ])
   ]);
-  return {stats,tickets,unpaid,unpaidClientCount,monthly,finance:finance||{collected:0,due:0,billed:0},billingCounts:billingCounts||{billingClients:0,paidClients:0,partialClients:0},statuses,network:network||{},operations,internetChecks,cardPermissions:session?.permissions||[]};
+  return {stats,tickets,unpaid,unpaidClientCount,monthly,finance:finance||{collected:0,due:0,billed:0},billingCounts:billingCounts||{billingClients:0,paidClients:0,partialClients:0},statuses,network:network||{},operations,cardPermissions:session?.permissions||[]};
 }
 
 const money=(v:unknown)=>"৳ "+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
