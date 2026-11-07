@@ -17,6 +17,7 @@ export default [
   route("pop/:section", "routes/pop.$section.tsx"),
   route("invoice/view/:token", "routes/invoice-view.$token.tsx"),
   route("configuration/:type", "routes/configuration.$type.tsx"),
+  route("staff-permissions", "routes/staff-permissions.tsx"),
   route("modules/:module", "routes/module-placeholder.tsx"),
   route("login", "routes/login.tsx"),
   route("api/bandwidth", "routes/api.bandwidth.tsx"),
