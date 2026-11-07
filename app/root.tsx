@@ -216,6 +216,10 @@ export default function App() {
               ))}
             </section>
           ))}
+          {sessionRole && <section className="j-nav-group">
+            <div className="j-nav-label">JOS AI</div>
+            <NavLink to="/jos-ai"><span className="j-nav-icon">✧</span>Jos AI Assistant</NavLink>
+          </section>}
           {sessionRole === "super_admin" && <section className="j-nav-group">
             <div className="j-nav-label">JOS AI CONTROL</div>
             <NavLink to="/jos-ai-logs"><span className="j-nav-icon">✧</span>Jos AI Activity & Logs</NavLink>
