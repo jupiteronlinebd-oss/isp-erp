@@ -132,11 +132,13 @@ export default function App() {
   useEffect(() => {
     if (["/login", "/forgot-password", "/client/login"].includes(location.pathname)) return;
     let idleTimer: number;
+    let activitySinceHeartbeat = true;
     const expire = async () => {
       try { await fetch("/api/logout?reason=idle_timeout", { method: "POST", credentials: "same-origin" }); }
       finally { window.location.assign("/login?reason=idle"); }
     };
     const resetIdle = () => {
+      activitySinceHeartbeat = true;
       window.clearTimeout(idleTimer);
       idleTimer = window.setTimeout(() => { void expire(); }, 10 * 60 * 1000);
     };
@@ -144,6 +146,8 @@ export default function App() {
     events.forEach(event => window.addEventListener(event, resetIdle, { passive: true }));
     resetIdle();
     const heartbeat = window.setInterval(async () => {
+      if (!activitySinceHeartbeat) return;
+      activitySinceHeartbeat = false;
       try {
         const response = await fetch("/api/session-heartbeat", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
         if (response.status === 401) window.location.assign("/login?reason=expired");
