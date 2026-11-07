@@ -1,4 +1,5 @@
-import { Link, useLoaderData, useSearchParams, useRevalidator } from "react-router";\nimport { useState } from "react";
+import { Link, useLoaderData, useSearchParams, useRevalidator } from "react-router";
+import { useState } from "react";
 import type { LoaderFunctionArgs } from "react-router";
 import { decryptNid, maskNid } from "../lib/nid-encryption.server";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
@@ -48,7 +49,11 @@ const td:any={padding:10,borderBottom:"1px solid #edf1f5",fontSize:12,verticalAl
 function Info({items}:any){return <div className="cp-info">{items.map(([k,v]:any)=><div key={k}><small>{k}</small><b>{v==null||v===""?"—":String(v)}</b></div>)}</div>}
 function Table({headers,rows,empty}:any){return <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:600,borderCollapse:"collapse"}}><thead><tr>{headers.map((x:string)=><th key={x} style={th}>{x}</th>)}</tr></thead><tbody>{rows.length?rows.map((r:any)=><tr key={r.id}>{r.cells.map((v:any,i:number)=><td key={i} style={td}>{v??"—"}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",color:"#64748b"}}>{empty||"No records found."}</td></tr>}</tbody></table></div>}
 export default function CustomerProfile(){
- const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,devices,canManageDevices}=useLoaderData<typeof loader>();\n const revalidator=useRevalidator();\n const [deviceSaving,setDeviceSaving]=useState(false);\n const [deviceError,setDeviceError]=useState("");\n async function addDevice(e:any){e.preventDefault();setDeviceSaving(true);setDeviceError("");const form=e.currentTarget;const values=Object.fromEntries(new FormData(form).entries());try{const response=await fetch("/api/customer-network-devices",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...values,customer_id:c.id})});const result=await response.json();if(!response.ok||!result.success)throw new Error(result.error||"Device save failed");form.reset();revalidator.revalidate();}catch(error){setDeviceError(error instanceof Error?error.message:"Device save failed");}finally{setDeviceSaving(false);}}
+ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,devices,canManageDevices}=useLoaderData<typeof loader>();
+ const revalidator=useRevalidator();
+ const [deviceSaving,setDeviceSaving]=useState(false);
+ const [deviceError,setDeviceError]=useState("");
+ async function addDevice(e:any){e.preventDefault();setDeviceSaving(true);setDeviceError("");const form=e.currentTarget;const values=Object.fromEntries(new FormData(form).entries());try{const response=await fetch("/api/customer-network-devices",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...values,customer_id:c.id})});const result=await response.json();if(!response.ok||!result.success)throw new Error(result.error||"Device save failed");form.reset();revalidator.revalidate();}catch(error){setDeviceError(error instanceof Error?error.message:"Device save failed");}finally{setDeviceSaving(false);}}
  const [params,setParams]=useSearchParams();
  const tabs=[["service","Service Information"],["network","Network & Product Information"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["remarks","Remarks History"],["messages","Message History"],["changelog","Customer Change Log"],["statuslog","Customer Enable/Disable Log"],["sales","Product & Service Sales Invoices"],["usage","Usage & Sessions"]];
  const active=params.get("tab")||"service";
