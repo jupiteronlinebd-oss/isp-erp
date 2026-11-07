@@ -9,6 +9,7 @@ export default [
   route("payments/approvals", "routes/payments-approvals.tsx"),
   route("payments/transfers", "routes/payments-transfers.tsx"),
   route("payments/reassignments", "routes/payments-reassignments.tsx"),
+  route("payments/unmatched", "routes/payments-unmatched.tsx"),
   route("finance-controls", "routes/finance-controls.tsx"),
   route("support", "routes/support.tsx"),
   route("customers/new", "routes/customers.new.tsx"),
