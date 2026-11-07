@@ -5,13 +5,14 @@ import { getDashboardStats, getTickets } from "../lib/db";
 export async function loader({ context }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const db = env.DB;
-  const [stats, tickets, unpaid, monthly, finance, statuses, network, operations] = await Promise.all([
+  const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, statuses, network, operations] = await Promise.all([
     getDashboardStats(db),
     getTickets(db).catch(() => []),
     db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS due
       FROM invoices i JOIN customers c ON c.id=i.customer_id
       WHERE i.status IN ('unpaid','overdue') GROUP BY c.id,c.name,c.phone
       ORDER BY due DESC LIMIT 20`).all().then(r=>r.results).catch(()=>[]),
+    db.prepare(`SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i WHERE i.status IN ('unpaid','overdue')`).first().then(r=>Number(r?.total||0)).catch(()=>0),
     db.prepare(`SELECT strftime('%Y-%m',created_at) AS month,COUNT(*) AS total
       FROM customers WHERE created_at >= date('now','-11 months','start of month')
       GROUP BY strftime('%Y-%m',created_at) ORDER BY month`).all().then(r=>r.results).catch(()=>[]),
@@ -47,7 +48,7 @@ export default function DashboardPage() {
     ["Total Client",stats.customers,"All registered customers","blue","♙"],
     ["Running Clients",stats.activeCustomers,"Active subscriptions","teal","✓"],
     ["Inactive Clients",Math.max(0,stats.customers-stats.activeCustomers),"Not currently active","purple","⊗"],
-    ["Unpaid Clients",unpaid.length,"Customers with unpaid invoices","dark","৳"],
+    ["Unpaid Clients",unpaidClientCount,"Customers with unpaid invoices","dark","৳"],
     ["Total Invoices",stats.invoices,"Invoices recorded","blue","▤"],
     ["Open Support Tickets",stats.openTickets,"Need support attention","orange","✉"],
     ["Online Network Devices",stats.onlineDevices,"Of "+stats.devices+" registered devices","teal","⌁"],
