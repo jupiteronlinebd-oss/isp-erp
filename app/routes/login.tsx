@@ -39,9 +39,8 @@ export default function LoginPage() {
       <style>{`
         .login-page{min-height:100vh;width:100%;display:grid;grid-template-columns:minmax(250px,32%) 1fr;background:#f4f4f4;color:#20242b}
         .login-brand{min-height:100vh;background:#21445d;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:34px 22px;color:#fff;text-align:center}
-        .login-logo{width:154px;height:154px;border-radius:50%;background:#fff;display:grid;place-items:center;margin-bottom:14px;box-shadow:0 8px 28px #102d4326}
-        .login-logo-inner{width:76px;height:76px;border-radius:13px;background:#f8fafc;color:#21445d;display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:900;letter-spacing:.4px}
-        .login-logo-mark{font-size:32px;line-height:1;color:#1689a5}.login-logo-caption{font-size:9px;margin-top:5px;letter-spacing:1px}
+        .login-logo{width:240px;height:240px;border-radius:50%;background:#fff;display:grid;place-items:center;margin-bottom:18px;box-shadow:0 8px 28px #102d4326}
+        .login-logo img{width:150px;height:150px;object-fit:cover;object-position:center;border-radius:18px;display:block}
         .login-brand-name{font-size:19px;font-weight:600;letter-spacing:.4px}
         .login-main{min-width:0;display:flex;align-items:center;justify-content:center;padding:44px 28px;position:relative}
         .login-register{position:absolute;right:26px;top:24px;border:1px solid #aeb8c2;border-radius:4px;padding:7px 12px;color:#536170;font-size:11px;background:transparent}
@@ -58,10 +57,10 @@ export default function LoginPage() {
         .login-setup p{font-size:13px;line-height:1.55;color:#77828d}.login-setup label{display:block;font-size:13px;font-weight:700;margin:10px 0 5px}
         .login-setup input{width:100%;height:44px;border:1px solid #d6d9dc;border-radius:4px;padding:0 10px;background:#fff}
         .login-setup button{width:100%;margin-top:16px;padding:13px;border:0;border-radius:4px;background:#172b43;color:#fff;font-weight:700;cursor:pointer}
-        @media(max-width:640px){.login-page{grid-template-columns:1fr}.login-brand{min-height:190px;padding:22px 16px}.login-logo{width:94px;height:94px;margin-bottom:9px}.login-logo-inner{width:55px;height:55px}.login-logo-mark{font-size:24px}.login-logo-caption{font-size:7px}.login-brand-name{font-size:16px}.login-main{min-height:calc(100vh - 190px);padding:72px 22px 36px}.login-register{top:16px;right:16px}.login-card{width:min(100%,520px)}}
+        @media(max-width:640px){.login-page{grid-template-columns:1fr}.login-brand{min-height:190px;padding:22px 16px}.login-logo{width:120px;height:120px;margin-bottom:9px}.login-logo img{width:76px;height:76px;border-radius:11px}.login-brand-name{font-size:16px}.login-main{min-height:calc(100vh - 190px);padding:72px 22px 36px}.login-register{top:16px;right:16px}.login-card{width:min(100%,520px)}}
       `}</style>
       <aside className="login-brand">
-        <div className="login-logo"><div className="login-logo-inner"><span className="login-logo-mark">J</span><span className="login-logo-caption">JUPITER</span></div></div>
+        <div className="login-logo"><img src="/jupiter-logo.png" alt="Jupiter Online Services" /></div>
         <div className="login-brand-name">Jupiter Online Services</div>
       </aside>
       <section className="login-main">
