@@ -63,6 +63,70 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       db.prepare(`SELECT subject AS name,COUNT(*) AS total FROM tickets WHERE created_at >= date('now','start of month') GROUP BY subject ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[])
     ])
   ]);
+import type { LoaderFunctionArgs } from "react-router";
+import { getStaffSession, type AuthEnv } from "../lib/auth.server";
+import { getDashboardStats, getTickets } from "../lib/db";
+
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as Env;
+  const db = env.DB;
+  const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
+  const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, billingCounts, statuses, network, operations] = await Promise.all([
+    getDashboardStats(db),
+    getTickets(db).catch(() => []),
+    db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS bill,COALESCE(SUM(MAX(0,i.amount-COALESCE(p.received,0))),0) AS due
+      FROM invoices i JOIN customers c ON c.id=i.customer_id
+      LEFT JOIN (SELECT invoice_id,SUM(amount) AS received FROM payments WHERE lower(payment_status)='completed' GROUP BY invoice_id) p ON p.invoice_id=i.id
+      WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL
+      GROUP BY c.id,c.name,c.phone ORDER BY due DESC LIMIT 20`).all().then(r=>r.results).catch(()=>[]),
+    db.prepare(`SELECT COUNT(DISTINCT customer_id) AS total FROM invoices WHERE status IN ('unpaid','partial','overdue') AND archived_at IS NULL`).first().then(r=>Number(r?.total||0)).catch(()=>0),
+    db.prepare(`SELECT strftime('%Y-%m',created_at) AS month,COUNT(*) AS total
+      FROM customers WHERE created_at >= date('now','-11 months','start of month')
+      GROUP BY strftime('%Y-%m',created_at) ORDER BY month`).all().then(r=>r.results).catch(()=>[]),
+    db.prepare(`SELECT
+      COALESCE(SUM(i.amount),0) AS billed,
+      COALESCE(SUM(CASE WHEN i.status='paid' THEN i.amount ELSE COALESCE(p.received,0) END),0) AS collected,
+      COALESCE(SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(0,i.amount-COALESCE(p.received,0)) ELSE 0 END),0) AS due
+      FROM invoices i
+      LEFT JOIN (SELECT invoice_id,SUM(amount) AS received FROM payments WHERE lower(payment_status)='completed' GROUP BY invoice_id) p ON p.invoice_id=i.id
+      WHERE i.archived_at IS NULL`).first().catch(()=>null),
+    db.prepare(`SELECT
+      COUNT(DISTINCT customer_id) AS billingClients,
+      COUNT(DISTINCT CASE WHEN status='paid' THEN customer_id END) AS paidClients,
+      COUNT(DISTINCT CASE WHEN status='partial' THEN customer_id END) AS partialClients
+      FROM invoices WHERE archived_at IS NULL`).first().catch(()=>null),
+    db.prepare("SELECT status,COUNT(*) AS total FROM customers GROUP BY status").all().then(r=>r.results).catch(()=>[]),
+    db.prepare(`SELECT
+      SUM(CASE WHEN lower(type) LIKE '%olt%' THEN 1 ELSE 0 END) AS olts,
+      SUM(CASE WHEN lower(type) LIKE '%router%' OR lower(type) LIKE '%mikrotik%' THEN 1 ELSE 0 END) AS routers,
+      SUM(CASE WHEN lower(type) LIKE '%pop%' THEN 1 ELSE 0 END) AS pops,
+      SUM(CASE WHEN lower(status)='online' THEN 1 ELSE 0 END) AS online,
+      SUM(CASE WHEN lower(status)='offline' THEN 1 ELSE 0 END) AS offline,
+      SUM(CASE WHEN lower(type) LIKE '%olt%' AND lower(status)='online' THEN 1 ELSE 0 END) AS onlineOlts,
+      SUM(CASE WHEN lower(type) LIKE '%olt%' AND lower(status)='offline' THEN 1 ELSE 0 END) AS offlineOlts,
+      SUM(CASE WHEN (lower(type) LIKE '%router%' OR lower(type) LIKE '%mikrotik%') AND lower(status)='online' THEN 1 ELSE 0 END) AS onlineRouters,
+      SUM(CASE WHEN (lower(type) LIKE '%router%' OR lower(type) LIKE '%mikrotik%') AND lower(status)='offline' THEN 1 ELSE 0 END) AS offlineRouters,
+      SUM(CASE WHEN (lower(type) LIKE '%link%' OR lower(type) LIKE '%uplink%' OR lower(type) LIKE '%upstream%') AND lower(status)='online' THEN 1 ELSE 0 END) AS onlineLinks,
+      SUM(CASE WHEN (lower(type) LIKE '%link%' OR lower(type) LIKE '%uplink%' OR lower(type) LIKE '%upstream%') AND lower(status)='offline' THEN 1 ELSE 0 END) AS offlineLinks,
+      COUNT(*) AS total
+      FROM network_devices`).first().catch(()=>null),
+    Promise.all([
+      db.prepare("SELECT COUNT(*) AS total FROM olt_pon_ports").first().catch(()=>null),
+      db.prepare("SELECT COUNT(*) AS total FROM pon_port_customers").first().catch(()=>null),
+      db.prepare("SELECT COUNT(*) AS total FROM splitters").first().catch(()=>null),
+      db.prepare("SELECT COUNT(*) AS total FROM inventory_items WHERE quantity <= min_quantity").first().catch(()=>null),
+      db.prepare("SELECT COALESCE(SUM(net_salary),0) AS total FROM payroll WHERE status='pending'").first().catch(()=>null),
+      db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments").first().catch(()=>null),
+      db.prepare("SELECT COUNT(DISTINCT customer_id) AS total FROM payments WHERE payment_date >= date('now','start of month') AND payment_status='completed'").first().catch(()=>null),
+      db.prepare("SELECT COUNT(*) AS total FROM customers WHERE status='active' AND expire_date IS NOT NULL AND date(expire_date)<date('now')").first().catch(()=>null),
+      db.prepare("SELECT COALESCE(SUM(monthly_bill),0) AS total FROM customers WHERE status='active'").first().catch(()=>null),
+      db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE payment_date >= date('now','start of month') AND payment_status='completed'").first().catch(()=>null),
+      db.prepare(`SELECT COALESCE(z.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE lower(t.status) IN ('open','pending','in_progress') GROUP BY z.name ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[]),
+      db.prepare(`SELECT COALESCE(sz.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' WHERE lower(t.status) IN ('open','pending','in_progress') GROUP BY sz.name ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[]),
+      db.prepare(`SELECT COALESCE(s.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN staff s ON s.id=t.assigned_to WHERE lower(t.status) IN ('resolved','closed') GROUP BY s.name ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[]),
+      db.prepare(`SELECT subject AS name,COUNT(*) AS total FROM tickets WHERE created_at >= date('now','start of month') GROUP BY subject ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[])
+    ])
+  ]);
   const internetChecks = await Promise.all([
     ["Google","https://www.google.com/generate_204"],
     ["Facebook","https://www.facebook.com/"],
@@ -159,10 +223,6 @@ export default function DashboardPage() {
     <section className="fd-monitor">
       <div className="fd-monitor-head"><h2>Network Operations Center</h2><span>DEVICE SETUP READY</span></div>
       <div className="fd-monitor-grid">
-        {internetChecks.map((item:any)=><div className="fd-monitor-card" key={item.name}>
-          <div className="fd-monitor-top"><span className="fd-monitor-name">{item.name} HTTP Ping</span><span className={"fd-monitor-pill "+(item.status==="reachable"?"up":"down")}>{item.status==="reachable"?"REACHABLE":"UNREACHABLE"}</span></div>
-          <div className="fd-monitor-value">{item.latency===null?"—":item.latency+" ms"}</div><div className="fd-monitor-meta">Cloud edge response time</div>
-        </div>)}
         <Link to="/network" className="fd-monitor-card">
           <div className="fd-monitor-top"><span className="fd-monitor-name">OLT Monitoring</span><span className="fd-monitor-pill">{Number(network.olts||0)} REGISTERED</span></div>
           <div className="fd-monitor-value">{Number(network.olts||0)>0?`${Number(network.onlineOlts||0)} / ${Number(network.olts||0)}`:"Not configured"}</div><div className="fd-monitor-meta">{Number(network.olts||0)>0?"Last saved ERP status · Add SNMP polling for live health":"Add OLT later from Network configuration"}</div>
@@ -176,7 +236,7 @@ export default function DashboardPage() {
           <div className="fd-monitor-value">{Number(network.onlineLinks||0)+Number(network.offlineLinks||0)>0? <>{Number(network.onlineLinks||0)} <span style={{fontSize:12,color:"#9cf0ce"}}>UP</span> · {Number(network.offlineLinks||0)} <span style={{fontSize:12,color:"#ffc0c7"}}>DOWN</span></>:"Not configured"}</div><div className="fd-monitor-meta">Add network links later to enable status tracking</div>
         </Link>
       </div>
-      <div className="fd-monitor-foot">Google / Facebook / YouTube values are Cloudflare-edge HTTP response checks only; they are not ISP-router ping or customer-network latency. Device counts stay as “Not configured” until you add hardware. Live MikroTik ping and OLT SNMP monitoring will activate after device setup; no device is required to use the ERP dashboard now.</div>
+      <div className="fd-monitor-foot">Router, OLT, ONU and link status will appear here only when real device telemetry or verified monitoring data is connected. No external website response time is presented as ISP network latency.</div>
     </section>
     <section className="fd-grid">{visibleCards.map(([label,value,note,color,icon,to])=><Link to={String(to)} className={"fd-card "+color} key={String(label)} title={"Open "+String(label)}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{label}</span></div><div className="fd-number">{typeof value==="number"?value.toLocaleString("en-BD"):value}</div><div className="fd-note">{note}</div></Link>)}</section>
     <section className="fd-ops-grid">
