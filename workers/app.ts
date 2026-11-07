@@ -23,8 +23,13 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/staff-permissions") return "roles.manage";
   if (path === "/payments/approvals" || path === "/api/payments/approvals") return "payments.approve";
   if (path === "/payments/transfers") return "payments.view";
+  if (path === "/finance-controls") return "dashboard.view";
   if (path === "/api/payment-transfers") return method === "GET" || method === "HEAD" ? "payments.view" : "payments.transfer.request";
   if (path === "/api/payment-transfers/approvals") return "payments.transfer.approve";
+  if (path === "/api/finance-accounts") return method === "GET" || method === "HEAD" ? "payments.ledger.view" : "payments.accounts.manage";
+  if (path === "/api/finance-ledger") return "payments.ledger.view";
+  if (path === "/api/record-deletion-requests") return method === "GET" || method === "HEAD" ? "records.delete.request" : "records.delete.request";
+  if (path === "/api/record-deletion-approvals") return "records.delete.approve";
   if (path.startsWith("/customers") || path === "/api/customers") {
     if (method === "DELETE") return "customers.delete";
     if (method !== "GET" && method !== "HEAD") {
