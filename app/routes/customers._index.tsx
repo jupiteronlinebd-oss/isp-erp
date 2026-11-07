@@ -20,9 +20,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const result = await getCustomersPaginated(env.DB, search, requestedPage, PAGE_SIZE, status);
   const { data, pagination } = result;
   const [activeCount, dueCount, newCount] = await Promise.all([
-    env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE status = 'active'").first<any>(),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE COALESCE(balance, 0) > 0").first<any>(),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE date(created_at) >= date('now', 'start of month')").first<any>()
+    env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND status = 'active'").first<any>(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND COALESCE(balance, 0) > 0").first<any>(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND date(created_at) >= date('now', 'start of month')").first<any>()
   ]);
 
   return {
