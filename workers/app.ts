@@ -28,6 +28,7 @@ function requiredPermission(path: string, method: string): string | null {
     if (path === "/api/invoices" && method !== "GET" && method !== "HEAD") return "billing.create_invoice";
     return "billing.view";
   }
+  if (path === "/api/payments/approvals") return "payments.approve";
   if (path === "/api/payments") {
     if (method === "GET" || method === "HEAD") return "payments.view";
     return "payments.create";
