@@ -121,9 +121,6 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   const pppoeUsername = value("username", 100);
   const protocolType = (value("protocol_type", 40) || "").toLowerCase();
   const pppoeSecret = value("pppoe_secret", 256);
-  if (pppoeUsername && clientCode.trim().toLowerCase() === pppoeUsername.trim().toLowerCase()) {
-    throw new Error("Customer Code and PPPoE Username must be different.");
-  }
   if (protocolType === "pppoe" && !pppoeUsername) throw new Error("PPPoE Username is required for PPPoE connections.");
   if (protocolType === "pppoe" && !pppoeSecret) throw new Error("PPPoE Secret is required for PPPoE connections.");
   const encryptedSecret = pppoeSecret ? await encryptPppoeSecret(pppoeSecret, encryptionKey) : null;

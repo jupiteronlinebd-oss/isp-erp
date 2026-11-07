@@ -20,7 +20,8 @@ Head Office can see consolidated reports across authorized branches. Branch user
 
 - Customer Code is mandatory and globally unique.
 - PPPoE Username is mandatory and globally unique.
-- Customer Code and PPPoE Username must be different values for the same customer; they must not be interchangeable.
+- Customer Code and PPPoE Username are separate fields and may contain the same value for the same customer.
+- Each identifier must remain unique across customers; an identifier must not collide with another customer's Customer Code or PPPoE Username.
 - Enforce validation on the server/database boundary, not only in the UI.
 - Existing customer data must be audited before any enforcement migration. Do not silently rewrite identifiers.
 

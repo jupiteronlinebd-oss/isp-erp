@@ -42,7 +42,7 @@ for (const [column, label] of [["client_code", "Customer Code"], ["username", "P
 const crossColumnCollisions = await query(`
   SELECT c.id AS customer_id, c.client_code, p.id AS pppoe_customer_id, p.username
   FROM customers c
-  JOIN customers p ON lower(trim(c.client_code)) = lower(trim(p.username))
+  JOIN customers p ON p.id <> c.id AND lower(trim(c.client_code)) = lower(trim(p.username))
   WHERE c.client_code IS NOT NULL AND trim(c.client_code) <> ''
     AND p.username IS NOT NULL AND trim(p.username) <> ''
   LIMIT 50
@@ -64,7 +64,7 @@ for (const row of rows) {
 const postBackfillCollisions = await query(`
   SELECT c.id AS customer_id, c.client_code, p.id AS pppoe_customer_id, p.username
   FROM customers c
-  JOIN customers p ON lower(trim(c.client_code)) = lower(trim(p.username))
+  JOIN customers p ON p.id <> c.id AND lower(trim(c.client_code)) = lower(trim(p.username))
   WHERE c.client_code IS NOT NULL AND trim(c.client_code) <> ''
     AND p.username IS NOT NULL AND trim(p.username) <> ''
   LIMIT 50

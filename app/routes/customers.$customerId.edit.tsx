@@ -1,23 +1,27 @@
 import React, { useEffect, useRef, useState } from "react";
 import { decryptPppoeSecret, encryptPppoeSecret } from "../lib/pppoe-secret.server";
+import { encryptNid } from "../lib/nid-encryption.server";
 import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { Form, Link, redirect, useActionData, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
-const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id"] as const;
+const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","server_name","protocol_type","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","billing_start_month","reference_by","connected_by","assigned_to","affiliate_id"] as const;
 
 export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const id = Number(params.customerId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
   const db = (context.cloudflare.env as Env).DB;
-  const [customer, packages, boxes] = await Promise.all([
-    db.prepare("SELECT id,name,phone,email,address,client_code,username,package_id,status,billing_status,connection_date,expire_date,box_id,latitude,longitude FROM customers WHERE id=?").bind(id).first<any>(),
+  const [customer, packages, boxes, zones, subZones] = await Promise.all([
+    db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>(),
     db.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY price").all(),
-    db.prepare("SELECT b.id,b.name FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY b.name").all()
+    db.prepare("SELECT b.id,b.name,b.parent_id AS sub_zone_id,sz.parent_id AS zone_id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY b.name").all(),
+    db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
+    db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all()
   ]);
   if (!customer) throw new Response("Customer not found", { status: 404 });
   const session = await getStaffSession(context.cloudflare.env as AuthEnv, request);
-  return { customer, packages: packages.results, boxes: boxes.results, canRevealSecret: session?.role === "admin" || session?.role === "super_admin" };
+  const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", canRevealSecret: session?.role === "admin" || session?.role === "super_admin" };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -25,7 +29,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const id = Number(params.customerId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
   const form = await request.formData();
-  const env = context.cloudflare.env as Env & AuthEnv & { PPPOE_ENCRYPTION_KEY?: string };
+  const env = context.cloudflare.env as Env & AuthEnv & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
   const db = env.DB;
   if (String(form.get("intent") || "") === "reveal-secret") {
     if (!isSameOrigin(request)) return { error: "Invalid request origin." };
@@ -57,10 +61,8 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if ((latitude === null) !== (longitude === null)) return { error: "Select both latitude and longitude on the map." };
   if (!input.name || !input.phone || !input.client_code) return { error: "Customer name, phone and Customer Code are required." };
   if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
-  if (input.username && input.client_code.trim().toLowerCase() === input.username.trim().toLowerCase()) {
-    return { error: "Customer Code and PPPoE Username must be different." };
-  }
-  for (const key of ["connection_date","expire_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replace("_"," ") + "." };
+  for (const key of ["connection_date","expire_date","date_of_birth","purchase_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replaceAll("_"," ") + "." };
+  if (input.billing_start_month && !/^\d{4}-\d{2}$/.test(input.billing_start_month)) return { error: "Invalid billing start month." };
   if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
   if (!["active","inactive","left","blocked"].includes(input.status)) return { error: "Invalid customer status." };
   if (!["pending","active","waived","suspended"].includes(input.billing_status)) return { error: "Invalid billing status." };
@@ -73,6 +75,14 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (codeMatchesPppoe) return { error: "This Customer Code is already used as another customer's PPPoE Username." };
   const pppoeMatchesCode = input.username ? await db.prepare("SELECT id FROM customers WHERE lower(trim(client_code))=lower(trim(?)) AND id<>? LIMIT 1").bind(input.username,id).first() : null;
   if (pppoeMatchesCode) return { error: "This PPPoE Username is already used as another customer's Customer Code." };
+
+  const nidNumber = String(form.get("nid_number") ?? "").trim();
+  if (nidNumber.length > 40) return { error: "NID number must be 40 characters or fewer." };
+  let encryptedNid: string | null = null;
+  if (nidNumber) {
+    try { encryptedNid = await encryptNid(nidNumber, env.NID_ENCRYPTION_KEY); }
+    catch (error) { return { error: error instanceof Error ? error.message : "Could not encrypt NID." }; }
+  }
 
   const secret = String(form.get("pppoe_secret") ?? "").trim();
   if (secret.length > 256) return { error: "PPPoE Secret must be 256 characters or fewer." };
@@ -99,6 +109,30 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     if (!validBox) return { error: "Selected Box is unavailable." };
   }
 
+  const bucket = env.CUSTOMER_DOCUMENTS;
+  const documentUploads = [
+    { field: "customer_photo", column: "customer_photo_key", kind: "photo" },
+    { field: "nid_photo", column: "nid_photo_key", kind: "nid" }
+  ];
+  const newDocumentKeys: string[] = [];
+  const documentChanges: Record<string,string> = {};
+  for (const item of documentUploads) {
+    const file = form.get(item.field);
+    if (!(file instanceof File) || file.size === 0) continue;
+    if (!bucket) return { error: "Customer document storage is not configured. Please contact the system administrator." };
+    if (file.size > 5 * 1024 * 1024) return { error: "Each customer image must be 5 MB or smaller." };
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) return { error: "Only JPG, PNG or WebP images are allowed." };
+    const key = `customers/${id}/${crypto.randomUUID()}-${item.kind}`;
+    try {
+      await bucket.put(key, file.stream(), { httpMetadata: { contentType: file.type, cacheControl: "private, no-store" } });
+      newDocumentKeys.push(key);
+      documentChanges[item.column] = key;
+    } catch {
+      await Promise.all(newDocumentKeys.map(k => bucket.delete(k).catch(() => undefined)));
+      return { error: "Could not upload customer document. Please try again." };
+    }
+  }
+
   const changes: Record<string,{from:unknown,to:unknown}> = {};
   for (const key of editable) {
     const next = key === "package_id" || key === "box_id" ? (input[key] ? Number(input[key]) : null) : (input[key] || null);
@@ -107,15 +141,27 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   }
   if (String(current.latitude ?? "") !== String(latitude ?? "")) changes.latitude = { from: current.latitude ?? null, to: latitude };
   if (String(current.longitude ?? "") !== String(longitude ?? "")) changes.longitude = { from: current.longitude ?? null, to: longitude };
-  if (Object.keys(changes).length === 0 && !encryptedSecret) return redirect(`/customers/${id}`);
+  if (encryptedNid) changes.nid_number = { from: current.nid_number_ciphertext ? "[encrypted value]" : null, to: "[updated encrypted value]" };
+  for (const column of Object.keys(documentChanges)) changes[column] = { from: current[column] ? "[existing file]" : null, to: "[new file uploaded]" };
+  const nextVip = form.get("is_vip") === "1" ? 1 : 0;
+  if (Number(current.is_vip || 0) !== nextVip) changes.is_vip = { from: Number(current.is_vip || 0), to: nextVip };
+  if (Object.keys(changes).length === 0 && !encryptedSecret && !encryptedNid) return redirect(`/customers/${id}`);
 
+  const profileColumns = editable.filter((key) => !["package_id","box_id"].includes(key));
+  const profileValues = profileColumns.map((key) => input[key] || null);
+  const assignments = profileColumns.map((key) => `${key}=?`).join(",");
   await db.batch([
-    db.prepare(`UPDATE customers SET name=?,phone=?,email=?,address=?,client_code=?,username=?,package_id=?,monthly_bill=?,status=?,billing_status=?,connection_date=?,expire_date=?,box_id=?,latitude=?,longitude=?,pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),updated_at=datetime('now') WHERE id=?`)
-      .bind(input.name,input.phone,input.email||null,input.address||null,input.client_code||null,input.username||null,packageId,monthlyBill,input.status,input.billing_status,input.connection_date||null,input.expire_date||null,boxId,latitude,longitude,encryptedSecret,id),
+    db.prepare(`UPDATE customers SET ${assignments},package_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
+      .bind(...profileValues,packageId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,nextVip,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
       .bind(id,JSON.stringify(changes)),
-    ...(encryptedSecret ? [db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?,?)").bind(id,current.pppoe_secret_ciphertext ? "secret_changed" : "secret_set")] : [])
+    ...(encryptedSecret ? [db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?,?)").bind(id,current.pppoe_secret_ciphertext ? "secret_changed" : "secret_set")] : []),
+    ...(encryptedNid ? [db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind((await getStaffSession(env, request))?.staffId ?? null,"customer.nid.updated","customers","customer",String(id),JSON.stringify({updated:true}))] : [])
   ]);
+  if (bucket) {
+    const oldKeys = documentUploads.filter(item => documentChanges[item.column]).map(item => current[item.column]).filter(Boolean);
+    await Promise.all(oldKeys.map((key:any) => bucket.delete(String(key)).catch(() => undefined)));
+  }
   return redirect(`/customers/${id}?tab=logs`);
 }
 
@@ -266,34 +312,100 @@ function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
   </div>;
 }
 function PppoeSecretField(){ const [visible,setVisible]=useState(false); return <label style={field}>PPPoE Secret / Password<input name="pppoe_secret" type={visible?"text":"password"} autoComplete="new-password" maxLength={256} placeholder="Leave blank to keep current secret" style={control}/><button type="button" onClick={()=>setVisible(v=>!v)} style={{justifySelf:"start",border:"1px solid #cbd5e1",borderRadius:6,padding:"5px 10px",background:"#fff"}}>{visible?"Hide":"Show"} password</button></label>; }
-function Input({label,name,value,type="text",required=false}:any) { return <label style={field}>{label}<input style={control} name={name} type={type} defaultValue={value??""} required={required}/></label>; }
-
+function Input({label,name,value,type="text",required=false,placeholder="",multiline=false}:any) {
+  return <label style={field}>{label}{multiline
+    ? <textarea name={name} defaultValue={value??""} placeholder={placeholder} rows={3} style={{...control,borderRadius:10,resize:"vertical"}}/>
+    : <input style={control} name={name} type={type} defaultValue={value??""} required={required} placeholder={placeholder}/>}
+  </label>;
+}
+function Section({title,children}:any) {
+  return <section style={{gridColumn:"1/-1",border:"1px solid #e2e8f0",borderRadius:10,overflow:"hidden",marginBottom:4}}>
+    <h2 style={{margin:0,padding:"11px 14px",background:"#21465e",color:"#fff",fontSize:14}}>{title}</h2>
+    <div className="edit-grid" style={{padding:14,display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:12}}>{children}</div>
+  </section>;
+}
+function SelectField({label,name,value,children}:any) {
+  return <label style={field}>{label}<select name={name} defaultValue={value??""} style={control}>{children}</select></label>;
+}
 export default function EditCustomerPage() {
-  const {customer:c,packages,boxes,canRevealSecret}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,zones,subZones,selectedZoneId,selectedSubZoneId,canRevealSecret}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
-  return <main style={{maxWidth:900,margin:"0 auto",padding:"8px 0 30px",color:"#243448"}}>
-    <Link to={`/customers/${c.id}`} style={{color:"#2563eb",fontSize:13}}>← Back to Profile</Link>
+  const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
+  const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
+  const filteredSubZones=(subZones as any[]).filter((x:any)=>String(x.parent_id)===zoneId);
+  const filteredBoxes=(boxes as any[]).filter((x:any)=>String(x.sub_zone_id)===subZoneId);
+  return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 30px",color:"#243448"}}>
+    <style>{".edit-grid>*{min-width:0}@media(max-width:700px){.edit-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}@media(max-width:430px){.edit-grid{grid-template-columns:1fr!important}}"}</style>
+    <Link to={"/customers/"+c.id} style={{color:"#2563eb",fontSize:13}}>← Back to Profile</Link>
     <h1 style={{fontSize:23,margin:"12px 0 4px"}}>Edit Customer</h1>
-    <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>Customer Code and PPPoE Username are separate unique fields. Balance and payment history cannot be edited here.</p>
+    <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>New Customer-এর মতো Personal, Contact, Network ও Service Information এখানে সম্পাদনা করা যাবে। Balance, payment history ও invoice amount এই ফর্মে পরিবর্তন করা যাবে না।</p>
     {canRevealSecret && <section style={{background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:9,padding:12,marginBottom:14}}><strong style={{fontSize:13}}>Existing PPPoE Secret (Admin only)</strong><p style={{fontSize:12,color:"#7c2d12"}}>Reveal access is recorded in the audit log. Do not share this password.</p><Form method="post"><input type="hidden" name="intent" value="reveal-secret"/><button type="submit" style={{padding:"8px 12px",border:0,borderRadius:7,background:"#9a3412",color:"#fff",fontWeight:700}}>Reveal Existing Password</button></Form>{result?.revealedSecret && <p style={{marginTop:10,fontFamily:"monospace",overflowWrap:"anywhere"}}>{result.revealedSecret}</p>}{result?.error && <p role="alert" style={{color:"#b91c1c",fontSize:12}}>{result.error}</p>}</section>}
-    {!canRevealSecret && result?.error && <p role="alert" style={{color:"#b91c1c",fontSize:12}}>{result.error}</p>}
-    <Form method="post" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:18,display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:14}}>
-      {result?.error&&<div role="alert" style={{gridColumn:"1/-1",background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
-      <Input label="Customer Name" name="name" value={c.name} required/>
-      <Input label="Phone" name="phone" value={c.phone} required/>
-      <Input label="Email" name="email" value={c.email} type="email"/>
-      <Input label="Address" name="address" value={c.address}/>
-      <CustomerMapPicker initialLatitude={c.latitude} initialLongitude={c.longitude}/>
-      <Input label="Customer Code" name="client_code" value={c.client_code}/>
-      <Input label="PPPoE Username" name="username" value={c.username}/>
-      <PppoeSecretField/>
-      <label style={field}>Package<select name="package_id" defaultValue={c.package_id??""} style={control}><option value="">No package</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></label>
-      <label style={field}>Box<select name="box_id" defaultValue={c.box_id??""} style={control}><option value="">Unassigned</option>{boxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
-      <label style={field}>Customer Status<select name="status" defaultValue={c.status} style={control}><option value="active">Active</option><option value="inactive">Inactive</option><option value="left">Left</option><option value="blocked">Blocked</option></select></label>
-      <label style={field}>Billing Status<select name="billing_status" defaultValue={c.billing_status??"pending"} style={control}><option value="pending">Pending</option><option value="active">Active</option><option value="waived">Waived</option><option value="suspended">Suspended</option></select></label>
-      <Input label="Connection Date" name="connection_date" value={c.connection_date} type="date"/>
-      <Input label="Expire Date" name="expire_date" value={c.expire_date} type="date"/>
-      <div style={{gridColumn:"1/-1",display:"flex",justifyContent:"flex-end",gap:9,marginTop:8}}><Link to={`/customers/${c.id}`} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:7}}>Cancel</Link><button type="submit" style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:7,fontWeight:700}}>Save Changes</button></div>
+    <Form method="post" encType="multipart/form-data" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:14,display:"grid",gap:12}}>
+      {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
+      <Section title="Personal Information">
+        <Input label="Customer Name" name="name" value={c.name} required/>
+        <Input label="Occupation" name="occupation" value={c.occupation}/>
+        <Input label="Remarks / Special Note" name="special_note" value={c.special_note} multiline/>
+        <Input label="National ID Number (enter only to replace; encrypted at rest)" name="nid_number" placeholder="Leave blank to keep existing NID"/>
+        <Input label="Registration Form No." name="registration_form_no" value={c.registration_form_no}/>
+        <SelectField label="Gender" name="gender" value={c.gender}><option value="">Select</option><option value="male">Male</option><option value="female">Female</option><option value="other">Other</option></SelectField>
+        <Input label="Date of Birth" name="date_of_birth" value={c.date_of_birth} type="date"/>
+        <Input label="Father's Name" name="father_name" value={c.father_name}/>
+        <Input label="Mother's Name" name="mother_name" value={c.mother_name}/>
+        <Input label={c.customer_photo_key ? "Replace Customer Photo (JPG/PNG/WebP, max 5 MB)" : "Customer Photo (JPG/PNG/WebP, max 5 MB)"} name="customer_photo" type="file"/>
+        <Input label={c.nid_photo_key ? "Replace NID Photo (JPG/PNG/WebP, max 5 MB)" : "NID Photo (JPG/PNG/WebP, max 5 MB)"} name="nid_photo" type="file"/>
+      </Section>
+      <Section title="Contact Information">
+        <CustomerMapPicker initialLatitude={c.latitude} initialLongitude={c.longitude}/>
+        <Input label="Mobile Number" name="mobile_number" value={c.mobile_number}/>
+        <Input label="Phone Number" name="phone" value={c.phone} required/>
+        <Input label="Email Address" name="email" value={c.email} type="email"/>
+        <Input label="District" name="district" value={c.district}/>
+        <Input label="Upazila / Thana" name="upazila" value={c.upazila}/>
+        <Input label="Road Number" name="road_number" value={c.road_number}/>
+        <Input label="House Number" name="house_number" value={c.house_number}/>
+        <Input label="Facebook URL" name="facebook_url" value={c.facebook_url}/>
+        <Input label="LinkedIn URL" name="linkedin_url" value={c.linkedin_url}/>
+        <Input label="Twitter URL" name="twitter_url" value={c.twitter_url}/>
+        <Input label="Present Address" name="present_address" value={c.present_address} multiline/>
+        <Input label="Permanent Address" name="permanent_address" value={c.permanent_address} multiline/>
+        <Input label="Address (legacy)" name="address" value={c.address} multiline/>
+      </Section>
+      <Section title="Network & Product Information">
+        <Input label="Server" name="server_name" value={c.server_name}/>
+        <SelectField label="Protocol Type" name="protocol_type" value={c.protocol_type}><option value="">Select</option><option>PPPoE</option><option>Hotspot</option><option>Static IP</option><option>DHCP</option></SelectField>
+        <label style={field}>Zone<select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={control}><option value="">Select Zone</option>{(zones as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+        <label style={field}>Sub Zone<select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} style={control}><option value="">Select Sub Zone</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+        <label style={field}>Box<select name="box_id" defaultValue={c.box_id??""} style={control}><option value="">Unassigned</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
+        <SelectField label="Connection Type" name="connection_type" value={c.connection_type}><option value="">Select</option><option>Fiber</option><option>Wireless</option><option>Ethernet</option><option>Other</option></SelectField>
+        <Input label="Cable Requirement (Meter)" name="cable_requirement_m" value={c.cable_requirement_m} type="number"/>
+        <Input label="Fiber Code" name="fiber_code" value={c.fiber_code}/>
+        <Input label="Number of Core" name="core_number" value={c.core_number}/>
+        <Input label="Core Color" name="core_color" value={c.core_color}/>
+        <Input label="Device" name="device_type" value={c.device_type}/>
+        <Input label="Device MAC / Serial No." name="device_serial" value={c.device_serial}/>
+        <Input label="Vendor" name="vendor" value={c.vendor}/>
+        <Input label="Purchase Date" name="purchase_date" value={c.purchase_date} type="date"/>
+      </Section>
+      <Section title="Service Information">
+        <Input label="Customer Code" name="client_code" value={c.client_code} required/>
+        <Input label="PPPoE Username" name="username" value={c.username}/>
+        <PppoeSecretField/>
+        <SelectField label="Package" name="package_id" value={c.package_id}><option value="">No package</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</SelectField>
+        <SelectField label="Client Profile" name="client_profile" value={c.client_profile}><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></SelectField>
+        <SelectField label="Client Type" name="client_type" value={c.client_type}><option value="">Select Type</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></SelectField>
+        <SelectField label="Customer Status" name="status" value={c.status}><option value="active">Active</option><option value="inactive">Inactive</option><option value="left">Left</option><option value="blocked">Blocked</option></SelectField>
+        <SelectField label="Billing Status" name="billing_status" value={c.billing_status}><option value="pending">Pending</option><option value="active">Active</option><option value="waived">Waived</option><option value="suspended">Suspended</option></SelectField>
+        <Input label="Joining / Connection Date" name="connection_date" value={c.connection_date} type="date"/>
+        <Input label="Billing Start Month" name="billing_start_month" value={c.billing_start_month} type="month"/>
+        <Input label="Expire Date" name="expire_date" value={c.expire_date} type="date"/>
+        <Input label="Reference By" name="reference_by" value={c.reference_by}/>
+        <Input label="Connected By" name="connected_by" value={c.connected_by}/>
+        <Input label="Assign To" name="assigned_to" value={c.assigned_to}/>
+        <Input label="Affiliate ID" name="affiliate_id" value={c.affiliate_id}/>
+        <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1" defaultChecked={!!c.is_vip}/> VIP Client</label>
+      </Section>
+      <div style={{display:"flex",justifyContent:"flex-end",gap:9,marginTop:8}}><Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:7}}>Cancel</Link><button type="submit" style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:7,fontWeight:700}}>Save Changes</button></div>
     </Form>
   </main>;
 }
