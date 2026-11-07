@@ -36,7 +36,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
 export default function BillingPage(){
  const data=useLoaderData<typeof loader>();
- const fetcher=useFetcher<any>();\n const revalidator=useRevalidator();
+ const fetcher=useFetcher<any>();
+ const revalidator=useRevalidator();
  const [searchParams]=useSearchParams();
  const [customerId,setCustomerId]=useState("");
  const [amount,setAmount]=useState("");
