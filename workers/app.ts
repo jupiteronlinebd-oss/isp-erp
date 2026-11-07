@@ -26,8 +26,9 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const publicPaths = new Set(["/login", "/api/login", "/api/bootstrap-admin"]);
+    const isPublicInvoice = url.pathname.startsWith("/invoice/view/");
 
-    if (!publicPaths.has(url.pathname)) {
+    if (!publicPaths.has(url.pathname) && !isPublicInvoice) {
       const session = await getAdminSession(env as AuthEnv, request);
       if (!session) {
         if (url.pathname.startsWith("/api/")) {
