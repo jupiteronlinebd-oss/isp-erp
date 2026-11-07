@@ -22,7 +22,7 @@ export async function action({request,context}:ActionFunctionArgs){
  await env.CACHE.put(key,String(count+1),{expirationTtl:900});
  const staff=channel==="email"
   ? await env.DB.prepare("SELECT id,name,email,phone FROM staff WHERE lower(email)=lower(?) AND is_active=1 LIMIT 1").bind(identity).first<any>()
-  : await (async()=>{const digits=identity.replace(/\\D/g,"");const local=digits.startsWith("00880")?"0"+digits.slice(5):digits.startsWith("880")?"0"+digits.slice(3):digits;const intl=local.startsWith("0")?"880"+local.slice(1):local;return env.DB.prepare("SELECT id,name,email,phone FROM staff WHERE replace(replace(replace(phone,'+',''),' ',''),'-','') IN (?,?,?) AND is_active=1 LIMIT 1").bind(digits,local,intl).first<any>();})();
+  : await (async()=>{const digits=identity.replace(/\D/g,"");const local=digits.startsWith("00880")?"0"+digits.slice(5):digits.startsWith("880")?"0"+digits.slice(3):digits;const intl=local.startsWith("0")?"880"+local.slice(1):local;return env.DB.prepare("SELECT id,name,email,phone FROM staff WHERE replace(replace(replace(phone,'+',''),' ',''),'-','') IN (?,?,?) AND is_active=1 LIMIT 1").bind(digits,local,intl).first<any>();})();
  if(!staff) return Response.json(generic,{headers:{"Cache-Control":"no-store"}});
  const raw=hex(crypto.getRandomValues(new Uint8Array(32)));
  const tokenHash=await digestHex(raw);
