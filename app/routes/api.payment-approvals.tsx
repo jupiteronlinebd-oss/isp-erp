@@ -28,19 +28,27 @@ export async function action({context,request}:ActionFunctionArgs) {
   const decision=input.decision==="approve"?"completed":input.decision==="reject"?"rejected":null;
   const reason=typeof input.reason==="string"?input.reason.trim().slice(0,500):"";
   if(!Number.isSafeInteger(paymentId)||paymentId<=0||!decision) return Response.json({success:false,error:"Valid payment_id and decision are required"},{status:400});
-  const payment=await env.DB.prepare("SELECT id,invoice_id,received_by,payment_status FROM payments WHERE id=?")
-    .bind(paymentId).first<{id:number;invoice_id:number;received_by:number|null;payment_status:string}>();
+  const payment=await env.DB.prepare("SELECT id,invoice_id,received_by,payment_status,amount,payment_method FROM payments WHERE id=?")
+    .bind(paymentId).first<{id:number;invoice_id:number;received_by:number|null;payment_status:string;amount:number;payment_method:string}>();
   if(!payment) return Response.json({success:false,error:"Payment not found"},{status:404});
   if(payment.payment_status!=="pending") return Response.json({success:false,error:"Payment is no longer pending"},{status:409});
   if(payment.received_by!==null && Number(payment.received_by)===session.staffId) return Response.json({success:false,error:"You cannot approve or reject a payment you entered"},{status:403});
   try {
+    let financeAccountId:number|null=null;
+    if(decision==="completed"){
+      const account=await env.DB.prepare("SELECT id FROM finance_accounts WHERE account_name=? COLLATE NOCASE AND status='active'").bind(payment.payment_method).first<{id:number}>();
+      if(!account)return Response.json({success:false,error:"Create an active Finance Account with the same name as the payment method before approving (e.g. cash, bank, bkash, nagad)"},{status:409});
+      financeAccountId=account.id;
+    }
     const statements=[
       env.DB.prepare("UPDATE payments SET payment_status=?,approved_by=?,approved_at=datetime('now') WHERE id=? AND payment_status='pending' AND (received_by IS NULL OR received_by<>?)")
         .bind(decision,session.staffId,paymentId,session.staffId),
       env.DB.prepare("UPDATE invoices SET status=CASE WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN 'paid' WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>0 THEN 'partial' ELSE 'unpaid' END, paid_date=CASE WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN datetime('now') ELSE NULL END WHERE id=?")
         .bind(payment.invoice_id,payment.invoice_id,payment.invoice_id,payment.invoice_id),
+      ...(decision==="completed"&&financeAccountId!==null?[env.DB.prepare("INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) VALUES(?,'in',?,'BDT','customer_payment','payment',?,?,?)")
+        .bind(financeAccountId,payment.amount,String(paymentId),"Approved customer payment via "+payment.payment_method,session.staffId)]:[]),
       env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
-        .bind(session.staffId,"payment."+decision,"payments","payment",String(paymentId),JSON.stringify({decision,reason}))
+        .bind(session.staffId,"payment."+decision,"payments","payment",String(paymentId),JSON.stringify({decision,reason,finance_account_id:financeAccountId}))
     ];
     const results=await env.DB.batch(statements);
     if(Number(results[0]?.meta?.changes||0)!==1) return Response.json({success:false,error:"Payment was already processed; refresh and try again"},{status:409});
