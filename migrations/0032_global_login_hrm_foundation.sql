@@ -68,3 +68,14 @@ ALTER TABLE payroll ADD COLUMN absent_days REAL NOT NULL DEFAULT 0;
 ALTER TABLE payroll ADD COLUMN overtime_hours REAL NOT NULL DEFAULT 0;
 ALTER TABLE payroll ADD COLUMN generated_at TEXT;
 ALTER TABLE payroll ADD COLUMN generated_by INTEGER REFERENCES staff(id) ON DELETE SET NULL;
+
+-- HRM permissions are granted to built-in administrators by default.
+INSERT OR IGNORE INTO permissions(permission_key,module,action,description) VALUES
+ ('hrm.devices.view','hrm','devices_view','View attendance device registry and sync status'),
+ ('hrm.devices.manage','hrm','devices_manage','Register and manage attendance devices'),
+ ('hrm.payroll.view','hrm','payroll_view','View staff payroll drafts'),
+ ('hrm.payroll.generate','hrm','payroll_generate','Generate pending payroll drafts');
+INSERT OR IGNORE INTO role_permissions(role_id,permission_id,allowed)
+SELECT r.id,p.id,1 FROM roles r JOIN permissions p
+ ON p.permission_key IN ('hrm.devices.view','hrm.devices.manage','hrm.payroll.view','hrm.payroll.generate')
+WHERE r.role_key IN ('admin','super_admin');
