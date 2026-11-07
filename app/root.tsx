@@ -151,10 +151,10 @@ export default function App() {
     <div className="j-shell">
       <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
       <aside className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
-        <div className="j-brand">
+        <NavLink to="/" className="j-brand" aria-label="Jupiter Online Services dashboard" onClick={() => setSidebarOpen(false)}>
           <div className="j-brand-mark">J</div>
           <div><div className="j-brand-name">Jupiter Online Services</div><div className="j-brand-sub">ISP Management</div></div>
-        </div>
+        </NavLink>
         <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setSidebarOpen(false); }}>
           {navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
