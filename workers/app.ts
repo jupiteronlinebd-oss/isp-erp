@@ -139,7 +139,7 @@ async function handleNetworkIngestCredentials(request:Request,env:Env,staffId:nu
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
   const routerId=Number(body?.router_id);
   if(!Number.isSafeInteger(routerId)||routerId<=0)return Response.json({success:false,error:"Valid router_id is required."},{status:400});
-  const router=await env.DB.prepare("SELECT id,name FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<{id:number;name:string}>();
+  const router=await env.DB.prepare("SELECT id,name FROM network_ingest_routers WHERE id=? AND is_active=1").bind(routerId).first<{id:number;name:string}>();
   if(!router)return Response.json({success:false,error:"Active MikroTik router not found."},{status:404});
   let deviceIds:number[]|null=null;
   if(body?.device_ids!==undefined){
@@ -159,10 +159,20 @@ async function handleNetworkIngestCredentials(request:Request,env:Env,staffId:nu
   return Response.json({success:true,router_id:routerId,router_name:router.name,token,warning:"Copy this token now. It will not be shown again."},{headers:{"Cache-Control":"no-store"}});
 }
 
+
+async function handleNetworkIngestRouters(request:Request,env:Env,staffId:number):Promise<Response>{
+  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
+  let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
+  const name=typeof body?.name==="string"?body.name.trim().slice(0,80):"";
+  if(!name)return Response.json({success:false,error:"Router name is required."},{status:400});
+  const result=await env.DB.prepare("INSERT INTO network_ingest_routers (name,created_by) VALUES (?,?)").bind(name,staffId).run();
+  return Response.json({success:true,router:{id:result.meta.last_row_id,name,is_active:1,last_seen_at:null}},{headers:{"Cache-Control":"no-store"}});
+}
+
 async function handleNetworkIngestStatus(request:Request,env:Env):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
   const [routers,devices,mappings]=await Promise.all([
-    env.DB.prepare("SELECT r.id,r.name,r.host,r.is_active,c.last_seen_at FROM erp_mikrotik_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.name").all<any>(),
+    env.DB.prepare("SELECT r.id,r.name,r.is_active,c.last_seen_at FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.name").all<any>(),
     env.DB.prepare("SELECT id,name,type,ip_address,status FROM network_devices ORDER BY type,name").all<any>(),
     env.DB.prepare("SELECT router_id,device_id FROM network_ingest_device_map ORDER BY router_id,device_id").all<any>()
   ]);
@@ -200,6 +210,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
   const inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,new Date(parsedTimestamp).toISOString()).run();
   if(Number(inserted.meta?.changes||0)===0)return Response.json({success:true,duplicate:true},{headers:{"Cache-Control":"no-store"}});
   await env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId).run();
+  await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId).run();
   if(eventType==="device_status"&&deviceId&&status){
     await env.DB.prepare("UPDATE network_devices SET status=?,last_seen=datetime('now'),updated_at=datetime('now') WHERE id=?").bind(status,deviceId).run();
     await env.DB.prepare("INSERT INTO network_monitoring (device_id,status,latency_ms,checked_at) VALUES (?,?,?,datetime('now'))").bind(deviceId,status,latency).run();
@@ -323,6 +334,7 @@ export default {
       }
     }
 
+    if (path === "/api/network-ingest/routers") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.manage"))return securityHeaders(Response.json({success:false,error:"Network management permission required."},{status:403})); return securityHeaders(await handleNetworkIngestRouters(request,env,staffSession.staffId)); }
     if (path === "/api/network-ingest/status") return securityHeaders(await handleNetworkIngestStatus(request,env));
     if (path === "/api/network-ingest/credentials") {
       const staffSession=await getStaffSession(env as AuthEnv,request);
