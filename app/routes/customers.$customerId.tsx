@@ -3,7 +3,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import { decryptNid, maskNid } from "../lib/nid-encryption.server";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
-export async function loader({ context, params }: LoaderFunctionArgs) {
+export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const id=Number(params.customerId);
  if(!Number.isSafeInteger(id)||id<=0) throw new Response("Customer not found",{status:404});
  const env=context.cloudflare.env as Env & { NID_ENCRYPTION_KEY?: string };
