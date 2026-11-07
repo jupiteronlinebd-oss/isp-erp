@@ -132,26 +132,26 @@ function CustomerMapPicker() {
   return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
       <strong style={{fontSize:12,color:"#334155"}}>Customer Real Location Map</strong>
-      <button type="button" onClick={useMyLocation} style={{border:"1px solid #cbd5e1",borderRadius:8,padding:"8px 12px",background:"#fff",color:"#21465e",fontSize:12}}>◎ Allow Browser Location / Use GPS</button>
+      <button type="button" onClick={useMyLocation} style={{border:"2px solid #21465e",borderRadius:10,padding:"12px 16px",background:"#fff",color:"#21465e",fontSize:15,fontWeight:800,minHeight:48}}>◎ Allow Browser Location / Use GPS</button>
     </div>
     <div ref={mapElement} style={{height:320,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
     {gpsPromptOpen && <div role="presentation" onClick={() => setGpsPromptOpen(false)} style={{position:"fixed",inset:0,zIndex:2000,background:"rgba(15,23,42,.62)",display:"flex",alignItems:"center",justifyContent:"center",padding:18}}>
       <section role="dialog" aria-modal="true" aria-labelledby="gps-permission-title" onClick={e => e.stopPropagation()} style={{width:"100%",maxWidth:420,background:"#fff",borderRadius:16,padding:20,boxShadow:"0 20px 60px rgba(0,0,0,.25)",color:"#243448"}}>
         <div style={{fontSize:28,textAlign:"center",marginBottom:8}}>📍</div>
-        <h3 id="gps-permission-title" style={{fontSize:18,textAlign:"center",margin:"0 0 10px"}}>বর্তমান অবস্থান ব্যবহারের অনুমতি</h3>
-        <p style={{fontSize:13,lineHeight:1.6,color:"#475569",margin:"0 0 12px"}}>আপনার ফোনের বর্তমান অবস্থান ম্যাপে দেখাতে Browser Location permission প্রয়োজন। পরের ধাপে ব্রাউজার নিজে Allow/Block চাইবে।</p>
-        <div style={{background:"#f1f5f9",borderRadius:10,padding:12,fontSize:12,lineHeight:1.7,color:"#334155",marginBottom:16}}>
+        <h3 id="gps-permission-title" style={{fontSize:21,fontWeight:800,textAlign:"center",margin:"0 0 12px"}}>বর্তমান অবস্থান ব্যবহারের অনুমতি</h3>
+        <p style={{fontSize:15,fontWeight:600,lineHeight:1.75,color:"#334155",margin:"0 0 14px"}}>আপনার ফোনের বর্তমান অবস্থান ম্যাপে দেখাতে Browser Location permission প্রয়োজন। পরের ধাপে ব্রাউজার নিজে Allow/Block চাইবে।</p>
+        <div style={{background:"#f1f5f9",borderRadius:10,padding:16,fontSize:15,fontWeight:700,lineHeight:1.9,color:"#1e293b",marginBottom:18}}>
           <div>🔒 GPS ব্যবহারের জন্য ওয়েবসাইটটি <strong>HTTPS</strong> হতে হবে।</div>
           <div>📡 ফোনের <strong>Location/GPS চালু</strong> থাকতে হবে।</div>
           <div>🌐 Browser এবং Android Chrome-এর <strong>Location permission Allow</strong> করতে হবে।</div>
         </div>
         <div style={{display:"flex",gap:9}}>
-          <button type="button" onClick={() => setGpsPromptOpen(false)} style={{flex:1,padding:"11px 10px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#334155",fontWeight:600}}>এখন নয়</button>
-          <button type="button" onClick={() => { setGpsPromptOpen(false); requestGps(); }} style={{flex:1,padding:"11px 10px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontWeight:700}}>Allow & Continue</button>
+          <button type="button" onClick={() => setGpsPromptOpen(false)} style={{flex:1,padding:"14px 10px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#334155",fontSize:14,fontWeight:700,minHeight:50}}>এখন নয়</button>
+          <button type="button" onClick={() => { setGpsPromptOpen(false); requestGps(); }} style={{flex:1,padding:"14px 10px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontSize:16,fontWeight:800,minHeight:50,boxShadow:"0 2px 5px rgba(33,70,94,.25)"}}>Allow & Continue</button>
         </div>
       </section>
     </div>}
-    <div style={{fontSize:12,color:"#475569"}}>{status}{latitude && longitude ? " · "+latitude+", "+longitude : ""}</div>
+    <div style={{fontSize:14,fontWeight:700,lineHeight:1.6,color:"#334155"}}>{status}{latitude && longitude ? " · "+latitude+", "+longitude : ""}</div>
     <input type="hidden" name="latitude" value={latitude}/>
     <input type="hidden" name="longitude" value={longitude}/>
   </div>;
