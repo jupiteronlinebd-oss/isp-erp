@@ -1,10 +1,14 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 const PAGE_SIZE = 25;
 const METHODS = new Set(["cash", "bank", "bkash", "nagad", "other"]);
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
-  const db = (context.cloudflare.env as Env).DB;
+  const env = context.cloudflare.env as AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session || !hasPermission(session, "payments.view")) return Response.json({success:false,error:"Payment view permission required"},{status:403});
+  const db = env.DB;
   const url = new URL(request.url);
   const rawPage = url.searchParams.get("page") || "1";
   const page = Math.max(1, Number.parseInt(rawPage, 10) || 1);
@@ -69,7 +73,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (!METHODS.has(method)) return Response.json({success:false,error:"Select a valid payment method"},{status:400});
   if (reference && !/^[A-Za-z0-9._/-]{3,100}$/.test(reference)) return Response.json({success:false,error:"Reference must be 3-100 letters, numbers or . _ / -"},{status:400});
 
-  const db = (context.cloudflare.env as Env).DB;
+  const env = context.cloudflare.env as AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session || !hasPermission(session, "payments.create")) return Response.json({success:false,error:"Payment entry permission required"},{status:403});
+  const db = env.DB;
   const invoice = await db.prepare("SELECT id,customer_id,amount,status FROM invoices WHERE id=?").bind(invoiceId)
     .first<{id:number;customer_id:number;amount:number;status:string}>();
   if (!invoice) return Response.json({success:false,error:"Invoice not found"},{status:404});
@@ -79,9 +86,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (amount > remaining + 0.00001) return Response.json({success:false,error:"Payment exceeds outstanding invoice balance",remaining},{status:409});
 
   const paymentId = crypto.randomUUID();
-  const { getStaffSession } = await import('../lib/auth.server');
-  const session = await getStaffSession(context.cloudflare.env as import('../lib/auth.server').AuthEnv, request);
-  if (!session) return Response.json({success:false,error:'Authentication required'},{status:401});
   try {
     await db.batch([
       db.prepare(`INSERT INTO payments (invoice_id,customer_id,amount,payment_method,transaction_id,reference,notes,payment_status,received_by)
