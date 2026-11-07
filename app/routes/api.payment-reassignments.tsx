@@ -1,6 +1,13 @@
 import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
+export async function loader({context,request}:import("react-router").LoaderFunctionArgs){
+ const env=context.cloudflare.env as AuthEnv;const session=await getStaffSession(env,request);
+ if(!session||!hasPermission(session,"payments.view"))return Response.json({success:false,error:"Payment view permission required"},{status:403});
+ const {results:payments}=await env.DB.prepare("SELECT p.id,p.amount,p.payment_date,p.payment_method,p.reference,c.name customer_name,c.client_code FROM payments p JOIN customers c ON c.id=p.customer_id WHERE p.payment_status='completed' ORDER BY p.payment_date DESC,p.id DESC LIMIT 200").all();
+ const {results:invoices}=await env.DB.prepare("SELECT i.id,i.customer_id,i.invoice_number,i.amount,i.status,c.name customer_name,c.client_code,MAX(0,i.amount-COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=i.id AND p.payment_status='completed'),0)) remaining FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') ORDER BY i.due_date ASC LIMIT 500").all();
+ return Response.json({success:true,payments,invoices},{headers:{"Cache-Control":"no-store"}});
+}
 export async function action({context,request}:ActionFunctionArgs){
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed"},{status:405});
  const env=context.cloudflare.env as AuthEnv; const session=await getStaffSession(env,request);
