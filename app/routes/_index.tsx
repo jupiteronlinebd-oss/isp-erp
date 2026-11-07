@@ -45,7 +45,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       db.prepare("SELECT COUNT(*) AS total FROM splitters").first().catch(()=>null),
       db.prepare("SELECT COUNT(*) AS total FROM inventory_items WHERE quantity <= min_quantity").first().catch(()=>null),
       db.prepare("SELECT COALESCE(SUM(net_salary),0) AS total FROM payroll WHERE status='pending'").first().catch(()=>null),
-      db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments").first().catch(()=>null)
+      db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments").first().catch(()=>null),
+      db.prepare("SELECT COUNT(DISTINCT customer_id) AS total FROM payments WHERE payment_date >= date('now','start of month') AND payment_status='completed'").first().catch(()=>null),
+      db.prepare("SELECT COUNT(*) AS total FROM customers WHERE status='active' AND expire_date IS NOT NULL AND date(expire_date)<date('now')").first().catch(()=>null),
+      db.prepare("SELECT COALESCE(SUM(monthly_bill),0) AS total FROM customers WHERE status='active'").first().catch(()=>null),
+      db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE payment_date >= date('now','start of month') AND payment_status='completed'").first().catch(()=>null)
     ])
   ]);
   return {stats,tickets,unpaid,unpaidClientCount,monthly,finance:finance||{collected:0,due:0,billed:0},billingCounts:billingCounts||{billingClients:0,paidClients:0,partialClients:0},statuses,network:network||{},operations,cardPermissions:session?.permissions||[]};
@@ -61,7 +65,7 @@ export default function DashboardPage() {
     ["Inactive Clients",Math.max(0,stats.customers-stats.activeCustomers),"Not currently active","purple","⊗","/customers?status=inactive"],
     ["Waiver Clients",customerStatusCount("waiver"),"Waiver status clients","dark","⊘","/customers"],
     ["New Client",Number(monthly.find((m:any)=>String(m.month)===new Date().toISOString().slice(0,7))?.total||0),"Recently registered this month","blue","+","/customers/new"],
-    ["Renewed Clients","—","Renewal metrics unavailable","teal","↻","/billing/collections"],
+    ["Renewed Clients",Number(operations[6]?.total||0),"Clients who paid this month","teal","↻","/billing/collections"],
     ["Deactivated Clients",customerStatusCount("deactivated"),"Deactivated status clients","purple","◉","/customers?status=inactive"],
     ["Left Clients",customerStatusCount("left"),"Clients marked as left","dark","↩","/customers?status=left"],
     ["Billing Clients",Number(billingCounts.billingClients||0),"Clients with invoices","blue","▤","/billing/list"],
@@ -70,7 +74,7 @@ export default function DashboardPage() {
     ["Unpaid Clients",unpaidClientCount,"Clients with an outstanding balance","dark","৳","/billing/list?payment_status=due"],
     ["Online Devices",Number(stats.onlineDevices||0),"Online registered network devices","blue","▥","/network"],
     ["Blocked Clients",customerStatusCount("blocked"),"Clients marked as blocked","teal","⊘","/customers?status=blocked"],
-    ["Bill Date Expire","—","Expiry metrics unavailable","purple","◷","/billing/list"],
+    ["Bill Date Expire",Number(operations[7]?.total||0),"Active clients past expiry date","purple","◷","/billing/list"],
     ["Unpaid Extension","—","Extension metrics unavailable","dark","◷","/billing/list?payment_status=due"],
     ["Total POP",Number(network.pops||0),"Registered POP locations","blue","⌖","/pop/list"],
     ["Total POP Clients",Number(operations[1]?.total||0),"Customer records linked to PON ports","teal","♧","/pop/list"],
@@ -106,8 +110,8 @@ export default function DashboardPage() {
     <h2 className="fd-section-title">Monthly Account Summary</h2>
     <section className="fd-finance">
       {[
-        ["Total Billed",money(finance.billed),"Customer billing","/billing/list"],
-        ["Total Collected",money(finance.collected),"Received payments","/billing/collections"],
+        ["Monthly Bill",money(operations[8]?.total),"Active clients monthly billing","/billing/list"],
+        ["Collected Bill",money(operations[9]?.total),"Payments received this month","/billing/collections"],
         ["Discount","—","Discount records","/billing/list"],
         ["Total Due",money(finance.due),"Outstanding invoices","/billing/list?payment_status=due"],
         ["Service Sales Invoice","—","Service sales","/modules/sales-service"],
