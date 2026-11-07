@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getInvoices } from "../lib/db";
 import { sendSms } from "../lib/sms";
+import { sendInvoiceEmail } from "../lib/email";
 
 /**
  * Admin-only invoice list/create API.
@@ -85,13 +86,27 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const smsResult = customer.phone ? await sendSms(env.DB, customer.phone, smsMessage) : {success:false,error:"Customer phone missing"};
   await env.DB.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
     .bind(invoiceId,"sms",customer.phone||"missing",smsResult.success?"sent":(smsResult.error==="SMS gateway not configured"?"not_configured":"failed"),smsResult.error||null).run();
-  if(customer.email) {
-    await env.DB.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
-      .bind(invoiceId,"email",customer.email,"not_configured","Email provider is not configured; invoice email was not sent.").run();
-  }
+  const emailResult = customer.email
+    ? await sendInvoiceEmail(env as Env & { RESEND_API_KEY?: string; INVOICE_FROM_EMAIL?: string; INVOICE_FROM_NAME?: string }, {
+        to: customer.email,
+        customerName: customer.name,
+        invoiceNumber,
+        amount,
+        dueDate: dueDate || null,
+        invoiceUrl
+      })
+    : { success: false, error: "Customer email missing" };
+  await env.DB.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
+    .bind(
+      invoiceId,
+      "email",
+      customer.email || "missing",
+      emailResult.success ? "sent" : (emailResult.error?.startsWith("Email provider not configured") ? "not_configured" : "failed"),
+      emailResult.error || null
+    ).run();
 
   return Response.json(
-    { success: true, message: "Invoice created", invoice_number: invoiceNumber, invoice_url: invoiceUrl, sms_sent: smsResult.success, email_status: customer.email ? "not_configured" : "no_customer_email", meta: result.meta },
+    { success: true, message: "Invoice created", invoice_number: invoiceNumber, invoice_url: invoiceUrl, sms_sent: smsResult.success, email_sent: emailResult.success, email_status: emailResult.success ? "sent" : (emailResult.error?.startsWith("Email provider not configured") ? "not_configured" : "failed"), meta: result.meta },
     { status: 201, headers: { "Cache-Control": "no-store" } }
   );
 }
