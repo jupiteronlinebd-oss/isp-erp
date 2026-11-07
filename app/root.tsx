@@ -62,7 +62,6 @@ const navGroups = [
     { to: "/modules/configuration", label: "Configuration", icon: "⚙", children: [
       {to:"/configuration/zone",label:"Zone"},{to:"/configuration/sub-zone",label:"Sub Zone"},{to:"/configuration/box",label:"Box"},{to:"/configuration/connection-type",label:"Connection Type"},{to:"/configuration/client-type",label:"Client Type"},{to:"/configuration/protocol-type",label:"Protocol Type"},{to:"/configuration/billing-status",label:"Billing Status"},{to:"/configuration/package",label:"Package"},{to:"/configuration/district",label:"District"},{to:"/configuration/upazila",label:"Upazila"}
     ] },
-    { to: "/modules/vas", label: "VAS", icon: "▣" },
     { to: "/customers", label: "Client", icon: "♙", children: [
       { to: "/customers/requests", label: "New Request" },
       { to: "/customers/new", label: "Add New" },
@@ -82,20 +81,24 @@ const navGroups = [
       { to: "/demo-finance", label: "DEMO Branch / POP Finance" }
     ] },
     { to: "/modules/mikrotik", label: "Mikrotik Server", icon: "⌁" },
-    { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧" },
-    { to: "/modules/olts", label: "OLT Management", icon: "▣" },
-    { to: "/network", label: "Network Diagram", icon: "⌘" },
-    { to: "/modules/leave", label: "Leave Management", icon: "◷" },
-    { to: "/branches", label: "Branch Management", icon: "▥" },
-    { to: "/pop/list", label: "POP", icon: "⌖", children: [
-      {to:"/pop/package",label:"Package"},
-      {to:"/pop/tariff-config",label:"Tariff Config"},
-      {to:"/pop/add",label:"Add POP"},
-      {to:"/pop/list",label:"POP List"},
-      {to:"/pop/funding",label:"POP Funding"},
-      {to:"/pop/payments",label:"Client PGW Payments"},
-      {to:"/pop/settlement",label:"PGW Transaction Settlement"},
-      {to:"/pop/notice",label:"POP Notice"}
+    { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧", children: [
+      {to:"/modules/leave",label:"Leave Management"}
+    ] },
+    { to: "/network", label: "Network", icon: "⌘", children: [
+      {to:"/network",label:"Network Diagram"},
+      {to:"/modules/olts",label:"OLT Management"}
+    ] },
+    { to: "/branches", label: "Branch Management", icon: "▥", children: [
+      {to:"/pop/list",label:"POP", children: [
+        {to:"/pop/package",label:"Package"},
+        {to:"/pop/tariff-config",label:"Tariff Config"},
+        {to:"/pop/add",label:"Add POP"},
+        {to:"/pop/list",label:"POP List"},
+        {to:"/pop/funding",label:"POP Funding"},
+        {to:"/pop/payments",label:"Client PGW Payments"},
+        {to:"/pop/settlement",label:"PGW Transaction Settlement"},
+        {to:"/pop/notice",label:"POP Notice"}
+      ]}
     ] },
     { to: "/modules/events", label: "Events & Holidays", icon: "▦" },
     { to: "/support", label: "Support & Ticketing", icon: "✉" },
@@ -117,7 +120,6 @@ const navGroups = [
     { to: "/staff-permissions", label: "Staff & Permissions", icon: "🔐" },
     { to: "/security-activity", label: "Security Activity", icon: "🛡" },
     { to: "/modules/tutorials", label: "Tutorials", icon: "▶" },
-    { to: "/modules/release", label: "Release (v8.2.4)", icon: "⚒" },
   ]},
 ];
 
