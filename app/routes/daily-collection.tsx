@@ -20,21 +20,23 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const receivedBy=(url.searchParams.get("received_by")||"").slice(0,20);
  const approvedBy=(url.searchParams.get("approved_by")||"").slice(0,20);
  const q=(url.searchParams.get("q")||"").trim().slice(0,100);
+ const zone=(url.searchParams.get("zone")||"").trim().slice(0,20);
  const where:string[]=[]; const args:(string|number)[]=[];
  if(from && /^\d{4}-\d{2}-\d{2}$/.test(from)){where.push("date(p.payment_date)>=date(?)");args.push(from);}
  if(to && /^\d{4}-\d{2}-\d{2}$/.test(to)){where.push("date(p.payment_date)<=date(?)");args.push(to);}
  if(METHODS.includes(method)){where.push("lower(p.payment_method)=?");args.push(method);}
  if(["completed","pending","failed","refunded"].includes(status)){where.push("lower(p.payment_status)=?");args.push(status);}
+ if(/^\\d+$/.test(zone)){where.push("z.id=?");args.push(Number(zone));}
  if(/^\d+$/.test(receivedBy)){where.push("p.received_by=?");args.push(Number(receivedBy));}
  if(/^\d+$/.test(approvedBy)){where.push("p.approved_by=?");args.push(Number(approvedBy));}
  if(q){where.push("(c.name LIKE ? OR c.phone LIKE ? OR c.client_code LIKE ? OR c.username LIKE ? OR i.invoice_number LIKE ? OR p.reference LIKE ? OR p.transaction_id LIKE ? OR p.notes LIKE ?)");args.push(...Array(8).fill("%"+q+"%"));}
  const clause=where.length?"WHERE "+where.join(" AND "):"";
- const count=await db.prepare(`SELECT COUNT(*) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id ${clause}`).bind(...args).first<{total:number}>();
+ const count=await db.prepare(`SELECT COUNT(*) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' ${clause}`).bind(...args).first<{total:number}>();
  const total=Number(count?.total||0); const pages=Math.max(1,Math.ceil(total/PAGE_SIZE)); const current=Math.min(page,pages);
  const {results:payments}=await db.prepare(`
   SELECT p.id,p.invoice_id,p.customer_id,p.amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.payment_status,p.notes,
    c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,c.monthly_bill,
-   i.invoice_number,i.amount AS invoice_amount,
+   i.invoice_number,i.amount AS invoice_amount,z.name AS zone_name,
    CASE WHEN i.id IS NULL THEN NULL ELSE MAX(0,i.amount-COALESCE((SELECT SUM(px.amount) FROM payments px WHERE px.invoice_id=i.id AND lower(px.payment_status)='completed'),0)) END AS balance_due,
    sr.name AS received_by_name,sa.name AS approved_by_name
   FROM payments p
@@ -55,7 +57,8 @@ export async function loader({context,request}:LoaderFunctionArgs){
   ORDER BY i.due_date ASC,i.id DESC LIMIT 500
  `).all();
  const {results:staff}=await db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300").all();
- return {payments,invoices,staff,summary,methodTotals,due,total,page:current,pages,from,to,period,periodValue,method,status,receivedBy,approvedBy,q};
+ const {results:zones}=await db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all();
+ return {payments,invoices,staff,zones,summary,methodTotals,due,total,page:current,pages,from,to,period,periodValue,method,status,receivedBy,approvedBy,q,zone};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
 const csvCell=(v:unknown)=>'"'+String(v??"").replace(/"/g,'""')+'"';
@@ -73,7 +76,7 @@ export default function DailyCollection(){
  useEffect(()=>{if(!customerModal)return;const term=customerQuery.trim();if(term.length<2){setCustomerResults([]);setCustomerLoading(false);return;}const controller=new AbortController();setCustomerLoading(true);const timer=setTimeout(async()=>{try{const response=await fetch("/api/customers?q="+encodeURIComponent(term)+"&page=1&limit=12",{credentials:"same-origin",cache:"no-store",signal:controller.signal});const json=await response.json();setCustomerResults(response.ok&&json.success?json.data||[]:[]);}catch(e){if(!(e instanceof DOMException&&e.name==="AbortError"))setCustomerResults([]);}finally{if(!controller.signal.aborted)setCustomerLoading(false);}},250);return()=>{clearTimeout(timer);controller.abort();};},[customerModal,customerQuery]);
  useEffect(()=>{if(fetcher.data){setNotice(fetcher.data.success?("Payment saved. Remaining due: "+money(fetcher.data.remaining)):fetcher.data.error||"Payment failed");if(fetcher.data.success){setInvoiceId("");setAmount("");setReference("");setNotes("");setSelectedCustomer(null);setCustomerModal(false);setCustomerQuery("");revalidator.revalidate();}}},[fetcher.data]);
  const submit=(e:React.FormEvent<HTMLFormElement>)=>{e.preventDefault();setNotice("");fetcher.submit({invoice_id:Number(invoiceId),amount:Number(amount),payment_method:method,reference,notes},{method:"post",action:"/api/payments",encType:"application/json"});};
- const pageUrl=(p:number)=>{const params=new URLSearchParams();params.set("page",String(p));for(const [k,v] of [["from",data.from],["to",data.to],["method",data.method],["status",data.status],["received_by",data.receivedBy],["approved_by",data.approvedBy],["q",data.q]])if(v)params.set(k,v);return "/billing/collections?"+params.toString();};
+ const pageUrl=(p:number)=>{const params=new URLSearchParams();params.set("page",String(p));for(const [k,v] of [["from",data.from],["to",data.to],["period",data.period],["period_value",data.periodValue],["method",data.method],["status",data.status],["received_by",data.receivedBy],["approved_by",data.approvedBy],["q",data.q],["zone",data.zone]])if(v)params.set(k,v);return "/billing/collections?"+params.toString();};
  const exportCsv=()=>{const rows=[["Date","Customer Code","PPPoE Username","Customer Name","Mobile","Remarks","Monthly Bill","Received","Balance Due","Payment Method","Received By","Approved By"],...data.payments.map((p:any)=>[p.payment_date,p.client_code,p.username,p.customer_name,p.customer_phone,p.notes,p.monthly_bill,p.amount,p.balance_due,p.payment_method,p.received_by_name,p.approved_by_name])];const csv="\uFEFF"+rows.map((row:any[])=>row.map(csvCell).join(",")).join("\r\n");const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8;"}));const a=document.createElement("a");a.href=url;a.download="jupiterbd-daily-bill-collection.csv";a.click();URL.revokeObjectURL(url);};
  return <main className="collection">
  <style>{`
@@ -87,6 +90,7 @@ export default function DailyCollection(){
  <Form method="get" action="/billing/collections" className="filters">
  <select name="period" defaultValue={data.period} aria-label="Collection period"><option value="daily">Daily</option><option value="monthly">Monthly</option><option value="yearly">Yearly</option><option value="custom">Custom date range</option></select>
  {data.period==="daily"?<input type="date" name="period_value" aria-label="Collection day" defaultValue={data.periodValue||data.to||data.from||new Date().toISOString().slice(0,10)}/>:data.period==="monthly"?<input type="month" name="period_value" aria-label="Collection month" defaultValue={data.periodValue||data.to?.slice(0,7)||new Date().toISOString().slice(0,7)}/>:data.period==="yearly"?<input type="number" name="period_value" aria-label="Collection year" min="2000" max="2100" placeholder="YYYY" defaultValue={data.periodValue||data.to?.slice(0,4)||new Date().getFullYear()}/>:<><input type="date" name="from" aria-label="From date" defaultValue={data.from}/><input type="date" name="to" aria-label="To date" defaultValue={data.to}/></>}
+ <select name="zone" defaultValue={data.zone} aria-label="Zone"><option value="">All Zones</option>{data.zones.map((z:any)=><option key={z.id} value={z.id}>{z.name}</option>)}</select>
  <select name="received_by" defaultValue={data.receivedBy}><option value="">All Received By</option>{data.staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select>
  <select name="approved_by" defaultValue={data.approvedBy}><option value="">All Approved By</option>{data.staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select>
  <select name="status" defaultValue={data.status}><option value="">All statuses</option><option value="completed">Completed</option><option value="pending">Pending</option><option value="failed">Failed</option><option value="refunded">Refunded</option></select>
@@ -96,7 +100,7 @@ export default function DailyCollection(){
  </Form>
  <div className="method-summary" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(120px,1fr))",gap:8,margin:"12px 0"}}>{(data.methodTotals||[]).map((m:any)=><div key={m.method} className="stat" style={{padding:10}}><span className="muted">{String(m.method||"other").toUpperCase()} · {m.transactions} tx</span><strong style={{fontSize:16}}>{money(m.received)}</strong></div>)}</div>
  <div className="actions"><button className="receive-cta" type="button" onClick={()=>{setCustomerQuery("");setCustomerModal(true);}}>＋ Receive Bill</button><button className="export-action" type="button" onClick={exportCsv}>Generate CSV (current page)</button><button className="export-action" type="button" onClick={()=>window.print()}>Print / Save PDF</button></div>
- <div className="tablewrap"><table><thead><tr><th>Date</th><th>Customer Code</th><th>PPPoE Username</th><th>Customer Name</th><th>Mobile No.</th><th>Note / Remarks</th><th>Monthly Bill</th><th>Received</th><th>Balance Due</th><th>Payment Method</th><th>Received By</th><th>Approved By</th><th>Status</th></tr></thead><tbody>{data.payments?.map((p:any)=><tr key={p.id}><td>{p.payment_date}</td><td><b>{p.client_code||"—"}</b></td><td>{p.username||"—"}</td><td>{p.customer_name||"—"}</td><td>{p.customer_phone||"—"}</td><td>{p.notes||p.reference||"—"}</td><td>{money(p.monthly_bill)}</td><td>{money(p.amount)}</td><td>{p.balance_due==null?"—":money(p.balance_due)}</td><td>{p.payment_method||"—"}</td><td>{p.received_by_name||"—"}</td><td>{p.approved_by_name||"—"}</td><td><span className={"status "+(p.payment_status==="pending"?"pending":"")}>{p.payment_status||"completed"}</span></td></tr>)}</tbody></table>{!data.payments?.length&&<p className="muted" style={{textAlign:"center",padding:20}}>No collection records found.</p>}</div>
+ <div className="tablewrap"><table><thead><tr><th>Date</th><th>Customer Code</th><th>PPPoE Username</th><th>Customer Name</th><th>Zone</th><th>Mobile No.</th><th>Note / Remarks</th><th>Monthly Bill</th><th>Received</th><th>Balance Due</th><th>Payment Method</th><th>Received By</th><th>Approved By</th><th>Status</th></tr></thead><tbody>{data.payments?.map((p:any)=><tr key={p.id}><td>{p.payment_date}</td><td><b>{p.client_code||"—"}</b></td><td>{p.username||"—"}</td><td>{p.customer_name||"—"}</td><td>{p.zone_name||"—"}</td><td>{p.customer_phone||"—"}</td><td>{p.notes||p.reference||"—"}</td><td>{money(p.monthly_bill)}</td><td>{money(p.amount)}</td><td>{p.balance_due==null?"—":money(p.balance_due)}</td><td>{p.payment_method||"—"}</td><td>{p.received_by_name||"—"}</td><td>{p.approved_by_name||"—"}</td><td><span className={"status "+(p.payment_status==="pending"?"pending":"")}>{p.payment_status||"completed"}</span></td></tr>)}</tbody></table>{!data.payments?.length&&<p className="muted" style={{textAlign:"center",padding:20}}>No collection records found.</p>}</div>
  <div className="pages"><span>Showing {data.total?((data.page-1)*PAGE_SIZE+1):0}–{Math.min(data.page*PAGE_SIZE,data.total)} of {data.total} records · Page {data.page} of {data.pages}</span><span><a href={pageUrl(Math.max(1,data.page-1))}>Previous</a> <a href={pageUrl(Math.min(data.pages,data.page+1))}>Next</a></span></div>
  </section></div>
  {customerModal&&<div className="customer-modal" role="dialog" aria-modal="true" aria-label="Bill Receive" onClick={e=>{if(e.target===e.currentTarget)setCustomerModal(false);}}><div className="customer-dialog"><div className="modal-head"><h2 style={{margin:0}}>Bill Receive</h2><button type="button" onClick={()=>setCustomerModal(false)} aria-label="Close">✕</button></div>
