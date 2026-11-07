@@ -115,6 +115,7 @@ const navGroups = [
     { to: "/modules/affiliation", label: "Affiliation", icon: "♙" },
     { to: "/modules/settings", label: "Settings", icon: "⚙" },
     { to: "/staff-permissions", label: "Staff & Permissions", icon: "🔐" },
+    { to: "/security-activity", label: "Security Activity", icon: "🛡" },
     { to: "/modules/tutorials", label: "Tutorials", icon: "▶" },
     { to: "/modules/release", label: "Release (v8.2.4)", icon: "⚒" },
   ]},
