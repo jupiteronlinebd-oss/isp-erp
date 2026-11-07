@@ -55,10 +55,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
   if (!Number.isSafeInteger(customerId) || customerId <= 0) return json({ success: false, error: "Valid customer_id is required" }, 400);
   if (!["router","onu_ont","wifi_router","switch","access_point","other"].includes(type)) return json({ success: false, error: "Invalid device type" }, 400);
   if (!["company_owned","customer_owned","leased"].includes(ownership)) return json({ success: false, error: "Invalid ownership" }, 400);
-  if (!["manual","mikrotik","olt","radius","dhcp"].includes(source)) return json({ success: false, error: "Invalid connection source" }, 400);
+  if (source !== "manual") return json({ success: false, error: "Live source records can only be written by a verified network connector" }, 400);
   if (mac && !validMac(mac)) return json({ success: false, error: "Invalid MAC address" }, 400);
   if (ip && ip.includes(".") && !validIpv4(ip)) return json({ success: false, error: "Invalid IPv4 address" }, 400);
-  const customer = await env.DB.prepare("SELECT id FROM customers WHERE id=?").bind(customerId).first();
+  const routerId = body?.router_id == null || body.router_id === "" ? null : Number(body.router_id);\n  if (routerId !== null && (!Number.isSafeInteger(routerId) || routerId <= 0)) return json({ success: false, error: "Invalid router ID" }, 400);\n  if (routerId !== null) { const router = await env.DB.prepare("SELECT id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first(); if (!router) return json({ success: false, error: "Active MikroTik router not found" }, 404); }\n  const customer = await env.DB.prepare("SELECT id FROM customers WHERE id=?").bind(customerId).first();
   if (!customer) return json({ success: false, error: "Customer not found" }, 404);
   if (mac) {
     const duplicate = await env.DB.prepare("SELECT id FROM customer_network_devices WHERE lower(mac_address)=lower(?) AND status!='retired' LIMIT 1").bind(mac).first();
@@ -67,7 +67,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
   try {
     const result = await env.DB.prepare(
       "INSERT INTO customer_network_devices(customer_id,device_type,ownership,mac_address,ip_address,hostname,brand,model,serial_number,firmware_version,pppoe_username,router_id,olt_name,pon_port,connection_source,status,last_seen_at,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-    ).bind(customerId,type,ownership,mac,ip,clean(body?.hostname),clean(body?.brand,80),clean(body?.model,100),clean(body?.serial_number),clean(body?.firmware_version,80),clean(body?.pppoe_username,100),body?.router_id?Number(body.router_id):null,clean(body?.olt_name,100),clean(body?.pon_port,60),source,source==="manual"?"unknown":(clean(body?.status,20)||"unknown"),clean(body?.last_seen_at,40),clean(body?.notes,1000)).run();
+    ).bind(customerId,type,ownership,mac,ip,clean(body?.hostname),clean(body?.brand,80),clean(body?.model,100),clean(body?.serial_number),clean(body?.firmware_version,80),clean(body?.pppoe_username,100),routerId,clean(body?.olt_name,100),clean(body?.pon_port,60),source,"unknown",null,clean(body?.notes,1000)).run();
     return json({ success: true, id: result.meta?.last_row_id || null }, 201);
   } catch {
     return json({ success: false, error: "Could not save device record" }, 500);
