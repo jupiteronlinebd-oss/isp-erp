@@ -14,8 +14,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const q = (url.searchParams.get("q") || "").trim().slice(0, 80);
   const where: string[] = [];
   const args: (string | number)[] = [];
-  if (from && /^\\d{4}-\\d{2}-\\d{2}$/.test(from)) { where.push("date(p.payment_date) >= date(?)"); args.push(from); }
-  if (to && /^\\d{4}-\\d{2}-\\d{2}$/.test(to)) { where.push("date(p.payment_date) <= date(?)"); args.push(to); }
+  if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) { where.push("date(p.payment_date) >= date(?)"); args.push(from); }
+  if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) { where.push("date(p.payment_date) <= date(?)"); args.push(to); }
   if (METHODS.has(method)) { where.push("lower(p.payment_method) = ?"); args.push(method); }
   if (q) {
     where.push("(c.name LIKE ? OR c.phone LIKE ? OR i.invoice_number LIKE ? OR p.reference LIKE ? OR p.transaction_id LIKE ?)");
