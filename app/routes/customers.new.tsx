@@ -26,19 +26,19 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 }
 
-const inputStyle: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"border-box",padding:"10px 11px",border:"1px solid #d7dee7",borderRadius:9,background:"#fff",fontSize:13,color:"#263548" };
-const labelStyle: React.CSSProperties = { display:"grid",gap:6,fontSize:11,color:"#66758a",fontWeight:600,minWidth:0 };
-function Field({label,name,type="text",required=false,placeholder="",children}:any) {
+const inputStyle: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"border-box",padding:"11px 13px",border:"1px solid #d8dce1",borderRadius:22,background:"#f8f8f8",fontSize:13,color:"#263548",minHeight:42,outlineColor:"#21465e" };
+const labelStyle: React.CSSProperties = { display:"grid",gap:6,fontSize:10,color:"#84909a",fontWeight:500,minWidth:0,textTransform:"uppercase",letterSpacing:".15px" };
+function Field({label,name,type="text",required=false,placeholder="",multiline=false,children}:any) {
   return <label style={labelStyle}>{label}{required&&<span style={{color:"#dc2626",display:"inline"}}> *</span>}
-    {children || <input name={name} type={type} required={required} placeholder={placeholder} style={inputStyle}/>}
+    {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={3} style={{...inputStyle,borderRadius:12,resize:"vertical",minHeight:76}}/> : <input name={name} type={type} required={required} placeholder={placeholder} style={inputStyle}/>)}
   </label>;
 }
 function Section({title,subtitle,children}:any) {
-  return <section style={{background:"#fff",border:"1px solid #e1e7ee",borderRadius:12,overflow:"hidden",marginBottom:15}}>
-    <header style={{background:"#21465e",color:"#fff",padding:"11px 15px"}}>
+  return <section style={{background:"#fff",border:"1px solid #e6e8eb",borderRadius:15,overflow:"hidden",marginBottom:16,boxShadow:"0 1px 3px rgba(15,35,55,.04)"}}>
+    <header style={{background:"#21465e",color:"#fff",padding:"12px 16px"}}>
       <strong style={{fontSize:13}}>▣ {title}</strong><div style={{fontSize:10,opacity:.85,marginTop:3}}>{subtitle}</div>
     </header>
-    <div className="registration-grid" style={{padding:15,display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:14}}>{children}</div>
+    <div className="registration-grid" style={{padding:15,display:"grid",gridTemplateColumns:"repeat(4,minmax(0,1fr))",gap:14}}>{children}</div>
   </section>;
 }
 
@@ -50,7 +50,7 @@ export default function NewCustomerPage() {
   const [sameAddress,setSameAddress] = useState(false);
   const filteredSubZones = subZones.filter((item:any)=>String(item.parent_id)===zoneId);
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
-  return <main style={{maxWidth:1100,margin:"0 auto",color:"#243448"}}>
+  return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 22px",color:"#243448"}}>
     <style>{`
       .registration-grid>*{min-width:0}
       .registration-grid .wide{grid-column:span 2}
@@ -58,16 +58,16 @@ export default function NewCustomerPage() {
       @media(max-width:700px){.registration-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:11px!important;padding:12px!important}.registration-grid .wide{grid-column:span 2}}
       @media(max-width:420px){.registration-grid{grid-template-columns:1fr!important}.registration-grid .wide{grid-column:span 1}}
     `}</style>
-    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:15}}>
-      <div><Link to="/customers" style={{color:"#2563eb",fontSize:12}}>← Client List</Link><h1 style={{fontSize:23,margin:"7px 0 3px"}}>Add New Client</h1><div style={{fontSize:12,color:"#748196"}}>Customer profile, network location and service information</div></div>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:16}}>
+      <div><Link to="/customers" style={{color:"#2563eb",fontSize:12}}>← Client List</Link><h1 style={{fontSize:22,fontWeight:700,margin:"7px 0 3px",color:"#21465e"}}>Add New Client</h1><div style={{fontSize:12,color:"#748196"}}>Customer profile, network location and service information</div></div>
       <span style={{fontSize:11,color:"#64748b"}}>* Required fields</span>
     </div>
-    <Form method="post">
+    <Form method="post" style={{background:"#f1f2f3",borderRadius:18,padding:0}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <Section title="Personal Information" subtitle="Fill in customer identity details">
         <Field label="Customer Name" name="name" required/>
         <Field label="Occupation" name="occupation"/>
-        <Field label="Special Note" name="special_note"/>
+        <Field label="Remarks / Special Note" name="special_note" multiline/>
         <Field label="National ID Number" name="nid_number"/>
         <Field label="Registration Form No." name="registration_form_no"/>
         <Field label="Gender" name="gender"><select name="gender" style={inputStyle}><option value="">Select</option><option value="male">Male</option><option value="female">Female</option><option value="other">Other</option></select></Field>
@@ -88,8 +88,8 @@ export default function NewCustomerPage() {
         <Field label="Facebook URL" name="facebook_url"/>
         <Field label="LinkedIn URL" name="linkedin_url"/>
         <Field label="Twitter URL" name="twitter_url"/>
-        <Field label="Present Address" name="present_address"/>
-        <Field label="Permanent Address" name="permanent_address"/>
+        <Field label="Present Address" name="present_address" multiline/>
+        <Field label="Permanent Address" name="permanent_address" multiline/>
       </Section>
       <Section title="Network & Product Information" subtitle="Assign the customer to the physical network">
         <Field label="Server" name="server_name"/>
@@ -123,7 +123,7 @@ export default function NewCustomerPage() {
         <Field label="Affiliate ID" name="affiliate_id"/>
         <label style={{...labelStyle,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1"/> VIP Client</label>
       </Section>
-      <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",padding:"4px 0 24px"}}>
+      <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",padding:"8px 12px 24px"}}>
         <Link to="/customers" style={{padding:"11px 18px",border:"1px solid #cbd5e1",borderRadius:9,color:"#475569",fontSize:13}}>Go To List</Link>
         <button type="submit" style={{padding:"11px 22px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontWeight:700,fontSize:13}}>Save Client</button>
       </div>
