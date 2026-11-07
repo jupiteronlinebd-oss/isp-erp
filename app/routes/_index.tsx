@@ -1,5 +1,6 @@
 import { Link, useLoaderData } from "react-router";
 import { useEffect, useState } from "react";
+import { translateText } from "../locales";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, type AuthEnv } from "../lib/auth.server";
 import { getDashboardStats, getTickets } from "../lib/db";
@@ -106,7 +107,7 @@ const dashboardBn: Record<string,string> = {
 export default function DashboardPage() {
   const [lang, setLang] = useState<"bn"|"en">("bn");
   useEffect(() => { const sync=()=>{const saved=window.localStorage.getItem("jupiter-ui-language"); if(saved==="bn"||saved==="en") setLang(saved);}; sync(); window.addEventListener("jupiter-language-change",sync); return ()=>window.removeEventListener("jupiter-language-change",sync); }, []);
-  const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||value):value;
+  const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
   const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions}=useLoaderData<typeof loader>();
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
   const cards=[
