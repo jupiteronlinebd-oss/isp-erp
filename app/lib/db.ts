@@ -115,11 +115,16 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   const gender = value("gender", 20);
   if (gender && !["male", "female", "other"].includes(gender.toLowerCase())) throw new Error("Invalid gender");
   const isVip = input.is_vip === true || input.is_vip === "1" || input.is_vip === "on" ? 1 : 0;
-  // Customer Code is stored in the legacy client_code column for backward compatibility.
-  // PPPoE Username remains independent; the two values are allowed to match.
+  // Customer Code (legacy client_code) and PPPoE Username are separate identifiers.
   const clientCode = value("client_code", 60) || `JBD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   const pppoeUsername = value("username", 100);
+  const protocolType = (value("protocol_type", 40) || "").toLowerCase();
   const pppoeSecret = value("pppoe_secret", 256);
+  if (pppoeUsername && clientCode.trim().toLowerCase() === pppoeUsername.trim().toLowerCase()) {
+    throw new Error("Customer Code and PPPoE Username must be different.");
+  }
+  if (protocolType === "pppoe" && !pppoeUsername) throw new Error("PPPoE Username is required for PPPoE connections.");
+  if (protocolType === "pppoe" && !pppoeSecret) throw new Error("PPPoE Secret is required for PPPoE connections.");
   const encryptedSecret = pppoeSecret ? await encryptPppoeSecret(pppoeSecret, encryptionKey) : null;
   const columns = [
     "name","phone","email","address","package_id","box_id","connection_date","status","monthly_bill","balance",
@@ -143,12 +148,18 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   ];
   const duplicate = await db.prepare(`
     SELECT id, client_code, username FROM customers
-    WHERE lower(client_code) = lower(?) OR (? IS NOT NULL AND lower(username) = lower(?))
+    WHERE lower(trim(client_code)) = lower(trim(?))
+       OR (? IS NOT NULL AND lower(trim(username)) = lower(trim(?)))
+       OR (? IS NOT NULL AND lower(trim(username)) = lower(trim(?)))
+       OR (? IS NOT NULL AND lower(trim(client_code)) = lower(trim(?)))
     LIMIT 1
-  `).bind(clientCode, pppoeUsername, pppoeUsername).first<{ id: number; client_code: string; username: string }>();
+  `).bind(clientCode, pppoeUsername, pppoeUsername, clientCode, clientCode, pppoeUsername, pppoeUsername).first<{ id: number; client_code: string; username: string }>();
   if (duplicate) {
-    if (String(duplicate.client_code || "").toLowerCase() === clientCode.toLowerCase()) throw new Error("Customer Code already exists");
-    throw new Error("PPPoE Username already exists");
+    const existingCode = String(duplicate.client_code || "").trim().toLowerCase();
+    const existingUsername = String(duplicate.username || "").trim().toLowerCase();
+    if (existingCode === clientCode.trim().toLowerCase()) throw new Error("Customer Code already exists.");
+    if (pppoeUsername && existingUsername === pppoeUsername.trim().toLowerCase()) throw new Error("PPPoE Username already exists.");
+    throw new Error("Customer Code and PPPoE Username must not match another customer's identifier.");
   }
   const placeholders = columns.map(() => "?").join(", ");
   const result = await db.prepare(`INSERT INTO customers (${columns.join(", ")}) VALUES (${placeholders})`).bind(...values).run();

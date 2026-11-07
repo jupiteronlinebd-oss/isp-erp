@@ -38,6 +38,19 @@ for (const [column, label] of [["client_code", "Customer Code"], ["username", "P
   }
 }
 
+// Customer Code and PPPoE Username must never collide across either column.
+const crossColumnCollisions = await query(`
+  SELECT c.id AS customer_id, c.client_code, p.id AS pppoe_customer_id, p.username
+  FROM customers c
+  JOIN customers p ON lower(trim(c.client_code)) = lower(trim(p.username))
+  WHERE c.client_code IS NOT NULL AND trim(c.client_code) <> ''
+    AND p.username IS NOT NULL AND trim(p.username) <> ''
+  LIMIT 50
+`);
+if (crossColumnCollisions.length) {
+  throw new Error(`Customer Code / PPPoE Username cross-column collisions require manual reconciliation; no identifiers were changed: ${JSON.stringify(crossColumnCollisions)}`);
+}
+
 // Backfill missing Customer Codes without changing any existing non-empty code.
 const rows = await query("SELECT id FROM customers WHERE client_code IS NULL OR trim(client_code) = '' ORDER BY id");
 for (const row of rows) {
@@ -45,6 +58,19 @@ for (const row of rows) {
   const collision = await query("SELECT id FROM customers WHERE lower(trim(client_code)) = lower(?) LIMIT 1", [code]);
   if (collision.length) code = `JBD-${row.id}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
   await query("UPDATE customers SET client_code = ? WHERE id = ? AND (client_code IS NULL OR trim(client_code) = '')", [code, row.id]);
+}
+
+// Recheck after backfilling generated codes so generated values cannot collide with PPPoE usernames.
+const postBackfillCollisions = await query(`
+  SELECT c.id AS customer_id, c.client_code, p.id AS pppoe_customer_id, p.username
+  FROM customers c
+  JOIN customers p ON lower(trim(c.client_code)) = lower(trim(p.username))
+  WHERE c.client_code IS NOT NULL AND trim(c.client_code) <> ''
+    AND p.username IS NOT NULL AND trim(p.username) <> ''
+  LIMIT 50
+`);
+if (postBackfillCollisions.length) {
+  throw new Error(`Generated Customer Codes collided with PPPoE usernames; review manually before continuing: ${JSON.stringify(postBackfillCollisions)}`);
 }
 
 await query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_client_code_unique
@@ -62,4 +88,4 @@ const verification = await query(`
 if (Number(verification[0]?.missing_customer_codes || 0) !== 0) {
   throw new Error("Customer Code backfill verification failed");
 }
-console.log(`Customer identifiers verified: all customers have a Customer Code; ${verification[0]?.pppoe_usernames || 0} non-empty PPPoE usernames are protected by a unique case-insensitive index. Matching Customer Code and PPPoE Username values are allowed on the same customer.`);
+console.log(`Customer identifiers verified: all customers have a Customer Code; ${verification[0]?.pppoe_usernames || 0} non-empty PPPoE usernames are protected by a unique case-insensitive index. Cross-column collisions were checked and must remain absent.`);
