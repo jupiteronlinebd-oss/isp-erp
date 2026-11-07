@@ -316,6 +316,11 @@ function securityHeaders(response: Response): Response {
 function requiredPermission(path: string, method: string): string | null {
   if (path === "/" || path === "/api/dashboard") return "dashboard.view";
   if (path === "/staff-permissions") return "roles.manage";
+  if (path === "/api/hrm/devices") return method === "GET" || method === "HEAD" ? "hrm.devices.view" : "hrm.devices.manage";
+  if (path === "/api/hrm/payroll") return method === "GET" || method === "HEAD" ? "hrm.payroll.view" : "hrm.payroll.generate";
+  if (path === "/api/hrm/attendance") return "hrm.attendance.self";
+  if (path === "/api/hrm/payroll/approve") return "hrm.payroll.approve";
+  if (path.startsWith("/modules/staff") || path.startsWith("/modules/hr-payroll")) return "hrm.view";
   if (path === "/api/client-portal/credentials") return "customers.portal.manage";
   if (path === "/api/network-ingest/credentials") return "network.manage";
   if (path === "/payments/approvals" || path === "/api/payments/approvals") return "payments.approve";

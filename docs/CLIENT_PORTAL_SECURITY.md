@@ -48,3 +48,9 @@ Do not send passwords through chat, email, or an untrusted channel. Deliver the 
 ## Release status
 
 This branch contains the authentication and NID privacy implementation. It is not production-ready until the CI build passes, the D1 backup is verified, both NID encryption secrets are configured, and the deployment verification tests are completed. Do not expose NID in any other client-facing endpoint.
+
+
+## Customer login location audit
+- Every Customer Portal login requires a fresh browser geolocation fix. Denied or unavailable location blocks login.
+- The login event records customer identity, Cloudflare-observed client IP, user agent, latitude, longitude, accuracy and timestamp in the shared security activity view.
+- Login GPS is not used as a substitute for staff attendance.
