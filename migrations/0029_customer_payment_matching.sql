@@ -79,3 +79,25 @@ SELECT r.id,p.id,1 FROM roles r JOIN permissions p ON
  (r.role_key='super_admin' AND p.permission_key IN ('payments.unmatched.view','payments.unmatched.assign','payments.reassign.request','payments.reassign.approve')) OR
  (r.role_key='manager' AND p.permission_key IN ('payments.unmatched.view','payments.unmatched.assign','payments.reassign.request','payments.reassign.approve')) OR
  (r.role_key='accounts' AND p.permission_key IN ('payments.unmatched.view','payments.reassign.request'));
+
+-- Backfill existing transaction references so new receipts cannot reuse them.
+INSERT OR IGNORE INTO payment_reference_registry(normalized_reference,source_type,source_id)
+SELECT lower(trim(reference)),'payment',CAST(id AS TEXT)
+FROM payments WHERE reference IS NOT NULL AND trim(reference)<>'';
+
+-- Protect invoice limits at the database boundary, including concurrent pending entries.
+CREATE TRIGGER IF NOT EXISTS trg_payment_insert_not_over_invoice
+BEFORE INSERT ON payments
+WHEN NEW.payment_status IN ('pending','completed')
+ AND (
+   COALESCE((SELECT SUM(amount) FROM payments
+     WHERE invoice_id=NEW.invoice_id AND payment_status IN ('pending','completed')),0)
+   + NEW.amount
+ ) > COALESCE((SELECT amount FROM invoices WHERE id=NEW.invoice_id),0) + 0.00001
+BEGIN
+  SELECT RAISE(ABORT, 'Payment entries cannot exceed invoice amount');
+END;
+
+-- Reassignment inserts a replacement completed payment only after the original
+-- has been reversed in the same D1 batch. This trigger checks that the invoice
+-- is still underpaid at insert time, not only when the request was created.
