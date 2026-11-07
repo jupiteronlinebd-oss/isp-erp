@@ -19,7 +19,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     client:textParam(u.searchParams.get("client_type")), status:textParam(u.searchParams.get("customer_status")),
     from:textParam(u.searchParams.get("expire_from")), to:textParam(u.searchParams.get("expire_to"))
   };
-  const where:string[]=[]; const args:(string|number)[]=[];
+  const where:string[]=["c.archived_at IS NULL"]; const args:(string|number)[]=[];
   if(f.q){const p="%"+f.q+"%";where.push("(c.client_code LIKE ? OR c.username LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR c.mobile_number LIKE ? OR c.email LIKE ? OR c.fiber_code LIKE ? OR c.device_serial LIKE ? OR c.server_name LIKE ? OR p.name LIKE ? OR b.name LIKE ? OR sz.name LIKE ? OR z.name LIKE ?)");args.push(...Array(13).fill(p));}
   for(const [col,val] of [["c.server_name",f.server],["c.protocol_type",f.protocol],["c.billing_status",f.billing],["c.connection_type",f.connection],["c.client_type",f.client],["c.status",f.status]] as Array<[string,string]>) if(val){where.push(col+" = ?");args.push(val);}
   for(const [col,val] of [["z.id",f.zone],["sz.id",f.sub],["b.id",f.box],["c.package_id",f.pkg]] as Array<[string,string]>) if(val){where.push(col+" = ?");args.push(Number(val));}
