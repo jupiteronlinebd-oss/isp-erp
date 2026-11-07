@@ -23,7 +23,7 @@ export async function action({context,request}:ActionFunctionArgs){
   const email=typeof input.email==="string"?input.email.trim().toLowerCase().slice(0,254):"";
   const phone=typeof input.phone==="string"?input.phone.trim().slice(0,30):null;
   const password=typeof input.password==="string"?input.password:"";
-  if(!name||!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)||password.length<10||password.length>256)return json({success:false,error:"Enter a name, valid email and password of at least 10 characters."},400);
+  if(!name||!/^[^\s@]+@[^\s@]+\\.[^\s@]+$/.test(email)||password.length<10||password.length>256)return json({success:false,error:"Enter a name, valid email and password of at least 10 characters."},400);
   const existing=await env.DB.prepare("SELECT id FROM staff WHERE lower(email)=lower(?)").bind(email).first();
   if(existing)return json({success:false,error:"An account with this email already exists."},409);
   try{
