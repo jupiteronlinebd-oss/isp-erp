@@ -1,6 +1,7 @@
 import { Link, useLoaderData, useSearchParams } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
-import { decryptNid } from "../lib/nid-encryption.server";
+import { decryptNid, maskNid } from "../lib/nid-encryption.server";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 export async function loader({ context, params }: LoaderFunctionArgs) {
  const id=Number(params.customerId);
@@ -14,10 +15,15 @@ export async function loader({ context, params }: LoaderFunctionArgs) {
  LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone'
  LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE c.id=?`).bind(id).first<any>();
  if(!customer) throw new Response("Customer not found",{status:404});
+ const staff=await getStaffSession(env as AuthEnv,request);
+ const canViewNid=Boolean(staff&&hasPermission(staff,"customers.nid.view"));
  if(customer.nid_number_ciphertext){
-  try { customer.nid_number=await decryptNid(String(customer.nid_number_ciphertext),env.NID_ENCRYPTION_KEY); }
-  catch { customer.nid_number="[Encrypted NID unavailable: check NID_ENCRYPTION_KEY]"; }
- }
+  try {
+   const decrypted=await decryptNid(String(customer.nid_number_ciphertext),env.NID_ENCRYPTION_KEY);
+   customer.nid_number=canViewNid?decrypted:maskNid(decrypted);
+  } catch { customer.nid_number="[Encrypted NID unavailable]"; }
+ } else if(customer.nid_number&&!canViewNid) { customer.nid_number=maskNid(String(customer.nid_number)); }
+ delete customer.nid_number_ciphertext;
  const [invoices,payments,tickets,usage,sessions,audit,messages]=await Promise.all([
  db.prepare("SELECT id,invoice_number,amount,status,issue_date,due_date,paid_date FROM invoices WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all(),
  db.prepare("SELECT id,invoice_id,amount,payment_method,transaction_id,payment_date FROM payments WHERE customer_id=? ORDER BY payment_date DESC,id DESC LIMIT 50").bind(id).all(),
