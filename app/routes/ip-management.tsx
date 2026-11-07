@@ -3,7 +3,7 @@ import { Link } from "react-router";
 type Network={id:number;name:string;network_cidr:string;network_type:string;gateway_ip:string|null;dns_servers:string|null;vlan_id:number|null;pool_start:string|null;pool_end:string|null;zone_name:string|null;sub_zone_name:string|null;box_name:string|null;description:string|null;status:string;source:string;allocated_count:number};
 const blank={name:"",network_cidr:"",network_type:"private",gateway_ip:"",dns_servers:"",vlan_id:"",pool_start:"",pool_end:"",zone_name:"",sub_zone_name:"",box_name:"",description:"",status:"planned"};
 const types=["private","public","pppoe","static","dhcp","management","transit"];
-function validCidr(v:string){const p=v.trim().split("/");if(p.length!==2)return false;const o=p[0].split(".");const b=Number(p[1]);return o.length===4&&o.every(x=>/^\\d{1,3}$/.test(x)&&Number(x)<=255)&&Number.isInteger(b)&&b>=0&&b<=32;}
+function validCidr(v:string){const p=v.trim().split("/");if(p.length!==2)return false;const o=p[0].split(".");const b=Number(p[1]);return o.length===4&&o.every(x=>/^\d{1,3}$/.test(x)&&Number(x)<=255)&&Number.isInteger(b)&&b>=0&&b<=32;}
 export default function IpManagementPage(){
 const [rows,setRows]=useState<Network[]>([]),[form,setForm]=useState(blank),[loading,setLoading]=useState(true),[saving,setSaving]=useState(false),[error,setError]=useState(""),[query,setQuery]=useState("");
 async function load(){setLoading(true);try{const r=await fetch("/api/ip-management",{cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Load failed");setRows(j.data||[]);setError("");}catch(e){setError(e instanceof Error?e.message:"Load failed");}finally{setLoading(false);}}
