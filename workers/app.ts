@@ -20,12 +20,22 @@ function securityHeaders(response: Response): Response {
 
 function requiredPermission(path: string, method: string): string | null {
   if (path === "/" || path === "/api/dashboard") return "dashboard.view";
+  if (path === "/staff-permissions") return "roles.manage";
   if (path.startsWith("/customers") || path === "/api/customers") {
-    if (path === "/api/customers" && method !== "GET" && method !== "HEAD") return "customers.create";
+    if (method === "DELETE") return "customers.delete";
+    if (method !== "GET" && method !== "HEAD") {
+      if (path === "/customers/new" || path === "/api/customers") return "customers.create";
+      if (/^\\/customers\\/\\d+\\/edit$/.test(path)) return "customers.update";
+      return null;
+    }
     return "customers.view";
   }
   if (path.startsWith("/billing") || path === "/api/invoices") {
-    if (path === "/api/invoices" && method !== "GET" && method !== "HEAD") return "billing.create_invoice";
+    if (method === "DELETE" || /\\/(delete|cancel)(\\/|$)/i.test(path)) return "billing.delete_invoice";
+    if (method !== "GET" && method !== "HEAD") {
+      if (path === "/api/invoices") return "billing.create_invoice";
+      return "billing.update_invoice";
+    }
     return "billing.view";
   }
   if (path === "/api/payments/approvals") return "payments.approve";
