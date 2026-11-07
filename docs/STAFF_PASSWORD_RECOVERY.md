@@ -29,7 +29,7 @@ Mobile OTP recovery remains disabled until both values are configured. Never use
 
 ## Ten-minute idle timeout
 - Staff sessions expire after ten minutes without authenticated server activity.
-- The app sends an authenticated heartbeat once per minute while open.
+- The app sends an authenticated heartbeat once per minute only after recent user interaction; background API traffic does not extend the idle timeout.
 - The browser signs out after ten minutes without user interaction; server-side KV expiry remains authoritative.
 - Remember Me keeps the cookie persistent but does not bypass the ten-minute idle timeout.
 
