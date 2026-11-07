@@ -108,12 +108,12 @@ export default function NewCustomerPage() {
         <Field label="Purchase Date" name="purchase_date" type="date"/>
       </Section>
       <Section title="Service Information" subtitle="Package, account and billing setup">
-        <Field label="Client Code" name="client_code"/>
+        <Field label="Customer Code (leave blank for auto-generate)" name="client_code" placeholder="e.g. JBD-000123"/>
         <Field label="Package" name="package_id"><select name="package_id" style={inputStyle}><option value="">Select Package</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field>
         <Field label="Client Profile" name="client_profile"><select name="client_profile" style={inputStyle}><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></select></Field>
         <Field label="Client Type" name="client_type"><select name="client_type" style={inputStyle}><option value="">Select Type</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></select></Field>
         <Field label="Billing Status" name="billing_status"><select name="billing_status" style={inputStyle}><option value="pending">Pending</option><option value="active">Active</option><option value="waived">Waived</option><option value="suspended">Suspended</option></select></Field>
-        <Field label="Username" name="username" placeholder="Portal / PPPoE username"/>
+        <Field label="PPPoE Username" name="username" placeholder="PPPoE login username"/>
         <Field label="Joining Date" name="connection_date" type="date"/>
         <Field label="Billing Start Month" name="billing_start_month" type="month"/>
         <Field label="Expire Date" name="expire_date" type="date"/>
