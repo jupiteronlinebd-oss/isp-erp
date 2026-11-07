@@ -1,4 +1,4 @@
-import { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { decryptPppoeSecret, encryptPppoeSecret } from "../lib/pppoe-secret.server";
 import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { Form, Link, redirect, useActionData, useLoaderData } from "react-router";
@@ -11,7 +11,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
   const db = (context.cloudflare.env as Env).DB;
   const [customer, packages, boxes] = await Promise.all([
-    db.prepare("SELECT id,name,phone,email,address,client_code,username,package_id,status,billing_status,connection_date,expire_date,box_id FROM customers WHERE id=?").bind(id).first<any>(),
+    db.prepare("SELECT id,name,phone,email,address,client_code,username,package_id,status,billing_status,connection_date,expire_date,box_id,latitude,longitude FROM customers WHERE id=?").bind(id).first<any>(),
     db.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY price").all(),
     db.prepare("SELECT b.id,b.name FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY b.name").all()
   ]);
@@ -49,6 +49,12 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
   const input: Record<string,string> = {};
   for (const key of editable) input[key] = String(form.get(key) ?? "").trim();
+  const latitudeRaw = String(form.get("latitude") ?? "").trim();
+  const longitudeRaw = String(form.get("longitude") ?? "").trim();
+  const latitude = latitudeRaw ? Number(latitudeRaw) : null;
+  const longitude = longitudeRaw ? Number(longitudeRaw) : null;
+  if ((latitudeRaw && (!Number.isFinite(latitude) || latitude! < -90 || latitude! > 90)) || (longitudeRaw && (!Number.isFinite(longitude) || longitude! < -180 || longitude! > 180))) return { error: "Invalid map coordinates." };
+  if ((latitude === null) !== (longitude === null)) return { error: "Select both latitude and longitude on the map." };
   if (!input.name || !input.phone || !input.client_code) return { error: "Customer name, phone and Customer Code are required." };
   if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
   for (const key of ["connection_date","expire_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replace("_"," ") + "." };
@@ -92,11 +98,13 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     const old = current[key] ?? null;
     if (String(old ?? "") !== String(next ?? "")) changes[key] = { from: old, to: next };
   }
+  if (String(current.latitude ?? "") !== String(latitude ?? "")) changes.latitude = { from: current.latitude ?? null, to: latitude };
+  if (String(current.longitude ?? "") !== String(longitude ?? "")) changes.longitude = { from: current.longitude ?? null, to: longitude };
   if (Object.keys(changes).length === 0 && !encryptedSecret) return redirect(`/customers/${id}`);
 
   await db.batch([
-    db.prepare(`UPDATE customers SET name=?,phone=?,email=?,address=?,client_code=?,username=?,package_id=?,monthly_bill=?,status=?,billing_status=?,connection_date=?,expire_date=?,box_id=?,pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),updated_at=datetime('now') WHERE id=?`)
-      .bind(input.name,input.phone,input.email||null,input.address||null,input.client_code||null,input.username||null,packageId,monthlyBill,input.status,input.billing_status,input.connection_date||null,input.expire_date||null,boxId,encryptedSecret,id),
+    db.prepare(`UPDATE customers SET name=?,phone=?,email=?,address=?,client_code=?,username=?,package_id=?,monthly_bill=?,status=?,billing_status=?,connection_date=?,expire_date=?,box_id=?,latitude=?,longitude=?,pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),updated_at=datetime('now') WHERE id=?`)
+      .bind(input.name,input.phone,input.email||null,input.address||null,input.client_code||null,input.username||null,packageId,monthlyBill,input.status,input.billing_status,input.connection_date||null,input.expire_date||null,boxId,latitude,longitude,encryptedSecret,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
       .bind(id,JSON.stringify(changes)),
     ...(encryptedSecret ? [db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?,?)").bind(id,current.pppoe_secret_ciphertext ? "secret_changed" : "secret_set")] : [])
@@ -106,6 +114,71 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
 const field: React.CSSProperties = { display:"grid",gap:6,fontSize:12,color:"#475569" };
 const control: React.CSSProperties = { width:"100%",boxSizing:"border-box",padding:10,border:"1px solid #cbd5e1",borderRadius:7,fontSize:14,background:"#fff" };
+function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
+  const mapElement = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<any>(null);
+  const markerRef = useRef<any>(null);
+  const [latitude, setLatitude] = useState(initialLatitude == null ? "" : String(initialLatitude));
+  const [longitude, setLongitude] = useState(initialLongitude == null ? "" : String(initialLongitude));
+  const [status, setStatus] = useState("ম্যাপে গ্রাহকের অবস্থানে ক্লিক করে Pin বসান");
+  useEffect(() => {
+    let cancelled = false;
+    const w = window as any;
+    const loadMap = async () => {
+      if (!document.getElementById("leaflet-css")) {
+        const link = document.createElement("link"); link.id = "leaflet-css"; link.rel = "stylesheet";
+        link.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"; document.head.appendChild(link);
+      }
+      const ensureScript = () => new Promise<void>((resolve, reject) => {
+        if (w.L) return resolve();
+        const existing = document.getElementById("leaflet-js") as HTMLScriptElement | null;
+        if (existing) { existing.addEventListener("load", () => resolve(), { once:true }); existing.addEventListener("error", () => reject(), { once:true }); return; }
+        const script = document.createElement("script"); script.id = "leaflet-js"; script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+        script.onload = () => resolve(); script.onerror = () => reject(); document.body.appendChild(script);
+      });
+      try {
+        await ensureScript();
+        if (cancelled || !mapElement.current || mapRef.current) return;
+        const hasLocation = latitude !== "" && longitude !== "";
+        const map = w.L.map(mapElement.current).setView(hasLocation ? [Number(latitude), Number(longitude)] : [23.8103, 90.4125], hasLocation ? 17 : 12);
+        mapRef.current = map;
+        w.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom:19, attribution:"&copy; OpenStreetMap contributors" }).addTo(map);
+        const placePin = (lat:number, lng:number) => {
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+          if (!markerRef.current) markerRef.current = w.L.marker([lat,lng], {draggable:true}).addTo(map);
+          else markerRef.current.setLatLng([lat,lng]);
+          markerRef.current.off("dragend");
+          markerRef.current.on("dragend", () => { const p=markerRef.current.getLatLng(); setLatitude(p.lat.toFixed(6)); setLongitude(p.lng.toFixed(6)); setStatus("অবস্থান নির্বাচন করা হয়েছে"); });
+          setLatitude(lat.toFixed(6)); setLongitude(lng.toFixed(6)); setStatus("অবস্থান নির্বাচন করা হয়েছে");
+        };
+        map.on("click", (e:any) => placePin(e.latlng.lat,e.latlng.lng));
+        if (hasLocation) placePin(Number(latitude), Number(longitude));
+        (map as any).__placePin = placePin;
+        setTimeout(() => map.invalidateSize(), 100);
+      } catch { if (!cancelled) setStatus("ম্যাপ লোড হয়নি। ইন্টারনেট সংযোগ পরীক্ষা করুন।"); }
+    };
+    loadMap();
+    return () => { cancelled = true; if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; markerRef.current = null; } };
+  }, []);
+  const useMyLocation = () => {
+    if (!navigator.geolocation) { setStatus("এই ডিভাইসে GPS পাওয়া যাচ্ছে না"); return; }
+    setStatus("GPS অবস্থান নেওয়া হচ্ছে…");
+    navigator.geolocation.getCurrentPosition(pos => {
+      const lat=pos.coords.latitude, lng=pos.coords.longitude;
+      const map=mapRef.current; if (map) { map.setView([lat,lng],18); map.__placePin(lat,lng); }
+    }, () => setStatus("GPS অনুমতি পাওয়া যায়নি। ম্যাপে ক্লিক করে Pin বসান।"), {enableHighAccuracy:true,timeout:15000});
+  };
+  return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+      <strong style={{fontSize:12,color:"#334155"}}>Customer Real Location Map</strong>
+      <button type="button" onClick={useMyLocation} style={{border:"1px solid #cbd5e1",borderRadius:8,padding:"8px 12px",background:"#fff",color:"#21465e",fontSize:12}}>◎ Use Current GPS Location</button>
+    </div>
+    <div ref={mapElement} style={{height:320,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
+    <div style={{fontSize:12,color:"#475569"}}>{status}{latitude && longitude ? " · "+latitude+", "+longitude : ""}</div>
+    <input type="hidden" name="latitude" value={latitude}/>
+    <input type="hidden" name="longitude" value={longitude}/>
+  </div>;
+}
 function PppoeSecretField(){ const [visible,setVisible]=useState(false); return <label style={field}>PPPoE Secret / Password<input name="pppoe_secret" type={visible?"text":"password"} autoComplete="new-password" maxLength={256} placeholder="Leave blank to keep current secret" style={control}/><button type="button" onClick={()=>setVisible(v=>!v)} style={{justifySelf:"start",border:"1px solid #cbd5e1",borderRadius:6,padding:"5px 10px",background:"#fff"}}>{visible?"Hide":"Show"} password</button></label>; }
 function Input({label,name,value,type="text",required=false}:any) { return <label style={field}>{label}<input style={control} name={name} type={type} defaultValue={value??""} required={required}/></label>; }
 
@@ -124,6 +197,7 @@ export default function EditCustomerPage() {
       <Input label="Phone" name="phone" value={c.phone} required/>
       <Input label="Email" name="email" value={c.email} type="email"/>
       <Input label="Address" name="address" value={c.address}/>
+      <CustomerMapPicker initialLatitude={c.latitude} initialLongitude={c.longitude}/>
       <Input label="Customer Code" name="client_code" value={c.client_code}/>
       <Input label="PPPoE Username" name="username" value={c.username}/>
       <PppoeSecretField/>
