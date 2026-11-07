@@ -80,6 +80,7 @@ export default [
   route("api/map-fiber", "routes/api.map-fiber.tsx"),
   route("api/network-topology", "routes/api.network-topology.tsx"),
   route("api/ip-management", "routes/api.ip-management.tsx"),
+  route("api/ip-management/allocations", "routes/api.ip-management-allocations.tsx"),
   route("api/olt-pon-power", "routes/api.olt-pon-power.tsx"),
   route("api/olt-pons", "routes/api.olt-pons.tsx"),
   route("api/olt-port-db", "routes/api.olt-port-db.tsx"),
