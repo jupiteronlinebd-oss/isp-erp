@@ -33,6 +33,8 @@ export default [
   route("api/payments", "routes/api.payments.tsx"),
   route("api/payments/approvals", "routes/api.payment-approvals.tsx"),
   route("api/payment-transfers", "routes/api.payment-transfers.tsx"),
+  route("api/payment-reassignments", "routes/api.payment-reassignments.tsx"),
+  route("api/payment-reassignment-approvals", "routes/api.payment-reassignment-approvals.tsx"),
   route("api/payment-transfers/approvals", "routes/api.payment-transfer-approvals.tsx"),
   route("api/finance-accounts", "routes/api.finance-accounts.tsx"),
   route("api/finance-ledger", "routes/api.finance-ledger.tsx"),
