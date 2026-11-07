@@ -10,7 +10,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, billingCounts, statuses, network, operations] = await Promise.all([
     getDashboardStats(db),
     getTickets(db).catch(() => []),
-    db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(MAX(0,i.amount-COALESCE(p.received,0))),0) AS due
+    db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS bill,COALESCE(SUM(MAX(0,i.amount-COALESCE(p.received,0))),0) AS due
       FROM invoices i JOIN customers c ON c.id=i.customer_id
       LEFT JOIN (SELECT invoice_id,SUM(amount) AS received FROM payments WHERE lower(payment_status)='completed' GROUP BY invoice_id) p ON p.invoice_id=i.id
       WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL
@@ -66,7 +66,7 @@ export default function DashboardPage() {
   const cards=[
     ["Total Client",stats.customers,"All registered clients","blue","♙","/customers"],
     ["Running Clients",stats.activeCustomers,"Active subscriptions","teal","✓","/customers?status=active"],
-    ["Inactive Clients",Math.max(0,stats.customers-stats.activeCustomers),"Not currently active","purple","⊗","/customers?status=inactive"],
+    ["Inactive Clients",customerStatusCount("inactive"),"Clients marked inactive","purple","⊗","/customers?status=inactive"],
     ["Waiver Clients",customerStatusCount("waiver"),"Waiver status clients","dark","⊘","/customers"],
     ["New Client",Number(monthly.find((m:any)=>String(m.month)===new Date().toISOString().slice(0,7))?.total||0),"Recently registered this month","blue","+","/customers/new"],
     ["Renewed Clients",Number(operations[6]?.total||0),"Clients who paid this month","teal","↻","/billing/collections"],
@@ -124,7 +124,7 @@ export default function DashboardPage() {
     </div>
     <div className="fd-two">
       <section className="fd-panel"><h2>Company Performance (Active Client)</h2><div className="fd-active-chart"><div style={{height:"100%"}}><span>{Number(stats.activeCustomers||0)}</span><i style={{height:Math.max(3,Math.min(100,Number(stats.activeCustomers||0)/Math.max(1,Number(stats.customers||1))*100))+"%"}}></i><small>Current</small></div></div></section>
-      <section className="fd-panel"><h2>Top 20 Unpaid Client</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>User Name</th><th>Mobile</th><th>Bill Amount</th><th>Due Amount</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td><Link to={"/customers/"+c.id}>{c.name}</Link></td><td>{c.phone||"—"}</td><td>{money(c.due)}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">No unpaid invoice records.</div>}</div></section>
+      <section className="fd-panel"><h2>Top 20 Unpaid Client</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>User Name</th><th>Mobile</th><th>Bill Amount</th><th>Due Amount</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td><Link to={"/customers/"+c.id}>{c.name}</Link></td><td>{c.phone||"—"}</td><td>{money(c.bill)}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">No unpaid invoice records.</div>}</div></section>
     </div>
     <h2 className="fd-section-title">Monthly Account Summary</h2>
     <section className="fd-finance">
