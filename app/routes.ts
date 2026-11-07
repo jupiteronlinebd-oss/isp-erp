@@ -9,6 +9,7 @@ export default [
   route("customers/scheduler", "routes/customer-scheduler.tsx"),
   route("customers/:customerId", "routes/customers.$customerId.tsx"),
   route("network", "routes/network.tsx"),
+  route("pop/:section", "routes/pop.$section.tsx"),
   route("configuration/:type", "routes/configuration.$type.tsx"),
   route("modules/:module", "routes/module-placeholder.tsx"),
   route("login", "routes/login.tsx"),
