@@ -19,7 +19,7 @@ export async function createAdminSession(env:AuthEnv,staffId:number,_rememberMe=
 export const createStaffSession=createAdminSession;
 export async function destroyAdminSession(env:AuthEnv,request:Request):Promise<void>{const token=readSessionToken(request);if(token)await env.CACHE.delete("auth:session:"+token);}
 export const destroyStaffSession=destroyAdminSession;
-export async function getStaffSession(env:AuthEnv,request:Request):Promise<StaffSession|null>{
+export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=false):Promise<StaffSession|null>{
  const token=readSessionToken(request);if(!token)return null;
  try{
   const key="auth:session:"+token;const stored=await env.CACHE.get(key);if(!stored)return null;
@@ -27,8 +27,8 @@ export async function getStaffSession(env:AuthEnv,request:Request):Promise<Staff
   if(!Number.isSafeInteger(staffId)||staffId<=0){await env.CACHE.delete(key);return null;}
   const staff=await env.DB.prepare("SELECT id,name,email,role,is_active FROM staff WHERE id=?").bind(staffId).first<{id:number;name:string;email:string;role:string;is_active:number}>();
   if(!staff||Number(staff.is_active)!==1){await env.CACHE.delete(key);return null;}
-  // Sliding ten-minute idle timeout: every authenticated server request refreshes the TTL.
-  await env.CACHE.put(key,JSON.stringify({staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:SESSION_TTL_SECONDS});
+  // Only the explicit activity heartbeat extends the idle TTL; background API traffic does not.
+  if(touchActivity)await env.CACHE.put(key,JSON.stringify({staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:SESSION_TTL_SECONDS});
   if(staff.role==="admin"||staff.role==="super_admin")return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:["*"]};
   const {results}=await env.DB.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>();
   return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:results.map(x=>x.permission_key)};
