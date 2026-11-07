@@ -11,6 +11,7 @@ export default [
   route("customers/requests", "routes/customer-requests.tsx"),
   route("customers/change-requests", "routes/customer-change-requests.tsx"),
   route("customers/scheduler", "routes/customer-scheduler.tsx"),
+  route("customers/:customerId/edit", "routes/customers.$customerId.edit.tsx"),
   route("customers/:customerId", "routes/customers.$customerId.tsx"),
   route("network", "routes/network.tsx"),
   route("pop/:section", "routes/pop.$section.tsx"),

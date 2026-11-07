@@ -1,0 +1,103 @@
+import { Form, Link, redirect, useActionData, useLoaderData } from "react-router";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+
+const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id"] as const;
+
+export async function loader({ context, params }: LoaderFunctionArgs) {
+  const id = Number(params.customerId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
+  const db = (context.cloudflare.env as Env).DB;
+  const [customer, packages, boxes] = await Promise.all([
+    db.prepare("SELECT id,name,phone,email,address,client_code,username,package_id,status,billing_status,connection_date,expire_date,box_id FROM customers WHERE id=?").bind(id).first<any>(),
+    db.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY price").all(),
+    db.prepare("SELECT b.id,b.name FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY b.name").all()
+  ]);
+  if (!customer) throw new Response("Customer not found", { status: 404 });
+  return { customer, packages: packages.results, boxes: boxes.results };
+}
+
+export async function action({ context, params, request }: ActionFunctionArgs) {
+  if (request.method !== "POST") throw new Response("Method not allowed", { status: 405 });
+  const id = Number(params.customerId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
+  const form = await request.formData();
+  const db = (context.cloudflare.env as Env).DB;
+  const current = await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
+  if (!current) throw new Response("Customer not found", { status: 404 });
+
+  const input: Record<string,string> = {};
+  for (const key of editable) input[key] = String(form.get(key) ?? "").trim();
+  if (!input.name || !input.phone || !input.client_code) return { error: "Customer name, phone and Customer Code are required." };
+  if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
+  for (const key of ["connection_date","expire_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replace("_"," ") + "." };
+  if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
+  if (!["active","inactive","left","blocked"].includes(input.status)) return { error: "Invalid customer status." };
+  if (!["pending","active","waived","suspended"].includes(input.billing_status)) return { error: "Invalid billing status." };
+
+  const duplicateCode = await db.prepare("SELECT id FROM customers WHERE lower(client_code)=lower(?) AND id<>? LIMIT 1").bind(input.client_code,id).first();
+  if (input.client_code && duplicateCode) return { error: "Customer Code already exists." };
+  const duplicatePppoe = input.username ? await db.prepare("SELECT id FROM customers WHERE lower(username)=lower(?) AND id<>? LIMIT 1").bind(input.username,id).first() : null;
+  if (duplicatePppoe) return { error: "PPPoE Username already exists." };
+
+  const packageId = input.package_id ? Number(input.package_id) : null;
+  if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) return { error: "Invalid package." };
+  let monthlyBill = Number(current.monthly_bill || 0);
+  if (packageId !== null) {
+    const pkg = await db.prepare("SELECT price FROM packages WHERE id=? AND is_active=1").bind(packageId).first<any>();
+    if (!pkg) return { error: "Selected package is unavailable." };
+    monthlyBill = Number(pkg.price || 0);
+  } else if (current.package_id) monthlyBill = 0;
+
+  const boxId = input.box_id ? Number(input.box_id) : null;
+  if (boxId !== null && (!Number.isSafeInteger(boxId) || boxId <= 0)) return { error: "Invalid Box." };
+  if (boxId !== null) {
+    const validBox = await db.prepare("SELECT b.id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.id=? AND b.category='box' AND b.status='active'").bind(boxId).first();
+    if (!validBox) return { error: "Selected Box is unavailable." };
+  }
+
+  const changes: Record<string,{from:unknown,to:unknown}> = {};
+  for (const key of editable) {
+    const next = key === "package_id" || key === "box_id" ? (input[key] ? Number(input[key]) : null) : (input[key] || null);
+    const old = current[key] ?? null;
+    if (String(old ?? "") !== String(next ?? "")) changes[key] = { from: old, to: next };
+  }
+  if (Object.keys(changes).length === 0) return redirect(`/customers/${id}`);
+
+  await db.batch([
+    db.prepare(`UPDATE customers SET name=?,phone=?,email=?,address=?,client_code=?,username=?,package_id=?,monthly_bill=?,status=?,billing_status=?,connection_date=?,expire_date=?,box_id=?,updated_at=datetime('now') WHERE id=?`)
+      .bind(input.name,input.phone,input.email||null,input.address||null,input.client_code||null,input.username||null,packageId,monthlyBill,input.status,input.billing_status,input.connection_date||null,input.expire_date||null,boxId,id),
+    db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
+      .bind(id,JSON.stringify(changes))
+  ]);
+  return redirect(`/customers/${id}?tab=logs`);
+}
+
+const field: React.CSSProperties = { display:"grid",gap:6,fontSize:12,color:"#475569" };
+const control: React.CSSProperties = { width:"100%",boxSizing:"border-box",padding:10,border:"1px solid #cbd5e1",borderRadius:7,fontSize:14,background:"#fff" };
+function Input({label,name,value,type="text",required=false}:any) { return <label style={field}>{label}<input style={control} name={name} type={type} defaultValue={value??""} required={required}/></label>; }
+
+export default function EditCustomerPage() {
+  const {customer:c,packages,boxes}=useLoaderData<typeof loader>();
+  const result=useActionData<typeof action>();
+  return <main style={{maxWidth:900,margin:"0 auto",padding:"8px 0 30px",color:"#243448"}}>
+    <Link to={`/customers/${c.id}`} style={{color:"#2563eb",fontSize:13}}>← Back to Profile</Link>
+    <h1 style={{fontSize:23,margin:"12px 0 4px"}}>Edit Customer</h1>
+    <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>Customer Code and PPPoE Username are separate unique fields. Balance and payment history cannot be edited here.</p>
+    <Form method="post" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:18,display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:14}}>
+      {result?.error&&<div role="alert" style={{gridColumn:"1/-1",background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
+      <Input label="Customer Name" name="name" value={c.name} required/>
+      <Input label="Phone" name="phone" value={c.phone} required/>
+      <Input label="Email" name="email" value={c.email} type="email"/>
+      <Input label="Address" name="address" value={c.address}/>
+      <Input label="Customer Code" name="client_code" value={c.client_code}/>
+      <Input label="PPPoE Username" name="username" value={c.username}/>
+      <label style={field}>Package<select name="package_id" defaultValue={c.package_id??""} style={control}><option value="">No package</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></label>
+      <label style={field}>Box<select name="box_id" defaultValue={c.box_id??""} style={control}><option value="">Unassigned</option>{boxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
+      <label style={field}>Customer Status<select name="status" defaultValue={c.status} style={control}><option value="active">Active</option><option value="inactive">Inactive</option><option value="left">Left</option><option value="blocked">Blocked</option></select></label>
+      <label style={field}>Billing Status<select name="billing_status" defaultValue={c.billing_status??"pending"} style={control}><option value="pending">Pending</option><option value="active">Active</option><option value="waived">Waived</option><option value="suspended">Suspended</option></select></label>
+      <Input label="Connection Date" name="connection_date" value={c.connection_date} type="date"/>
+      <Input label="Expire Date" name="expire_date" value={c.expire_date} type="date"/>
+      <div style={{gridColumn:"1/-1",display:"flex",justifyContent:"flex-end",gap:9,marginTop:8}}><Link to={`/customers/${c.id}`} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:7}}>Cancel</Link><button type="submit" style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:7,fontWeight:700}}>Save Changes</button></div>
+    </Form>
+  </main>;
+}

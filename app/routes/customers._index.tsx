@@ -19,6 +19,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
   const result = await getCustomersPaginated(env.DB, search, requestedPage, PAGE_SIZE, status);
   const { data, pagination } = result;
+  const [activeCount, dueCount, newCount] = await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE status = 'active'").first<any>(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE COALESCE(balance, 0) > 0").first<any>(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE date(created_at) >= date('now', 'start of month')").first<any>()
+  ]);
 
   return {
     data,
@@ -28,11 +33,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     total: pagination.total,
     totalPages: Math.max(1, pagination.totalPages),
     pageSize: PAGE_SIZE,
+    stats: { active: Number(activeCount?.n || 0), due: Number(dueCount?.n || 0), newThisMonth: Number(newCount?.n || 0) },
   };
 }
 
 export default function CustomersPage() {
-  const { data, search, status, page, total, totalPages } =
+  const { data, search, status, page, total, totalPages, stats } =
     useLoaderData<typeof loader>();
 
   const money = (value: number | string) =>
@@ -133,6 +139,11 @@ export default function CustomersPage() {
         </Link>
       </div>
 
+      <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginBottom:14}}>
+        <div style={{background:"#16a6c7",color:"white",padding:12,borderRadius:8}}><small>Running Clients</small><div style={{fontSize:19,fontWeight:700}}>{stats.active.toLocaleString("en-BD")}</div></div>
+        <div style={{background:"#20a99f",color:"white",padding:12,borderRadius:8}}><small>Clients With Due</small><div style={{fontSize:19,fontWeight:700}}>{stats.due.toLocaleString("en-BD")}</div></div>
+        <div style={{background:"#8061ce",color:"white",padding:12,borderRadius:8}}><small>New This Month</small><div style={{fontSize:19,fontWeight:700}}>{stats.newThisMonth.toLocaleString("en-BD")}</div></div>
+      </div>
       <div className="customer-card">
         <Form method="get" action="/customers" className="customer-search">
           <input
@@ -167,15 +178,17 @@ export default function CustomersPage() {
           <table className="customer-table">
             <thead>
               <tr>
-                <th>ID</th>
+                <th>Customer Code</th>
+                <th>ID / PPPoE Username</th>
                 <th>Customer Name</th>
-                <th>Phone</th>
+                <th>Mobile Number</th>
                 <th>Zone / Sub Zone / Box</th>
                 <th>Package</th>
                 <th>Monthly Bill</th>
                 <th>Balance</th>
-                <th>Status</th>
-                <th>Profile</th>
+                <th>Billing Status</th>
+                <th>Customer Status</th>
+                <th>Action</th>
               </tr>
             </thead>
 
@@ -183,14 +196,10 @@ export default function CustomersPage() {
               {data.length > 0 ? (
                 data.map((customer: any) => (
                   <tr key={customer.id}>
-                    <td>#{customer.id}</td>
-                    <td>
-                      <Link to={`/customers/${customer.id}`} style={{color:"#1d4ed8",fontWeight:700}}>{customer.name}</Link>
-                      <div className="customer-muted">
-                        {customer.client_code ? `Code: ${customer.client_code}` : "No Customer Code"} · {customer.email || "No email"}
-                      </div>
-                    </td>
-                    <td>{customer.phone}<div className="customer-muted">{customer.username ? `PPPoE: ${customer.username}` : "No PPPoE username"}</div></td>
+                    <td style={{fontWeight:700,color:"#1e3a5f"}}>{customer.client_code || "—"}</td>
+                    <td>{customer.username || "—"}<div className="customer-muted">Internal ID: #{customer.id}</div></td>
+                    <td><Link to={`/customers/${customer.id}`} style={{color:"#1d4ed8",fontWeight:700}}>{customer.name}</Link><div className="customer-muted">{customer.email || "No email"}</div></td>
+                    <td>{customer.mobile_number || customer.phone || "—"}</td>
                     <td>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || "Not assigned"}</td>
                     <td>
                       {customer.package_name || "No package"}
@@ -200,22 +209,14 @@ export default function CustomersPage() {
                     </td>
                     <td>{money(customer.monthly_bill)}</td>
                     <td>{money(customer.balance)}</td>
-                    <td>
-                      <span
-                        className={
-                          "customer-status " +
-                          (customer.status === "active" ? "active" : "")
-                        }
-                      >
-                        {customer.status || "Unknown"}
-                      </span>
-                    </td>
-                    <td><Link to={`/customers/${customer.id}`} style={{color:"#2563eb",fontWeight:600}}>View Profile →</Link></td>
+                    <td><span className="customer-status">{customer.billing_status || "pending"}</span></td>
+                    <td><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{customer.status || "Unknown"}</span></td>
+                    <td><details><summary style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:130}}><Link to={`/customers/${customer.id}`}>View Profile</Link><Link to="/billing/list">Billing List</Link><Link to="/billing">Invoice Management</Link></div></details></td>
                   </tr>
                 ))
               ) : (
                 <tr>
-                  <td colSpan={9} style={{ textAlign: "center", padding: 35 }}>
+                  <td colSpan={11} style={{ textAlign: "center", padding: 35 }}>
                     No customers found.
                   </td>
                 </tr>
