@@ -27,11 +27,12 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
   const input: Record<string,string> = {};
   for (const key of editable) input[key] = String(form.get(key) ?? "").trim();
-  if (!input.name || !input.phone) return { error: "Customer name and phone are required." };
-  if (input.email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(input.email)) return { error: "Invalid email address." };
+  if (!input.name || !input.phone || !input.client_code) return { error: "Customer name, phone and Customer Code are required." };
+  if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
+  for (const key of ["connection_date","expire_date"]) if (input[key] && !/^\\d{4}-\\d{2}-\\d{2}$/.test(input[key])) return { error: "Invalid " + key.replace("_"," ") + "." };
+  if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
   if (!["active","inactive","left","blocked"].includes(input.status)) return { error: "Invalid customer status." };
   if (!["pending","active","waived","suspended"].includes(input.billing_status)) return { error: "Invalid billing status." };
-  if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
 
   const duplicateCode = await db.prepare("SELECT id FROM customers WHERE lower(client_code)=lower(?) AND id<>? LIMIT 1").bind(input.client_code,id).first();
   if (input.client_code && duplicateCode) return { error: "Customer Code already exists." };
@@ -50,7 +51,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const boxId = input.box_id ? Number(input.box_id) : null;
   if (boxId !== null && (!Number.isSafeInteger(boxId) || boxId <= 0)) return { error: "Invalid Box." };
   if (boxId !== null) {
-    const validBox = await db.prepare("SELECT id FROM config_options WHERE id=? AND category='box' AND status='active'").bind(boxId).first();
+    const validBox = await db.prepare("SELECT b.id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.id=? AND b.category='box' AND b.status='active'").bind(boxId).first();
     if (!validBox) return { error: "Selected Box is unavailable." };
   }
 
