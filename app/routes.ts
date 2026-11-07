@@ -49,6 +49,7 @@ export default [
   route("api/record-deletion-requests", "routes/api.record-deletion-requests.tsx"),
   route("api/record-deletion-approvals", "routes/api.record-deletion-approvals.tsx"),
   route("api/staff/roles", "routes/api.staff-roles.tsx"),
+  route("api/admin-users", "routes/api.admin-users.tsx"),
   route("api/roles/permissions", "routes/api.role-permissions.tsx"),
   route("api/login", "routes/api.login.tsx"),
   route("api/bootstrap-admin", "routes/api.bootstrap-admin.tsx"),
