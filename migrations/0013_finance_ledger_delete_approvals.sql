@@ -58,3 +58,13 @@ CREATE TRIGGER IF NOT EXISTS trg_payment_transfer_no_self_completion
 BEFORE UPDATE OF status, approved_by ON payment_transfer_requests
 WHEN NEW.status='completed' AND NEW.approved_by IS NOT NULL AND NEW.approved_by=NEW.requested_by
 BEGIN SELECT RAISE(ABORT,'Requester cannot complete their own transfer'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_finance_ledger_no_negative_balance
+BEFORE INSERT ON finance_ledger_entries
+WHEN NEW.direction='out' AND NEW.amount > (
+  SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0)
+  FROM finance_ledger_entries WHERE account_id=NEW.account_id
+) + 0.00001
+BEGIN
+  SELECT RAISE(ABORT,'Insufficient finance account balance');
+END;
