@@ -74,7 +74,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     .first<{id:number;customer_id:number;amount:number;status:string}>();
   if (!invoice) return Response.json({success:false,error:"Invoice not found"},{status:404});
   if (invoice.status === "cancelled") return Response.json({success:false,error:"Cancelled invoices cannot receive payments"},{status:409});
-  const paid = await db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE invoice_id=? AND payment_status='completed'").bind(invoiceId).first<{total:number}>();
+  const paid = await db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE invoice_id=? AND payment_status IN ('completed','pending')").bind(invoiceId).first<{total:number}>();
   const remaining = Math.max(0, Number(invoice.amount) - Number(paid?.total || 0));
   if (amount > remaining + 0.00001) return Response.json({success:false,error:"Payment exceeds outstanding invoice balance",remaining},{status:409});
 
@@ -88,8 +88,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
         VALUES (?,?,?,?,?,?,?,'pending',?)`).bind(invoiceId,invoice.customer_id,amount,method,paymentId,reference || null,notes || null,session.staffId),
       db.prepare(`UPDATE invoices SET status=CASE
         WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed' AND invoice_id=?) >= amount THEN 'paid'
-        ELSE 'partial' END,
-        paid_date=CASE WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=?) >= amount THEN datetime('now') ELSE paid_date END,
+        ELSE CASE WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed' AND invoice_id=?)>0 THEN 'partial' ELSE 'unpaid' END END,
+        paid_date=CASE WHEN (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed' AND invoice_id=?) >= amount THEN datetime('now') ELSE paid_date END,
         payment_method=? WHERE id=?`).bind(invoiceId,invoiceId,method,invoiceId)
     ]);
   } catch (error) {
