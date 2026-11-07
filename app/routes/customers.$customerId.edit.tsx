@@ -120,14 +120,16 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (String(current.latitude ?? "") !== String(latitude ?? "")) changes.latitude = { from: current.latitude ?? null, to: latitude };
   if (String(current.longitude ?? "") !== String(longitude ?? "")) changes.longitude = { from: current.longitude ?? null, to: longitude };
   if (encryptedNid) changes.nid_number = { from: current.nid_number_ciphertext ? "[encrypted value]" : null, to: "[updated encrypted value]" };
+  const nextVip = form.get("is_vip") === "1" ? 1 : 0;
+  if (Number(current.is_vip || 0) !== nextVip) changes.is_vip = { from: Number(current.is_vip || 0), to: nextVip };
   if (Object.keys(changes).length === 0 && !encryptedSecret && !encryptedNid) return redirect(`/customers/${id}`);
 
   const profileColumns = editable.filter((key) => !["package_id","box_id"].includes(key));
   const profileValues = profileColumns.map((key) => input[key] || null);
   const assignments = profileColumns.map((key) => `${key}=?`).join(",");
   await db.batch([
-    db.prepare(`UPDATE customers SET ${assignments},package_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=NULL,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),is_vip=?,updated_at=datetime('now') WHERE id=?`)
-      .bind(...profileValues,packageId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedSecret,form.get("is_vip") === "1" ? 1 : 0,id),
+    db.prepare(`UPDATE customers SET ${assignments},package_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),is_vip=?,updated_at=datetime('now') WHERE id=?`)
+      .bind(...profileValues,packageId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,nextVip,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
       .bind(id,JSON.stringify(changes)),
     ...(encryptedSecret ? [db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?,?)").bind(id,current.pppoe_secret_ciphertext ? "secret_changed" : "secret_set")] : []),
