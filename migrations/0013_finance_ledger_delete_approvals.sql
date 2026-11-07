@@ -48,8 +48,13 @@ INSERT OR IGNORE INTO permissions(permission_key,module,action,description) VALU
 INSERT OR IGNORE INTO role_permissions(role_id,permission_id,allowed)
 SELECT r.id,p.id,1 FROM roles r JOIN permissions p ON
  (r.role_key='accounts' AND p.permission_key IN ('payments.ledger.view')) OR
- (r.role_key='manager' AND p.permission_key IN ('records.delete.approve','payments.ledger.view')) OR
+ (r.role_key='manager' AND p.permission_key IN ('records.delete.approve','records.delete.request','payments.ledger.view')) OR
  (r.role_key='billing_staff' AND p.permission_key IN ('records.delete.request'));
 
 ALTER TABLE customers ADD COLUMN archived_at TEXT;
 ALTER TABLE invoices ADD COLUMN archived_at TEXT;
+
+CREATE TRIGGER IF NOT EXISTS trg_payment_transfer_no_self_completion
+BEFORE UPDATE OF status, approved_by ON payment_transfer_requests
+WHEN NEW.status='completed' AND NEW.approved_by IS NOT NULL AND NEW.approved_by=NEW.requested_by
+BEGIN SELECT RAISE(ABORT,'Requester cannot complete their own transfer'); END;
