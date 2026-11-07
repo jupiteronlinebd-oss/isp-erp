@@ -11,11 +11,11 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const exists=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='demo_branch_pop_operations'").first();
  if(!exists)return {installed:false,branches:[],pops:[],accounts:[],ledger:[],operations:[]};
  const [branches,pops,accounts,ledger,operations]=await Promise.all([
-  env.DB.prepare("SELECT id,branch_code,name,status FROM branches WHERE branch_code LIKE 'DEMO-%' ORDER BY name").all(),
-  env.DB.prepare("SELECT p.id,p.pop_code,p.name,p.status,b.name AS branch_name FROM pops p LEFT JOIN branches b ON b.id=p.branch_id WHERE p.pop_code LIKE 'DEMO-%' ORDER BY p.name").all(),
-  env.DB.prepare("SELECT a.id,a.account_name,a.account_type,a.branch_id,a.pop_id,b.name AS branch_name,p.name AS pop_name,COALESCE((SELECT SUM(CASE WHEN l.direction='in' THEN l.amount ELSE -l.amount END) FROM finance_ledger_entries l WHERE l.account_id=a.id),0) AS balance FROM finance_accounts a LEFT JOIN branches b ON b.id=a.branch_id LEFT JOIN pops p ON p.id=a.pop_id WHERE a.account_name LIKE 'DEMO - %' ORDER BY a.account_name").all(),
-  env.DB.prepare("SELECT l.id,l.direction,l.amount,l.reference_id,l.description,l.created_at,a.account_name FROM finance_ledger_entries l JOIN finance_accounts a ON a.id=l.account_id WHERE a.account_name LIKE 'DEMO - %' ORDER BY l.id DESC LIMIT 100").all(),
-  env.DB.prepare("SELECT o.*,b.name AS branch_name,p.name AS pop_name FROM demo_branch_pop_operations o JOIN branches b ON b.id=o.branch_id LEFT JOIN pops p ON p.id=o.pop_id ORDER BY o.id DESC").all<Row>()
+  env.DB.prepare("SELECT id,code AS branch_code,name,status FROM demo_branches ORDER BY name").all(),
+  env.DB.prepare("SELECT p.id,p.code AS pop_code,p.name,p.status,b.name AS branch_name FROM demo_pops p JOIN demo_branches b ON b.id=p.branch_id ORDER BY p.name").all(),
+  env.DB.prepare("SELECT a.id,a.name AS account_name,a.account_type,a.branch_id,a.pop_id,b.name AS branch_name,p.name AS pop_name,COALESCE((SELECT SUM(CASE WHEN l.direction='in' THEN l.amount ELSE -l.amount END) FROM demo_finance_ledger_entries l WHERE l.account_id=a.id),0) AS balance FROM demo_finance_accounts a JOIN demo_branches b ON b.id=a.branch_id LEFT JOIN demo_pops p ON p.id=a.pop_id ORDER BY a.name").all(),
+  env.DB.prepare("SELECT l.id,l.direction,l.amount,l.reference AS reference_id,l.description,l.created_at,a.name AS account_name FROM demo_finance_ledger_entries l JOIN demo_finance_accounts a ON a.id=l.account_id ORDER BY l.id DESC LIMIT 100").all(),
+  env.DB.prepare("SELECT o.*,b.name AS branch_name,p.name AS pop_name FROM demo_branch_pop_operations o JOIN demo_branches b ON b.id=o.branch_id LEFT JOIN demo_pops p ON p.id=o.pop_id ORDER BY o.id DESC").all<Row>()
  ]);
  return {installed:true,branches:branches.results,pops:pops.results,accounts:accounts.results,ledger:ledger.results,operations:operations.results};
 }
