@@ -8,7 +8,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
     return Response.json({success:false,error:"Administrator permission required"},{status:403});
   }
   const {results:roles}=await env.DB.prepare(
-    "SELECT id,role_key,role_name,description FROM roles WHERE role_key <> 'super_admin' ORDER BY role_name"
+    "SELECT id,role_key,role_name,description FROM roles WHERE role_key NOT IN ('admin','super_admin') ORDER BY role_name"
   ).all();
   const {results:staff}=await env.DB.prepare(
     "SELECT s.id,s.name,s.email,s.role,s.is_active,r.role_key,r.role_name "+
@@ -35,7 +35,7 @@ export async function action({context,request}:ActionFunctionArgs) {
   const staffId=Number(input.staff_id);
   const roleKey=typeof input.role_key==="string"?input.role_key.trim():"";
   if(!Number.isSafeInteger(staffId)||staffId<=0||!roleKey) return Response.json({success:false,error:"Valid staff_id and role_key are required"},{status:400});
-  if(roleKey==="super_admin") return Response.json({success:false,error:"Super Admin assignment requires a protected break-glass process"},{status:403});
+  if(roleKey==="super_admin" || roleKey==="admin") return Response.json({success:false,error:"Built-in administrator roles cannot be assigned through staff role mapping"},{status:403});
   const target=await env.DB.prepare("SELECT id,role FROM staff WHERE id=? AND is_active=1").bind(staffId).first<{id:number;role:string}>();
   if(!target) return Response.json({success:false,error:"Active staff member not found"},{status:404});
   if(target.role==="admin" || target.role==="super_admin") return Response.json({success:false,error:"Built-in administrator access cannot be downgraded here"},{status:409});
