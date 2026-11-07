@@ -87,7 +87,7 @@ const navGroups = [
       {to:"/pop/notice",label:"POP Notice"}
     ] },
     { to: "/modules/events", label: "Events & Holidays", icon: "▦" },
-    { to: "/modules/tickets", label: "Support & Ticketing", icon: "✉" },
+    { to: "/support", label: "Support & Ticketing", icon: "✉" },
     { to: "/modules/tasks", label: "Task Management", icon: "☷" },
     { to: "/modules/bandwidth-buy", label: "Bandwidth Buy", icon: "⇅" },
     { to: "/modules/bandwidth-sale", label: "Bandwidth Sale", icon: "⇧" },
