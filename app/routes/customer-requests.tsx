@@ -19,7 +19,7 @@ export async function action({context,request}:ActionFunctionArgs) {
  const type=String(f.get("request_type")||"new_connection");
  const raw=String(f.get("requested_package_id")||"");
  const packageId=raw?Number(raw):null;
- if(!name||!/^\\+?[0-9][0-9\\s-]{5,24}$/.test(phone)) return {error:"নাম ও সঠিক ফোন নম্বর দিন।"};
+ if(!name||!/^\+?[0-9][0-9\s-]{5,24}$/.test(phone)) return {error:"নাম ও সঠিক ফোন নম্বর দিন।"};
  if(!["new_connection","change_package","relocation","disconnection","other"].includes(type)) return {error:"Request type সঠিক নয়।"};
  const env=context.cloudflare.env as Env;
  if(packageId!==null) {
