@@ -86,6 +86,50 @@ async function decryptRouterPassword(value:string,secret?:string):Promise<string
   const plain=await crypto.subtle.decrypt({name:"AES-GCM",iv:fromHex(parts[1]),additionalData:new TextEncoder().encode("jupiterbd:mikrotik-api-credential:v1")},key,fromHex(parts[2]));
   return new TextDecoder().decode(plain);
 }
+async function verifyActivePppoeSession(env:Env,username:string):Promise<{verified:boolean;routerId:number|null;routerName:string|null}>{
+  const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
+  const configured=await env.DB.prepare("SELECT id,name,host,port,username,password_ciphertext,timeout_seconds FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY id").all<any>();
+  if(!configured.results?.length)return {verified:false,routerId:null,routerName:null};
+  const matches:{id:number;name:string}[]=[];
+  for(const router of configured.results){
+    try{
+      const password=await decryptRouterPassword(router.password_ciphertext,secret);
+      const socket=connect({hostname:router.host,port:Number(router.port)},{secureTransport:"on",allowHalfOpen:false});
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      try{
+        const work=async()=>{
+          const reader=new RouterSentenceReader(socket.readable.getReader());const writer=socket.writable.getWriter();
+          await routerCommand(writer,reader,["/login","=name="+router.username,"=password="+password]);
+          const rows=await routerCommand(writer,reader,["/ppp/active/print","?name="+username]);
+          return rows.some(row=>String(row.name||"").trim().toLowerCase()===username.toLowerCase());
+        };
+        const active=await Promise.race([work(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Router session check timed out.")),Math.max(5,Math.min(15,Number(router.timeout_seconds)||10))*1000);})]);
+        if(active)matches.push({id:Number(router.id),name:String(router.name)});
+      }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
+    }catch{/* An unreachable router cannot establish customer identity. */}
+  }
+  return matches.length===1?{verified:true,routerId:matches[0].id,routerName:matches[0].name}:{verified:false,routerId:null,routerName:null};
+}
+async function handleClientLocationUpdate(request:Request,env:Env):Promise<Response>{
+  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
+  if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
+  const client=await getClientSession(env as AuthEnv,request);
+  if(!client)return Response.json({success:false,error:"Client authentication required."},{status:401});
+  let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid request body."},{status:400});}
+  const latitude=Number(body?.latitude),longitude=Number(body?.longitude),accuracy=Number(body?.accuracy);
+  if(!Number.isFinite(latitude)||latitude < -90||latitude > 90||!Number.isFinite(longitude)||longitude < -180||longitude > 180)
+    return Response.json({success:false,error:"Valid location coordinates are required."},{status:400});
+  if(!Number.isFinite(accuracy)||accuracy<0||accuracy>100)return Response.json({success:false,error:"Location accuracy must be 100 metres or better."},{status:400});
+  const customer=await env.DB.prepare("SELECT id,username FROM customers WHERE id=? AND status='active'").bind(client.customerId).first<{id:number;username:string|null}>();
+  const pppoe=String(customer?.username||"").trim();
+  if(!customer||!pppoe)return Response.json({success:false,error:"Your PPPoE Username is not configured. Contact support."},{status:409});
+  const verification=await verifyActivePppoeSession(env,pppoe);
+  if(!verification.verified)return Response.json({success:false,error:"Your own PPPoE connection could not be verified from a live MikroTik Active Session. Location was not saved."},{status:403});
+  await env.DB.prepare("INSERT INTO customer_locations (customer_id,latitude,longitude,updated_at) VALUES (?,?,?,datetime('now')) ON CONFLICT(customer_id) DO UPDATE SET latitude=excluded.latitude,longitude=excluded.longitude,updated_at=datetime('now')").bind(client.customerId,latitude,longitude).run();
+  await env.DB.prepare("INSERT INTO system_logs (level,category,message,entity_type,entity_id) VALUES ('info','security','Customer location updated after verified active PPPoE session','customer',?)").bind(client.customerId).run();
+  return Response.json({success:true,message:"Location updated after PPPoE verification.",verified_pppoe:true},{headers:{"Cache-Control":"no-store"}});
+}
+
 async function routerPing(host:string,port:number,username:string,password:string,timeoutSeconds:number,target:string):Promise<{online:boolean;latency_ms:number|null;packet_loss:number|null;sent:number;received:number;raw:string}>{
   const socket=connect({hostname:host,port},{secureTransport:"on",allowHalfOpen:false});let timer:ReturnType<typeof setTimeout>|undefined;
   try{
@@ -359,6 +403,7 @@ export default {
       if(!hasPermission(staffSession,"network.manage"))return securityHeaders(Response.json({success:false,error:"Network management permission required."},{status:403}));
       return securityHeaders(await handleNetworkIngestCredentials(request,env,staffSession.staffId));
     }
+    if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
     if (path === "/api/mikrotik/routers") return securityHeaders(await handleMikrotikRouters(request, env));
     if (path === "/api/network-monitoring") return securityHeaders(await handleNetworkMonitoring(request, env));
 
