@@ -23,6 +23,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/staff-permissions") return "roles.manage";
   if (path === "/payments/approvals" || path === "/api/payments/approvals") return "payments.approve";
   if (path === "/payments/transfers") return "payments.view";
+  if (path === "/payments/reassignments") return "payments.transfer.request";
   if (path === "/finance-controls") return "dashboard.view";
   if (path === "/api/payment-transfers" || path === "/api/payment-reassignments") return method === "GET" || method === "HEAD" ? "payments.view" : "payments.transfer.request";
   if (path === "/api/payment-reassignment-approvals") return "payments.transfer.approve";
