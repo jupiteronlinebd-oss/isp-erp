@@ -140,7 +140,7 @@ export default function App() {
       window.clearTimeout(idleTimer);
       idleTimer = window.setTimeout(() => { void expire(); }, 5 * 60 * 1000);
     };
-    const events = ["pointerdown", "keydown", "touchstart", "scroll", "mousemove"];
+    const events: Array<keyof WindowEventMap> = ["pointerdown", "keydown", "touchstart", "scroll", "mousemove"];
     events.forEach(event => window.addEventListener(event, resetIdle, { passive: true }));
     resetIdle();
     const heartbeat = window.setInterval(async () => {
