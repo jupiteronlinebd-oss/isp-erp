@@ -165,3 +165,17 @@ WHEN NEW.payment_status IN ('completed','rejected')
 BEGIN
   SELECT RAISE(ABORT, 'Payment receiver cannot approve or reject their own payment');
 END;
+
+-- Do not allow approvals to push an invoice beyond its amount, including concurrent approvals.
+CREATE TRIGGER IF NOT EXISTS trg_payment_approval_not_over_invoice
+BEFORE UPDATE OF payment_status ON payments
+WHEN NEW.payment_status='completed'
+ AND OLD.payment_status<>'completed'
+ AND (
+   COALESCE((SELECT SUM(amount) FROM payments
+     WHERE invoice_id=NEW.invoice_id AND payment_status='completed' AND id<>NEW.id),0)
+   + NEW.amount
+ ) > COALESCE((SELECT amount FROM invoices WHERE id=NEW.invoice_id),0) + 0.00001
+BEGIN
+  SELECT RAISE(ABORT, 'Approved payments cannot exceed invoice amount');
+END;
