@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 
@@ -46,7 +47,8 @@ type Payload = {
 export async function loader() { return null; }
 
 export default function NetworkPage() {
-  const [data, setData] = useState<Payload | null>(null);
+    const { t } = useUiLanguage();
+const [data, setData] = useState<Payload | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [monitoring, setMonitoring] = useState<any>(null);
@@ -144,19 +146,19 @@ export default function NetworkPage() {
     <style>{`.nt-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}.nt-stat{background:#fff;border:1px solid #e5eaf2;border-radius:12px;padding:15px}.nt-flow{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;padding:20px 8px}.nt-node{min-width:130px;text-align:center;border:1px solid #dce5f1;border-radius:12px;padding:14px;background:#f8faff}.nt-arrow{font-size:22px;color:#8090a8}.nt-olt{border:1px solid #dce5f1;border-radius:13px;padding:15px;margin-top:14px;background:#fff}.nt-pon{background:#f7f9fd;border:1px solid #e5eaf2;border-radius:10px;padding:12px;margin-top:10px}.nt-splitter{background:#fff;border:1px dashed #cbd5e1;border-radius:9px;padding:10px;margin:10px 0 0 12px}.nt-customer{display:inline-flex;gap:6px;align-items:center;background:#fff;border:1px solid #e5eaf2;border-radius:20px;padding:6px 9px;margin:5px 5px 0 0;font-size:12px}.nt-dot{width:8px;height:8px;border-radius:50%;display:inline-block}@media(max-width:760px){.nt-grid{grid-template-columns:repeat(2,minmax(0,1fr)}}@media(max-width:600px){.nt-flow{gap:6px}.nt-node{min-width:100px;padding:10px;font-size:12px}.nt-arrow{font-size:16px}}`}</style>
 
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-      <div><h1 style={{ fontSize: 25, margin: "0 0 5px" }}>Network Diagram</h1><p style={{ margin: 0, color: "#78869d" }}>OLT → PON → Splitter → ONU → Customer topology</p></div>
-      <a href="/network/ip-management" style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9, textDecoration: "none", color: "#1d4ed8", fontWeight: 650 }}>IP Management</a>
+      <div><h1 style={{ fontSize: 25, margin: "0 0 5px" }}>{t("Network Diagram")}</h1><p style={{ margin: 0, color: "#78869d" }}>OLT → PON → Splitter → ONU → Customer topology</p></div>
+      <a href="/network/ip-management" style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9, textDecoration: "none", color: "#1d4ed8", fontWeight: 650 }}>{t("IP Management")}</a>
       <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ Refresh</button>
     </div>
 
     <section style={{ ...card, marginTop: 16 }}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
     <section style={{ ...card, marginTop: 16 }}>
-      <h2 style={{fontSize:18,margin:"0 0 5px"}}>Cloudflare HTTPS Telemetry Setup</h2>
+      <h2 style={{fontSize:18,margin:"0 0 5px"}}>{t("Cloudflare HTTPS Telemetry Setup")}</h2>
       <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>CGNAT/Private IP friendly: Router নিজে HTTPS দিয়ে Cloudflare-এ heartbeat ও device status পাঠাবে। কোনো inbound UDP বা public router port দরকার নেই।</p>
       <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
         <input value={ingestRouterName} onChange={e=>setIngestRouterName(e.target.value)} placeholder="Router name (e.g. Core-MT-01)" style={{flex:"1 1 220px",minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8}}/>
-        <button disabled={ingestBusy||!ingestRouterName.trim()} onClick={addIngestRouter} style={{padding:"10px 14px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff",fontWeight:650}}>Add CGNAT Router</button>
+        <button disabled={ingestBusy||!ingestRouterName.trim()} onClick={addIngestRouter} style={{padding:"10px 14px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff",fontWeight:650}}>{t("Add CGNAT Router")}</button>
       </div>
       <label style={{fontSize:12,fontWeight:650}}>MikroTik Router
         <select value={ingestRouter} onChange={e=>setIngestRouter(e.target.value)} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
@@ -189,13 +191,13 @@ export default function NetworkPage() {
       <button disabled={ingestBusy||!ingestRouter} onClick={issueIngestToken} style={{marginTop:12,padding:"10px 14px",border:0,borderRadius:8,background:"#1d4ed8",color:"#fff",fontWeight:650,opacity:(ingestBusy||!ingestRouter)?0.55:1}}>{ingestBusy?"Token তৈরি হচ্ছে…":"Generate / Rotate Router Token"}</button>
       {ingestMessage ? <p role="status" style={{fontSize:12,color:ingestToken?"#15803d":"#b45309"}}>{ingestMessage}</p> : null}
       {ingestToken ? <div style={{marginTop:8,padding:10,border:"1px solid #f0d28a",borderRadius:8,background:"#fffbeb"}}>
-        <strong style={{fontSize:12}}>One-time Router Token</strong><code style={{display:"block",overflowWrap:"anywhere",fontSize:11,margin:"7px 0"}}>{ingestToken}</code>
-        <button onClick={()=>navigator.clipboard.writeText(ingestToken)} style={{padding:"7px 10px",border:"1px solid #d6b96d",borderRadius:7,background:"#fff"}}>Copy Token</button>
+        <strong style={{fontSize:12}}>{t("One-time Router Token")}</strong><code style={{display:"block",overflowWrap:"anywhere",fontSize:11,margin:"7px 0"}}>{ingestToken}</code>
+        <button onClick={()=>navigator.clipboard.writeText(ingestToken)} style={{padding:"7px 10px",border:"1px solid #d6b96d",borderRadius:7,background:"#fff"}}>{t("Copy Token")}</button>
       </div> : null}
       <p style={{fontSize:11,color:"#8792a6",marginBottom:0}}>Token D1-তে plaintext হিসেবে রাখা হয় না। Token rotate করলে আগের token সঙ্গে সঙ্গে অকার্যকর হবে।</p>
     </section>
 
-        <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>Router-originated Live Ping</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>ICMP probe runs from your connected MikroTik router · refreshes every 30 seconds</p></div>
+        <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("Router-originated Live Ping")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>ICMP probe runs from your connected MikroTik router · refreshes every 30 seconds</p></div>
         <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?"● LIVE ROUTER PROBES":"● NOT CONNECTED"}</span>
       </div>
       {monitorError ? <p role="alert" style={{color:"#c24141",fontSize:13}}>{monitorError}</p> : null}
@@ -220,7 +222,7 @@ export default function NetworkPage() {
     </div>
 
     <section style={card}>
-      <h2 style={{ fontSize: 16, margin: "0 0 8px" }}>Logical Network Flow</h2>
+      <h2 style={{ fontSize: 16, margin: "0 0 8px" }}>{t("Logical Network Flow")}</h2>
       <div className="nt-flow">
         {["Internet / Upstream", "Core MikroTik", "OLT", "PON", "Splitter", "ONU", "Customer"].map((x, i) => (
           <span key={x} style={{ display: "contents" }}>
@@ -233,8 +235,8 @@ export default function NetworkPage() {
     </section>
 
     <section style={{ marginTop: 16 }}>
-      <h2 style={{ fontSize: 17 }}>Registered OLT Topology</h2>
-      {loading ? <p>Network data loading...</p> : error ? <p style={{ color: "#c24141" }}>{error}</p>
+      <h2 style={{ fontSize: 17 }}>{t("Registered OLT Topology")}</h2>
+      {loading ? <p>{t("Network data loading...")}</p> : error ? <p style={{ color: "#c24141" }}>{error}</p>
         : !data?.topology.length ? <div style={card}><strong>এখনো কোনো OLT নিবন্ধিত নেই</strong><p style={{ color: "#78869d", fontSize: 13 }}>OLT যোগ করলে তার PON port, splitter এবং customer mapping এখানে দেখা যাবে। বাস্তব ডিভাইস সংযোগ ছাড়া live status দেখানো হবে না।</p></div>
         : data.topology.map((olt) => <article className="nt-olt" key={olt.id}>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
@@ -256,9 +258,9 @@ export default function NetworkPage() {
                   {output.ont_serial ? " · " + output.ont_serial : ""}
                   {" · " + (output.status || output.ont_status || "Unknown")}
                 </span>
-              ))}</div> : <p style={{ fontSize: 12, color: "#8792a6", margin: "7px 0 0" }}>No customer mapped to splitter outputs.</p>}
+              ))}</div> : <p style={{ fontSize: 12, color: "#8792a6", margin: "7px 0 0" }}>{t("No customer mapped to splitter outputs.")}</p>}
             </div>) : null}
-            {pon.direct_customers?.length ? <div style={{ marginTop: 8 }}><div style={{ fontSize: 12, color: "#78869d" }}>Direct PON mappings</div>{pon.direct_customers.map((c) => customerPill(c, "direct-" + c.id))}</div> : null}
+            {pon.direct_customers?.length ? <div style={{ marginTop: 8 }}><div style={{ fontSize: 12, color: "#78869d" }}>{t("Direct PON mappings")}</div>{pon.direct_customers.map((c) => customerPill(c, "direct-" + c.id))}</div> : null}
             {!pon.splitters?.length && !pon.direct_customers?.length ? <p style={{ fontSize: 12, color: "#8792a6", margin: "8px 0 0" }}>এই PON-এ কোনো splitter বা customer mapping নেই।</p> : null}
           </div>) : <p style={{ fontSize: 12, color: "#8792a6" }}>PON port এখনো যোগ করা হয়নি।</p>}
         </article>)}
