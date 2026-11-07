@@ -6,11 +6,11 @@ function json(data: unknown, status = 200) {
 }
 function validIpv4(value: string): boolean {
   const parts = value.split(".");
-  return parts.length === 4 && parts.every(part => /^\\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255);
+  return parts.length === 4 && parts.every(part => /^\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255);
 }
 function validCidr(value: string): boolean {
   const parts = value.trim().split("/");
-  return parts.length === 2 && validIpv4(parts[0]) && /^\\d{1,2}$/.test(parts[1]) && Number(parts[1]) >= 0 && Number(parts[1]) <= 32;
+  return parts.length === 2 && validIpv4(parts[0]) && /^\d{1,2}$/.test(parts[1]) && Number(parts[1]) >= 0 && Number(parts[1]) <= 32;
 }
 function clean(value: unknown, max = 120): string | null {
   return typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null;
