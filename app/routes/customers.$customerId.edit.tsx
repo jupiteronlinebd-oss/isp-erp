@@ -128,6 +128,7 @@ function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
   const [latitude, setLatitude] = useState(initialLatitude == null ? "" : String(initialLatitude));
   const [longitude, setLongitude] = useState(initialLongitude == null ? "" : String(initialLongitude));
   const [status, setStatus] = useState("ম্যাপে গ্রাহকের অবস্থানে ক্লিক করে Pin বসান");
+  const [gpsPromptOpen, setGpsPromptOpen] = useState(false);
   useEffect(() => {
     let cancelled = false;
     const w = window as any;
@@ -162,39 +163,13 @@ function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
         if (hasLocation) placePin(Number(latitude), Number(longitude));
         (map as any).__placePin = placePin;
         setTimeout(() => map.invalidateSize(), 100);
-        // Best-effort automatic centering: previously granted browser permission
-        // locates the map immediately; otherwise the browser may ask the user.
-        // The blue dot is only a location hint. A map click places the saved pin.
-        if (window.isSecureContext && navigator.geolocation) {
-          setStatus("আপনার বর্তমান অবস্থান খোঁজা হচ্ছে… Browser permission চাইলে Allow দিন।");
-          navigator.geolocation.getCurrentPosition(pos => {
-            if (cancelled || !mapRef.current) return;
-            const lat=pos.coords.latitude, lng=pos.coords.longitude;
-            map.setView([lat,lng],18);
-            if (!(map as any).__currentLocationMarker) {
-              (map as any).__currentLocationMarker = w.L.circleMarker([lat,lng], {
-                radius:8, color:"#ffffff", weight:3, fillColor:"#2563eb", fillOpacity:1
-              }).addTo(map).bindTooltip("আপনার বর্তমান অবস্থান");
-            } else {
-              (map as any).__currentLocationMarker.setLatLng([lat,lng]);
-            }
-            setStatus("আপনার বর্তমান অবস্থান দেখানো হয়েছে। সঠিক জায়গায় Map-এ ক্লিক করে Customer Pin বসান।");
-          }, error => {
-            if (cancelled) return;
-            if (error.code === 1) setStatus("Browser Location permission বন্ধ আছে। Site Settings → Location → Allow করুন। তারপর GPS বাটন চাপুন; অথবা Map-এ ক্লিক করে Pin বসান।");
-            else if (error.code === 2) setStatus("বর্তমান অবস্থান পাওয়া যায়নি। ফোনের GPS চালু করুন, অথবা Map-এ ক্লিক করে Pin বসান।");
-            else if (error.code === 3) setStatus("GPS পেতে সময় শেষ হয়েছে। GPS বাটন চাপুন অথবা Map-এ ক্লিক করে Pin বসান।");
-            else setStatus("বর্তমান অবস্থান পাওয়া যায়নি। GPS বাটন বা Map-এ ক্লিক করে Pin বসান।");
-          }, {enableHighAccuracy:true,timeout:20000,maximumAge:60000});
-        } else if (!window.isSecureContext) {
-          setStatus("GPS-এর জন্য HTTPS প্রয়োজন। Map-এ ক্লিক করে Pin বসাতে পারবেন।");
-        }
+
       } catch { if (!cancelled) setStatus("ম্যাপ লোড হয়নি। ইন্টারনেট সংযোগ পরীক্ষা করুন।"); }
     };
     loadMap();
     return () => { cancelled = true; if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; markerRef.current = null; } };
   }, []);
-  const useMyLocation = () => {
+  const requestGps = () => {
     if (!window.isSecureContext) {
       setStatus("GPS ব্যবহারের জন্য HTTPS প্রয়োজন। নিরাপদ https:// ঠিকানা দিয়ে পেজটি খুলুন।");
       return;
@@ -221,12 +196,29 @@ function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
       }
     }, {enableHighAccuracy:true,timeout:20000,maximumAge:0});
   };
+  const useMyLocation = () => setGpsPromptOpen(true);
   return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
       <strong style={{fontSize:12,color:"#334155"}}>Customer Real Location Map</strong>
       <button type="button" onClick={useMyLocation} style={{border:"1px solid #cbd5e1",borderRadius:8,padding:"8px 12px",background:"#fff",color:"#21465e",fontSize:12}}>◎ Allow Browser Location / Use GPS</button>
     </div>
     <div ref={mapElement} style={{height:320,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
+    {gpsPromptOpen && <div role="presentation" onClick={() => setGpsPromptOpen(false)} style={{position:"fixed",inset:0,zIndex:2000,background:"rgba(15,23,42,.62)",display:"flex",alignItems:"center",justifyContent:"center",padding:18}}>
+      <section role="dialog" aria-modal="true" aria-labelledby="gps-permission-title" onClick={e => e.stopPropagation()} style={{width:"100%",maxWidth:420,background:"#fff",borderRadius:16,padding:20,boxShadow:"0 20px 60px rgba(0,0,0,.25)",color:"#243448"}}>
+        <div style={{fontSize:28,textAlign:"center",marginBottom:8}}>📍</div>
+        <h3 id="gps-permission-title" style={{fontSize:18,textAlign:"center",margin:"0 0 10px"}}>বর্তমান অবস্থান ব্যবহারের অনুমতি</h3>
+        <p style={{fontSize:13,lineHeight:1.6,color:"#475569",margin:"0 0 12px"}}>আপনার ফোনের বর্তমান অবস্থান ম্যাপে দেখাতে Browser Location permission প্রয়োজন। পরের ধাপে ব্রাউজার নিজে Allow/Block চাইবে।</p>
+        <div style={{background:"#f1f5f9",borderRadius:10,padding:12,fontSize:12,lineHeight:1.7,color:"#334155",marginBottom:16}}>
+          <div>🔒 GPS ব্যবহারের জন্য ওয়েবসাইটটি <strong>HTTPS</strong> হতে হবে।</div>
+          <div>📡 ফোনের <strong>Location/GPS চালু</strong> থাকতে হবে।</div>
+          <div>🌐 Browser এবং Android Chrome-এর <strong>Location permission Allow</strong> করতে হবে।</div>
+        </div>
+        <div style={{display:"flex",gap:9}}>
+          <button type="button" onClick={() => setGpsPromptOpen(false)} style={{flex:1,padding:"11px 10px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#334155",fontWeight:600}}>এখন নয়</button>
+          <button type="button" onClick={() => { setGpsPromptOpen(false); requestGps(); }} style={{flex:1,padding:"11px 10px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontWeight:700}}>Allow & Continue</button>
+        </div>
+      </section>
+    </div>}
     <div style={{fontSize:12,color:"#475569"}}>{status}{latitude && longitude ? " · "+latitude+", "+longitude : ""}</div>
     <input type="hidden" name="latitude" value={latitude}/>
     <input type="hidden" name="longitude" value={longitude}/>
