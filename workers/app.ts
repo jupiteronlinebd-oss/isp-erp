@@ -188,9 +188,24 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
   if(!credential)return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
   const suppliedHash=await ingestTokenHash(match[1]);
   if(!ingestSafeEqual(suppliedHash,credential.token_hash))return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
+  const contentType=request.headers.get("Content-Type")||"";
+  if(contentType.split(";")[0].trim().toLowerCase()!=="application/json")return Response.json({success:false,error:"Content-Type must be application/json."},{status:415});
   const declaredLength=Number(request.headers.get("Content-Length")||0);
   if(declaredLength>8192)return Response.json({success:false,error:"Payload too large."},{status:413});
-  const raw=await request.text();if(raw.length>8192)return Response.json({success:false,error:"Payload too large."},{status:413});
+  if(!request.body)return Response.json({success:false,error:"Request body is required."},{status:400});
+  const reader=request.body.getReader();
+  const chunks:Uint8Array[]=[];let totalBytes=0;
+  try{
+    while(true){
+      const part=await reader.read();if(part.done)break;
+      totalBytes+=part.value.byteLength;
+      if(totalBytes>8192){await reader.cancel();return Response.json({success:false,error:"Payload too large."},{status:413});}
+      chunks.push(part.value);
+    }
+  }catch{return Response.json({success:false,error:"Unable to read request body."},{status:400});}
+  const bytes=new Uint8Array(totalBytes);let offset=0;
+  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+  let raw:string;try{raw=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{return Response.json({success:false,error:"Request body must be valid UTF-8."},{status:400});}
   let body:any;try{body=JSON.parse(raw);}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
   const eventId=typeof body?.event_id==="string"?body.event_id.trim():"";
   const eventType=String(body?.event_type||"");
