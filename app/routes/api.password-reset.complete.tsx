@@ -12,6 +12,11 @@ export async function action({request,context}:ActionFunctionArgs){
   const phone=typeof body?.identity==="string"?body.identity.trim().slice(0,30):"";
   const otp=typeof body?.otp==="string"?body.otp.trim():"";
   if(!/^\+?[0-9]{8,16}$/.test(phone)||!/^\d{6}$/.test(otp))return Response.json({success:false,error:"Enter the registered mobile number and six-digit OTP."},{status:400});
+  const ip=request.headers.get("CF-Connecting-IP")||"unknown";
+  const attemptKey="auth:otp-complete:"+await digestHex(ip+"|"+phone);
+  const attempts=Number(await env.CACHE.get(attemptKey)||0);
+  if(attempts>=5)return Response.json({success:false,error:"Too many OTP attempts. Request a new code later."},{status:429,headers:{"Retry-After":"300","Cache-Control":"no-store"}});
+  await env.CACHE.put(attemptKey,String(attempts+1),{expirationTtl:300});
   const staff=await env.DB.prepare("SELECT id FROM staff WHERE phone=? AND is_active=1 LIMIT 1").bind(phone).first<{id:number}>();
   if(!staff)return Response.json({success:false,error:"The OTP is invalid or expired."},{status:400});
   const otpHash=await digestHex("mobile-reset|"+staff.id+"|"+otp);
