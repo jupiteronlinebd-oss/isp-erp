@@ -139,7 +139,7 @@ export default function CustomersPage() {
             type="search"
             name="q"
             defaultValue={search}
-            placeholder="Search name, phone or email..."
+            placeholder="Search any customer detail: code, name, mobile, PPPoE, package, zone..."
           />
           <select name="status" defaultValue={status} aria-label="Filter customer status">\n            <option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="left">Left</option><option value="blocked">Blocked</option>\n          </select>\n          <button type="submit">Search</button>
           {search && (
@@ -187,10 +187,10 @@ export default function CustomersPage() {
                     <td>
                       <Link to={`/customers/${customer.id}`} style={{color:"#1d4ed8",fontWeight:700}}>{customer.name}</Link>
                       <div className="customer-muted">
-                        {customer.email || "No email"}
+                        {customer.client_code ? `Code: ${customer.client_code}` : "No Customer Code"} · {customer.email || "No email"}
                       </div>
                     </td>
-                    <td>{customer.phone}</td>
+                    <td>{customer.phone}<div className="customer-muted">{customer.username ? `PPPoE: ${customer.username}` : "No PPPoE username"}</div></td>
                     <td>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || "Not assigned"}</td>
                     <td>
                       {customer.package_name || "No package"}
