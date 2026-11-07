@@ -81,7 +81,7 @@ export default function CustomersPage() {
           border-radius:8px; padding:11px 20px;
           cursor:pointer;
         }
-        .customer-table-wrap { overflow-x:auto; }
+        .customer-table-wrap { overflow-x:auto; width:100%; } .customer-mobile-list{display:none}.customer-mobile-item{border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-top:10px;background:#fff}.customer-mobile-head{display:flex;justify-content:space-between;gap:10px;margin-bottom:8px}.customer-mobile-code{font-weight:800;color:#1e3a5f;font-size:14px}.customer-mobile-name{font-weight:700;color:#1d4ed8;font-size:14px}.customer-mobile-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:10px}.customer-mobile-grid small{display:block;color:#64748b;font-size:11px;margin-bottom:3px}.customer-mobile-grid strong{font-size:12px;overflow-wrap:anywhere}.customer-mobile-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px;padding-top:10px;border-top:1px solid #edf1f5}.customer-mobile-actions a{color:#1d4ed8;font-size:12px;font-weight:700}
         .customer-table {
           width:100%; border-collapse:collapse;
           min-width:750px; font-size:13px;
@@ -225,6 +225,23 @@ export default function CustomersPage() {
           </table>
         </div>
 
+        <div className="customer-mobile-list">
+          {data.length ? data.map((customer: any) => (
+            <article className="customer-mobile-item" key={`mobile-${customer.id}`}>
+              <div className="customer-mobile-head"><div><div className="customer-mobile-code">{customer.client_code || "—"}</div><Link className="customer-mobile-name" to={`/customers/${customer.id}`}>{customer.name}</Link></div><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{customer.status || "Unknown"}</span></div>
+              <div className="customer-muted">PPPoE: {customer.username || "—"} · ID #{customer.id}</div>
+              <div className="customer-mobile-grid">
+                <div><small>Mobile</small><strong>{customer.mobile_number || customer.phone || "—"}</strong></div>
+                <div><small>Package</small><strong>{customer.package_name || "No package"}</strong></div>
+                <div><small>Monthly Bill</small><strong>{money(customer.monthly_bill)}</strong></div>
+                <div><small>Balance Due</small><strong>{money(customer.balance)}</strong></div>
+                <div><small>Billing Status</small><strong>{customer.billing_status || "pending"}</strong></div>
+                <div><small>Zone / Sub Zone / Box</small><strong>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || "Not assigned"}</strong></div>
+              </div>
+              <div className="customer-mobile-actions"><Link to={`/customers/${customer.id}`}>View Profile</Link><Link to="/billing/list">Billing List</Link><Link to="/billing">Invoices</Link></div>
+            </article>
+          )) : <div className="customer-muted" style={{padding:18,textAlign:"center"}}>No customers found.</div>}
+        </div>
         <div className="customer-pagination">
           <div className="customer-muted">
             Showing {total === 0 ? 0 : (page - 1) * 20 + 1}
