@@ -83,6 +83,7 @@ const navGroups = [
     { to: "/modules/olts", label: "OLT Management", icon: "▣" },
     { to: "/network", label: "Network Diagram", icon: "⌘" },
     { to: "/modules/leave", label: "Leave Management", icon: "◷" },
+    { to: "/branches", label: "Branch Management", icon: "▥" },
     { to: "/pop/list", label: "POP", icon: "⌖", children: [
       {to:"/pop/package",label:"Package"},
       {to:"/pop/tariff-config",label:"Tariff Config"},
