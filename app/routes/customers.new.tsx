@@ -155,15 +155,14 @@ export default function NewCustomerPage() {
         <Field label="Customer Photo (JPG/PNG/WebP, max 5 MB)" name="customer_photo" type="file"/>
         <Field label="NID Photo (JPG/PNG/WebP, max 5 MB)" name="nid_photo" type="file"/>
       </Section>
-      <Section title="Contact Information" subtitle="Phone, address and contact details">\n        <CustomerMapPicker/>
-        <Field label="Map Latitude" name="latitude" type="number"/>
+      <Section title="Contact Information" subtitle="Phone, address and contact details">
+        <CustomerMapPicker/>
         <Field label="Mobile Number" name="mobile_number"/>
         <Field label="Phone Number" name="phone" required/>
         <Field label="District" name="district"/>
         <Field label="Upazila / Thana" name="upazila"/>
         <Field label="Road Number" name="road_number"/>
         <Field label="House Number" name="house_number"/>
-        <Field label="Map Longitude" name="longitude" type="number"/>
         <Field label="Email Address" name="email" type="email"/>
         <Field label="Facebook URL" name="facebook_url"/>
         <Field label="LinkedIn URL" name="linkedin_url"/>
