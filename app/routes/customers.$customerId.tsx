@@ -12,15 +12,16 @@ export async function loader({ context, params }: LoaderFunctionArgs) {
  LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone'
  LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE c.id=?`).bind(id).first<any>();
  if(!customer) throw new Response("Customer not found",{status:404});
- const [invoices,payments,tickets,usage,sessions,audit]=await Promise.all([
+ const [invoices,payments,tickets,usage,sessions,audit,messages]=await Promise.all([
  db.prepare("SELECT id,invoice_number,amount,status,issue_date,due_date,paid_date FROM invoices WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all(),
  db.prepare("SELECT id,invoice_id,amount,payment_method,transaction_id,payment_date FROM payments WHERE customer_id=? ORDER BY payment_date DESC,id DESC LIMIT 50").bind(id).all(),
  db.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all(),
  db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? ORDER BY date DESC LIMIT 30").bind(id).all(),
  db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? ORDER BY session_start DESC LIMIT 30").bind(id).all(),
- db.prepare("SELECT id,action,changes_json,created_at FROM customer_audit_logs WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 100").bind(id).all()
+ db.prepare("SELECT id,action,changes_json,created_at FROM customer_audit_logs WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 100").bind(id).all(),
+ db.prepare("SELECT n.id,n.channel,n.recipient,n.status,n.detail,n.created_at,i.invoice_number FROM invoice_notifications n JOIN invoices i ON i.id=n.invoice_id WHERE i.customer_id=? ORDER BY n.created_at DESC,n.id DESC LIMIT 100").bind(id).all()
  ]);
- return {customer,invoices:invoices.results,payments:payments.results,tickets:tickets.results,usage:usage.results,sessions:sessions.results,audit:audit.results};
+ return {customer,invoices:invoices.results,payments:payments.results,tickets:tickets.results,usage:usage.results,sessions:sessions.results,audit:audit.results,messages:messages.results};
 }
 const money=(v:any)=>"৳"+Number(v||0).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
@@ -31,9 +32,9 @@ const td:any={padding:10,borderBottom:"1px solid #edf1f5",fontSize:12,verticalAl
 function Info({items}:any){return <div className="cp-info">{items.map(([k,v]:any)=><div key={k}><small>{k}</small><b>{v==null||v===""?"—":String(v)}</b></div>)}</div>}
 function Table({headers,rows,empty}:any){return <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:600,borderCollapse:"collapse"}}><thead><tr>{headers.map((x:string)=><th key={x} style={th}>{x}</th>)}</tr></thead><tbody>{rows.length?rows.map((r:any)=><tr key={r.id}>{r.cells.map((v:any,i:number)=><td key={i} style={td}>{v??"—"}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",color:"#64748b"}}>{empty||"No records found."}</td></tr>}</tbody></table></div>}
 export default function CustomerProfile(){
- const {customer:c,invoices,payments,tickets,usage,sessions,audit}=useLoaderData<typeof loader>();
+ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages}=useLoaderData<typeof loader>();
  const [params,setParams]=useSearchParams();
- const tabs=[["service","Service Information"],["network","Network & Product"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["usage","Usage & Sessions"],["messages","Message History"],["logs","Remarks & Change Log"]];
+ const tabs=[["service","Service Information"],["network","Network & Product Information"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["remarks","Remarks History"],["messages","Message History"],["changelog","Customer Change Log"],["statuslog","Customer Enable/Disable Log"],["sales","Product & Service Sales Invoices"],["usage","Usage & Sessions"]];
  const active=params.get("tab")||"service";
  const title=tabs.find(([k])=>k===active)?.[1]||"Service Information";
  const setTab=(k:string)=>setParams(k==="service"?{}:{tab:k});
@@ -45,9 +46,33 @@ export default function CustomerProfile(){
  const usageRows=usage.map((u:any)=>({id:u.date,cells:[u.date,bytes(u.download_bytes),bytes(u.upload_bytes),bytes(u.total_bytes),u.peak_download_mbps,u.online_hours,u.ip_address]}));
  const sessionRows=sessions.map((s:any,i:number)=>({id:i,cells:[date(s.session_start),date(s.session_end),s.duration_sec,bytes(s.download_bytes),bytes(s.upload_bytes),s.ip_address,s.status]}));
  return <main className="customer-profile"><style>{`
- .customer-profile{max-width:1280px;margin:auto;color:#243448;min-width:0}.cp-layout{display:grid;grid-template-columns:225px minmax(0,1fr);gap:15px;align-items:start}.cp-side,.cp-main{background:white;border:1px solid #dfe5eb;border-radius:9px;overflow:hidden}.cp-cover{height:70px;background:#21465e}.cp-avatar{width:92px;height:92px;border-radius:50%;border:5px solid white;background:#e3e9ee;color:#21465e;display:grid;place-items:center;font-size:30px;font-weight:800;margin:-43px auto 10px;position:relative}.cp-name{text-align:center;font-size:18px;margin:0 8px 12px}.cp-summary{padding:0 13px 14px}.cp-summary div{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #edf1f5;font-size:11px}.cp-summary b{text-align:right;overflow-wrap:anywhere}.cp-actions{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:12px}.cp-actions a{background:#21465e;color:white;text-align:center;padding:9px 4px;border-radius:5px;font-size:10px;font-weight:700}.cp-tabs{display:flex;flex-wrap:wrap;gap:0 17px;padding:12px 15px 0;border-bottom:1px solid #e5eaf0}.cp-tabs a{font-size:11px;color:#64748b;padding:9px 0;border-bottom:2px solid transparent}.cp-tabs a.active{color:#21465e;border-color:#159cc1;font-weight:800}.cp-content{padding:15px}.cp-bar{background:#21465e;color:white;border-radius:7px;padding:9px 12px;font-size:12px;margin:0 0 12px}.cp-info{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid #edf1f5}.cp-info>div{display:flex;justify-content:space-between;gap:10px;padding:11px;background:#f6f8fa;border-bottom:1px solid white;font-size:11px}.cp-info>div:nth-child(4n+2),.cp-info>div:nth-child(4n+3){background:#e9eef2}.cp-info small{color:#536273}.cp-info b{text-align:right;overflow-wrap:anywhere;font-weight:600}.cp-muted{font-size:11px;color:#64748b;line-height:1.5}
- @media(max-width:760px){.cp-layout{grid-template-columns:1fr}.cp-side{display:grid;grid-template-columns:100px minmax(0,1fr);align-items:center}.cp-cover{display:none}.cp-avatar{width:72px;height:72px;margin:12px;font-size:24px}.cp-name{text-align:left;margin:0 0 8px}.cp-summary{padding:8px 12px}.cp-summary div{padding:5px 0}.cp-actions{grid-column:1/-1}.cp-content{padding:11px}.cp-tabs{gap:0 13px}}
- @media(max-width:420px){.cp-info{grid-template-columns:1fr}.cp-side{grid-template-columns:82px minmax(0,1fr)}.cp-avatar{width:60px;height:60px;margin:10px;font-size:20px}}
+ .customer-profile{max-width:1280px;margin:auto;color:#243448;min-width:0}.cp-layout{display:grid;grid-template-columns:225px minmax(0,1fr);gap:15px;align-items:start}.cp-side,.cp-main{background:white;border:1px solid #dfe5eb;border-radius:9px;overflow:hidden}.cp-cover{height:70px;background:#21465e}.cp-avatar{width:92px;height:92px;border-radius:50%;border:5px solid white;background:#e3e9ee;color:#21465e;display:grid;place-items:center;font-size:30px;font-weight:800;margin:-43px auto 10px;position:relative}.cp-name{text-align:center;font-size:18px;margin:0 8px 12px}.cp-summary{padding:0 13px 14px}.cp-summary div{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #edf1f5;font-size:11px}.cp-summary b{text-align:right;overflow-wrap:anywhere}.cp-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:12px}.cp-summary .cp-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;justify-content:stretch;align-items:stretch}.cp-actions a{background:#21465e;color:white;text-align:center;padding:10px 5px;border-radius:5px;font-size:11px;font-weight:700;min-width:0;overflow-wrap:anywhere}.cp-tabs{display:flex;flex-wrap:wrap;gap:0 17px;padding:12px 15px 0;border-bottom:1px solid #e5eaf0}.cp-tabs a{font-size:11px;color:#64748b;padding:9px 0;border-bottom:2px solid transparent}.cp-tabs a.active{color:#21465e;border-color:#159cc1;font-weight:800}.cp-content{padding:15px}.cp-bar{background:#21465e;color:white;border-radius:7px;padding:9px 12px;font-size:12px;margin:0 0 12px}.cp-info{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid #edf1f5}.cp-info>div{display:flex;justify-content:space-between;gap:10px;padding:11px;background:#f6f8fa;border-bottom:1px solid white;font-size:11px}.cp-info>div:nth-child(4n+2),.cp-info>div:nth-child(4n+3){background:#e9eef2}.cp-info small{color:#536273}.cp-info b{text-align:right;overflow-wrap:anywhere;font-weight:600}.cp-muted{font-size:11px;color:#64748b;line-height:1.5}
+ @media(max-width:1100px){
+  .customer-profile .cp-layout{grid-template-columns:minmax(0,1fr)!important;gap:12px}
+  .customer-profile .cp-side{display:block;width:100%;min-width:0}
+  .customer-profile .cp-cover{display:block;height:48px}
+  .customer-profile .cp-avatar{width:68px;height:68px;margin:-32px auto 8px;font-size:23px}
+  .customer-profile .cp-name{text-align:center;margin:0 8px 10px;font-size:17px}
+  .customer-profile .cp-summary{padding:0 12px 12px}
+  .customer-profile .cp-summary>div:not(.cp-actions){display:flex;justify-content:space-between;gap:12px}
+  .customer-profile .cp-actions{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:7px;width:100%;margin-top:12px}
+  .customer-profile .cp-actions a{display:flex;align-items:center;justify-content:center;min-height:42px;padding:8px 5px;font-size:11px;white-space:normal;overflow-wrap:anywhere}
+  .customer-profile .cp-main{width:100%;min-width:0}
+  .customer-profile .cp-tabs{display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;gap:0 18px;padding:8px 12px 0;white-space:nowrap;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
+  .customer-profile .cp-tabs a{flex:0 0 auto;white-space:nowrap;padding:11px 0}
+  .customer-profile .cp-content{padding:12px;min-width:0}
+  .customer-profile .cp-info{grid-template-columns:repeat(2,minmax(0,1fr))}
+ }
+ @media(max-width:600px){
+  .customer-profile .cp-info{grid-template-columns:minmax(0,1fr)}
+  .customer-profile .cp-info>div{min-width:0;gap:8px}
+  .customer-profile .cp-info small{max-width:48%;overflow-wrap:anywhere}
+  .customer-profile .cp-info b{max-width:52%;overflow-wrap:anywhere}
+  .customer-profile .cp-bar{font-size:12px}
+  .customer-profile .cp-content{padding:10px}
+  .customer-profile .cp-actions{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+ }
+ @media(min-width:1101px){.customer-profile .cp-layout{grid-template-columns:225px minmax(0,1fr)}}
  `}</style>
  <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",marginBottom:12}}><div><Link to="/customers" style={{fontSize:12,color:"#2563eb"}}>← Client List</Link><div className="cp-muted">Client &gt; Client List &gt; Profile</div></div><Link to={`/customers/${c.id}/edit`} style={{background:"#21465e",color:"#fff",padding:"9px 12px",borderRadius:6,fontSize:11,fontWeight:700}}>Edit Customer</Link></div>
  <div className="cp-layout"><aside className="cp-side"><div className="cp-cover"/><div className="cp-avatar">{String(c.name||"C").trim().split(/\\s+/).slice(0,2).map((x:string)=>x[0]).join("").toUpperCase()}</div><div><h1 className="cp-name">{c.name}</h1><div className="cp-summary"><div><span>Customer Code</span><b>{c.client_code||"—"}</b></div><div><span>Client ID / PPPoE</span><b>{c.username||"—"}</b></div><div><span>Billing Status</span><b>{c.billing_status||"—"}</b></div><div><span>Client Status</span><b>{c.status||"—"}</b></div><div><span>Creation Date</span><b>{date(c.created_at)}</b></div><div className="cp-actions"><a href={`tel:${encodeURIComponent(c.phone||"")}`}>Call</a><a href={`sms:${encodeURIComponent(c.phone||"")}`}>Send SMS</a><Link to="/billing">Invoice Management</Link><Link to="/billing/list">Billing List</Link><Link to="/support">Support Tickets</Link><Link to="/customers">Client List</Link></div></div></div></aside>
@@ -59,7 +84,10 @@ export default function CustomerProfile(){
  {active==="payments"&&section("Received Bill History",<Table headers={["Date","Amount","Method","Transaction ID","Invoice ID"]} rows={paymentRows}/>)}
  {active==="tickets"&&section("Complain History",<Table headers={["Ticket","Subject","Priority","Status","Created","Updated"]} rows={ticketRows}/>)}
  {active==="usage"&&<>{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration (sec)","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
- {active==="messages"&&section("Message History",<p className="cp-muted">SMS delivery history is not yet connected to a customer-specific message log. This section is reserved for the verified SMS log integration.</p>)}
- {active==="logs"&&section("Remarks & Customer Change Log",<><Table headers={["Date","Action","Changed Fields"]} rows={audit.map((a:any,i:number)=>({id:i,cells:[date(a.created_at),a.action,Object.entries(safeChanges(a.changes_json)).map(([k,v]:any)=>`${k}: ${v.from??"—"} → ${v.to??"—"}`).join("; ")]}))}/>{info([["Last Updated",date(c.updated_at)],["Created",date(c.created_at)],["Special Note",c.special_note]])}</>)}
+ {active==="remarks"&&section("Remarks History",<>{info([["Current Customer Remark",c.special_note||"No remark recorded"]])}<p className="cp-muted">Historical remarks are not stored in a dedicated customer-remarks table yet. This view does not invent historical entries.</p></>)}
+ {active==="messages"&&section("Message History",<Table headers={["Date","Channel","Recipient","Status","Invoice","Details"]} rows={messages.map((m:any)=>({id:m.id,cells:[date(m.created_at),m.channel,m.recipient,m.status,m.invoice_number,m.detail]}))} empty="No SMS or email delivery records found."/>) }
+ {active==="changelog"&&section("Customer Change Log",<Table headers={["Date","Action","Changed Fields"]} rows={audit.map((a:any)=>({id:a.id,cells:[date(a.created_at),a.action,Object.entries(safeChanges(a.changes_json)).map(([k,v]:any)=>`${k}: ${v.from??"—"} → ${v.to??"—"}`).join("; ")]}))}/>) }
+ {active==="statuslog"&&section("Customer Enable/Disable Log",<Table headers={["Date","Status Change"]} rows={audit.filter((a:any)=>{const changes=safeChanges(a.changes_json);return Object.keys(changes).some(k=>["status","billing_status"].includes(k));}).map((a:any)=>({id:a.id,cells:[date(a.created_at),Object.entries(safeChanges(a.changes_json)).filter(([k])=>["status","billing_status"].includes(k)).map(([k,v]:any)=>`${k}: ${v.from??"—"} → ${v.to??"—"}`).join("; ")]}))} empty="No customer enable/disable changes recorded."/>) }
+ {active==="sales"&&section("Product & Service Sales Invoices",<p className="cp-muted">A separate product/service sales invoice source is not yet available in the database. Billing invoices are shown in the Generated & Updated Bill/Invoices tab and are not duplicated here.</p>)}
  </div></section></div></main>;
 }
