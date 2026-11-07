@@ -9,7 +9,9 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;
  const db=env.DB;
  const session=await getStaffSession(env,request);
- const canApprove=!!session&&hasPermission(session,"payments.approve");
+ if(!session || !hasPermission(session,"payments.view")) throw new Response("Payment view permission required",{status:403});
+ const canApprove=hasPermission(session,"payments.approve");
+ const canCreate=hasPermission(session,"payments.create");
  const url=new URL(request.url);
  const page=Math.max(1,Number.parseInt(url.searchParams.get("page")||"1",10)||1);
  const period=["daily","monthly","yearly","custom"].includes(url.searchParams.get("period")||"")?(url.searchParams.get("period")||""):"custom";
@@ -62,7 +64,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  `).all();
  const {results:staff}=await db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300").all();
  const {results:zones}=await db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all();
- return {payments,invoices,staff,zones,summary,methodTotals,due,total,page:current,pages,from,to,period,periodValue,method,status,receivedBy,approvedBy,q,zone,canApprove};
+ return {payments,invoices,staff,zones,summary,methodTotals,due,total,page:current,pages,from,to,period,periodValue,method,status,receivedBy,approvedBy,q,zone,canApprove,canCreate};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
 const csvCell=(v:unknown)=>'"'+String(v??"").replace(/"/g,'""')+'"';
@@ -135,7 +137,7 @@ export default function DailyCollection(){
  {customerResults.map((customer:any)=><button type="button" className="customer-result" key={customer.id} onClick={()=>{setSelectedCustomer(customer);setInvoiceId("");setAmount("");}}><strong>{customer.name}</strong><span>Code: {customer.client_code||"—"} · ID: {customer.id} · Mobile: {customer.phone||"—"}</span><span>PPPoE: {customer.username||"—"} · Package: {customer.package_name||"—"} · Status: {customer.status||"—"}</span></button>)}
  {customerQuery.trim().length<2&&<p className="muted">Enter at least 2 characters to search.</p>}
  {selectedCustomer&&<div className="customer-selected"><b>Selected Customer: {selectedCustomer.name}</b><br/>Customer Code: {selectedCustomer.client_code||"—"} · ID: {selectedCustomer.id}<br/>Mobile: {selectedCustomer.phone||"—"} · PPPoE: {selectedCustomer.username||"—"}<br/>Package: {selectedCustomer.package_name||"—"} · Monthly Bill: {money(selectedCustomer.monthly_bill)}</div>}
- {selectedCustomer&&<><h3 style={{fontSize:15,margin:"16px 0 8px"}}>Payment Details</h3><form onSubmit={submit}><label>Customer *</label><button type="button" style={{width:"100%",background:"#fff",color:"#1d4ed8",border:"1px solid #1d4ed8",textAlign:"left"}} onClick={()=>{setCustomerQuery("");setCustomerModal(true);}}>⌕ {selectedCustomer?selectedCustomer.name+" · "+(selectedCustomer.client_code||"No Code"):"Search Customer Code / Name / Mobile"}</button>
+ {data.canCreate&&selectedCustomer&&<><h3 style={{fontSize:15,margin:"16px 0 8px"}}>Payment Details</h3><form onSubmit={submit}><label>Customer *</label><button type="button" style={{width:"100%",background:"#fff",color:"#1d4ed8",border:"1px solid #1d4ed8",textAlign:"left"}} onClick={()=>{setCustomerQuery("");setCustomerModal(true);}}>⌕ {selectedCustomer?selectedCustomer.name+" · "+(selectedCustomer.client_code||"No Code"):"Search Customer Code / Name / Mobile"}</button>
  {selectedCustomer&&<div className="customer-selected"><b>{selectedCustomer.name}</b><br/>Customer Code: {selectedCustomer.client_code||"—"} · ID: {selectedCustomer.id}<br/>Mobile: {selectedCustomer.phone||"—"} · PPPoE: {selectedCustomer.username||"—"}<br/>Package: {selectedCustomer.package_name||"—"} · Monthly Bill: {money(selectedCustomer.monthly_bill)}<button type="button" onClick={()=>{setSelectedCustomer(null);setInvoiceId("");setAmount("");}} style={{marginTop:8,padding:"6px 10px",fontSize:12}}>Change Customer</button></div>}
  <label>Invoice *</label><select required disabled={!selectedCustomer||customerInvoices.length===0} value={invoiceId} onChange={e=>{setInvoiceId(e.target.value);const inv=customerInvoices.find((x:any)=>String(x.id)===e.target.value);if(inv)setAmount(String(Math.max(0,Number(inv.amount)-Number(inv.received||0)).toFixed(2)));}}><option value="">{!selectedCustomer?"Select customer first":customerInvoices.length?"Select outstanding invoice":"No outstanding invoice for this customer"}</option>{customerInvoices.map((i:any)=><option key={i.id} value={i.id}>{i.invoice_number} · Due {money(Number(i.amount)-Number(i.received||0))}</option>)}</select>
  {selected&&<p className="muted">Customer: {selected.customer_name} · {selected.customer_phone}<br/>Customer Code: {selected.client_code||"—"} · PPPoE: {selected.username||"—"}<br/>Invoice total: {money(selected.amount)} · Already received: {money(selected.received)}</p>}
