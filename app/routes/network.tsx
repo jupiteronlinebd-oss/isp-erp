@@ -49,6 +49,8 @@ export default function NetworkPage() {
   const [data, setData] = useState<Payload | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [monitoring, setMonitoring] = useState<any>(null);
+  const [monitorError, setMonitorError] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -63,7 +65,7 @@ export default function NetworkPage() {
     return () => { active = false; };
   }, []);
 
-  const card: CSSProperties = { background: "#fff", border: "1px solid #e5eaf2", borderRadius: 14, padding: 16 };
+  useEffect(() => {\n    let active = true;\n    const poll = async () => { try { const r = await fetch("/api/network-monitoring", { headers: { Accept: "application/json" }, cache: "no-store" }); const j = await r.json(); if (!r.ok || !j.success) throw new Error(j.error || "Monitoring unavailable"); if (active) { setMonitoring(j); setMonitorError(""); } } catch (e) { if (active) setMonitorError(e instanceof Error ? e.message : "Monitoring unavailable"); } };\n    void poll(); const timer = window.setInterval(poll, 30000); return () => { active = false; window.clearInterval(timer); };\n  }, []);\n\n  const card: CSSProperties = { background: "#fff", border: "1px solid #e5eaf2", borderRadius: 14, padding: 16 };
   const statusColor = (s?: string) => {
     const v = (s || "unknown").toLowerCase();
     return v === "online" || v === "active" || v === "connected" ? "#15966b"
@@ -85,6 +87,23 @@ export default function NetworkPage() {
       <div><h1 style={{ fontSize: 25, margin: "0 0 5px" }}>Network Diagram</h1><p style={{ margin: 0, color: "#78869d" }}>OLT → PON → Splitter → ONU → Customer topology</p></div>
       <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ Refresh</button>
     </div>
+
+    <section style={{ ...card, marginTop: 16 }}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+        <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>Router-originated Live Ping</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>ICMP probe runs from your connected MikroTik router · refreshes every 30 seconds</p></div>
+        <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?"● LIVE ROUTER PROBES":"● NOT CONNECTED"}</span>
+      </div>
+      {monitorError ? <p role="alert" style={{color:"#c24141",fontSize:13}}>{monitorError}</p> : null}
+      {monitoring?.mode==="unconfigured" ? <p style={{fontSize:13,color:"#64748b",marginBottom:0}}>কোনো MikroTik Router API-SSL সংযুক্ত নেই। আগে MikroTik Server মডিউল থেকে Router connect করুন। Live data না থাকলে কোনো demo ping দেখানো হচ্ছে না।</p> : null}
+      {monitoring?.mode==="live" ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:10,marginTop:14}}>
+        {(monitoring.targets||[]).map((p:any,i:number)=><div key={p.source_router_id+"-"+p.address+"-"+i} style={{border:"1px solid #e5eaf2",borderRadius:11,padding:12,background:"#fbfdff"}}>
+          <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:13}}>{p.name}</strong><span style={{fontSize:11,fontWeight:700,color:p.online?"#15966b":"#dc5656"}}>{p.online?"ONLINE":"OFFLINE"}</span></div>
+          <div style={{fontSize:11,color:"#78869d",marginTop:4}}>{p.address} · via {p.source_router}</div>
+          <div style={{display:"flex",gap:12,flexWrap:"wrap",fontSize:12,marginTop:10}}><span><b>{p.latency_ms==null?"—":p.latency_ms+" ms"}</b> latency</span><span><b>{p.packet_loss==null?"—":p.packet_loss+"%"}</b> loss</span></div>
+        </div>)}
+      </div> : null}
+      {monitoring?.checked_at ? <p style={{fontSize:10,color:"#8792a6",margin:"12px 0 0"}}>Last checked: {new Date(monitoring.checked_at).toLocaleString()}</p> : null}
+    </section>
 
     <div className="nt-grid">
       {[
