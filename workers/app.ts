@@ -29,6 +29,8 @@ function requiredPermission(path: string, method: string): string | null {
     return "billing.view";
   }
   if (path === "/api/payments/approvals") return "payments.approve";
+  if (path === "/api/payment-transfers/approvals") return "payments.transfer.approve";
+  if (path === "/api/payment-transfers") return method === "GET" || method === "HEAD" ? "payments.view" : "payments.transfer.request";
   if (path === "/api/payments") {
     if (method === "GET" || method === "HEAD") return "payments.view";
     return "payments.create";
