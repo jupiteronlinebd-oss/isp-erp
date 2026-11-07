@@ -43,7 +43,7 @@ export async function loader({ context }: LoaderFunctionArgs) {
 
 const money=(v:unknown)=>"৳ "+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 export default function DashboardPage() {
-  const {stats,tickets,unpaid,monthly,finance,statuses,network,operations}=useLoaderData<typeof loader>();
+  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,statuses,network,operations}=useLoaderData<typeof loader>();
   const cards=[
     ["Total Client",stats.customers,"All registered customers","blue","♙"],
     ["Running Clients",stats.activeCustomers,"Active subscriptions","teal","✓"],
