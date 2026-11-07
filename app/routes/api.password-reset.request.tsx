@@ -12,6 +12,7 @@ export async function action({request,context}:ActionFunctionArgs){
  const identity=typeof body?.identity==="string"?body.identity.trim().slice(0,254):"";
  if(!identity) return Response.json({success:false,error:"Enter your email or mobile number."},{status:400});
  if(channel==="mobile"&&(!env.SMS_GATEWAY_URL||!env.SMS_GATEWAY_TOKEN)) return Response.json({success:false,error:"Mobile recovery will be enabled after the SMS Gateway is connected. Please use Email recovery for now."},{status:503,headers:{"Cache-Control":"no-store"}});
+ if(channel==="email"&&(!env.RESEND_API_KEY||!env.EMAIL_FROM)) return Response.json({success:false,error:"Email recovery is not configured yet. Please contact the system administrator."},{status:503,headers:{"Cache-Control":"no-store"}});
  const ip=request.headers.get("CF-Connecting-IP")||"unknown";
  const identityHash=await digestHex(channel+"|"+identity.toLowerCase());
  const ipHash=await digestHex("reset-ip|"+ip);
