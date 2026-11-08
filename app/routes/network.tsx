@@ -152,8 +152,6 @@ const [data, setData] = useState<Payload | null>(null);
     </div>
 
     <section style={{ ...card, marginTop: 16 }}>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
-    <section style={{ ...card, marginTop: 16 }}>
       <h2 style={{fontSize:18,margin:"0 0 5px"}}>{t("Cloudflare HTTPS Telemetry Setup")}</h2>
       <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>CGNAT/Private IP friendly: Router নিজে HTTPS দিয়ে Cloudflare-এ heartbeat ও device status পাঠাবে। কোনো inbound UDP বা public router port দরকার নেই।</p>
       <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
@@ -166,13 +164,17 @@ const [data, setData] = useState<Payload | null>(null);
           {(ingestData?.routers||[]).filter((r:any)=>r.is_active).map((r:any)=><option key={r.id} value={r.id}>{r.name} · HTTPS</option>)}
         </select>
       </label>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginTop:14,flexWrap:"wrap"}}>
+        <strong style={{fontSize:13}}>Registered Routers ({(ingestData?.routers||[]).filter((r:any)=>r.is_active).length})</strong>
+        <span style={{fontSize:11,color:"#78869d"}}>প্রতিটি Router-এর আলাদা ID ও Token</span>
+      </div>
       {(ingestData?.routers||[]).length > 0 ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:8,marginTop:10}}>
         {(ingestData?.routers||[]).filter((r:any)=>r.is_active).map((r:any)=>{
           const seen = r.last_seen_at ? Date.parse(r.last_seen_at + (String(r.last_seen_at).endsWith("Z") ? "" : "Z")) : NaN;
           const fresh = Number.isFinite(seen) && Date.now() - seen <= 180000;
           return <div key={r.id} style={{border:"1px solid #e5eaf2",borderRadius:9,padding:10,background:"#fbfdff"}}>
             <div style={{display:"flex",justifyContent:"space-between",gap:8,alignItems:"center"}}>
-              <strong style={{fontSize:12}}>{r.name}</strong>
+              <strong style={{fontSize:12}}>{r.name} <span style={{fontWeight:500,color:"#8792a6"}}>#{r.id}</span></strong>
               <span style={{fontSize:10,fontWeight:700,color:fresh?"#15966b":"#b7791f"}}>{fresh?"HEARTBEAT OK":r.last_seen_at?"STALE":"WAITING"}</span>
             </div>
             <div style={{fontSize:11,color:"#78869d",marginTop:5}}>{r.last_seen_at ? "Last heartbeat: "+new Date(seen).toLocaleString() : "এখনো কোনো heartbeat পাওয়া যায়নি"}</div>
@@ -197,6 +199,7 @@ const [data, setData] = useState<Payload | null>(null);
       <p style={{fontSize:11,color:"#8792a6",marginBottom:0}}>Token D1-তে plaintext হিসেবে রাখা হয় না। Token rotate করলে আগের token সঙ্গে সঙ্গে অকার্যকর হবে।</p>
     </section>
 
+    <section style={{ ...card, marginTop: 16 }}>
         <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("Router-originated Live Ping")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>ICMP probe runs from your connected MikroTik router · refreshes every 30 seconds</p></div>
         <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?"● LIVE ROUTER PROBES":"● NOT CONNECTED"}</span>
       </div>
