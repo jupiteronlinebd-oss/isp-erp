@@ -21,7 +21,7 @@ export default function ClientJosAiPage(){
  <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}>
  <form onSubmit={submit} style={{display:"grid",gap:12}}><label htmlFor="client-jos-prompt" style={{fontWeight:700,fontSize:13}}>আপনার প্রশ্ন</label><textarea id="client-jos-prompt" value={prompt} onChange={e=>setPrompt(e.target.value)} maxLength={3000} rows={4} placeholder="যেমন: অনলাইনে বিল কীভাবে দেখব?" style={{width:"100%",padding:12,border:"1px solid #cbd5e1",borderRadius:9,resize:"vertical"}}/><button disabled={busy||!prompt.trim()} style={{justifySelf:"start",border:0,borderRadius:8,padding:"11px 18px",background:"#1e415c",color:"#fff",fontWeight:700}}>{busy?"উত্তর তৈরি হচ্ছে…":"প্রশ্ন পাঠান"}</button></form>
  {error&&<p role="alert" style={{color:"#a12626",fontSize:13}}>{error}</p>}
- {answer&&<div style={{marginTop:16,padding:14,borderRadius:9,background:"#f3f7fa",whiteSpace:"pre-wrap",lineHeight:1.7}}><strong>Jos AI</strong><div style={{marginTop:8}}>{answer}</div></div>}
+ {answer&&<div style={{marginTop:16,padding:14,borderRadius:9,background:"#f3f7fa",whiteSpace:"pre-wrap",lineHeight:1.7}}><strong>{t("Jos AI")}</strong><div style={{marginTop:8}}>{answer}</div></div>}
  </section><p style={{fontSize:12,color:"#64748b"}}>নিরাপত্তার জন্য এখানে কোনো পাসওয়ার্ড, OTP, NID নম্বর, bKash/Nagad PIN বা ব্যাংক তথ্য দেবেন না। Jos AI আপনার ব্যক্তিগত বিল বা অ্যাকাউন্ট পরিবর্তন করতে পারে না।</p>
  </main>;
 }
