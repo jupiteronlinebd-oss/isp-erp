@@ -203,21 +203,45 @@ export default function DashboardPage() {
   const visibleFinanceCards=financeCards.filter(([, , , , module])=>canViewModule(module));
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString(lang==="bn"?"bn-BD":"en",{month:"short"});};
+  // Dashboard-only sample fallbacks; no sample data is ever written to the database.
+  // Real records take precedence independently for each panel as soon as they exist.
+  const demoNetwork = Number(network.total || 0) === 0;
+  const demoMonthly = monthly.length === 0;
+  const demoFinance = Number(finance.billed || 0) === 0 && Number(finance.collected || 0) === 0 && Number(finance.due || 0) === 0;
+  const demoAlerts = Number(network.offline || 0) === 0;
+  const demoActivities = (tickets as any[]).length === 0;
+  const hasDemoPreview = demoNetwork || demoMonthly || demoFinance || demoAlerts || demoActivities;
+  const demoNetworkStats = demoNetwork ? {olts:8,routers:10,total:25,online:23,offline:2,onlineOlts:7,offlineOlts:1,onlineRouters:9,offlineRouters:1} : network;
+  const demoMonths = demoMonthly ? [{month:"2026-08",total:280},{month:"2026-09",total:320},{month:"2026-10",total:275},{month:"2026-11",total:310}] : monthly;
+  const demoAlertRows = [
+    {time:"04:15 PM",device:"OLT-01 (ZTE)",event:"Link Down",status:"Offline"},
+    {time:"02:48 PM",device:"MikroTik-03",event:"Ping Loss",status:"Offline"},
+    {time:"12:20 PM",device:"OLT-03 (Huawei)",event:"Port Down",status:"Offline"},
+    {time:"11:05 AM",device:"Router-07",event:"High Latency",status:"Warning"}
+  ];
+  const demoActivityRows = [
+    {subject:"নতুন গ্রাহক যোগ করা হয়েছে",customer_name:"C-20456 · Rahim Uddin",status:"আজ 04:10 PM"},
+    {subject:"বিল পরিশোধ হয়েছে",customer_name:"Rahim (C-19876) · ৳1,200",status:"আজ 03:52 PM"},
+    {subject:"গ্রাহক তথ্য আপডেট",customer_name:"Karim (C-17654)",status:"আজ 02:30 PM"},
+    {subject:"প্যাকেজ পরিবর্তন",customer_name:"C-16543 → 20 Mbps (PPPoE)",status:"আজ 11:18 AM"}
+  ];
   const primaryCards = [
     cards[0], cards[1], cards[2],
     ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "purple", "৳", "/billing/list?payment_status=due"]
   ];
-  const financePreview = visibleFinanceCards.slice(0, 8);
-  const offlineCount = Number(network.offline || 0);
-  const onlineCount = Number(network.online || 0);
-  const recentTickets = (tickets as any[]).slice(0, 3);
+  const demoFinanceValues:Record<string,string>={"Monthly Bill":"৳ 48,50,000","Collected Bill":"৳ 24,75,000","Discount":"৳ 1,20,000","Total Due":"৳ 24,75,000","Service Sales Invoice":"৳ 3,50,000","Product Sales Invoice":"৳ 1,75,000","Income":"৳ 28,00,000","Expense":"৳ 8,25,000"};
+  const financePreview = visibleFinanceCards.slice(0, 8).map(([label,value,note,to,module]:any)=>[label,demoFinance && (value==="—" || value==="৳ 0") ? (demoFinanceValues[label]||value) : value,note,to,module]);
+  const offlineCount = Number(demoNetworkStats.offline || 0);
+  const onlineCount = Number(demoNetworkStats.online || 0);
+  const recentTickets = (tickets as any[]).slice(0, 4);
+  const activityRows:any[] = recentTickets.length ? recentTickets : demoActivityRows;
   return <div className="jbd-dashboard">
     <style>{`
       .jbd-dashboard{--navy:#062c63;--blue:#0877d5;--ink:#122b4c;--muted:#62748b;--line:#d8e2ee;background:linear-gradient(180deg,#f4f8fd,#eaf2fb);color:var(--ink);padding:10px 8px 24px;font-family:inherit}
       .jbd-hero{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;min-height:112px;margin:0 0 12px;padding:18px 22px;border-radius:16px;color:white;background:linear-gradient(110deg,#062c63 0%,#064d9c 58%,#0783cf 100%);box-shadow:0 7px 18px #0b37651c}
       .jbd-hero:before{content:"";position:absolute;z-index:-1;right:0;top:0;width:58%;height:100%;opacity:.42;background:radial-gradient(circle at 70% 60%,#14b8ff 0 2px,transparent 3px),repeating-radial-gradient(ellipse at 70% 110%,transparent 0 24px,#56c7ff55 25px 26px,transparent 27px 48px)}
       .jbd-hero:after{content:"";position:absolute;z-index:-1;right:5%;bottom:-75px;width:220px;height:180px;border:1px solid #63caff66;border-radius:50%;box-shadow:0 0 0 20px #ffffff08,0 0 0 45px #ffffff08}
-      .jbd-hero-brand{display:flex;align-items:center;gap:14px}.jbd-logo{width:56px;height:56px;object-fit:contain;background:#fff;border-radius:12px;padding:4px}.jbd-hero h1{font-size:clamp(23px,3vw,32px);font-weight:900;line-height:1.1;margin:0;color:#fff}.jbd-hero p{font-size:13px;margin:5px 0 0;color:#dbeeff}
+      .jbd-hero-brand{display:flex;align-items:center;gap:14px}.jbd-demo-badge{margin-left:auto;align-self:flex-start;background:#fff2c9;color:#805400;border:1px solid #f3d98c;border-radius:20px;padding:6px 10px;font-size:10px;font-weight:900;white-space:nowrap}.jbd-demo-note{padding:7px 9px;margin-top:6px;background:#fff8e5;border:1px dashed #e5c36d;border-radius:8px;color:#805b12;font-size:10px;line-height:1.4}.jbd-logo{width:56px;height:56px;object-fit:contain;background:#fff;border-radius:12px;padding:4px}.jbd-hero h1{font-size:clamp(23px,3vw,32px);font-weight:900;line-height:1.1;margin:0;color:#fff}.jbd-hero p{font-size:13px;margin:5px 0 0;color:#dbeeff}
       .jbd-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:12px}
       .jbd-kpi{display:flex;align-items:center;gap:12px;min-width:0;min-height:102px;padding:13px;border:1px solid #dce5ef;border-radius:15px;background:linear-gradient(145deg,#fff,#f7faff);box-shadow:0 4px 12px #14365a12;text-decoration:none;color:inherit}
       .jbd-kpi-icon{width:48px;height:48px;flex:0 0 48px;display:grid;place-items:center;border-radius:14px;color:#fff;font-size:23px;font-weight:900;background:linear-gradient(145deg,#35a9f6,#0873d0)}
@@ -237,10 +261,10 @@ export default function DashboardPage() {
       .jbd-finance>span:last-child{display:flex;flex:1;min-width:0;flex-direction:column;align-items:flex-start;gap:2px}.jbd-fin-label{display:block;width:100%;font-size:12px;font-weight:800;color:#53677f;line-height:1.35;white-space:normal}.jbd-fin-value{display:block;width:100%;font-size:19px;font-weight:950;color:#102b4e;margin-top:2px}.jbd-fin-note{display:block;width:100%;font-size:10px;color:#78899b;line-height:1.35}
       .jbd-lower{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.jbd-table{width:100%;border-collapse:collapse;font-size:11px}.jbd-table th{background:#eaf2fc;color:#18385f;text-align:left;padding:9px 7px}.jbd-table td{border-bottom:1px solid #e6edf5;padding:9px 7px;color:#4d627b}.jbd-status{display:inline-block;padding:4px 8px;border-radius:20px;background:#ffebed;color:#c93442;font-weight:800}.jbd-empty{padding:20px 8px;text-align:center;color:#8999a9;font-size:12px}.jbd-activity{display:flex;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px solid #e7edf5}.jbd-activity-icon{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:#e8f3ff;color:#0877d5;font-size:17px}.jbd-activity-main{flex:1;min-width:0}.jbd-activity-title{font-size:12px;font-weight:800;color:#203b5c}.jbd-activity-sub{font-size:10px;color:#8291a3;margin-top:3px}
       @media(max-width:850px){.jbd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-finance-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-row{grid-template-columns:1fr 1fr}}
-      @media(max-width:560px){.jbd-dashboard{padding:7px 6px 20px}.jbd-hero{min-height:88px;padding:14px;border-radius:13px}.jbd-logo{width:43px;height:43px}.jbd-hero p{font-size:11px}.jbd-kpis{gap:8px}.jbd-kpi{min-height:88px;padding:9px;gap:8px;border-radius:12px}.jbd-kpi-icon{width:37px;height:37px;flex-basis:37px;font-size:18px;border-radius:11px}.jbd-kpi-label{font-size:10px}.jbd-kpi-value{font-size:19px}.jbd-kpi-note{font-size:9px}.jbd-row{grid-template-columns:1fr;gap:10px}.jbd-panel{padding:12px;border-radius:13px}.jbd-panel h2{font-size:15px}.jbd-network-item{padding:9px}.jbd-network-count{font-size:21px}.jbd-finance-grid{gap:8px}.jbd-finance{padding:9px;gap:8px}.jbd-fin-icon{width:34px;height:34px;flex-basis:34px;font-size:16px}.jbd-fin-label{font-size:10px}.jbd-fin-value{font-size:16px}.jbd-fin-note{font-size:9px}.jbd-lower{grid-template-columns:1fr;gap:10px}}
+      @media(max-width:560px){.jbd-demo-badge{font-size:8px;padding:4px 7px}.jbd-dashboard{padding:7px 6px 20px}.jbd-hero{min-height:88px;padding:14px;border-radius:13px}.jbd-logo{width:43px;height:43px}.jbd-hero p{font-size:11px}.jbd-kpis{gap:8px}.jbd-kpi{min-height:88px;padding:9px;gap:8px;border-radius:12px}.jbd-kpi-icon{width:37px;height:37px;flex-basis:37px;font-size:18px;border-radius:11px}.jbd-kpi-label{font-size:10px}.jbd-kpi-value{font-size:19px}.jbd-kpi-note{font-size:9px}.jbd-row{grid-template-columns:1fr;gap:10px}.jbd-panel{padding:12px;border-radius:13px}.jbd-panel h2{font-size:15px}.jbd-network-item{padding:9px}.jbd-network-count{font-size:21px}.jbd-finance-grid{gap:8px}.jbd-finance{padding:9px;gap:8px}.jbd-fin-icon{width:34px;height:34px;flex-basis:34px;font-size:16px}.jbd-fin-label{font-size:10px}.jbd-fin-value{font-size:16px}.jbd-fin-note{font-size:9px}.jbd-lower{grid-template-columns:1fr;gap:10px}}
     `}</style>
     <header className="jbd-hero">
-      <div className="jbd-hero-brand"><img className="jbd-logo" src="/jupiter-logo.png" alt="JupiterBD logo"/><div><h1>{tr("Dashboard")}</h1><p>JupiterBD ISP Management System</p></div></div>
+      <div className="jbd-hero-brand"><img className="jbd-logo" src="/jupiter-logo.png" alt="JupiterBD logo"/><div><h1>{tr("Dashboard")}</h1><p>JupiterBD ISP Management System</p></div></div>{hasDemoPreview&&<span className="jbd-demo-badge">DEMO DATA · SAMPLE ONLY</span>}
     </header>
     <section className="jbd-kpis">
       {primaryCards.map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" key={String(label)}>
@@ -250,14 +274,14 @@ export default function DashboardPage() {
     <div className="jbd-row">
       {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>♧ {tr("Network Summary")}</h2><Link className="jbd-pill" to="/network">{tr("View details")} →</Link></div>
         <div className="jbd-network-grid">
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">OLT</div><div className="jbd-network-count">{Number(network.olts||0)}</div><div className="jbd-network-meta">● {Number(network.onlineOlts||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineOlts||0)} {tr("Offline")}</div></Link>
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">{tr("Router (MikroTik)")}</div><div className="jbd-network-count">{Number(network.routers||0)}</div><div className="jbd-network-meta">● {Number(network.onlineRouters||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineRouters||0)} {tr("Offline")}</div></Link>
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">{tr("Network Devices")}</div><div className="jbd-network-count">{Number(network.total||0)}</div><div className="jbd-network-meta">● {onlineCount} {tr("Online")}</div><div className="jbd-network-meta offline">● {offlineCount} {tr("Offline")}</div></Link>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">OLT</div><div className="jbd-network-count">{Number(demoNetworkStats.olts||0)}</div><div className="jbd-network-meta">● {Number(demoNetworkStats.onlineOlts||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(demoNetworkStats.offlineOlts||0)} {tr("Offline")}</div></Link>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">{tr("Router (MikroTik)")}</div><div className="jbd-network-count">{Number(demoNetworkStats.routers||0)}</div><div className="jbd-network-meta">● {Number(demoNetworkStats.onlineRouters||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(demoNetworkStats.offlineRouters||0)} {tr("Offline")}</div></Link>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">{tr("Network Devices")}</div><div className="jbd-network-count">{Number(demoNetworkStats.total||0)}</div><div className="jbd-network-meta">● {onlineCount} {tr("Online")}</div><div className="jbd-network-meta offline">● {offlineCount} {tr("Offline")}</div></Link>
         </div>
       </section>}
-      {showCustomers&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>👥 {tr("Monthly New Client")}</h2><span className="jbd-pill">{tr("Total")}: {monthly.reduce((n:number,m:any)=>n+Number(m.total||0),0)}</span></div>
-        <div className="jbd-bars">{monthly.slice(-6).map((m:any)=><div className="jbd-bar-col" key={m.month}><span className="jbd-bar-value">{m.total}</span><div className="jbd-bar" style={{height:(Number(m.total)/Math.max(1,...monthly.map((x:any)=>Number(x.total)))*82)+"%"}}/><span className="jbd-bar-label">{fmtMonth(m.month)}</span></div>)}</div>
-        {!monthly.length&&<div className="jbd-empty">{tr("No monthly customer data.")}</div>}
+      {showCustomers&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>👥 {tr("Monthly New Client")}</h2><span className="jbd-pill">{tr("Total")}: {demoMonths.reduce((n:number,m:any)=>n+Number(m.total||0),0)}</span></div>
+        <div className="jbd-bars">{demoMonths.slice(-6).map((m:any)=><div className="jbd-bar-col" key={m.month}><span className="jbd-bar-value">{m.total}</span><div className="jbd-bar" style={{height:(Number(m.total)/Math.max(1,...demoMonths.map((x:any)=>Number(x.total)))*82)+"%"}}/><span className="jbd-bar-label">{fmtMonth(m.month)}</span></div>)}</div>
+        {demoMonthly&&<div className="jbd-demo-note">Sample chart · live customer registrations will replace this automatically</div>}
       </section>}
     </div>
     {visibleFinanceCards.length>0&&<section className="jbd-panel">
@@ -266,10 +290,10 @@ export default function DashboardPage() {
     </section>}
     <div className="jbd-lower">
       {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>⚠ {tr("Recent Link Down / Alerts")}</h2><Link className="jbd-pill" to="/network">{tr("View all")}</Link></div>
-        {offlineCount>0?<><div className="jbd-activity"><span className="jbd-activity-icon">!</span><span className="jbd-activity-main"><span className="jbd-activity-title">{offlineCount} {tr("network devices currently offline")}</span><span className="jbd-activity-sub">{tr("Current saved device status; live polling timestamps are not available here.")}</span></span><span className="jbd-status">{tr("Offline")}</span></div></>:<div className="jbd-empty">{tr("No offline devices are currently recorded.")}</div>}
+        {demoAlerts ? <>{demoAlertRows.map((a:any,i:number)=><div className="jbd-activity" key={i}><span className="jbd-activity-icon">{i===3?"!":"×"}</span><span className="jbd-activity-main"><span className="jbd-activity-title">{a.device}</span><span className="jbd-activity-sub">{a.time} · {a.event}</span></span><span className={i===3?"jbd-status warning":"jbd-status"}>{a.status}</span></div>)}<div className="jbd-demo-note">Demo alerts only · actual device events appear after live monitoring is connected</div></> : offlineCount>0?<><div className="jbd-activity"><span className="jbd-activity-icon">!</span><span className="jbd-activity-main"><span className="jbd-activity-title">{offlineCount} {tr("network devices currently offline")}</span><span className="jbd-activity-sub">{tr("Current saved device status; live polling timestamps are not available here.")}</span></span><span className="jbd-status">{tr("Offline")}</span></div></>:<div className="jbd-empty">{tr("No offline devices are currently recorded.")}</div>}
       </section>}
       {showSupport&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>◷ {tr("Recent Activities")}</h2><Link className="jbd-pill" to="/support">{tr("View all")}</Link></div>
-        {recentTickets.length?recentTickets.map((ticket:any,i:number)=><div className="jbd-activity" key={ticket.id||i}><span className="jbd-activity-icon">{i===0?"＋":"◉"}</span><span className="jbd-activity-main"><span className="jbd-activity-title">{ticket.subject||ticket.title||tr("Support ticket")}</span><span className="jbd-activity-sub">{ticket.customer_name||ticket.customerName||""} · {tr(String(ticket.status||""))}</span></span></div>):<div className="jbd-empty">{tr("No recent activity records.")}</div>}
+        {activityRows.map((ticket:any,i:number)=><div className="jbd-activity" key={ticket.id||i}><span className="jbd-activity-icon">{i===0?"＋":"◉"}</span><span className="jbd-activity-main"><span className="jbd-activity-title">{ticket.subject||ticket.title||tr("Support ticket")}</span><span className="jbd-activity-sub">{ticket.customer_name||ticket.customerName||""} · {tr(String(ticket.status||""))}</span></span></div>)}{demoActivities&&<div className="jbd-demo-note">Demo activity only · actual tickets and payment events will replace this automatically</div>}
       </section>}
     </div>
   </div>;
