@@ -6,7 +6,7 @@ import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server"
 import { Form, Link, redirect, useActionData, useFetcher, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
-const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","server_name","protocol_type","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","billing_start_month","reference_by","connected_by","assigned_to","affiliate_id"] as const;
+const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","server_name","protocol_type","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","reference_by","connected_by","assigned_to","affiliate_id"] as const;
 
 export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const id = Number(params.customerId);
@@ -311,7 +311,6 @@ export default function EditCustomerPage() {
         <SelectField label="Customer Status" name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
         <SelectField label="Billing Status *" name="billing_status" value={c.billing_status} required><option value="pending">{t("Pending")}</option><option value="active">{t("Active")}</option><option value="waived">Waived</option><option value="suspended">Suspended</option></SelectField>
         <Input label="Joining Date *" name="connection_date" value={c.connection_date} type="date" required/>
-        <Input label="Billing Start Month" name="billing_start_month" value={c.billing_start_month} type="month"/>
         <Input label="Expire Date *" name="expire_date" value={c.expire_date} type="date" required/>
         <Input label="Reference By" name="reference_by" value={c.reference_by}/>
         <SelectField label="Connected By" name="connected_by" value={c.connected_by}><option value="">Select Employee</option>{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</SelectField>
