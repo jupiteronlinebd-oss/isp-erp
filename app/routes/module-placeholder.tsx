@@ -64,7 +64,8 @@ const modules:Record<string,{title:string;description:string;status:string}>={
 };
 
 function MikroTikPage({ routers, routerLoadError, branches, pops }: { routers: RouterRow[]; routerLoadError: boolean; branches:any[]; pops:any[] }) {
-  const { t } = useUiLanguage();
+  const language = useUiLanguage();
+  const t = language.t;
   const [savedRouters, setSavedRouters] = useState(routers);
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<{ success?: boolean; message?: string; error?: string }>();
