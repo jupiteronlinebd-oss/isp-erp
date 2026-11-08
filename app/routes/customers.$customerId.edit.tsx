@@ -244,7 +244,8 @@ export default function EditCustomerPage() {
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
-  const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));\n  const [monthlyBill,setMonthlyBill]=useState(String(c.monthly_bill??0));
+  const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
+  const [monthlyBill,setMonthlyBill]=useState(String(c.monthly_bill??0));
   const filteredSubZones=(subZones as any[]).filter((x:any)=>String(x.parent_id)===zoneId);
   const filteredBoxes=(boxes as any[]).filter((x:any)=>String(x.sub_zone_id)===subZoneId);
   return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 30px",color:"#243448"}}>
