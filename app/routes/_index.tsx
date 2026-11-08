@@ -319,7 +319,7 @@ export default function DashboardPage() {
       {unpaid.length>0?<div style={{width:"100%",overflowX:"auto"}}>
         <table className="jbd-table" style={{minWidth:560}}>
           <thead><tr><th>#</th><th>{tr("User Name")}</th><th>{tr("Mobile")}</th><th>{tr("Bill Amount")}</th><th>{tr("Due Amount")}</th></tr></thead>
-          <tbody>{unpaid.slice(0,10).map((client:any,index:number)=><tr key={client.id}>
+          <tbody>{unpaid.slice(0,20).map((client:any,index:number)=><tr key={client.id}>
             <td>{index+1}</td>
             <td><Link to={"/customers/"+encodeURIComponent(String(client.id))} style={{color:"#0877d5",fontWeight:800}}>{client.name||"—"}</Link></td>
             <td>{client.phone||"—"}</td>
