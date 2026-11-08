@@ -148,6 +148,31 @@ const { data, search, status, page, total, totalPages, stats } =
         .customers-page .customer-mobile-name{color:var(--jb-purple)!important}
         @media(max-width:600px){.customers-page .customer-card{padding:13px}.customers-page .customer-header h1{font-size:21px}}
 
+        /* JupiterBD customer directory — navy/cyan workspace */
+        .customers-page{--jb-purple:#8d278f;--jb-purple-dark:#65216f;--jb-cyan:#079bd3;--jb-ink:#173448;--jb-muted:#687d8b;--jb-line:#dce6ed;--jb-soft:#f3f7fa;color:var(--jb-ink)}
+        .customers-page .customer-header{margin-bottom:18px}
+        .customers-page .customer-header h1{color:#12344a;font-size:25px;font-weight:850;letter-spacing:-.45px}
+        .customers-page .customer-muted{color:#687d8b}
+        .customers-page .customer-btn{background:#079bd3;border-radius:10px;box-shadow:0 4px 12px #079bd326}
+        .customers-page .customer-btn:hover{background:#087eae}
+        .customers-page .customer-card{border:1px solid #dce6ed;border-radius:14px;padding:18px;background:#fff;box-shadow:0 5px 18px #12344a0a}
+        .customers-page .customer-search input,.customers-page .customer-search select{border:1px solid #d4e0e7;border-radius:9px;background:#fff;color:#173448;min-height:43px}
+        .customers-page .customer-search input:focus,.customers-page .customer-search select:focus{outline:3px solid #079bd31c;border-color:#079bd3}
+        .customers-page .customer-search button{background:#12344a;border-radius:9px;font-weight:750}
+        .customers-page .customer-table{min-width:980px;border-collapse:separate;border-spacing:0;font-size:12.5px}
+        .customers-page .customer-table th{background:#edf5f9;color:#31566a;padding:13px 11px;font-weight:750;border-bottom:1px solid #dce6ed;white-space:nowrap}
+        .customers-page .customer-table th:first-child{border-radius:8px 0 0 0}
+        .customers-page .customer-table th:last-child{border-radius:0 8px 0 0}
+        .customers-page .customer-table td{padding:13px 11px;border-bottom:1px solid #edf2f5;color:#263f50;vertical-align:middle}
+        .customers-page .customer-table tr:hover td{background:#f5fafc}
+        .customers-page .customer-table td a{color:#087eae!important;font-weight:700}
+        .customers-page .customer-status{background:#edf2f5;color:#5a6d79;border:1px solid #dce6ed;font-weight:650}
+        .customers-page .customer-status.active{background:#e8f8f6;color:#087e70;border-color:#c9eee8}
+        .customers-page .customer-pages a{border:1px solid #dce6ed;border-radius:8px;color:#087eae;font-weight:650}
+        .customers-page .customer-pages a.current{background:#12344a;border-color:#12344a;color:#fff}
+        .customers-page .customer-mobile-item{border-color:#dce6ed;border-radius:12px;box-shadow:0 3px 12px #12344a0a}
+        .customers-page .customer-mobile-name{color:#087eae!important}
+        .customers-page .customer-mobile-actions a{color:#087eae}
         @media(max-width:600px) {
           .customer-card { padding:13px; }
           .customer-header h1 { font-size:21px; }
