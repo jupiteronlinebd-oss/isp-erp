@@ -144,7 +144,6 @@ export default function DashboardPage() {
   const showSupport=canViewModule("support","tickets");
   const showCustomers=canViewModule("customers");
   const showBilling=canViewModule("billing","payments");
-  const 
   const financeCards=[
     ["Monthly Bill",money(operations[8]?.total),"Active clients monthly billing","/billing/list","billing"],
     ["Collected Bill",money(operations[9]?.total),"Payments received this month","/billing/collections","billing"],
