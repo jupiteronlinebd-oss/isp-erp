@@ -106,36 +106,37 @@ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,device
  }
  @media(min-width:1101px){.customer-profile .cp-layout{grid-template-columns:225px minmax(0,1fr)}}
 
- /* JupiterBD Customer View refresh */
- .customer-profile{max-width:1440px!important;color:#172b4d!important}
+ /* JupiterBD Customer View — aligned with the approved brand palette */
+ .customer-profile{max-width:1440px!important;color:#173448!important}
  .customer-profile .cp-layout{display:flex!important;flex-direction:column!important;gap:16px!important}
- .customer-profile .cp-side{width:100%!important;border:1px solid #ead7e8!important;border-radius:14px!important;box-shadow:0 5px 20px rgba(15,43,77,.07)!important;background:#fff!important}
- .customer-profile .cp-cover{height:84px!important;background:linear-gradient(115deg,#64105f 0%,#941b81 55%,#00aeef 100%)!important;position:relative}
- .customer-profile .cp-avatar{width:76px!important;height:76px!important;margin:-39px 22px 8px!important;border:4px solid #fff!important;background:#fbedf8!important;color:#941b81!important;box-shadow:0 3px 12px rgba(15,43,77,.13)!important;font-size:25px!important}
+ .customer-profile .cp-side{width:100%!important;border:1px solid #dce6ed!important;border-radius:14px!important;box-shadow:0 5px 20px rgba(18,52,74,.07)!important;background:#fff!important}
+ .customer-profile .cp-cover{height:64px!important;background:linear-gradient(115deg,#12344a 0%,#1b526e 68%,#079bd3 100%)!important;position:relative}
+ .customer-profile .cp-avatar{width:76px!important;height:76px!important;margin:-39px 22px 8px!important;border:4px solid #fff!important;background:#e8f8ff!important;color:#8d278f!important;box-shadow:0 3px 12px rgba(18,52,74,.13)!important;font-size:25px!important}
  .customer-profile .cp-side>div:nth-child(3){display:flex!important;align-items:center!important;flex-wrap:wrap!important}
- .customer-profile .cp-name{text-align:left!important;margin:0 18px 8px 0!important;font-size:21px!important;font-weight:800!important;color:#64105f!important}
+ .customer-profile .cp-name{text-align:left!important;margin:0 18px 8px 0!important;font-size:21px!important;font-weight:800!important;color:#12344a!important}
  .customer-profile .cp-summary{width:100%!important;padding:10px 18px 17px!important;display:grid!important;grid-template-columns:repeat(5,minmax(0,1fr))!important;gap:9px!important}
- .customer-profile .cp-summary>div:not(.cp-actions){display:flex!important;flex-direction:column!important;justify-content:center!important;gap:5px!important;padding:12px!important;border:1px solid #ead7e8!important;border-radius:10px!important;background:#fff9fe!important;min-width:0!important}
- .customer-profile .cp-summary>div span{font-size:10px!important;color:#80647e!important}
- .customer-profile .cp-summary>div b{font-size:12px!important;color:#64105f!important;text-align:left!important;overflow-wrap:anywhere!important}
+ .customer-profile .cp-summary>div:not(.cp-actions){display:flex!important;flex-direction:column!important;justify-content:center!important;gap:5px!important;padding:12px!important;border:1px solid #dce6ed!important;border-radius:10px!important;background:#f5fafc!important;min-width:0!important}
+ .customer-profile .cp-summary>div span{font-size:10px!important;color:#687d8b!important}
+ .customer-profile .cp-summary>div b{font-size:12px!important;color:#173448!important;text-align:left!important;overflow-wrap:anywhere!important}
  .customer-profile .cp-summary .cp-actions{grid-column:1/-1!important;display:flex!important;flex-wrap:wrap!important;gap:8px!important;margin-top:3px!important}
- .customer-profile .cp-actions a{background:#941b81!important;border-radius:8px!important;padding:10px 15px!important;font-size:11px!important}
- .customer-profile .cp-actions a:nth-child(2){background:#00aeef!important}
- .customer-profile .cp-main{border:1px solid #ead7e8!important;border-radius:14px!important;box-shadow:0 5px 20px rgba(15,43,77,.06)!important}
- .customer-profile .cp-tabs{gap:7px!important;padding:13px 15px!important;background:#fff9fe!important;border-bottom:1px solid #ead7e8!important}
- .customer-profile .cp-tabs a{padding:9px 12px!important;border:1px solid transparent!important;border-radius:8px!important;font-size:11px!important;color:#80647e!important}
- .customer-profile .cp-tabs a.active{background:#f7e8f3!important;color:#941b81!important;border:1px solid #e8c6df!important}
+ .customer-profile .cp-actions a{background:#079bd3!important;border-radius:8px!important;padding:10px 15px!important;font-size:11px!important}
+ .customer-profile .cp-actions a:nth-child(2){background:#8d278f!important}
+ .customer-profile .cp-main{border:1px solid #dce6ed!important;border-radius:14px!important;box-shadow:0 5px 20px rgba(18,52,74,.06)!important;background:#fff!important}
+ .customer-profile .cp-tabs{gap:7px!important;padding:13px 15px!important;background:#f3f7fa!important;border-bottom:1px solid #dce6ed!important}
+ .customer-profile .cp-tabs a{padding:9px 12px!important;border:1px solid transparent!important;border-radius:8px!important;font-size:11px!important;color:#526d7d!important}
+ .customer-profile .cp-tabs a.active{background:#e8f8ff!important;color:#087eae!important;border:1px solid #bfeafa!important}
  .customer-profile .cp-content{padding:20px!important}
- .customer-profile .cp-bar{background:linear-gradient(90deg,#64105f,#00aeef)!important;border-radius:9px!important;padding:12px 15px!important;font-size:13px!important;letter-spacing:.1px!important}
+ .customer-profile .cp-bar{background:linear-gradient(90deg,#12344a,#079bd3)!important;border-radius:9px!important;padding:12px 15px!important;font-size:13px!important;letter-spacing:.1px!important}
  .customer-profile .cp-info{border:0!important;gap:9px!important}
- .customer-profile .cp-info>div,.customer-profile .cp-info>div:nth-child(4n+2),.customer-profile .cp-info>div:nth-child(4n+3){background:#fff9fe!important;border:1px solid #ead7e8!important;border-radius:9px!important;padding:13px!important}
- .customer-profile .cp-info small{color:#80647e!important}
- .customer-profile .cp-info b{color:#4f2450!important}
- .customer-profile table{border:1px solid #ead7e8!important;border-radius:9px!important;overflow:hidden}
- .customer-profile thead th{background:#64105f!important}
- .customer-profile tbody tr:nth-child(even){background:#fff9fe!important}
+ .customer-profile .cp-info>div,.customer-profile .cp-info>div:nth-child(4n+2),.customer-profile .cp-info>div:nth-child(4n+3){background:#f5fafc!important;border:1px solid #dce6ed!important;border-radius:9px!important;padding:13px!important}
+ .customer-profile .cp-info small{color:#687d8b!important}
+ .customer-profile .cp-info b{color:#173448!important}
+ .customer-profile table{border:1px solid #dce6ed!important;border-radius:9px!important;overflow:hidden}
+ .customer-profile thead th{background:#12344a!important}
+ .customer-profile tbody tr:nth-child(even){background:#f5fafc!important}
  @media(max-width:900px){.customer-profile .cp-summary{grid-template-columns:repeat(2,minmax(0,1fr))!important}.customer-profile .cp-avatar{margin-left:15px!important}.customer-profile .cp-name{font-size:18px!important}}
  @media(max-width:600px){.customer-profile .cp-content{padding:12px!important}.customer-profile .cp-summary{grid-template-columns:repeat(2,minmax(0,1fr))!important;padding:8px 12px 13px!important}.customer-profile .cp-summary .cp-actions{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important}.customer-profile .cp-actions a{padding:10px 7px!important}.customer-profile .cp-tabs{gap:5px!important;padding:9px!important}.customer-profile .cp-tabs a{padding:8px 10px!important}}
+
 
  `}</style>
  <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",marginBottom:12}}><div><Link to="/customers" style={{fontSize:12,color:"#2563eb"}}>← Client List</Link><div className="cp-muted">Client &gt; Client List &gt; Profile</div></div><Link to={`/customers/${c.id}/edit`} style={{background:"#21465e",color:"#fff",padding:"9px 12px",borderRadius:6,fontSize:11,fontWeight:700}}>{t("Edit Customer")}</Link></div>
