@@ -212,7 +212,7 @@ export default function DashboardPage() {
   const onlineCount = Number(network.online || 0);
   const recentTickets = (tickets as any[]).slice(0, 3);
   return <div className="jbd-dashboard">
-    <style>{\`
+    <style>{`
       .jbd-dashboard{--navy:#062c63;--blue:#0877d5;--ink:#122b4c;--muted:#62748b;--line:#d8e2ee;background:linear-gradient(180deg,#f4f8fd,#eaf2fb);color:var(--ink);padding:10px 8px 24px;font-family:inherit}
       .jbd-hero{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;min-height:112px;margin:0 0 12px;padding:18px 22px;border-radius:16px;color:white;background:linear-gradient(110deg,#062c63 0%,#064d9c 58%,#0783cf 100%);box-shadow:0 7px 18px #0b37651c}
       .jbd-hero:before{content:"";position:absolute;z-index:-1;right:0;top:0;width:58%;height:100%;opacity:.42;background:radial-gradient(circle at 70% 60%,#14b8ff 0 2px,transparent 3px),repeating-radial-gradient(ellipse at 70% 110%,transparent 0 24px,#56c7ff55 25px 26px,transparent 27px 48px)}
@@ -238,7 +238,7 @@ export default function DashboardPage() {
       .jbd-lower{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.jbd-table{width:100%;border-collapse:collapse;font-size:11px}.jbd-table th{background:#eaf2fc;color:#18385f;text-align:left;padding:9px 7px}.jbd-table td{border-bottom:1px solid #e6edf5;padding:9px 7px;color:#4d627b}.jbd-status{display:inline-block;padding:4px 8px;border-radius:20px;background:#ffebed;color:#c93442;font-weight:800}.jbd-empty{padding:20px 8px;text-align:center;color:#8999a9;font-size:12px}.jbd-activity{display:flex;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px solid #e7edf5}.jbd-activity-icon{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:#e8f3ff;color:#0877d5;font-size:17px}.jbd-activity-main{flex:1;min-width:0}.jbd-activity-title{font-size:12px;font-weight:800;color:#203b5c}.jbd-activity-sub{font-size:10px;color:#8291a3;margin-top:3px}
       @media(max-width:850px){.jbd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-finance-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-row{grid-template-columns:1fr 1fr}}
       @media(max-width:560px){.jbd-dashboard{padding:7px 6px 20px}.jbd-hero{min-height:88px;padding:14px;border-radius:13px}.jbd-logo{width:43px;height:43px}.jbd-hero p{font-size:11px}.jbd-kpis{gap:8px}.jbd-kpi{min-height:88px;padding:9px;gap:8px;border-radius:12px}.jbd-kpi-icon{width:37px;height:37px;flex-basis:37px;font-size:18px;border-radius:11px}.jbd-kpi-label{font-size:10px}.jbd-kpi-value{font-size:19px}.jbd-kpi-note{font-size:9px}.jbd-row{grid-template-columns:1fr;gap:10px}.jbd-panel{padding:12px;border-radius:13px}.jbd-panel h2{font-size:15px}.jbd-network-item{padding:9px}.jbd-network-count{font-size:21px}.jbd-finance-grid{gap:8px}.jbd-finance{padding:9px;gap:8px}.jbd-fin-icon{width:34px;height:34px;flex-basis:34px;font-size:16px}.jbd-fin-label{font-size:10px}.jbd-fin-value{font-size:16px}.jbd-fin-note{font-size:9px}.jbd-lower{grid-template-columns:1fr;gap:10px}}
-    \`}</style>
+    `}</style>
     <header className="jbd-hero">
       <div className="jbd-hero-brand"><img className="jbd-logo" src="/jupiter-logo.png" alt="JupiterBD logo"/><div><h1>{tr("Dashboard")}</h1><p>JupiterBD ISP Management System</p></div></div>
     </header>
