@@ -103,7 +103,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
 const money=(v:unknown)=>"৳ "+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 const dashboardBn: Record<string,string> = {
-"Dashboard":"ড্যাশবোর্ড","Network Operations Center":"নেটওয়ার্ক অপারেশনস সেন্টার","DEVICE SETUP READY":"ডিভাইস সেটআপ প্রস্তুত",
+"Dashboard":"ড্যাশবোর্ড","Company Overview":"কোম্পানির সারসংক্ষেপ","Indicators":"সূচক","Active":"সক্রিয়","Inactive":"নিষ্ক্রিয়","Left":"সেবা ত্যাগকারী","Support & Operations Summary":"সাপোর্ট ও অপারেশন সারসংক্ষেপ","Network Operations Center":"নেটওয়ার্ক অপারেশনস সেন্টার","DEVICE SETUP READY":"ডিভাইস সেটআপ প্রস্তুত",
 "OLT Monitoring":"OLT মনিটরিং","Core Router":"কোর রাউটার","Link Monitoring":"লিংক মনিটরিং","REGISTERED":"নিবন্ধিত","TRACKED":"ট্র্যাক করা",
 "Not configured":"কনফিগার করা হয়নি","Add OLT from Network configuration":"নেটওয়ার্ক কনফিগারেশন থেকে OLT যোগ করুন",
 "Add MikroTik from Network configuration":"নেটওয়ার্ক কনফিগারেশন থেকে MikroTik যোগ করুন",
@@ -208,7 +208,7 @@ export default function DashboardPage() {
   const demoNetwork = Number(network.total || 0) === 0;
   const demoMonthly = monthly.length === 0;
   const demoFinance = Number(finance.billed || 0) === 0 && Number(finance.collected || 0) === 0 && Number(finance.due || 0) === 0;
-  const demoAlerts = Number(network.offline || 0) === 0;
+  const demoAlerts = demoNetwork;
   const demoActivities = (tickets as any[]).length === 0;
   const hasDemoPreview = demoNetwork || demoMonthly || demoFinance || demoAlerts || demoActivities;
   const demoNetworkStats = demoNetwork ? {olts:8,routers:10,total:25,online:23,offline:2,onlineOlts:7,offlineOlts:1,onlineRouters:9,offlineRouters:1} : network;
@@ -225,9 +225,11 @@ export default function DashboardPage() {
     {subject:"গ্রাহক তথ্য আপডেট",customer_name:"Karim (C-17654)",status:"আজ 02:30 PM"},
     {subject:"প্যাকেজ পরিবর্তন",customer_name:"C-16543 → 20 Mbps (PPPoE)",status:"আজ 11:18 AM"}
   ];
-  const primaryCards = [
-    cards[0], cards[1], cards[2],
-    ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "purple", "৳", "/billing/list?payment_status=due"]
+  const primaryCards:any[] = [
+    ...visibleCards.filter(([label]:any)=>["Total Client","Running Clients","Inactive Clients"].includes(String(label))),
+    ...(showBilling && (isSuperUser || allowedCards.has(dashboardKey("Overdue Clients")))
+      ? [["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "purple", "৳", "/billing/list?payment_status=due"]]
+      : [])
   ];
   const demoFinanceValues:Record<string,string>={"Monthly Bill":"৳ 48,50,000","Collected Bill":"৳ 24,75,000","Discount":"৳ 1,20,000","Total Due":"৳ 24,75,000","Service Sales Invoice":"৳ 3,50,000","Product Sales Invoice":"৳ 1,75,000","Income":"৳ 28,00,000","Expense":"৳ 8,25,000"};
   const financePreview = visibleFinanceCards.map(([label,value,note,to,module]:any)=>[label,demoFinance && (value==="—" || value==="৳ 0") ? (demoFinanceValues[label]||value) : value,note,to,module]);
@@ -298,6 +300,10 @@ export default function DashboardPage() {
 
       @media(max-width:850px){.jbd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-finance-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-row{grid-template-columns:1fr 1fr}}
       @media(max-width:560px){.jbd-demo-badge{font-size:8px;padding:4px 7px}.jbd-dashboard{padding:7px 6px 20px}.jbd-hero{min-height:88px;padding:14px;border-radius:13px}.jbd-logo{width:43px;height:43px}.jbd-hero p{font-size:11px}.jbd-kpis{gap:8px}.jbd-kpi{min-height:88px;padding:9px;gap:8px;border-radius:12px}.jbd-kpi-icon{width:37px;height:37px;flex-basis:37px;font-size:18px;border-radius:11px}.jbd-kpi-label{font-size:10px}.jbd-kpi-value{font-size:19px}.jbd-kpi-note{font-size:9px}.jbd-row{grid-template-columns:1fr;gap:10px}.jbd-panel{padding:12px;border-radius:13px}.jbd-panel h2{font-size:15px}.jbd-network-item{padding:9px}.jbd-network-count{font-size:21px}.jbd-finance-grid{gap:8px}.jbd-finance{padding:9px;gap:8px}.jbd-fin-icon{width:34px;height:34px;flex-basis:34px;font-size:16px}.jbd-fin-label{font-size:10px}.jbd-fin-value{font-size:16px}.jbd-fin-note{font-size:9px}.jbd-lower{grid-template-columns:1fr;gap:10px}}
+      /* Final responsive overrides: placed last to win over legacy breakpoints. */
+      @media(max-width:850px){.jbd-insights{grid-template-columns:1fr}.jbd-metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-finance-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-row{grid-template-columns:1fr}}
+      @media(max-width:560px){.jbd-dashboard{padding:9px 8px 24px}.jbd-hero{min-height:88px;padding:14px}.jbd-hero-brand{gap:9px}.jbd-logo{width:42px;height:42px}.jbd-hero h1{font-size:21px}.jbd-hero p{font-size:10px}.jbd-kpis{gap:8px}.jbd-kpi{min-height:86px;padding:9px;gap:8px}.jbd-kpi-icon{width:34px;height:34px;flex-basis:34px;font-size:17px}.jbd-kpi-label{font-size:10px}.jbd-kpi-value{font-size:18px}.jbd-kpi-note{font-size:9px}.jbd-panel{padding:12px}.jbd-panel h2{font-size:14px}.jbd-network-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.jbd-network-item{padding:8px}.jbd-network-title{font-size:10px}.jbd-network-count{font-size:19px}.jbd-network-meta{font-size:9px}.jbd-metric{min-height:64px;padding:8px;gap:7px}.jbd-metric-icon{width:30px;height:30px;flex-basis:30px;font-size:14px}.jbd-metric-label{font-size:9px}.jbd-metric-value{font-size:17px}.jbd-finance{min-height:74px;padding:8px;gap:7px}.jbd-fin-icon{width:30px;height:30px;flex-basis:30px;font-size:14px}.jbd-fin-label{font-size:9px}.jbd-fin-value{font-size:15px}.jbd-fin-note{font-size:8px}.jbd-bars{height:140px;gap:7px}.jbd-lower{grid-template-columns:1fr}.jbd-lower>.jbd-panel{min-height:0}.jbd-status-row{grid-template-columns:72px minmax(0,1fr) 28px;font-size:10px}}
+      @media(max-width:360px){.jbd-kpi{padding:7px;gap:6px}.jbd-kpi-icon{width:29px;height:29px;flex-basis:29px}.jbd-kpi-value{font-size:16px}.jbd-network-grid{grid-template-columns:1fr}.jbd-demo-badge{font-size:7px;padding:3px 5px}}
     `}</style>
     <header className="jbd-hero">
       <div className="jbd-hero-brand"><img className="jbd-logo" src="/jupiter-logo.png" alt="JupiterBD logo"/><div><h1>{tr("Dashboard")}</h1><p>JupiterBD ISP Management System</p></div></div>{hasDemoPreview&&<span className="jbd-demo-badge">DEMO DATA · SAMPLE ONLY</span>}
