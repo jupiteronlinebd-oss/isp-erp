@@ -105,6 +105,10 @@ The setup page lets an authorized Network Manager assign registered network devi
 
 Send the same Bearer token in the Authorization header. Use a unique `event_id` for every event. Keep the `device_id` and target IP mapping under change control; do not allow untrusted users to choose arbitrary device IDs.
 
+## Interface traffic samples
+
+The Worker accepts authenticated `traffic_sample` events and stores deduplicated RX/TX bit rates per interface. The dashboard displays samples received in the last 24 hours. Each event must include a unique `event_id`, `event_type: traffic_sample`, `interface_name`, non-negative `rx_bps` and `tx_bps`, and an ISO timestamp. Rates are instantaneous bits per second, not cumulative byte counters. Send one sample per monitored interface every 30–60 seconds using the existing Bearer token. Never expose the token in a dashboard URL, screenshot, or public script.
+
 ## Security and capability limits
 
 - The token is displayed once and only its SHA-256 hash is stored in D1. Rotating it invalidates the previous token.

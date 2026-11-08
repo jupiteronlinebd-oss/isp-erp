@@ -220,12 +220,13 @@ async function handleNetworkIngestRouters(request:Request,env:Env,staffId:number
 
 async function handleNetworkIngestStatus(request:Request,env:Env):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
-  const [routers,devices,mappings]=await Promise.all([
-    env.DB.prepare("SELECT r.id,r.name,r.is_active,c.last_seen_at FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.name").all<any>(),
+  const [routers,devices,mappings,traffic]=await Promise.all([
+    env.DB.prepare("SELECT r.id,r.name,r.is_active,COALESCE(c.last_seen_at,r.last_seen_at) AS last_seen_at FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.name").all<any>(),
     env.DB.prepare("SELECT id,name,type,ip_address,status FROM network_devices ORDER BY type,name").all<any>(),
-    env.DB.prepare("SELECT router_id,device_id FROM network_ingest_device_map ORDER BY router_id,device_id").all<any>()
+    env.DB.prepare("SELECT router_id,device_id FROM network_ingest_device_map ORDER BY router_id,device_id").all<any>(),
+    env.DB.prepare("SELECT t.id,t.router_id,r.name AS router_name,t.interface_name,t.rx_bps,t.tx_bps,t.source_timestamp FROM network_traffic_samples t JOIN network_ingest_routers r ON r.id=t.router_id WHERE t.received_at>=datetime('now','-24 hours') ORDER BY t.source_timestamp DESC LIMIT 240").all<any>()
   ]);
-  return Response.json({success:true,routers:routers.results||[],devices:devices.results||[],mappings:mappings.results||[]},{headers:{"Cache-Control":"no-store"}});
+  return Response.json({success:true,routers:routers.results||[],devices:devices.results||[],mappings:mappings.results||[],trafficSamples:traffic.results||[]},{headers:{"Cache-Control":"no-store"}});
 }
 
 async function handleNetworkIngest(request:Request,env:Env,routerId:number):Promise<Response>{
@@ -263,7 +264,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
   const eventType=String(body?.event_type||"");
   const sourceTimestamp=typeof body?.timestamp==="string"?body.timestamp:"";
   const parsedTimestamp=Date.parse(sourceTimestamp);
-  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["heartbeat","device_status"].includes(eventType)||!Number.isFinite(parsedTimestamp)||Math.abs(Date.now()-parsedTimestamp)>5*60*1000)
+  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["heartbeat","device_status","traffic_sample"].includes(eventType)||!Number.isFinite(parsedTimestamp)||Math.abs(Date.now()-parsedTimestamp)>5*60*1000)
     return Response.json({success:false,error:"Invalid event_id, event_type, or timestamp."},{status:400});
   let deviceId:number|null=null;let status:string|null=null;let latency:number|null=null;let loss:number|null=null;
   if(eventType==="device_status"){
@@ -274,7 +275,15 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     const device=await env.DB.prepare("SELECT device_id FROM network_ingest_device_map WHERE router_id=? AND device_id=?").bind(routerId,deviceId).first();
     if(!device)return Response.json({success:false,error:"This device is not assigned to the reporting router."},{status:403});
   }
-  const inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,new Date(parsedTimestamp).toISOString()).run();
+  let inserted:any;
+  if(eventType==="traffic_sample"){
+    const interfaceName=typeof body?.interface_name==="string"?body.interface_name.trim().slice(0,64):"";
+    const rxBps=Number(body?.rx_bps),txBps=Number(body?.tx_bps);
+    if(!/^[A-Za-z0-9_.:@-]{1,64}$/.test(interfaceName)||!Number.isFinite(rxBps)||rxBps<0||rxBps>1000000000000||!Number.isFinite(txBps)||txBps<0||txBps>1000000000000)return Response.json({success:false,error:"traffic_sample requires interface_name and valid rx_bps/tx_bps."},{status:400});
+    inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_traffic_samples (router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,rxBps,txBps,new Date(parsedTimestamp).toISOString()).run();
+  }else{
+    inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,new Date(parsedTimestamp).toISOString()).run();
+  }
   if(Number(inserted.meta?.changes||0)===0)return Response.json({success:true,duplicate:true},{headers:{"Cache-Control":"no-store"}});
   await env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId).run();
   await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId).run();
