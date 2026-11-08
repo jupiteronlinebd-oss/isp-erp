@@ -79,7 +79,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
 }
 
 function PopSelect({pops,t}:{pops:any[];t:(value:string)=>string}){return <select name="pop_id" required style={input} defaultValue=""><option value="">{t("Select POP")}</option>{pops.map(p=><option key={p.id} value={p.id}>{p.pop_code} — {p.name}</option>)}</select>}
-function Table({headers,rows,t}:{headers:string[];rows:any[];t?:(value:string)=>string}){return <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",minWidth:650}}><thead><tr>{headers.map(h=><th key={h} style={th}>{h}</th>)}</tr></thead><tbody>{rows.length?rows.map((r,i)=><tr key={r.id||i}>{Object.entries(r).filter(([k])=>k!=="id").map(([k,v]:any,j)=><td key={j} style={td}>{v??"—"}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",padding:25}}>{t?.("No records yet.")||"No records yet."}</td></tr>}</tbody></table></div>}
+function Table({headers,rows,t}:{headers:string[];rows:any[];t?:(value:string)=>string}){return <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",minWidth:650}}><thead><tr>{headers.map(h=><th key={h} style={th}>{t?.(h)||h}</th>)}</tr></thead><tbody>{rows.length?rows.map((r,i)=><tr key={r.id||i}>{Object.entries(r).filter(([k])=>k!=="id").map(([k,v]:any,j)=><td key={j} style={td}>{v??"—"}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",padding:25}}>{t?.("No records yet.")||"No records yet."}</td></tr>}</tbody></table></div>}
 export default function PopPage(){
   const { t } = useUiLanguage();
  const {section,meta,pops,packages,zones,subzones,boxes,rows}=useLoaderData<typeof loader>();
