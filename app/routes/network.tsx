@@ -85,7 +85,7 @@ const [data, setData] = useState<Payload | null>(null);
       const r = await fetch("/api/network-ingest/routers", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ name: ingestRouterName.trim() }) });
       const j = await r.json();
       if (!r.ok || !j.success) throw new Error(j.error || "Router যোগ করা যায়নি।");
-      setIngestRouterName(""); setIngestRouter(String(j.router.id));
+      setIngestRouterName(""); setIngestRouter(String(j.router.id)); setIngestDevices([]);
       const refresh = await fetch("/api/network-ingest/status", { cache: "no-store" });
       const data = await refresh.json(); if (data.success) setIngestData(data);
       setIngestMessage("CGNAT-friendly telemetry router যোগ হয়েছে। এখন Token তৈরি করুন।");
@@ -159,7 +159,7 @@ const [data, setData] = useState<Payload | null>(null);
         <button disabled={ingestBusy||!ingestRouterName.trim()} onClick={addIngestRouter} style={{padding:"10px 14px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff",fontWeight:650}}>{t("Add CGNAT Router")}</button>
       </div>
       <label style={{fontSize:12,fontWeight:650}}>MikroTik Router
-        <select value={ingestRouter} onChange={e=>setIngestRouter(e.target.value)} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
+        <select value={ingestRouter} onChange={e=>{const id=e.target.value;setIngestRouter(id);setIngestDevices((ingestData?.mappings||[]).filter((m:any)=>String(m.router_id)===id).map((m:any)=>Number(m.device_id)));}} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
           <option value="">Router নির্বাচন করুন</option>
           {(ingestData?.routers||[]).filter((r:any)=>r.is_active).map((r:any)=><option key={r.id} value={r.id}>{r.name} · HTTPS</option>)}
         </select>
