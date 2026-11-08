@@ -316,24 +316,37 @@ async function handleMikrotikPppProfiles(request:Request,env:Env):Promise<Respon
 }
 
 async function handleMikrotikRouters(request:Request,env:Env):Promise<Response>{
-  const db=env.DB;
-  if(request.method==="GET"){const rows=await db.prepare("SELECT id,name,host,port,username,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,is_active FROM erp_mikrotik_routers ORDER BY name").all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
-  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
-  const form=await request.formData();const op=String(form.get("op")||"");
-  if(op==="delete"){const id=Number(form.get("id"));if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid router."},{status:400});await db.prepare("DELETE FROM erp_mikrotik_routers WHERE id=?").bind(id).run();return Response.json({success:true,message:"Router removed."});}
-  if(op!=="save-test")return Response.json({success:false,error:"Unsupported operation."},{status:400});
-  const name=String(form.get("name")||"").trim().slice(0,80);const rawHost=String(form.get("host")||"");const username=String(form.get("username")||"").trim().slice(0,128);const password=String(form.get("password")||"");const port=Number(form.get("port")||8729);const timeout=Math.max(5,Math.min(30,Number(form.get("timeoutSeconds")||10)));
-  if(!name||!username||!password||password.length>256||!Number.isInteger(port)||port<1||port>65535||!Number.isInteger(timeout))return Response.json({success:false,error:"Server name, public address, username, password, valid port, and timeout are required."},{status:400});
-  let host:string;try{host=validateRouterHost(rawHost);}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Invalid router address."},{status:400});}
-  try{
-    const result=await testRouterApi(host,port,username,password,timeout);
-    const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
-    const ciphertext=await encryptRouterPassword(password,secret);const now=new Date().toISOString();
-    await db.prepare("INSERT INTO erp_mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at) VALUES (?,?,?,?,?,'v3',?,?,?,?, 'connected', ?, ?) ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version='v3',timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at").bind(name,host,port,username,ciphertext,timeout,result.version,result.boardName,now,result.version,now).run();
-    return Response.json({success:true,message:"Connected and saved. RouterOS "+result.version+" ("+result.boardName+")."});
-  }catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Router API connection failed."},{status:400});}
+ const db=env.DB;
+ if(request.method==="GET"){const rows=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id ORDER BY r.name").all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
+ if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
+ const form=await request.formData(),op=String(form.get("op")||"");
+ if(op==="delete"){const id=Number(form.get("id"));if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid router."},{status:400});await db.prepare("UPDATE packages SET mikrotik_router_id=NULL,mikrotik_profile_name=NULL WHERE mikrotik_router_id=?").bind(id).run();await db.prepare("DELETE FROM erp_mikrotik_routers WHERE id=?").bind(id).run();return Response.json({success:true,message:"Router removed. Package mappings were cleared safely."});}
+ if(op!=="save-test")return Response.json({success:false,error:"Unsupported operation."},{status:400});
+ const name=String(form.get("name")||"").trim().slice(0,80),rawHost=String(form.get("host")||""),username=String(form.get("username")||"").trim().slice(0,128),password=String(form.get("password")||""),port=Number(form.get("port")||8729),timeout=Math.max(5,Math.min(30,Number(form.get("timeoutSeconds")||10))),branchId=Number(form.get("branch_id")||0)||null,popId=Number(form.get("pop_id")||0)||null;
+ if(!name||!username||!password||password.length>256||!Number.isInteger(port)||port<1||port>65535||!Number.isInteger(timeout))return Response.json({success:false,error:"Router name, public address, username, password, valid port and timeout are required."},{status:400});
+ if(branchId&&!await db.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branchId).first())return Response.json({success:false,error:"Select an active branch."},{status:400});
+ if(popId&&!await db.prepare("SELECT id FROM pops WHERE id=? AND branch_id=?").bind(popId,branchId).first())return Response.json({success:false,error:"Selected POP must belong to the selected branch."},{status:400});
+ let host:string;try{host=validateRouterHost(rawHost);}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Invalid router address."},{status:400});}
+ try{const result=await testRouterApi(host,port,username,password,timeout),secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY,ciphertext=await encryptRouterPassword(password,secret),now=new Date().toISOString();
+ await db.prepare("INSERT INTO erp_mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at,branch_id,pop_id) VALUES (?,?,?,?,?,'v3',?,?,?,?, 'connected', ?, ?,?,?) ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version='v3',timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at,branch_id=excluded.branch_id,pop_id=excluded.pop_id").bind(name,host,port,username,ciphertext,timeout,result.version,result.boardName,now,result.version,now,branchId,popId).run();
+ return Response.json({success:true,message:"Connected and saved. RouterOS "+result.version+" ("+result.boardName+")."});}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Router API connection failed."},{status:400});}
 }
-
+async function handleNetworkDevices(request:Request,env:Env):Promise<Response>{
+ const db=env.DB;
+ if(request.method==="GET"){const rows=await db.prepare("SELECT d.id,d.device_type,d.name,d.vendor,d.model,d.management_host,d.management_port,d.branch_id,d.pop_id,d.serial_number,d.notes,d.status,d.created_at,b.name AS branch_name,p.name AS pop_name FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id ORDER BY d.device_type,d.name").all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
+ if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
+ const f=await request.formData(),op=String(f.get("op")||""),id=Number(f.get("id")||0);
+ if(op==="delete"){if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid device."},{status:400});await db.prepare("DELETE FROM network_devices WHERE id=?").bind(id).run();return Response.json({success:true,message:"Device removed from inventory."});}
+ if(op!=="save")return Response.json({success:false,error:"Unsupported operation."},{status:400});
+ const type=String(f.get("device_type")||"").toLowerCase(),name=String(f.get("name")||"").trim().slice(0,100),vendor=String(f.get("vendor")||"").trim().slice(0,80),model=String(f.get("model")||"").trim().slice(0,100),host=String(f.get("management_host")||"").trim().slice(0,253),port=Number(f.get("management_port")||0)||null,serial=String(f.get("serial_number")||"").trim().slice(0,100),notes=String(f.get("notes")||"").trim().slice(0,500),branchId=Number(f.get("branch_id")||0)||null,popId=Number(f.get("pop_id")||0)||null;
+ if(!["olt","switch"].includes(type)||!name)return Response.json({success:false,error:"Choose OLT or Switch and enter a device name."},{status:400});
+ if(port!==null&&(!Number.isInteger(port)||port<1||port>65535))return Response.json({success:false,error:"Invalid management port."},{status:400});
+ if(branchId&&!await db.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branchId).first())return Response.json({success:false,error:"Select an active branch."},{status:400});
+ if(popId&&!await db.prepare("SELECT id FROM pops WHERE id=? AND branch_id=?").bind(popId,branchId).first())return Response.json({success:false,error:"Selected POP must belong to the selected branch."},{status:400});
+ if(id)await db.prepare("UPDATE network_devices SET device_type=?,name=?,vendor=?,model=?,management_host=?,management_port=?,branch_id=?,pop_id=?,serial_number=?,notes=?,updated_at=datetime('now') WHERE id=?").bind(type,name,vendor||null,model||null,host||null,port,branchId,popId,serial||null,notes||null,id).run();
+ else await db.prepare("INSERT INTO network_devices(device_type,name,vendor,model,management_host,management_port,branch_id,pop_id,serial_number,notes) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(type,name,vendor||null,model||null,host||null,port,branchId,popId,serial||null,notes||null).run();
+ return Response.json({success:true,message:"Device inventory saved. Live polling requires a vendor-specific connector."});
+}
 const requestHandler = createRequestHandler(
   () => import("virtual:react-router/server-build"),
   import.meta.env.MODE,
@@ -360,7 +373,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path.startsWith("/modules/staff") || path.startsWith("/modules/hr-payroll")) return "hrm.view";
   if (path === "/api/client-portal/credentials") return "customers.portal.manage";
   if (path === "/api/network-ingest/credentials") return "network.manage";
-  if (path === "/api/mikrotik/ppp-profiles") return "network.manage";
+  if (path === "/api/mikrotik/ppp-profiles" || path === "/api/mikrotik/routers" || path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.view" : "network.manage";
   if (path === "/payments/approvals" || path === "/api/payments/approvals") return "payments.approve";
   if (path === "/payments/transfers") return "payments.view";
   if (path === "/finance-controls") return "dashboard.view";
@@ -503,6 +516,7 @@ export default {
     if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
     if (path === "/api/mikrotik/ppp-profiles") return securityHeaders(await handleMikrotikPppProfiles(request, env));
     if (path === "/api/mikrotik/routers") return securityHeaders(await handleMikrotikRouters(request, env));
+    if (path === "/api/network/devices") return securityHeaders(await handleNetworkDevices(request, env));
     if (path === "/api/network-monitoring") return securityHeaders(await handleNetworkMonitoring(request, env));
 
     const response = await requestHandler(request, { cloudflare: { env, ctx } });
