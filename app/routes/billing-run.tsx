@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Form, useFetcher, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
+import { useUiLanguage } from "../lib/use-ui-language";
 
 function currentPeriod() {
   return new Date().toISOString().slice(0, 7);
@@ -15,7 +16,7 @@ function lastDayOfPeriod(period: string) {
   return new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
 }
 
-const money = (value: unknown) => "?" + Number(value || 0).toLocaleString("en-BD", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (value: unknown) => "৳" + Number(value || 0).toLocaleString("en-BD", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
@@ -40,6 +41,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 }
 
 export default function BillingRunPage() {
+  const { t } = useUiLanguage();
   const data = useLoaderData<typeof loader>();
   const fetcher = useFetcher<{ success?: boolean; error?: string; message?: string; period?: string; created?: number; total_amount?: number }>();
   const settingsFetcher = useFetcher<{ success?: boolean; error?: string; message?: string }>();
@@ -64,7 +66,7 @@ export default function BillingRunPage() {
   useEffect(() => {
     if (!fetcher.data) return;
     setNotice(fetcher.data.success
-      ? `${fetcher.data.message}: ${Number(fetcher.data.created || 0).toLocaleString("en-BD")} invoice(s), ${money(fetcher.data.total_amount)}. SMS queued: ${Number((fetcher.data as any).sms_queued||0)} � Email queued: ${Number((fetcher.data as any).email_queued||0)}.`
+      ? `${fetcher.data.message}: ${Number(fetcher.data.created || 0).toLocaleString("en-BD")} invoice(s), ${money(fetcher.data.total_amount)}. SMS queued: ${Number((fetcher.data as any).sms_queued||0)} · Email queued: ${Number((fetcher.data as any).email_queued||0)}.`
       : fetcher.data.error || "Monthly bill run failed.");
     if (fetcher.data.success) revalidator.revalidate();
   }, [fetcher.data, revalidator]);
@@ -80,48 +82,48 @@ export default function BillingRunPage() {
     event.preventDefault();setSettingsNotice("");
     settingsFetcher.submit({enabled:scheduleEnabled,billing_day:billingDay,billing_hour:billingHour,billing_minute:billingMinute,due_day:dueDay,notify_sms:notifySms,notify_email:notifyEmail},{method:"post",action:"/api/monthly-billing-settings",encType:"application/json"});
   };
-  useEffect(()=>{if(!settingsFetcher.data)return;setSettingsNotice(settingsFetcher.data.success?"Automatic billing schedule saved.":settingsFetcher.data.error||"Settings could not be saved.");if(settingsFetcher.data.success)revalidator.revalidate();},[settingsFetcher.data,revalidator]);
+  useEffect(()=>{if(!settingsFetcher.data)return;setSettingsNotice(settingsFetcher.data.success?t("Automatic billing schedule saved."):settingsFetcher.data.error||t("Settings could not be saved."));if(settingsFetcher.data.success)revalidator.revalidate();},[settingsFetcher.data,revalidator]);
 
   return <main className="run-page">
     <style>{`
       .run-page{max-width:1100px;margin:auto;color:#1e293b}.run-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.run-head h1{font-size:24px;margin:0}.run-muted{color:#64748b;font-size:13px;line-height:1.55}.run-card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:18px;margin-top:16px}.run-form{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:end}.run-form label{display:block;font-size:12px;font-weight:700;margin-bottom:5px}.run-form input,.run-form select{width:100%;min-width:0;border:1px solid #cbd5e1;border-radius:7px;padding:10px;background:white}.run-checks{display:flex;gap:16px;align-items:center;flex-wrap:wrap}.run-checks label{display:flex;gap:7px;align-items:center;font-weight:500}.run-checks input{width:auto}.run-button{border:0;border-radius:8px;padding:11px 15px;background:#1d4ed8;color:white;font-weight:700;cursor:pointer;min-height:42px}.run-button:disabled{opacity:.55;cursor:not-allowed}.run-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:16px}.run-stat{border:1px solid #e2e8f0;border-radius:9px;padding:13px}.run-stat small{display:block;color:#64748b}.run-stat strong{display:block;font-size:20px;margin-top:5px;overflow-wrap:anywhere}.run-notice{margin-top:14px;padding:11px;border-radius:8px;background:#eff6ff;color:#1e40af}.run-warning{border-left:4px solid #f59e0b;padding:10px 12px;background:#fffbeb;color:#713f12;margin-top:14px;font-size:13px;line-height:1.5}@media(max-width:740px){.run-form{grid-template-columns:1fr 1fr}.run-stats{grid-template-columns:1fr 1fr}}@media(max-width:450px){.run-form,.run-stats{grid-template-columns:1fr}.run-card{padding:13px}}
     `}</style>
-    <header className="run-head"><div><h1>Monthly Bill Generation</h1><p className="run-muted">Preview the active customer cycle, then create one monthly invoice per eligible customer.</p></div><a href="/billing" className="run-button" style={{textDecoration:"none"}}>Invoice Management</a></header>
+    <header className="run-head"><div><h1>{t("Monthly Bill Generation")}</h1><p className="run-muted">{t("Preview the active customer cycle, then create one monthly invoice per eligible customer.")}</p></div><a href="/billing" className="run-button" style={{textDecoration:"none"}}>{t("Invoice Management")}</a></header>
     <section className="run-card">
       <Form method="get" action="/billing/run" className="run-form">
-        <div><label htmlFor="billing-period">Billing month</label><input id="billing-period" type="month" name="period" defaultValue={data.period} min="2000-01" max="2100-12" required /></div>
-        <div><label htmlFor="billing-due-preview">Due date preview</label><input id="billing-due-preview" type="date" value={data.defaultDueDate} readOnly /></div>
-        <button className="run-button" type="submit">Preview Month</button>
+        <div><label htmlFor="billing-period">{t("Billing month")}</label><input id="billing-period" type="month" name="period" defaultValue={data.period} min="2000-01" max="2100-12" required /></div>
+        <div><label htmlFor="billing-due-preview">{t("Due date preview")}</label><input id="billing-due-preview" type="date" value={data.defaultDueDate} readOnly /></div>
+        <button className="run-button" type="submit">{t("Preview Month")}</button>
       </Form>
       <div className="run-stats">
-        <div className="run-stat"><small>Eligible invoices</small><strong>{Number(preview.eligible || 0).toLocaleString("en-BD")}</strong></div>
-        <div className="run-stat"><small>Preview total (BDT)</small><strong>{money(preview.total_amount)}</strong></div>
-        <div className="run-stat"><small>Already billed this month</small><strong>{Number(preview.already_billed || 0).toLocaleString("en-BD")}</strong></div>
-        <div className="run-stat"><small>Active customers without monthly charge</small><strong>{Number(preview.no_monthly_charge || 0).toLocaleString("en-BD")}</strong></div>
+        <div className="run-stat"><small>{t("Eligible invoices")}</small><strong>{Number(preview.eligible || 0).toLocaleString("en-BD")}</strong></div>
+        <div className="run-stat"><small>{t("Preview total (BDT)")}</small><strong>{money(preview.total_amount)}</strong></div>
+        <div className="run-stat"><small>{t("Already billed this month")}</small><strong>{Number(preview.already_billed || 0).toLocaleString("en-BD")}</strong></div>
+        <div className="run-stat"><small>{t("Active customers without monthly charge")}</small><strong>{Number(preview.no_monthly_charge || 0).toLocaleString("en-BD")}</strong></div>
       </div>
-      <div className="run-warning">Only active, non-archived customers with a positive monthly bill are included. Customers already invoiced for this billing month are skipped, including cancelled invoices. Old invoices, due balances and payment records are not changed.</div>
+      <div className="run-warning">{t("Only active, non-archived customers with a positive monthly bill are included. Customers already invoiced for this billing month are skipped, including cancelled invoices. Old invoices, due balances and payment records are not changed.")}</div>
     </section>
     <section className="run-card">
-      <h2 style={{fontSize:17,marginTop:0}}>Confirm invoice cycle</h2>
-      <p className="run-muted">Billing month: <b>{data.period}</b> � Issue date: <b>{data.period}-01</b>. The default due date is the last day of the month; adjust it if your billing policy uses a different date.</p>
+      <h2 style={{fontSize:17,marginTop:0}}>{t("Confirm invoice cycle")}</h2>
+      <p className="run-muted">{t("Billing month:")} <b>{data.period}</b> · {t("Issue date:")} <b>{data.period}-01</b>. {t("The default due date is the last day of the month; adjust it if your billing policy uses a different date.")}</p>
       <div className="run-form">
-        <div><label htmlFor="billing-due-date">Invoice due date</label><input id="billing-due-date" type="date" value={dueDate} min={`${data.period}-01`} onChange={event => setDueDate(event.currentTarget.value)} required /></div>
-        <div className="run-checks"><label><input type="checkbox" checked={notifySms} onChange={event=>setNotifySms(event.currentTarget.checked)}/> Queue SMS</label><label><input type="checkbox" checked={notifyEmail} onChange={event=>setNotifyEmail(event.currentTarget.checked)}/> Queue email</label></div>
-        <button type="button" className="run-button" disabled={!Number(preview.eligible || 0) || fetcher.state !== "idle" || !dueDate} onClick={createRun}>{fetcher.state !== "idle" ? "Generating." : "Generate Monthly Invoices"}</button>
+        <div><label htmlFor="billing-due-date">{t("Invoice due date")}</label><input id="billing-due-date" type="date" value={dueDate} min={`${data.period}-01`} onChange={event => setDueDate(event.currentTarget.value)} required /></div>
+        <div className="run-checks"><label><input type="checkbox" checked={notifySms} onChange={event=>setNotifySms(event.currentTarget.checked)}/> {t("Queue SMS")}</label><label><input type="checkbox" checked={notifyEmail} onChange={event=>setNotifyEmail(event.currentTarget.checked)}/> {t("Queue email")}</label></div>
+        <button type="button" className="run-button" disabled={!Number(preview.eligible || 0) || fetcher.state !== "idle" || !dueDate} onClick={createRun}>{fetcher.state !== "idle" ? t("Generating.") : t("Generate Monthly Invoices")}</button>
       </div>
       {notice && <div className="run-notice" role="status">{notice}</div>}
     </section>
     <section className="run-card">
-      <h2 style={{fontSize:17,marginTop:0}}>Automatic monthly schedule � Bangladesh time</h2>
+      <h2 style={{fontSize:17,marginTop:0}}>{t("Automatic monthly schedule")} · {t("Bangladesh time")}</h2>
       <p className="run-muted">All eligible customers are processed together on the selected day and hour. Scheduled SMS/email is queued and delivered in small background batches. The schedule uses Asia/Dhaka time; choose a day from 1-28 so it exists in every month.</p>
       <Form className="run-form" onSubmit={saveSchedule}>
-        <div><label htmlFor="schedule-enabled">Automatic invoice generation</label><select id="schedule-enabled" value={scheduleEnabled?"on":"off"} onChange={event=>setScheduleEnabled(event.currentTarget.value==="on")}><option value="off">Disabled</option><option value="on">Enabled</option></select></div>
-        <div><label htmlFor="schedule-day">Generate on day</label><select id="schedule-day" value={billingDay} onChange={event=>setBillingDay(Number(event.currentTarget.value))}>{Array.from({length:28},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>
-        <div><label htmlFor="schedule-hour">Generate at (Asia/Dhaka)</label><select id="schedule-hour" value={billingHour} onChange={event=>setBillingHour(Number(event.currentTarget.value))}>{Array.from({length:24},(_,i)=><option key={i} value={i}>{String(i).padStart(2,"0")}:00</option>)}</select></div>
-        <div><label htmlFor="schedule-minute">Minute</label><select id="schedule-minute" value={billingMinute} onChange={event=>setBillingMinute(Number(event.currentTarget.value))}>{Array.from({length:12},(_,i)=><option key={i*5} value={i*5}>{String(i*5).padStart(2,"0")}</option>)}</select></div>
-        <div><label htmlFor="schedule-due-day">Due day each month</label><select id="schedule-due-day" value={dueDay} onChange={event=>setDueDay(Number(event.currentTarget.value))}>{Array.from({length:28},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>
-        <div className="run-checks"><label><input type="checkbox" checked={notifySms} onChange={event=>setNotifySms(event.currentTarget.checked)}/> Automatic SMS</label><label><input type="checkbox" checked={notifyEmail} onChange={event=>setNotifyEmail(event.currentTarget.checked)}/> Automatic email</label></div>
-        <button className="run-button" type="submit" disabled={settingsFetcher.state!=="idle"}>{settingsFetcher.state!=="idle"?"Saving.":"Save Schedule"}</button>
+        <div><label htmlFor="schedule-enabled">{t("Automatic invoice generation")}</label><select id="schedule-enabled" value={scheduleEnabled?"on":"off"} onChange={event=>setScheduleEnabled(event.currentTarget.value==="on")}><option value="off">{t("Disabled")}</option><option value="on">{t("Enabled")}</option></select></div>
+        <div><label htmlFor="schedule-day">{t("Generate on day")}</label><select id="schedule-day" value={billingDay} onChange={event=>setBillingDay(Number(event.currentTarget.value))}>{Array.from({length:28},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>
+        <div><label htmlFor="schedule-hour">{t("Generate at (Asia/Dhaka)")}</label><select id="schedule-hour" value={billingHour} onChange={event=>setBillingHour(Number(event.currentTarget.value))}>{Array.from({length:24},(_,i)=><option key={i} value={i}>{String(i).padStart(2,"0")}:00</option>)}</select></div>
+        <div><label htmlFor="schedule-minute">{t("Minute")}</label><select id="schedule-minute" value={billingMinute} onChange={event=>setBillingMinute(Number(event.currentTarget.value))}>{Array.from({length:12},(_,i)=><option key={i*5} value={i*5}>{String(i*5).padStart(2,"0")}</option>)}</select></div>
+        <div><label htmlFor="schedule-due-day">{t("Due day each month")}</label><select id="schedule-due-day" value={dueDay} onChange={event=>setDueDay(Number(event.currentTarget.value))}>{Array.from({length:28},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>
+        <div className="run-checks"><label><input type="checkbox" checked={notifySms} onChange={event=>setNotifySms(event.currentTarget.checked)}/> {t("Automatic SMS")}</label><label><input type="checkbox" checked={notifyEmail} onChange={event=>setNotifyEmail(event.currentTarget.checked)}/> {t("Automatic email")}</label></div>
+        <button className="run-button" type="submit" disabled={settingsFetcher.state!=="idle"}>{settingsFetcher.state!=="idle"?t("Saving."):t("Save Schedule")}</button>
       </Form>
       {settingsNotice&&<div className="run-notice" role="status">{settingsNotice}</div>}
     </section>
