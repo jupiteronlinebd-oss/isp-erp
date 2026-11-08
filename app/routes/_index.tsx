@@ -144,7 +144,7 @@ export default function DashboardPage() {
   const showSupport=canViewModule("support","tickets");
   const showCustomers=canViewModule("customers");
   const showBilling=canViewModule("billing","payments");
-  const showPop=canViewModule("pop");
+  const 
   const financeCards=[
     ["Monthly Bill",money(operations[8]?.total),"Active clients monthly billing","/billing/list","billing"],
     ["Collected Bill",money(operations[9]?.total),"Payments received this month","/billing/collections","billing"],
@@ -222,7 +222,7 @@ export default function DashboardPage() {
       <div className="fd-monitor-foot">{tr("Only configured ISP devices and received router telemetry are shown here. No public website response checks are presented as ISP network ping. Live OLT/ONU monitoring requires supported device polling.")}</div>
     </section>}
     <section className="fd-grid">{visibleCards.map(([label,value,note,color,icon,to])=><Link to={String(to)} className={"fd-card "+color} key={String(label)} title={tr("Open ")+tr(String(label))}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{tr(String(label))}</span></div><div className="fd-number">{typeof value==="number"?value.toLocaleString("en-BD"):value}</div><div className="fd-note">{tr(String(note))}</div></Link>)}</section>
-    {(showSupport||showPop)&&<section className="fd-ops-grid">
+    {showSupport&&<section className="fd-ops-grid">
       <div className="fd-panel"><h2>{tr("Zone Wise Problem Occurrence")}</h2>{operations[10]?.length?<div className="fd-data-list">{operations[10].map((row:any)=><div key={row.name}><span>{tr(String(row.name))}</span><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">{tr("No data")}</div>}</div>
       <div className="fd-panel"><h2>{tr("Sub-Zone Wise Problem Occurrence")}</h2>{operations[11]?.length?<div className="fd-data-list">{operations[11].map((row:any)=><div key={row.name}><span>{row.name}</span><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">{tr("No data")}</div>}</div>
       <div className="fd-status-stack">
@@ -238,8 +238,8 @@ export default function DashboardPage() {
       {showCustomers&&<section className="fd-panel"><h2>{tr("Monthly New Client")}</h2><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">{tr("No monthly customer data.")}</div>}</section>}
     </div>
     <div className="fd-two">
-      {showCustomers&&<section className="fd-panel"><h2>{tr("Company Performance (Active Client)")}</h2><div className="fd-active-chart"><div style={{height:"100%"}}><span>{Number(stats.activeCustomers||0)}</span><i style={{height:Math.max(3,Math.min(100,Number(stats.activeCustomers||0)/Math.max(1,Number(stats.customers||1))*100))+"%"}}></i><small>{tr("Current")}</small></div></div></section>
-      {showBilling&&<section className="fd-panel"><h2>{tr("Top 20 Unpaid Client")}</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>{tr("User Name")}</th><th>{tr("Mobile")}</th><th>{tr("Bill Amount")}</th><th>{tr("Due Amount")}</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td><Link to={"/customers/"+c.id}>{c.name}</Link></td><td>{c.phone||"—"}</td><td>{money(c.bill)}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">{tr("No unpaid invoice records.")}</div>}</div></section>
+      {showCustomers&&<section className="fd-panel"><h2>{tr("Company Performance (Active Client)")}</h2><div className="fd-active-chart"><div style={{height:"100%"}}><span>{Number(stats.activeCustomers||0)}</span><i style={{height:Math.max(3,Math.min(100,Number(stats.activeCustomers||0)/Math.max(1,Number(stats.customers||1))*100))+"%"}}></i><small>{tr("Current")}</small></div></div></section>}
+      {showBilling&&<section className="fd-panel"><h2>{tr("Top 20 Unpaid Client")}</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>{tr("User Name")}</th><th>{tr("Mobile")}</th><th>{tr("Bill Amount")}</th><th>{tr("Due Amount")}</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td><Link to={"/customers/"+c.id}>{c.name}</Link></td><td>{c.phone||"—"}</td><td>{money(c.bill)}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">{tr("No unpaid invoice records.")}</div>}</div></section>}
     </div>
     {visibleFinanceCards.length>0&&<><h2 className="fd-section-title">{tr("Monthly Account Summary")}</h2>
     <section className="fd-finance">
