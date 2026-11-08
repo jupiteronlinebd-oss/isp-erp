@@ -27,7 +27,7 @@ export async function runAutoSuspend(db: D1Database): Promise<SuspendResult> {
   const { results: overdue } = await db.prepare(
     "SELECT DISTINCT c.id, c.name, c.phone, COUNT(i.id) as oc, COALESCE(SUM(i.amount),0) as td " +
     "FROM customers c JOIN invoices i ON i.customer_id=c.id " +
-    "WHERE c.status='active' AND i.status IN ('unpaid','overdue') AND i.due_date < date('now') " +
+    "WHERE c.status='active' AND COALESCE(c.is_vip,0)=0 AND i.status IN ('unpaid','overdue') AND i.due_date < date('now') " +
     "GROUP BY c.id"
   ).all<any>();
   result.checked = overdue.length;
