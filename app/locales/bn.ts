@@ -271,7 +271,7 @@ export const bn = {
   "Draft": "খসড়া",
   "Published": "প্রকাশিত",
   "Message": "বার্তা",
-  "Save Notice": "নোটিশ সংরক্ষণ"
+  "Save Notice": "নোটিশ সংরক্ষণ",
   "Customer Payment Matching": "গ্রাহক পেমেন্ট মিলকরণ",
   "Unmatched receipts and auditable payment reassignment": "অমিল রসিদ ও নিরীক্ষাযোগ্য পেমেন্ট পুনর্নির্ধারণ",
   "Unmatched": "অমিল",
