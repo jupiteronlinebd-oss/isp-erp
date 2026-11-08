@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, redirect, useLoaderData, useActionData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
@@ -33,22 +34,23 @@ export async function action({context,request}:ActionFunctionArgs) {
  return redirect("/customers/requests");
 }
 export default function CustomerRequestsPage() {
+  const { t } = useUiLanguage();
  const {requests,packages}=useLoaderData<typeof loader>();
  const result=useActionData<typeof action>();
  const field={width:"100%",padding:10,border:"1px solid #cbd5e1",borderRadius:8,boxSizing:"border-box" as const};
  return <div style={{maxWidth:1100,margin:"0 auto"}}>
-  <Link to="/customers" style={{color:"#2563eb"}}>← Client List</Link><h1>New Request</h1>
+  <Link to="/customers" style={{color:"#2563eb"}}>← Client List</Link><h1>{t("New Request")}</h1>
   <p style={{color:"#64748b"}}>নতুন সংযোগ, প্যাকেজ পরিবর্তন, স্থানান্তর বা সংযোগ বিচ্ছিন্নের আবেদন নথিভুক্ত করুন।</p>
   <section style={{background:"#fff",padding:18,border:"1px solid #e2e8f0",borderRadius:12,marginBottom:18}}>
    {result?.error&&<p role="alert" style={{color:"#b91c1c"}}>{result.error}</p>}
    <Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12}}>
     <label>Applicant Name<input name="applicant_name" required maxLength={150} style={field}/></label>
     <label>Phone<input name="phone" required inputMode="tel" maxLength={30} style={field}/></label>
-    <label>Email<input name="email" type="email" maxLength={150} style={field}/></label>
+    <label>{t("Email")}<input name="email" type="email" maxLength={150} style={field}/></label>
     <label>Request Type<select name="request_type" style={field}><option value="new_connection">New Connection</option><option value="change_package">Change Package</option><option value="relocation">Relocation</option><option value="disconnection">Disconnection</option><option value="other">Other</option></select></label>
-    <label>Package<select name="requested_package_id" style={field}><option value="">Not selected</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+    <label>{t("Package")}<select name="requested_package_id" style={field}><option value="">Not selected</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
     <label>Address<input name="address" maxLength={500} style={field}/></label>
-    <label style={{gridColumn:"1/-1"}}>Notes<textarea name="notes" maxLength={2000} style={field}/></label>
+    <label style={{gridColumn:"1/-1"}}>{t("Notes")}<textarea name="notes" maxLength={2000} style={field}/></label>
     <button type="submit" style={{padding:"11px 18px",background:"#2563eb",color:"#fff",border:0,borderRadius:8,fontWeight:700}}>Save Request</button>
    </Form>
   </section>

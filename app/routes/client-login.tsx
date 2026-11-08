@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from "react";
+import { useUiLanguage } from "../lib/use-ui-language";
 export default function ClientLoginPage() {
+  const {language,t,toggle}=useUiLanguage();
   const [busy,setBusy]=useState(false); const [error,setError]=useState("");
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError("");
@@ -20,14 +22,14 @@ export default function ClientLoginPage() {
   }
   return <main style={{minHeight:"100vh",display:"grid",placeItems:"center",padding:20,background:"#f1f5f9"}}>
     <form onSubmit={submit} style={{width:"min(100%,420px)",background:"#fff",padding:28,borderRadius:12,boxShadow:"0 10px 35px #0f172a12"}}>
-      <h1 style={{fontSize:24,color:"#21465e",margin:"0 0 8px"}}>JupiterBD Customer Portal</h1>
+      <button type="button" onClick={toggle} style={{float:"right",padding:8,borderRadius:8}}>{language==="bn"?"বাংলা | English":"English | বাংলা"}</button><h1 style={{fontSize:24,color:"#21465e",margin:"0 0 8px"}}>JupiterBD Customer Portal</h1>
       <p style={{fontSize:13,color:"#64748b",marginBottom:22}}>Customer Code ও password দিয়ে প্রবেশ করুন। Login-এর জন্য Location Permission প্রয়োজন।</p>
       {error&&<p role="alert" style={{color:"#b91c1c",fontSize:13}}>{error}</p>}
-      <label style={{display:"block",fontSize:13,fontWeight:700,marginBottom:6}}>Customer Code</label>
+      <label style={{display:"block",fontSize:13,fontWeight:700,marginBottom:6}}>{t("Customer Code")}</label>
       <input name="customerCode" required maxLength={40} autoComplete="username" style={{width:"100%",padding:12,border:"1px solid #cbd5e1",borderRadius:6,marginBottom:16}}/>
-      <label style={{display:"block",fontSize:13,fontWeight:700,marginBottom:6}}>Password</label>
+      <label style={{display:"block",fontSize:13,fontWeight:700,marginBottom:6}}>{t("Password")}</label>
       <input name="password" type="password" required maxLength={256} autoComplete="current-password" style={{width:"100%",padding:12,border:"1px solid #cbd5e1",borderRadius:6,marginBottom:18}}/>
-      <button disabled={busy} style={{width:"100%",padding:12,border:0,borderRadius:6,background:"#21465e",color:"#fff",fontWeight:700}}>{busy?"Please wait…":"Login"}</button>
+      <button disabled={busy} style={{width:"100%",padding:12,border:0,borderRadius:6,background:"#21465e",color:"#fff",fontWeight:700}}>{busy?t("Please wait…"):t("Login")}</button>
     </form>
   </main>;
 }

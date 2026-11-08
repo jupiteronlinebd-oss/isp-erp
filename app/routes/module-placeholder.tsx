@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import { useEffect, useState } from "react";
 import { useLoaderData, useParams } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
@@ -188,7 +189,7 @@ function AdminSecuritySettings(){
       <p style={{fontSize:11,color:"#8795a3",margin:"12px 0 0"}}>Passwords are stored as salted PBKDF2 hashes. Plain-text passwords are not saved. Duplicate email addresses are rejected.</p>
     </section>
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:13,padding:20}}>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}><div><h2 style={{fontSize:18,margin:"0 0 5px"}}>Administrator accounts</h2><p style={{fontSize:12,color:"#64748b",margin:0}}>Admin and Super Admin account directory</p></div><button onClick={()=>void load()} disabled={loading} style={{border:"1px solid #cbd5e1",background:"#fff",borderRadius:8,padding:"8px 12px",cursor:"pointer"}}>Refresh</button></div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}><div><h2 style={{fontSize:18,margin:"0 0 5px"}}>Administrator accounts</h2><p style={{fontSize:12,color:"#64748b",margin:0}}>Admin and Super Admin account directory</p></div><button onClick={()=>void load()} disabled={loading} style={{border:"1px solid #cbd5e1",background:"#fff",borderRadius:8,padding:"8px 12px",cursor:"pointer"}}>{t("Refresh")}</button></div>
       {loading?<p style={{fontSize:13,color:"#64748b"}}>Loading administrator accounts…</p>:admins.length===0?<p style={{fontSize:13,color:"#64748b"}}>No administrator accounts were returned.</p>:<div style={{overflowX:"auto",marginTop:14}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13,minWidth:480}}><thead><tr>{["Administrator","Email","Phone","Status"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#f4f7fa",borderBottom:"1px solid #e2e8f0"}}>{x}</th>)}</tr></thead><tbody>{admins.map(a=><tr key={a.id}><td style={{padding:10,borderBottom:"1px solid #edf1f5"}}>{a.name}</td><td style={{padding:10,borderBottom:"1px solid #edf1f5"}}>{a.email}</td><td style={{padding:10,borderBottom:"1px solid #edf1f5"}}>{a.phone||"—"}</td><td style={{padding:10,borderBottom:"1px solid #edf1f5"}}>{a.is_active?"Active":"Inactive"}</td></tr>)}</tbody></table></div>}
     </section>
     <section style={{background:"#f7fafc",border:"1px solid #e2e8f0",borderRadius:12,padding:16,fontSize:12,color:"#526579",lineHeight:1.6}}>
@@ -220,6 +221,7 @@ function StaffHrmPage(){
 }
 
 export default function ModulePlaceholder() {
+  const { t } = useUiLanguage();
   const { module = "" } = useParams();
   const data = useLoaderData<typeof loader>();
   if (module === "settings") return <AdminSecuritySettings/>;

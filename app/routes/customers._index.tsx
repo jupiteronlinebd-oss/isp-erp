@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 
 import { Form, Link, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
@@ -38,7 +39,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 }
 
 export default function CustomersPage() {
-  const { data, search, status, page, total, totalPages, stats } =
+    const { t } = useUiLanguage();
+const { data, search, status, page, total, totalPages, stats } =
     useLoaderData<typeof loader>();
 
   const money = (value: number | string) =>
@@ -144,9 +146,9 @@ export default function CustomersPage() {
       </div>
 
       <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginBottom:14}}>
-        <div style={{background:"#16a6c7",color:"white",padding:12,borderRadius:8}}><small>Running Clients</small><div style={{fontSize:19,fontWeight:700}}>{stats.active.toLocaleString("en-BD")}</div></div>
-        <div style={{background:"#20a99f",color:"white",padding:12,borderRadius:8}}><small>Clients With Due</small><div style={{fontSize:19,fontWeight:700}}>{stats.due.toLocaleString("en-BD")}</div></div>
-        <div style={{background:"#8061ce",color:"white",padding:12,borderRadius:8}}><small>New This Month</small><div style={{fontSize:19,fontWeight:700}}>{stats.newThisMonth.toLocaleString("en-BD")}</div></div>
+        <div style={{background:"#16a6c7",color:"white",padding:12,borderRadius:8}}><small>{t("Running Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.active.toLocaleString("en-BD")}</div></div>
+        <div style={{background:"#20a99f",color:"white",padding:12,borderRadius:8}}><small>{t("Clients With Due")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.due.toLocaleString("en-BD")}</div></div>
+        <div style={{background:"#8061ce",color:"white",padding:12,borderRadius:8}}><small>{t("New This Month")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.newThisMonth.toLocaleString("en-BD")}</div></div>
       </div>
       <div className="customer-card">
         <Form method="get" action="/customers" className="customer-search">
@@ -156,7 +158,7 @@ export default function CustomersPage() {
             defaultValue={search}
             placeholder="Search any customer detail: code, name, mobile, PPPoE, package, zone..."
           />
-          <select name="status" defaultValue={status} aria-label="Filter customer status">            <option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="left">Left</option><option value="blocked">Blocked</option>          </select>          <button type="submit">Search</button>
+          <select name="status" defaultValue={status} aria-label="Filter customer status">            <option value="">{t("All statuses")}</option><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option>          </select>          <button type="submit">{t("Search")}</button>
           {search && (
             <Link className="customer-btn" to="/customers">
               Clear
@@ -182,17 +184,17 @@ export default function CustomersPage() {
           <table className="customer-table">
             <thead>
               <tr>
-                <th>Customer Code</th>
-                <th>ID / PPPoE Username</th>
-                <th>Customer Name</th>
-                <th>Mobile Number</th>
-                <th>Zone / Sub Zone / Box</th>
-                <th>Package</th>
-                <th>Monthly Bill</th>
-                <th>Balance</th>
-                <th>Billing Status</th>
-                <th>Customer Status</th>
-                <th>Action</th>
+                <th>{t("Customer Code")}</th>
+                <th>{t("ID / PPPoE Username")}</th>
+                <th>{t("Customer Name")}</th>
+                <th>{t("Mobile Number")}</th>
+                <th>{t("Zone / Sub Zone / Box")}</th>
+                <th>{t("Package")}</th>
+                <th>{t("Monthly Bill")}</th>
+                <th>{t("Balance")}</th>
+                <th>{t("Billing Status")}</th>
+                <th>{t("Customer Status")}</th>
+                <th>{t("Action")}</th>
               </tr>
             </thead>
 
@@ -215,13 +217,13 @@ export default function CustomersPage() {
                     <td>{money(customer.balance)}</td>
                     <td><span className="customer-status">{customer.billing_status || "pending"}</span></td>
                     <td><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{customer.status || "Unknown"}</span></td>
-                    <td><details><summary style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:130}}><Link to={`/customers/${customer.id}`}>View Profile</Link><Link to="/billing/list">Billing List</Link><Link to="/billing">Invoice Management</Link></div></details></td>
+                    <td><details><summary style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:130}}><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoice Management")}</Link></div></details></td>
                   </tr>
                 ))
               ) : (
                 <tr>
                   <td colSpan={11} style={{ textAlign: "center", padding: 35 }}>
-                    No customers found.
+                    {t("No customers found.")}
                   </td>
                 </tr>
               )}
@@ -235,16 +237,16 @@ export default function CustomersPage() {
               <div className="customer-mobile-head"><div><div className="customer-mobile-code">{customer.client_code || "—"}</div><Link className="customer-mobile-name" to={`/customers/${customer.id}`}>{customer.name}</Link></div><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{customer.status || "Unknown"}</span></div>
               <div className="customer-muted">PPPoE: {customer.username || "—"} · ID #{customer.id}</div>
               <div className="customer-mobile-grid">
-                <div><small>Mobile</small><strong>{customer.mobile_number || customer.phone || "—"}</strong></div>
-                <div><small>Package</small><strong>{customer.package_name || "No package"}</strong></div>
-                <div><small>Monthly Bill</small><strong>{money(customer.monthly_bill)}</strong></div>
-                <div><small>Balance Due</small><strong>{money(customer.balance)}</strong></div>
-                <div><small>Billing Status</small><strong>{customer.billing_status || "pending"}</strong></div>
-                <div><small>Zone / Sub Zone / Box</small><strong>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || "Not assigned"}</strong></div>
+                <div><small>{t("Mobile")}</small><strong>{customer.mobile_number || customer.phone || "—"}</strong></div>
+                <div><small>{t("Package")}</small><strong>{customer.package_name || "No package"}</strong></div>
+                <div><small>{t("Monthly Bill")}</small><strong>{money(customer.monthly_bill)}</strong></div>
+                <div><small>{t("Balance Due")}</small><strong>{money(customer.balance)}</strong></div>
+                <div><small>{t("Billing Status")}</small><strong>{customer.billing_status || "pending"}</strong></div>
+                <div><small>{t("Zone / Sub Zone / Box")}</small><strong>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || "Not assigned"}</strong></div>
               </div>
-              <div className="customer-mobile-actions"><Link to={`/customers/${customer.id}`}>View Profile</Link><Link to="/billing/list">Billing List</Link><Link to="/billing">Invoices</Link></div>
+              <div className="customer-mobile-actions"><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoices")}</Link></div>
             </article>
-          )) : <div className="customer-muted" style={{padding:18,textAlign:"center"}}>No customers found.</div>}
+          )) : <div className="customer-muted" style={{padding:18,textAlign:"center"}}>{t("No customers found.")}</div>}
         </div>
         <div className="customer-pagination">
           <div className="customer-muted">
@@ -258,7 +260,7 @@ export default function CustomersPage() {
               className={page <= 1 ? "disabled" : ""}
               href={pageUrl(page - 1)}
             >
-              Previous
+              {t("Previous")}
             </a>
 
             <a className="current">{page}</a>
@@ -267,7 +269,7 @@ export default function CustomersPage() {
               className={page >= totalPages ? "disabled" : ""}
               href={pageUrl(page + 1)}
             >
-              Next
+              {t("Next")}
             </a>
           </div>
         </div>

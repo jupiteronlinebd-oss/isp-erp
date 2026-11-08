@@ -1,4 +1,6 @@
 import { Link, useLoaderData } from "react-router";
+import { useEffect, useState } from "react";
+import { translateText } from "../locales";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, type AuthEnv } from "../lib/auth.server";
 import { getDashboardStats, getTickets } from "../lib/db";
@@ -67,7 +69,45 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 }
 
 const money=(v:unknown)=>"৳ "+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
+const dashboardBn: Record<string,string> = {
+"Dashboard":"ড্যাশবোর্ড","Network Operations Center":"নেটওয়ার্ক অপারেশনস সেন্টার","DEVICE SETUP READY":"ডিভাইস সেটআপ প্রস্তুত",
+"OLT Monitoring":"OLT মনিটরিং","Core Router":"কোর রাউটার","Link Monitoring":"লিংক মনিটরিং","REGISTERED":"নিবন্ধিত","TRACKED":"ট্র্যাক করা",
+"Not configured":"কনফিগার করা হয়নি","Add OLT from Network configuration":"নেটওয়ার্ক কনফিগারেশন থেকে OLT যোগ করুন",
+"Add MikroTik from Network configuration":"নেটওয়ার্ক কনফিগারেশন থেকে MikroTik যোগ করুন",
+"Network link status from configured records":"কনফিগার করা রেকর্ড অনুযায়ী নেটওয়ার্ক লিংকের অবস্থা",
+"Last saved ERP status · Add live polling for health":"ERP-তে সংরক্ষিত সর্বশেষ অবস্থা · লাইভ স্বাস্থ্য পর্যবেক্ষণ চালু করুন",
+"Last saved ERP status · Live telemetry when connected":"ERP-তে সংরক্ষিত সর্বশেষ অবস্থা · সংযোগ হলে লাইভ টেলিমেট্রি",
+"Only configured ISP devices and received router telemetry are shown here. No public website response checks are presented as ISP network ping. Live OLT/ONU monitoring requires supported device polling.":"এখানে শুধু কনফিগার করা ISP ডিভাইস ও রাউটার থেকে পাওয়া টেলিমেট্রি দেখানো হয়। পাবলিক ওয়েবসাইটের রেসপন্স টাইমকে ISP নেটওয়ার্ক পিং হিসেবে দেখানো হয় না। লাইভ OLT/ONU মনিটরিংয়ের জন্য সমর্থিত ডিভাইস পোলিং দরকার।",
+"Total Client":"মোট ক্লায়েন্ট","Running Clients":"সক্রিয় ক্লায়েন্ট","Inactive Clients":"নিষ্ক্রিয় ক্লায়েন্ট","Waiver Clients":"ওয়েভার ক্লায়েন্ট",
+"New Client":"নতুন ক্লায়েন্ট","Renewed Clients":"নবায়ন করা ক্লায়েন্ট","Deactivated Clients":"বন্ধ করা ক্লায়েন্ট","Left Clients":"সেবা ত্যাগকারী ক্লায়েন্ট",
+"Billing Clients":"বিলিং ক্লায়েন্ট","Paid Clients":"পেমেন্ট সম্পন্ন ক্লায়েন্ট","Partially Paid":"আংশিক পেমেন্ট","Unpaid Clients":"বকেয়া ক্লায়েন্ট",
+"Online Devices":"অনলাইন ডিভাইস","Blocked Clients":"ব্লক করা ক্লায়েন্ট","Bill Date Expire":"বিলের মেয়াদ শেষ",
+"Unpaid Extension":"বকেয়া এক্সটেনশন","Total POP":"মোট POP","Total POP Clients":"মোট POP ক্লায়েন্ট",
+"Enabled POP Clients":"সক্রিয় POP ক্লায়েন্ট","Disabled POP Clients":"নিষ্ক্রিয় POP ক্লায়েন্ট",
+"All registered clients":"সকল নিবন্ধিত ক্লায়েন্ট","Active subscriptions":"সক্রিয় সাবস্ক্রিপশন","Clients marked inactive":"নিষ্ক্রিয় হিসেবে চিহ্নিত ক্লায়েন্ট",
+"Waiver status clients":"ওয়েভার স্ট্যাটাসের ক্লায়েন্ট","Recently registered this month":"এই মাসে নতুন নিবন্ধিত","Clients who paid this month":"এই মাসে বিল পরিশোধ করেছেন",
+"Deactivated status clients":"বন্ধ স্ট্যাটাসের ক্লায়েন্ট","Clients marked as left":"সেবা ত্যাগ করেছেন","Clients with invoices":"ইনভয়েস আছে এমন ক্লায়েন্ট",
+"Clients with paid invoices":"পরিশোধিত ইনভয়েসের ক্লায়েন্ট","Clients with partial payment":"আংশিক পরিশোধিত ক্লায়েন্ট",
+"Clients with an outstanding balance":"বকেয়া আছে এমন ক্লায়েন্ট","Online registered network devices":"নিবন্ধিত অনলাইন নেটওয়ার্ক ডিভাইস",
+"Clients marked as blocked":"ব্লক হিসেবে চিহ্নিত ক্লায়েন্ট","Active clients past expiry date":"মেয়াদ পার হওয়া সক্রিয় ক্লায়েন্ট",
+"Extension metrics unavailable":"এক্সটেনশনের তথ্য নেই","Registered POP locations":"নিবন্ধিত POP লোকেশন",
+"Customer records linked to PON ports":"PON পোর্টের সঙ্গে যুক্ত ক্লায়েন্ট রেকর্ড","Enablement metrics unavailable":"সক্রিয়করণের তথ্য নেই",
+"Zone Wise Problem Occurrence":"জোন অনুযায়ী সমস্যার সংখ্যা","Sub-Zone Wise Problem Occurrence":"সাব-জোন অনুযায়ী সমস্যার সংখ্যা",
+"Pending Tickets":"অপেক্ষমাণ টিকিট","Processing Tickets":"প্রক্রিয়াধীন টিকিট","Pending Task":"অপেক্ষমাণ কাজ","Processing Task":"প্রক্রিয়াধীন কাজ",
+"Support requests waiting":"অপেক্ষমাণ সাপোর্ট অনুরোধ","Support requests in progress":"চলমান সাপোর্ট অনুরোধ",
+"Task data not available":"কাজের তথ্য পাওয়া যায়নি","Monthly Problem Occurrence":"মাসিক সমস্যার সংখ্যা",
+"Most Problem Solver (Quantity)":"সর্বাধিক সমস্যা সমাধানকারী (সংখ্যা)","Monthly New Client":"মাসিক নতুন ক্লায়েন্ট",
+"Company Performance (Active Client)":"কোম্পানির কার্যক্রম (সক্রিয় ক্লায়েন্ট)","Top 20 Unpaid Client":"শীর্ষ ২০ বকেয়া ক্লায়েন্ট",
+"User Name":"ব্যবহারকারীর নাম","Mobile":"মোবাইল","Bill Amount":"বিলের পরিমাণ","Due Amount":"বকেয়া",
+"No data":"কোনো তথ্য নেই","No monthly customer data.":"মাসিক ক্লায়েন্টের তথ্য নেই।","No unpaid invoice records.":"বকেয়া ইনভয়েসের তথ্য নেই।",
+"Monthly Account Summary":"মাসিক হিসাবের সারসংক্ষেপ","Monthly Bill":"মাসিক বিল","Collected Bill":"আদায়কৃত বিল","Discount":"ছাড়",
+"Total Due":"মোট বকেয়া","Service Sales Invoice":"সেবা বিক্রির ইনভয়েস","Product Sales Invoice":"পণ্য বিক্রির ইনভয়েস",
+"Income":"আয়","Expense":"ব্যয়","Credited Amount":"জমাকৃত অর্থ","POP Fund":"POP ফান্ড","POP Bill":"POP বিল","Receivable Amount":"প্রাপ্য অর্থ"
+};
 export default function DashboardPage() {
+  const [lang, setLang] = useState<"bn"|"en">("bn");
+  useEffect(() => { const sync=()=>{const saved=window.localStorage.getItem("jupiter-ui-language"); if(saved==="bn"||saved==="en") setLang(saved);}; sync(); window.addEventListener("jupiter-language-change",sync); return ()=>window.removeEventListener("jupiter-language-change",sync); }, []);
+  const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
   const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions}=useLoaderData<typeof loader>();
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
   const cards=[
@@ -142,46 +182,46 @@ export default function DashboardPage() {
       }
 
     `}</style>
-    <header className="fd-head"><div><h1>Dashboard</h1><div className="fd-muted">JupiterBD · ISP Management</div></div></header>
+    <header className="fd-head"><div><h1>{tr("Dashboard")}</h1><div className="fd-muted">JupiterBD · ISP Management</div></div></header>
     <section className="fd-monitor">
-      <div className="fd-monitor-head"><h2>Network Operations Center</h2><span>DEVICE SETUP READY</span></div>
+      <div className="fd-monitor-head"><h2>{tr("Network Operations Center")}</h2><span>{tr("DEVICE SETUP READY")}</span></div>
       <div className="fd-monitor-grid">
         <Link to="/network" className="fd-monitor-card">
-          <div className="fd-monitor-top"><span className="fd-monitor-name">OLT Monitoring</span><span className="fd-monitor-pill">{Number(network.olts||0)} REGISTERED</span></div>
+          <div className="fd-monitor-top"><span className="fd-monitor-name">{tr("OLT Monitoring")}</span><span className="fd-monitor-pill">{Number(network.olts||0)} REGISTERED</span></div>
           <div className="fd-monitor-value">{Number(network.olts||0)>0?`${Number(network.onlineOlts||0)} / ${Number(network.olts||0)}`:"Not configured"}</div><div className="fd-monitor-meta">{Number(network.olts||0)>0?"Last saved ERP status · Add live polling for health":"Add OLT from Network configuration"}</div>
         </Link>
         <Link to="/network" className="fd-monitor-card">
-          <div className="fd-monitor-top"><span className="fd-monitor-name">Core Router</span><span className="fd-monitor-pill">{Number(network.routers||0)} REGISTERED</span></div>
+          <div className="fd-monitor-top"><span className="fd-monitor-name">{tr("Core Router")}</span><span className="fd-monitor-pill">{Number(network.routers||0)} REGISTERED</span></div>
           <div className="fd-monitor-value">{Number(network.routers||0)>0?`${Number(network.onlineRouters||0)} / ${Number(network.routers||0)}`:"Not configured"}</div><div className="fd-monitor-meta">{Number(network.routers||0)>0?"Last saved ERP status · Live telemetry when connected":"Add MikroTik from Network configuration"}</div>
         </Link>
         <Link to="/network" className="fd-monitor-card">
-          <div className="fd-monitor-top"><span className="fd-monitor-name">Link Monitoring</span><span className="fd-monitor-pill">{Number(network.onlineLinks||0)+Number(network.offlineLinks||0)} TRACKED</span></div>
-          <div className="fd-monitor-value">{Number(network.onlineLinks||0)+Number(network.offlineLinks||0)>0? <>{Number(network.onlineLinks||0)} <span style={{fontSize:12,color:"#9cf0ce"}}>UP</span> · {Number(network.offlineLinks||0)} <span style={{fontSize:12,color:"#ffc0c7"}}>DOWN</span></>:"Not configured"}</div><div className="fd-monitor-meta">Network link status from configured records</div>
+          <div className="fd-monitor-top"><span className="fd-monitor-name">{tr("Link Monitoring")}</span><span className="fd-monitor-pill">{Number(network.onlineLinks||0)+Number(network.offlineLinks||0)} TRACKED</span></div>
+          <div className="fd-monitor-value">{Number(network.onlineLinks||0)+Number(network.offlineLinks||0)>0? <>{Number(network.onlineLinks||0)} <span style={{fontSize:12,color:"#9cf0ce"}}>UP</span> · {Number(network.offlineLinks||0)} <span style={{fontSize:12,color:"#ffc0c7"}}>DOWN</span></>:"Not configured"}</div><div className="fd-monitor-meta">{tr("Network link status from configured records")}</div>
         </Link>
       </div>
-      <div className="fd-monitor-foot">Only configured ISP devices and received router telemetry are shown here. No public website response checks are presented as ISP network ping. Live OLT/ONU monitoring requires supported device polling.</div>
+      <div className="fd-monitor-foot">{tr("Only configured ISP devices and received router telemetry are shown here. No public website response checks are presented as ISP network ping. Live OLT/ONU monitoring requires supported device polling.")}</div>
     </section>
-    <section className="fd-grid">{visibleCards.map(([label,value,note,color,icon,to])=><Link to={String(to)} className={"fd-card "+color} key={String(label)} title={"Open "+String(label)}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{label}</span></div><div className="fd-number">{typeof value==="number"?value.toLocaleString("en-BD"):value}</div><div className="fd-note">{note}</div></Link>)}</section>
+    <section className="fd-grid">{visibleCards.map(([label,value,note,color,icon,to])=><Link to={String(to)} className={"fd-card "+color} key={String(label)} title={tr("Open ")+tr(String(label))}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{tr(String(label))}</span></div><div className="fd-number">{typeof value==="number"?value.toLocaleString("en-BD"):value}</div><div className="fd-note">{tr(String(note))}</div></Link>)}</section>
     <section className="fd-ops-grid">
-      <div className="fd-panel"><h2>Zone Wise Problem Occurrence</h2>{operations[10]?.length?<div className="fd-data-list">{operations[10].map((row:any)=><div key={row.name}><span>{row.name}</span><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">No data</div>}</div>
-      <div className="fd-panel"><h2>Sub-Zone Wise Problem Occurrence</h2>{operations[11]?.length?<div className="fd-data-list">{operations[11].map((row:any)=><div key={row.name}><span>{row.name}</span><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">No data</div>}</div>
+      <div className="fd-panel"><h2>{tr("Zone Wise Problem Occurrence")}</h2>{operations[10]?.length?<div className="fd-data-list">{operations[10].map((row:any)=><div key={row.name}><span>{tr(String(row.name))}</span><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">{tr("No data")}</div>}</div>
+      <div className="fd-panel"><h2>{tr("Sub-Zone Wise Problem Occurrence")}</h2>{operations[11]?.length?<div className="fd-data-list">{operations[11].map((row:any)=><div key={row.name}><span>{row.name}</span><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">{tr("No data")}</div>}</div>
       <div className="fd-status-stack">
-        <Link to="/support" className="fd-mini red"><b>▣</b><span>Pending Tickets<strong>{tickets.filter((t:any)=>String(t.status).toLowerCase()==="pending").length}</strong><small>Support requests waiting</small></span></Link>
-        <Link to="/support" className="fd-mini orange"><b>⟳</b><span>Processing Tickets<strong>{tickets.filter((t:any)=>["in_progress","processing"].includes(String(t.status).toLowerCase())).length}</strong><small>Support requests in progress</small></span></Link>
-        <Link to="/modules/tasks" className="fd-mini red"><b>☷</b><span>Pending Task<strong>—</strong><small>Task data not available</small></span></Link>
-        <Link to="/modules/tasks" className="fd-mini orange"><b>⟳</b><span>Processing Task<strong>—</strong><small>Task data not available</small></span></Link>
+        <Link to="/support" className="fd-mini red"><b>▣</b><span>{tr("Pending Tickets")}<strong>{tickets.filter((t:any)=>String(t.status).toLowerCase()==="pending").length}</strong><small>{tr("Support requests waiting")}</small></span></Link>
+        <Link to="/support" className="fd-mini orange"><b>⟳</b><span>{tr("Processing Tickets")}<strong>{tickets.filter((t:any)=>["in_progress","processing"].includes(String(t.status).toLowerCase())).length}</strong><small>{tr("Support requests in progress")}</small></span></Link>
+        <Link to="/modules/tasks" className="fd-mini red"><b>☷</b><span>{tr("Pending Task")}<strong>—</strong><small>{tr("Task data not available")}</small></span></Link>
+        <Link to="/modules/tasks" className="fd-mini orange"><b>⟳</b><span>{tr("Processing Task")}<strong>—</strong><small>{tr("Task data not available")}</small></span></Link>
       </div>
-      <div className="fd-panel"><h2>Monthly Problem Occurrence</h2>{operations[13]?.length?<div className="fd-data-list">{operations[13].map((row:any)=><div key={row.name}><span>{row.name}</span><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">No data</div>}</div>
+      <div className="fd-panel"><h2>{tr("Monthly Problem Occurrence")}</h2>{operations[13]?.length?<div className="fd-data-list">{operations[13].map((row:any)=><div key={row.name}><span>{row.name}</span><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">{tr("No data")}</div>}</div>
     </section>
     <div className="fd-two">
-      <section className="fd-panel"><h2>Most Problem Solver (Quantity)</h2>{operations[12]?.length?<div className="fd-solver-chart">{operations[12].map((row:any)=><div className="fd-solver-row" key={row.name}><span>{row.name}</span><div><i style={{width:(Number(row.total)/Math.max(1,...operations[12].map((item:any)=>Number(item.total)))*100)+"%"}}/></div><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">No data</div>}</section>
-      <section className="fd-panel"><h2>Monthly New Client</h2><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">No monthly customer data.</div>}</section>
+      <section className="fd-panel"><h2>{tr("Most Problem Solver (Quantity)")}</h2>{operations[12]?.length?<div className="fd-solver-chart">{operations[12].map((row:any)=><div className="fd-solver-row" key={row.name}><span>{row.name}</span><div><i style={{width:(Number(row.total)/Math.max(1,...operations[12].map((item:any)=>Number(item.total)))*100)+"%"}}/></div><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">{tr("No data")}</div>}</section>
+      <section className="fd-panel"><h2>{tr("Monthly New Client")}</h2><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">{tr("No monthly customer data.")}</div>}</section>
     </div>
     <div className="fd-two">
-      <section className="fd-panel"><h2>Company Performance (Active Client)</h2><div className="fd-active-chart"><div style={{height:"100%"}}><span>{Number(stats.activeCustomers||0)}</span><i style={{height:Math.max(3,Math.min(100,Number(stats.activeCustomers||0)/Math.max(1,Number(stats.customers||1))*100))+"%"}}></i><small>Current</small></div></div></section>
-      <section className="fd-panel"><h2>Top 20 Unpaid Client</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>User Name</th><th>Mobile</th><th>Bill Amount</th><th>Due Amount</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td><Link to={"/customers/"+c.id}>{c.name}</Link></td><td>{c.phone||"—"}</td><td>{money(c.bill)}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">No unpaid invoice records.</div>}</div></section>
+      <section className="fd-panel"><h2>{tr("Company Performance (Active Client)")}</h2><div className="fd-active-chart"><div style={{height:"100%"}}><span>{Number(stats.activeCustomers||0)}</span><i style={{height:Math.max(3,Math.min(100,Number(stats.activeCustomers||0)/Math.max(1,Number(stats.customers||1))*100))+"%"}}></i><small>{tr("Current")}</small></div></div></section>
+      <section className="fd-panel"><h2>{tr("Top 20 Unpaid Client")}</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>{tr("User Name")}</th><th>{tr("Mobile")}</th><th>{tr("Bill Amount")}</th><th>{tr("Due Amount")}</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td><Link to={"/customers/"+c.id}>{c.name}</Link></td><td>{c.phone||"—"}</td><td>{money(c.bill)}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">{tr("No unpaid invoice records.")}</div>}</div></section>
     </div>
-    <h2 className="fd-section-title">Monthly Account Summary</h2>
+    <h2 className="fd-section-title">{tr("Monthly Account Summary")}</h2>
     <section className="fd-finance">
       {[
         ["Monthly Bill",money(operations[8]?.total),"Active clients monthly billing","/billing/list"],
