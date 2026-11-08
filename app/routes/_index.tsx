@@ -141,11 +141,17 @@ const dashboardBn: Record<string,string> = {
 export default function DashboardPage() {
   const [lang, setLang] = useState<"bn"|"en">("bn");
   const [liveTelemetry, setLiveTelemetry] = useState<any>(null);
+  const [liveGatewayProbe, setLiveGatewayProbe] = useState<any>(null);
   const [telemetryError, setTelemetryError] = useState("");
   useEffect(() => {
     let active=true;
     const refresh=async()=>{try{const response=await fetch("/api/network-ingest/status",{headers:{Accept:"application/json"},cache:"no-store"});const payload=await response.json();if(!response.ok||!payload.success)throw new Error(payload.error||"Telemetry unavailable");if(active){setLiveTelemetry(payload);setTelemetryError("");}}catch(error){if(active)setTelemetryError(error instanceof Error?error.message:"Telemetry unavailable");}};
     void refresh();const timer=window.setInterval(refresh,30000);return()=>{active=false;window.clearInterval(timer);};
+  }, []);
+  useEffect(() => {
+    let active=true;
+    const refreshGateway=async()=>{try{const response=await fetch("/api/network-monitoring",{headers:{Accept:"application/json"},cache:"no-store"});const payload=await response.json();if(!response.ok||!payload.success||payload.mode!=="live")throw new Error(payload.error||"Gateway monitoring unavailable");const gateway=(payload.targets||[]).find((target:any)=>String(target.kind||"").toLowerCase()==="gateway");if(active)setLiveGatewayProbe(gateway?{...gateway,status:gateway.online?"online":"offline",target_address:gateway.address,source_timestamp:gateway.checked_at,received_at:gateway.checked_at,event_id:"API-SSL live gateway probe"}:null);}catch{if(active)setLiveGatewayProbe(null);}};
+    void refreshGateway();const timer=window.setInterval(refreshGateway,30000);return()=>{active=false;window.clearInterval(timer);};
   }, []);
   useEffect(() => { const sync=()=>{const saved=window.localStorage.getItem("jupiter-ui-language"); if(saved==="bn"||saved==="en") setLang(saved);}; sync(); window.addEventListener("jupiter-language-change",sync); return ()=>window.removeEventListener("jupiter-language-change",sync); }, []);
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
@@ -255,8 +261,8 @@ export default function DashboardPage() {
   const latestTraffic=trafficSamples.length?trafficSamples[trafficSamples.length-1]:null;
   const pingTargets=[["gateway","Gateway"],["google","Google"],["facebook","Facebook"],["youtube","YouTube"],["whatsapp","WhatsApp"],["imo","IMO"],["cloudflare","Cloudflare"]] as const;
   const pingSamples=(liveTelemetry?.pingSamples||[]);
-  const latestPings=pingTargets.map(([key,label])=>({key,label,sample:pingSamples.filter((p:any)=>String(p.target_key).toLowerCase()===key).sort((a:any,b:any)=>String(b.source_timestamp||"").localeCompare(String(a.source_timestamp||""))||Number(b.id||0)-Number(a.id||0))[0]||null}));
-  const pingIsStale=(sample:any)=>!sample?.source_timestamp||Date.now()-Date.parse(sample.source_timestamp)>180000;
+  const latestPings=pingTargets.map(([key,label])=>({key,label,sample:key==="gateway"?(liveGatewayProbe||null):pingSamples.filter((p:any)=>String(p.target_key).toLowerCase()===key).sort((a:any,b:any)=>String(b.source_timestamp||"").localeCompare(String(a.source_timestamp||""))||Number(b.id||0)-Number(a.id||0))[0]||null}));
+  const pingIsStale=(sample:any)=>{const timestamp=sample?.source_timestamp||sample?.checked_at;return !timestamp||!Number.isFinite(Date.parse(timestamp))||Date.now()-Date.parse(timestamp)>180000;};
   const pingLatencyLabel=(value:any)=>value==null?"—":Number(value)===0?"<1 ms":Number(value)<1?Number(value).toFixed(2)+" ms":Number(value).toFixed(1)+" ms";
 
   const trafficMax=Math.max(1,...trafficSamples.map((sample:any)=>Math.max(Number(sample.rx_bps||0),Number(sample.tx_bps||0))));
