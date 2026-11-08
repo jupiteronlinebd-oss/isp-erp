@@ -263,11 +263,11 @@ export default function DashboardPage() {
       @media(max-width:850px){.jbd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-finance-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-row{grid-template-columns:1fr 1fr}}
       @media(max-width:560px){.jbd-dashboard{padding:7px 6px 20px}.jbd-hero{min-height:88px;padding:14px;border-radius:13px}.jbd-logo{width:43px;height:43px}.jbd-hero p{font-size:11px}.jbd-kpis{gap:8px}.jbd-kpi{min-height:88px;padding:9px;gap:8px;border-radius:12px}.jbd-kpi-icon{width:37px;height:37px;flex-basis:37px;font-size:18px;border-radius:11px}.jbd-kpi-label{font-size:10px}.jbd-kpi-value{font-size:19px}.jbd-kpi-note{font-size:9px}.jbd-row{grid-template-columns:1fr;gap:10px}.jbd-panel{padding:12px;border-radius:13px}.jbd-panel h2{font-size:15px}.jbd-network-item{padding:9px}.jbd-network-count{font-size:21px}.jbd-finance-grid{gap:8px}.jbd-finance{padding:9px;gap:8px}.jbd-fin-icon{width:34px;height:34px;flex-basis:34px;font-size:16px}.jbd-fin-label{font-size:10px}.jbd-fin-value{font-size:16px}.jbd-fin-note{font-size:9px}.jbd-lower{grid-template-columns:1fr;gap:10px}.jbd-lower>.jbd-panel{min-height:190px}.jbd-bars{height:170px}}
 
-      .j-shell:has(.jbd-dashboard) .j-sidebar{display:none!important}
-      .j-shell:has(.jbd-dashboard) .j-main{width:100%;min-width:0}
+      
+      .j-shell:has(.jbd-dashboard) .j-main{width:auto;min-width:0;flex:1}
       .j-shell:has(.jbd-dashboard) .j-topbar{height:76px;padding:0 22px;gap:18px;background:linear-gradient(110deg,#071f49,#082f69);border:0}
-      .j-shell:has(.jbd-dashboard) .j-menu-toggle{display:none!important}
-      .j-shell:has(.jbd-dashboard) .j-topbar:before{content:"JupiterBD";display:flex;align-items:center;flex:0 0 245px;height:52px;padding-left:62px;background:url('/jupiter-logo.png') left center/54px 48px no-repeat;color:#fff;font-size:25px;font-weight:900;letter-spacing:-.7px}
+      
+      
       .j-shell:has(.jbd-dashboard) .j-top-search-wrap{flex:1 1 360px;width:auto;max-width:520px;min-width:120px}
       .j-shell:has(.jbd-dashboard) .j-top-search{border-radius:24px;background:#fff}
       .j-shell:has(.jbd-dashboard) .j-top-actions{gap:12px}
@@ -278,7 +278,7 @@ export default function DashboardPage() {
       .jbd-bottom-nav{display:none}
       @media(max-width:1100px){
         .j-shell:has(.jbd-dashboard) .j-topbar{height:68px;padding:0 10px;gap:8px}
-        .j-shell:has(.jbd-dashboard) .j-topbar:before{flex:0 0 112px;height:42px;padding-left:43px;background-size:39px 38px;font-size:17px;letter-spacing:-.5px}
+        
         .j-shell:has(.jbd-dashboard) .j-top-search-wrap{flex:1 1 110px;width:auto;min-width:80px}
         .j-shell:has(.jbd-dashboard) .j-top-search input{padding:8px 7px;font-size:11px}
         .j-shell:has(.jbd-dashboard) .j-top-actions{gap:5px}
@@ -302,7 +302,9 @@ export default function DashboardPage() {
         .jbd-bottom-nav a.active{color:#0877d5}
       }
 
-    `}</style>
+    `}
+      @media(min-width:1101px){.j-shell:has(.jbd-dashboard) .j-sidebar{display:flex!important}.j-shell:has(.jbd-dashboard) .j-menu-toggle{display:none!important}}
+      </style>
     <header className="jbd-hero">
       <div className="jbd-hero-brand"><img className="jbd-logo" src="/jupiter-logo.png" alt="JupiterBD logo"/><div><h1>{tr("Dashboard")}</h1><p>JupiterBD ISP Management System</p></div></div>
     </header>
