@@ -61,8 +61,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
 const navGroups = [
   { title: "MAIN MENU", items: [
-    { to: "/", label: "Dashboard", icon: "⌂", end: true },
-    { to: "/customers", label: "Client & Billing", icon: "♙", children: [
+    { to: "/", label: "Dashboard", icon: "", end: true },
+    { to: "/customers", label: "Client & Billing", icon: "?", children: [
       { to: "/customers/requests", label: "New Request" },
       { to: "/customers/new", label: "Add New Client" },
       { to: "/customers", label: "Client List" },
@@ -72,24 +72,25 @@ const navGroups = [
       { to: "/modules/client-portal-manage", label: "Portal Manage" },
       { to: "/billing/list", label: "Billing List" },
       { to: "/billing", label: "Invoice Management" },
+      { to: "/billing/run", label: "Monthly Bill Generation" },
       { to: "/billing/collections", label: "Daily Bill Collection" },
       { to: "/payments/approvals", label: "Payment Approvals" },
       { to: "/payments/transfers", label: "Account Transfers" },
       { to: "/finance-controls", label: "Finance Ledger & Archive" },
       { to: "/demo-finance", label: "DEMO Branch / POP Finance" }
     ] },
-    { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧", children: [
+    { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "?", children: [
       { to: "/modules/leave", label: "Leave Management" },
       { to: "/modules/events", label: "Events & Holidays" },
       { to: "/modules/affiliation", label: "Affiliation" }
     ] },
-    { to: "/network", label: "Network", icon: "⌘", children: [
+    { to: "/network", label: "Network", icon: "?", children: [
       {to:"/network",label:"Network Diagram"},
       {to:"/network/ip-management",label:"IP Management"},
       {to:"/modules/olts",label:"OLT Management"},
       {to:"/modules/mikrotik",label:"Mikrotik Server"}
     ] },
-    { to: "/branches", label: "Branch Management", icon: "▥", children: [
+    { to: "/branches", label: "Branch Management", icon: "?", children: [
       {to:"/pop/list",label:"POP"},
       {to:"/pop/package",label:"POP Package"},
       {to:"/pop/tariff-config",label:"POP Tariff Config"},
@@ -100,34 +101,34 @@ const navGroups = [
       {to:"/pop/settlement",label:"PGW Transaction Settlement"},
       {to:"/pop/notice",label:"POP Notice"}
     ] },
-    { to: "/support", label: "Support & Ticketing", icon: "✉", children: [
+    { to: "/support", label: "Support & Ticketing", icon: "?", children: [
       { to: "/modules/tasks", label: "Task Management" }
     ] },
-    { to: "/modules/bandwidth-buy", label: "Bandwidth Management", icon: "⇅", children: [
+    { to: "/modules/bandwidth-buy", label: "Bandwidth Management", icon: "?", children: [
       { to: "/modules/bandwidth-buy", label: "Bandwidth Buy" },
       { to: "/modules/bandwidth-sale", label: "Bandwidth Sale" }
     ] },
-    { to: "/modules/inventory", label: "Inventory", icon: "▦", children: [
+    { to: "/modules/inventory", label: "Inventory", icon: "?", children: [
       { to: "/modules/inventory", label: "Inventory Overview" },
       { to: "/modules/purchase", label: "Purchase" },
       { to: "/modules/assets", label: "Assets" },
       { to: "/modules/sales-service", label: "Sales & Service" }
     ] },
-    { to: "/modules/accounting", label: "Accounting", icon: "৳", children: [
+    { to: "/modules/accounting", label: "Accounting", icon: "?", children: [
       { to: "/modules/accounting", label: "Accounting Overview" },
       { to: "/modules/income", label: "Income" },
       { to: "/modules/expense", label: "Expense" },
       { to: "/modules/daily-account", label: "Daily Account" }
     ] },
-    { to: "/modules/reports", label: "Report", icon: "▥" },
-    { to: "/modules/settings", label: "Settings", icon: "⚙", children: [
+    { to: "/modules/reports", label: "Report", icon: "?" },
+    { to: "/modules/settings", label: "Settings", icon: "?", children: [
       {to:"/modules/settings",label:"General Settings"},
       {to:"/modules/configuration",label:"Configuration"},
       {to:"/modules/sms",label:"SMS Service"},
       {to:"/staff-permissions",label:"Staff & Permissions"},
       {to:"/security-activity",label:"Security Activity"}
     ] },
-    { to: "/modules/tutorials", label: "Tutorials", icon: "▶" },
+    { to: "/modules/tutorials", label: "Tutorials", icon: "?" },
   ]},
 ];
 
@@ -214,8 +215,8 @@ export default function App() {
               <div className="j-nav-label">{t(group.title)}</div>
               {group.items.map((item) => item.children ? (
                 <details key={item.to} className="j-nav-parent">
-                  <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-                  <div className="j-subnav">{item.children.map((child) => <NavLink key={child.to} to={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
+                  <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>?</span></summary>
+                  <div className="j-subnav">{item.children.map((child) => <NavLink key={child.to} to={child.to}><span className="j-nav-icon">?</span>{t(child.label)}</NavLink>)}</div>
                 </details>
               ) : (
                 item.to === "/" ? (
@@ -232,25 +233,26 @@ export default function App() {
           ))}
           {sessionRole && <section className="j-nav-group">
             <div className="j-nav-label">JOS AI</div>
-            <NavLink to="/jos-ai"><span className="j-nav-icon">✧</span>{t("Jos AI Assistant")}</NavLink>
+            <NavLink to="/jos-ai"><span className="j-nav-icon">?</span>{t("Jos AI Assistant")}</NavLink>
           </section>}
           {sessionRole === "super_admin" && <section className="j-nav-group">
             <div className="j-nav-label">JOS AI CONTROL</div>
-            <NavLink to="/jos-ai-logs"><span className="j-nav-icon">✧</span>{t("Jos AI Activity & Logs")}</NavLink>
+            <NavLink to="/jos-ai-logs"><span className="j-nav-icon">?</span>{t("Jos AI Activity & Logs")}</NavLink>
           </section>}
         </nav>
-        <form className="j-mobile-logout" action="/api/logout" method="post"><button type="submit">↪ &nbsp; {t("Logout")}</button></form>
-        <div className="j-side-foot">JupiterBD ISP ERP · Control Center</div>
+        <form className="j-mobile-logout" action="/api/logout" method="post"><button type="submit">? &nbsp; {t("Logout")}</button></form>
+        <div className="j-side-foot">JupiterBD ISP ERP � Control Center</div>
       </aside>
       <section className="j-main">
         <header className="j-topbar">
           
-          <button type="button" className="j-menu-toggle" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
-          <div className="j-top-search-wrap"><form action="/customers" method="get" className="j-top-search"><input name="q" value={customerQuery} onChange={event=>setCustomerQuery(event.currentTarget.value)} placeholder={t("Search Customer")} aria-label="Search customer" autoComplete="off" role="combobox" aria-autocomplete="list" aria-expanded={customerQuery.trim().length>=2} /><button type="submit" aria-label="Search customers">⌕</button></form>{customerQuery.trim().length>=2&&<div className="j-search-results" role="listbox">{customerSearchState==="loading"?<div className="j-search-state">{t("Searching customers…")}</div>:customerSearchState==="error"?<div className="j-search-state">{t("Search unavailable. Press Enter to open the customer list.")}</div>:customerMatches.length? <>{customerMatches.map(customer=><NavLink className="j-search-result" role="option" key={customer.id} to={"/customers/"+customer.id}><strong>{customer.name}</strong><small>{[customer.client_code,customer.phone,customer.username].filter(Boolean).join(" · ")}</small></NavLink>)}<NavLink className="j-search-all" to={"/customers?q="+encodeURIComponent(customerQuery.trim())}>{t("See all matching customers")}</NavLink></>:<div className="j-search-state">{t("No matching customers")}</div>}</div>}</div>
-          <div className="j-top-actions"><button type="button" className="j-language-toggle" onClick={toggleUiLanguage} aria-label={uiLanguage==="bn"?"Switch language to English":"বাংলায় পরিবর্তন করুন"} title={uiLanguage==="bn"?"Switch to English":"বাংলায় পরিবর্তন করুন"}>{uiLanguage==="bn"?"বাংলা | English":"English | বাংলা"}</button>{Number(stats?.unpaidInvoices||0)>0&&<><span className="j-invoice-message">{t("You have an unpaid invoice")}</span><NavLink className="j-top-alert" to="/billing/list?payment_status=due">{t("ⓘ Please Click for Details")}</NavLink></>}{nextBillDate&&<span className="j-next-bill">▣ {t("Next Bill.Date:")} {(()=>{const [y,m,d]=String(nextBillDate).slice(0,10).split("-").map(Number);const months=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];return d+" "+(months[m-1]||"")+" "+y;})()}</span>}<NavLink className="j-top-link" to="/support">▣ {t("Open Support Ticket")}</NavLink><NavLink className="j-top-link" to="/network">▣ {t("Online Client Monitoring")}</NavLink><NavLink className="j-top-icon" to="/support" aria-label="Open tickets">♧<small>{Number(stats?.openTickets||0)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">ⓘ<small>{Number(stats?.unpaidInvoices||0)}</small></NavLink><div className="j-avatar" title="JupiterBD user">JB</div>{location.pathname !== "/login" && <form className="j-logout" action="/api/logout" method="post" style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}} title="Logout" aria-label={t("Logout")}>↪</button></form>}</div>
+          <button type="button" className="j-menu-toggle" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(v => !v)}>{sidebarOpen ? "x" : "?"}</button>
+          <div className="j-top-search-wrap"><form action="/customers" method="get" className="j-top-search"><input name="q" value={customerQuery} onChange={event=>setCustomerQuery(event.currentTarget.value)} placeholder={t("Search Customer")} aria-label="Search customer" autoComplete="off" role="combobox" aria-autocomplete="list" aria-expanded={customerQuery.trim().length>=2} /><button type="submit" aria-label="Search customers">?</button></form>{customerQuery.trim().length>=2&&<div className="j-search-results" role="listbox">{customerSearchState==="loading"?<div className="j-search-state">{t("Searching customers.")}</div>:customerSearchState==="error"?<div className="j-search-state">{t("Search unavailable. Press Enter to open the customer list.")}</div>:customerMatches.length? <>{customerMatches.map(customer=><NavLink className="j-search-result" role="option" key={customer.id} to={"/customers/"+customer.id}><strong>{customer.name}</strong><small>{[customer.client_code,customer.phone,customer.username].filter(Boolean).join(" � ")}</small></NavLink>)}<NavLink className="j-search-all" to={"/customers?q="+encodeURIComponent(customerQuery.trim())}>{t("See all matching customers")}</NavLink></>:<div className="j-search-state">{t("No matching customers")}</div>}</div>}</div>
+          <div className="j-top-actions"><button type="button" className="j-language-toggle" onClick={toggleUiLanguage} aria-label={uiLanguage==="bn"?"Switch language to English":"?????? ???????? ????"} title={uiLanguage==="bn"?"Switch to English":"?????? ???????? ????"}>{uiLanguage==="bn"?"????? | English":"English | ?????"}</button>{Number(stats?.unpaidInvoices||0)>0&&<><span className="j-invoice-message">{t("You have an unpaid invoice")}</span><NavLink className="j-top-alert" to="/billing/list?payment_status=due">{t("? Please Click for Details")}</NavLink></>}{nextBillDate&&<span className="j-next-bill">? {t("Next Bill.Date:")} {(()=>{const [y,m,d]=String(nextBillDate).slice(0,10).split("-").map(Number);const months=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];return d+" "+(months[m-1]||"")+" "+y;})()}</span>}<NavLink className="j-top-link" to="/support">? {t("Open Support Ticket")}</NavLink><NavLink className="j-top-link" to="/network">? {t("Online Client Monitoring")}</NavLink><NavLink className="j-top-icon" to="/support" aria-label="Open tickets">?<small>{Number(stats?.openTickets||0)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">?<small>{Number(stats?.unpaidInvoices||0)}</small></NavLink><div className="j-avatar" title="JupiterBD user">JB</div>{location.pathname !== "/login" && <form className="j-logout" action="/api/logout" method="post" style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}} title="Logout" aria-label={t("Logout")}>?</button></form>}</div>
         </header>
         <main className="j-content"><Outlet context={{ stats }} /></main>
       </section>
     </div>
   );
 }
+
