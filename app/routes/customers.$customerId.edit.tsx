@@ -12,12 +12,13 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const id = Number(params.customerId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
   const db = (context.cloudflare.env as Env).DB;
-  const [customer, packages, boxes, zones, subZones] = await Promise.all([
+  const [customer, packages, boxes, zones, subZones, staff] = await Promise.all([
     db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>(),
     db.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY price").all(),
     db.prepare("SELECT b.id,b.name,b.parent_id AS sub_zone_id,sz.parent_id AS zone_id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY b.name").all(),
     db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
-    db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all()
+    db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
+    db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 500").all()
   ]);
   if (!customer) throw new Response("Customer not found", { status: 404 });
   const session = await getStaffSession(context.cloudflare.env as AuthEnv, request);
@@ -30,7 +31,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
     } catch { existingPppoeSecret = ""; }
   }
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret };
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -73,6 +74,10 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   }
   if (!input.name || !input.phone || !input.client_code || !input.username || !input.package_id || !input.client_profile || !input.client_type || !input.billing_status || !input.connection_date || !input.expire_date || !input.assigned_to) return { error: "সব * চিহ্নিত ঘর পূরণ করুন। Customer Name, Phone, Customer Code, Username/IP, Package, Profile, Client Type, Billing Status, Joining Date, Expire Date এবং Assign To আবশ্যক।" };
   if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
+  const activeStaff = await db.prepare("SELECT name FROM staff WHERE is_active=1 AND name IN (?,?)").bind(input.connected_by,input.assigned_to).all<{name:string}>();
+  const activeStaffNames = new Set(activeStaff.results.map((x:any)=>x.name));
+  if (input.connected_by && !activeStaffNames.has(input.connected_by)) return { error: "Select a valid active employee for Connected By." };
+  if (!activeStaffNames.has(input.assigned_to)) return { error: "Select a valid active employee for Assign To." };
   for (const key of ["connection_date","expire_date","date_of_birth","purchase_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replaceAll("_"," ") + "." };
   if (input.billing_start_month && !/^\d{4}-\d{2}$/.test(input.billing_start_month)) return { error: "Invalid billing start month." };
   if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
@@ -341,7 +346,7 @@ function SelectField({label,name,value,children}:any) {
 }
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
-  const {customer:c,packages,boxes,zones,subZones,selectedZoneId,selectedSubZoneId,existingPppoeSecret}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,zones,subZones,staff,selectedZoneId,selectedSubZoneId,existingPppoeSecret}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
@@ -413,8 +418,8 @@ export default function EditCustomerPage() {
         <Input label="Billing Start Month" name="billing_start_month" value={c.billing_start_month} type="month"/>
         <Input label="Expire Date *" name="expire_date" value={c.expire_date} type="date" required/>
         <Input label="Reference By" name="reference_by" value={c.reference_by}/>
-        <Input label="Connected By" name="connected_by" value={c.connected_by}/>
-        <Input label="Assign To *" name="assigned_to" value={c.assigned_to} required/>
+        <SelectField label="Connected By" name="connected_by" value={c.connected_by}><option value="">Select Employee</option>{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</SelectField>
+        <SelectField label="Assign To *" name="assigned_to" value={c.assigned_to} required><option value="">Select Employee</option>{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</SelectField>
         <Input label="Affiliate ID" name="affiliate_id" value={c.affiliate_id}/>
         <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1" defaultChecked={!!c.is_vip}/> VIP Client</label>
       </Section>
