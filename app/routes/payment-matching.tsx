@@ -1,5 +1,7 @@
 import {useEffect,useState} from "react";
+import { useUiLanguage } from "../lib/use-ui-language";
 export default function PaymentMatching(){
+ const {t}=useUiLanguage();
  const [rows,setRows]=useState<any[]>([]);const [reviews,setReviews]=useState<any[]>([]);const [status,setStatus]=useState("unmatched");const [invoiceIds,setInvoiceIds]=useState<Record<number,string>>({});const [paymentId,setPaymentId]=useState("");const [targetInvoiceId,setTargetInvoiceId]=useState("");const [reason,setReason]=useState("");const [notice,setNotice]=useState("");const [busy,setBusy]=useState(false);
  const load=async()=>{try{const r=await fetch("/api/unmatched-payments?status="+status,{credentials:"same-origin",cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Could not load unmatched payments");setRows(j.data||[])}catch(e){setNotice(e instanceof Error?e.message:"Could not load")}};
  const loadReviews=async()=>{try{const r=await fetch("/api/payment-reassignment-approvals",{credentials:"same-origin",cache:"no-store"});const j=await r.json();if(r.ok&&j.success)setReviews(j.data||[])}catch{}};
