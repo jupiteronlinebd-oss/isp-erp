@@ -312,8 +312,13 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     const pingStatus=String(body?.status||"").toLowerCase();
     const pingLatency=body?.latency_ms==null?null:Number(body.latency_ms);
     const pingLoss=body?.packet_loss==null?null:Number(body.packet_loss);
-    if(!labels[target]||!["online","offline"].includes(pingStatus)||(address&&!/^[A-Za-z0-9.%:-]{1,100}$/.test(address))||(pingLatency!==null&&(!Number.isFinite(pingLatency)||pingLatency<0||pingLatency>60000))||(pingLoss!==null&&(!Number.isFinite(pingLoss)||pingLoss<0||pingLoss>100)))
-      return Response.json({success:false,error:"ping_sample requires an allowed target, status and valid metrics."},{status:400});
+    const pingErrors:string[]=[];
+    if(!labels[target])pingErrors.push("target_key");
+    if(!["online","offline"].includes(pingStatus))pingErrors.push("status");
+    if(address&&!/^[A-Za-z0-9_.%:/+-]{1,100}$/.test(address))pingErrors.push("target_address");
+    if(pingLatency!==null&&(!Number.isFinite(pingLatency)||pingLatency<0||pingLatency>60000))pingErrors.push("latency_ms");
+    if(pingLoss!==null&&(!Number.isFinite(pingLoss)||pingLoss<0||pingLoss>100))pingErrors.push("packet_loss");
+    if(pingErrors.length)return Response.json({success:false,error:"Invalid ping_sample fields: "+pingErrors.join(", "),invalid_fields:pingErrors},{status:400,headers:{"Cache-Control":"no-store"}});
     inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_router_ping_samples (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,labels[target],address||null,pingStatus,pingLatency,pingLoss,isoTimestamp).run();
   }else if(eventType==="link_status"){
     const interfaceName=typeof body?.interface_name==="string"?body.interface_name.trim().slice(0,64):"";
