@@ -347,7 +347,13 @@ export default function DashboardPage() {
             </div>
             <div className="jbd-network-count" style={{fontSize:20}}>{pingLatencyLabel(sample?.latency_ms)}</div>
             <div className="jbd-network-meta offline" style={{color:"#64748b"}}>Packet loss: {sample?.packet_loss!=null?Number(sample.packet_loss).toFixed(0)+"%":"—"}</div>
-            {sample?.target_address&&<div className="jbd-network-meta" style={{color:"#64748b",marginTop:3}}>{sample.target_address}</div>}
+            {sample?.target_address&&<div className="jbd-network-meta" style={{color:"#64748b",marginTop:3}}>{sample.target_address}</div>
+            {sample&&<div style={{fontSize:10,color:"#64748b",lineHeight:1.55,marginTop:6,borderTop:"1px solid #e6edf5",paddingTop:5}}>
+              <div>Router: <b>{sample.router_name||"Unknown router"}</b></div>
+              <div>Source: {sample.source_timestamp||"—"}</div>
+              <div>Received: {sample.received_at||"—"}</div>
+              <div style={{fontFamily:"monospace",wordBreak:"break-all"}}>Event ID: {sample.event_id||"—"}</div>
+            </div>}}
           </div>)}
         </div>
         {!pingSamples.length&&<div className="jbd-empty" style={{marginTop:8}}>এখনো Ping data আসেনি। MikroTik-এর নতুন telemetry script চালু হলে এখানে live latency ও packet loss দেখা যাবে। Heartbeat একা Ping data পাঠায় না।</div>}
