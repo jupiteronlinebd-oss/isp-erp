@@ -289,9 +289,6 @@ export default function DashboardPage() {
       }
 
     `}</style>
-    <header className="jbd-hero">
-      <div className="jbd-hero-brand"><div className="jbd-brand-lockup"><img className="jbd-logo" src="/jupiter-logo.png" alt="Jupiter Online Services icon"/><div className="jbd-brand-wordmark"><strong>JUPITER</strong><span>ONLINE SERVICES</span><small>YOUR DIGITAL DREAM</small></div></div><div><h1>{tr("Dashboard")}</h1><p>JupiterBD ISP Management System</p></div></div>
-    </header>
     <section className="jbd-kpis">
       {primaryCards.map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" key={String(label)}>
         <span className="jbd-kpi-icon">{icon}</span><span><span className="jbd-kpi-label">{tr(String(label))}</span><span className="jbd-kpi-value">{typeof value==="number"?value.toLocaleString("en-BD"):value}</span><span className="jbd-kpi-note">{tr(String(note))}</span></span>
