@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { Form, useLoaderData } from "react-router";
 import { useMemo, useState } from "react";
@@ -174,7 +175,7 @@ function BoxConfiguration({items,parents}:{items:BoxItem[];parents:BoxParent[]})
    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,marginTop:14,color:"#526273",fontSize:13,flexWrap:"wrap"}}>
     <span>Showing {filtered.length?((page-1)*pageSize+1):0} to {Math.min(page*pageSize,filtered.length)} of {filtered.length} entries</span>
     <div style={{display:"flex",gap:6,alignItems:"center"}}>
-     <button type="button" disabled={page<=1} onClick={()=>setPage(page-1)} style={pageButton}>Previous</button><span style={{padding:"7px 11px",background:"#2196f3",color:"white",borderRadius:4}}>{page} / {pageCount}</span><button type="button" disabled={page>=pageCount} onClick={()=>setPage(page+1)} style={pageButton}>Next</button>
+     <button type="button" disabled={page<=1} onClick={()=>setPage(page-1)} style={pageButton}>{t("Previous")}</button><span style={{padding:"7px 11px",background:"#2196f3",color:"white",borderRadius:4}}>{page} / {pageCount}</span><button type="button" disabled={page>=pageCount} onClick={()=>setPage(page+1)} style={pageButton}>{t("Next")}</button>
     </div>
    </div>
   </section>
@@ -185,10 +186,10 @@ function BoxConfiguration({items,parents}:{items:BoxItem[];parents:BoxParent[]})
      <input type="hidden" name="intent" value={editing?"update":"create"}/>{editing&&<input type="hidden" name="id" value={editing.id}/>}
      <input type="hidden" name="status" value={editing?.status||"active"}/><input type="hidden" name="code" value={editing?.code||""}/>
      <div style={{display:"grid",gap:14}}>
-      <label style={fieldLabel}>Zone <span style={{color:"#dc2626"}}>*</span><select required value={zoneId} onChange={(e)=>{setZoneId(e.target.value);setSubZoneId("");}} style={fieldInput}><option value="">Select</option>{zones.map((z)=><option key={z.id} value={z.id}>{z.name}</option>)}</select></label>
-      <label style={fieldLabel}>Sub Zone <span style={{color:"#dc2626"}}>*</span><select required name="parent_id" value={subZoneId} onChange={(e)=>setSubZoneId(e.target.value)} style={fieldInput}><option value="">Select</option>{parents.filter((p)=>String(p.zone_id)===zoneId).map((p)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+      <label style={fieldLabel}>{t("Zone")} <span style={{color:"#dc2626"}}>*</span><select required value={zoneId} onChange={(e)=>{setZoneId(e.target.value);setSubZoneId("");}} style={fieldInput}><option value="">Select</option>{zones.map((z)=><option key={z.id} value={z.id}>{z.name}</option>)}</select></label>
+      <label style={fieldLabel}>{t("Sub Zone")} <span style={{color:"#dc2626"}}>*</span><select required name="parent_id" value={subZoneId} onChange={(e)=>setSubZoneId(e.target.value)} style={fieldInput}><option value="">Select</option>{parents.filter((p)=>String(p.zone_id)===zoneId).map((p)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
       <label style={fieldLabel}>Box <span style={{color:"#dc2626"}}>*</span><input name="name" required maxLength={120} defaultValue={editing?.name||""} style={fieldInput}/></label>
-      <label style={fieldLabel}>Details <span style={{fontWeight:400,color:"#738196"}}>(optional)</span><textarea name="description" maxLength={500} defaultValue={editing?.description||""} rows={3} style={{...fieldInput,resize:"vertical"}}/></label>
+      <label style={fieldLabel}>{t("Details")} <span style={{fontWeight:400,color:"#738196"}}>(optional)</span><textarea name="description" maxLength={500} defaultValue={editing?.description||""} rows={3} style={{...fieldInput,resize:"vertical"}}/></label>
      </div>
      <footer style={{display:"flex",justifyContent:"space-between",gap:12,marginTop:22}}>
       <button type="button" onClick={()=>{setEditing(null);setZoneId("");setSubZoneId("");setFormKey((n)=>n+1);}} style={clearButton}>Reset/Clear</button>
@@ -201,6 +202,7 @@ function BoxConfiguration({items,parents}:{items:BoxItem[];parents:BoxParent[]})
 }
 
 export default function ConfigurationPage(){
+  const { t } = useUiLanguage();
  const {type,category,items,parents}=useLoaderData<typeof loader>();
  const hasParent=type==="sub-zone"||type==="box";
  const isPackage=type==="package";
@@ -216,7 +218,7 @@ export default function ConfigurationPage(){
     {isPackage?<><input name="speed_mbps" type="number" min="1" max="100000" required placeholder="Speed (Mbps)" style={input}/><input name="price" type="number" min="0" step="0.01" required placeholder="Monthly price (BDT)" style={input}/><input name="duration_days" type="number" min="1" max="3650" defaultValue="30" required placeholder="Duration (days)" style={input}/></>:<input name="code" maxLength={60} placeholder="Code (optional)" style={input}/>}
     {hasParent&&<select name="parent_id" required defaultValue="" style={input}><option value="">Select {parentLabel}</option>{parents.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}
     <input name="description" maxLength={500} placeholder="Description (optional)" style={input}/>
-    <select name="status" style={input}><option value="active">Active</option><option value="inactive">Inactive</option></select>
+    <select name="status" style={input}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select>
     <button style={button}>Save</button>
    </Form>
   </section>
@@ -230,10 +232,10 @@ export default function ConfigurationPage(){
       <input name="name" defaultValue={item.name} required aria-label="Edit name" style={{...input,width:125}}/>
       {isPackage?<><input name="speed_mbps" type="number" min="1" defaultValue={item.speed_mbps} required aria-label="Speed Mbps" style={{...input,width:90}}/><input name="price" type="number" min="0" step="0.01" defaultValue={item.price} required aria-label="Price BDT" style={{...input,width:95}}/><input name="duration_days" type="number" min="1" defaultValue={item.duration_days||30} required aria-label="Duration days" style={{...input,width:85}}/></>:<><input name="code" defaultValue={item.code||""} aria-label="Edit code" style={{...input,width:85}}/>{hasParent&&<select name="parent_id" defaultValue={String(item.parent_id||"")} required aria-label={parentLabel} style={{...input,width:145}}>{parents.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}</>}
       <input name="description" defaultValue={item.description||""} aria-label="Edit description" style={{...input,width:110}}/>
-      <select name="status" defaultValue={item.status} style={{...input,width:95}}><option value="active">Active</option><option value="inactive">Inactive</option></select>
+      <select name="status" defaultValue={item.status} style={{...input,width:95}}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select>
       <button style={button}>Update</button>
      </Form>
-     <Form method="post" style={{display:"inline"}}><input type="hidden" name="intent" value="delete"/><input type="hidden" name="id" value={isPackage?item.operational_id:item.id}/><input type="hidden" name="name" value={item.name}/><input type="hidden" name="speed_mbps" value={item.speed_mbps||1}/><input type="hidden" name="price" value={item.price||0}/><input type="hidden" name="duration_days" value={item.duration_days||30}/><button style={danger}>Delete</button></Form></td>
+     <Form method="post" style={{display:"inline"}}><input type="hidden" name="intent" value="delete"/><input type="hidden" name="id" value={isPackage?item.operational_id:item.id}/><input type="hidden" name="name" value={item.name}/><input type="hidden" name="speed_mbps" value={item.speed_mbps||1}/><input type="hidden" name="price" value={item.price||0}/><input type="hidden" name="duration_days" value={item.duration_days||30}/><button style={danger}>{t("Delete")}</button></Form></td>
     </tr>)}
     {items.length===0&&<tr><td colSpan={7} style={{...td,textAlign:"center",padding:28,color:"#64748b"}}>No records yet. Add the first record above.</td></tr>}
    </tbody></table></div>
