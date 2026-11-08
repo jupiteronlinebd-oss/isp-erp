@@ -10,7 +10,7 @@ type LogRow = {
 };
 const panel:React.CSSProperties={background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:16};
 const muted:React.CSSProperties={fontSize:12,color:"#64748b"};
-function JsonBlock({value}:{value:string|null}){if(!value)return <span style={muted}>{t("No data recorded")}</span>;try{return <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontSize:11,background:"#f6f8fb",padding:10,borderRadius:8,margin:"6px 0"}}>{JSON.stringify(JSON.parse(value),null,2)}</pre>}catch{return <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontSize:11}}>{value}</pre>}}
+function JsonBlock({value,t}:{value:string|null;t:(value:string)=>string}){if(!value)return <span style={muted}>{t("No data recorded")}</span>;try{return <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontSize:11,background:"#f6f8fb",padding:10,borderRadius:8,margin:"6px 0"}}>{JSON.stringify(JSON.parse(value),null,2)}</pre>}catch{return <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontSize:11}}>{value}</pre>}}
 export default function JosAiLogsPage(){
   const { t } = useUiLanguage();
  const [rows,setRows]=useState<LogRow[]>([]);const [loading,setLoading]=useState(true);const [error,setError]=useState("");
@@ -37,9 +37,9 @@ export default function JosAiLogsPage(){
    {expanded===x.id&&<div style={{display:"grid",gap:10,marginTop:12}}>
     <div><strong style={{fontSize:12}}>{t("User Prompt / Instruction")}</strong><div style={{whiteSpace:"pre-wrap",fontSize:13,background:"#f6f8fb",padding:10,borderRadius:8,marginTop:5}}>{x.prompt_text||"Not recorded for this event"}</div></div>
     <div><strong style={{fontSize:12}}>{t("Jos AI Response")}</strong><div style={{whiteSpace:"pre-wrap",fontSize:13,background:"#f6f8fb",padding:10,borderRadius:8,marginTop:5}}>{x.response_text||"Not recorded for this event"}</div></div>
-    <div><strong style={{fontSize:12}}>{t("Permission Scope")}</strong><JsonBlock value={x.permission_scope_json}/></div>
-    <div><strong style={{fontSize:12}}>{t("Tool Input")}</strong><JsonBlock value={x.input_json}/></div>
-    <div><strong style={{fontSize:12}}>{t("Tool Output / Result")}</strong><JsonBlock value={x.output_json}/></div>
+    <div><strong style={{fontSize:12}}>{t("Permission Scope")}</strong><JsonBlock value={x.permission_scope_json} t={t}/></div>
+    <div><strong style={{fontSize:12}}>{t("Tool Input")}</strong><JsonBlock value={x.input_json} t={t}/></div>
+    <div><strong style={{fontSize:12}}>{t("Tool Output / Result")}</strong><JsonBlock value={x.output_json} t={t}/></div>
     {x.error_text&&<div style={{color:"#a12626"}}><strong style={{fontSize:12}}>{t("Error")}</strong><p style={{fontSize:12,whiteSpace:"pre-wrap"}}>{x.error_text}</p></div>}
     <div style={muted}>Actor ID: {x.actor_id||"—"} · Session: {x.session_id||"—"} · IP: {x.ip_address||"—"} · User Agent: {x.user_agent||"—"}</div>
    </div>}
