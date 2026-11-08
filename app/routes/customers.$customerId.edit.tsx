@@ -112,12 +112,18 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
   const packageId = input.package_id ? Number(input.package_id) : null;
   if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) return { error: "Invalid package." };
+  const submittedMonthlyBill = String(form.get("monthly_bill") ?? "").trim();
+  const manualMonthlyBill = submittedMonthlyBill !== "" ? Number(submittedMonthlyBill) : Number.NaN;
+  if (!Number.isFinite(manualMonthlyBill) || manualMonthlyBill < 0 || manualMonthlyBill > 10000000) return { error: "Monthly Bill must be a valid amount between 0 and 10,000,000." };
   let monthlyBill = Number(current.monthly_bill || 0);
   if (packageId !== null) {
     const pkg = await db.prepare("SELECT price FROM packages WHERE id=? AND is_active=1").bind(packageId).first<any>();
     if (!pkg) return { error: "Selected package is unavailable." };
-    monthlyBill = Number(pkg.price || 0);
-  } else if (current.package_id) monthlyBill = 0;
+    const packageChanged = Number(current.package_id || 0) !== packageId;
+    monthlyBill = packageChanged && manualMonthlyBill === Number(current.monthly_bill || 0) ? Number(pkg.price || 0) : manualMonthlyBill;
+  } else {
+    monthlyBill = manualMonthlyBill;
+  }
 
   const boxId = input.box_id ? Number(input.box_id) : null;
   if (boxId !== null && (!Number.isSafeInteger(boxId) || boxId <= 0)) return { error: "Invalid Box." };
@@ -156,7 +162,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     const old = current[key] ?? null;
     if (String(old ?? "") !== String(next ?? "")) changes[key] = { from: old, to: next };
   }
-  if (String(current.latitude ?? "") !== String(latitude ?? "")) changes.latitude = { from: current.latitude ?? null, to: latitude };
+  if (String(current.monthly_bill ?? 0) !== String(monthlyBill)) changes.monthly_bill = { from: Number(current.monthly_bill || 0), to: monthlyBill };\n  if (String(current.latitude ?? "") !== String(latitude ?? "")) changes.latitude = { from: current.latitude ?? null, to: latitude };
   if (String(current.longitude ?? "") !== String(longitude ?? "")) changes.longitude = { from: current.longitude ?? null, to: longitude };
   if (encryptedNid) changes.nid_number = { from: current.nid_number_ciphertext ? "[encrypted value]" : null, to: "[updated encrypted value]" };
   for (const column of Object.keys(documentChanges)) changes[column] = { from: current[column] ? "[existing file]" : null, to: "[new file uploaded]" };
@@ -350,7 +356,7 @@ export default function EditCustomerPage() {
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
-  const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
+  const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));\n  const [monthlyBill,setMonthlyBill]=useState(String(c.monthly_bill??0));
   const filteredSubZones=(subZones as any[]).filter((x:any)=>String(x.parent_id)===zoneId);
   const filteredBoxes=(boxes as any[]).filter((x:any)=>String(x.sub_zone_id)===subZoneId);
   return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 30px",color:"#243448"}}>
@@ -409,7 +415,8 @@ export default function EditCustomerPage() {
         <Input label="Customer Code *" name="client_code" value={c.client_code} required/>
         <Input label="Username / IP *" name="username" value={c.username} required/>
         <label style={field}>PPPoE Password *<input name="pppoe_secret" type="text" required={!existingPppoeSecret} autoComplete="off" maxLength={256} defaultValue={existingPppoeSecret} placeholder="PPPoE password" style={control}/></label>
-        <SelectField label="Package *" name="package_id" value={c.package_id} required><option value="">No package</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</SelectField>\n        <label style={field}>Monthly Bill (৳)<input value={c.monthly_bill??""} readOnly style={{...control,background:"#e9eef2"}}/></label>
+        <label style={field}>Package *<select name="package_id" defaultValue={c.package_id??""} required style={control} onChange={(event)=>{const selected=(packages as any[]).find((p:any)=>String(p.id)===event.target.value);if(selected)setMonthlyBill(String(selected.price??0));}}><option value="">No package</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></label>
+        <label style={field}>Monthly Bill (৳)<input name="monthly_bill" type="number" min="0" max="10000000" step="0.01" value={monthlyBill} onChange={(event)=>setMonthlyBill(event.target.value)} style={control}/></label>
         <SelectField label="Profile *" name="client_profile" value={c.client_profile} required><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></SelectField>
         <SelectField label="Client Type *" name="client_type" value={c.client_type} required><option value="">Select Type</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></SelectField>
         <SelectField label="Customer Status" name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
