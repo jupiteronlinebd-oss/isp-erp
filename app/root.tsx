@@ -39,8 +39,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
           :root{--navy:#64105f;--navy2:#7c176f;--blue:#079ed0;--muted:#68758a;--line:#e6e1ec;--surface:#fff;--brand-accent:#941b81;--jupiter-purple:#941b81;--jupiter-purple-dark:#64105f;--jupiter-cyan:#00aeef;--jupiter-cyan-soft:#e8f8ff}
           .j-shell{min-height:100vh;display:flex;background:#f3f6fa}
           .j-sidebar{width:205px;background:#fff;color:#173047;display:flex;flex-direction:column;flex-shrink:0;min-height:100vh;position:sticky;top:0;height:100vh}
-          .j-brand{height:68px;min-height:68px;padding:5px 10px;display:flex;align-items:center;justify-content:flex-start;gap:8px;background:#64105f;border-bottom:2px solid #00aeef}
-          .j-brand-logo{width:44px;height:44px;max-width:100%;object-fit:contain;object-position:center;border-radius:0;background:transparent;padding:0;flex:0 0 44px;filter:none}.j-brand>div{display:block;min-width:0}
+          .j-brand{height:68px;min-height:68px;padding:2px 8px;display:flex;align-items:center;justify-content:center;gap:0;background:#64105f;border-bottom:2px solid #00aeef}
+          .j-brand-logo{width:88px;height:64px;max-width:100%;object-fit:contain;object-position:center;border-radius:0;background:transparent;padding:0;flex:0 0 88px;filter:none}.j-brand>div{display:none!important}
           .j-brand-name{font-size:12px;font-weight:800;letter-spacing:0;color:#fff}.j-brand-sub{font-size:9px;color:#d0deea;letter-spacing:0;margin-top:1px}
           .j-nav{padding:8px 5px;overflow:auto;flex:1}.j-nav-group{margin-bottom:12px}.j-nav-label{font-size:11px;font-weight:700;letter-spacing:1px;color:#788693;padding:9px 10px 6px}
           .j-nav a{display:flex;align-items:center;gap:10px;padding:10px;border-radius:4px;color:#173047;margin:1px 0;font-size:13px;font-weight:600;transition:.18s}
@@ -207,7 +207,7 @@ export default function App() {
       <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
       <aside className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
         <a href="/" className="j-brand" aria-label="Jupiter Online Services dashboard">
-          <img className="j-brand-logo" src="/jupiter-logo.png" alt="Jupiter Online Services" />
+          <img className="j-brand-logo" src="/jupiter-logo.svg" alt="Jupiter Online Services" />
           <div><div className="j-brand-name">Jupiter Online Services</div><div className="j-brand-sub">ISP Management</div></div>
         </a>
         <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setSidebarOpen(false); }}>
