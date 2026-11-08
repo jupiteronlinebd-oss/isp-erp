@@ -39,13 +39,46 @@ export default function TrafficAnalyticsPage() {
     const url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="jupiterbd-traffic-demo.csv";a.click();URL.revokeObjectURL(url);
   };
   const tabs:View[]=["overview","customers","routers","zones","history"];
-  return <main style={{maxWidth:1280,margin:"0 auto",display:"grid",gap:15,color:"#173047"}}>
+  return <main className="traffic-analytics-page" style={{maxWidth:1280,margin:"0 auto",display:"grid",gap:15,color:"#173047"}}>
+    <style>{`
+      .traffic-analytics-page{width:100%;min-width:0}
+      .traffic-analytics-page *{min-width:0}
+      .traffic-analytics-page .traffic-tabs{max-width:100%;overflow-x:auto;flex-wrap:nowrap!important;padding-bottom:4px;-webkit-overflow-scrolling:touch}
+      .traffic-analytics-page .traffic-tabs button{flex:0 0 auto;white-space:nowrap}
+      .traffic-analytics-page .traffic-filters{grid-template-columns:repeat(4,minmax(0,1fr))!important}
+      .traffic-analytics-page .traffic-metrics{grid-template-columns:repeat(4,minmax(0,1fr))!important}
+      .traffic-analytics-page .traffic-detail-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+      .traffic-analytics-page .traffic-chart{overflow:hidden}
+      .traffic-analytics-page .traffic-chart svg{display:block;min-width:0!important;width:100%;height:auto}
+      .traffic-analytics-page .traffic-table-wrap{width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+      .traffic-analytics-page table{min-width:520px}
+      @media(max-width:900px){
+        .traffic-analytics-page .traffic-filters{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+        .traffic-analytics-page .traffic-metrics{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+        .traffic-analytics-page .traffic-detail-grid{grid-template-columns:minmax(0,1fr)!important}
+      }
+      @media(max-width:620px){
+        .traffic-analytics-page{gap:10px!important}
+        .traffic-analytics-page>header{align-items:stretch!important}
+        .traffic-analytics-page>header>div{width:100%}
+        .traffic-analytics-page>header h1{font-size:21px!important}
+        .traffic-analytics-page>header>button{width:100%;min-height:42px}
+        .traffic-analytics-page .traffic-tabs{margin-right:-2px}
+        .traffic-analytics-page .traffic-filters{grid-template-columns:minmax(0,1fr)!important}
+        .traffic-analytics-page .traffic-metrics{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+        .traffic-analytics-page article[style]{padding:12px!important}
+        .traffic-analytics-page .traffic-chart svg{min-width:0!important}
+      }
+      @media(max-width:360px){
+        .traffic-analytics-page .traffic-metrics{grid-template-columns:minmax(0,1fr)!important}
+      }
+    `}</style>
     <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}>
       <div><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / {t("Network")}</div><h1 style={{fontSize:25,margin:"5px 0"}}>{t("Traffic Analytics")}</h1><div style={{fontSize:12,color:"#64748b"}}>{t("Network traffic overview and usage reports")}</div></div>
       <button type="button" onClick={exportCsv} style={button}>{t("Export CSV")}</button>
     </header>
     <div role="note" style={{padding:12,borderRadius:9,border:"1px solid #f2d18a",background:"#fffbeb",color:"#805500",fontSize:13}}><b>{t("DEMO DATA")}</b> — {t("Illustrative data only. No live router or customer traffic is connected yet. Live figures will replace demo figures after telemetry and accounting integration.")}</div>
-    <nav style={{display:"flex",gap:7,flexWrap:"wrap"}}>{tabs.map(x=><button key={x} type="button" onClick={()=>setView(x)} style={{...tabButton,background:view===x?"#123b59":"#fff",color:view===x?"#fff":"#36536b"}}>{t(x==="overview"?"Overview":x==="customers"?"Customer Usage":x==="routers"?"Router Usage":x==="zones"?"Zone Usage":"Historical Reports")}</button>)}</nav>
+    <nav className="traffic-tabs" style={{display:"flex",gap:7,flexWrap:"wrap"}}>{tabs.map(x=><button key={x} type="button" onClick={()=>setView(x)} style={{...tabButton,background:view===x?"#123b59":"#fff",color:view===x?"#fff":"#36536b"}}>{t(x==="overview"?"Overview":x==="customers"?"Customer Usage":x==="routers"?"Router Usage":x==="zones"?"Zone Usage":"Historical Reports")}</button>)}</nav>
     <section style={card}>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:11}}>
         <label style={label}>{t("Time Period")}<select style={input} value={period} onChange={e=>setPeriod(e.target.value as Period)}>{(["Second","Minute","Hour","Day","Month","Year"] as Period[]).map(x=><option key={x} value={x}>{t(x)}</option>)}</select></label>
@@ -61,16 +94,16 @@ export default function TrafficAnalyticsPage() {
       <div style={{fontSize:12,color:"#718096",marginTop:10}}>{t("Filters are presentation examples until the live traffic data source is connected.")}</div>
     </section>
     {view==="overview"&&<>
-      <section style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:12}}>
+      <section className="traffic-metrics" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:12}}>
         <Metric title={t("Total Download")} value={totalDown.toFixed(1)} unit={unit} detail={t("Demo aggregate")}/>
         <Metric title={t("Total Upload")} value={totalUp.toFixed(1)} unit={unit} detail={t("Demo aggregate")}/>
         <Metric title={t("Combined Traffic")} value={(totalDown+totalUp).toFixed(1)} unit={unit} detail={t("Download + Upload")}/>
         <Metric title={t("Peak Download")} value={Math.max(...points.map(p=>p.download)).toFixed(1)} unit={unit} detail={t("Highest demo interval")}/>
       </section>
-      <section style={card}><div style={{display:"flex",justifyContent:"space-between",flexWrap:"wrap",gap:8}}><div><h2 style={h2}>{t(period)} {t("Traffic Trend")}</h2><p style={sub}>{t("Download and upload over selected intervals")}</p></div><div style={{fontSize:12}}><span style={{color:"#087f83"}}>● {t("Download")}</span>　<span style={{color:"#7c3aed"}}>● {t("Upload")}</span></div></div>
+      <section className="traffic-chart" style={card}><div style={{display:"flex",justifyContent:"space-between",flexWrap:"wrap",gap:8}}><div><h2 style={h2}>{t(period)} {t("Traffic Trend")}</h2><p style={sub}>{t("Download and upload over selected intervals")}</p></div><div style={{fontSize:12}}><span style={{color:"#087f83"}}>● {t("Download")}</span>　<span style={{color:"#7c3aed"}}>● {t("Upload")}</span></div></div>
         <div style={{overflowX:"auto"}}><svg viewBox={`0 0 ${w} ${h}`} role="img" aria-label={t("Demo traffic line chart")} style={{width:"100%",minWidth:540,height:"auto",marginTop:10}}>{[0,1,2,3].map(i=><g key={i}><line x1={pad} x2={w-pad} y1={pad+i*(h-2*pad)/3} y2={pad+i*(h-2*pad)/3} stroke="#e7edf2"/><text x="2" y={pad+i*(h-2*pad)/3+4} fontSize="10" fill="#718096">{Math.round(peak*(1-i/3))}</text></g>)}{traffic!=="Upload"&&<path d={line("download")} fill="none" stroke="#087f83" strokeWidth="3"/>}{traffic!=="Download"&&<path d={line("upload")} fill="none" stroke="#7c3aed" strokeWidth="3"/>}{points.map((_,i)=><text key={i} x={pad+i*(w-2*pad)/(points.length-1)} y={h-5} textAnchor="middle" fontSize="9" fill="#718096">{i+1}</text>)}</svg></div>
       </section>
-      <section style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(260px,1fr))",gap:12}}>
+      <section className="traffic-detail-grid" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(260px,1fr))",gap:12}}>
         <article style={card}><h2 style={h2}>{t("Download / Upload Ratio")}</h2><div style={{display:"flex",alignItems:"center",gap:18,marginTop:16}}><div style={{width:120,height:120,borderRadius:"50%",background:`conic-gradient(#087f83 0 ${totalDown/(totalDown+totalUp)*100}%,#7c3aed 0)`,display:"grid",placeItems:"center",flexShrink:0}}><div style={{width:72,height:72,borderRadius:"50%",background:"white"}}/></div><div style={{fontSize:13,lineHeight:2}}><div style={{color:"#087f83"}}>● {t("Download")} {Math.round(totalDown/(totalDown+totalUp)*100)}%</div><div style={{color:"#7c3aed"}}>● {t("Upload")} {Math.round(totalUp/(totalDown+totalUp)*100)}%</div></div></div></article>
         <article style={card}><h2 style={h2}>{t("Top 10 Data Usage Customers")}</h2><div style={{display:"grid",gap:9,marginTop:12}}>{customers.map((c,i)=><div key={c[0]}><div style={{display:"flex",justifyContent:"space-between",fontSize:12}}><span>{i+1}. {c[0]}</span><b>{c[2]} GB</b></div><div style={barTrack}><div style={{...barFill,width:`${c[2]/90*100}%`}}/></div></div>)}</div></article>
       </section>
@@ -83,7 +116,7 @@ export default function TrafficAnalyticsPage() {
   </main>;
 }
 function Metric({title,value,unit,detail}:{title:string,value:string,unit:string,detail:string}){return <article style={card}><div style={{fontSize:12,color:"#64748b"}}>{title}</div><strong style={{display:"block",fontSize:24,margin:"7px 0"}}>{value} <small style={{fontSize:12,fontWeight:500}}>{unit}</small></strong><div style={{fontSize:11,color:"#8795a3"}}>{detail}</div></article>}
-function DataTable({headers,rows}:{headers:string[],rows:string[][]}){return <div style={{overflowX:"auto",marginTop:12}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{headers.map(h=><th key={h} style={{textAlign:"left",padding:10,background:"#f3f7fa",borderBottom:"1px solid #dce5ed"}}>{h}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={i}>{r.map((v,j)=><td key={j} style={{padding:10,borderBottom:"1px solid #edf1f4"}}>{v}</td>)}</tr>)}</tbody></table></div>}
+function DataTable({headers,rows}:{headers:string[],rows:string[][]}){return <div className="traffic-table-wrap" style={{overflowX:"auto",marginTop:12}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{headers.map(h=><th key={h} style={{textAlign:"left",padding:10,background:"#f3f7fa",borderBottom:"1px solid #dce5ed"}}>{h}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={i}>{r.map((v,j)=><td key={j} style={{padding:10,borderBottom:"1px solid #edf1f4"}}>{v}</td>)}</tr>)}</tbody></table></div>}
 const card:React.CSSProperties={background:"#fff",border:"1px solid #dce5ed",borderRadius:12,padding:16};
 const input:React.CSSProperties={display:"block",width:"100%",boxSizing:"border-box",marginTop:5,height:39,padding:"0 9px",border:"1px solid #d4dee7",borderRadius:8,background:"#fff"};
 const label:React.CSSProperties={display:"block",fontSize:12,fontWeight:700};
