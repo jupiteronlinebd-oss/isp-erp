@@ -200,6 +200,7 @@ const [data, setData] = useState<Payload | null>(null);
     </section>
 
     <section style={{ ...card, marginTop: 16 }}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
         <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("Router-originated Live Ping")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>ICMP probe runs from your connected MikroTik router · refreshes every 30 seconds</p></div>
         <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?"● LIVE ROUTER PROBES":"● NOT CONNECTED"}</span>
       </div>
