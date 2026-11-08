@@ -271,7 +271,7 @@ export const en = {
   "Draft": "Draft",
   "Published": "Published",
   "Message": "Message",
-  "Save Notice": "Save Notice"
+  "Save Notice": "Save Notice",
   "Customer Payment Matching": "Customer Payment Matching",
   "Unmatched receipts and auditable payment reassignment": "Unmatched receipts and auditable payment reassignment",
   "Unmatched": "Unmatched",
