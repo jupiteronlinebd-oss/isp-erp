@@ -237,6 +237,9 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
   if(!credential)return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
   const suppliedHash=await ingestTokenHash(match[1]);
   if(!ingestSafeEqual(suppliedHash,credential.token_hash))return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
+  // Per-router abuse protection: supports the normal heartbeat cadence plus bounded device events.
+  const rate=await env.DB.prepare("INSERT INTO network_ingest_rate_limits (router_id,window_started_at,request_count) VALUES (?,unixepoch(),1) ON CONFLICT(router_id) DO UPDATE SET request_count=CASE WHEN window_started_at<=unixepoch()-60 THEN 1 ELSE request_count+1 END,window_started_at=CASE WHEN window_started_at<=unixepoch()-60 THEN unixepoch() ELSE window_started_at END RETURNING request_count").bind(routerId).first<{request_count:number}>();
+  if(Number(rate?.request_count||0)>120)return Response.json({success:false,error:"Router telemetry rate limit exceeded. Retry shortly."},{status:429,headers:{"Cache-Control":"no-store","Retry-After":"60"}});
   const contentType=request.headers.get("Content-Type")||"";
   if(contentType.split(";")[0].trim().toLowerCase()!=="application/json")return Response.json({success:false,error:"Content-Type must be application/json."},{status:415});
   const declaredLength=Number(request.headers.get("Content-Length")||0);
@@ -372,6 +375,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/hrm/payroll/approve") return "hrm.payroll.approve";
   if (path.startsWith("/modules/staff") || path.startsWith("/modules/hr-payroll")) return "hrm.view";
   if (path === "/api/client-portal/credentials") return "customers.portal.manage";
+  if (path === "/api/network-ingest/status") return "network.view";
   if (path === "/api/network-ingest/credentials") return "network.manage";
   if (path === "/api/mikrotik/ppp-profiles" || path === "/api/mikrotik/routers" || path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.view" : "network.manage";
   if (path === "/payments/approvals" || path === "/api/payments/approvals") return "payments.approve";
