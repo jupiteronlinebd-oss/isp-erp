@@ -261,8 +261,6 @@ export default function NewCustomerPage() {
         <Field label="Permanent Address" name="permanent_address" multiline/>
       </Section>
       <Section title="Network & Product Information" subtitle="Assign the customer to the physical network">
-        <Field label="Server" name="server_name"/>
-        <Field label={t("Protocol Type")} name="protocol_type"><select name="protocol_type" style={inputStyle}><option value="">Select</option><option>PPPoE</option><option>Hotspot</option><option>Static IP</option><option>DHCP</option></select></Field>
         <Field label={t("Zone")} name="zone"><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={inputStyle}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
         <Field label={t("Sub Zone")} name="sub_zone"><select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} disabled={!zoneId} style={inputStyle}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
         <Field label={t("Box")} name="box_id"><select name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
