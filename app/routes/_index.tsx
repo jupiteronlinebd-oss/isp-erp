@@ -343,7 +343,7 @@ export default function DashboardPage() {
           {latestPings.map(({key,label,sample}:any)=><div className="jbd-network-item" key={key}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6}}>
               <strong className="jbd-network-title">{label}</strong>
-              <span className={sample&&!pingIsStale(sample)&&sample.status==="online"?"jbd-network-meta":"jbd-network-meta offline"}>{!sample?"NO DATA":pingIsStale(sample)?"STALE":String(sample.status).toUpperCase()}</span>
+              <span className={sample&&!pingIsStale(sample)&&sample.status==="online"?"jbd-network-meta":"jbd-network-meta offline"}>{!sample?"NO DATA":pingIsStale(sample)?"STALE":Number(sample.packet_loss)>=100?"NO ICMP":String(sample.status).toUpperCase()}</span>
             </div>
             <div className="jbd-network-count" style={{fontSize:20}}>{pingLatencyLabel(sample?.latency_ms)}</div>
             <div className="jbd-network-meta offline" style={{color:"#64748b"}}>Packet loss: {sample?.packet_loss!=null?Number(sample.packet_loss).toFixed(0)+"%":"—"}</div>
