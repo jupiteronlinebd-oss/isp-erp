@@ -20,7 +20,7 @@ export async function action({context,request}:ActionFunctionArgs) {
  const type=String(f.get("request_type")||"new_connection");
  const raw=String(f.get("requested_package_id")||"");
  const packageId=raw?Number(raw):null;
- if(!name||!/^+?[0-9][0-9\s-]{5,24}$/.test(phone)) return {error:"নাম ও সঠিক ফোন নম্বর দিন।"};
+ if(!name||!/^\+?[0-9][0-9\s-]{5,24}$/.test(phone)) return {error:"নাম ও সঠিক ফোন নম্বর দিন।"};
  if(!["new_connection","change_package","relocation","disconnection","other"].includes(type)) return {error:"আবেদনের ধরন সঠিক নয়।"};
  const env=context.cloudflare.env as Env;
  if(packageId!==null) {
@@ -39,7 +39,7 @@ export default function CustomerRequestsPage() {
  const result=useActionData<typeof action>();
  const field={width:"100%",padding:10,border:"1px solid #cbd5e1",borderRadius:8,boxSizing:"border-box" as const};
  const requestTypes=[["new_connection","New Connection"],["change_package","Change Package"],["relocation","Relocation"],["disconnection","Disconnection"],["other","Other"]] as const;
- const statusLabel=(value:string)=>t(value.replaceAll("_"," ").replace(/w/g,c=>c.toUpperCase()));
+ const statusLabel=(value:string)=>t(value.replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase()));
  return <div style={{maxWidth:1100,margin:"0 auto"}}>
   <Link to="/customers" style={{color:"#2563eb"}}>{t("← Client List")}</Link><h1>{t("New Request")}</h1>
   <p style={{color:"#64748b"}}>{t("Record a request for a new connection, package change, relocation or disconnection.")}</p>
