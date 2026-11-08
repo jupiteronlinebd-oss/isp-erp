@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { decryptPppoeSecret, encryptPppoeSecret } from "../lib/pppoe-secret.server";
 import { encryptNid } from "../lib/nid-encryption.server";
 import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
-import { Form, Link, redirect, useActionData, useLoaderData } from "react-router";
+import { Form, Link, redirect, useActionData, useFetcher, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
 const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","server_name","protocol_type","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","billing_start_month","reference_by","connected_by","assigned_to","affiliate_id"] as const;
@@ -335,6 +335,7 @@ export default function EditCustomerPage() {
   const { t } = useUiLanguage();
   const {customer:c,packages,boxes,zones,subZones,selectedZoneId,selectedSubZoneId,canRevealSecret}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
+  const secretFetcher=useFetcher<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
   const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
   const filteredSubZones=(subZones as any[]).filter((x:any)=>String(x.parent_id)===zoneId);
@@ -344,7 +345,7 @@ export default function EditCustomerPage() {
     <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>← Back to Profile</Link>
     <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1>
     <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>New Customer-এর মতো Personal, Contact, Network ও Service Information এখানে সম্পাদনা করা যাবে। Balance, payment history ও invoice amount এই ফর্মে পরিবর্তন করা যাবে না।</p>
-    {canRevealSecret && <section style={{background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:9,padding:12,marginBottom:14}}><strong style={{fontSize:13}}>Existing PPPoE Secret</strong><p style={{fontSize:12,color:"#7c2d12"}}>Authorized signed-in staff can view this password. Every reveal is recorded in the audit log. Do not share it outside work.</p><Form method="post"><input type="hidden" name="intent" value="reveal-secret"/><button type="submit" style={{padding:"8px 12px",border:0,borderRadius:7,background:"#9a3412",color:"#fff",fontWeight:700}}>Reveal Existing Password</button></Form>{result?.revealedSecret && <p style={{marginTop:10,fontFamily:"monospace",overflowWrap:"anywhere"}}>{result.revealedSecret}</p>}{result?.error && <p role="alert" style={{color:"#b91c1c",fontSize:12}}>{result.error}</p>}</section>}
+    {canRevealSecret && <section style={{background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:9,padding:12,marginBottom:14}}><secretFetcher.Form method="post"><input type="hidden" name="intent" value="reveal-secret"/><button type="submit" disabled={secretFetcher.state!=="idle"} style={{padding:"9px 14px",border:0,borderRadius:7,background:"#12344a",color:"#fff",fontWeight:700,cursor:"pointer"}}>{secretFetcher.state!=="idle"?"Loading...":"Show PPPoE Password"}</button></secretFetcher.Form>{secretFetcher.data?.revealedSecret && <div style={{marginTop:10,padding:"12px 14px",background:"#ecfdf5",border:"1px solid #86efac",borderRadius:8,fontSize:16,fontWeight:700,fontFamily:"monospace",overflowWrap:"anywhere",color:"#14532d"}}>{secretFetcher.data.revealedSecret}</div>}{secretFetcher.data?.error && <p role="alert" style={{color:"#b91c1c",fontSize:12,marginTop:8}}>{secretFetcher.data.error}</p>}</section>}
     <Form method="post" encType="multipart/form-data" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:14,display:"grid",gap:12}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
       <Section title="Personal Information">
