@@ -291,11 +291,55 @@ const [data, setData] = useState<Payload | null>(null);
             <option value="7">RouterOS v7</option><option value="6">RouterOS v6</option>
           </select>
         </div>
-        <p style={{fontSize:11,color:"#64748b"}}>এই script শুধু heartbeat পাঠায়। Router clock Bangladesh local time (+06:00) এবং NTP synchronized হতে হবে। Script-এ token থাকবে—শুধু trusted RouterOS admin-কে দিন।</p>
+        <p style={{fontSize:11,color:"#64748b"}}>এই Script Router identity/model, RouterOS version, uptime, CPU/RAM, Google/Facebook/YouTube/WhatsApp/IMO/Cloudflare ICMP probe এবং interface UP/DOWN পাঠায়। Router clock Bangladesh local time (+06:00) ও NTP synchronized রাখুন। Token-সহ Script শুধু trusted RouterOS admin-কে দিন।</p>
         <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:320,overflowY:"auto",padding:10,background:"#0f172a",color:"#e2e8f0",borderRadius:8,fontSize:11}}>{ingestScript}</pre>
         <button onClick={()=>navigator.clipboard.writeText(ingestScript)} style={{padding:"8px 12px",border:"1px solid #cbd5e1",borderRadius:7,background:"#fff",fontWeight:650}}>Copy RouterOS Script</button>
-        <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>প্রথমে RouterOS Terminal-এ manually run করে Last heartbeat যাচাই করুন। সফল হলে প্রতি ১ মিনিটে Scheduler যোগ করুন। Certificate validation বন্ধ করবেন না।</p>
+        <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>প্রথমে Terminal-এ একবার চালিয়ে telemetry যাচাই করুন। সফল হলে প্রতি ৫ মিনিটে Scheduler দিন (System → Scheduler)। Certificate validation বন্ধ করবেন না। Ping ফল ICMP reachability—অ্যাপ/সার্ভিস ১০০% সচল থাকার নিশ্চয়তা নয়।</p>
       </div> : null}
+    </section>
+
+    <section style={{ ...card, marginTop: 16 }}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+        <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>MikroTik Live Telemetry & Link Status</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>CGNAT HTTPS push · প্রতি ৩০ সেকেন্ডে refresh</p></div>
+        <span style={{fontSize:11,color:"#64748b"}}>{(ingestData?.telemetry||[]).length} router snapshot</span>
+      </div>
+      {(ingestData?.telemetry||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:9,marginTop:12}}>
+        {(ingestData?.telemetry||[]).map((r:any)=><div key={r.router_id} style={{border:"1px solid #e5eaf2",borderRadius:10,padding:11,background:"#fbfdff"}}>
+          <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:13}}>{r.identity||r.router_name}</strong><span style={{fontSize:10,color:"#15966b",fontWeight:700}}>LIVE DATA</span></div>
+          <div style={{fontSize:11,color:"#64748b",marginTop:5}}>{r.board_name||"Model pending"} · RouterOS {r.routeros_version||"—"}</div>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginTop:8,fontSize:11}}>
+            <span>CPU: <b>{r.cpu_load}%</b></span><span>Uptime: <b>{r.uptime||"—"}</b></span>
+            <span>Free RAM: <b>{r.free_memory!=null?Math.round(Number(r.free_memory)/1048576)+" MB":"—"}</b></span>
+            <span>Total RAM: <b>{r.total_memory!=null?Math.round(Number(r.total_memory)/1048576)+" MB":"—"}</b></span>
+          </div>
+          <div style={{fontSize:10,color:"#94a3b8",marginTop:7}}>Updated: {r.received_at?new Date(r.received_at.replace(" ","T")+"Z").toLocaleString():"—"}</div>
+        </div>)}
+      </div> : <p style={{fontSize:12,color:"#8792a6",marginTop:10}}>এখনো Router telemetry আসেনি। Generated Script RouterOS-এ চালানোর পর এখানে live তথ্য দেখা যাবে; demo data দেখানো হচ্ছে না।</p>}
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>MikroTik থেকে Internet Target Ping</h3>
+      {(ingestData?.pingSamples||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:7}}>
+        {(ingestData?.pingSamples||[]).map((p:any)=><div key={p.router_id+"-"+p.target_key} style={{border:"1px solid #e5eaf2",borderRadius:8,padding:9}}>
+          <div style={{fontSize:12,fontWeight:700}}>{p.target_label}</div>
+          <div style={{fontSize:11,fontWeight:700,color:p.status==="online"?"#15966b":"#dc5656",marginTop:4}}>{p.status.toUpperCase()}</div>
+          <div style={{fontSize:10,color:"#64748b"}}>{p.latency_ms!=null?Number(p.latency_ms).toFixed(1)+" ms":"Latency unavailable"} · loss {p.packet_loss!=null?Number(p.packet_loss).toFixed(0)+"%":"—"}</div>
+          <div style={{fontSize:10,color:"#94a3b8"}}>{p.router_name} · {p.target_address||"DNS unavailable"}</div>
+        </div>)}
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>এখনো ping sample নেই। Script চালালে Google, Facebook, YouTube, WhatsApp, IMO ও Cloudflare-এর ICMP reachability দেখা যাবে।</p>}
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Interface UP / DOWN</h3>
+      {(ingestData?.linkStates||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:7}}>
+        {(ingestData?.linkStates||[]).map((l:any)=><div key={l.router_id+"-"+l.interface_name} style={{border:"1px solid #e5eaf2",borderRadius:8,padding:9}}>
+          <div style={{display:"flex",justifyContent:"space-between",gap:6}}><b style={{fontSize:12}}>{l.interface_name}</b><b style={{fontSize:11,color:l.status==="up"?"#15966b":"#dc5656"}}>{l.status.toUpperCase()}</b></div>
+          <div style={{fontSize:10,color:"#64748b"}}>{l.router_name} · {l.link_type}</div>
+          <div style={{fontSize:10,color:"#94a3b8"}}>Changed: {l.last_changed_at}</div>
+        </div>)}
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>এখনো interface status পাওয়া যায়নি।</p>}
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Recent Link Events</h3>
+      {(ingestData?.linkEvents||[]).length ? <div style={{display:"grid",gap:5}}>
+        {(ingestData?.linkEvents||[]).slice(0,12).map((e:any)=><div key={e.id} style={{display:"flex",justifyContent:"space-between",gap:8,borderBottom:"1px solid #eef2f7",padding:"6px 0",fontSize:11}}>
+          <span><b>{e.router_name}</b> · {e.interface_name} · {e.link_type}</span><b style={{color:e.status==="up"?"#15966b":"#dc5656"}}>{e.status.toUpperCase()}</b>
+          <span style={{color:"#94a3b8"}}>{e.source_timestamp}</span>
+        </div>)}
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>কোনো link event নেই।</p>}
+      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>এই সংস্করণে interface running state ট্র্যাক হয়। WAN/Gateway/Upstream-এর নির্দিষ্ট শ্রেণিবিন্যাস পরের ধাপে WAN interface ও gateway নির্বাচন অনুযায়ী যুক্ত হবে।</p>
     </section>
 
     <section style={{ ...card, marginTop: 16 }}>
