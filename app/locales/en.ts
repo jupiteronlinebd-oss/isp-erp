@@ -695,4 +695,5 @@ export const en = {
   "Open navigation menu": "Open navigation menu",
   "Close navigation menu": "Close navigation menu",
   "Logout": "Logout",
+  "Client List": "Client List",
 } as const;
