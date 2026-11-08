@@ -14,8 +14,17 @@ const keyByEnglish = new Map<string, MessageKey>(
   (Object.keys(en) as MessageKey[]).map((key) => [en[key], key])
 );
 
-export function translateText(sourceEnglish: string, language: UiLanguage): string {
-  if (language === "en") return sourceEnglish;
-  const key = keyByEnglish.get(sourceEnglish);
-  return key ? t(key, language) : sourceEnglish;
+const keyByBengali = new Map<string, MessageKey>(
+  (Object.keys(bn) as MessageKey[]).map((key) => [bn[key], key])
+);
+
+export function translateText(sourceText: string, language: UiLanguage): string {
+  if (language === "bn") {
+    const key = keyByEnglish.get(sourceText);
+    return key ? t(key, language) : sourceText;
+  }
+  const englishKey = keyByEnglish.get(sourceText);
+  if (englishKey) return t(englishKey, language);
+  const bengaliKey = keyByBengali.get(sourceText);
+  return bengaliKey ? t(bengaliKey, language) : sourceText;
 }
