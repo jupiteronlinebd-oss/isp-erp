@@ -26,6 +26,6 @@
 
 :local stamp ($d . "T" . $t . "+06:00")
 :local eventId ($d . "T" . $t . "-aggregate")
-:local payload ("{\\"event_id\\":\\"" . $eventId . "\\",\\"event_type\\":\\"traffic_sample\\",\\"interface_name\\":\\"aggregate\\",\\"rx_bps\\":" . $rx . ",\\"tx_bps\\":" . $tx . ",\\"timestamp\\":\\"" . $stamp . "\\"}")
+:local payload ("{\"event_id\":\"" . $eventId . "\",\"event_type\":\"traffic_sample\",\"interface_name\":\"aggregate\",\"rx_bps\":" . $rx . ",\"tx_bps\":" . $tx . ",\"timestamp\":\"" . $stamp . "\"}")
 
 /tool fetch url=$endpoint http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes keep-result=no
