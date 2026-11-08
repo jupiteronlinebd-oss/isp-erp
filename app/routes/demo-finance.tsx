@@ -1,4 +1,5 @@
 import type { LoaderFunctionArgs } from "react-router";
+import { useUiLanguage } from "../lib/use-ui-language";
 import { useLoaderData } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
@@ -24,6 +25,7 @@ const th:React.CSSProperties={padding:10,textAlign:"left",background:"#f1f5f9",f
 const td:React.CSSProperties={padding:10,borderBottom:"1px solid #edf1f5",fontSize:12,verticalAlign:"top"};
 const money=(n:number)=>"৳"+Number(n||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
 export default function DemoFinancePage(){
+ const {t}=useUiLanguage();
  const d=useLoaderData<typeof loader>();
  if(!d.installed)return <main style={{maxWidth:1000}}><h1>DEMO Branch / POP Finance</h1><div style={{...panel,borderColor:"#f59e0b"}}><strong>Local DEMO dataset is not installed.</strong><p>এই পেজটি শুধু DEMO data দেখায়। Disposable local D1 database-এ migrations-এর পরে scripts/seed-demo-branch-finance.sql চালান। Production database-এ এই seed চালাবেন না।</p></div></main>;
  const accounts=d.accounts as any[],ops=d.operations as Row[],ledger=d.ledger as any[];
