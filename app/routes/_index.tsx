@@ -140,6 +140,13 @@ const dashboardBn: Record<string,string> = {
 };
 export default function DashboardPage() {
   const [lang, setLang] = useState<"bn"|"en">("bn");
+  const [liveTelemetry, setLiveTelemetry] = useState<any>(null);
+  const [telemetryError, setTelemetryError] = useState("");
+  useEffect(() => {
+    let active=true;
+    const refresh=async()=>{try{const response=await fetch("/api/network-ingest/status",{headers:{Accept:"application/json"},cache:"no-store"});const payload=await response.json();if(!response.ok||!payload.success)throw new Error(payload.error||"Telemetry unavailable");if(active){setLiveTelemetry(payload);setTelemetryError("");}}catch(error){if(active)setTelemetryError(error instanceof Error?error.message:"Telemetry unavailable");}};
+    void refresh();const timer=window.setInterval(refresh,30000);return()=>{active=false;window.clearInterval(timer);};
+  }, []);
   useEffect(() => { const sync=()=>{const saved=window.localStorage.getItem("jupiter-ui-language"); if(saved==="bn"||saved==="en") setLang(saved);}; sync(); window.addEventListener("jupiter-language-change",sync); return ()=>window.removeEventListener("jupiter-language-change",sync); }, []);
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
   const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions}=useLoaderData<typeof loader>();
@@ -240,6 +247,14 @@ export default function DashboardPage() {
     {subject:"বিল পরিশোধ হয়েছে",customer_name:"Customer: Rahim (C-19876)",status:"আজ ০৩:৫২ PM"},
     {subject:"গ্রাহক তথ্য আপডেট",customer_name:"Customer: Karim (C-17654)",status:"আজ ০২:৩০ PM"}
   ];
+  const telemetryRouters=(liveTelemetry?.routers||[]).filter((router:any)=>Number(router.is_active)===1);
+  const routerFresh=(router:any)=>{if(!router.last_seen_at)return false;const raw=String(router.last_seen_at);const stamp=Date.parse(raw.includes("T")?(raw.endsWith("Z")?raw:raw+"Z"):raw.replace(" ","T")+"Z");return Number.isFinite(stamp)&&Date.now()-stamp<=180000;};
+  const liveOnlineRouters=telemetryRouters.filter(routerFresh).length;
+  const liveOfflineRouters=telemetryRouters.length-liveOnlineRouters;
+  const trafficSamples=(liveTelemetry?.trafficSamples||[]).slice(0,30).reverse();
+  const latestTraffic=trafficSamples.length?trafficSamples[trafficSamples.length-1]:null;
+  const trafficMax=Math.max(1,...trafficSamples.map((sample:any)=>Math.max(Number(sample.rx_bps||0),Number(sample.tx_bps||0))));
+  const formatRate=(bps:number)=>bps>=1e9?(bps/1e9).toFixed(2)+" Gbps":bps>=1e6?(bps/1e6).toFixed(2)+" Mbps":bps>=1e3?(bps/1e3).toFixed(1)+" Kbps":Math.round(bps)+" bps";
   const recentTickets = (tickets as any[]).slice(0, 3);
   return <div className="jbd-dashboard">
     <style>{`
@@ -294,6 +309,29 @@ export default function DashboardPage() {
         <span className="jbd-kpi-icon">{icon}</span><span><span className="jbd-kpi-label">{tr(String(label))}</span><span className="jbd-kpi-value">{typeof value==="number"?value.toLocaleString("en-BD"):value}</span><span className="jbd-kpi-note">{tr(String(note))}</span></span>
       </Link>)}
     </section>
+    {showNetwork&&<section className="jbd-panel" style={{marginBottom:12}}>
+      <div className="jbd-panel-head"><h2>📡 MikroTik Live Status & Traffic</h2><span className="jbd-pill">Auto refresh · 30s</span></div>
+      {telemetryError?<div className="jbd-empty" role="status">Telemetry load হয়নি: {telemetryError}</div>:<>
+        <div className="jbd-network-grid">
+          <div className="jbd-network-item"><div className="jbd-network-title">Registered Routers</div><div className="jbd-network-count">{telemetryRouters.length}</div></div>
+          <div className="jbd-network-item"><div className="jbd-network-title">MikroTik Online</div><div className="jbd-network-count" style={{color:"#15966b"}}>{liveOnlineRouters}</div><div className="jbd-network-meta">Heartbeat within 3 minutes</div></div>
+          <div className="jbd-network-item"><div className="jbd-network-title">Offline / Stale</div><div className="jbd-network-count" style={{color:"#d63c45"}}>{liveOfflineRouters}</div></div>
+        </div>
+        {telemetryRouters.length?<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:8,marginTop:10}}>
+          {telemetryRouters.map((router:any)=><div key={router.id} className="jbd-network-item"><div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong>{router.name}</strong><span className={routerFresh(router)?"jbd-network-meta":"jbd-network-meta offline"}>{routerFresh(router)?"ONLINE":"OFFLINE"}</span></div><div className="jbd-network-meta" style={{marginTop:5}}>Last heartbeat: {router.last_seen_at?new Date(String(router.last_seen_at).replace(" ","T")+"Z").toLocaleString():"Not received"}</div></div>)}
+        </div>:<div className="jbd-empty">কোনো HTTPS telemetry router নেই। Network → Network Diagram থেকে Router যোগ করুন।</div>}
+      </>}
+      <div style={{borderTop:"1px solid #e6edf5",marginTop:14,paddingTop:12}}>
+        <div className="jbd-panel-head"><h2>Live Bandwidth (RX / TX)</h2><Link className="jbd-pill" to="/network">Network details →</Link></div>
+        {latestTraffic?<><div className="jbd-network-grid">
+          <div className="jbd-network-item"><div className="jbd-network-title">Download · RX</div><div className="jbd-network-count">{formatRate(Number(latestTraffic.rx_bps||0))}</div></div>
+          <div className="jbd-network-item"><div className="jbd-network-title">Upload · TX</div><div className="jbd-network-count">{formatRate(Number(latestTraffic.tx_bps||0))}</div></div>
+          <div className="jbd-network-item"><div className="jbd-network-title">Interface</div><div className="jbd-network-count" style={{fontSize:18}}>{latestTraffic.interface_name}</div><div className="jbd-network-meta">{latestTraffic.router_name}</div></div>
+        </div><div style={{display:"flex",alignItems:"end",gap:4,height:110,marginTop:14,borderBottom:"1px solid #cbd8e7"}}>
+          {trafficSamples.map((sample:any,index:number)=><div key={sample.id||index} title={"RX "+formatRate(Number(sample.rx_bps||0))+" / TX "+formatRate(Number(sample.tx_bps||0))} style={{flex:1,minWidth:2,height:"100%",display:"flex",alignItems:"end",gap:1}}><span style={{flex:1,background:"#168bd2",height:Math.max(2,Number(sample.rx_bps||0)/trafficMax*100)+"%"}}/><span style={{flex:1,background:"#19a875",height:Math.max(2,Number(sample.tx_bps||0)/trafficMax*100)+"%"}}/></div>)}
+        </div><div style={{fontSize:11,color:"#64748b",marginTop:7}}>RX Download　 <span style={{color:"#15966b"}}>TX Upload</span>　{trafficSamples.length} samples</div></>:<div className="jbd-empty">এখনো Traffic Sample পাওয়া যায়নি। Router traffic telemetry চালু হলে এখানে RX/TX rate ও history দেখা যাবে। Heartbeat একা bandwidth data পাঠায় না।</div>}
+      </div>
+    </section>}
     <div className="jbd-row">
       {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>♧ {tr("Network Summary")}</h2><span style={{display:"flex",alignItems:"center",gap:6}}>{demoNetwork&&<span className="jbd-demo-pill">DEMO</span>}<Link className="jbd-pill" to="/network">{tr("View details")} →</Link></span></div>
         <div className="jbd-network-grid">
