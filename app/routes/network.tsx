@@ -56,6 +56,7 @@ const [data, setData] = useState<Payload | null>(null);
   const [ingestData, setIngestData] = useState<any>(null);
   const [ingestRouter, setIngestRouter] = useState("");
   const [ingestRouterName, setIngestRouterName] = useState("");
+  const [ingestExistingRouter, setIngestExistingRouter] = useState("");
   const [ingestDevices, setIngestDevices] = useState<number[]>([]);
   const [ingestToken, setIngestToken] = useState("");
   const [ingestBusy, setIngestBusy] = useState(false);
@@ -79,13 +80,13 @@ const [data, setData] = useState<Payload | null>(null);
   }, []);
 
   const addIngestRouter = async () => {
-    if (!ingestRouterName.trim()) { setIngestMessage("Router-এর নাম লিখুন।"); return; }
+    if (!ingestRouterName.trim() && !ingestExistingRouter) { setIngestMessage("আগের MikroTik নির্বাচন করুন অথবা নতুন Router-এর নাম লিখুন।"); return; }
     setIngestBusy(true); setIngestMessage("");
     try {
-      const r = await fetch("/api/network-ingest/routers", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ name: ingestRouterName.trim() }) });
+      const r = await fetch("/api/network-ingest/routers", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ name: ingestRouterName.trim(), mikrotik_router_id: ingestExistingRouter ? Number(ingestExistingRouter) : null }) });
       const j = await r.json();
       if (!r.ok || !j.success) throw new Error(j.error || "Router যোগ করা যায়নি।");
-      setIngestRouterName(""); setIngestRouter(String(j.router.id)); setIngestDevices([]);
+      setIngestRouterName(""); setIngestExistingRouter(""); setIngestRouter(String(j.router.id)); setIngestDevices([]);
       const refresh = await fetch("/api/network-ingest/status", { cache: "no-store" });
       const data = await refresh.json(); if (data.success) setIngestData(data);
       setIngestMessage("CGNAT-friendly telemetry router যোগ হয়েছে। এখন Token তৈরি করুন।");
@@ -130,42 +131,127 @@ const [data, setData] = useState<Payload | null>(null);
   const [ingestRosVersion, setIngestRosVersion] = useState<"7"|"6">("7");
   const ingestScript = ingestToken && ingestRouter ? (() => {
     const endpoint = window.location.origin + "/api/network-ingest/" + ingestRouter;
-    if (ingestRosVersion === "7") return `:local endpoint "${endpoint}"
-:local token "${ingestToken}"
-:local d [/system clock get date]
-:local t [/system clock get time]
-:if ([:len $d] != 10) do={ :error "Unexpected date format; heartbeat not sent" }
-:local stamp ($d . "T" . $t . "+06:00")
-:local eventId ("hb-" . $d . "-" . $t)
-:local payload ("{\\"event_id\\":\\"" . $eventId . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")
-/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes output=none`;
-    return `:local endpoint "${endpoint}"
-:local token "${ingestToken}"
-:local d [/system clock get date]
-:local t [/system clock get time]
-:if ([:len $d] != 11) do={ :error "Unexpected v6 date format; heartbeat not sent" }
-:local mon [:pick $d 0 3]
-:local day [:pick $d 4 6]
-:local year [:pick $d 7 11]
-:local mm ""
-:if ($mon = "jan") do={ :set mm "01" }
-:if ($mon = "feb") do={ :set mm "02" }
-:if ($mon = "mar") do={ :set mm "03" }
-:if ($mon = "apr") do={ :set mm "04" }
-:if ($mon = "may") do={ :set mm "05" }
-:if ($mon = "jun") do={ :set mm "06" }
-:if ($mon = "jul") do={ :set mm "07" }
-:if ($mon = "aug") do={ :set mm "08" }
-:if ($mon = "sep") do={ :set mm "09" }
-:if ($mon = "oct") do={ :set mm "10" }
-:if ($mon = "nov") do={ :set mm "11" }
-:if ($mon = "dec") do={ :set mm "12" }
-:if ($mm = "") do={ :error "Unknown month; heartbeat not sent" }
-:local isoDate ($year . "-" . $mm . "-" . $day)
-:local stamp ($isoDate . "T" . $t . "+06:00")
-:local eventId ("hb-" . $isoDate . "-" . $t)
-:local payload ("{\\"event_id\\":\\"" . $eventId . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")
-/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes output=none`;
+    const dateBlock = ingestRosVersion === "7" ? [
+      ':local d [/system clock get date]',
+      ':local t [/system clock get time]',
+      ':if ([:len $d] != 10) do={ :error "RouterOS v7 date format unexpected; sync NTP first" }',
+      ':local isoDate $d',
+      ':local stamp ($isoDate . "T" . $t . "+06:00")'
+    ].join("\n") : [
+      ':local d [/system clock get date]',
+      ':local t [/system clock get time]',
+      ':if ([:len $d] != 11) do={ :error "RouterOS v6 date format unexpected; sync NTP first" }',
+      ':local mon [:pick $d 0 3]',
+      ':local day [:pick $d 4 6]',
+      ':local year [:pick $d 7 11]',
+      ':local mm ""',
+      ':if ($mon = "jan") do={ :set mm "01" }',
+      ':if ($mon = "feb") do={ :set mm "02" }',
+      ':if ($mon = "mar") do={ :set mm "03" }',
+      ':if ($mon = "apr") do={ :set mm "04" }',
+      ':if ($mon = "may") do={ :set mm "05" }',
+      ':if ($mon = "jun") do={ :set mm "06" }',
+      ':if ($mon = "jul") do={ :set mm "07" }',
+      ':if ($mon = "aug") do={ :set mm "08" }',
+      ':if ($mon = "sep") do={ :set mm "09" }',
+      ':if ($mon = "oct") do={ :set mm "10" }',
+      ':if ($mon = "nov") do={ :set mm "11" }',
+      ':if ($mon = "dec") do={ :set mm "12" }',
+      ':if ($mm = "") do={ :error "Unknown month; heartbeat not sent" }',
+      ':local isoDate ($year . "-" . $mm . "-" . $day)',
+      ':local stamp ($isoDate . "T" . $t . "+06:00")'
+    ].join("\n");
+    const lines = [
+      `:local endpoint "${endpoint}"`,
+      `:local token "${ingestToken}"`,
+      dateBlock,
+      ':local eventBase ($isoDate . "-" . $t)',
+      ':local identity [:pick [/system identity get name] 0 64]',
+      ':local board "unknown"',
+      ':do { :set board [/system routerboard get model] } on-error={}',
+      ':local version [/system resource get version]',
+      ':local uptime [/system resource get uptime]',
+      ':local cpu [/system resource get cpu-load]',
+      ':local free [/system resource get free-memory]',
+      ':local total [/system resource get total-memory]',
+      ':local meta ("{\\"event_id\\":\\"meta-" . $eventBase . "\\",\\"event_type\\":\\"router_snapshot\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"identity\\":\\"" . $identity . "\\",\\"board_name\\":\\"" . $board . "\\",\\"routeros_version\\":\\"" . $version . "\\",\\"uptime\\":\\"" . $uptime . "\\",\\"cpu_load\\":" . $cpu . ",\\"free_memory\\":" . $free . ",\\"total_memory\\":" . $total . "}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$meta check-certificate=yes output=none',
+      ':local hb ("{\\"event_id\\":\\"hb-" . $eventBase . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$hb check-certificate=yes output=none'
+    ];
+    const pingTargets = [
+      { key: "google", address: "8.8.8.8" },
+      { key: "facebook", address: "157.240.1.35" },
+      { key: "youtube", address: "142.250.72.14" },
+      { key: "cloudflare", address: "1.1.1.1" },
+      { key: "whatsapp", address: "whatsapp.com", resolve: true },
+      { key: "imo", address: "imo.im", resolve: true }
+    ];
+    pingTargets.forEach((target, index) => {
+      const n = index + 1;
+      lines.push(
+        `:local addr${n} "${target.address}"`,
+        ...(target.resolve ? [`:do { :set addr${n} [:resolve "${target.address}"] } on-error={ :set addr${n} "" }`] : []),
+        `:local pingResult${n} [:toarray ""]`,
+        `:if ($addr${n} != "") do={ :set pingResult${n} [/ping address=$addr${n} count=3 as-value] }`,
+        `:local received${n} 0`,
+        `:local totalNs${n} 0`,
+        `:foreach reply${n} in=$pingResult${n} do={ :if ([:typeof ($reply${n}->"status")] = "nil") do={ :set received${n} ($received${n} + 1); :set totalNs${n} ($totalNs${n} + [:tonsec ($reply${n}->"time")]) } }`,
+        `:local latency${n} "null"`,
+        `:if ($received${n} > 0) do={ :set latency${n} [:tostr (($totalNs${n} / $received${n}) / 1000000)] }`,
+        `:local state${n} "offline"`,
+        `:if ($received${n} > 0) do={ :set state${n} "online" }`,
+        `:local loss${n} ((3 - $received${n}) * 100 / 3)`,
+        `:local pg${n} ("{\\\"event_id\\\":\\\"pg-${target.key}-" . $eventBase . "\\\",\\\"event_type\\\":\\\"ping_sample\\\",\\\"timestamp\\\":\\\"" . $stamp . "\\\",\\\"target_key\\\":\\\"${target.key}\\\",\\\"target_address\\\":\\\"" . $addr${n} . "\\\",\\\"status\\\":\\\"" . $state${n} . "\\\",\\\"latency_ms\\\":" . $latency${n} . ",\\\"packet_loss\\\":" . $loss${n} . "}")`,
+        `/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$pg${n} check-certificate=yes output=none`
+      );
+    });
+    lines.push(
+      ':local gateway ""',
+      ':local routeId ""',
+      ':local immediate ""',
+      ':do { :set routeId [:pick [/ip route find dst-address="0.0.0.0/0" active=yes] 0]; :set gateway [/ip route get $routeId gateway]; :set immediate [/ip route get $routeId immediate-gw] } on-error={}',
+      ':local wanIf $immediate',
+      ':if ($wanIf = "") do={ :local gwStatus ""; :do { :set gwStatus [/ip route get $routeId gateway-status] } on-error={}; :local viaPos [:find $gwStatus "via "]; :if ([:typeof $viaPos] != "nil") do={ :set wanIf [:pick $gwStatus ($viaPos + 4) [:len $gwStatus]] } }',
+      ':local pct [:find $immediate "%"]',
+      ':if ([:typeof $pct] != "nil") do={ :set wanIf [:pick $immediate ($pct + 1) [:len $immediate]] }',
+      ':local wanState "down"',
+      ':local wanIds [/interface find name=$wanIf]',
+      ':if ([:len $wanIds] > 0) do={ :if ([/interface get [:pick $wanIds 0] running] = true) do={ :set wanState "up" } }',
+      ':if ($wanIf != "") do={',
+      ':local wanEvent ("{\\"event_id\\":\\"wan-" . $eventBase . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $wanIf . "\\",\\"link_type\\":\\"wan\\",\\"status\\":\\"" . $wanState . "\\"}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$wanEvent check-certificate=yes output=none',
+      '}',
+      ':local gwResult [:toarray ""]',
+      ':if ($gateway != "") do={ :set gwResult [/ping address=$gateway count=3 as-value] }',
+      ':local gwReceived 0',
+      ':local gwTotalNs 0',
+      ':foreach gwReply in=$gwResult do={ :if ([:typeof ($gwReply->"status")] = "nil") do={ :set gwReceived ($gwReceived + 1); :set gwTotalNs ($gwTotalNs + [:tonsec ($gwReply->"time")]) } }',
+      ':local gwLatency "null"',
+      ':if ($gwReceived > 0) do={ :set gwLatency [:tostr (($gwTotalNs / $gwReceived) / 1000000)] }',
+      ':local gwState "down"',
+      ':if ($gwReceived > 0) do={ :set gwState "up" }',
+      ':local gwLoss ((3 - $gwReceived) * 100 / 3)',
+      ':local gwPing ("{\\\"event_id\\\":\\\"pg-gateway-" . $eventBase . "\\\",\\\"event_type\\\":\\\"ping_sample\\\",\\\"timestamp\\\":\\\"" . $stamp . "\\\",\\\"target_key\\\":\\\"gateway\\\",\\\"target_address\\\":\\\"" . $gateway . "\\\",\\\"status\\\":\\\"" . $gwState . "\\\",\\\"latency_ms\\\":" . $gwLatency . ",\\\"packet_loss\\\":" . $gwLoss . "}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$gwPing check-certificate=yes output=none',
+      ':local gwEvent ("{\\"event_id\\":\\"gw-" . $eventBase . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"default-gateway\\",\\"link_type\\":\\"gateway\\",\\"status\\":\\"" . $gwState . "\\"}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$gwEvent check-certificate=yes output=none'
+    );
+    lines.push(
+      ':local ifIndex 0',
+      ':foreach iface in=[/interface find] do={',
+      ':set ifIndex ($ifIndex + 1)',
+      ':if ($ifIndex <= 50) do={',
+      ':local ifName [/interface get $iface name]',
+      ':local ifRunning [/interface get $iface running]',
+      ':local ifState "down"',
+      ':if ($ifRunning = true) do={ :set ifState "up" }',
+      ':local ifPayload ("{\\"event_id\\":\\"if-" . $eventBase . "-" . $ifIndex . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $ifName . "\\",\\"link_type\\":\\"interface\\",\\"status\\":\\"" . $ifState . "\\"}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$ifPayload check-certificate=yes output=none',
+      '}',
+      '}'
+    );
+    return lines.join("\n");
   })() : "";
   const card: CSSProperties = { background: "#fff", border: "1px solid #e5eaf2", borderRadius: 14, padding: 16 };
   const statusColor = (s?: string) => {
@@ -194,10 +280,15 @@ const [data, setData] = useState<Payload | null>(null);
     <section style={{ ...card, marginTop: 16 }}>
       <h2 style={{fontSize:18,margin:"0 0 5px"}}>{t("Cloudflare HTTPS Telemetry Setup")}</h2>
       <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>CGNAT/Private IP friendly: Router নিজে HTTPS দিয়ে Cloudflare-এ heartbeat ও device status পাঠাবে। কোনো inbound UDP বা public router port দরকার নেই।</p>
-      <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
-        <input value={ingestRouterName} onChange={e=>setIngestRouterName(e.target.value)} placeholder="Router name (e.g. Core-MT-01)" style={{flex:"1 1 220px",minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8}}/>
-        <button disabled={ingestBusy||!ingestRouterName.trim()} onClick={addIngestRouter} style={{padding:"10px 14px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff",fontWeight:650}}>{t("Add CGNAT Router")}</button>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:8,marginBottom:12}}>
+        <select value={ingestExistingRouter} onChange={e=>setIngestExistingRouter(e.target.value)} style={{minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>
+          <option value="">আগের MikroTik inventory থেকে নির্বাচন (optional)</option>
+          {(ingestData?.erpRouters||[]).map((r:any)=><option key={r.id} value={r.id}>{r.name} · {r.host}:{r.port}</option>)}
+        </select>
+        <input value={ingestRouterName} onChange={e=>setIngestRouterName(e.target.value)} placeholder="নতুন Router হলে নাম লিখুন" style={{minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8}}/>
+        <button disabled={ingestBusy||(!ingestRouterName.trim()&&!ingestExistingRouter)} onClick={addIngestRouter} style={{padding:"10px 14px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff",fontWeight:650}}>{t("Add CGNAT Router")}</button>
       </div>
+      <p style={{fontSize:11,color:"#78869d",marginTop:-4}}>আগে MikroTik Servers-এ Router যোগ করা থাকলে সেটি নির্বাচন করুন—নতুন duplicate inventory record তৈরি হবে না।</p>
       <label style={{fontSize:12,fontWeight:650}}>MikroTik Router
         <select value={ingestRouter} onChange={e=>{const id=e.target.value;setIngestRouter(id);setIngestDevices((ingestData?.mappings||[]).filter((m:any)=>String(m.router_id)===id).map((m:any)=>Number(m.device_id)));}} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
           <option value="">Router নির্বাচন করুন</option>
@@ -244,11 +335,55 @@ const [data, setData] = useState<Payload | null>(null);
             <option value="7">RouterOS v7</option><option value="6">RouterOS v6</option>
           </select>
         </div>
-        <p style={{fontSize:11,color:"#64748b"}}>এই script শুধু heartbeat পাঠায়। Router clock Bangladesh local time (+06:00) এবং NTP synchronized হতে হবে। Script-এ token থাকবে—শুধু trusted RouterOS admin-কে দিন।</p>
+        <p style={{fontSize:11,color:"#64748b"}}>এই Script Router identity/model, RouterOS version, uptime, CPU/RAM, Google/Facebook/YouTube/WhatsApp/IMO/Cloudflare ICMP probe এবং interface UP/DOWN পাঠায়। Router clock Bangladesh local time (+06:00) ও NTP synchronized রাখুন। Token-সহ Script শুধু trusted RouterOS admin-কে দিন।</p>
         <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:320,overflowY:"auto",padding:10,background:"#0f172a",color:"#e2e8f0",borderRadius:8,fontSize:11}}>{ingestScript}</pre>
         <button onClick={()=>navigator.clipboard.writeText(ingestScript)} style={{padding:"8px 12px",border:"1px solid #cbd5e1",borderRadius:7,background:"#fff",fontWeight:650}}>Copy RouterOS Script</button>
-        <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>প্রথমে RouterOS Terminal-এ manually run করে Last heartbeat যাচাই করুন। সফল হলে প্রতি ১ মিনিটে Scheduler যোগ করুন। Certificate validation বন্ধ করবেন না।</p>
+        <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>প্রথমে Terminal-এ একবার চালিয়ে telemetry যাচাই করুন। সফল হলে প্রতি ৫ মিনিটে Scheduler দিন (System → Scheduler)। Certificate validation বন্ধ করবেন না। Ping ফল ICMP reachability—অ্যাপ/সার্ভিস ১০০% সচল থাকার নিশ্চয়তা নয়।</p>
       </div> : null}
+    </section>
+
+    <section style={{ ...card, marginTop: 16 }}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+        <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>MikroTik Live Telemetry & Link Status</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>CGNAT HTTPS push · প্রতি ৩০ সেকেন্ডে refresh</p></div>
+        <span style={{fontSize:11,color:"#64748b"}}>{(ingestData?.telemetry||[]).length} router snapshot</span>
+      </div>
+      {(ingestData?.telemetry||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:9,marginTop:12}}>
+        {(ingestData?.telemetry||[]).map((r:any)=><div key={r.router_id} style={{border:"1px solid #e5eaf2",borderRadius:10,padding:11,background:"#fbfdff"}}>
+          <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:13}}>{r.identity||r.router_name}</strong><span style={{fontSize:10,color:"#15966b",fontWeight:700}}>LIVE DATA</span></div>
+          <div style={{fontSize:11,color:"#64748b",marginTop:5}}>{r.board_name||"Model pending"} · RouterOS {r.routeros_version||"—"}</div>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginTop:8,fontSize:11}}>
+            <span>CPU: <b>{r.cpu_load}%</b></span><span>Uptime: <b>{r.uptime||"—"}</b></span>
+            <span>Free RAM: <b>{r.free_memory!=null?Math.round(Number(r.free_memory)/1048576)+" MB":"—"}</b></span>
+            <span>Total RAM: <b>{r.total_memory!=null?Math.round(Number(r.total_memory)/1048576)+" MB":"—"}</b></span>
+          </div>
+          <div style={{fontSize:10,color:"#94a3b8",marginTop:7}}>Updated: {r.received_at?new Date(r.received_at.replace(" ","T")+"Z").toLocaleString():"—"}</div>
+        </div>)}
+      </div> : <p style={{fontSize:12,color:"#8792a6",marginTop:10}}>এখনো Router telemetry আসেনি। Generated Script RouterOS-এ চালানোর পর এখানে live তথ্য দেখা যাবে; demo data দেখানো হচ্ছে না।</p>}
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>MikroTik থেকে Internet Target Ping</h3>
+      {(ingestData?.pingSamples||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:7}}>
+        {(ingestData?.pingSamples||[]).map((p:any)=><div key={p.router_id+"-"+p.target_key} style={{border:"1px solid #e5eaf2",borderRadius:8,padding:9}}>
+          <div style={{fontSize:12,fontWeight:700}}>{p.target_label}</div>
+          <div style={{fontSize:11,fontWeight:700,color:p.status==="online"?"#15966b":"#dc5656",marginTop:4}}>{p.status.toUpperCase()}</div>
+          <div style={{fontSize:10,color:"#64748b"}}>{p.latency_ms!=null?Number(p.latency_ms).toFixed(1)+" ms":"Latency unavailable"} · loss {p.packet_loss!=null?Number(p.packet_loss).toFixed(0)+"%":"—"}</div>
+          <div style={{fontSize:10,color:"#94a3b8"}}>{p.router_name} · {p.target_address||"DNS unavailable"}</div>
+        </div>)}
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>এখনো ping sample নেই। Script চালালে Google, Facebook, YouTube, WhatsApp, IMO ও Cloudflare-এর ICMP reachability দেখা যাবে।</p>}
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Interface UP / DOWN</h3>
+      {(ingestData?.linkStates||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:7}}>
+        {(ingestData?.linkStates||[]).map((l:any)=><div key={l.router_id+"-"+l.interface_name} style={{border:"1px solid #e5eaf2",borderRadius:8,padding:9}}>
+          <div style={{display:"flex",justifyContent:"space-between",gap:6}}><b style={{fontSize:12}}>{l.interface_name}</b><b style={{fontSize:11,color:l.status==="up"?"#15966b":"#dc5656"}}>{l.status.toUpperCase()}</b></div>
+          <div style={{fontSize:10,color:"#64748b"}}>{l.router_name} · {l.link_type}</div>
+          <div style={{fontSize:10,color:"#94a3b8"}}>Changed: {l.last_changed_at}</div>
+        </div>)}
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>এখনো interface status পাওয়া যায়নি।</p>}
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Recent Link Events</h3>
+      {(ingestData?.linkEvents||[]).length ? <div style={{display:"grid",gap:5}}>
+        {(ingestData?.linkEvents||[]).slice(0,12).map((e:any)=><div key={e.id} style={{display:"flex",justifyContent:"space-between",gap:8,borderBottom:"1px solid #eef2f7",padding:"6px 0",fontSize:11}}>
+          <span><b>{e.router_name}</b> · {e.interface_name} · {e.link_type}</span><b style={{color:e.status==="up"?"#15966b":"#dc5656"}}>{e.status.toUpperCase()}</b>
+          <span style={{color:"#94a3b8"}}>{e.source_timestamp}</span>
+        </div>)}
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>কোনো link event নেই।</p>}
+      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>Default route থেকে WAN interface এবং gateway reachability আলাদাভাবে ট্র্যাক হয়; অন্যান্য interface-এর running state-ও দেখা যায়।</p>
     </section>
 
     <section style={{ ...card, marginTop: 16 }}>
