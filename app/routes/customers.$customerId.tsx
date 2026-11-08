@@ -36,8 +36,9 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? ORDER BY session_start DESC LIMIT 30").bind(id).all(),
  db.prepare("SELECT id,action,changes_json,created_at FROM customer_audit_logs WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 100").bind(id).all(),
  db.prepare("SELECT n.id,n.channel,n.recipient,n.status,n.detail,n.created_at,i.invoice_number FROM invoice_notifications n JOIN invoices i ON i.id=n.invoice_id WHERE i.customer_id=? ORDER BY n.created_at DESC,n.id DESC LIMIT 100").bind(id).all(),
- db.prepare("SELECT * FROM customer_connected_devices WHERE customer_id=? AND is_current=1 ORDER BY CASE status WHEN 'online' THEN 0 WHEN 'offline' THEN 1 ELSE 2 END,last_seen_at DESC,id DESC").bind(id).all(),
- db.prepare("SELECT h.id,h.event_type,h.old_mac_address,h.new_mac_address,h.snapshot_json,h.source,h.created_at FROM customer_connected_device_history h WHERE h.customer_id=? ORDER BY h.created_at DESC,h.id DESC LIMIT 100").bind(id).all()
+ db.prepare("SELECT id,mac_address,ip_address,hostname,device_type,ownership,brand,model,serial_number,status,connection_source AS source,last_seen_at FROM customer_network_devices WHERE customer_id=? AND status!='retired' ORDER BY CASE status WHEN 'online' THEN 0 WHEN 'unknown' THEN 1 WHEN 'offline' THEN 2 ELSE 3 END,last_seen_at DESC,id DESC LIMIT 100").bind(id).all(),
+ // Device inventory is stored in customer_network_devices; no history table exists yet.
+ Promise.resolve({results: [] as any[]})
  ]);
  return {customer,invoices:invoices.results,payments:payments.results,tickets:tickets.results,usage:usage.results,sessions:sessions.results,audit:audit.results,messages:messages.results,devices:devices.results,deviceHistory:deviceHistory.results};
 }
