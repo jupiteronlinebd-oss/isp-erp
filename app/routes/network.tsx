@@ -147,7 +147,7 @@ const [data, setData] = useState<Payload | null>(null);
 
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
       <div><h1 style={{ fontSize: 25, margin: "0 0 5px" }}>{t("Network Diagram")}</h1><p style={{ margin: 0, color: "#78869d" }}>OLT → PON → Splitter → ONU → Customer topology</p></div>
-      <a href="/network/ip-management" style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9, textDecoration: "none", color: "#1d4ed8", fontWeight: 650 }}>{t("IP Management")}</a>
+      <a href="/network/ip-management" style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9, textDecoration: "none", color: "#941b81", fontWeight: 650 }}>{t("IP Management")}</a>
       <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ Refresh</button>
     </div>
 
@@ -190,7 +190,7 @@ const [data, setData] = useState<Payload | null>(null);
           {!ingestData?.devices?.length ? <span style={{fontSize:12,color:"#8792a6"}}>কোনো Network Device নিবন্ধিত নেই।</span> : null}
         </div>
       </div>
-      <button disabled={ingestBusy||!ingestRouter} onClick={issueIngestToken} style={{marginTop:12,padding:"10px 14px",border:0,borderRadius:8,background:"#1d4ed8",color:"#fff",fontWeight:650,opacity:(ingestBusy||!ingestRouter)?0.55:1}}>{ingestBusy?"Token তৈরি হচ্ছে…":"Generate / Rotate Router Token"}</button>
+      <button disabled={ingestBusy||!ingestRouter} onClick={issueIngestToken} style={{marginTop:12,padding:"10px 14px",border:0,borderRadius:8,background:"#941b81",color:"#fff",fontWeight:650,opacity:(ingestBusy||!ingestRouter)?0.55:1}}>{ingestBusy?"Token তৈরি হচ্ছে…":"Generate / Rotate Router Token"}</button>
       {ingestMessage ? <p role="status" style={{fontSize:12,color:ingestToken?"#15803d":"#b45309"}}>{ingestMessage}</p> : null}
       {ingestToken ? <div style={{marginTop:8,padding:10,border:"1px solid #f0d28a",borderRadius:8,background:"#fffbeb"}}>
         <strong style={{fontSize:12}}>{t("One-time Router Token")}</strong><code style={{display:"block",overflowWrap:"anywhere",fontSize:11,margin:"7px 0"}}>{ingestToken}</code>
