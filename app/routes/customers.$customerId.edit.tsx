@@ -63,15 +63,10 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
   const input: Record<string,string> = {};
   for (const key of editable) input[key] = String(form.get(key) ?? "").trim();
-  const latitudeRaw = String(form.get("latitude") ?? "").trim();
-  const longitudeRaw = String(form.get("longitude") ?? "").trim();
-  const latitude = latitudeRaw ? Number(latitudeRaw) : null;
-  const longitude = longitudeRaw ? Number(longitudeRaw) : null;
-  if ((latitudeRaw && (!Number.isFinite(latitude) || latitude! < -90 || latitude! > 90)) || (longitudeRaw && (!Number.isFinite(longitude) || longitude! < -180 || longitude! > 180))) return { error: "Invalid map coordinates." };
-  if ((latitude === null) !== (longitude === null)) return { error: "Select both latitude and longitude on the map." };
-  if (String(latitude ?? "") !== String(current.latitude ?? "") || String(longitude ?? "") !== String(current.longitude ?? "")) {
-    return { error: "Customer location can only be updated from the customer's own authenticated portal after live PPPoE session verification." };
-  }
+  // Staff/Admin profile edits must never change customer coordinates.
+  // Ignore any posted GPS/map values and preserve the last saved location while allowing other fields to save.
+  const latitude = current.latitude ?? null;
+  const longitude = current.longitude ?? null;
   if (!input.name || !input.phone || !input.client_code || !input.username || !input.package_id || !input.client_profile || !input.client_type || !input.billing_status || !input.connection_date || !input.expire_date || !input.assigned_to) return { error: "সব * চিহ্নিত ঘর পূরণ করুন। Customer Name, Phone, Customer Code, Username/IP, Package, Profile, Client Type, Billing Status, Joining Date, Expire Date এবং Assign To আবশ্যক।" };
   if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
   const activeStaff = await db.prepare("SELECT name FROM staff WHERE is_active=1 AND name IN (?,?)").bind(input.connected_by,input.assigned_to).all<{name:string}>();
@@ -193,146 +188,38 @@ const field: React.CSSProperties = { display:"grid",gap:6,fontSize:12,color:"#47
 const control: React.CSSProperties = { width:"100%",boxSizing:"border-box",padding:10,border:"1px solid #cbd5e1",borderRadius:7,fontSize:14,background:"#fff" };
 function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
   const mapElement = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<any>(null);
-  const markerRef = useRef<any>(null);
-  const gpsMarkerRef = useRef<any>(null);
-  const [latitude, setLatitude] = useState(initialLatitude == null ? "" : String(initialLatitude));
-  const [longitude, setLongitude] = useState(initialLongitude == null ? "" : String(initialLongitude));
-  const [status, setStatus] = useState("Save করলে GPS থেকে গ্রাহকের Pin স্বয়ংক্রিয়ভাবে বসবে; প্রয়োজনে ম্যাপে ট্যাপ করুন");
-  const [gpsPromptOpen, setGpsPromptOpen] = useState(false);
   useEffect(() => {
     let cancelled = false;
     const w = window as any;
     const loadMap = async () => {
+      if (initialLatitude == null || initialLongitude == null || initialLatitude === "" || initialLongitude === "") return;
       if (!document.getElementById("leaflet-css")) {
         const link = document.createElement("link"); link.id = "leaflet-css"; link.rel = "stylesheet";
         link.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"; document.head.appendChild(link);
       }
-      const ensureScript = () => new Promise<void>((resolve, reject) => {
+      const ensureScript = () => new Promise<void>((resolve,reject) => {
         if (w.L) return resolve();
         const existing = document.getElementById("leaflet-js") as HTMLScriptElement | null;
-        if (existing) { existing.addEventListener("load", () => resolve(), { once:true }); existing.addEventListener("error", () => reject(), { once:true }); return; }
-        const script = document.createElement("script"); script.id = "leaflet-js"; script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
-        script.onload = () => resolve(); script.onerror = () => reject(); document.body.appendChild(script);
+        if (existing) { existing.addEventListener("load",()=>resolve(),{once:true}); existing.addEventListener("error",()=>reject(),{once:true}); return; }
+        const script=document.createElement("script"); script.id="leaflet-js"; script.src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+        script.onload=()=>resolve(); script.onerror=()=>reject(); document.body.appendChild(script);
       });
       try {
         await ensureScript();
-        if (cancelled || !mapElement.current || mapRef.current) return;
-        const hasLocation = latitude !== "" && longitude !== "";
-        const map = w.L.map(mapElement.current).setView(hasLocation ? [Number(latitude), Number(longitude)] : [23.8103, 90.4125], hasLocation ? 17 : 12);
-        mapRef.current = map;
-        w.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom:19, attribution:"&copy; OpenStreetMap contributors" }).addTo(map);
-        const placePin = (lat:number, lng:number) => {
-          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-          if (!markerRef.current) markerRef.current = w.L.marker([lat,lng], {draggable:true}).addTo(map);
-          else markerRef.current.setLatLng([lat,lng]);
-          markerRef.current.off("dragend");
-          markerRef.current.on("dragend", () => { const p=markerRef.current.getLatLng(); setLatitude(p.lat.toFixed(6)); setLongitude(p.lng.toFixed(6)); setStatus("অবস্থান নির্বাচন করা হয়েছে"); });
-          setLatitude(lat.toFixed(6)); setLongitude(lng.toFixed(6)); setStatus("অবস্থান নির্বাচন করা হয়েছে");
-        };
-        map.on("click", (e:any) => placePin(e.latlng.lat,e.latlng.lng));
-        if (hasLocation) placePin(Number(latitude), Number(longitude));
-        (map as any).__placePin = placePin;
-        setTimeout(() => map.invalidateSize(), 100);
-
-      } catch { if (!cancelled) setStatus("ম্যাপ লোড হয়নি। ইন্টারনেট সংযোগ পরীক্ষা করুন।"); }
+        if (cancelled || !mapElement.current) return;
+        const lat=Number(initialLatitude),lng=Number(initialLongitude);
+        const map=w.L.map(mapElement.current,{dragging:false,touchZoom:false,doubleClickZoom:false,scrollWheelZoom:false,boxZoom:false,keyboard:false,zoomControl:false,attributionControl:true}).setView([lat,lng],16);
+        w.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"&copy; OpenStreetMap contributors"}).addTo(map);
+        w.L.marker([lat,lng]).addTo(map);
+      } catch { if (mapElement.current) mapElement.current.textContent="Saved customer location map could not be loaded."; }
     };
-    loadMap();
-    return () => { cancelled = true; if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; markerRef.current = null; } };
-  }, []);
-  const requestGps = () => {
-    if (!window.isSecureContext) {
-      setStatus("GPS ব্যবহারের জন্য HTTPS প্রয়োজন। নিরাপদ https:// ঠিকানা দিয়ে পেজটি খুলুন।");
-      return;
-    }
-    if (!navigator.geolocation) {
-      setStatus("এই ব্রাউজারে Location/GPS সুবিধা নেই। Chrome-এর Location permission ও ফোনের Location চালু করুন।");
-      return;
-    }
-    setStatus("ব্রাউজারের Location permission চাইছি… Allow চাপুন।");
-    navigator.geolocation.getCurrentPosition(pos => {
-      const lat=pos.coords.latitude, lng=pos.coords.longitude;
-      const map=mapRef.current;
-      if (map) {
-        map.setView([lat,lng],18);
-        map.invalidateSize();
-        const w = window as any;
-        if (!gpsMarkerRef.current) {
-          gpsMarkerRef.current = w.L.circleMarker([lat,lng], {radius:9,color:"#ffffff",weight:3,fillColor:"#941b81",fillOpacity:1}).addTo(map);
-          gpsMarkerRef.current.bindTooltip("আপনার বর্তমান অবস্থান");
-        } else gpsMarkerRef.current.setLatLng([lat,lng]);
-        if ((map as any).__placePin) (map as any).__placePin(lat,lng);
-        setStatus("GPS অবস্থান পাওয়া গেছে; গ্রাহকের Pin স্বয়ংক্রিয়ভাবে বসানো হয়েছে।");
-      } else setStatus("GPS পাওয়া গেছে, কিন্তু ম্যাপ প্রস্তুত নয়। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।");
-    }, error => {
-      if (error.code === 1) {
-        setStatus("অনুমতি দেওয়া হয়নি। Chrome-এ এই সাইটের address bar-এর সাইট তথ্য → Permissions → Location → Allow করুন। Android Settings → Apps → Chrome → Permissions → Location-ও Allow দিন; এরপর পেজ Reload করে GPS চাপুন।");
-      } else if (error.code === 2) {
-        setStatus("ফোনের অবস্থান পাওয়া যাচ্ছে না। ফোনের Location চালু করুন, Precise location নির্বাচন করুন এবং বাইরে/জানালার কাছে গিয়ে আবার চেষ্টা করুন। চাইলে ম্যাপে হাতে Pin বসাতে পারবেন।");
-      } else if (error.code === 3) {
-        setStatus("GPS পেতে ৩০ সেকেন্ডেও সাড়া মেলেনি। ফোনের Location ও Precise location চালু রেখে আবার চেষ্টা করুন; অথবা ম্যাপে হাতে Pin বসান।");
-      } else {
-        setStatus("অবস্থান পাওয়া যায়নি। Chrome-এর Site settings এবং Android-এর App location permission পরীক্ষা করে আবার চেষ্টা করুন।");
-      }
-    }, {enableHighAccuracy:true,timeout:20000,maximumAge:0});
-  };
-  // On Save, automatically capture this device's GPS unless a customer pin already exists.
-  useEffect(() => {
-    const form = mapElement.current?.closest("form");
-    if (!form) return;
-    const onSubmit = (event: Event) => {
-      const latInput = form.querySelector<HTMLInputElement>('input[name="latitude"]');
-      const lngInput = form.querySelector<HTMLInputElement>('input[name="longitude"]');
-      if (latInput?.value && lngInput?.value) return;
-      event.preventDefault();
-      if (!window.isSecureContext || !navigator.geolocation) {
-        setStatus("স্বয়ংক্রিয় GPS-এর জন্য HTTPS, ফোনের Location এবং Browser permission প্রয়োজন। ম্যাপে একবার গ্রাহকের অবস্থানে Pin বসিয়ে আবার Save করুন।");
-        return;
-      }
-      setStatus("Save করার আগে GPS অবস্থান নেওয়া হচ্ছে… Browser permission চাইলে Allow দিন।");
-      navigator.geolocation.getCurrentPosition(pos => {
-        const lat = pos.coords.latitude, lng = pos.coords.longitude;
-        if (latInput) latInput.value = lat.toFixed(6);
-        if (lngInput) lngInput.value = lng.toFixed(6);
-        setLatitude(lat.toFixed(6)); setLongitude(lng.toFixed(6));
-        const map = mapRef.current;
-        if (map) { map.setView([lat,lng],18); (map as any).__placePin?.(lat,lng); }
-        setStatus("GPS অবস্থান পাওয়া গেছে এবং Customer Save-এর সঙ্গে সংরক্ষণ করা হচ্ছে।");
-        form.requestSubmit();
-      }, error => {
-        const message = error.code === 1 ? "Location permission দেওয়া হয়নি। Browser ও Android Settings-এ Location Allow করুন।" : error.code === 3 ? "GPS পেতে সময় শেষ হয়েছে। Location চালু রেখে আবার Save করুন।" : "ফোনের GPS অবস্থান পাওয়া যায়নি। Location চালু করে আবার চেষ্টা করুন।";
-        setStatus(message + " বিকল্পভাবে ম্যাপে গ্রাহকের জায়গায় একবার Pin বসিয়ে Save করতে পারবেন।");
-      }, { enableHighAccuracy:true, timeout:25000, maximumAge:0 });
-    };
-    form.addEventListener("submit", onSubmit);
-    return () => form.removeEventListener("submit", onSubmit);
-  }, []);
-  const useMyLocation = () => setGpsPromptOpen(true);
+    void loadMap();
+    return () => { cancelled=true; };
+  },[initialLatitude,initialLongitude]);
   return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
-    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
-      <strong style={{fontSize:12,color:"#334155"}}>Customer Real Location Map</strong>
-      <button type="button" onClick={useMyLocation} style={{border:"2px solid #21465e",borderRadius:10,padding:"12px 16px",background:"#fff",color:"#21465e",fontSize:15,fontWeight:800,minHeight:48}}>◎ Allow Browser Location / Use GPS</button>
-    </div>
-    <div ref={mapElement} style={{height:320,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
-    {gpsPromptOpen && <div role="presentation" onClick={() => setGpsPromptOpen(false)} style={{position:"fixed",inset:0,zIndex:2000,background:"rgba(15,23,42,.62)",display:"flex",alignItems:"center",justifyContent:"center",padding:18}}>
-      <section role="dialog" aria-modal="true" aria-labelledby="gps-permission-title" onClick={e => e.stopPropagation()} style={{width:"100%",maxWidth:420,background:"#fff",borderRadius:16,padding:20,boxShadow:"0 20px 60px rgba(0,0,0,.25)",color:"#243448"}}>
-        <div style={{fontSize:28,textAlign:"center",marginBottom:8}}>📍</div>
-        <h3 id="gps-permission-title" style={{fontSize:21,fontWeight:800,textAlign:"center",margin:"0 0 12px"}}>বর্তমান অবস্থান ব্যবহারের অনুমতি</h3>
-        <p style={{fontSize:15,fontWeight:600,lineHeight:1.75,color:"#334155",margin:"0 0 14px"}}>আপনার ফোনের বর্তমান অবস্থান ম্যাপে দেখাতে Browser Location permission প্রয়োজন। পরের ধাপে ব্রাউজার নিজে Allow/Block চাইবে।</p>
-        <div style={{background:"#f1f5f9",borderRadius:10,padding:16,fontSize:15,fontWeight:700,lineHeight:1.9,color:"#1e293b",marginBottom:18}}>
-          <div>🔒 GPS ব্যবহারের জন্য ওয়েবসাইটটি <strong>HTTPS</strong> হতে হবে।</div>
-          <div>📡 ফোনের <strong>Location/GPS চালু</strong> থাকতে হবে।</div>
-          <div>🌐 Browser এবং Android Chrome-এর <strong>Location permission Allow</strong> করতে হবে।</div>
-        </div>
-        <div style={{display:"flex",gap:9}}>
-          <button type="button" onClick={() => setGpsPromptOpen(false)} style={{flex:1,padding:"14px 10px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#334155",fontSize:14,fontWeight:700,minHeight:50}}>এখন নয়</button>
-          <button type="button" onClick={() => { setGpsPromptOpen(false); requestGps(); }} style={{flex:1,padding:"14px 10px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontSize:16,fontWeight:800,minHeight:50,boxShadow:"0 2px 5px rgba(33,70,94,.25)"}}>Allow & Continue</button>
-        </div>
-      </section>
-    </div>}
-    <div style={{fontSize:14,fontWeight:700,lineHeight:1.6,color:"#334155"}}>{status}{latitude && longitude ? " · "+latitude+", "+longitude : ""}</div>
-    <input type="hidden" name="latitude" value={latitude}/>
-    <input type="hidden" name="longitude" value={longitude}/>
+    <strong style={{fontSize:12,color:"#334155"}}>Customer Real Location Map · Read only</strong>
+    <div ref={mapElement} style={{height:280,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",background:"#e2e8f0",display:"grid",placeItems:"center"}}>{initialLatitude == null || initialLongitude == null ? "এখনও কোনো সংরক্ষিত Customer Location নেই।" : "Saved customer location loading…"}</div>
+    <small style={{fontSize:12,color:"#64748b"}}>এই Staff/Admin Edit পেজ থেকে Customer Location পরিবর্তন করা যাবে না। Location পরিবর্তনের অনুমোদিত প্রক্রিয়া শুধু Customer Portal-এর authenticated live PPPoE verification। অন্য তথ্য Save করলে আগের Location অপরিবর্তিত থাকবে।</small>
   </div>;
 }
 function PppoeSecretField(){ return <label style={field}>PPPoE Secret / Password<input name="pppoe_secret" type="text" autoComplete="new-password" maxLength={256} placeholder="Enter new password; leave blank to keep current secret" style={control}/><small style={{color:"#64748b"}}>Password is visible while entering. Leave blank to retain the saved password.</small></label>; }
