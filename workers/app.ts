@@ -302,7 +302,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     const pingStatus=String(body?.status||"").toLowerCase();
     const pingLatency=body?.latency_ms==null?null:Number(body.latency_ms);
     const pingLoss=body?.packet_loss==null?null:Number(body.packet_loss);
-    if(!labels[target]||!["online","offline"].includes(pingStatus)||(address&&!/^[A-Za-z0-9.:-]{1,100}$/.test(address))||(pingLatency!==null&&(!Number.isFinite(pingLatency)||pingLatency<0||pingLatency>60000))||(pingLoss!==null&&(!Number.isFinite(pingLoss)||pingLoss<0||pingLoss>100)))
+    if(!labels[target]||!["online","offline"].includes(pingStatus)||(address&&!/^[A-Za-z0-9.%:-]{1,100}$/.test(address))||(pingLatency!==null&&(!Number.isFinite(pingLatency)||pingLatency<0||pingLatency>60000))||(pingLoss!==null&&(!Number.isFinite(pingLoss)||pingLoss<0||pingLoss>100)))
       return Response.json({success:false,error:"ping_sample requires an allowed target, status and valid metrics."},{status:400});
     inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_router_ping_samples (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,labels[target],address||null,pingStatus,pingLatency,pingLoss,isoTimestamp).run();
   }else if(eventType==="link_status"){
