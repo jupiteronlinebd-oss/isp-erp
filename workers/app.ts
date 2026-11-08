@@ -151,16 +151,16 @@ async function routerPing(host:string,port:number,username:string,password:strin
     return await Promise.race([work(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Router ping timed out.")),Math.max(5,Math.min(30,timeoutSeconds))*1000);})]);
   }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
 }
-async function routerDefaultGateway(host:string,port:number,username:string,password:string,timeoutSeconds:number):Promise<string|null>{
+async function routerDefaultGateways(host:string,port:number,username:string,password:string,timeoutSeconds:number):Promise<string[]>{
   const socket=connect({hostname:host,port},{secureTransport:"on",allowHalfOpen:false});let timer:ReturnType<typeof setTimeout>|undefined;
   try{
     const work=async()=>{
       const reader=new RouterSentenceReader(socket.readable.getReader());const writer=socket.writable.getWriter();
       await routerCommand(writer,reader,["/login","=name="+username,"=password="+password]);
       const routes=await routerCommand(writer,reader,["/ip/route/print","?dst-address=0.0.0.0/0","?active=true"]);
-      const route=routes.find(row=>row.gateway||row["immediate-gw"])||{};
-      const nextHop=String(route["immediate-gw"]||route.gateway||"").split("%")[0].trim();
-      return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(nextHop)?nextHop:null;
+      const gateways=routes.map(row=>String(row["immediate-gw"]||row.gateway||"").split("%")[0].trim())
+        .filter((value,index,all)=>/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)&&all.indexOf(value)===index);
+      return gateways;
     };
     return await Promise.race([work(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Gateway lookup timed out.")),Math.max(5,Math.min(20,timeoutSeconds))*1000);})]);
   }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
@@ -179,8 +179,8 @@ async function handleNetworkMonitoring(request:Request,env:Env):Promise<Response
       const targets:any[]=[];
       const password=await decryptRouterPassword(router.password_ciphertext,secret);
       try {
-        const gateway=await routerDefaultGateway(router.host,router.port,router.username,password,router.timeout_seconds);
-        if(gateway)targets.push({name:"Gateway",address:gateway,kind:"gateway"});
+        const gateways=await routerDefaultGateways(router.host,router.port,router.username,password,router.timeout_seconds);
+        gateways.forEach((gateway,index)=>targets.push({name:gateways.length===1?"Gateway":`Gateway ${index+1}`,address:gateway,kind:"gateway"}));
       } catch {/* Other device probes remain available if gateway lookup fails. */}
       const devices=await db.prepare("SELECT id,name,ip_address,type FROM network_devices WHERE ip_address IS NOT NULL AND trim(ip_address)<>'' AND lower(type) IN ('olt','router','mikrotik','link','uplink','upstream') ORDER BY name").all<any>();
       for(const d of devices.results||[])targets.push({name:d.name,address:d.ip_address,kind:String(d.type||"device").toLowerCase(),device_id:d.id});
