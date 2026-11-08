@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, redirect, useLoaderData, useActionData } from "react-router";
 import { useEffect, useRef, useState } from "react";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
@@ -199,6 +200,7 @@ function CustomerMapPicker() {
 }
 
 export default function NewCustomerPage() {
+  const { t } = useUiLanguage();
   const { packages,zones,subZones,boxes } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const [zoneId,setZoneId] = useState("");
@@ -216,7 +218,7 @@ export default function NewCustomerPage() {
       @media(max-width:420px){.registration-grid{grid-template-columns:1fr!important}.registration-grid .wide{grid-column:span 1}}
     `}</style>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:16}}>
-      <div><Link to="/customers" style={{color:"#2563eb",fontSize:12}}>← Client List</Link><h1 style={{fontSize:22,fontWeight:700,margin:"7px 0 3px",color:"#21465e"}}>Add New Client</h1><div style={{fontSize:12,color:"#748196"}}>Customer profile, network location and service information</div></div>
+      <div><Link to="/customers" style={{color:"#2563eb",fontSize:12}}>← Client List</Link><h1 style={{fontSize:22,fontWeight:700,margin:"7px 0 3px",color:"#21465e"}}>{t("Add New Client")}</h1><div style={{fontSize:12,color:"#748196"}}>Customer profile, network location and service information</div></div>
       <span style={{fontSize:11,color:"#64748b"}}>* Required fields</span>
     </div>
     <Form method="post" encType="multipart/form-data" style={{background:"#f1f2f3",borderRadius:18,padding:0}}>
@@ -270,7 +272,7 @@ export default function NewCustomerPage() {
         <Field label="Package" name="package_id"><select name="package_id" style={inputStyle}><option value="">Select Package</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field>
         <Field label="Client Profile" name="client_profile"><select name="client_profile" style={inputStyle}><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></select></Field>
         <Field label="Client Type" name="client_type"><select name="client_type" style={inputStyle}><option value="">Select Type</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></select></Field>
-        <Field label="Billing Status" name="billing_status"><select name="billing_status" style={inputStyle}><option value="pending">Pending</option><option value="active">Active</option><option value="waived">Waived</option><option value="suspended">Suspended</option></select></Field>
+        <Field label="Billing Status" name="billing_status"><select name="billing_status" style={inputStyle}><option value="pending">{t("Pending")}</option><option value="active">{t("Active")}</option><option value="waived">Waived</option><option value="suspended">Suspended</option></select></Field>
         <Field label="PPPoE Username" name="username" placeholder="PPPoE login username"/>
         <label style={labelStyle}>PPPoE Secret / Password<div style={{display:"flex",gap:6}}><input name="pppoe_secret" type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder="Enter PPPoE password" style={{...inputStyle,flex:1}}/><button type="button" onClick={()=>setShowPppoeSecret(v=>!v)} aria-label={showPppoeSecret?"Hide PPPoE Secret":"Show PPPoE Secret"} style={{border:"1px solid #d8dce1",borderRadius:10,padding:"0 10px",background:"#fff",color:"#21465e"}}>{showPppoeSecret?"Hide":"Show"}</button></div></label>
 
