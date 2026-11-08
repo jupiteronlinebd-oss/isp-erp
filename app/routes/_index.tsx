@@ -197,11 +197,11 @@ export default function DashboardPage() {
       <div className="fd-monitor-head"><h2>{tr("Network Operations Center")}</h2><span>{tr("DEVICE SETUP READY")}</span></div>
       <div className="fd-monitor-grid">
         <Link to="/network" className="fd-monitor-card">
-          <div className="fd-monitor-top"><span className="fd-monitor-name">{tr("OLT Monitoring")}</span><span className="fd-monitor-pill">{Number(network.olts||0)} REGISTERED</span></div>
+          <div className="fd-monitor-top"><span className="fd-monitor-name">{tr("OLT Monitoring")}</span><span className="fd-monitor-pill">{Number(network.olts||0)} {tr("REGISTERED")}</span></div>
           <div className="fd-monitor-value">{Number(network.olts||0)>0?`${Number(network.onlineOlts||0)} / ${Number(network.olts||0)}` :tr("Not configured")}</div><div className="fd-monitor-meta">{Number(network.olts||0)>0?tr("Last saved ERP status · Add live polling for health"):tr("Add OLT from Network configuration")}</div>
         </Link>
         <Link to="/network" className="fd-monitor-card">
-          <div className="fd-monitor-top"><span className="fd-monitor-name">{tr("Core Router")}</span><span className="fd-monitor-pill">{Number(network.routers||0)} REGISTERED</span></div>
+          <div className="fd-monitor-top"><span className="fd-monitor-name">{tr("Core Router")}</span><span className="fd-monitor-pill">{Number(network.routers||0)} {tr("REGISTERED")}</span></div>
           <div className="fd-monitor-value">{Number(network.routers||0)>0?`${Number(network.onlineRouters||0)} / ${Number(network.routers||0)}` :tr("Not configured")}</div><div className="fd-monitor-meta">{Number(network.routers||0)>0?tr("Last saved ERP status · Live telemetry when connected"):tr("Add MikroTik from Network configuration")}</div>
         </Link>
         <Link to="/network" className="fd-monitor-card">
