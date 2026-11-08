@@ -65,7 +65,40 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       db.prepare(`SELECT subject AS name,COUNT(*) AS total FROM tickets WHERE created_at >= date('now','start of month') GROUP BY subject ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[])
     ])
   ]);
-  return {stats,tickets,unpaid,unpaidClientCount,monthly,finance:finance||{collected:0,due:0,billed:0},billingCounts:billingCounts||{billingClients:0,paidClients:0,partialClients:0},statuses,network:network||{},operations,cardPermissions:session?.permissions||[]};
+  const permissions=session?.permissions||[];
+  const isAdmin=permissions.includes("*");
+  const canRead=(...modules:string[])=>isAdmin||permissions.some(key=>modules.some(module=>key===module+".view"||key===module+".read"||key===module+".list"||key.startsWith(module+".")&&/\.(view|read|list|dashboard|report|status)$/.test(key)));
+  const readCustomers=canRead("customers");
+  const readBilling=canRead("billing","payments");
+  const readNetwork=canRead("network");
+  const readSupport=canRead("support","tickets");
+  const readPop=canRead("pop");
+  const readInventory=canRead("inventory");
+  const readPayroll=canRead("hrm","payroll");
+  // Scope the serialized loader payload by the staff member's read permissions.
+  // A hidden card must never be the only protection for sensitive dashboard data.
+  const scopedStats={...(stats as Record<string,unknown>),customers:readCustomers?(stats as any).customers:0,activeCustomers:readCustomers?(stats as any).activeCustomers:0,onlineDevices:readNetwork?(stats as any).onlineDevices:0};
+  const scopedOperations=operations.map((value:any,index:number)=>{
+    if([0,1,2].includes(index))return readPop?value:{total:0};
+    if(index===3)return readInventory?value:{total:0};
+    if(index===4)return readPayroll?value:{total:0};
+    if([5,6,7,8,9].includes(index))return readBilling?value:{total:0};
+    if([10,11,12,13].includes(index))return readSupport?value:[];
+    return value;
+  });
+  return {
+    stats:scopedStats,
+    tickets:readSupport?tickets:[],
+    unpaid:readBilling?unpaid:[],
+    unpaidClientCount:readBilling?unpaidClientCount:0,
+    monthly:readCustomers?monthly:[],
+    finance:readBilling?finance||{collected:0,due:0,billed:0}:{collected:0,due:0,billed:0},
+    billingCounts:readBilling?billingCounts||{billingClients:0,paidClients:0,partialClients:0}:{billingClients:0,paidClients:0,partialClients:0},
+    statuses:readCustomers?statuses:[],
+    network:readNetwork?network||{}:{},
+    operations:scopedOperations,
+    cardPermissions:permissions
+  };
 }
 
 const money=(v:unknown)=>"৳ "+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
