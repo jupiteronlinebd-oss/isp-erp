@@ -132,9 +132,10 @@ For the JOS-R5 RouterOS v7.24.x router, the repository includes a ready-to-confi
 It sends one authenticated `traffic_sample` every 30 seconds using `/interface monitor-traffic aggregate once`. This is **router-wide aggregate RX/TX**, not a WAN-only measurement. It does not change routing, firewall, queues, PPPoE, or subscriber configuration.
 
 1. Download the `.rsc` file from the repository after this change is merged.
-2. Replace `<WORKER_HTTPS_ORIGIN>`, `<ROUTER_ID>`, and `<ONE_TIME_TOKEN>` privately. Use the same Worker origin, router ID, and token already used by the working heartbeat script. Do not paste the token into chat or screenshots.
-3. Import the file into RouterOS and run the script manually once. Confirm the dashboard receives a sample and shows RX/TX for interface `aggregate`.
-4. Only after the manual test succeeds, schedule it every 30 seconds:
+2. In Winbox, open **System → Scripts → Add New**. Set the name to `jupiterbd-aggregate-traffic` and policy to `ftp, read, test`.
+3. Paste the downloaded file contents into the script's **Source** field. Replace `<WORKER_HTTPS_ORIGIN>`, `<ROUTER_ID>`, and `<ONE_TIME_TOKEN>` privately. Use the same Worker origin, router ID, and token already used by the working heartbeat script. Do not paste the token into chat or screenshots.
+4. Run the script manually once. Confirm the dashboard receives a sample and shows RX/TX for interface `aggregate`.
+5. Only after the manual test succeeds, schedule it every 30 seconds:
 
 ```routeros
 /system scheduler add name=jupiterbd-traffic-sampler interval=30s start-time=startup on-event="/system script run jupiterbd-aggregate-traffic" policy=ftp,read,test
