@@ -201,9 +201,39 @@ function BoxConfiguration({items,parents}:{items:BoxItem[];parents:BoxParent[]})
  </div>;
 }
 
+
+function PackageMikrotikProfileFields({routers,profiles,defaultRouterId="",defaultProfileName=""}:{routers:any[];profiles:any[];defaultRouterId?:number|string;defaultProfileName?:string}){
+ const [routerId,setRouterId]=useState(String(defaultRouterId||""));
+ const [profileRows,setProfileRows]=useState<any[]>(profiles.filter((p:any)=>String(p.router_id)===String(defaultRouterId||"")));
+ const [profileName,setProfileName]=useState(defaultProfileName);
+ const [message,setMessage]=useState("");
+ async function sync(){
+  if(!routerId){setMessage("Select a router first.");return;}
+  setMessage("Syncing from MikroTik...");
+  try{
+   const body=new FormData();body.set("router_id",routerId);
+   const response=await fetch("/api/mikrotik/ppp-profiles",{method:"POST",body});
+   const data=await response.json();
+   if(!response.ok||!data.success)throw new Error(data.error||"Sync failed");
+   const next=(data.profiles||[]).map((p:any)=>({...p,router_id:Number(routerId)}));
+   setProfileRows(next);setProfileName("");setMessage("Successfully synced "+data.count+" profile(s).");
+  }catch(e){setMessage(e instanceof Error?e.message:"Profile sync failed.");}
+ }
+ return <div style={{display:"grid",gap:7,minWidth:180}}>
+  <select name="mikrotik_router_id" required value={routerId} onChange={e=>{setRouterId(e.target.value);setProfileName("");setProfileRows(profiles.filter((p:any)=>String(p.router_id)===e.target.value));setMessage("");}} style={input} aria-label="MikroTik Router">
+   <option value="">Select MikroTik Router</option>{routers.map((r:any)=><option key={r.id} value={r.id}>{r.name}</option>)}
+  </select>
+  <select name="mikrotik_profile_name" required value={profileName} onChange={e=>setProfileName(e.target.value)} style={input} aria-label="MikroTik PPPoE Profile">
+   <option value="">Select synced PPPoE Profile</option>{profileRows.map((p:any)=><option key={p.profile_name||p.name} value={p.profile_name||p.name}>{p.profile_name||p.name}{p.rate_limit?" — "+p.rate_limit:""}</option>)}
+  </select>
+  <button type="button" onClick={sync} style={{...button,whiteSpace:"nowrap"}}>Sync PPPoE Profiles</button>
+  {message&&<small style={{color:message.startsWith("Successfully")?"#15803d":"#64748b"}}>{message}</small>}
+ </div>;
+}
+
 export default function ConfigurationPage(){
   const { t } = useUiLanguage();
- const {type,category,items,parents}=useLoaderData<typeof loader>();
+ const {type,category,items,parents,routers,profiles}=useLoaderData<typeof loader>();
  const hasParent=type==="sub-zone"||type==="box";
  const isPackage=type==="package";
  const parentLabel=type==="sub-zone"?"Parent Zone":"Parent Sub Zone";
@@ -215,7 +245,7 @@ export default function ConfigurationPage(){
    <h2 style={{fontSize:16,marginTop:0}}>Add {category.title}</h2>
    <Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:10}}>
     <input name="name" required maxLength={120} placeholder="Name" style={input}/>
-    {isPackage?<><input name="speed_mbps" type="number" min="1" max="100000" required placeholder="Speed (Mbps)" style={input}/><input name="price" type="number" min="0" step="0.01" required placeholder="Monthly price (BDT)" style={input}/><input name="duration_days" type="number" min="1" max="3650" defaultValue="30" required placeholder="Duration (days)" style={input}/></>:<input name="code" maxLength={60} placeholder="Code (optional)" style={input}/>}
+    {isPackage?<><input name="speed_mbps" type="number" min="1" max="100000" required placeholder="Speed (Mbps)" style={input}/><input name="price" type="number" min="0" step="0.01" required placeholder="Monthly price (BDT)" style={input}/><input name="duration_days" type="number" min="1" max="3650" defaultValue="30" required placeholder="Duration (days)" style={input}/><PackageMikrotikProfileFields routers={routers} profiles={profiles}/></>:<input name="code" maxLength={60} placeholder="Code (optional)" style={input}/>}
     {hasParent&&<select name="parent_id" required defaultValue="" style={input}><option value="">Select {parentLabel}</option>{parents.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}
     <input name="description" maxLength={500} placeholder="Description (optional)" style={input}/>
     <select name="status" style={input}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select>
@@ -230,7 +260,7 @@ export default function ConfigurationPage(){
      <td style={td}><Form method="post" style={{display:"inline-flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
       <input type="hidden" name="intent" value="update"/><input type="hidden" name="id" value={isPackage?item.operational_id:item.id}/>
       <input name="name" defaultValue={item.name} required aria-label="Edit name" style={{...input,width:125}}/>
-      {isPackage?<><input name="speed_mbps" type="number" min="1" defaultValue={item.speed_mbps} required aria-label="Speed Mbps" style={{...input,width:90}}/><input name="price" type="number" min="0" step="0.01" defaultValue={item.price} required aria-label="Price BDT" style={{...input,width:95}}/><input name="duration_days" type="number" min="1" defaultValue={item.duration_days||30} required aria-label="Duration days" style={{...input,width:85}}/></>:<><input name="code" defaultValue={item.code||""} aria-label="Edit code" style={{...input,width:85}}/>{hasParent&&<select name="parent_id" defaultValue={String(item.parent_id||"")} required aria-label={parentLabel} style={{...input,width:145}}>{parents.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}</>}
+      {isPackage?<><input name="speed_mbps" type="number" min="1" defaultValue={item.speed_mbps} required aria-label="Speed Mbps" style={{...input,width:90}}/><input name="price" type="number" min="0" step="0.01" defaultValue={item.price} required aria-label="Price BDT" style={{...input,width:95}}/><input name="duration_days" type="number" min="1" defaultValue={item.duration_days||30} required aria-label="Duration days" style={{...input,width:85}}/><PackageMikrotikProfileFields routers={routers} profiles={profiles} defaultRouterId={item.mikrotik_router_id||""} defaultProfileName={item.mikrotik_profile_name||""}/></>:<><input name="code" defaultValue={item.code||""} aria-label="Edit code" style={{...input,width:85}}/>{hasParent&&<select name="parent_id" defaultValue={String(item.parent_id||"")} required aria-label={parentLabel} style={{...input,width:145}}>{parents.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}</>}
       <input name="description" defaultValue={item.description||""} aria-label="Edit description" style={{...input,width:110}}/>
       <select name="status" defaultValue={item.status} style={{...input,width:95}}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select>
       <button style={button}>Update</button>
