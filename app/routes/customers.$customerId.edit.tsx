@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { decryptPppoeSecret, encryptPppoeSecret } from "../lib/pppoe-secret.server";
 import { encryptNid } from "../lib/nid-encryption.server";
 import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
-import { Form, Link, redirect, useActionData, useLoaderData } from "react-router";
+import { Form, Link, redirect, useActionData, useFetcher, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
 const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","server_name","protocol_type","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","billing_start_month","reference_by","connected_by","assigned_to","affiliate_id"] as const;
