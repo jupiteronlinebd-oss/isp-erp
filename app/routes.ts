@@ -4,6 +4,7 @@ export default [
   index("routes/_index.tsx"),
   route("customers", "routes/customers._index.tsx"),
   route("billing", "routes/billing.tsx"),
+  route("billing/run", "routes/billing-run.tsx"),
   route("billing/list", "routes/billing-list.tsx"),
   route("billing/collections", "routes/daily-collection.tsx"),
   route("billing/payment-matching", "routes/payment-matching.tsx"),
@@ -26,6 +27,8 @@ export default [
   route("configuration/:type", "routes/configuration.$type.tsx"),
   route("staff-permissions", "routes/staff-permissions.tsx"),
   route("security-activity", "routes/security-activity.tsx"),
+  route("api/reports", "routes/api.reports.tsx"),
+  route("modules/reports", "routes/reports.tsx"),
   route("jos-ai", "routes/jos-ai.tsx"),
   route("api/jos-ai", "routes/api.jos-ai.tsx"),
   route("jos-ai-logs", "routes/jos-ai-logs.tsx"),
@@ -54,6 +57,8 @@ export default [
   route("api/customers/bulk", "routes/api.customers-bulk.tsx"),
   route("api/dashboard", "routes/api.dashboard.tsx"),
   route("api/invoices", "routes/api.invoices.tsx"),
+  route("api/billing-runs", "routes/api.billing-runs.tsx"),
+  route("api/monthly-billing-settings", "routes/api.monthly-billing-settings.tsx"),
   route("api/payments", "routes/api.payments.tsx"),
   route("api/unmatched-payments", "routes/api.unmatched-payments.tsx"),
   route("api/payment-reassignments", "routes/api.payment-reassignments.tsx"),
@@ -97,3 +102,4 @@ export default [
   route("api/tickets", "routes/api.tickets.tsx"),
   route("api/zones", "routes/api.zones.tsx"),
 ] satisfies RouteConfig[];
+

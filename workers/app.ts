@@ -4,6 +4,9 @@ import { runAutoCleanup } from "../app/lib/cleanup";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../app/lib/auth.server";
 import { getClientSession } from "../app/lib/client-auth.server";
+import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
+import { sendSms } from "../app/lib/sms";
+import { sendMonthlyBillingEmail } from "../app/lib/email";
 
 
 function routerMasterKeyBytes(secret?: string): Uint8Array {
@@ -319,6 +322,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/hrm/devices" || path === "/api/hrm/adapters") return method === "GET" || method === "HEAD" ? "hrm.devices.view" : "hrm.devices.manage";
   if (path === "/api/hrm/payroll") return method === "GET" || method === "HEAD" ? "hrm.payroll.view" : "hrm.payroll.generate";
   if (path === "/api/hrm/attendance") return "hrm.attendance.self";
+  if (path === "/api/billing-runs" || path === "/api/monthly-billing-settings") return method === "GET" || method === "HEAD" ? "billing.view" : "billing.create_invoice";
   if (path === "/api/hrm/payroll/approve") return "hrm.payroll.approve";
   if (path.startsWith("/modules/staff") || path.startsWith("/modules/hr-payroll")) return "hrm.view";
   if (path === "/api/client-portal/credentials") return "customers.portal.manage";
@@ -359,6 +363,56 @@ function requiredPermission(path: string, method: string): string | null {
   return null;
 }
 
+type InvoiceNoticeRow = {
+  id:number; invoice_id:number; channel:"sms"|"email"; attempts:number;
+  customer_name:string; phone:string|null; email:string|null;
+  invoice_number:string; amount:number; due_date:string|null;
+};
+
+async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void> {
+  const db=env.DB;
+  const {results}=await db.prepare(`
+    SELECT q.id,q.invoice_id,q.channel,q.attempts,c.name customer_name,c.phone,c.email,
+      i.invoice_number,i.amount,i.due_date
+    FROM invoice_notification_queue q
+    JOIN invoices i ON i.id=q.invoice_id
+    JOIN customers c ON c.id=i.customer_id
+    WHERE (q.status IN ('queued','failed') AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')) AND q.attempts<4)
+       OR (q.status='sending' AND q.updated_at<datetime('now','-30 minutes'))
+    ORDER BY q.id LIMIT ?
+  `).bind(limit).all<InvoiceNoticeRow>();
+
+  for(const row of results||[]) {
+    const claim=await db.prepare(`UPDATE invoice_notification_queue SET status='sending',attempts=attempts+1,updated_at=datetime('now') WHERE id=? AND ((status IN ('queued','failed') AND (next_attempt_at IS NULL OR next_attempt_at<=datetime('now')) AND attempts<4) OR (status='sending' AND updated_at<datetime('now','-30 minutes')))`)
+      .bind(row.id).run();
+    if(Number(claim.meta?.changes||0)!==1)continue;
+    const attempts=Number(row.attempts||0)+1;
+    let result:{success:boolean;error?:string};
+    const publicAppUrl=((env as Env&{PUBLIC_APP_URL?:string}).PUBLIC_APP_URL||"https://portal.jupiterbd.net").trim().replace(/\/+$/,"");
+    const portalUrl=`${publicAppUrl}/client/login`;
+    try {
+      if(row.channel==="sms") {
+        const message=`JupiterBD: Monthly invoice ${row.invoice_number} for BDT ${Number(row.amount).toFixed(2)} is ready. Due ${row.due_date||"as shown in your account"}. Sign in: ${portalUrl}`;
+        result=row.phone?await sendSms(db,row.phone,message):{success:false,error:"Customer phone missing"};
+      } else {
+        result=row.email?await sendMonthlyBillingEmail(env as Env&{RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string;INVOICE_FROM_NAME?:string;PUBLIC_APP_URL?:string},{to:row.email,customerName:row.customer_name,invoiceNumber:row.invoice_number,amount:Number(row.amount),dueDate:row.due_date||null}):{success:false,error:"Customer email missing"};
+      }
+    } catch(error) {
+      result={success:false,error:error instanceof Error?error.message:"Notification provider request failed"};
+    }
+    const notConfigured=result.error?.toLowerCase().includes("not configured")===true;
+    const status=result.success?"sent":notConfigured?"not_configured":"failed";
+    const retryHours=[1,6,24][Math.min(attempts-1,2)];
+    const retryAt=status==="failed"&&attempts<4?`datetime('now','+${retryHours} hours)`:null;
+    await db.batch([
+      db.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
+        .bind(row.invoice_id,row.channel,row.channel==="sms"?(row.phone||"missing"):(row.email||"missing"),status,result.error||null),
+      db.prepare("UPDATE invoice_notification_queue SET status=?,last_error=?,next_attempt_at=?,updated_at=datetime('now') WHERE id=?")
+        .bind(status,result.error||null,retryAt,row.id)
+    ]);
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -395,7 +449,11 @@ export default {
       if (permission && !hasPermission(session, permission)) {
         return securityHeaders(Response.json({ success: false, error: "You do not have permission to perform this action", required_permission: permission }, { status: 403 }));
       }
-      if (!permission && session.role !== "admin" && session.role !== "super_admin") {
+      const reportReader = path === "/modules/reports" && ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key => hasPermission(session, key));
+      if (path === "/modules/reports" && !reportReader && session.role !== "admin" && session.role !== "super_admin") {
+        return securityHeaders(Response.json({ success: false, error: "Report access permission required" }, { status: 403 }));
+      }
+      if (!permission && path !== "/api/reports" && path !== "/modules/reports" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
     }
@@ -416,7 +474,23 @@ export default {
     return securityHeaders(response);
   },
 
-  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    await Promise.all([runAutoCleanup(env.DB), runAutoSuspend(env.DB)]);
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (event.cron === "0 2 * * *") {
+      await Promise.all([runAutoCleanup(env.DB), runAutoSuspend(env.DB)]);
+      return;
+    }
+    if (event.cron === "*/5 * * * *") {
+      try {
+        await runScheduledMonthlyBilling(env.DB, new Date(event.scheduledTime));
+      } catch (error) {
+        console.error("Scheduled monthly billing failed", error);
+      }
+      try {
+        await dispatchInvoiceNotificationQueue(env, 25);
+      } catch (error) {
+        console.error("Invoice notification dispatch failed", error);
+      }
+    }
   },
 } satisfies ExportedHandler<Env>;
+
