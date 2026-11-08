@@ -286,7 +286,6 @@ export default function NewCustomerPage() {
         <label style={labelStyle}>PPPoE Secret / Password<div style={{display:"flex",gap:6}}><input name="pppoe_secret" type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder={t("Enter PPPoE password")} style={{...inputStyle,flex:1}}/><button type="button" onClick={()=>setShowPppoeSecret(v=>!v)} aria-label={showPppoeSecret?"Hide PPPoE Secret":"Show PPPoE Secret"} style={{border:"1px solid #d8dce1",borderRadius:10,padding:"0 10px",background:"#fff",color:"#21465e"}}>{showPppoeSecret?"Hide":"Show"}</button></div></label>
 
         <Field label="Joining Date" name="connection_date" type="date"/>
-        <Field label="Billing Start Month" name="billing_start_month" type="month"/>
         <Field label="Expire Date" name="expire_date" type="date"/>
         <Field label="Reference By" name="reference_by"/>
         <Field label="Connected By" name="connected_by"/>
