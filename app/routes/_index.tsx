@@ -135,7 +135,8 @@ const dashboardBn: Record<string,string> = {
 "No data":"কোনো তথ্য নেই","No monthly customer data.":"মাসিক ক্লায়েন্টের তথ্য নেই।","No unpaid invoice records.":"বকেয়া ইনভয়েসের তথ্য নেই।",
 "Monthly Account Summary":"মাসিক হিসাবের সারসংক্ষেপ","Monthly Bill":"মাসিক বিল","Collected Bill":"আদায়কৃত বিল","Discount":"ছাড়",
 "Total Due":"মোট বকেয়া","Service Sales Invoice":"সেবা বিক্রির ইনভয়েস","Product Sales Invoice":"পণ্য বিক্রির ইনভয়েস",
-"Income":"আয়","Expense":"ব্যয়","Credited Amount":"জমাকৃত অর্থ","POP Fund":"POP ফান্ড","POP Bill":"POP বিল","Receivable Amount":"প্রাপ্য অর্থ"
+"Income":"আয়","Expense":"ব্যয়","Credited Amount":"জমাকৃত অর্থ","POP Fund":"POP ফান্ড","POP Bill":"POP বিল","Receivable Amount":"প্রাপ্য অর্থ",
+"Bandwidth Provider Bill":"ব্যান্ডউইথ প্রোভাইডার বিল","Bandwidth Provider Due":"ব্যান্ডউইথ প্রোভাইডারের বকেয়া","Bandwidth POP Bill":"ব্যান্ডউইথ POP বিল","Paid Salary":"পরিশোধিত বেতন","SMS Balance":"SMS ব্যালেন্স","Purchase Payable Due":"ক্রয় বাবদ বকেয়া","Purchase Paid Amount":"ক্রয়ের পরিশোধিত অর্থ","Cash On Hand":"হাতে নগদ","Active clients monthly billing":"সক্রিয় ক্লায়েন্টদের মাসিক বিল","Payments received this month":"এই মাসে প্রাপ্ত পেমেন্ট","Discount records":"ডিসকাউন্টের রেকর্ড","Outstanding invoices":"অনাদায়ী ইনভয়েস","Service sales":"সেবা বিক্রি","Product sales":"পণ্য বিক্রি","Income records":"আয়ের রেকর্ড","Expense records":"ব্যয়ের রেকর্ড","POP credit records":"POP জমার রেকর্ড","POP funds":"POP তহবিল","POP billing":"POP বিলিং","POP receivables":"POP প্রাপ্য","Provider billing":"প্রোভাইডার বিলিং","Provider due":"প্রোভাইডারের বকেয়া","POP bandwidth billing":"POP ব্যান্ডউইথ বিলিং","Payroll":"পেরোল","SMS service":"SMS সেবা","Purchase payables":"ক্রয় বাবদ বকেয়া","Purchase payments":"ক্রয়ের পেমেন্ট","Daily account":"দৈনিক হিসাব","Open":"খুলুন","UP":"চালু","DOWN":"বন্ধ"
 };
 export default function DashboardPage() {
   const [lang, setLang] = useState<"bn"|"en">("bn");
@@ -201,7 +202,7 @@ export default function DashboardPage() {
   ] as const;
   const visibleFinanceCards=financeCards.filter(([, , , , module])=>canViewModule(module));
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
-  const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString("en",{month:"short"});};
+  const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString(lang==="bn"?"bn-BD":"en",{month:"short"});};
   return <div className="full-dash">
     <style>{`
       .full-dash{--ink:#142c3d;--muted:#6f8290;--line:#dce6e9;--paper:#f3f6f5;color:var(--ink);padding:2px 0 24px;background:radial-gradient(ellipse at 85% 0%,#e1f2ef 0,transparent 34%),var(--paper);font-family:inherit}
@@ -239,16 +240,16 @@ export default function DashboardPage() {
       <div className="fd-monitor-head"><h2>{tr("Network Operations Center")}</h2><span>{tr("DEVICE SETUP READY")}</span></div>
       <div className="fd-monitor-grid">
         <Link to="/network" className="fd-monitor-card">
-          <div className="fd-monitor-top"><span className="fd-monitor-name">{tr("OLT Monitoring")}</span><span className="fd-monitor-pill">{Number(network.olts||0)} REGISTERED</span></div>
-          <div className="fd-monitor-value">{Number(network.olts||0)>0?`${Number(network.onlineOlts||0)} / ${Number(network.olts||0)}`:"Not configured"}</div><div className="fd-monitor-meta">{Number(network.olts||0)>0?"Last saved ERP status · Add live polling for health":"Add OLT from Network configuration"}</div>
+          <div className="fd-monitor-top"><span className="fd-monitor-name">{tr("OLT Monitoring")}</span><span className="fd-monitor-pill">{Number(network.olts||0)} {tr("REGISTERED")}</span></div>
+          <div className="fd-monitor-value">{Number(network.olts||0)>0?`${Number(network.onlineOlts||0)} / ${Number(network.olts||0)}` :tr("Not configured")}</div><div className="fd-monitor-meta">{Number(network.olts||0)>0?tr("Last saved ERP status · Add live polling for health"):tr("Add OLT from Network configuration")}</div>
         </Link>
         <Link to="/network" className="fd-monitor-card">
-          <div className="fd-monitor-top"><span className="fd-monitor-name">{tr("Core Router")}</span><span className="fd-monitor-pill">{Number(network.routers||0)} REGISTERED</span></div>
-          <div className="fd-monitor-value">{Number(network.routers||0)>0?`${Number(network.onlineRouters||0)} / ${Number(network.routers||0)}`:"Not configured"}</div><div className="fd-monitor-meta">{Number(network.routers||0)>0?"Last saved ERP status · Live telemetry when connected":"Add MikroTik from Network configuration"}</div>
+          <div className="fd-monitor-top"><span className="fd-monitor-name">{tr("Core Router")}</span><span className="fd-monitor-pill">{Number(network.routers||0)} {tr("REGISTERED")}</span></div>
+          <div className="fd-monitor-value">{Number(network.routers||0)>0?`${Number(network.onlineRouters||0)} / ${Number(network.routers||0)}`:"Not configured"}</div><div className="fd-monitor-meta">{Number(network.routers||0)>0?tr("Last saved ERP status · Live telemetry when connected"):tr("Add MikroTik from Network configuration")}</div>
         </Link>
         <Link to="/network" className="fd-monitor-card">
-          <div className="fd-monitor-top"><span className="fd-monitor-name">{tr("Link Monitoring")}</span><span className="fd-monitor-pill">{Number(network.onlineLinks||0)+Number(network.offlineLinks||0)} TRACKED</span></div>
-          <div className="fd-monitor-value">{Number(network.onlineLinks||0)+Number(network.offlineLinks||0)>0? <>{Number(network.onlineLinks||0)} <span style={{fontSize:12,color:"#9cf0ce"}}>UP</span> · {Number(network.offlineLinks||0)} <span style={{fontSize:12,color:"#ffc0c7"}}>DOWN</span></>:"Not configured"}</div><div className="fd-monitor-meta">{tr("Network link status from configured records")}</div>
+          <div className="fd-monitor-top"><span className="fd-monitor-name">{tr("Link Monitoring")}</span><span className="fd-monitor-pill">{Number(network.onlineLinks||0)+Number(network.offlineLinks||0)} {tr("TRACKED")}</span></div>
+          <div className="fd-monitor-value">{Number(network.onlineLinks||0)+Number(network.offlineLinks||0)>0? <>{Number(network.onlineLinks||0)} <span style={{fontSize:12,color:"#9cf0ce"}}>{tr("UP")}</span> · {Number(network.offlineLinks||0)} <span style={{fontSize:12,color:"#ffc0c7"}}>{tr("DOWN")}</span></>:"Not configured"}</div><div className="fd-monitor-meta">{tr("Network link status from configured records")}</div>
         </Link>
       </div>
       <div className="fd-monitor-foot">{tr("Only configured ISP devices and received router telemetry are shown here. No public website response checks are presented as ISP network ping. Live OLT/ONU monitoring requires supported device polling.")}</div>
@@ -275,7 +276,7 @@ export default function DashboardPage() {
     </div>
     {visibleFinanceCards.length>0&&<><h2 className="fd-section-title">{tr("Monthly Account Summary")}</h2>
     <section className="fd-finance">
-      {visibleFinanceCards.map(([label,value,note,to])=><Link to={to} className="fd-fin" key={label}><small>{label}</small><strong>{value}</strong><em>{note} · Open</em></Link>)}
+      {visibleFinanceCards.map(([label,value,note,to])=><Link to={to} className="fd-fin" key={label}><small>{tr(String(label))}</small><strong>{value}</strong><em>{tr(String(note))} · {tr("Open")}</em></Link>)}
     </section></>}
   </div>;
 }
