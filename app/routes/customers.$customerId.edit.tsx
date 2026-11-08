@@ -22,7 +22,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   if (!customer) throw new Response("Customer not found", { status: 404 });
   const session = await getStaffSession(context.cloudflare.env as AuthEnv, request);
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", canRevealSecret: session?.role === "admin" || session?.role === "super_admin" };
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", canRevealSecret: !!session };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -35,7 +35,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (String(form.get("intent") || "") === "reveal-secret") {
     if (!isSameOrigin(request)) return { error: "Invalid request origin." };
     const session = await getStaffSession(env, request);
-    if (!session || (session.role !== "admin" && session.role !== "super_admin")) return { error: "Only Admin can reveal an existing PPPoE Secret." };
+    if (!session) return { error: "Please sign in to view this customer secret." };
     const row = await db.prepare("SELECT pppoe_secret_ciphertext FROM customers WHERE id=?").bind(id).first<{pppoe_secret_ciphertext:string|null}>();
     if (!row) throw new Response("Customer not found", { status: 404 });
     if (!row.pppoe_secret_ciphertext) return { error: "No PPPoE Secret is saved for this customer." };
@@ -43,7 +43,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
       const key = env.PPPOE_ENCRYPTION_KEY;
       const revealedSecret = await decryptPppoeSecret(row.pppoe_secret_ciphertext, key);
       await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
-        .bind(session.staffId, "customer.secret.reveal", "customers", "customer", String(id), JSON.stringify({ access: "admin_reveal" })).run();
+        .bind(session.staffId, "customer.secret.reveal", "customers", "customer", String(id), JSON.stringify({ access: "staff_reveal", role: session.role })).run();
       return { revealedSecret };
     } catch {
       return { error: "Could not decrypt PPPoE Secret. Check encryption key configuration." };
@@ -315,7 +315,7 @@ function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
     <input type="hidden" name="longitude" value={longitude}/>
   </div>;
 }
-function PppoeSecretField(){ const [visible,setVisible]=useState(false); return <label style={field}>PPPoE Secret / Password<input name="pppoe_secret" type={visible?"text":"password"} autoComplete="new-password" maxLength={256} placeholder="Leave blank to keep current secret" style={control}/><button type="button" onClick={()=>setVisible(v=>!v)} style={{justifySelf:"start",border:"1px solid #cbd5e1",borderRadius:6,padding:"5px 10px",background:"#fff"}}>{visible?"Hide":"Show"} password</button></label>; }
+function PppoeSecretField(){ return <label style={field}>PPPoE Secret / Password<input name="pppoe_secret" type="text" autoComplete="new-password" maxLength={256} placeholder="Enter new password; leave blank to keep current secret" style={control}/><small style={{color:"#64748b"}}>Password is visible while entering. Leave blank to retain the saved password.</small></label>; }
 function Input({label,name,value,type="text",required=false,placeholder="",multiline=false}:any) {
   return <label style={field}>{label}{multiline
     ? <textarea name={name} defaultValue={value??""} placeholder={placeholder} rows={3} style={{...control,borderRadius:10,resize:"vertical"}}/>
@@ -344,7 +344,7 @@ export default function EditCustomerPage() {
     <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>← Back to Profile</Link>
     <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1>
     <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>New Customer-এর মতো Personal, Contact, Network ও Service Information এখানে সম্পাদনা করা যাবে। Balance, payment history ও invoice amount এই ফর্মে পরিবর্তন করা যাবে না।</p>
-    {canRevealSecret && <section style={{background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:9,padding:12,marginBottom:14}}><strong style={{fontSize:13}}>Existing PPPoE Secret (Admin only)</strong><p style={{fontSize:12,color:"#7c2d12"}}>Reveal access is recorded in the audit log. Do not share this password.</p><Form method="post"><input type="hidden" name="intent" value="reveal-secret"/><button type="submit" style={{padding:"8px 12px",border:0,borderRadius:7,background:"#9a3412",color:"#fff",fontWeight:700}}>Reveal Existing Password</button></Form>{result?.revealedSecret && <p style={{marginTop:10,fontFamily:"monospace",overflowWrap:"anywhere"}}>{result.revealedSecret}</p>}{result?.error && <p role="alert" style={{color:"#b91c1c",fontSize:12}}>{result.error}</p>}</section>}
+    {canRevealSecret && <section style={{background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:9,padding:12,marginBottom:14}}><strong style={{fontSize:13}}>Existing PPPoE Secret</strong><p style={{fontSize:12,color:"#7c2d12"}}>Authorized signed-in staff can view this password. Every reveal is recorded in the audit log. Do not share it outside work.</p><Form method="post"><input type="hidden" name="intent" value="reveal-secret"/><button type="submit" style={{padding:"8px 12px",border:0,borderRadius:7,background:"#9a3412",color:"#fff",fontWeight:700}}>Reveal Existing Password</button></Form>{result?.revealedSecret && <p style={{marginTop:10,fontFamily:"monospace",overflowWrap:"anywhere"}}>{result.revealedSecret}</p>}{result?.error && <p role="alert" style={{color:"#b91c1c",fontSize:12}}>{result.error}</p>}</section>}
     <Form method="post" encType="multipart/form-data" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:14,display:"grid",gap:12}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
       <Section title="Personal Information">
