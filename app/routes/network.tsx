@@ -251,6 +251,17 @@ const [data, setData] = useState<Payload | null>(null);
       '}',
       '}'
     );
+    // RouterOS v7: send router-wide aggregate RX/TX with the same authenticated telemetry token.
+    // This supplements heartbeat and is intentionally not presented as per-subscriber usage.
+    lines.push(
+      ':global jupiterTrafficRx 0',
+      ':global jupiterTrafficTx 0',
+      '/interface monitor-traffic aggregate once do={ :global jupiterTrafficRx; :global jupiterTrafficTx; :set jupiterTrafficRx $"received-bits-per-second"; :set jupiterTrafficTx $"sent-bits-per-second" }',
+      ':local trafficRx [:tonum $jupiterTrafficRx]',
+      ':local trafficTx [:tonum $jupiterTrafficTx]',
+      ':local trafficEvent ("{\\"event_id\\":\\"traffic-" . $eventBase . "\\",\\"event_type\\":\\"traffic_sample\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"aggregate\\",\\"rx_bps\\":" . $trafficRx . ",\\"tx_bps\\":" . $trafficTx . "}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$trafficEvent check-certificate=yes output=none'
+    );
     return lines.join("\n");
   })() : "";
   const card: CSSProperties = { background: "#fff", border: "1px solid #e5eaf2", borderRadius: 14, padding: 16 };
