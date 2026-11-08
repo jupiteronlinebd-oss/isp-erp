@@ -238,7 +238,7 @@ function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
         map.invalidateSize();
         const w = window as any;
         if (!gpsMarkerRef.current) {
-          gpsMarkerRef.current = w.L.circleMarker([lat,lng], {radius:9,color:"#ffffff",weight:3,fillColor:"#2563eb",fillOpacity:1}).addTo(map);
+          gpsMarkerRef.current = w.L.circleMarker([lat,lng], {radius:9,color:"#ffffff",weight:3,fillColor:"#941b81",fillOpacity:1}).addTo(map);
           gpsMarkerRef.current.bindTooltip("আপনার বর্তমান অবস্থান");
         } else gpsMarkerRef.current.setLatLng([lat,lng]);
         if ((map as any).__placePin) (map as any).__placePin(lat,lng);
@@ -341,7 +341,7 @@ export default function EditCustomerPage() {
   const filteredBoxes=(boxes as any[]).filter((x:any)=>String(x.sub_zone_id)===subZoneId);
   return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 30px",color:"#243448"}}>
     <style>{".edit-grid>*{min-width:0}@media(max-width:700px){.edit-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}@media(max-width:430px){.edit-grid{grid-template-columns:1fr!important}}"}</style>
-    <Link to={"/customers/"+c.id} style={{color:"#2563eb",fontSize:13}}>← Back to Profile</Link>
+    <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>← Back to Profile</Link>
     <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1>
     <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>New Customer-এর মতো Personal, Contact, Network ও Service Information এখানে সম্পাদনা করা যাবে। Balance, payment history ও invoice amount এই ফর্মে পরিবর্তন করা যাবে না।</p>
     {canRevealSecret && <section style={{background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:9,padding:12,marginBottom:14}}><strong style={{fontSize:13}}>Existing PPPoE Secret (Admin only)</strong><p style={{fontSize:12,color:"#7c2d12"}}>Reveal access is recorded in the audit log. Do not share this password.</p><Form method="post"><input type="hidden" name="intent" value="reveal-secret"/><button type="submit" style={{padding:"8px 12px",border:0,borderRadius:7,background:"#9a3412",color:"#fff",fontWeight:700}}>Reveal Existing Password</button></Form>{result?.revealedSecret && <p style={{marginTop:10,fontFamily:"monospace",overflowWrap:"anywhere"}}>{result.revealedSecret}</p>}{result?.error && <p role="alert" style={{color:"#b91c1c",fontSize:12}}>{result.error}</p>}</section>}
