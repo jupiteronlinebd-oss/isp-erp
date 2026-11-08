@@ -202,7 +202,17 @@ const [data, setData] = useState<Payload | null>(null);
     });
     lines.push(
       ':local gateway ""',
-      ':do { :local routeId [:pick [/ip route find dst-address="0.0.0.0/0" active=yes] 0]; :set gateway [/ip route get $routeId gateway] } on-error={}',
+      ':local routeId ""',
+      ':local immediate ""',
+      ':do { :set routeId [:pick [/ip route find dst-address="0.0.0.0/0" active=yes] 0]; :set gateway [/ip route get $routeId gateway]; :set immediate [/ip route get $routeId immediate-gw] } on-error={}',
+      ':local wanIf $immediate',
+      ':local pct [:find $immediate "%"]',
+      ':if ([:typeof $pct] != "nil") do={ :set wanIf [:pick $immediate ($pct + 1) [:len $immediate]] }',
+      ':local wanState "down"',
+      ':local wanIds [/interface find name=$wanIf]',
+      ':if ([:len $wanIds] > 0) do={ :if ([/interface get [:pick $wanIds 0] running] = true) do={ :set wanState "up" } }',
+      ':local wanEvent ("{\\"event_id\\":\\"wan-" . $eventBase . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $wanIf . "\\",\\"link_type\\":\\"wan\\",\\"status\\":\\"" . $wanState . "\\"}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$wanEvent check-certificate=yes output=none',
       ':local gwReceived 0',
       ':if ($gateway != "") do={ :set gwReceived [/ping address=$gateway count=3] }',
       ':local gwState "down"',
@@ -354,7 +364,7 @@ const [data, setData] = useState<Payload | null>(null);
           <span style={{color:"#94a3b8"}}>{e.source_timestamp}</span>
         </div>)}
       </div> : <p style={{fontSize:12,color:"#8792a6"}}>কোনো link event নেই।</p>}
-      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>এই সংস্করণে interface running state ট্র্যাক হয়। WAN/Gateway/Upstream-এর নির্দিষ্ট শ্রেণিবিন্যাস পরের ধাপে WAN interface ও gateway নির্বাচন অনুযায়ী যুক্ত হবে।</p>
+      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>Default route থেকে WAN interface এবং gateway reachability আলাদাভাবে ট্র্যাক হয়; অন্যান্য interface-এর running state-ও দেখা যায়।</p>
     </section>
 
     <section style={{ ...card, marginTop: 16 }}>
