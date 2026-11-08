@@ -314,6 +314,21 @@ export default function DashboardPage() {
       <div className="jbd-panel-head"><h2>▰ {tr("Monthly Account Summary")}</h2><span style={{display:"flex",alignItems:"center",gap:6}}>{demoFinance&&<span className="jbd-demo-pill">DEMO</span>}<span className="jbd-pill">{tr("This month")}</span></span></div>
       <div className="jbd-finance-grid">{financePreview.map(([label,value,note,to]:any,i:number)=><Link to={to} className="jbd-finance" key={label}><span className="jbd-fin-icon">{["▤","✓","◷","%","🛒","◇","↗","↘"][i]}</span><span><span className="jbd-fin-label">{tr(String(label))}</span><span className="jbd-fin-value">{financeValue(String(label),String(value))}</span><span className="jbd-fin-note">{tr(String(note))}</span></span></Link>)}</div>
     </section>}
+    {showBilling&&<section className="jbd-panel" style={{marginTop:12}}>
+      <div className="jbd-panel-head"><h2>▤ {tr("Top 20 Unpaid Client")}</h2><Link className="jbd-pill" to="/billing/list?payment_status=due">{tr("View all")} →</Link></div>
+      {unpaid.length>0?<div style={{width:"100%",overflowX:"auto"}}>
+        <table className="jbd-table" style={{minWidth:560}}>
+          <thead><tr><th>#</th><th>{tr("User Name")}</th><th>{tr("Mobile")}</th><th>{tr("Bill Amount")}</th><th>{tr("Due Amount")}</th></tr></thead>
+          <tbody>{unpaid.slice(0,10).map((client:any,index:number)=><tr key={client.id}>
+            <td>{index+1}</td>
+            <td><Link to={"/customers/"+encodeURIComponent(String(client.id))} style={{color:"#0877d5",fontWeight:800}}>{client.name||"—"}</Link></td>
+            <td>{client.phone||"—"}</td>
+            <td>{money(client.bill)}</td>
+            <td style={{color:"#d43c48",fontWeight:900}}>{money(client.due)}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>:<div className="jbd-empty">{tr("No unpaid invoice records.")}</div>}
+    </section>}
     <div className="jbd-lower">
       {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>⚠ {tr("Recent Link Down / Alerts")}</h2><Link className="jbd-pill" to="/network">{tr("View all")}</Link></div>
         {demoNetwork ? <>{demoAlerts.map((alert,i)=><div className="jbd-activity" key={alert.device}><span className="jbd-activity-icon">!</span><span className="jbd-activity-main"><span className="jbd-activity-title">{alert.device}</span><span className="jbd-activity-sub">{alert.time} · {alert.type}</span></span><span className="jbd-demo-pill">DEMO</span></div>)}</> : offlineCount>0?<><div className="jbd-activity"><span className="jbd-activity-icon">!</span><span className="jbd-activity-main"><span className="jbd-activity-title">{offlineCount} {tr("network devices currently offline")}</span><span className="jbd-activity-sub">{tr("Current saved device status; live polling timestamps are not available here.")}</span></span><span className="jbd-status">{tr("Offline")}</span></div></>:<div className="jbd-empty">{tr("No offline devices are currently recorded.")}</div>}
