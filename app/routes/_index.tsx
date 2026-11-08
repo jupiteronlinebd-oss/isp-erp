@@ -301,9 +301,8 @@ export default function DashboardPage() {
         .jbd-bottom-nav a span:first-child{font-size:20px;line-height:1.2}
         .jbd-bottom-nav a.active{color:#0877d5}
       }
-
-    `}
       @media(min-width:1101px){.j-shell:has(.jbd-dashboard) .j-sidebar{display:flex!important}.j-shell:has(.jbd-dashboard) .j-menu-toggle{display:none!important}}
+    `}
       </style>
     <header className="jbd-hero">
       <div className="jbd-hero-brand"><img className="jbd-logo" src="/jupiter-logo.png" alt="JupiterBD logo"/><div><h1>{tr("Dashboard")}</h1><p>JupiterBD ISP Management System</p></div></div>
