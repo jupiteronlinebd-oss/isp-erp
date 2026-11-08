@@ -3,6 +3,7 @@ import { Form, Link, redirect, useLoaderData, useActionData } from "react-router
 import { useEffect, useRef, useState } from "react";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer } from "../lib/db";
+import { getStaffSession, type AuthEnv } from "../lib/auth.server";
 
 export async function loader({ context }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
@@ -32,7 +33,14 @@ export async function action({ context, request }: ActionFunctionArgs) {
       await bucket!.put(key, item.file.stream(), { httpMetadata: { contentType: item.file.type, cacheControl: "private, no-store" } });
       uploaded.push(key); input[item.field] = key;
     }
-    await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY);
+    const session = await getStaffSession(env as AuthEnv, request);
+    if (!session) throw new Error("Please sign in before creating a customer.");
+    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY);
+    const customerId = Number(created.meta?.last_row_id || 0);
+    if (customerId > 0) {
+      await env.DB.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?, 'customer_created', ?)")
+        .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role })).run();
+    }
     return redirect("/customers");
   } catch (error) {
     if (bucket) await Promise.all(uploaded.map(key => bucket.delete(key).catch(() => undefined)));
