@@ -292,7 +292,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     const version=typeof body?.routeros_version==="string"?body.routeros_version.trim().slice(0,40):"";
     const uptime=typeof body?.uptime==="string"?body.uptime.trim().slice(0,80):"";
     const cpu=Number(body?.cpu_load),free=Number(body?.free_memory),total=Number(body?.total_memory);
-    if((identity&&!/^[A-Za-z0-9 _.,:@()\/-]{1,64}$/.test(identity))||(board&&!/^[A-Za-z0-9 _.,:@()\/-]{1,80}$/.test(board))||(version&&!/^[A-Za-z0-9._+-]{1,40}$/.test(version))||(uptime&&!/^[A-Za-z0-9 dhmsw:,.+-]{1,80}$/.test(uptime))||!Number.isFinite(cpu)||cpu<0||cpu>100||!Number.isSafeInteger(free)||free<0||!Number.isSafeInteger(total)||total<0||free>total)
+    if((identity&&!/^[A-Za-z0-9 _.,:@()\/-]{1,64}$/.test(identity))||(board&&!/^[A-Za-z0-9 _.,:@()\/-]{1,80}$/.test(board))||(version&&!/^[A-Za-z0-9._+() -]{1,40}$/.test(version))||(uptime&&!/^[A-Za-z0-9 dhmsw:,.+-]{1,80}$/.test(uptime))||!Number.isFinite(cpu)||cpu<0||cpu>100||!Number.isSafeInteger(free)||free<0||!Number.isSafeInteger(total)||total<0||free>total)
       return Response.json({success:false,error:"router_snapshot contains invalid metadata."},{status:400});
     inserted=await env.DB.prepare("INSERT INTO network_router_telemetry (router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp,received_at) VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id) DO UPDATE SET event_id=excluded.event_id,identity=excluded.identity,board_name=excluded.board_name,routeros_version=excluded.routeros_version,uptime=excluded.uptime,cpu_load=excluded.cpu_load,free_memory=excluded.free_memory,total_memory=excluded.total_memory,source_timestamp=excluded.source_timestamp,received_at=datetime('now')").bind(routerId,eventId,identity||null,board||null,version||null,uptime||null,cpu,free,total,isoTimestamp).run();
   }else if(eventType==="ping_sample"){
@@ -311,8 +311,14 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     const linkStatus=String(body?.status||"").toLowerCase();
     if(!/^[A-Za-z0-9_.:@-]{1,64}$/.test(interfaceName)||!["interface","wan","gateway","upstream"].includes(linkType)||!["up","down"].includes(linkStatus))
       return Response.json({success:false,error:"link_status requires interface_name, valid link_type and up/down status."},{status:400});
-    inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_router_link_events (router_id,event_id,interface_name,link_type,status,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,linkType,linkStatus,isoTimestamp).run();
-    if(Number(inserted.meta?.changes||0)===1)await env.DB.prepare("INSERT INTO network_router_link_state (router_id,interface_name,link_type,status,last_changed_at,last_seen_at) VALUES (?,?,?,?,datetime('now'),datetime('now')) ON CONFLICT(router_id,interface_name) DO UPDATE SET link_type=excluded.link_type,last_changed_at=CASE WHEN network_router_link_state.status<>excluded.status THEN datetime('now') ELSE network_router_link_state.last_changed_at END,status=excluded.status,last_seen_at=datetime('now')").bind(routerId,interfaceName,linkType,linkStatus).run();
+    const previous=await env.DB.prepare("SELECT status FROM network_router_link_state WHERE router_id=? AND interface_name=?").bind(routerId,interfaceName).first<{status:string}>();
+    if(previous?.status===linkStatus){
+      await env.DB.prepare("UPDATE network_router_link_state SET last_seen_at=datetime('now') WHERE router_id=? AND interface_name=?").bind(routerId,interfaceName).run();
+      inserted={meta:{changes:0}};
+    }else{
+      inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_router_link_events (router_id,event_id,interface_name,link_type,status,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,linkType,linkStatus,isoTimestamp).run();
+      if(Number(inserted.meta?.changes||0)===1)await env.DB.prepare("INSERT INTO network_router_link_state (router_id,interface_name,link_type,status,last_changed_at,last_seen_at) VALUES (?,?,?,?,datetime('now'),datetime('now')) ON CONFLICT(router_id,interface_name) DO UPDATE SET link_type=excluded.link_type,last_changed_at=CASE WHEN network_router_link_state.status<>excluded.status THEN datetime('now') ELSE network_router_link_state.last_changed_at END,status=excluded.status,last_seen_at=datetime('now')").bind(routerId,interfaceName,linkType,linkStatus).run();
+    }
   }else{
     inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,isoTimestamp).run();
   }
