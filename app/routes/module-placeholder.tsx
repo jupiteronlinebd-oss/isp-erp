@@ -105,17 +105,17 @@ function MikroTikPage({ routers, routerLoadError }: { routers: RouterRow[]; rout
   const button: React.CSSProperties = { border:0,borderRadius:8,padding:"11px 16px",background:"#1e415c",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer" };
   return <div style={{maxWidth:1050,display:"grid",gap:16}}>
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20}}>
-      <div style={{fontSize:12,color:"#718096"}}>MikroTik Server / RouterOS API</div>
-      <h1 style={{fontSize:24,margin:"7px 0 6px",color:"#18364d"}}>MikroTik Server</h1>
-      <p style={{fontSize:14,color:"#64748b",margin:"0 0 16px"}}>RouterOS API v3 over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save.</p>
+      <div style={{fontSize:12,color:"#718096"}}>{t("MikroTik Server / RouterOS API")}</div>
+      <h1 style={{fontSize:24,margin:"7px 0 6px",color:"#18364d"}}>{t("MikroTik Server")}</h1>
+      <p style={{fontSize:14,color:"#64748b",margin:"0 0 16px"}}>{t("RouterOS API v3 over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save.")}</p>
       <form method="post" action="/api/mikrotik/routers" onSubmit={saveRouter} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
         <input type="hidden" name="op" value="save-test"/>
-        <label style={label}>Server name<input style={input} name="name" placeholder="e.g. Main POP" required maxLength={80}/></label>
-        <label style={label}>Public IP / DNS<input style={input} name="host" placeholder="router.example.com" required maxLength={253}/></label>
-        <label style={label}>API-SSL port<input style={input} name="port" type="number" defaultValue={8729} min={1} max={65535} required/></label>
-        <label style={label}>API username<input style={input} name="username" autoComplete="username" required maxLength={128}/></label>
-        <label style={label}>API password<input style={input} name="password" type="password" autoComplete="new-password" required maxLength={256}/></label>
-        <label style={label}>Timeout (seconds)<input style={input} name="timeoutSeconds" type="number" defaultValue={10} min={5} max={30} required/></label>
+        <label style={label}>{t("Server name")}<input style={input} name="name" placeholder="e.g. Main POP" required maxLength={80}/></label>
+        <label style={label}>{t("Public IP / DNS")}<input style={input} name="host" placeholder="router.example.com" required maxLength={253}/></label>
+        <label style={label}>{t("API-SSL port")}<input style={input} name="port" type="number" defaultValue={8729} min={1} max={65535} required/></label>
+        <label style={label}>{t("API username")}<input style={input} name="username" autoComplete="username" required maxLength={128}/></label>
+        <label style={label}>{t("API password")}<input style={input} name="password" type="password" autoComplete="new-password" required maxLength={256}/></label>
+        <label style={label}>{t("Timeout (seconds")}<input style={input} name="timeoutSeconds" type="number" defaultValue={10} min={5} max={30} required/></label>
         <div style={{gridColumn:"1/-1",display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
           <button style={button} type="submit" disabled={pending}>{pending?"Testing…":"Test & Save Router"}</button>
           <span style={{fontSize:13,color:result?.success?"#087443":result?.error?"#a33b35":"#68778a"}}>{result?.success?result.message:result?.error||"Saving runs a read-only /system/resource/print check first."}</span>
@@ -123,19 +123,19 @@ function MikroTikPage({ routers, routerLoadError }: { routers: RouterRow[]; rout
       </form>
     </section>
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20}}>
-      <h2 style={{fontSize:18,margin:"0 0 6px",color:"#18364d"}}>Saved Routers</h2>
+      <h2 style={{fontSize:18,margin:"0 0 6px",color:"#18364d"}}>{t("Saved Routers")}</h2>
       <p style={{fontSize:13,color:"#64748b",margin:"0 0 12px"}}>RouterOS API-SSL must be reachable from ERP through a public address with a trusted TLS certificate. Private LAN addresses are blocked.</p>
       {routerLoadError && <div role="alert" style={{padding:12,marginBottom:12,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,color:"#9a3412",fontSize:13}}>Saved router details could not be loaded. The setup form is still available; refresh this page and retry if saving reports an error.</div>}
-      {savedRouters.length===0?<div style={{padding:16,background:"#f6f8fc",borderRadius:8,color:"#64748b",fontSize:14}}>No routers connected yet.</div>:<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Server","API endpoint","RouterOS","Last test","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{x}</th>)}</tr></thead><tbody>{savedRouters.map(router=><tr key={router.id}>
+      {savedRouters.length===0?<div style={{padding:16,background:"#f6f8fc",borderRadius:8,color:"#64748b",fontSize:14}}>{t("No routers connected yet.")}</div>:<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Server","API endpoint","RouterOS","Last test","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{x}</th>)}</tr></thead><tbody>{savedRouters.map(router=><tr key={router.id}>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><strong>{router.name}</strong><div style={{fontSize:11,color:"#6b7786"}}>User: {router.username}</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.host}:{router.port}<div style={{fontSize:11,color:"#6b7786"}}>API {router.protocol_version} · timeout {router.timeout_seconds}s</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.routeros_version||"—"}<div style={{fontSize:11,color:"#6b7786"}}>{router.board_name||""}</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1",color:router.last_test_status==="connected"?"#087443":"#9a6700"}}>{router.last_test_status==="connected"?"Connected":router.last_test_status}<div style={{fontSize:11,color:"#6b7786"}}>{router.last_test_at||""}</div></td>
-        <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><form method="post" action="/api/mikrotik/routers" onSubmit={removeRouter}><input type="hidden" name="op" value="delete"/><input type="hidden" name="id" value={router.id}/><button type="submit" style={{...button,background:"#b42318",padding:"7px 10px"}} disabled={pending}>Remove</button></form></td>
+        <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><form method="post" action="/api/mikrotik/routers" onSubmit={removeRouter}><input type="hidden" name="op" value="delete"/><input type="hidden" name="id" value={router.id}/><button type="submit" style={{...button,background:"#b42318",padding:"7px 10px"}} disabled={pending}>{t("Remove")}</button></form></td>
       </tr>)}</tbody></table></div>}
     </section>
     <section style={{background:"#eff8ff",border:"1px solid #bae6fd",borderRadius:12,padding:18}}>
-      <h2 style={{fontSize:17,margin:"0 0 5px",color:"#164e63"}}>RADIUS usage accounting</h2>
+      <h2 style={{fontSize:17,margin:"0 0 5px",color:"#164e63"}}>{t("RADIUS usage accounting")}</h2>
       <p style={{fontSize:13,lineHeight:1.55,color:"#36546a",margin:0}}>No separate RADIUS server/database is needed if this router supports MikroTik User Manager. The planned setup keeps PPPoE authentication in the router's local secrets and uses RADIUS for accounting only. User Manager package/model support will be checked before enabling it.</p>
     </section>
   </div>;

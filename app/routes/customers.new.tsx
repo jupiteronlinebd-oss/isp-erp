@@ -173,7 +173,7 @@ function CustomerMapPicker() {
   const useMyLocation = () => setGpsPromptOpen(true);
   return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
-      <strong style={{fontSize:12,color:"#334155"}}>Customer Real Location Map</strong>
+      <strong style={{fontSize:12,color:"#334155"}}>{t("Customer Real Location Map")}</strong>
       <button type="button" onClick={useMyLocation} style={{border:"2px solid #21465e",borderRadius:10,padding:"12px 16px",background:"#fff",color:"#21465e",fontSize:15,fontWeight:800,minHeight:48}}>◎ Allow Browser Location / Use GPS</button>
     </div>
     <div ref={mapElement} style={{height:320,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
@@ -189,7 +189,7 @@ function CustomerMapPicker() {
         </div>
         <div style={{display:"flex",gap:9}}>
           <button type="button" onClick={() => setGpsPromptOpen(false)} style={{flex:1,padding:"14px 10px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#334155",fontSize:14,fontWeight:700,minHeight:50}}>এখন নয়</button>
-          <button type="button" onClick={() => { setGpsPromptOpen(false); requestGps(); }} style={{flex:1,padding:"14px 10px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontSize:16,fontWeight:800,minHeight:50,boxShadow:"0 2px 5px rgba(33,70,94,.25)"}}>Allow & Continue</button>
+          <button type="button" onClick={() => { setGpsPromptOpen(false); requestGps(); }} style={{flex:1,padding:"14px 10px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontSize:16,fontWeight:800,minHeight:50,boxShadow:"0 2px 5px rgba(33,70,94,.25)"}}>{t("Allow & Continue")}</button>
         </div>
       </section>
     </div>}
@@ -218,7 +218,7 @@ export default function NewCustomerPage() {
       @media(max-width:420px){.registration-grid{grid-template-columns:1fr!important}.registration-grid .wide{grid-column:span 1}}
     `}</style>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:16}}>
-      <div><Link to="/customers" style={{color:"#2563eb",fontSize:12}}>← Client List</Link><h1 style={{fontSize:22,fontWeight:700,margin:"7px 0 3px",color:"#21465e"}}>{t("Add New Client")}</h1><div style={{fontSize:12,color:"#748196"}}>Customer profile, network location and service information</div></div>
+      <div><Link to="/customers" style={{color:"#2563eb",fontSize:12}}>← Client List</Link><h1 style={{fontSize:22,fontWeight:700,margin:"7px 0 3px",color:"#21465e"}}>{t("Add New Client")}</h1><div style={{fontSize:12,color:"#748196"}}>{t("Customer profile, network location and service information")}</div></div>
       <span style={{fontSize:11,color:"#64748b"}}>* Required fields</span>
     </div>
     <Form method="post" encType="multipart/form-data" style={{background:"#f1f2f3",borderRadius:18,padding:0}}>
@@ -229,7 +229,7 @@ export default function NewCustomerPage() {
         <Field label="Remarks / Special Note" name="special_note" multiline/>
         <Field label="National ID Number" name="nid_number"/>
         <Field label="Registration Form No." name="registration_form_no"/>
-        <Field label="Gender" name="gender"><select name="gender" style={inputStyle}><option value="">Select</option><option value="male">Male</option><option value="female">Female</option><option value="other">Other</option></select></Field>
+        <Field label={t("Gender")} name="gender"><select name="gender" style={inputStyle}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">Other</option></select></Field>
         <Field label="Date of Birth" name="date_of_birth" type="date"/>
         <Field label="Father's Name" name="father_name"/>
         <Field label="Mother's Name" name="mother_name"/>
@@ -253,11 +253,11 @@ export default function NewCustomerPage() {
       </Section>
       <Section title="Network & Product Information" subtitle="Assign the customer to the physical network">
         <Field label="Server" name="server_name"/>
-        <Field label="Protocol Type" name="protocol_type"><select name="protocol_type" style={inputStyle}><option value="">Select</option><option>PPPoE</option><option>Hotspot</option><option>Static IP</option><option>DHCP</option></select></Field>
-        <Field label="Zone" name="zone"><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={inputStyle}><option value="">Select Zone</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-        <Field label="Sub Zone" name="sub_zone"><select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} disabled={!zoneId} style={inputStyle}><option value="">Select Sub Zone</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-        <Field label="Box" name="box_id"><select name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">Select Box</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-        <Field label="Connection Type" name="connection_type"><select name="connection_type" style={inputStyle}><option value="">Select</option><option>Fiber</option><option>Wireless</option><option>Ethernet</option><option>Other</option></select></Field>
+        <Field label={t("Protocol Type")} name="protocol_type"><select name="protocol_type" style={inputStyle}><option value="">Select</option><option>PPPoE</option><option>Hotspot</option><option>Static IP</option><option>DHCP</option></select></Field>
+        <Field label={t("Zone")} name="zone"><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={inputStyle}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+        <Field label={t("Sub Zone")} name="sub_zone"><select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} disabled={!zoneId} style={inputStyle}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+        <Field label={t("Box")} name="box_id"><select name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+        <Field label={t("Connection Type")} name="connection_type"><select name="connection_type" style={inputStyle}><option value="">Select</option><option>Fiber</option><option>Wireless</option><option>Ethernet</option><option>Other</option></select></Field>
         <Field label="Cable Requirement (Meter)" name="cable_requirement_m" type="number"/>
         <Field label="Fiber Code" name="fiber_code"/>
         <Field label="Number of Core" name="core_number"/>
@@ -269,12 +269,12 @@ export default function NewCustomerPage() {
       </Section>
       <Section title="Service Information" subtitle="Package, account and billing setup">
         <Field label="Customer Code (leave blank for auto-generate)" name="client_code" placeholder="e.g. JBD-000123"/>
-        <Field label="Package" name="package_id"><select name="package_id" style={inputStyle}><option value="">Select Package</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field>
-        <Field label="Client Profile" name="client_profile"><select name="client_profile" style={inputStyle}><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></select></Field>
-        <Field label="Client Type" name="client_type"><select name="client_type" style={inputStyle}><option value="">Select Type</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></select></Field>
-        <Field label="Billing Status" name="billing_status"><select name="billing_status" style={inputStyle}><option value="pending">{t("Pending")}</option><option value="active">{t("Active")}</option><option value="waived">Waived</option><option value="suspended">Suspended</option></select></Field>
+        <Field label={t("Package")} name="package_id"><select name="package_id" style={inputStyle}><option value="">{t("Select Package")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field>
+        <Field label={t("Client Profile")} name="client_profile"><select name="client_profile" style={inputStyle}><option value="">{t("Select Profile")}</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></select></Field>
+        <Field label={t("Client Type")} name="client_type"><select name="client_type" style={inputStyle}><option value="">{t("Select Type")}</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></select></Field>
+        <Field label="Billing Status" name="billing_status"><select name="billing_status" style={inputStyle}><option value="pending">{t("Pending")}</option><option value="active">{t("Active")}</option><option value="waived">{t("Waived")}</option><option value="suspended">{t("Suspended")}</option></select></Field>
         <Field label="PPPoE Username" name="username" placeholder="PPPoE login username"/>
-        <label style={labelStyle}>PPPoE Secret / Password<div style={{display:"flex",gap:6}}><input name="pppoe_secret" type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder="Enter PPPoE password" style={{...inputStyle,flex:1}}/><button type="button" onClick={()=>setShowPppoeSecret(v=>!v)} aria-label={showPppoeSecret?"Hide PPPoE Secret":"Show PPPoE Secret"} style={{border:"1px solid #d8dce1",borderRadius:10,padding:"0 10px",background:"#fff",color:"#21465e"}}>{showPppoeSecret?"Hide":"Show"}</button></div></label>
+        <label style={labelStyle}>PPPoE Secret / Password<div style={{display:"flex",gap:6}}><input name="pppoe_secret" type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder={t("Enter PPPoE password")} style={{...inputStyle,flex:1}}/><button type="button" onClick={()=>setShowPppoeSecret(v=>!v)} aria-label={showPppoeSecret?"Hide PPPoE Secret":"Show PPPoE Secret"} style={{border:"1px solid #d8dce1",borderRadius:10,padding:"0 10px",background:"#fff",color:"#21465e"}}>{showPppoeSecret?"Hide":"Show"}</button></div></label>
 
         <Field label="Joining Date" name="connection_date" type="date"/>
         <Field label="Billing Start Month" name="billing_start_month" type="month"/>
@@ -283,11 +283,11 @@ export default function NewCustomerPage() {
         <Field label="Connected By" name="connected_by"/>
         <Field label="Assign To" name="assigned_to"/>
         <Field label="Affiliate ID" name="affiliate_id"/>
-        <label style={{...labelStyle,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1"/> VIP Client</label>
+        <label style={{...labelStyle,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1"/> {t("VIP Client")}</label>
       </Section>
       <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",padding:"8px 12px 24px"}}>
-        <Link to="/customers" style={{padding:"11px 18px",border:"1px solid #cbd5e1",borderRadius:9,color:"#475569",fontSize:13}}>Go To List</Link>
-        <button type="submit" style={{padding:"11px 22px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontWeight:700,fontSize:13}}>Save Client</button>
+        <Link to="/customers" style={{padding:"11px 18px",border:"1px solid #cbd5e1",borderRadius:9,color:"#475569",fontSize:13}}>{t("Go To List")}</Link>
+        <button type="submit" style={{padding:"11px 22px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontWeight:700,fontSize:13}}>{t("Save Client")}</button>
       </div>
     </Form>
   </main>;
