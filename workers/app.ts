@@ -151,6 +151,21 @@ async function routerPing(host:string,port:number,username:string,password:strin
     return await Promise.race([work(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Router ping timed out.")),Math.max(5,Math.min(30,timeoutSeconds))*1000);})]);
   }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
 }
+async function routerDefaultGateway(host:string,port:number,username:string,password:string,timeoutSeconds:number):Promise<string|null>{
+  const socket=connect({hostname:host,port},{secureTransport:"on",allowHalfOpen:false});let timer:ReturnType<typeof setTimeout>|undefined;
+  try{
+    const work=async()=>{
+      const reader=new RouterSentenceReader(socket.readable.getReader());const writer=socket.writable.getWriter();
+      await routerCommand(writer,reader,["/login","=name="+username,"=password="+password]);
+      const routes=await routerCommand(writer,reader,["/ip/route/print","?dst-address=0.0.0.0/0","?active=true"]);
+      const route=routes.find(row=>row.gateway||row["immediate-gw"])||{};
+      const nextHop=String(route["immediate-gw"]||route.gateway||"").split("%")[0].trim();
+      return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(nextHop)?nextHop:null;
+    };
+    return await Promise.race([work(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Gateway lookup timed out.")),Math.max(5,Math.min(20,timeoutSeconds))*1000);})]);
+  }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
+}
+
 async function handleNetworkMonitoring(request:Request,env:Env):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
   const db=env.DB;const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
@@ -162,9 +177,13 @@ async function handleNetworkMonitoring(request:Request,env:Env):Promise<Response
       // Monitor only ISP devices explicitly registered in ERP. Public internet endpoints
       // (Google/Facebook/YouTube) are intentionally not implicit ping targets.
       const targets:any[]=[];
+      const password=await decryptRouterPassword(router.password_ciphertext,secret);
+      try {
+        const gateway=await routerDefaultGateway(router.host,router.port,router.username,password,router.timeout_seconds);
+        if(gateway)targets.push({name:"Gateway",address:gateway,kind:"gateway"});
+      } catch {/* Other device probes remain available if gateway lookup fails. */}
       const devices=await db.prepare("SELECT id,name,ip_address,type FROM network_devices WHERE ip_address IS NOT NULL AND trim(ip_address)<>'' AND lower(type) IN ('olt','router','mikrotik','link','uplink','upstream') ORDER BY name").all<any>();
       for(const d of devices.results||[])targets.push({name:d.name,address:d.ip_address,kind:String(d.type||"device").toLowerCase(),device_id:d.id});
-      const password=await decryptRouterPassword(router.password_ciphertext,secret);
       const probes=await Promise.all(targets.map(async target=>{
         try{const p=await routerPing(router.host,router.port,router.username,password,router.timeout_seconds,target.address);return {...target,...p,source_router:router.name,source_router_id:router.id,checked_at:new Date().toISOString()};}
         catch{return {...target,online:false,latency_ms:null,packet_loss:100,sent:4,received:0,source_router:router.name,source_router_id:router.id,checked_at:new Date().toISOString()};}
