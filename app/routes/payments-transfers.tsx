@@ -23,7 +23,7 @@ export default function PaymentTransfersPage(){
     <label style={{fontSize:12,fontWeight:700}}>{t("Amount (BDT)")}<input required type="number" min="0.01" max="100000000" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} style={field}/></label>
     <label style={{fontSize:12,fontWeight:700}}>{t("Reference (optional)")}<input maxLength={100} value={reference} onChange={e=>setReference(e.target.value)} style={field}/></label>
     <label style={{fontSize:12,fontWeight:700,gridColumn:"1/-1"}}>Reason<textarea required maxLength={500} rows={2} value={reason} onChange={e=>setReason(e.target.value)} style={field}/></label>
-    <button disabled={saving} style={{padding:11,border:0,borderRadius:8,background:"#1d4ed8",color:"#fff",fontWeight:700,cursor:"pointer",justifySelf:"start"}}>{saving?"{t("Submitting…")}":"{t("Submit for approval")}"}</button>
+    <button disabled={saving} style={{padding:11,border:0,borderRadius:8,background:"#1d4ed8",color:"#fff",fontWeight:700,cursor:"pointer",justifySelf:"start"}}>{saving?t("Submitting…"):t("Submit for approval")}</button>
    </form>
   </section>
   <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}>
