@@ -29,7 +29,7 @@ export default function FinanceControls(){
  async function post(url:string,data:any){setBusy(true);setError("");setNotice("");try{const r=await fetch(url,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Action failed");setNotice(j.message||"Saved");await load()}catch(e){setError(e instanceof Error?e.message:"Action failed")}finally{setBusy(false)}}
  const panel:React.CSSProperties={background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:16,marginBottom:16};
  const field:React.CSSProperties={width:"100%",padding:10,border:"1px solid #cbd5e1",borderRadius:8,marginTop:5};
- const button:React.CSSProperties={padding:"9px 13px",border:0,borderRadius:7,background:"#1d4ed8",color:"#fff",fontWeight:700,cursor:"pointer"};
+ const button:React.CSSProperties={padding:"9px 13px",border:0,borderRadius:7,background:"#941b81",color:"#fff",fontWeight:700,cursor:"pointer"};
  const money=(n:number)=>"৳"+Number(n||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
  return <main style={{maxWidth:1150,margin:"0 auto",color:"#1e293b"}}>
   <header style={{marginBottom:18}}><div style={{fontSize:12,color:"#64748b"}}>Finance / Governance</div><h1 style={{fontSize:25,margin:"5px 0"}}>Finance Ledger & Archive Controls</h1><p style={{fontSize:12,color:"#64748b"}}>Customer payments and transfers post to their matching account only after independent approval. Register accounts named cash, bank, bkash, nagad as needed. Record archive is soft archive, never permanent deletion.</p></header>
