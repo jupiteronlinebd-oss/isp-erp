@@ -381,6 +381,23 @@ const [data, setData] = useState<Payload | null>(null);
           <div style={{fontSize:10,color:"#94a3b8"}}>{p.router_name} · {p.target_address||"DNS unavailable"}</div>
         </div>)}
       </div> : <p style={{fontSize:12,color:"#8792a6"}}>এখনো ping sample নেই। Script চালালে Google, Facebook, YouTube, WhatsApp, IMO ও Cloudflare-এর ICMP reachability দেখা যাবে।</p>}
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Ping Telemetry Sample History / Raw Data</h3>
+      <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>প্রতিটি রেকর্ডের Router, Router source time, ERP received time এবং unique Event ID যাচাই করুন। Raw payload-এ Bearer token রাখা হয় না।</p>
+      {(ingestData?.pingHistory||[]).length ? <div style={{overflowX:"auto",border:"1px solid #e5eaf2",borderRadius:9}}>
+        <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:900}}>
+          <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router Name","Target","Result","Latency","Source Timestamp","Received Time","Event ID","Raw Data"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2",whiteSpace:"nowrap"}}>{h}</th>)}</tr></thead>
+          <tbody>{(ingestData.pingHistory||[]).map((p:any)=><tr key={p.router_id+"-"+p.event_id}>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700}}>{p.router_name}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.target_label}<div style={{color:"#94a3b8"}}>{p.target_address||"—"}</div></td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",color:p.status==="online"?"#15966b":"#dc5656",fontWeight:700}}>{String(p.status||"").toUpperCase()}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.latency_ms==null?"—":Number(p.latency_ms).toFixed(2)+" ms"} · {p.packet_loss==null?"—":Number(p.packet_loss).toFixed(0)+"% loss"}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.source_timestamp||"—"}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.received_at||"—"}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontFamily:"monospace",maxWidth:150,wordBreak:"break-all"}}>{p.event_id}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}><details><summary style={{cursor:"pointer",color:"#087eae",fontWeight:700}}>View JSON</summary><pre style={{whiteSpace:"pre-wrap",wordBreak:"break-word",maxWidth:360,fontSize:10,background:"#f6f9fc",padding:8,borderRadius:6}}>{p.raw_payload||"Raw payload not captured for this older sample."}</pre></details></td>
+          </tr>)}</tbody>
+        </table>
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>এখনো Ping History নেই। নতুন telemetry event আসার পর এখানে sample ও raw JSON দেখা যাবে। পুরোনো sample-এর raw payload থাকবে না।</p>}
       <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Interface UP / DOWN</h3>
       {(ingestData?.linkStates||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:7}}>
         {(ingestData?.linkStates||[]).map((l:any)=><div key={l.router_id+"-"+l.interface_name} style={{border:"1px solid #e5eaf2",borderRadius:8,padding:9}}>
