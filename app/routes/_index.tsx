@@ -353,7 +353,7 @@ export default function DashboardPage() {
               <div>Source: {sample.source_timestamp||"—"}</div>
               <div>Received: {sample.received_at||"—"}</div>
               <div style={{fontFamily:"monospace",wordBreak:"break-all"}}>Event ID: {sample.event_id||"—"}</div>
-            </div>}}
+            </div>}
           </div>)}
         </div>
         {!pingSamples.length&&<div className="jbd-empty" style={{marginTop:8}}>এখনো Ping data আসেনি। MikroTik-এর নতুন telemetry script চালু হলে এখানে live latency ও packet loss দেখা যাবে। Heartbeat একা Ping data পাঠায় না।</div>}
