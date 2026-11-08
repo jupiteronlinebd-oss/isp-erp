@@ -181,7 +181,7 @@ const [data, setData] = useState<Payload | null>(null);
     ];
     const pingTargets = [
       { key: "google", address: "8.8.8.8" },
-      { key: "facebook", address: "157.240.1.35" },
+      { key: "facebook", address: "www.facebook.com", resolve: true },
       { key: "youtube", address: "142.250.72.14" },
       { key: "cloudflare", address: "1.1.1.1" },
       { key: "whatsapp", address: "whatsapp.com", resolve: true },
