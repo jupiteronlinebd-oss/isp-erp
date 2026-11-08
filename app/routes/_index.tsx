@@ -142,10 +142,28 @@ export default function DashboardPage() {
   const [lang, setLang] = useState<"bn"|"en">("bn");
   const [liveTelemetry, setLiveTelemetry] = useState<any>(null);
   const [telemetryError, setTelemetryError] = useState("");
+  const [serviceLatency, setServiceLatency] = useState<any>(null);
+  const [serviceLatencyError, setServiceLatencyError] = useState("");
   useEffect(() => {
     let active=true;
     const refresh=async()=>{try{const response=await fetch("/api/network-ingest/status",{headers:{Accept:"application/json"},cache:"no-store"});const payload=await response.json();if(!response.ok||!payload.success)throw new Error(payload.error||"Telemetry unavailable");if(active){setLiveTelemetry(payload);setTelemetryError("");}}catch(error){if(active)setTelemetryError(error instanceof Error?error.message:"Telemetry unavailable");}};
     void refresh();const timer=window.setInterval(refresh,30000);return()=>{active=false;window.clearInterval(timer);};
+  }, []);
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      try {
+        const response = await fetch("/api/public-service-monitoring", { headers: { Accept: "application/json" }, cache: "no-store" });
+        const payload = await response.json();
+        if (!response.ok || !payload.success) throw new Error(payload.error || "Service latency unavailable");
+        if (active) { setServiceLatency(payload); setServiceLatencyError(""); }
+      } catch (error) {
+        if (active) setServiceLatencyError(error instanceof Error ? error.message : "Service latency unavailable");
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(refresh, 30000);
+    return () => { active = false; window.clearInterval(timer); };
   }, []);
   useEffect(() => { const sync=()=>{const saved=window.localStorage.getItem("jupiter-ui-language"); if(saved==="bn"||saved==="en") setLang(saved);}; sync(); window.addEventListener("jupiter-language-change",sync); return ()=>window.removeEventListener("jupiter-language-change",sync); }, []);
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
@@ -331,6 +349,22 @@ export default function DashboardPage() {
           {trafficSamples.map((sample:any,index:number)=><div key={sample.id||index} title={"RX "+formatRate(Number(sample.rx_bps||0))+" / TX "+formatRate(Number(sample.tx_bps||0))} style={{flex:1,minWidth:2,height:"100%",display:"flex",alignItems:"end",gap:1}}><span style={{flex:1,background:"#168bd2",height:Math.max(2,Number(sample.rx_bps||0)/trafficMax*100)+"%"}}/><span style={{flex:1,background:"#19a875",height:Math.max(2,Number(sample.tx_bps||0)/trafficMax*100)+"%"}}/></div>)}
         </div><div style={{fontSize:11,color:"#64748b",marginTop:7}}>RX Download　 <span style={{color:"#15966b"}}>TX Upload</span>　{trafficSamples.length} samples</div></>:<div className="jbd-empty">এখনো Traffic Sample পাওয়া যায়নি। Router traffic telemetry চালু হলে এখানে RX/TX rate ও history দেখা যাবে। Heartbeat একা bandwidth data পাঠায় না।</div>}
       </div>
+    </section>}
+    {showNetwork&&<section className="jbd-panel" style={{marginBottom:12}}>
+      <div className="jbd-panel-head"><h2>🌐 Public Service Live Latency</h2><span className="jbd-pill">Auto refresh · 30s</span></div>
+      {serviceLatencyError ? <div className="jbd-empty" role="status">Latency check unavailable: {serviceLatencyError}</div> : <>
+        <div className="jbd-network-grid" style={{gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))"}}>
+          {(serviceLatency?.services||[]).map((service:any)=><div className="jbd-network-item" key={service.id}>
+            <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:6}}>
+              <div className="jbd-network-title">{service.name}</div>
+              <span className={service.status==="online"?"jbd-network-meta":service.status==="degraded"?"jbd-demo-pill":"jbd-network-meta offline"}>{service.status==="online"?"ONLINE":service.status==="degraded"?"SLOW":"OFFLINE"}</span>
+            </div>
+            <div className="jbd-network-count">{service.latency_ms===null?"—":service.latency_ms+" ms"}</div>
+            <div className="jbd-network-meta" style={{color:"#718096"}}>HTTP {service.http_status??"No response"}</div>
+          </div>)}
+        </div>
+        <div className="jbd-empty" style={{paddingBottom:0}}>Probe source: Cloudflare Worker HTTPS request · Last checked: {serviceLatency?.checked_at?new Date(serviceLatency.checked_at).toLocaleTimeString():"—"}. এটি Cloudflare থেকে সার্ভিসের HTTP response latency; আপনার MikroTik/গ্রাহকের end-to-end ping নয়।</div>
+      </>}
     </section>}
     <div className="jbd-row">
       {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>♧ {tr("Network Summary")}</h2><span style={{display:"flex",alignItems:"center",gap:6}}>{demoNetwork&&<span className="jbd-demo-pill">DEMO</span>}<Link className="jbd-pill" to="/network">{tr("View details")} →</Link></span></div>
