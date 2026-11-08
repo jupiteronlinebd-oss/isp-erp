@@ -4,7 +4,7 @@ import { getAdminSession, hasPermission, type AuthEnv } from "../lib/auth.server
 
 const HEADERS = ["client_type","connection_type","client_username","bandwidth_distribution_point","connectivity_type","activation_date","bandwidth_allocation","allocated_ip","division","district","thana","address","client_mobile","client_email","selling_price_bdt_excluding_vat"] as const;
 type Row = Record<(typeof HEADERS)[number], string | number | null>;
-function cell(v:unknown){let s=String(v??"");if(/^[\\s]*[=+\\-@]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
+function cell(v:unknown){let s=String(v??"");if(/^[\s]*[=+@-]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
 function dateValue(v:unknown):string|null{if(v==null||v==="")return null;const s=String(v).trim();if(/^\\d{4}-\\d{2}-\\d{2}/.test(s))return s.slice(0,10);return s;}
 export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;const session=await getAdminSession(env,request);
