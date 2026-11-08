@@ -20,13 +20,13 @@ export async function action({context,request}:ActionFunctionArgs) {
  const type=String(f.get("request_type")||"new_connection");
  const raw=String(f.get("requested_package_id")||"");
  const packageId=raw?Number(raw):null;
- if(!name||!/^\+?[0-9][0-9\s-]{5,24}$/.test(phone)) return {error:"নাম ও সঠিক ফোন নম্বর দিন।"};
- if(!["new_connection","change_package","relocation","disconnection","other"].includes(type)) return {error:"Request type সঠিক নয়।"};
+ if(!name||!/^+?[0-9][0-9\s-]{5,24}$/.test(phone)) return {error:"নাম ও সঠিক ফোন নম্বর দিন।"};
+ if(!["new_connection","change_package","relocation","disconnection","other"].includes(type)) return {error:"আবেদনের ধরন সঠিক নয়।"};
  const env=context.cloudflare.env as Env;
  if(packageId!==null) {
-  if(!Number.isSafeInteger(packageId)||packageId<=0) return {error:"Package সঠিক নয়।"};
+  if(!Number.isSafeInteger(packageId)||packageId<=0) return {error:"প্যাকেজ সঠিক নয়।"};
   const pkg=await env.DB.prepare("SELECT id FROM packages WHERE id=? AND is_active=1").bind(packageId).first();
-  if(!pkg) return {error:"নির্বাচিত Package পাওয়া যায়নি।"};
+  if(!pkg) return {error:"নির্বাচিত প্যাকেজ পাওয়া যায়নি।"};
  }
  const number="JBD-REQ-"+crypto.randomUUID().slice(0,8).toUpperCase();
  await env.DB.prepare("INSERT INTO customer_requests(request_number,applicant_name,phone,email,address,requested_package_id,request_type,notes) VALUES(?,?,?,?,?,?,?,?)")
@@ -34,30 +34,32 @@ export async function action({context,request}:ActionFunctionArgs) {
  return redirect("/customers/requests");
 }
 export default function CustomerRequestsPage() {
-  const { t } = useUiLanguage();
+ const { t, language } = useUiLanguage();
  const {requests,packages}=useLoaderData<typeof loader>();
  const result=useActionData<typeof action>();
  const field={width:"100%",padding:10,border:"1px solid #cbd5e1",borderRadius:8,boxSizing:"border-box" as const};
+ const requestTypes=[["new_connection","New Connection"],["change_package","Change Package"],["relocation","Relocation"],["disconnection","Disconnection"],["other","Other"]] as const;
+ const statusLabel=(value:string)=>t(value.replaceAll("_"," ").replace(/w/g,c=>c.toUpperCase()));
  return <div style={{maxWidth:1100,margin:"0 auto"}}>
-  <Link to="/customers" style={{color:"#2563eb"}}>← Client List</Link><h1>{t("New Request")}</h1>
-  <p style={{color:"#64748b"}}>নতুন সংযোগ, প্যাকেজ পরিবর্তন, স্থানান্তর বা সংযোগ বিচ্ছিন্নের আবেদন নথিভুক্ত করুন।</p>
+  <Link to="/customers" style={{color:"#2563eb"}}>{t("← Client List")}</Link><h1>{t("New Request")}</h1>
+  <p style={{color:"#64748b"}}>{t("Record a request for a new connection, package change, relocation or disconnection.")}</p>
   <section style={{background:"#fff",padding:18,border:"1px solid #e2e8f0",borderRadius:12,marginBottom:18}}>
-   {result?.error&&<p role="alert" style={{color:"#b91c1c"}}>{result.error}</p>}
+   {result?.error&&<p role="alert" style={{color:"#b91c1c"}}>{t(result.error)}</p>}
    <Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12}}>
-    <label>Applicant Name<input name="applicant_name" required maxLength={150} style={field}/></label>
-    <label>Phone<input name="phone" required inputMode="tel" maxLength={30} style={field}/></label>
+    <label>{t("Applicant Name")}<input name="applicant_name" required maxLength={150} style={field}/></label>
+    <label>{t("Phone")}<input name="phone" required inputMode="tel" maxLength={30} style={field}/></label>
     <label>{t("Email")}<input name="email" type="email" maxLength={150} style={field}/></label>
-    <label>Request Type<select name="request_type" style={field}><option value="new_connection">New Connection</option><option value="change_package">Change Package</option><option value="relocation">Relocation</option><option value="disconnection">Disconnection</option><option value="other">Other</option></select></label>
-    <label>{t("Package")}<select name="requested_package_id" style={field}><option value="">Not selected</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-    <label>Address<input name="address" maxLength={500} style={field}/></label>
+    <label>{t("Request Type")}<select name="request_type" style={field}>{requestTypes.map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select></label>
+    <label>{t("Package")}<select name="requested_package_id" style={field}><option value="">{t("Not selected")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+    <label>{t("Address")}<input name="address" maxLength={500} style={field}/></label>
     <label style={{gridColumn:"1/-1"}}>{t("Notes")}<textarea name="notes" maxLength={2000} style={field}/></label>
-    <button type="submit" style={{padding:"11px 18px",background:"#2563eb",color:"#fff",border:0,borderRadius:8,fontWeight:700}}>Save Request</button>
+    <button type="submit" style={{padding:"11px 18px",background:"#2563eb",color:"#fff",border:0,borderRadius:8,fontWeight:700}}>{t("Save Request")}</button>
    </Form>
   </section>
   <section style={{background:"#fff",padding:18,border:"1px solid #e2e8f0",borderRadius:12,overflowX:"auto"}}>
-   <h2>Recent Requests ({requests.length})</h2>
-   <table style={{width:"100%",borderCollapse:"collapse",minWidth:700}}><thead><tr>{["Request No.","Applicant","Phone","Type","Package","Status","Created"].map(x=><th key={x} style={{textAlign:"left",padding:10,borderBottom:"1px solid #e2e8f0"}}>{x}</th>)}</tr></thead>
-   <tbody>{requests.map((r:any)=><tr key={r.id}>{[r.request_number,r.applicant_name,r.phone,r.request_type.replaceAll("_"," "),r.package_name||"—",r.status,r.created_at].map((v:any,i)=><td key={i} style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{v}</td>)}</tr>)}{requests.length===0&&<tr><td colSpan={7} style={{padding:20,textAlign:"center"}}>No requests yet.</td></tr>}</tbody></table>
+   <h2>{t("Recent Requests")} ({requests.length})</h2>
+   <table style={{width:"100%",borderCollapse:"collapse",minWidth:700}}><thead><tr>{["Request No.","Applicant","Phone","Type","Package","Status","Created"].map(x=><th key={x} style={{textAlign:"left",padding:10,borderBottom:"1px solid #e2e8f0"}}>{t(x)}</th>)}</tr></thead>
+   <tbody>{requests.map((r:any)=><tr key={r.id}>{[r.request_number,r.applicant_name,r.phone,statusLabel(r.request_type),r.package_name||"—",statusLabel(r.status),r.created_at].map((v:any,i)=><td key={i} style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{v}</td>)}</tr>)}{requests.length===0&&<tr><td colSpan={7} style={{padding:20,textAlign:"center"}}>{t("No requests yet.")}</td></tr>}</tbody></table>
   </section>
  </div>;
 }
