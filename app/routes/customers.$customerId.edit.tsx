@@ -71,7 +71,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (String(latitude ?? "") !== String(current.latitude ?? "") || String(longitude ?? "") !== String(current.longitude ?? "")) {
     return { error: "Customer location can only be updated from the customer's own authenticated portal after live PPPoE session verification." };
   }
-  if (!input.name || !input.phone || !input.client_code) return { error: "Customer name, phone and Customer Code are required." };
+  if (!input.name || !input.phone || !input.client_code || !input.username || !input.package_id || !input.client_profile || !input.client_type || !input.billing_status || !input.connection_date || !input.expire_date || !input.assigned_to) return { error: "সব * চিহ্নিত ঘর পূরণ করুন। Customer Name, Phone, Customer Code, Username/IP, Package, Profile, Client Type, Billing Status, Joining Date, Expire Date এবং Assign To আবশ্যক।" };
   if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
   for (const key of ["connection_date","expire_date","date_of_birth","purchase_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replaceAll("_"," ") + "." };
   if (input.billing_start_month && !/^\d{4}-\d{2}$/.test(input.billing_start_month)) return { error: "Invalid billing start month." };
@@ -401,20 +401,20 @@ export default function EditCustomerPage() {
         <Input label="Purchase Date" name="purchase_date" value={c.purchase_date} type="date"/>
       </Section>
       <Section title="Service Information" columns={5}>
-        <Input label="Customer Code" name="client_code" value={c.client_code} required/>
-        <Input label="PPPoE Username" name="username" value={c.username}/>
-        <label style={field}>PPPoE Password<input name="pppoe_secret" type="text" autoComplete="off" maxLength={256} defaultValue={existingPppoeSecret} placeholder="PPPoE password" style={control}/></label>
-        <SelectField label="Package" name="package_id" value={c.package_id}><option value="">No package</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</SelectField>\n        <label style={field}>Monthly Bill (৳)<input value={c.monthly_bill??""} readOnly style={{...control,background:"#e9eef2"}}/></label>
-        <SelectField label="Client Profile" name="client_profile" value={c.client_profile}><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></SelectField>
-        <SelectField label="Client Type" name="client_type" value={c.client_type}><option value="">Select Type</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></SelectField>
+        <Input label="Customer Code *" name="client_code" value={c.client_code} required/>
+        <Input label="Username / IP *" name="username" value={c.username} required/>
+        <label style={field}>PPPoE Password *<input name="pppoe_secret" type="text" required={!existingPppoeSecret} autoComplete="off" maxLength={256} defaultValue={existingPppoeSecret} placeholder="PPPoE password" style={control}/></label>
+        <SelectField label="Package *" name="package_id" value={c.package_id} required><option value="">No package</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</SelectField>\n        <label style={field}>Monthly Bill (৳)<input value={c.monthly_bill??""} readOnly style={{...control,background:"#e9eef2"}}/></label>
+        <SelectField label="Profile *" name="client_profile" value={c.client_profile} required><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></SelectField>
+        <SelectField label="Client Type *" name="client_type" value={c.client_type} required><option value="">Select Type</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></SelectField>
         <SelectField label="Customer Status" name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
-        <SelectField label="Billing Status" name="billing_status" value={c.billing_status}><option value="pending">{t("Pending")}</option><option value="active">{t("Active")}</option><option value="waived">Waived</option><option value="suspended">Suspended</option></SelectField>
-        <Input label="Joining / Connection Date" name="connection_date" value={c.connection_date} type="date"/>
+        <SelectField label="Billing Status *" name="billing_status" value={c.billing_status} required><option value="pending">{t("Pending")}</option><option value="active">{t("Active")}</option><option value="waived">Waived</option><option value="suspended">Suspended</option></SelectField>
+        <Input label="Joining Date *" name="connection_date" value={c.connection_date} type="date" required/>
         <Input label="Billing Start Month" name="billing_start_month" value={c.billing_start_month} type="month"/>
-        <Input label="Expire Date" name="expire_date" value={c.expire_date} type="date"/>
+        <Input label="Expire Date *" name="expire_date" value={c.expire_date} type="date" required/>
         <Input label="Reference By" name="reference_by" value={c.reference_by}/>
         <Input label="Connected By" name="connected_by" value={c.connected_by}/>
-        <Input label="Assign To" name="assigned_to" value={c.assigned_to}/>
+        <Input label="Assign To *" name="assigned_to" value={c.assigned_to} required/>
         <Input label="Affiliate ID" name="affiliate_id" value={c.affiliate_id}/>
         <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1" defaultChecked={!!c.is_vip}/> VIP Client</label>
       </Section>
