@@ -253,6 +253,10 @@ export default function DashboardPage() {
   const liveOfflineRouters=telemetryRouters.length-liveOnlineRouters;
   const trafficSamples=(liveTelemetry?.trafficSamples||[]).slice(0,30).reverse();
   const latestTraffic=trafficSamples.length?trafficSamples[trafficSamples.length-1]:null;
+  const pingTargets=[["gateway","Gateway"],["google","Google"],["facebook","Facebook"],["youtube","YouTube"],["whatsapp","WhatsApp"],["imo","IMO"],["cloudflare","Cloudflare"]] as const;
+  const pingSamples=(liveTelemetry?.pingSamples||[]);
+  const latestPings=pingTargets.map(([key,label])=>({key,label,sample:pingSamples.filter((p:any)=>String(p.target_key).toLowerCase()===key).sort((a:any,b:any)=>String(b.received_at||b.source_timestamp||"").localeCompare(String(a.received_at||a.source_timestamp||"")))[0]||null}));
+
   const trafficMax=Math.max(1,...trafficSamples.map((sample:any)=>Math.max(Number(sample.rx_bps||0),Number(sample.tx_bps||0))));
   const formatRate=(bps:number)=>bps>=1e9?(bps/1e9).toFixed(2)+" Gbps":bps>=1e6?(bps/1e6).toFixed(2)+" Mbps":bps>=1e3?(bps/1e3).toFixed(1)+" Kbps":Math.round(bps)+" bps";
   const recentTickets = (tickets as any[]).slice(0, 3);
@@ -330,6 +334,21 @@ export default function DashboardPage() {
         </div><div style={{display:"flex",alignItems:"end",gap:4,height:110,marginTop:14,borderBottom:"1px solid #cbd8e7"}}>
           {trafficSamples.map((sample:any,index:number)=><div key={sample.id||index} title={"RX "+formatRate(Number(sample.rx_bps||0))+" / TX "+formatRate(Number(sample.tx_bps||0))} style={{flex:1,minWidth:2,height:"100%",display:"flex",alignItems:"end",gap:1}}><span style={{flex:1,background:"#168bd2",height:Math.max(2,Number(sample.rx_bps||0)/trafficMax*100)+"%"}}/><span style={{flex:1,background:"#19a875",height:Math.max(2,Number(sample.tx_bps||0)/trafficMax*100)+"%"}}/></div>)}
         </div><div style={{fontSize:11,color:"#64748b",marginTop:7}}>RX Download　 <span style={{color:"#15966b"}}>TX Upload</span>　{trafficSamples.length} samples</div></>:<div className="jbd-empty">এখনো Traffic Sample পাওয়া যায়নি। Router traffic telemetry চালু হলে এখানে RX/TX rate ও history দেখা যাবে। Heartbeat একা bandwidth data পাঠায় না।</div>}
+      </div>
+      <div style={{borderTop:"1px solid #e6edf5",marginTop:14,paddingTop:12}}>
+        <div className="jbd-panel-head"><h2>📡 Live Ping Monitor</h2><span className="jbd-pill">Router-originated · 30s refresh</span></div>
+        <div className="jbd-network-grid">
+          {latestPings.map(({key,label,sample}:any)=><div className="jbd-network-item" key={key}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6}}>
+              <strong className="jbd-network-title">{label}</strong>
+              <span className={sample?.status==="online"?"jbd-network-meta":"jbd-network-meta offline"}>{sample?(String(sample.status).toUpperCase()):"NO DATA"}</span>
+            </div>
+            <div className="jbd-network-count" style={{fontSize:20}}>{sample?.latency_ms!=null?Number(sample.latency_ms).toFixed(1)+" ms":"—"}</div>
+            <div className="jbd-network-meta offline" style={{color:"#64748b"}}>Packet loss: {sample?.packet_loss!=null?Number(sample.packet_loss).toFixed(0)+"%":"—"}</div>
+            {sample?.target_address&&<div className="jbd-network-meta" style={{color:"#64748b",marginTop:3}}>{sample.target_address}</div>}
+          </div>)}
+        </div>
+        {!pingSamples.length&&<div className="jbd-empty" style={{marginTop:8}}>এখনো Ping data আসেনি। MikroTik-এর নতুন telemetry script চালু হলে এখানে live latency ও packet loss দেখা যাবে। Heartbeat একা Ping data পাঠায় না।</div>}
       </div>
     </section>}
     <div className="jbd-row">
