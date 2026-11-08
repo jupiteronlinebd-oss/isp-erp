@@ -130,42 +130,89 @@ const [data, setData] = useState<Payload | null>(null);
   const [ingestRosVersion, setIngestRosVersion] = useState<"7"|"6">("7");
   const ingestScript = ingestToken && ingestRouter ? (() => {
     const endpoint = window.location.origin + "/api/network-ingest/" + ingestRouter;
-    if (ingestRosVersion === "7") return `:local endpoint "${endpoint}"
-:local token "${ingestToken}"
-:local d [/system clock get date]
-:local t [/system clock get time]
-:if ([:len $d] != 10) do={ :error "Unexpected date format; heartbeat not sent" }
-:local stamp ($d . "T" . $t . "+06:00")
-:local eventId ("hb-" . $d . "-" . $t)
-:local payload ("{\\"event_id\\":\\"" . $eventId . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")
-/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes output=none`;
-    return `:local endpoint "${endpoint}"
-:local token "${ingestToken}"
-:local d [/system clock get date]
-:local t [/system clock get time]
-:if ([:len $d] != 11) do={ :error "Unexpected v6 date format; heartbeat not sent" }
-:local mon [:pick $d 0 3]
-:local day [:pick $d 4 6]
-:local year [:pick $d 7 11]
-:local mm ""
-:if ($mon = "jan") do={ :set mm "01" }
-:if ($mon = "feb") do={ :set mm "02" }
-:if ($mon = "mar") do={ :set mm "03" }
-:if ($mon = "apr") do={ :set mm "04" }
-:if ($mon = "may") do={ :set mm "05" }
-:if ($mon = "jun") do={ :set mm "06" }
-:if ($mon = "jul") do={ :set mm "07" }
-:if ($mon = "aug") do={ :set mm "08" }
-:if ($mon = "sep") do={ :set mm "09" }
-:if ($mon = "oct") do={ :set mm "10" }
-:if ($mon = "nov") do={ :set mm "11" }
-:if ($mon = "dec") do={ :set mm "12" }
-:if ($mm = "") do={ :error "Unknown month; heartbeat not sent" }
-:local isoDate ($year . "-" . $mm . "-" . $day)
-:local stamp ($isoDate . "T" . $t . "+06:00")
-:local eventId ("hb-" . $isoDate . "-" . $t)
-:local payload ("{\\"event_id\\":\\"" . $eventId . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")
-/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes output=none`;
+    const dateBlock = ingestRosVersion === "7" ? [
+      ':local d [/system clock get date]',
+      ':local t [/system clock get time]',
+      ':if ([:len $d] != 10) do={ :error "RouterOS v7 date format unexpected; sync NTP first" }',
+      ':local isoDate $d',
+      ':local stamp ($isoDate . "T" . $t . "+06:00")'
+    ].join("\n") : [
+      ':local d [/system clock get date]',
+      ':local t [/system clock get time]',
+      ':if ([:len $d] != 11) do={ :error "RouterOS v6 date format unexpected; sync NTP first" }',
+      ':local mon [:pick $d 0 3]',
+      ':local day [:pick $d 4 6]',
+      ':local year [:pick $d 7 11]',
+      ':local mm ""',
+      ':if ($mon = "jan") do={ :set mm "01" }',
+      ':if ($mon = "feb") do={ :set mm "02" }',
+      ':if ($mon = "mar") do={ :set mm "03" }',
+      ':if ($mon = "apr") do={ :set mm "04" }',
+      ':if ($mon = "may") do={ :set mm "05" }',
+      ':if ($mon = "jun") do={ :set mm "06" }',
+      ':if ($mon = "jul") do={ :set mm "07" }',
+      ':if ($mon = "aug") do={ :set mm "08" }',
+      ':if ($mon = "sep") do={ :set mm "09" }',
+      ':if ($mon = "oct") do={ :set mm "10" }',
+      ':if ($mon = "nov") do={ :set mm "11" }',
+      ':if ($mon = "dec") do={ :set mm "12" }',
+      ':if ($mm = "") do={ :error "Unknown month; heartbeat not sent" }',
+      ':local isoDate ($year . "-" . $mm . "-" . $day)',
+      ':local stamp ($isoDate . "T" . $t . "+06:00")'
+    ].join("\n");
+    const lines = [
+      ':local endpoint "${endpoint}"',
+      ':local token "${ingestToken}"',
+      dateBlock,
+      ':local eventBase ($isoDate . "-" . $t)',
+      ':local identity [:pick [/system identity get name] 0 64]',
+      ':local board "unknown"',
+      ':do { :set board [/system routerboard get model] } on-error={}',
+      ':local version [/system resource get version]',
+      ':local uptime [/system resource get uptime]',
+      ':local cpu [/system resource get cpu-load]',
+      ':local free [/system resource get free-memory]',
+      ':local total [/system resource get total-memory]',
+      ':local meta ("{\\"event_id\\":\\"meta-" . $eventBase . "\\",\\"event_type\\":\\"router_snapshot\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"identity\\":\\"" . $identity . "\\",\\"board_name\\":\\"" . $board . "\\",\\"routeros_version\\":\\"" . $version . "\\",\\"uptime\\":\\"" . $uptime . "\\",\\"cpu_load\\":" . $cpu . ",\\"free_memory\\":" . $free . ",\\"total_memory\\":" . $total . "}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$meta check-certificate=yes output=none',
+      ':local hb ("{\\"event_id\\":\\"hb-" . $eventBase . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$hb check-certificate=yes output=none'
+    ];
+    const pingTargets = [
+      { key: "google", address: "8.8.8.8" },
+      { key: "facebook", address: "157.240.1.35" },
+      { key: "youtube", address: "142.250.72.14" },
+      { key: "cloudflare", address: "1.1.1.1" },
+      { key: "whatsapp", address: "whatsapp.com", resolve: true },
+      { key: "imo", address: "imo.im", resolve: true }
+    ];
+    pingTargets.forEach((target, index) => {
+      const n = index + 1;
+      lines.push(
+        `:local addr${n} "${target.address}"`,
+        ...(target.resolve ? [`:do { :set addr${n} [:resolve "${target.address}"] } on-error={ :set addr${n} "" }`] : []),
+        `:local received${n} 0`,
+        `:if ($addr${n} != "") do={ :set received${n} [/ping address=$addr${n} count=3] }`,
+        `:local state${n} "offline"`,
+        `:if ($received${n} > 0) do={ :set state${n} "online" }`,
+        `:local loss${n} ((3 - $received${n}) * 100 / 3)`,
+        `:local pg${n} ("{\\"event_id\\":\\"pg-${target.key}-" . $eventBase . "\\",\\"event_type\\":\\"ping_sample\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"target_key\\":\\"${target.key}\\",\\"target_address\\":\\"" . $addr${n} . "\\",\\"status\\":\\"" . $state${n} . "\\",\\"packet_loss\\":" . $loss${n} . "}")`,
+        `/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$pg${n} check-certificate=yes output=none`
+      );
+    });
+    lines.push(
+      ':local ifIndex 0',
+      ':foreach iface in=[/interface find] do={',
+      ':set ifIndex ($ifIndex + 1)',
+      ':local ifName [/interface get $iface name]',
+      ':local ifRunning [/interface get $iface running]',
+      ':local ifState "down"',
+      ':if ($ifRunning = true) do={ :set ifState "up" }',
+      ':local ifPayload ("{\\"event_id\\":\\"if-" . $eventBase . "-" . $ifIndex . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $ifName . "\\",\\"link_type\\":\\"interface\\",\\"status\\":\\"" . $ifState . "\\"}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$ifPayload check-certificate=yes output=none',
+      '}'
+    );
+    return lines.join("\n");
   })() : "";
   const card: CSSProperties = { background: "#fff", border: "1px solid #e5eaf2", borderRadius: 14, padding: 16 };
   const statusColor = (s?: string) => {
