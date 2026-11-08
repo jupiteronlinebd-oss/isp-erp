@@ -105,7 +105,7 @@ const {roles,staff,permissions}=useLoaderData<typeof loader>();
   </main>;
 }
 const control:React.CSSProperties={width:"100%",padding:10,border:"1px solid #cbd5e1",borderRadius:8,background:"#fff"};
-const primary:React.CSSProperties={alignSelf:"end",padding:"11px 16px",background:"#1d4ed8",color:"#fff",border:0,borderRadius:8,fontWeight:700,cursor:"pointer"};
+const primary:React.CSSProperties={alignSelf:"end",padding:"11px 16px",background:"#941b81",color:"#fff",border:0,borderRadius:8,fontWeight:700,cursor:"pointer"};
 const smallButton:React.CSSProperties={padding:"7px 11px",border:"1px solid #cbd5e1",background:"#f8fafc",borderRadius:6,cursor:"pointer"};
 const table:React.CSSProperties={width:"100%",borderCollapse:"collapse",fontSize:12};
 const th:React.CSSProperties={textAlign:"left",padding:10,background:"#f8fafc",borderBottom:"1px solid #e2e8f0"};
