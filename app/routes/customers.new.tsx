@@ -122,7 +122,7 @@ function CustomerMapPicker() {
         map.invalidateSize();
         const w = window as any;
         if (!gpsMarkerRef.current) {
-          gpsMarkerRef.current = w.L.circleMarker([lat,lng], {radius:9,color:"#ffffff",weight:3,fillColor:"#2563eb",fillOpacity:1}).addTo(map);
+          gpsMarkerRef.current = w.L.circleMarker([lat,lng], {radius:9,color:"#ffffff",weight:3,fillColor:"#941b81",fillOpacity:1}).addTo(map);
           gpsMarkerRef.current.bindTooltip("আপনার বর্তমান অবস্থান");
         } else gpsMarkerRef.current.setLatLng([lat,lng]);
         if ((map as any).__placePin) (map as any).__placePin(lat,lng);
@@ -219,7 +219,7 @@ export default function NewCustomerPage() {
       @media(max-width:420px){.registration-grid{grid-template-columns:1fr!important}.registration-grid .wide{grid-column:span 1}}
     `}</style>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:16}}>
-      <div><Link to="/customers" style={{color:"#2563eb",fontSize:12}}>← Client List</Link><h1 style={{fontSize:22,fontWeight:700,margin:"7px 0 3px",color:"#21465e"}}>{t("Add New Client")}</h1><div style={{fontSize:12,color:"#748196"}}>{t("Customer profile, network location and service information")}</div></div>
+      <div><Link to="/customers" style={{color:"#941b81",fontSize:12}}>← Client List</Link><h1 style={{fontSize:22,fontWeight:700,margin:"7px 0 3px",color:"#21465e"}}>{t("Add New Client")}</h1><div style={{fontSize:12,color:"#748196"}}>{t("Customer profile, network location and service information")}</div></div>
       <span style={{fontSize:11,color:"#64748b"}}>* Required fields</span>
     </div>
     <Form method="post" encType="multipart/form-data" style={{background:"#f1f2f3",borderRadius:18,padding:0}}>
