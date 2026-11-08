@@ -127,6 +127,46 @@ const [data, setData] = useState<Payload | null>(null);
     void poll(); const timer = window.setInterval(poll, 30000); return () => { active = false; window.clearInterval(timer); };
   }, []);
 
+  const [ingestRosVersion, setIngestRosVersion] = useState<"7"|"6">("7");
+  const ingestScript = ingestToken && ingestRouter ? (() => {
+    const endpoint = window.location.origin + "/api/network-ingest/" + ingestRouter;
+    if (ingestRosVersion === "7") return `:local endpoint "${endpoint}"
+:local token "${ingestToken}"
+:local d [/system clock get date]
+:local t [/system clock get time]
+:if ([:len $d] != 10) do={ :error "Unexpected date format; heartbeat not sent" }
+:local stamp ($d . "T" . $t . "+06:00")
+:local eventId ("hb-" . $d . "-" . $t)
+:local payload ("{\\"event_id\\":\\"" . $eventId . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")
+/tool fetch url=$endpoint http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes keep-result=no`;
+    return `:local endpoint "${endpoint}"
+:local token "${ingestToken}"
+:local d [/system clock get date]
+:local t [/system clock get time]
+:if ([:len $d] != 11) do={ :error "Unexpected v6 date format; heartbeat not sent" }
+:local mon [:pick $d 0 3]
+:local day [:pick $d 4 6]
+:local year [:pick $d 7 11]
+:local mm ""
+:if ($mon = "jan") do={ :set mm "01" }
+:if ($mon = "feb") do={ :set mm "02" }
+:if ($mon = "mar") do={ :set mm "03" }
+:if ($mon = "apr") do={ :set mm "04" }
+:if ($mon = "may") do={ :set mm "05" }
+:if ($mon = "jun") do={ :set mm "06" }
+:if ($mon = "jul") do={ :set mm "07" }
+:if ($mon = "aug") do={ :set mm "08" }
+:if ($mon = "sep") do={ :set mm "09" }
+:if ($mon = "oct") do={ :set mm "10" }
+:if ($mon = "nov") do={ :set mm "11" }
+:if ($mon = "dec") do={ :set mm "12" }
+:if ($mm = "") do={ :error "Unknown month; heartbeat not sent" }
+:local isoDate ($year . "-" . $mm . "-" . $day)
+:local stamp ($isoDate . "T" . $t . "+06:00")
+:local eventId ("hb-" . $isoDate . "-" . $t)
+:local payload ("{\\"event_id\\":\\"" . $eventId . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")
+/tool fetch url=$endpoint http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes keep-result=no`;
+  })() : "";
   const card: CSSProperties = { background: "#fff", border: "1px solid #e5eaf2", borderRadius: 14, padding: 16 };
   const statusColor = (s?: string) => {
     const v = (s || "unknown").toLowerCase();
@@ -197,6 +237,18 @@ const [data, setData] = useState<Payload | null>(null);
         <button onClick={()=>navigator.clipboard.writeText(ingestToken)} style={{padding:"7px 10px",border:"1px solid #d6b96d",borderRadius:7,background:"#fff"}}>{t("Copy Token")}</button>
       </div> : null}
       <p style={{fontSize:11,color:"#8792a6",marginBottom:0}}>Token D1-তে plaintext হিসেবে রাখা হয় না। Token rotate করলে আগের token সঙ্গে সঙ্গে অকার্যকর হবে।</p>
+      {ingestToken ? <div style={{marginTop:14,padding:12,border:"1px solid #dce5ef",borderRadius:9,background:"#f8fafc"}}>
+        <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",justifyContent:"space-between"}}>
+          <strong style={{fontSize:13}}>RouterOS HTTPS Push Script</strong>
+          <select aria-label="RouterOS version" value={ingestRosVersion} onChange={e=>setIngestRosVersion(e.target.value as "6"|"7")} style={{padding:8,border:"1px solid #dce4ef",borderRadius:7,background:"#fff"}}>
+            <option value="7">RouterOS v7</option><option value="6">RouterOS v6</option>
+          </select>
+        </div>
+        <p style={{fontSize:11,color:"#64748b"}}>এই script শুধু heartbeat পাঠায়। Router clock Bangladesh local time (+06:00) এবং NTP synchronized হতে হবে। Script-এ token থাকবে—শুধু trusted RouterOS admin-কে দিন।</p>
+        <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:320,overflowY:"auto",padding:10,background:"#0f172a",color:"#e2e8f0",borderRadius:8,fontSize:11}}>{ingestScript}</pre>
+        <button onClick={()=>navigator.clipboard.writeText(ingestScript)} style={{padding:"8px 12px",border:"1px solid #cbd5e1",borderRadius:7,background:"#fff",fontWeight:650}}>Copy RouterOS Script</button>
+        <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>প্রথমে RouterOS Terminal-এ manually run করে Last heartbeat যাচাই করুন। সফল হলে প্রতি ১ মিনিটে Scheduler যোগ করুন। Certificate validation বন্ধ করবেন না।</p>
+      </div> : null}
     </section>
 
     <section style={{ ...card, marginTop: 16 }}>
