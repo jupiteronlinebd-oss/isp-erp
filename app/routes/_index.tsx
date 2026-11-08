@@ -263,43 +263,17 @@ export default function DashboardPage() {
       @media(max-width:850px){.jbd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-finance-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-row{grid-template-columns:1fr 1fr}}
       @media(max-width:560px){.jbd-dashboard{padding:7px 6px 20px}.jbd-hero{min-height:88px;padding:14px;border-radius:13px}.jbd-logo{width:43px;height:43px}.jbd-hero p{font-size:11px}.jbd-kpis{gap:8px}.jbd-kpi{min-height:88px;padding:9px;gap:8px;border-radius:12px}.jbd-kpi-icon{width:37px;height:37px;flex-basis:37px;font-size:18px;border-radius:11px}.jbd-kpi-label{font-size:10px}.jbd-kpi-value{font-size:19px}.jbd-kpi-note{font-size:9px}.jbd-row{grid-template-columns:1fr;gap:10px}.jbd-panel{padding:12px;border-radius:13px}.jbd-panel h2{font-size:15px}.jbd-network-item{padding:9px}.jbd-network-count{font-size:21px}.jbd-finance-grid{gap:8px}.jbd-finance{padding:9px;gap:8px}.jbd-fin-icon{width:34px;height:34px;flex-basis:34px;font-size:16px}.jbd-fin-label{font-size:10px}.jbd-fin-value{font-size:16px}.jbd-fin-note{font-size:9px}.jbd-lower{grid-template-columns:1fr;gap:10px}.jbd-lower>.jbd-panel{min-height:190px}.jbd-bars{height:170px}}
 
-      .j-shell:has(.jbd-dashboard) .j-sidebar{display:none!important}
-      .j-shell:has(.jbd-dashboard) .j-main{width:100%;min-width:0}
-      .j-shell:has(.jbd-dashboard) .j-topbar{height:76px;padding:0 22px;gap:18px;background:linear-gradient(110deg,#071f49,#082f69);border:0}
-      .j-shell:has(.jbd-dashboard) .j-menu-toggle{display:none!important}
-      .j-shell:has(.jbd-dashboard) .j-topbar:before{content:"JupiterBD";display:flex;align-items:center;flex:0 0 245px;height:52px;padding-left:62px;background:url('/jupiter-logo.png') left center/54px 48px no-repeat;color:#fff;font-size:25px;font-weight:900;letter-spacing:-.7px}
-      .j-shell:has(.jbd-dashboard) .j-top-search-wrap{flex:1 1 360px;width:auto;max-width:520px;min-width:120px}
-      .j-shell:has(.jbd-dashboard) .j-top-search{border-radius:24px;background:#fff}
-      .j-shell:has(.jbd-dashboard) .j-top-actions{gap:12px}
-      .j-shell:has(.jbd-dashboard) .j-top-icon{width:36px;height:36px;background:#ffffff18;font-size:17px}
-      .j-shell:has(.jbd-dashboard) .j-avatar{border-radius:50%;width:42px;height:42px}
-      .j-shell:has(.jbd-dashboard){min-height:0}
-      .j-shell:has(.jbd-dashboard) .j-content{padding:12px 16px 24px;max-width:1600px;background:#edf3fa;min-height:0}
-      .jbd-bottom-nav{display:none}
-      @media(max-width:1100px){
-        .j-shell:has(.jbd-dashboard) .j-topbar{height:68px;padding:0 10px;gap:8px}
-        .j-shell:has(.jbd-dashboard) .j-topbar:before{flex:0 0 112px;height:42px;padding-left:43px;background-size:39px 38px;font-size:17px;letter-spacing:-.5px}
-        .j-shell:has(.jbd-dashboard) .j-top-search-wrap{flex:1 1 110px;width:auto;min-width:80px}
-        .j-shell:has(.jbd-dashboard) .j-top-search input{padding:8px 7px;font-size:11px}
-        .j-shell:has(.jbd-dashboard) .j-top-actions{gap:5px}
-        .j-shell:has(.jbd-dashboard) .j-language-toggle{font-size:9px;padding:6px 5px}
-        .j-shell:has(.jbd-dashboard) .j-top-icon{display:none}
-        .j-shell:has(.jbd-dashboard) .j-avatar{width:32px;height:32px;font-size:12px}
-        .j-shell:has(.jbd-dashboard) .j-content{padding:8px 6px calc(84px + env(safe-area-inset-bottom));min-height:calc(100vh - 68px)}
-        .jbd-bottom-nav{position:fixed;z-index:900;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;padding:7px 4px calc(7px + env(safe-area-inset-bottom));background:#ffffffed;border:1px solid #dbe4ee;border-radius:15px 15px 0 0;box-shadow:0 -5px 20px #17375a18;backdrop-filter:blur(12px)}
-        .jbd-bottom-nav a{display:flex;min-width:0;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#30445f;text-decoration:none;font-size:10px;font-weight:800;padding:2px 0}
-        .jbd-bottom-nav a span:first-child{font-size:20px;line-height:1.2}
-        .jbd-bottom-nav a.active{color:#0877d5}
-      }
-      /* Keep the dashboard's bottom navigation tied to the responsive app shell.
-         This avoids relying on touch/pointer media features that vary by Android browser. */
-      @media(max-width:1100px){
-        .j-shell:has(.jbd-dashboard) .j-content{padding-bottom:calc(88px + env(safe-area-inset-bottom));min-height:0}
-        .jbd-dashboard{padding-bottom:calc(88px + env(safe-area-inset-bottom))}
-        .jbd-bottom-nav{position:fixed!important;display:grid!important;visibility:visible!important;opacity:1!important;z-index:9999;left:0;right:0;bottom:0;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;padding:7px 4px calc(7px + env(safe-area-inset-bottom));background:#ffffffed;border:1px solid #dbe4ee;border-radius:15px 15px 0 0;box-shadow:0 -5px 20px #17375a18;backdrop-filter:blur(12px)}
-        .jbd-bottom-nav a{display:flex;min-width:0;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#30445f;text-decoration:none;font-size:10px;font-weight:800;padding:2px 0}
-        .jbd-bottom-nav a span:first-child{font-size:20px;line-height:1.2}
-        .jbd-bottom-nav a.active{color:#0877d5}
+      /* Preserve the ERP's existing navigation shell on the dashboard.
+         The dashboard must not hide the sidebar or replace the global top bar. */
+      .j-shell:has(.jbd-dashboard) .j-sidebar{display:flex!important}
+      .j-shell:has(.jbd-dashboard) .j-main{min-width:0;flex:1}
+      .j-shell:has(.jbd-dashboard) .j-menu-toggle{display:flex}
+      .j-shell:has(.jbd-dashboard) .j-content{min-width:0;max-width:none}
+      .jbd-bottom-nav{display:none!important}
+      @media(max-width:850px){
+        .j-shell:has(.jbd-dashboard) .j-sidebar{display:none!important}
+        .j-shell:has(.jbd-dashboard) .j-menu-toggle{display:flex!important}
+        .j-shell:has(.jbd-dashboard) .j-content{padding:8px 6px 18px}
       }
 
     `}</style>
