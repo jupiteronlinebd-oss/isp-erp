@@ -403,7 +403,7 @@ export default function EditCustomerPage() {
       <Section title="Service Information" columns={5}>
         <Input label="Customer Code" name="client_code" value={c.client_code} required/>
         <Input label="PPPoE Username" name="username" value={c.username}/>
-        <label style={field}>PPPoE Password<input name="pppoe_secret" type="text" autoComplete="off" maxLength={256} value={existingPppoeSecret} onChange={()=>{}} placeholder="PPPoE password" style={control}/></label>
+        <label style={field}>PPPoE Password<input name="pppoe_secret" type="text" autoComplete="off" maxLength={256} defaultValue={existingPppoeSecret} placeholder="PPPoE password" style={control}/></label>
         <SelectField label="Package" name="package_id" value={c.package_id}><option value="">No package</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</SelectField>\n        <label style={field}>Monthly Bill (৳)<input value={c.monthly_bill??""} readOnly style={{...control,background:"#e9eef2"}}/></label>
         <SelectField label="Client Profile" name="client_profile" value={c.client_profile}><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></SelectField>
         <SelectField label="Client Type" name="client_type" value={c.client_type}><option value="">Select Type</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></SelectField>
