@@ -1,7 +1,6 @@
 -- Branch-aware network device inventory. Existing devices remain unassigned until an admin maps them.
 ALTER TABLE erp_mikrotik_routers ADD COLUMN branch_id INTEGER REFERENCES branches(id) ON DELETE SET NULL;
 ALTER TABLE erp_mikrotik_routers ADD COLUMN pop_id INTEGER REFERENCES pops(id) ON DELETE SET NULL;
-CREATE INDEX IF NOT EXISTS idx_mikrotik_router_branch ON erp_mikrotik_routers(branch_id,pop_id,is_active);
 
 CREATE TABLE IF NOT EXISTS network_devices (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
