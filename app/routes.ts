@@ -20,6 +20,7 @@ export default [
   route("customers/:customerId/edit", "routes/customers.$customerId.edit.tsx"),
   route("customers/:customerId", "routes/customers.$customerId.tsx"),
   route("network", "routes/network.tsx"),
+  route("network/traffic-analytics", "routes/traffic-analytics.tsx"),
   route("network/ip-management", "routes/ip-management.tsx"),
   route("pop/:section", "routes/pop.$section.tsx"),
   route("branches", "routes/branches.tsx"),
