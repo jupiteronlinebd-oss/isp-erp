@@ -57,6 +57,7 @@ function Section({title,subtitle,children}:any) {
 }
 
 function CustomerMapPicker() {
+  const { t } = useUiLanguage();
   const mapElement = useRef<HTMLDivElement>(null);
   const mapRef = useRef<any>(null);
   const markerRef = useRef<any>(null);
