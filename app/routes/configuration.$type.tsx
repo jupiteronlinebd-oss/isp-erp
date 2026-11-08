@@ -23,7 +23,7 @@ export async function loader({context,params}:LoaderFunctionArgs){
  const db=(context.cloudflare.env as Env).DB;
  let items:any[]=[];
  if(type==="package"){
-   const r=await db.prepare("SELECT id AS operational_id,name,speed_mbps,price,duration_days,description,CASE WHEN is_active=1 THEN 'active' ELSE 'inactive' END AS status,created_at FROM packages ORDER BY name").all();
+   const r=await db.prepare("SELECT id AS operational_id,name,speed_mbps,price,duration_days,description,mikrotik_router_id,mikrotik_profile_name,CASE WHEN is_active=1 THEN 'active' ELSE 'inactive' END AS status,created_at FROM packages ORDER BY name").all();
    items=r.results as any[];
  }else{
    const r=await db.prepare(`
@@ -43,7 +43,9 @@ export async function loader({context,params}:LoaderFunctionArgs){
    const r=await db.prepare("SELECT sz.id,sz.name,sz.parent_id AS zone_id,z.name AS zone_name FROM config_options sz JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE sz.category='sub-zone' AND sz.status='active' ORDER BY z.name,sz.name").all();
    parents=r.results as any[];
  }
- return {type,category,items,parents};
+ const routers=type==="package"?(await db.prepare("SELECT id,name FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY name").all()).results||[]:[];
+ const profiles=type==="package"?(await db.prepare("SELECT router_id,profile_name,rate_limit FROM mikrotik_ppp_profiles ORDER BY profile_name").all()).results||[]:[];
+ return {type,category,items,parents,routers,profiles};
 }
 
 export async function action({context,params,request}:ActionFunctionArgs){
@@ -60,6 +62,13 @@ export async function action({context,params,request}:ActionFunctionArgs){
    const price=Number(form.get("price"));
    const duration=Number(form.get("duration_days")||30);
    const status=String(form.get("status")||"active");
+   const routerId=Number(form.get("mikrotik_router_id")||0);
+   const profileName=String(form.get("mikrotik_profile_name")||"").trim();
+   if(intent!=="delete"){
+    if(!Number.isSafeInteger(routerId)||routerId<1||!profileName)return Response.json({error:"Select a synced MikroTik router and PPPoE profile."},{status:400});
+    const validProfile=await db.prepare("SELECT 1 AS ok FROM mikrotik_ppp_profiles p JOIN erp_mikrotik_routers r ON r.id=p.router_id AND r.is_active=1 WHERE p.router_id=? AND p.profile_name=?").bind(routerId,profileName).first();
+    if(!validProfile)return Response.json({error:"This profile is not in the latest successful sync. Sync again before saving."},{status:400});
+   }
    if(!name||!Number.isSafeInteger(speed)||speed<1||speed>100000||!Number.isFinite(price)||price<0||price>100000000||!Number.isSafeInteger(duration)||duration<1||duration>3650||!["active","inactive"].includes(status))
      return Response.json({error:"Enter a valid name, speed, price, duration and status."},{status:400});
    try{
@@ -70,11 +79,11 @@ export async function action({context,params,request}:ActionFunctionArgs){
        await db.prepare("DELETE FROM packages WHERE id=?").bind(id).run();
      }else if(intent==="update"){
        if(!Number.isSafeInteger(id)||id<1) return Response.json({error:"Invalid package"},{status:400});
-       await db.prepare("UPDATE packages SET name=?,speed_mbps=?,price=?,duration_days=?,description=?,is_active=? WHERE id=?")
-        .bind(name,speed,price,duration,description||null,status==="active"?1:0,id).run();
+       await db.prepare("UPDATE packages SET name=?,speed_mbps=?,price=?,duration_days=?,description=?,is_active=?,mikrotik_router_id=?,mikrotik_profile_name=? WHERE id=?")
+        .bind(name,speed,price,duration,description||null,status==="active"?1:0,routerId,profileName,id).run();
      }else{
-       await db.prepare("INSERT INTO packages(name,speed_mbps,price,duration_days,description,is_active) VALUES(?,?,?,?,?,?)")
-        .bind(name,speed,price,duration,description||null,status==="active"?1:0).run();
+       await db.prepare("INSERT INTO packages(name,speed_mbps,price,duration_days,description,is_active,mikrotik_router_id,mikrotik_profile_name) VALUES(?,?,?,?,?,?,?,?)")
+        .bind(name,speed,price,duration,description||null,status==="active"?1:0,routerId,profileName).run();
      }
    }catch{return Response.json({error:"Could not save package. Check for duplicate or invalid values."},{status:409});}
    return Response.redirect(new URL("/configuration/package",request.url).toString(),303);
