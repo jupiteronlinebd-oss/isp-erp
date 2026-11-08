@@ -61,7 +61,7 @@ export async function action({context,request}:ActionFunctionArgs){
  }catch(e){return Response.json({error:"Could not save. Check unique codes, assigned POP ownership and database migration status."},{status:409});}
 }
 const input:React.CSSProperties={width:"100%",minWidth:0,padding:10,border:"1px solid #cbd5e1",borderRadius:8,background:"#fff"};
-const btn:React.CSSProperties={padding:"10px 14px",border:0,borderRadius:8,background:"#2563eb",color:"#fff",fontWeight:700,cursor:"pointer"};
+const btn:React.CSSProperties={padding:"10px 14px",border:0,borderRadius:8,background:"#941b81",color:"#fff",fontWeight:700,cursor:"pointer"};
 const td:React.CSSProperties={padding:10,borderBottom:"1px solid #e5eaf1",fontSize:12,verticalAlign:"top"};
 const th:React.CSSProperties={...td,background:"#f1f5f9",fontWeight:700};
 export default function BranchesPage(){
