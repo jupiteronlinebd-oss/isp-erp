@@ -290,6 +290,16 @@ export default function DashboardPage() {
         .jbd-bottom-nav a span:first-child{font-size:20px;line-height:1.2}
         .jbd-bottom-nav a.active{color:#0877d5}
       }
+      /* Touch-first phones may report a wide CSS viewport when browser zoom is reduced.
+         Keep the mobile navigation visible based on input capability, not width alone. */
+      @media (hover: none) and (pointer: coarse) {
+        .jbd-dashboard{padding-bottom:calc(88px + env(safe-area-inset-bottom))}
+        .j-shell:has(.jbd-dashboard) .j-content{padding-bottom:calc(96px + env(safe-area-inset-bottom));min-height:calc(100vh - 68px)}
+        .jbd-bottom-nav{position:fixed;z-index:900;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;padding:7px 4px calc(7px + env(safe-area-inset-bottom));background:#ffffffed;border:1px solid #dbe4ee;border-radius:15px 15px 0 0;box-shadow:0 -5px 20px #17375a18;backdrop-filter:blur(12px)}
+        .jbd-bottom-nav a{display:flex;min-width:0;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#30445f;text-decoration:none;font-size:10px;font-weight:800;padding:2px 0}
+        .jbd-bottom-nav a span:first-child{font-size:20px;line-height:1.2}
+        .jbd-bottom-nav a.active{color:#0877d5}
+      }
 
     `}</style>
     <header className="jbd-hero">
