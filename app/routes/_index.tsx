@@ -132,9 +132,41 @@ export default function DashboardPage() {
     ["Enabled POP Clients","—","Enablement metrics unavailable","purple","✓","/pop/list"],
     ["Disabled POP Clients","—","Enablement metrics unavailable","dark","×","/pop/list"]
   ];
-  const dashboardKey=(label:unknown)=>"dashboard.cards."+String(label).toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"")+".view";
   const allowedCards=new Set(cardPermissions as string[]);
-  const visibleCards=allowedCards.has("*")?cards:cards.filter(([label])=>allowedCards.has(dashboardKey(label)));
+  const isSuperUser=allowedCards.has("*");
+  // A dashboard widget is visible only when the staff role has a read-level
+  // permission for the underlying module. Write-only permissions do not expose data.
+  const canViewModule=(...modules:string[])=>isSuperUser||((cardPermissions as string[]).some(key=>modules.some(module=>key===module+".view"||key===module+".read"||key===module+".list"||key.startsWith(module+".")&&/\.(view|read|list|dashboard)$/.test(key))));
+  const dashboardKey=(label:unknown)=>"dashboard.cards."+String(label).toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"")+".view";
+  const cardModule:Record<string,string[]>={ "Total Client":["customers"],"Running Clients":["customers"],"Inactive Clients":["customers"],"Waiver Clients":["customers"],"New Client":["customers"],"Renewed Clients":["billing"],"Deactivated Clients":["customers"],"Left Clients":["customers"],"Billing Clients":["billing"],"Paid Clients":["billing"],"Partially Paid":["billing"],"Unpaid Clients":["billing"],"Online Devices":["network"],"Blocked Clients":["customers"],"Bill Date Expire":["billing"],"Unpaid Extension":["billing"],"Total POP":["pop"],"Total POP Clients":["pop"],"Enabled POP Clients":["pop"],"Disabled POP Clients":["pop"]};
+  const visibleCards=isSuperUser?cards:cards.filter(([label])=>allowedCards.has(dashboardKey(label))&&canViewModule(...(cardModule[String(label)]||[])));
+  const showNetwork=canViewModule("network");
+  const showSupport=canViewModule("support","tickets");
+  const showCustomers=canViewModule("customers");
+  const showBilling=canViewModule("billing","payments");
+  const financeCards=[
+    ["Monthly Bill",money(operations[8]?.total),"Active clients monthly billing","/billing/list","billing"],
+    ["Collected Bill",money(operations[9]?.total),"Payments received this month","/billing/collections","billing"],
+    ["Discount","—","Discount records","/billing/list","billing"],
+    ["Total Due",money(finance.due),"Outstanding invoices","/billing/list?payment_status=due","billing"],
+    ["Service Sales Invoice","—","Service sales","/modules/sales-service","sales"],
+    ["Product Sales Invoice","—","Product sales","/modules/sales-service","sales"],
+    ["Income","—","Income records","/modules/income","income"],
+    ["Expense","—","Expense records","/modules/expense","expense"],
+    ["Credited Amount","—","POP credit records","/pop/funding","pop"],
+    ["POP Fund","—","POP funds","/pop/funding","pop"],
+    ["POP Bill","—","POP billing","/pop/payments","pop"],
+    ["Receivable Amount","—","POP receivables","/pop/settlement","pop"],
+    ["Bandwidth Provider Bill","—","Provider billing","/modules/bandwidth-buy","bandwidth"],
+    ["Bandwidth Provider Due","—","Provider due","/modules/bandwidth-buy","bandwidth"],
+    ["Bandwidth POP Bill","—","POP bandwidth billing","/modules/bandwidth-sale","bandwidth"],
+    ["Paid Salary","—","Payroll","/modules/hr-payroll","hrm"],
+    ["SMS Balance","—","SMS service","/modules/sms","sms"],
+    ["Purchase Payable Due","—","Purchase payables","/modules/purchase","purchase"],
+    ["Purchase Paid Amount","—","Purchase payments","/modules/purchase","purchase"],
+    ["Cash On Hand","—","Daily account","/modules/daily-account","daily_account"]
+  ] as const;
+  const visibleFinanceCards=financeCards.filter(([, , , , module])=>canViewModule(module));
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString("en",{month:"short"});};
   return <div className="full-dash">
@@ -170,7 +202,7 @@ export default function DashboardPage() {
       @media(pointer:coarse) and (max-width:600px){.fd-two{grid-template-columns:1fr}.fd-ops-grid{grid-template-columns:1fr 1fr}.fd-monitor-grid{grid-template-columns:1fr 1fr}}
     `}</style>
     <header className="fd-head"><div><h1>{tr("Dashboard")}</h1><div className="fd-muted">JupiterBD · ISP Management</div></div></header>
-    <section className="fd-monitor">
+    {showNetwork&&<section className="fd-monitor">
       <div className="fd-monitor-head"><h2>{tr("Network Operations Center")}</h2><span>{tr("DEVICE SETUP READY")}</span></div>
       <div className="fd-monitor-grid">
         <Link to="/network" className="fd-monitor-card">
@@ -187,9 +219,9 @@ export default function DashboardPage() {
         </Link>
       </div>
       <div className="fd-monitor-foot">{tr("Only configured ISP devices and received router telemetry are shown here. No public website response checks are presented as ISP network ping. Live OLT/ONU monitoring requires supported device polling.")}</div>
-    </section>
+    </section>}
     <section className="fd-grid">{visibleCards.map(([label,value,note,color,icon,to])=><Link to={String(to)} className={"fd-card "+color} key={String(label)} title={tr("Open ")+tr(String(label))}><div className="fd-cardtop"><span className="fd-icon">{icon}</span><span className="fd-label">{tr(String(label))}</span></div><div className="fd-number">{typeof value==="number"?value.toLocaleString("en-BD"):value}</div><div className="fd-note">{tr(String(note))}</div></Link>)}</section>
-    <section className="fd-ops-grid">
+    {showSupport&&<section className="fd-ops-grid">
       <div className="fd-panel"><h2>{tr("Zone Wise Problem Occurrence")}</h2>{operations[10]?.length?<div className="fd-data-list">{operations[10].map((row:any)=><div key={row.name}><span>{tr(String(row.name))}</span><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">{tr("No data")}</div>}</div>
       <div className="fd-panel"><h2>{tr("Sub-Zone Wise Problem Occurrence")}</h2>{operations[11]?.length?<div className="fd-data-list">{operations[11].map((row:any)=><div key={row.name}><span>{row.name}</span><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">{tr("No data")}</div>}</div>
       <div className="fd-status-stack">
@@ -199,39 +231,18 @@ export default function DashboardPage() {
         <Link to="/modules/tasks" className="fd-mini orange"><b>⟳</b><span>{tr("Processing Task")}<strong>—</strong><small>{tr("Task data not available")}</small></span></Link>
       </div>
       <div className="fd-panel"><h2>{tr("Monthly Problem Occurrence")}</h2>{operations[13]?.length?<div className="fd-data-list">{operations[13].map((row:any)=><div key={row.name}><span>{row.name}</span><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">{tr("No data")}</div>}</div>
-    </section>
+    </section>}
     <div className="fd-two">
-      <section className="fd-panel"><h2>{tr("Most Problem Solver (Quantity)")}</h2>{operations[12]?.length?<div className="fd-solver-chart">{operations[12].map((row:any)=><div className="fd-solver-row" key={row.name}><span>{row.name}</span><div><i style={{width:(Number(row.total)/Math.max(1,...operations[12].map((item:any)=>Number(item.total)))*100)+"%"}}/></div><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">{tr("No data")}</div>}</section>
-      <section className="fd-panel"><h2>{tr("Monthly New Client")}</h2><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">{tr("No monthly customer data.")}</div>}</section>
+      {showSupport&&<section className="fd-panel"><h2>{tr("Most Problem Solver (Quantity)")}</h2>{operations[12]?.length?<div className="fd-solver-chart">{operations[12].map((row:any)=><div className="fd-solver-row" key={row.name}><span>{row.name}</span><div><i style={{width:(Number(row.total)/Math.max(1,...operations[12].map((item:any)=>Number(item.total)))*100)+"%"}}/></div><strong>{row.total}</strong></div>)}</div>:<div className="fd-empty">{tr("No data")}</div>}</section>}
+      {showCustomers&&<section className="fd-panel"><h2>{tr("Monthly New Client")}</h2><div className="fd-chart">{monthly.map((m:any)=><div className="fd-barwrap" key={m.month}><span className="fd-barval">{m.total}</span><div className="fd-bar" style={{height:(Number(m.total)/maxMonth*78)+"%"}}/><span className="fd-month">{fmtMonth(m.month)}</span></div>)}</div>{!monthly.length&&<div className="fd-empty">{tr("No monthly customer data.")}</div>}</section>}
     </div>
     <div className="fd-two">
-      <section className="fd-panel"><h2>{tr("Company Performance (Active Client)")}</h2><div className="fd-active-chart"><div style={{height:"100%"}}><span>{Number(stats.activeCustomers||0)}</span><i style={{height:Math.max(3,Math.min(100,Number(stats.activeCustomers||0)/Math.max(1,Number(stats.customers||1))*100))+"%"}}></i><small>{tr("Current")}</small></div></div></section>
-      <section className="fd-panel"><h2>{tr("Top 20 Unpaid Client")}</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>{tr("User Name")}</th><th>{tr("Mobile")}</th><th>{tr("Bill Amount")}</th><th>{tr("Due Amount")}</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td><Link to={"/customers/"+c.id}>{c.name}</Link></td><td>{c.phone||"—"}</td><td>{money(c.bill)}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">{tr("No unpaid invoice records.")}</div>}</div></section>
+      {showCustomers&&<section className="fd-panel"><h2>{tr("Company Performance (Active Client)")}</h2><div className="fd-active-chart"><div style={{height:"100%"}}><span>{Number(stats.activeCustomers||0)}</span><i style={{height:Math.max(3,Math.min(100,Number(stats.activeCustomers||0)/Math.max(1,Number(stats.customers||1))*100))+"%"}}></i><small>{tr("Current")}</small></div></div></section>}
+      {showBilling&&<section className="fd-panel"><h2>{tr("Top 20 Unpaid Client")}</h2><div className="fd-tablewrap"><table className="fd-table"><thead><tr><th>{tr("User Name")}</th><th>{tr("Mobile")}</th><th>{tr("Bill Amount")}</th><th>{tr("Due Amount")}</th></tr></thead><tbody>{unpaid.map((c:any)=><tr key={c.id}><td><Link to={"/customers/"+c.id}>{c.name}</Link></td><td>{c.phone||"—"}</td><td>{money(c.bill)}</td><td>{money(c.due)}</td></tr>)}</tbody></table>{!unpaid.length&&<div className="fd-empty">{tr("No unpaid invoice records.")}</div>}</div></section>}
     </div>
-    <h2 className="fd-section-title">{tr("Monthly Account Summary")}</h2>
+    {visibleFinanceCards.length>0&&<><h2 className="fd-section-title">{tr("Monthly Account Summary")}</h2>
     <section className="fd-finance">
-      {[
-        ["Monthly Bill",money(operations[8]?.total),"Active clients monthly billing","/billing/list"],
-        ["Collected Bill",money(operations[9]?.total),"Payments received this month","/billing/collections"],
-        ["Discount","—","Discount records","/billing/list"],
-        ["Total Due",money(finance.due),"Outstanding invoices","/billing/list?payment_status=due"],
-        ["Service Sales Invoice","—","Service sales","/modules/sales-service"],
-        ["Product Sales Invoice","—","Product sales","/modules/sales-service"],
-        ["Income","—","Income records","/modules/income"],
-        ["Expense","—","Expense records","/modules/expense"],
-        ["Credited Amount","—","POP credit records","/pop/funding"],
-        ["POP Fund","—","POP funds","/pop/funding"],
-        ["POP Bill","—","POP billing","/pop/payments"],
-        ["Receivable Amount","—","POP receivables","/pop/settlement"],
-        ["Bandwidth Provider Bill","—","Provider billing","/modules/bandwidth-buy"],
-        ["Bandwidth Provider Due","—","Provider due","/modules/bandwidth-buy"],
-        ["Bandwidth POP Bill","—","POP bandwidth billing","/modules/bandwidth-sale"],
-        ["Paid Salary","—","Payroll","/modules/hr-payroll"],
-        ["SMS Balance","—","SMS service","/modules/sms"],
-        ["Purchase Payable Due","—","Purchase payables","/modules/purchase"],
-        ["Purchase Paid Amount","—","Purchase payments","/modules/purchase"],
-        ["Cash On Hand","—","Daily account","/modules/daily-account"]
-      ].map(([label,value,note,to])=><Link to={String(to)} className="fd-fin" key={String(label)}><small>{label}</small><strong>{value}</strong><em>{note} · Open</em></Link>)}
-    </section>
+      {visibleFinanceCards.map(([label,value,note,to])=><Link to={to} className="fd-fin" key={label}><small>{label}</small><strong>{value}</strong><em>{note} · Open</em></Link>)}
+    </section></>}
   </div>;
 }
