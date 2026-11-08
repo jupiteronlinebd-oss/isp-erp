@@ -201,15 +201,30 @@ const [data, setData] = useState<Payload | null>(null);
       );
     });
     lines.push(
+      ':local gateway ""',
+      ':do { :local routeId [:pick [/ip route find dst-address="0.0.0.0/0" active=yes] 0]; :set gateway [/ip route get $routeId gateway] } on-error={}',
+      ':local gwReceived 0',
+      ':if ($gateway != "") do={ :set gwReceived [/ping address=$gateway count=3] }',
+      ':local gwState "down"',
+      ':if ($gwReceived > 0) do={ :set gwState "up" }',
+      ':local gwLoss ((3 - $gwReceived) * 100 / 3)',
+      ':local gwPing ("{\\"event_id\\":\\"pg-gateway-" . $eventBase . "\\",\\"event_type\\":\\"ping_sample\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"target_key\\":\\"gateway\\",\\"target_address\\":\\"" . $gateway . "\\",\\"status\\":\\"" . $gwState . "\\",\\"packet_loss\\":" . $gwLoss . "}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$gwPing check-certificate=yes output=none',
+      ':local gwEvent ("{\\"event_id\\":\\"gw-" . $eventBase . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"default-gateway\\",\\"link_type\\":\\"gateway\\",\\"status\\":\\"" . $gwState . "\\"}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$gwEvent check-certificate=yes output=none'
+    );
+    lines.push(
       ':local ifIndex 0',
       ':foreach iface in=[/interface find] do={',
       ':set ifIndex ($ifIndex + 1)',
+      ':if ($ifIndex <= 50) do={',
       ':local ifName [/interface get $iface name]',
       ':local ifRunning [/interface get $iface running]',
       ':local ifState "down"',
       ':if ($ifRunning = true) do={ :set ifState "up" }',
       ':local ifPayload ("{\\"event_id\\":\\"if-" . $eventBase . "-" . $ifIndex . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $ifName . "\\",\\"link_type\\":\\"interface\\",\\"status\\":\\"" . $ifState . "\\"}")',
       '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$ifPayload check-certificate=yes output=none',
+      '}',
       '}'
     );
     return lines.join("\n");
