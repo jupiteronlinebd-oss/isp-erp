@@ -232,11 +232,6 @@ export default function DashboardPage() {
     "Service Sales Invoice":"৳ ১২,০০০","Product Sales Invoice":"৳ ৮,০০০","Income":"৳ ২,৩২,০০০","Expense":"৳ ১,৪৫,০০০"
   };
   const financeValue = (label:string,value:string) => demoFinance ? (demoFinanceValues[label] || value) : value;
-  const demoAlerts = [
-    {time:"আজ ০৪:১৫ PM",device:"OLT-01 (ZTE)",type:"Link Down"},
-    {time:"আজ ০২:৪৮ PM",device:"MikroTik-03",type:"Ping Loss"},
-    {time:"আজ ১২:২০ PM",device:"OLT-03 (Huawei)",type:"Port Down"}
-  ];
   const demoActivities = [
     {subject:"নতুন গ্রাহক যোগ করা হয়েছে",customer_name:"Customer Code: C-20456",status:"আজ ০৪:১০ PM"},
     {subject:"বিল পরিশোধ হয়েছে",customer_name:"Customer: Rahim (C-19876)",status:"আজ ০৩:৫২ PM"},
