@@ -168,11 +168,20 @@ export default function DashboardPage() {
         .fd-finance{gap:10px}
         .fd-monitor{margin-bottom:14px}
       }
-      @media (pointer:coarse) and (min-width:700px) and (max-width:1100px) and (min-height:901px){
-        .fd-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
-        .fd-ops-grid>.fd-status-stack{grid-column:auto;grid-template-columns:1fr;grid-template-rows:repeat(4,1fr)}
+      @media (pointer:coarse) and (min-width:700px) and (max-width:1100px){
+        /* Phones/tablets using desktop-width layout: prioritize readable touch cards. */
+        .fd-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+        .fd-card{min-height:92px;padding:12px 12px 25px}
+        .fd-icon{width:36px;height:36px;font-size:19px}
+        .fd-label{font-size:14px;line-height:1.3}
+        .fd-number{font-size:26px;margin-left:45px}
+        .fd-note{font-size:11px;padding:5px 10px 5px 13px}
+        .fd-ops-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+        .fd-ops-grid>.fd-status-stack{grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none}
         .fd-two{grid-template-columns:1fr 1fr}
-        .fd-finance{grid-template-columns:repeat(3,minmax(0,1fr))}
+        .fd-finance{grid-template-columns:repeat(2,minmax(0,1fr))}
+        .fd-panel{padding:16px}
+        .fd-panel h2{font-size:17px}
       }
       @media (pointer:coarse) and (max-height:900px) and (max-width:1100px){
         .fd-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
