@@ -138,7 +138,7 @@ const [data, setData] = useState<Payload | null>(null);
 :local stamp ($d . "T" . $t . "+06:00")
 :local eventId ("hb-" . $d . "-" . $t)
 :local payload ("{\\"event_id\\":\\"" . $eventId . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")
-/tool fetch url=$endpoint http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes keep-result=no`;
+/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes output=none`;
     return `:local endpoint "${endpoint}"
 :local token "${ingestToken}"
 :local d [/system clock get date]
@@ -165,7 +165,7 @@ const [data, setData] = useState<Payload | null>(null);
 :local stamp ($isoDate . "T" . $t . "+06:00")
 :local eventId ("hb-" . $isoDate . "-" . $t)
 :local payload ("{\\"event_id\\":\\"" . $eventId . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")
-/tool fetch url=$endpoint http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes keep-result=no`;
+/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes output=none`;
   })() : "";
   const card: CSSProperties = { background: "#fff", border: "1px solid #e5eaf2", borderRadius: 14, padding: 16 };
   const statusColor = (s?: string) => {
