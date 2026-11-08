@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { decryptPppoeSecret, encryptPppoeSecret } from "../lib/pppoe-secret.server";
 import { encryptNid } from "../lib/nid-encryption.server";
 import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
-import { Form, Link, redirect, useActionData, useFetcher, useLoaderData } from "react-router";
+import { Form, Link, redirect, useActionData, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
 const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","server_name","protocol_type","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","billing_start_month","reference_by","connected_by","assigned_to","affiliate_id"] as const;
@@ -21,8 +21,16 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   ]);
   if (!customer) throw new Response("Customer not found", { status: 404 });
   const session = await getStaffSession(context.cloudflare.env as AuthEnv, request);
+  let existingPppoeSecret = "";
+  if (session && customer.pppoe_secret_ciphertext) {
+    try {
+      existingPppoeSecret = await decryptPppoeSecret(customer.pppoe_secret_ciphertext, (context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string }).PPPOE_ENCRYPTION_KEY);
+      await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+        .bind(session.staffId, "customer.secret.view", "customers", "customer", String(id), JSON.stringify({ access: "edit_form_load", role: session.role })).run();
+    } catch { existingPppoeSecret = ""; }
+  }
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", canRevealSecret: !!session };
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -322,10 +330,10 @@ function Input({label,name,value,type="text",required=false,placeholder="",multi
     : <input style={control} name={name} type={type} defaultValue={value??""} required={required} placeholder={placeholder}/>}
   </label>;
 }
-function Section({title,children}:any) {
+function Section({title,children,columns=3}:any) {
   return <section style={{gridColumn:"1/-1",border:"1px solid #e2e8f0",borderRadius:10,overflow:"hidden",marginBottom:4}}>
     <h2 style={{margin:0,padding:"11px 14px",background:"#21465e",color:"#fff",fontSize:14}}>{title}</h2>
-    <div className="edit-grid" style={{padding:14,display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:12}}>{children}</div>
+    <div className="edit-grid" style={{padding:14,display:"grid",gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`,gap:12}}>{children}</div>
   </section>;
 }
 function SelectField({label,name,value,children}:any) {
@@ -333,7 +341,7 @@ function SelectField({label,name,value,children}:any) {
 }
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
-  const {customer:c,packages,boxes,zones,subZones,selectedZoneId,selectedSubZoneId,canRevealSecret}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,zones,subZones,selectedZoneId,selectedSubZoneId,existingPppoeSecret}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
@@ -345,7 +353,6 @@ export default function EditCustomerPage() {
     <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>← Back to Profile</Link>
     <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1>
     <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>New Customer-এর মতো Personal, Contact, Network ও Service Information এখানে সম্পাদনা করা যাবে। Balance, payment history ও invoice amount এই ফর্মে পরিবর্তন করা যাবে না।</p>
-    {canRevealSecret && <section style={{background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:9,padding:12,marginBottom:14}}><secretFetcher.Form method="post"><input type="hidden" name="intent" value="reveal-secret"/><button type="submit" disabled={secretFetcher.state!=="idle"} style={{padding:"9px 14px",border:0,borderRadius:7,background:"#12344a",color:"#fff",fontWeight:700,cursor:"pointer"}}>{secretFetcher.state!=="idle"?"Loading...":"Show PPPoE Password"}</button></secretFetcher.Form>{secretFetcher.data?.revealedSecret && <div style={{marginTop:10,padding:"12px 14px",background:"#ecfdf5",border:"1px solid #86efac",borderRadius:8,fontSize:16,fontWeight:700,fontFamily:"monospace",overflowWrap:"anywhere",color:"#14532d"}}>{secretFetcher.data.revealedSecret}</div>}{secretFetcher.data?.error && <p role="alert" style={{color:"#b91c1c",fontSize:12,marginTop:8}}>{secretFetcher.data.error}</p>}</section>}
     <Form method="post" encType="multipart/form-data" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:14,display:"grid",gap:12}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
       <Section title="Personal Information">
@@ -393,11 +400,11 @@ export default function EditCustomerPage() {
         <Input label="Vendor" name="vendor" value={c.vendor}/>
         <Input label="Purchase Date" name="purchase_date" value={c.purchase_date} type="date"/>
       </Section>
-      <Section title="Service Information">
+      <Section title="Service Information" columns={5}>
         <Input label="Customer Code" name="client_code" value={c.client_code} required/>
         <Input label="PPPoE Username" name="username" value={c.username}/>
-        <PppoeSecretField/>
-        <SelectField label="Package" name="package_id" value={c.package_id}><option value="">No package</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</SelectField>
+        <label style={field}>PPPoE Password<input name="pppoe_secret" type="text" autoComplete="off" maxLength={256} value={existingPppoeSecret} onChange={()=>{}} placeholder="PPPoE password" style={control}/></label>
+        <SelectField label="Package" name="package_id" value={c.package_id}><option value="">No package</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</SelectField>\n        <label style={field}>Monthly Bill (৳)<input value={c.monthly_bill??""} readOnly style={{...control,background:"#e9eef2"}}/></label>
         <SelectField label="Client Profile" name="client_profile" value={c.client_profile}><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></SelectField>
         <SelectField label="Client Type" name="client_type" value={c.client_type}><option value="">Select Type</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></SelectField>
         <SelectField label="Customer Status" name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
