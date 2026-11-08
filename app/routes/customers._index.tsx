@@ -62,7 +62,7 @@ const { data, search, status, page, total, totalPages, stats } =
         .customer-muted { color:#64748b; font-size:13px; }
         .customer-btn {
           display:inline-block; padding:11px 17px;
-          background:#2563eb; color:white; border-radius:8px;
+          background:#941b81; color:white; border-radius:8px;
           font-weight:600; font-size:14px;
         }
         .customer-card {
@@ -83,7 +83,7 @@ const { data, search, status, page, total, totalPages, stats } =
           border-radius:8px; padding:11px 20px;
           cursor:pointer;
         }
-        .customer-table-wrap { overflow-x:auto; width:100%; } .customer-mobile-list{display:none}.customer-mobile-item{border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-top:10px;background:#fff}.customer-mobile-head{display:flex;justify-content:space-between;gap:10px;margin-bottom:8px}.customer-mobile-code{font-weight:800;color:#1e3a5f;font-size:14px}.customer-mobile-name{font-weight:700;color:#1d4ed8;font-size:14px}.customer-mobile-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:10px}.customer-mobile-grid small{display:block;color:#64748b;font-size:11px;margin-bottom:3px}.customer-mobile-grid strong{font-size:12px;overflow-wrap:anywhere}.customer-mobile-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px;padding-top:10px;border-top:1px solid #edf1f5}.customer-mobile-actions a{color:#1d4ed8;font-size:12px;font-weight:700}
+        .customer-table-wrap { overflow-x:auto; width:100%; } .customer-mobile-list{display:none}.customer-mobile-item{border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-top:10px;background:#fff}.customer-mobile-head{display:flex;justify-content:space-between;gap:10px;margin-bottom:8px}.customer-mobile-code{font-weight:800;color:#1e3a5f;font-size:14px}.customer-mobile-name{font-weight:700;color:#941b81;font-size:14px}.customer-mobile-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:10px}.customer-mobile-grid small{display:block;color:#64748b;font-size:11px;margin-bottom:3px}.customer-mobile-grid strong{font-size:12px;overflow-wrap:anywhere}.customer-mobile-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px;padding-top:10px;border-top:1px solid #edf1f5}.customer-mobile-actions a{color:#941b81;font-size:12px;font-weight:700}
         .customer-table {
           width:100%; border-collapse:collapse;
           min-width:750px; font-size:13px;
@@ -116,8 +116,8 @@ const { data, search, status, page, total, totalPages, stats } =
           border-radius:7px; font-size:13px;
         }
         .customer-pages a.current {
-          background:#2563eb; color:white;
-          border-color:#2563eb;
+          background:#941b81; color:white;
+          border-color:#941b81;
         }
         .customer-pages a.disabled {
           opacity:.4; pointer-events:none;
@@ -204,7 +204,7 @@ const { data, search, status, page, total, totalPages, stats } =
                   <tr key={customer.id}>
                     <td style={{fontWeight:700,color:"#1e3a5f"}}>{customer.client_code || "—"}</td>
                     <td>{customer.username || "—"}<div className="customer-muted">Internal ID: #{customer.id}</div></td>
-                    <td><Link to={`/customers/${customer.id}`} style={{color:"#1d4ed8",fontWeight:700}}>{customer.name}</Link><div className="customer-muted">{customer.email || "No email"}</div></td>
+                    <td><Link to={`/customers/${customer.id}`} style={{color:"#941b81",fontWeight:700}}>{customer.name}</Link><div className="customer-muted">{customer.email || "No email"}</div></td>
                     <td>{customer.mobile_number || customer.phone || "—"}</td>
                     <td>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || "Not assigned"}</td>
                     <td>
