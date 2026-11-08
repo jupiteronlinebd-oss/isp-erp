@@ -40,7 +40,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-shell{min-height:100vh;display:flex;background:#f3f6fa}
           .j-sidebar{width:205px;background:#fff;color:#173047;display:flex;flex-direction:column;flex-shrink:0;min-height:100vh;position:sticky;top:0;height:100vh}
           .j-brand{height:76px;min-height:76px;padding:9px 12px;display:flex;align-items:center;gap:10px;background:linear-gradient(120deg,#64105f,#941b81 58%,#00aeef);border-bottom:1px solid #ffffff30}
-          .j-brand-logo{width:58px;height:58px;object-fit:contain;object-position:center;border-radius:12px;background:#fff;padding:3px;flex-shrink:0}
+          .j-brand-logo{width:58px;height:58px;object-fit:contain;object-position:center;border-radius:0;background:transparent;padding:0;flex-shrink:0;filter:drop-shadow(0 1px 2px #32102f55)}
           .j-brand-name{font-size:14px;font-weight:800;letter-spacing:0;color:#fff}.j-brand-sub{font-size:11px;color:#d0deea;letter-spacing:0;margin-top:2px}
           .j-nav{padding:8px 5px;overflow:auto;flex:1}.j-nav-group{margin-bottom:12px}.j-nav-label{font-size:11px;font-weight:700;letter-spacing:1px;color:#788693;padding:9px 10px 6px}
           .j-nav a{display:flex;align-items:center;gap:10px;padding:10px;border-radius:4px;color:#173047;margin:1px 0;font-size:13px;font-weight:600;transition:.18s}
