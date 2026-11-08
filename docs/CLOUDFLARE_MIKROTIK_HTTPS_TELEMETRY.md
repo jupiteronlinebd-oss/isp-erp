@@ -108,6 +108,9 @@ Send the same Bearer token in the Authorization header. Use a unique `event_id` 
 ## Security and capability limits
 
 - The token is displayed once and only its SHA-256 hash is stored in D1. Rotating it invalidates the previous token.
+- The ingest endpoint allows at most 120 authenticated requests per router in each fixed 60-second window. Normal 30-second heartbeats are comfortably below this limit. A `429` response means the router should retry on its next scheduled run.
+- The telemetry status endpoint requires an authenticated staff session with `network.view`; token generation and rotation require `network.manage`.
+- If a token is exposed, immediately use **Generate / Rotate Router Token** for that router in the ERP. This replaces the stored hash, so the old token stops working. Update the RouterOS script with the new token privately; never send it through chat or screenshots.
 - Do not paste tokens into tickets, chat, screenshots or public repositories.
 - Use HTTPS with certificate validation enabled. Never set `check-certificate=no`.
 - Do not place customer passwords, PPPoE secrets or payment information in telemetry payloads.
