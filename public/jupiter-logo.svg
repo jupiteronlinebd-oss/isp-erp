@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" role="img" aria-labelledby="title desc">
+<title id="title">Jupiter Online Services</title><desc id="desc">Jupiter logo with cyan network waves, purple plug circle, Jupiter wordmark and Online Services tagline.</desc>
+<g fill="none" stroke="#079bd3" stroke-width="30" stroke-linecap="square">
+<path d="M585 55 A320 320 0 0 1 905 375"/><path d="M585 125 A250 250 0 0 1 835 375"/><path d="M585 195 A180 180 0 0 1 765 375"/>
+</g>
+<circle cx="585" cy="365" r="112" fill="#8d278f"/>
+<g transform="translate(585 365)">
+<path d="M-35 -75h70v20h14v91l-12 28v42h-44v-42l-12-28v-91h14z" fill="#079bd3" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
+<path d="M-23 -63v54m12-54v54m12-54v54m12-54v54m12-54v54" stroke="#fff" stroke-width="5"/>
+<path d="M-46 54h92v88h-92z" fill="#079bd3" stroke="#fff" stroke-width="8"/>
+<path d="M-26 148h52v18h-52z" fill="#079bd3"/>
+</g>
+<text x="600" y="635" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="190" font-weight="700" letter-spacing="2" fill="#8d278f">JUPITER</text>
+<rect x="85" y="660" width="1030" height="112" rx="24" fill="#079bd3"/>
+<text x="600" y="742" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="76" font-weight="500" letter-spacing="10" fill="#fff">ONLINE SERVICES</text>
+<text x="600" y="842" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="48" font-weight="700" letter-spacing="3" fill="#8d278f">YOUR DIGITAL DREAM</text>
+</svg>
