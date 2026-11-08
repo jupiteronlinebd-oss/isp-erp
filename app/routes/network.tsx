@@ -191,7 +191,7 @@ const [data, setData] = useState<Payload | null>(null);
       lines.push(
         `:local addr${n} "${target.address}"`,
         ...(target.resolve ? [`:do { :set addr${n} [:resolve "${target.address}"] } on-error={ :set addr${n} "" }`] : []),
-        `:local pingResult${n} {}`,
+        `:local pingResult${n} [:toarray ""]`,
         `:if ($addr${n} != "") do={ :set pingResult${n} [/ping address=$addr${n} count=3 as-value] }`,
         `:local received${n} 0`,
         `:local totalNs${n} 0`,
@@ -220,7 +220,7 @@ const [data, setData] = useState<Payload | null>(null);
       ':local wanEvent ("{\\"event_id\\":\\"wan-" . $eventBase . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $wanIf . "\\",\\"link_type\\":\\"wan\\",\\"status\\":\\"" . $wanState . "\\"}")',
       '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$wanEvent check-certificate=yes output=none',
       '}',
-      ':local gwResult {}',
+      ':local gwResult [:toarray ""]',
       ':if ($gateway != "") do={ :set gwResult [/ping address=$gateway count=3 as-value] }',
       ':local gwReceived 0',
       ':local gwTotalNs 0',
