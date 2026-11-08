@@ -255,7 +255,9 @@ export default function DashboardPage() {
   const latestTraffic=trafficSamples.length?trafficSamples[trafficSamples.length-1]:null;
   const pingTargets=[["gateway","Gateway"],["google","Google"],["facebook","Facebook"],["youtube","YouTube"],["whatsapp","WhatsApp"],["imo","IMO"],["cloudflare","Cloudflare"]] as const;
   const pingSamples=(liveTelemetry?.pingSamples||[]);
-  const latestPings=pingTargets.map(([key,label])=>({key,label,sample:pingSamples.filter((p:any)=>String(p.target_key).toLowerCase()===key).sort((a:any,b:any)=>String(b.received_at||b.source_timestamp||"").localeCompare(String(a.received_at||a.source_timestamp||"")))[0]||null}));
+  const latestPings=pingTargets.map(([key,label])=>({key,label,sample:pingSamples.filter((p:any)=>String(p.target_key).toLowerCase()===key).sort((a:any,b:any)=>String(b.source_timestamp||"").localeCompare(String(a.source_timestamp||""))||Number(b.id||0)-Number(a.id||0))[0]||null}));
+  const pingIsStale=(sample:any)=>!sample?.source_timestamp||Date.now()-Date.parse(sample.source_timestamp)>180000;
+  const pingLatencyLabel=(value:any)=>value==null?"—":Number(value)===0?"<1 ms":Number(value)<1?Number(value).toFixed(2)+" ms":Number(value).toFixed(1)+" ms";
 
   const trafficMax=Math.max(1,...trafficSamples.map((sample:any)=>Math.max(Number(sample.rx_bps||0),Number(sample.tx_bps||0))));
   const formatRate=(bps:number)=>bps>=1e9?(bps/1e9).toFixed(2)+" Gbps":bps>=1e6?(bps/1e6).toFixed(2)+" Mbps":bps>=1e3?(bps/1e3).toFixed(1)+" Kbps":Math.round(bps)+" bps";
@@ -341,9 +343,9 @@ export default function DashboardPage() {
           {latestPings.map(({key,label,sample}:any)=><div className="jbd-network-item" key={key}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6}}>
               <strong className="jbd-network-title">{label}</strong>
-              <span className={sample?.status==="online"?"jbd-network-meta":"jbd-network-meta offline"}>{sample?(String(sample.status).toUpperCase()):"NO DATA"}</span>
+              <span className={sample&&!pingIsStale(sample)&&sample.status==="online"?"jbd-network-meta":"jbd-network-meta offline"}>{!sample?"NO DATA":pingIsStale(sample)?"STALE":String(sample.status).toUpperCase()}</span>
             </div>
-            <div className="jbd-network-count" style={{fontSize:20}}>{sample?.latency_ms!=null?Number(sample.latency_ms).toFixed(1)+" ms":"—"}</div>
+            <div className="jbd-network-count" style={{fontSize:20}}>{pingLatencyLabel(sample?.latency_ms)}</div>
             <div className="jbd-network-meta offline" style={{color:"#64748b"}}>Packet loss: {sample?.packet_loss!=null?Number(sample.packet_loss).toFixed(0)+"%":"—"}</div>
             {sample?.target_address&&<div className="jbd-network-meta" style={{color:"#64748b",marginTop:3}}>{sample.target_address}</div>}
           </div>)}
