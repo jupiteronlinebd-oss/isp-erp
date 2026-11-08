@@ -693,4 +693,5 @@ export const bn = {
   "Open navigation menu": "নেভিগেশন মেনু খুলুন",
   "Close navigation menu": "নেভিগেশন মেনু বন্ধ করুন",
   "Logout": "লগআউট",
+  "Client List": "ক্লায়েন্ট তালিকা",
 } as const;
