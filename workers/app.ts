@@ -212,25 +212,35 @@ async function handleNetworkIngestCredentials(request:Request,env:Env,staffId:nu
 async function handleNetworkIngestRouters(request:Request,env:Env,staffId:number):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
-  const name=typeof body?.name==="string"?body.name.trim().slice(0,80):"";
-  if(!name)return Response.json({success:false,error:"Router name is required."},{status:400});
-  const result=await env.DB.prepare("INSERT INTO network_ingest_routers (name,created_by) VALUES (?,?)").bind(name,staffId).run();
-  return Response.json({success:true,router:{id:result.meta.last_row_id,name,is_active:1,last_seen_at:null}},{headers:{"Cache-Control":"no-store"}});
+  const mikrotikRouterId=Number(body?.mikrotik_router_id||0)||null;
+  let name=typeof body?.name==="string"?body.name.trim().slice(0,80):"";
+  if(mikrotikRouterId!==null){
+    if(!Number.isSafeInteger(mikrotikRouterId)||mikrotikRouterId<1)return Response.json({success:false,error:"Invalid MikroTik inventory router."},{status:400});
+    const inventory=await env.DB.prepare("SELECT id,name FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(mikrotikRouterId).first<{id:number;name:string}>();
+    if(!inventory)return Response.json({success:false,error:"Active MikroTik inventory router not found."},{status:404});
+    name=inventory.name;
+    const existing=await env.DB.prepare("SELECT id,name,is_active,last_seen_at FROM network_ingest_routers WHERE mikrotik_router_id=?").bind(mikrotikRouterId).first<any>();
+    if(existing)return Response.json({success:true,already_registered:true,router:existing},{headers:{"Cache-Control":"no-store"}});
+  }
+  if(!name)return Response.json({success:false,error:"Router name or an existing MikroTik inventory router is required."},{status:400});
+  const result=await env.DB.prepare("INSERT INTO network_ingest_routers (name,mikrotik_router_id,created_by) VALUES (?,?,?)").bind(name,mikrotikRouterId,staffId).run();
+  return Response.json({success:true,router:{id:result.meta.last_row_id,name,is_active:1,last_seen_at:null,mikrotik_router_id:mikrotikRouterId}},{headers:{"Cache-Control":"no-store"}});
 }
 
 async function handleNetworkIngestStatus(request:Request,env:Env):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
-  const [routers,devices,mappings,traffic,telemetry,pings,links,linkEvents]=await Promise.all([
-    env.DB.prepare("SELECT r.id,r.name,r.is_active,COALESCE(c.last_seen_at,r.last_seen_at) AS last_seen_at FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.name").all<any>(),
+  const [routers,devices,mappings,traffic,telemetry,pings,links,linkEvents,erpRouters]=await Promise.all([
+    env.DB.prepare("SELECT r.id,r.name,r.is_active,r.mikrotik_router_id,COALESCE(c.last_seen_at,r.last_seen_at) AS last_seen_at FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.name").all<any>(),
     env.DB.prepare("SELECT id,name,type,ip_address,status FROM network_devices ORDER BY type,name").all<any>(),
     env.DB.prepare("SELECT router_id,device_id FROM network_ingest_device_map ORDER BY router_id,device_id").all<any>(),
     env.DB.prepare("SELECT t.id,t.router_id,r.name AS router_name,t.interface_name,t.rx_bps,t.tx_bps,t.source_timestamp FROM network_traffic_samples t JOIN network_ingest_routers r ON r.id=t.router_id WHERE t.received_at>=datetime('now','-24 hours') ORDER BY t.source_timestamp DESC LIMIT 240").all<any>(),
     env.DB.prepare("SELECT t.*,r.name AS router_name FROM network_router_telemetry t JOIN network_ingest_routers r ON r.id=t.router_id ORDER BY t.received_at DESC").all<any>(),
     env.DB.prepare("SELECT p.*,r.name AS router_name FROM network_router_ping_samples p JOIN network_ingest_routers r ON r.id=p.router_id WHERE p.id IN (SELECT MAX(id) FROM network_router_ping_samples GROUP BY router_id,target_key) ORDER BY p.router_id,p.target_key").all<any>(),
     env.DB.prepare("SELECT s.*,r.name AS router_name FROM network_router_link_state s JOIN network_ingest_routers r ON r.id=s.router_id ORDER BY r.name,s.interface_name").all<any>(),
-    env.DB.prepare("SELECT e.*,r.name AS router_name FROM network_router_link_events e JOIN network_ingest_routers r ON r.id=e.router_id ORDER BY e.source_timestamp DESC LIMIT 100").all<any>()
+    env.DB.prepare("SELECT e.*,r.name AS router_name FROM network_router_link_events e JOIN network_ingest_routers r ON r.id=e.router_id ORDER BY e.source_timestamp DESC LIMIT 100").all<any>(),
+    env.DB.prepare("SELECT id,name,host,port,routeros_version,board_name,last_test_status FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY name").all<any>()
   ]);
-  return Response.json({success:true,routers:routers.results||[],devices:devices.results||[],mappings:mappings.results||[],trafficSamples:traffic.results||[],telemetry:telemetry.results||[],pingSamples:pings.results||[],linkStates:links.results||[],linkEvents:linkEvents.results||[]},{headers:{"Cache-Control":"no-store"}});
+  return Response.json({success:true,routers:routers.results||[],devices:devices.results||[],mappings:mappings.results||[],trafficSamples:traffic.results||[],telemetry:telemetry.results||[],pingSamples:pings.results||[],linkStates:links.results||[],linkEvents:linkEvents.results||[],erpRouters:erpRouters.results||[]},{headers:{"Cache-Control":"no-store"}});
 }
 
 async function handleNetworkIngest(request:Request,env:Env,routerId:number):Promise<Response>{
