@@ -41,7 +41,7 @@ export default function CustomerRequestsPage() {
  const requestTypes=[["new_connection","New Connection"],["change_package","Change Package"],["relocation","Relocation"],["disconnection","Disconnection"],["other","Other"]] as const;
  const statusLabel=(value:string)=>t(value.replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase()));
  return <div style={{maxWidth:1100,margin:"0 auto"}}>
-  <Link to="/customers" style={{color:"#2563eb"}}>{t("← Client List")}</Link><h1>{t("New Request")}</h1>
+  <Link to="/customers" style={{color:"#941b81"}}>{t("← Client List")}</Link><h1>{t("New Request")}</h1>
   <p style={{color:"#64748b"}}>{t("Record a request for a new connection, package change, relocation or disconnection.")}</p>
   <section style={{background:"#fff",padding:18,border:"1px solid #e2e8f0",borderRadius:12,marginBottom:18}}>
    {result?.error&&<p role="alert" style={{color:"#b91c1c"}}>{t(result.error)}</p>}
@@ -53,7 +53,7 @@ export default function CustomerRequestsPage() {
     <label>{t("Package")}<select name="requested_package_id" style={field}><option value="">{t("Not selected")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
     <label>{t("Address")}<input name="address" maxLength={500} style={field}/></label>
     <label style={{gridColumn:"1/-1"}}>{t("Notes")}<textarea name="notes" maxLength={2000} style={field}/></label>
-    <button type="submit" style={{padding:"11px 18px",background:"#2563eb",color:"#fff",border:0,borderRadius:8,fontWeight:700}}>{t("Save Request")}</button>
+    <button type="submit" style={{padding:"11px 18px",background:"#941b81",color:"#fff",border:0,borderRadius:8,fontWeight:700}}>{t("Save Request")}</button>
    </Form>
   </section>
   <section style={{background:"#fff",padding:18,border:"1px solid #e2e8f0",borderRadius:12,overflowX:"auto"}}>
