@@ -133,6 +133,53 @@ async function handleClientLocationUpdate(request:Request,env:Env):Promise<Respo
   return Response.json({success:true,message:"Location updated after PPPoE verification.",verified_pppoe:true},{headers:{"Cache-Control":"no-store"}});
 }
 
+
+const PUBLIC_SERVICE_PROBES = [
+  { id:"google", name:"Google", url:"https://www.google.com/generate_204" },
+  { id:"youtube", name:"YouTube", url:"https://www.youtube.com/generate_204" },
+  { id:"facebook", name:"Facebook", url:"https://www.facebook.com/" },
+  { id:"cloudflare", name:"Cloudflare", url:"https://www.cloudflare.com/cdn-cgi/trace" },
+  { id:"whatsapp", name:"WhatsApp", url:"https://www.whatsapp.com/" },
+  { id:"imo", name:"imo", url:"https://imo.im/" }
+] as const;
+
+async function probePublicService(target: typeof PUBLIC_SERVICE_PROBES[number]): Promise<Record<string, unknown>> {
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(target.url, {
+      method: "GET",
+      redirect: "follow",
+      signal: controller.signal,
+      headers: { "Range": "bytes=0-0", "Cache-Control": "no-cache", "Pragma": "no-cache" },
+      cf: { cacheTtl: 0, cacheEverything: false }
+    } as RequestInit & { cf: Record<string, unknown> });
+    const latency = Date.now() - started;
+    try { await response.body?.cancel(); } catch {}
+    const status = response.status;
+    return {
+      id: target.id, name: target.name, online: status >= 200 && status < 500,
+      status: status >= 500 ? "degraded" : status >= 200 && status < 500 ? "online" : "offline",
+      http_status: status, latency_ms: latency, checked_at: new Date().toISOString()
+    };
+  } catch {
+    return {
+      id: target.id, name: target.name, online: false, status: "offline",
+      http_status: null, latency_ms: null, checked_at: new Date().toISOString()
+    };
+  } finally { clearTimeout(timer); }
+}
+
+async function handlePublicServiceMonitoring(request: Request): Promise<Response> {
+  if (request.method !== "GET") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
+  const checkedAt = new Date().toISOString();
+  const services = await Promise.all(PUBLIC_SERVICE_PROBES.map(probePublicService));
+  return Response.json({ success: true, source: "cloudflare-worker-http", checked_at: checkedAt, services }, {
+    headers: { "Cache-Control": "no-store" }
+  });
+}
+
 async function routerPing(host:string,port:number,username:string,password:string,timeoutSeconds:number,target:string):Promise<{online:boolean;latency_ms:number|null;packet_loss:number|null;sent:number;received:number;raw:string}>{
   const socket=connect({hostname:host,port},{secureTransport:"on",allowHalfOpen:false});let timer:ReturnType<typeof setTimeout>|undefined;
   try{
@@ -385,6 +432,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path.startsWith("/modules/staff") || path.startsWith("/modules/hr-payroll")) return "hrm.view";
   if (path === "/api/client-portal/credentials") return "customers.portal.manage";
   if (path === "/api/network-ingest/status") return "network.view";
+  if (path === "/api/public-service-monitoring") return "network.view";
   if (path === "/api/network-ingest/credentials") return "network.manage";
   if (path === "/api/mikrotik/ppp-profiles" || path === "/api/mikrotik/routers" || path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.view" : "network.manage";
   if (path === "/payments/approvals" || path === "/api/payments/approvals") return "payments.approve";
@@ -520,6 +568,7 @@ export default {
 
     if (path === "/api/network-ingest/routers") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.manage"))return securityHeaders(Response.json({success:false,error:"Network management permission required."},{status:403})); return securityHeaders(await handleNetworkIngestRouters(request,env,staffSession.staffId)); }
     if (path === "/api/network-ingest/status") return securityHeaders(await handleNetworkIngestStatus(request,env));
+    if (path === "/api/public-service-monitoring") return securityHeaders(await handlePublicServiceMonitoring(request));
     if (path === "/api/network-ingest/credentials") {
       const staffSession=await getStaffSession(env as AuthEnv,request);
       if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
