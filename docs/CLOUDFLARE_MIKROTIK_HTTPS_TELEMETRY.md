@@ -122,3 +122,25 @@ The Worker accepts authenticated `traffic_sample` events and stores deduplicated
 - This endpoint does not run a MikroTik API listener, SNMP trap listener, NetFlow/IPFIX UDP collector, or RADIUS server on Cloudflare Workers.
 - Router-originated HTTPS telemetry works through CGNAT. Direct API polling of a private router does not.
 - Accurate per-customer usage and session accounting still require a compatible accounting source. RADIUS is a separate service/protocol and is not created by this HTTPS heartbeat integration.
+
+## RouterOS v7 aggregate traffic sampler (JOS-R5)
+
+For the JOS-R5 RouterOS v7.24.x router, the repository includes a ready-to-configure script:
+
+`scripts/mikrotik/jupiterbd-aggregate-traffic-routeros7.rsc`
+
+It sends one authenticated `traffic_sample` every 30 seconds using `/interface monitor-traffic aggregate once`. This is **router-wide aggregate RX/TX**, not a WAN-only measurement. It does not change routing, firewall, queues, PPPoE, or subscriber configuration.
+
+1. Download the `.rsc` file from the repository after this change is merged.
+2. In Winbox, open **System → Scripts → Add New**. Set the name to `jupiterbd-aggregate-traffic` and policy to `ftp, read, test`.
+3. Paste the downloaded file contents into the script's **Source** field. Replace `<WORKER_HTTPS_ORIGIN>`, `<ROUTER_ID>`, and `<ONE_TIME_TOKEN>` privately. Use the same Worker origin, router ID, and token already used by the working heartbeat script. Do not paste the token into chat or screenshots.
+4. Run the script manually once. Confirm the dashboard receives a sample and shows RX/TX for interface `aggregate`.
+5. Only after the manual test succeeds, schedule it every 30 seconds:
+
+```routeros
+/system scheduler add name=jupiterbd-traffic-sampler interval=30s start-time=startup on-event="/system script run jupiterbd-aggregate-traffic" policy=ftp,read,test
+```
+
+If you import the file under a different script name, use that exact name in the scheduler. Keep the existing heartbeat scheduler enabled; the traffic sampler supplements it and does not replace it. Keep `check-certificate=yes`.
+
+**Important:** aggregate counters can include traffic across multiple router interfaces and may count forwarded traffic at more than one interface. If you need WAN-only Internet throughput, replace aggregate monitoring with the actual WAN interface name after confirming it with `/interface print`. Per-subscriber usage still requires PPP/RADIUS accounting; this aggregate graph is not per-client accounting.
