@@ -179,13 +179,16 @@ const [data, setData] = useState<Payload | null>(null);
       ':local hb ("{\\"event_id\\":\\"hb-" . $eventBase . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")',
       '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$hb check-certificate=yes output=none'
     ];
+    // Resolve service hostnames on the MikroTik itself. Fixed anycast/CDN IPs
+    // can route to a distant or non-ICMP-responsive edge; DNS resolution keeps
+    // each probe aligned with the endpoint the router is actually using.
     const pingTargets = [
-      { key: "google", address: "8.8.8.8" },
-      { key: "facebook", address: "157.240.1.35" },
-      { key: "youtube", address: "142.250.72.14" },
-      { key: "cloudflare", address: "1.1.1.1" },
+      { key: "google", address: "google.com", resolve: true },
+      { key: "facebook", address: "facebook.com", resolve: true },
+      { key: "youtube", address: "youtube.com", resolve: true },
       { key: "whatsapp", address: "whatsapp.com", resolve: true },
-      { key: "imo", address: "imo.im", resolve: true }
+      { key: "imo", address: "imo.im", resolve: true },
+      { key: "cloudflare", address: "cloudflare.com", resolve: true }
     ];
     pingTargets.forEach((target, index) => {
       const n = index + 1;
