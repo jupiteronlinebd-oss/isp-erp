@@ -243,7 +243,7 @@ export default function ConfigurationPage(){
  </div>
 }
 const input:React.CSSProperties={width:"100%",padding:"10px 11px",border:"1px solid #cbd5e1",borderRadius:8,minWidth:0};
-const button:React.CSSProperties={padding:"10px 14px",border:0,borderRadius:8,background:"#2563eb",color:"#fff",fontWeight:700,cursor:"pointer"};
+const button:React.CSSProperties={padding:"10px 14px",border:0,borderRadius:8,background:"#941b81",color:"#fff",fontWeight:700,cursor:"pointer"};
 const danger:React.CSSProperties={...button,background:"#b91c1c"};
 const th:React.CSSProperties={textAlign:"left",padding:10,background:"#f1f5f9",fontSize:12};
 const td:React.CSSProperties={padding:10,borderBottom:"1px solid #e2e8f0",fontSize:13,verticalAlign:"top"};
