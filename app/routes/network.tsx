@@ -56,6 +56,7 @@ const [data, setData] = useState<Payload | null>(null);
   const [ingestData, setIngestData] = useState<any>(null);
   const [ingestRouter, setIngestRouter] = useState("");
   const [ingestRouterName, setIngestRouterName] = useState("");
+  const [ingestExistingRouter, setIngestExistingRouter] = useState("");
   const [ingestDevices, setIngestDevices] = useState<number[]>([]);
   const [ingestToken, setIngestToken] = useState("");
   const [ingestBusy, setIngestBusy] = useState(false);
@@ -79,13 +80,13 @@ const [data, setData] = useState<Payload | null>(null);
   }, []);
 
   const addIngestRouter = async () => {
-    if (!ingestRouterName.trim()) { setIngestMessage("Router-এর নাম লিখুন।"); return; }
+    if (!ingestRouterName.trim() && !ingestExistingRouter) { setIngestMessage("আগের MikroTik নির্বাচন করুন অথবা নতুন Router-এর নাম লিখুন।"); return; }
     setIngestBusy(true); setIngestMessage("");
     try {
-      const r = await fetch("/api/network-ingest/routers", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ name: ingestRouterName.trim() }) });
+      const r = await fetch("/api/network-ingest/routers", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ name: ingestRouterName.trim(), mikrotik_router_id: ingestExistingRouter ? Number(ingestExistingRouter) : null }) });
       const j = await r.json();
       if (!r.ok || !j.success) throw new Error(j.error || "Router যোগ করা যায়নি।");
-      setIngestRouterName(""); setIngestRouter(String(j.router.id)); setIngestDevices([]);
+      setIngestRouterName(""); setIngestExistingRouter(""); setIngestRouter(String(j.router.id)); setIngestDevices([]);
       const refresh = await fetch("/api/network-ingest/status", { cache: "no-store" });
       const data = await refresh.json(); if (data.success) setIngestData(data);
       setIngestMessage("CGNAT-friendly telemetry router যোগ হয়েছে। এখন Token তৈরি করুন।");
@@ -278,10 +279,15 @@ const [data, setData] = useState<Payload | null>(null);
     <section style={{ ...card, marginTop: 16 }}>
       <h2 style={{fontSize:18,margin:"0 0 5px"}}>{t("Cloudflare HTTPS Telemetry Setup")}</h2>
       <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>CGNAT/Private IP friendly: Router নিজে HTTPS দিয়ে Cloudflare-এ heartbeat ও device status পাঠাবে। কোনো inbound UDP বা public router port দরকার নেই।</p>
-      <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
-        <input value={ingestRouterName} onChange={e=>setIngestRouterName(e.target.value)} placeholder="Router name (e.g. Core-MT-01)" style={{flex:"1 1 220px",minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8}}/>
-        <button disabled={ingestBusy||!ingestRouterName.trim()} onClick={addIngestRouter} style={{padding:"10px 14px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff",fontWeight:650}}>{t("Add CGNAT Router")}</button>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:8,marginBottom:12}}>
+        <select value={ingestExistingRouter} onChange={e=>setIngestExistingRouter(e.target.value)} style={{minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>
+          <option value="">আগের MikroTik inventory থেকে নির্বাচন (optional)</option>
+          {(ingestData?.erpRouters||[]).map((r:any)=><option key={r.id} value={r.id}>{r.name} · {r.host}:{r.port}</option>)}
+        </select>
+        <input value={ingestRouterName} onChange={e=>setIngestRouterName(e.target.value)} placeholder="নতুন Router হলে নাম লিখুন" style={{minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8}}/>
+        <button disabled={ingestBusy||(!ingestRouterName.trim()&&!ingestExistingRouter)} onClick={addIngestRouter} style={{padding:"10px 14px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff",fontWeight:650}}>{t("Add CGNAT Router")}</button>
       </div>
+      <p style={{fontSize:11,color:"#78869d",marginTop:-4}}>আগে MikroTik Servers-এ Router যোগ করা থাকলে সেটি নির্বাচন করুন—নতুন duplicate inventory record তৈরি হবে না।</p>
       <label style={{fontSize:12,fontWeight:650}}>MikroTik Router
         <select value={ingestRouter} onChange={e=>{const id=e.target.value;setIngestRouter(id);setIngestDevices((ingestData?.mappings||[]).filter((m:any)=>String(m.router_id)===id).map((m:any)=>Number(m.device_id)));}} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
           <option value="">Router নির্বাচন করুন</option>
