@@ -385,13 +385,13 @@ const [data, setData] = useState<Payload | null>(null);
         </div>)}
       </div> : <p style={{fontSize:12,color:"#8792a6"}}>এখনো ping sample নেই। Script চালালে Google, Facebook, YouTube, WhatsApp, IMO ও Cloudflare-এর ICMP reachability দেখা যাবে।</p>}
       <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Ping Telemetry Sample History / Raw Data</h3>
-      <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>প্রতিটি রেকর্ডের Router, Router source time, ERP received time এবং unique Event ID যাচাই করুন। Raw payload-এ Bearer token রাখা হয় না।</p>
+      <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>প্রতিটি রেকর্ডের Router, Router source time, ERP received time এবং unique Event ID যাচাই করুন। LEGACY FIXED-IP চিহ্নিত রেকর্ড পুরোনো স্থির IP পরীক্ষার ফল; এগুলো সংরক্ষিত থাকবে, কিন্তু বর্তমান DNS-resolved live target-এর ফল হিসেবে ধরবেন না। Raw payload-এ Bearer token রাখা হয় না।</p>
       {(ingestData?.pingHistory||[]).length ? <div style={{overflowX:"auto",border:"1px solid #e5eaf2",borderRadius:9}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:900}}>
           <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router Name","Target","Result","Latency","Source Timestamp","Received Time","Event ID","Raw Data"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2",whiteSpace:"nowrap"}}>{h}</th>)}</tr></thead>
           <tbody>{(ingestData.pingHistory||[]).map((p:any)=><tr key={p.router_id+"-"+p.event_id}>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700}}>{p.router_name}</td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.target_label}<div style={{color:"#94a3b8"}}>{p.target_address||"—"}</div></td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.target_label}{["8.8.8.8","157.240.1.35","142.250.72.14","1.1.1.1"].includes(String(p.target_address||"")) ? <div style={{display:"inline-block",marginLeft:5,padding:"2px 5px",borderRadius:5,background:"#fff4df",color:"#9a6700",fontSize:9,fontWeight:700}}>LEGACY FIXED-IP</div> : null}<div style={{color:"#94a3b8"}}>{p.target_address||"—"}</div></td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",color:p.status==="online"?"#15966b":"#dc5656",fontWeight:700}}>{String(p.status||"").toUpperCase()}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.latency_ms==null?"—":Number(p.latency_ms).toFixed(2)+" ms"} · {p.packet_loss==null?"—":Number(p.packet_loss).toFixed(0)+"% loss"}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.source_timestamp||"—"}</td>
