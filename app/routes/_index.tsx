@@ -203,9 +203,15 @@ export default function DashboardPage() {
   const visibleFinanceCards=financeCards.filter(([, , , , module])=>canViewModule(module));
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString(lang==="bn"?"bn-BD":"en",{month:"short"});};
+  // Six compact KPI cards use only values already loaded from the database.
+  // Keep the billing totals permission-scoped by the loader above.
   const primaryCards = [
-    cards[0], cards[1], cards[2],
-    ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "purple", "৳", "/billing/list?payment_status=due"]
+    cards[0],
+    cards[1],
+    cards[2],
+    ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "purple", "৳", "/billing/list?payment_status=due"],
+    ["Total Due", money(finance?.due || 0), "Outstanding invoice balance", "dark", "▤", "/billing/list?payment_status=due"],
+    ["Collected Bill", money(operations[9]?.total || 0), "Payments received this month", "teal", "✓", "/billing/collections"]
   ];
   const financePreview = visibleFinanceCards.slice(0, 8);
   // Demo fallback is strictly presentation-only: the moment real device,
@@ -242,10 +248,16 @@ export default function DashboardPage() {
       .jbd-hero:before{content:"";position:absolute;z-index:-1;right:0;top:0;width:58%;height:100%;opacity:.42;background:radial-gradient(circle at 70% 60%,#14b8ff 0 2px,transparent 3px),repeating-radial-gradient(ellipse at 70% 110%,transparent 0 24px,#56c7ff55 25px 26px,transparent 27px 48px)}
       .jbd-hero:after{content:"";position:absolute;z-index:-1;right:5%;bottom:-75px;width:220px;height:180px;border:1px solid #63caff66;border-radius:50%;box-shadow:0 0 0 20px #ffffff08,0 0 0 45px #ffffff08}
       .jbd-hero-brand{display:flex;align-items:center;gap:14px}.jbd-logo{width:56px;height:56px;object-fit:contain;background:#fff;border-radius:12px;padding:4px}.jbd-hero h1{font-size:clamp(23px,3vw,32px);font-weight:900;line-height:1.1;margin:0;color:#fff}.jbd-hero p{font-size:13px;margin:5px 0 0;color:#dbeeff}
-      .jbd-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:12px}
-      .jbd-kpi{display:flex;align-items:center;gap:12px;min-width:0;min-height:102px;padding:13px;border:1px solid #dce5ef;border-radius:15px;background:linear-gradient(145deg,#fff,#f7faff);box-shadow:0 4px 12px #14365a12;text-decoration:none;color:inherit}
-      .jbd-kpi-icon{width:48px;height:48px;flex:0 0 48px;display:grid;place-items:center;border-radius:14px;color:#fff;font-size:23px;font-weight:900;background:linear-gradient(145deg,#35a9f6,#0873d0)}
-      .jbd-kpi:nth-child(2) .jbd-kpi-icon{background:linear-gradient(145deg,#28c78b,#07965f)}.jbd-kpi:nth-child(3) .jbd-kpi-icon{background:linear-gradient(145deg,#ff7777,#e53d49)}.jbd-kpi:nth-child(4) .jbd-kpi-icon{background:linear-gradient(145deg,#a45cf2,#7134c8)}
+      .jbd-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-bottom:12px}
+      .jbd-kpi{display:flex;align-items:center;gap:12px;min-width:0;min-height:96px;padding:13px;border:1px solid #dce5ef;border-radius:13px;background:linear-gradient(135deg,#087ee8,#0759c7);box-shadow:0 5px 14px #14365a18;text-decoration:none;color:#fff;transition:transform .16s ease,box-shadow .16s ease}
+      .jbd-kpi:hover{transform:translateY(-2px);box-shadow:0 9px 20px #14365a25}
+      .jbd-kpi:nth-child(2){background:linear-gradient(135deg,#20b879,#07845a)}
+      .jbd-kpi:nth-child(3){background:linear-gradient(135deg,#8555e8,#6035bd)}
+      .jbd-kpi:nth-child(4){background:linear-gradient(135deg,#ff9b22,#ed6b08)}
+      .jbd-kpi:nth-child(5){background:linear-gradient(135deg,#0d9eaf,#08758c)}
+      .jbd-kpi:nth-child(6){background:linear-gradient(135deg,#ed4b83,#cf285e)}
+      .jbd-kpi-icon{width:45px;height:45px;flex:0 0 45px;display:grid;place-items:center;border-radius:13px;color:#fff;font-size:22px;font-weight:900;background:#ffffff24}
+      .jbd-kpi-label{color:#fff!important}.jbd-kpi-value{color:#fff!important}.jbd-kpi-note{color:#e8f4ff!important}
       .jbd-kpi>span:last-child{display:flex;flex:1;min-width:0;flex-direction:column;align-items:flex-start;gap:2px}.jbd-kpi-label{display:block;width:100%;font-size:12px;font-weight:800;color:#53677f;line-height:1.35;white-space:normal}.jbd-kpi-value{display:block;width:100%;font-size:clamp(20px,2.4vw,27px);font-weight:950;line-height:1.2;margin-top:4px;color:#0c2445;white-space:nowrap}.jbd-kpi-note{display:block;width:100%;font-size:10px;color:#73859a;margin-top:2px;line-height:1.35}
       .jbd-row{display:grid;grid-template-columns:1.15fr .85fr;gap:12px;margin-bottom:12px}
       .jbd-panel{min-width:0;background:linear-gradient(145deg,#fff,#fbfdff);border:1px solid #dce5ef;border-radius:16px;padding:14px;box-shadow:0 4px 14px #14365a10}
@@ -260,7 +272,7 @@ export default function DashboardPage() {
       .jbd-finance:nth-child(2) .jbd-fin-icon{background:#e2f8ee;color:#139a62}.jbd-finance:nth-child(3) .jbd-fin-icon{background:#fff0ef;color:#e44b52}.jbd-finance:nth-child(4) .jbd-fin-icon{background:#f2eaff;color:#8748cf}.jbd-finance:nth-child(5) .jbd-fin-icon{background:#fff3df;color:#df8b10}.jbd-finance:nth-child(6) .jbd-fin-icon{background:#e5f2ff;color:#0877d5}.jbd-finance:nth-child(7) .jbd-fin-icon{background:#e0f8f7;color:#0d9b9b}.jbd-finance:nth-child(8) .jbd-fin-icon{background:#edf2f8;color:#5c7189}
       .jbd-finance>span:last-child{display:flex;flex:1;min-width:0;flex-direction:column;align-items:flex-start;gap:2px}.jbd-fin-label{display:block;width:100%;font-size:12px;font-weight:800;color:#53677f;line-height:1.35;white-space:normal}.jbd-fin-value{display:block;width:100%;font-size:19px;font-weight:950;color:#102b4e;margin-top:2px}.jbd-fin-note{display:block;width:100%;font-size:10px;color:#78899b;line-height:1.35}
       .jbd-lower{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.jbd-lower>.jbd-panel{min-height:220px}.jbd-table{width:100%;border-collapse:collapse;font-size:11px}.jbd-table th{background:#eaf2fc;color:#18385f;text-align:left;padding:9px 7px}.jbd-table td{border-bottom:1px solid #e6edf5;padding:9px 7px;color:#4d627b}.jbd-status{display:inline-block;padding:4px 8px;border-radius:20px;background:#ffebed;color:#c93442;font-weight:800}.jbd-empty{padding:20px 8px;text-align:center;color:#8999a9;font-size:12px}.jbd-activity{display:flex;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px solid #e7edf5}.jbd-activity-icon{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:#e8f3ff;color:#0877d5;font-size:17px}.jbd-activity-main{flex:1;min-width:0}.jbd-activity-title{font-size:12px;font-weight:800;color:#203b5c}.jbd-activity-sub{font-size:10px;color:#8291a3;margin-top:3px}
-      @media(max-width:850px){.jbd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-finance-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-row{grid-template-columns:1fr 1fr}}
+      @media(max-width:1100px){.jbd-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}\n      @media(max-width:850px){.jbd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-finance-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-row{grid-template-columns:1fr 1fr}}
       @media(max-width:560px){.jbd-dashboard{padding:7px 6px 20px}.jbd-hero{min-height:88px;padding:14px;border-radius:13px}.jbd-logo{width:43px;height:43px}.jbd-hero p{font-size:11px}.jbd-kpis{gap:8px}.jbd-kpi{min-height:88px;padding:9px;gap:8px;border-radius:12px}.jbd-kpi-icon{width:37px;height:37px;flex-basis:37px;font-size:18px;border-radius:11px}.jbd-kpi-label{font-size:10px}.jbd-kpi-value{font-size:19px}.jbd-kpi-note{font-size:9px}.jbd-row{grid-template-columns:1fr;gap:10px}.jbd-panel{padding:12px;border-radius:13px}.jbd-panel h2{font-size:15px}.jbd-network-item{padding:9px}.jbd-network-count{font-size:21px}.jbd-finance-grid{gap:8px}.jbd-finance{padding:9px;gap:8px}.jbd-fin-icon{width:34px;height:34px;flex-basis:34px;font-size:16px}.jbd-fin-label{font-size:10px}.jbd-fin-value{font-size:16px}.jbd-fin-note{font-size:9px}.jbd-lower{grid-template-columns:1fr;gap:10px}.jbd-lower>.jbd-panel{min-height:190px}.jbd-bars{height:170px}}
 
       /* Preserve the ERP's existing navigation shell on the dashboard.
