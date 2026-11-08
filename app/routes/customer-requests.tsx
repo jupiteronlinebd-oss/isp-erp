@@ -34,7 +34,7 @@ export async function action({context,request}:ActionFunctionArgs) {
  return redirect("/customers/requests");
 }
 export default function CustomerRequestsPage() {
- const { t, language } = useUiLanguage();
+ const { t } = useUiLanguage();
  const {requests,packages}=useLoaderData<typeof loader>();
  const result=useActionData<typeof action>();
  const field={width:"100%",padding:10,border:"1px solid #cbd5e1",borderRadius:8,boxSizing:"border-box" as const};
