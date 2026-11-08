@@ -282,6 +282,39 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
   return Response.json({success:true,accepted:true},{headers:{"Cache-Control":"no-store"}});
 }
 
+
+async function fetchRouterPppProfiles(env:Env,routerId:number):Promise<Record<string,string>[]>{
+ const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
+ const router=await env.DB.prepare("SELECT host,port,username,password_ciphertext,timeout_seconds FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
+ if(!router)throw new Error("MikroTik router is unavailable or inactive.");
+ const password=await decryptRouterPassword(String(router.password_ciphertext),secret);
+ const socket=connect({hostname:String(router.host),port:Number(router.port)},{secureTransport:"on",allowHalfOpen:false});
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ try{
+  const task=async()=>{
+   const reader=new RouterSentenceReader(socket.readable.getReader());
+   const writer=socket.writable.getWriter();
+   await routerCommand(writer,reader,["/login","=name="+String(router.username),"=password="+password]);
+   return await routerCommand(writer,reader,["/ppp/profile/print"]);
+  };
+  return await Promise.race([task(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("MikroTik profile sync timed out.")),Math.max(5,Math.min(30,Number(router.timeout_seconds)||10))*1000);})]);
+ }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
+}
+async function handleMikrotikPppProfiles(request:Request,env:Env):Promise<Response>{
+ const form=await request.formData();
+ const routerId=Number(form.get("router_id")||0);
+ if(!Number.isSafeInteger(routerId)||routerId<1)return Response.json({success:false,error:"Valid router is required."},{status:400});
+ try{
+  const rows=await fetchRouterPppProfiles(env,routerId);
+  const profiles=rows.filter(r=>String(r.name||"").trim()).map(r=>({name:String(r.name).trim(),rate_limit:String(r["rate-limit"]||""),local_address:String(r["local-address"]||""),remote_address:String(r["remote-address"]||"")}));
+  await env.DB.prepare("DELETE FROM mikrotik_ppp_profiles WHERE router_id=?").bind(routerId).run();
+  for(const p of profiles)await env.DB.prepare("INSERT INTO mikrotik_ppp_profiles(router_id,profile_name,rate_limit,local_address,remote_address,last_synced_at) VALUES(?,?,?,?,?,datetime('now'))").bind(routerId,p.name,p.rate_limit||null,p.local_address||null,p.remote_address||null).run();
+  return Response.json({success:true,count:profiles.length,profiles:profiles.map(p=>({name:p.name,rate_limit:p.rate_limit}))},{headers:{"Cache-Control":"no-store"}});
+ }catch(e){
+  return Response.json({success:false,error:e instanceof Error?e.message:"Profile sync failed."},{status:502});
+ }
+}
+
 async function handleMikrotikRouters(request:Request,env:Env):Promise<Response>{
   const db=env.DB;
   if(request.method==="GET"){const rows=await db.prepare("SELECT id,name,host,port,username,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,is_active FROM erp_mikrotik_routers ORDER BY name").all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
@@ -327,6 +360,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path.startsWith("/modules/staff") || path.startsWith("/modules/hr-payroll")) return "hrm.view";
   if (path === "/api/client-portal/credentials") return "customers.portal.manage";
   if (path === "/api/network-ingest/credentials") return "network.manage";
+  if (path === "/api/mikrotik/ppp-profiles") return "network.manage";
   if (path === "/payments/approvals" || path === "/api/payments/approvals") return "payments.approve";
   if (path === "/payments/transfers") return "payments.view";
   if (path === "/finance-controls") return "dashboard.view";
@@ -467,6 +501,7 @@ export default {
       return securityHeaders(await handleNetworkIngestCredentials(request,env,staffSession.staffId));
     }
     if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
+    if (path === "/api/mikrotik/ppp-profiles") return securityHeaders(await handleMikrotikPppProfiles(request, env));
     if (path === "/api/mikrotik/routers") return securityHeaders(await handleMikrotikRouters(request, env));
     if (path === "/api/network-monitoring") return securityHeaders(await handleNetworkMonitoring(request, env));
 
