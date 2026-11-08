@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
+import { useUiLanguage } from "../lib/use-ui-language";
 
 type Payment = {id:number;invoice_id:number;customer_id:number;amount:number;payment_method:string;transaction_id:string|null;reference:string|null;payment_date:string;received_by:number|null;customer_name:string|null;invoice_number:string|null};
 type Transfer = {id:number;request_number:string;from_account:string;to_account:string;amount:number;currency:string;reference:string|null;reason:string;requested_by:number;created_at:string};
 type ApiResult<T> = {success:boolean;data?:T;error?:string;message?:string};
 
 export default function PaymentApprovalsPage(){
+ const {t}=useUiLanguage();
  const [payments,setPayments]=useState<Payment[]>([]);
  const [transfers,setTransfers]=useState<Transfer[]>([]);
  const [loading,setLoading]=useState(true);
