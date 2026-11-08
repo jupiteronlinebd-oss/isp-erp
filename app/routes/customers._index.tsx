@@ -122,6 +122,32 @@ const { data, search, status, page, total, totalPages, stats } =
         .customer-pages a.disabled {
           opacity:.4; pointer-events:none;
         }
+
+        /* JupiterBD customer workspace — calm brand palette */
+        .customers-page{--jb-purple:#941b81;--jb-purple-dark:#64105f;--jb-cyan:#079ed0;--jb-ink:#30243a;--jb-muted:#716779;--jb-line:#e7e0eb;--jb-soft:#f7f5f8;color:var(--jb-ink)}
+        .customers-page .customer-header h1{font-size:24px;font-weight:800;color:var(--jb-purple-dark);letter-spacing:-.3px}
+        .customers-page .customer-muted{color:var(--jb-muted)}
+        .customers-page .customer-btn{background:var(--jb-purple);border-radius:9px;box-shadow:0 3px 10px #64105f1a}
+        .customers-page .customer-btn:hover{background:var(--jb-purple-dark)}
+        .customers-page .customer-card{border:1px solid var(--jb-line);border-radius:14px;padding:18px;background:#fff;box-shadow:0 4px 16px #32102f08}
+        .customers-page .customer-search input,.customers-page .customer-search select{border:1px solid #ddd4e3;border-radius:9px;background:#fff;color:var(--jb-ink);min-height:42px}
+        .customers-page .customer-search input:focus,.customers-page .customer-search select:focus{outline:2px solid #079ed033;border-color:var(--jb-cyan)}
+        .customers-page .customer-search button{background:var(--jb-purple);border-radius:9px;font-weight:700}
+        .customers-page .customer-table{min-width:980px;border-collapse:separate;border-spacing:0;font-size:12.5px}
+        .customers-page .customer-table th{background:#f5f0f6;color:#5d3158;padding:13px 11px;font-weight:750;border-bottom:1px solid var(--jb-line);white-space:nowrap}
+        .customers-page .customer-table th:first-child{border-radius:8px 0 0 0}
+        .customers-page .customer-table th:last-child{border-radius:0 8px 0 0}
+        .customers-page .customer-table td{padding:13px 11px;border-bottom:1px solid #f0ebf2;color:#392f40;vertical-align:middle}
+        .customers-page .customer-table tr:hover td{background:#fbf8fc}
+        .customers-page .customer-table td a{color:var(--jb-purple)!important}
+        .customers-page .customer-status{background:#f1edf3;color:#65566b;border:1px solid #e7e0eb;font-weight:650}
+        .customers-page .customer-status.active{background:#e8f8f6;color:#087e70;border-color:#c9eee8}
+        .customers-page .customer-pages a{border:1px solid var(--jb-line);border-radius:8px;color:var(--jb-purple);font-weight:650}
+        .customers-page .customer-pages a.current{background:var(--jb-purple);border-color:var(--jb-purple);color:#fff}
+        .customers-page .customer-mobile-item{border-color:var(--jb-line);border-radius:12px;box-shadow:0 3px 12px #32102f08}
+        .customers-page .customer-mobile-name{color:var(--jb-purple)!important}
+        @media(max-width:600px){.customers-page .customer-card{padding:13px}.customers-page .customer-header h1{font-size:21px}}
+
         @media(max-width:600px) {
           .customer-card { padding:13px; }
           .customer-header h1 { font-size:21px; }
@@ -146,9 +172,9 @@ const { data, search, status, page, total, totalPages, stats } =
       </div>
 
       <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginBottom:14}}>
-        <div style={{background:"#16a6c7",color:"white",padding:12,borderRadius:8}}><small>{t("Running Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.active.toLocaleString("en-BD")}</div></div>
-        <div style={{background:"#20a99f",color:"white",padding:12,borderRadius:8}}><small>{t("Clients With Due")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.due.toLocaleString("en-BD")}</div></div>
-        <div style={{background:"#8061ce",color:"white",padding:12,borderRadius:8}}><small>{t("New This Month")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.newThisMonth.toLocaleString("en-BD")}</div></div>
+        <div style={{background:"#e8f8fc",color:"#075b78",padding:12,borderRadius:10,border:"1px solid #ccecf5"}}><small>{t("Running Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.active.toLocaleString("en-BD")}</div></div>
+        <div style={{background:"#f5edf5",color:"#74156d",padding:12,borderRadius:10,border:"1px solid #ead8e8"}}><small>{t("Clients With Due")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.due.toLocaleString("en-BD")}</div></div>
+        <div style={{background:"#f0f8fb",color:"#087eae",padding:12,borderRadius:10,border:"1px solid #d7edf5"}}><small>{t("New This Month")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.newThisMonth.toLocaleString("en-BD")}</div></div>
       </div>
       <div className="customer-card">
         <Form method="get" action="/customers" className="customer-search">
