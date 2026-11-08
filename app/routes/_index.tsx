@@ -221,15 +221,10 @@ export default function DashboardPage() {
     ["Collected Bill", money(operations[9]?.total || 0), "Payments received this month", "teal", "✓", "/billing/collections"]
   ];
   const financePreview = visibleFinanceCards.slice(0, 8);
-  // Demo fallback is strictly presentation-only: the moment real device,
-  // billing, or ticket records exist, each section automatically switches to DB data.
-  const demoNetwork = Number(network.total || 0) === 0;
-  const displayNetwork = demoNetwork ? {
-    ...network, olts: 8, routers: 10, total: 43, online: 40, offline: 3,
-    onlineOlts: 7, offlineOlts: 1, onlineRouters: 9, offlineRouters: 1
-  } : network;
-  const offlineCount = Number(displayNetwork.offline || 0);
-  const onlineCount = Number(displayNetwork.online || 0);
+  // Network Summary uses saved inventory records only. Live MikroTik heartbeat
+  // is shown once in the dedicated MikroTik Live Status & Traffic panel.
+  const offlineCount = Number(network.offline || 0);
+  const onlineCount = Number(network.online || 0);
   const demoFinance = Number(finance?.billed || 0) === 0 && Number(finance?.collected || 0) === 0 &&
     Number(finance?.due || 0) === 0 && Number(operations[8]?.total || 0) === 0 && Number(operations[9]?.total || 0) === 0;
   const demoFinanceValues: Record<string,string> = {
@@ -354,13 +349,13 @@ export default function DashboardPage() {
       </div>
     </section>}
     <div className="jbd-row">
-      {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>♧ {tr("Network Summary")}</h2><span style={{display:"flex",alignItems:"center",gap:6}}>{demoNetwork&&<span className="jbd-demo-pill">DEMO</span>}<Link className="jbd-pill" to="/network">{tr("View details")} →</Link></span></div>
-        <div className="jbd-network-grid">
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">OLT</div><div className="jbd-network-count">{Number(displayNetwork.olts||0)}</div><div className="jbd-network-meta">● {Number(displayNetwork.onlineOlts||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(displayNetwork.offlineOlts||0)} {tr("Offline")}</div></Link>
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">{tr("Router (MikroTik)")}</div><div className="jbd-network-count">{Number(displayNetwork.routers||0)}</div><div className="jbd-network-meta">● {Number(displayNetwork.onlineRouters||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(displayNetwork.offlineRouters||0)} {tr("Offline")}</div></Link>
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">{tr("Network Devices")}</div><div className="jbd-network-count">{Number(displayNetwork.total||0)}</div><div className="jbd-network-meta">● {onlineCount} {tr("Online")}</div><div className="jbd-network-meta offline">● {offlineCount} {tr("Offline")}</div></Link>
+      {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>♧ {tr("Network Summary")}</h2><Link className="jbd-pill" to="/network">{tr("View details")} →</Link></div>
+        <div className="jbd-network-grid" style={{gridTemplateColumns:"repeat(2,minmax(0,1fr))"}}>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">OLT</div><div className="jbd-network-count">{Number(network.olts||0)}</div><div className="jbd-network-meta">● {Number(network.onlineOlts||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineOlts||0)} {tr("Offline")}</div></Link>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">{tr("Network Devices")}</div><div className="jbd-network-count">{Number(network.total||0)}</div><div className="jbd-network-meta">● {onlineCount} {tr("Online")}</div><div className="jbd-network-meta offline">● {offlineCount} {tr("Offline")}</div></Link>
         </div>
-      </section>}
+        {!Number(network.total||0)&&<div className="jbd-empty">{tr("No network inventory records yet. Add OLTs and network devices from Network configuration.")}</div>}
+      </section>
       {showCustomers&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>👥 {tr("Monthly New Client")}</h2><span className="jbd-pill">{tr("Total")}: {monthly.reduce((n:number,m:any)=>n+Number(m.total||0),0)}</span></div>
         <div className="jbd-bars">{monthly.slice(-6).map((m:any)=><div className="jbd-bar-col" key={m.month}><span className="jbd-bar-value">{m.total}</span><div className="jbd-bar" style={{height:(Number(m.total)/Math.max(1,...monthly.map((x:any)=>Number(x.total)))*82)+"%"}}/><span className="jbd-bar-label">{fmtMonth(m.month)}</span></div>)}</div>
         {!monthly.length&&<div className="jbd-empty">{tr("No monthly customer data.")}</div>}
@@ -387,7 +382,7 @@ export default function DashboardPage() {
     </section>}
     <div className="jbd-lower">
       {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>⚠ {tr("Recent Link Down / Alerts")}</h2><Link className="jbd-pill" to="/network">{tr("View all")}</Link></div>
-        {demoNetwork ? <>{demoAlerts.map((alert,i)=><div className="jbd-activity" key={alert.device}><span className="jbd-activity-icon">!</span><span className="jbd-activity-main"><span className="jbd-activity-title">{alert.device}</span><span className="jbd-activity-sub">{alert.time} · {alert.type}</span></span><span className="jbd-demo-pill">DEMO</span></div>)}</> : offlineCount>0?<><div className="jbd-activity"><span className="jbd-activity-icon">!</span><span className="jbd-activity-main"><span className="jbd-activity-title">{offlineCount} {tr("network devices currently offline")}</span><span className="jbd-activity-sub">{tr("Current saved device status; live polling timestamps are not available here.")}</span></span><span className="jbd-status">{tr("Offline")}</span></div></>:<div className="jbd-empty">{tr("No offline devices are currently recorded.")}</div>}
+        {offlineCount>0?<><div className="jbd-activity"><span className="jbd-activity-icon">!</span><span className="jbd-activity-main"><span className="jbd-activity-title">{offlineCount} {tr("network devices currently offline")}</span><span className="jbd-activity-sub">{tr("Current saved device status; live polling timestamps are not available here.")}</span></span><span className="jbd-status">{tr("Offline")}</span></div></>:<div className="jbd-empty">{tr("No offline devices are currently recorded.")}</div>}
       </section>}
       {showSupport&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>◷ {tr("Recent Activities")}</h2><span style={{display:"flex",alignItems:"center",gap:6}}>{!recentTickets.length&&<span className="jbd-demo-pill">DEMO</span>}<Link className="jbd-pill" to="/support">{tr("View all")}</Link></span></div>
         {recentTickets.length?recentTickets.map((ticket:any,i:number)=><div className="jbd-activity" key={ticket.id||i}><span className="jbd-activity-icon">{i===0?"＋":"◉"}</span><span className="jbd-activity-main"><span className="jbd-activity-title">{ticket.subject||ticket.title||tr("Support ticket")}</span><span className="jbd-activity-sub">{ticket.customer_name||ticket.customerName||""} · {tr(String(ticket.status||""))}</span></span></div>):demoActivities.map((ticket,i)=><div className="jbd-activity" key={i}><span className="jbd-activity-icon">{i===0?"＋":"◉"}</span><span className="jbd-activity-main"><span className="jbd-activity-title">{ticket.subject}</span><span className="jbd-activity-sub">{ticket.customer_name} · {ticket.status}</span></span></div>)}
