@@ -161,8 +161,8 @@ const [data, setData] = useState<Payload | null>(null);
       ':local stamp ($isoDate . "T" . $t . "+06:00")'
     ].join("\n");
     const lines = [
-      ':local endpoint "${endpoint}"',
-      ':local token "${ingestToken}"',
+      `:local endpoint "${endpoint}"`,
+      `:local token "${ingestToken}"`,
       dateBlock,
       ':local eventBase ($isoDate . "-" . $t)',
       ':local identity [:pick [/system identity get name] 0 64]',
