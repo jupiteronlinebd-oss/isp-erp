@@ -59,10 +59,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
   );
 }
 
-const navGroups = [
+type NavItem = { to: string; label: string; icon?: string; end?: boolean; children?: NavItem[] };
+
+const navGroups: { title: string; items: NavItem[] }[] = [
   { title: "MAIN MENU", items: [
     { to: "/", label: "Dashboard", icon: "⌂", end: true },
-    { to: "/modules/vas", label: "VAS", icon: "✦" },
     { to: "/customers", label: "Clients", icon: "♙", children: [
       { to: "/customers/requests", label: "New Request" },
       { to: "/customers/new", label: "Add New Client" },
@@ -127,7 +128,19 @@ const navGroups = [
     { to: "/modules/reports", label: "Report", icon: "▥" },
     { to: "/modules/settings", label: "Settings", icon: "⚙", children: [
       {to:"/modules/settings",label:"General Settings"},
-      {to:"/modules/configuration",label:"Configuration"},
+      {to:"/modules/configuration",label:"Configuration",children:[
+        {to:"/configuration/zone",label:"Zone"},
+        {to:"/configuration/sub-zone",label:"Sub Zone"},
+        {to:"/configuration/box",label:"Box"},
+        {to:"/configuration/connection-type",label:"Connection Type"},
+        {to:"/configuration/client-type",label:"Client Type"},
+        {to:"/configuration/protocol-type",label:"Protocol Type"},
+        {to:"/configuration/billing-status",label:"Billing Status"},
+        {to:"/configuration/package",label:"Package"},
+        {to:"/configuration/district",label:"District"},
+        {to:"/configuration/upazila",label:"Upazila"}
+      ]},
+      {to:"/modules/vas",label:"VAS"},
       {to:"/modules/sms",label:"SMS Service"},
       {to:"/staff-permissions",label:"Staff & Permissions"},
       {to:"/security-activity",label:"Security Activity"}
@@ -225,10 +238,17 @@ export default function App() {
                     ? location.pathname.startsWith("/customers") || location.pathname === "/modules/client-portal-manage"
                     : item.label === "Billing"
                       ? location.pathname.startsWith("/billing") || location.pathname.startsWith("/payments/") || ["/finance-controls", "/demo-finance"].includes(location.pathname)
-                      : undefined}
+                      : item.label === "Settings"
+                        ? location.pathname.startsWith("/modules/settings") || location.pathname.startsWith("/modules/configuration") || location.pathname.startsWith("/modules/vas") || location.pathname.startsWith("/modules/sms") || location.pathname.startsWith("/staff-permissions") || location.pathname.startsWith("/security-activity") || location.pathname.startsWith("/configuration/")
+                        : undefined}
                 >
                   <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-                  <div className="j-subnav">{item.children.map((child) => <NavLink key={child.to} to={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
+                  <div className="j-subnav">{item.children.map((child) => child.children ? (
+                    <details key={child.to} className="j-nav-parent" open={location.pathname === child.to || location.pathname.startsWith("/configuration/")}>
+                      <summary><span className="j-nav-icon">◦</span>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                      <div className="j-subnav">{child.children.map((nested) => <NavLink key={nested.to} to={nested.to}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
+                    </details>
+                  ) : <NavLink key={child.to} to={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
                 </details>
               ) : (
                 item.to === "/" ? (
