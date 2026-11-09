@@ -236,6 +236,7 @@ export default function App() {
             <div className="j-nav-label">BTRC</div>
             {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view")) && <NavLink to="/reports/btrc-dis"><span className="j-nav-icon">▤</span>{t("BTRC DIS Subscriber Report")}</NavLink>}
             {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.view")) && <NavLink to="/network/accounting"><span className="j-nav-icon">◷</span>{t("BTRC Network & Usage Logs")}</NavLink>}
+            {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.manage")) && <NavLink to="/btrc/settings"><span className="j-nav-icon">⚙</span>{t("BTRC Settings")}</NavLink>}
           </section>}
           {sessionRole && <section className="j-nav-group">
             <div className="j-nav-label">JOS AI</div>
