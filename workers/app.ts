@@ -1,6 +1,7 @@
 import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
 import { runAutoCleanup } from "../app/lib/cleanup";
+import { runFiveYearRetentionCleanup } from "../app/lib/retention-cleanup";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../app/lib/auth.server";
 import { getClientSession } from "../app/lib/client-auth.server";
@@ -817,7 +818,7 @@ export default {
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (event.cron === "0 2 * * *") {
-      await Promise.all([runAutoCleanup(env.DB), runAutoSuspend(env.DB)]);
+      await Promise.all([runAutoCleanup(env.DB), runAutoSuspend(env.DB), runFiveYearRetentionCleanup(env.DB)]);
       try {
         await runMonthlyBtrcDisSchedule(env.DB, new Date(event.scheduledTime));
       } catch (error) {
