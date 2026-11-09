@@ -58,7 +58,7 @@ export default function NetworkAccountingPage() {
    <input type="date" value={from} onChange={e=>{setFrom(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8}}/>
    <input type="date" value={to} onChange={e=>{setTo(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8}}/>
    {view==="usage"?<select value={period} onChange={e=>{setPeriod(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,background:"#fff"}}>{["second","minute","hour","day","month","year"].map(x=><option key={x} value={x}>{x[0].toUpperCase()+x.slice(1)}</option>)}</select>:null}
-   {canExport?<button onClick={exportCsv} disabled={!rows.length} style={{padding:"9px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#f8fafc",fontWeight:700}}>Export CSV</button>:null}
+   {canExport?<button onClick={exportCsv} disabled={!rows.length} style={{padding:"9px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#f8fafc",fontWeight:700}}>Export Current Page CSV</button>:null}
   </section>
   <section style={{marginTop:12,background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,overflow:"hidden"}}>
    <div style={{padding:"12px 14px",display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",borderBottom:"1px solid #e2e8f0"}}><strong style={{fontSize:14}}>{titles[view]}</strong><span style={{fontSize:11,color:"#64748b"}}>{loading?"Loading…":rows.length+" records"}{updated?" · "+stamp(updated):""}</span></div>
