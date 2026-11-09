@@ -78,9 +78,10 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string)
     selling_price_bdt_excluding_vat: r.selling_price_bdt_excluding_vat == null ? "" : Number(r.selling_price_bdt_excluding_vat),
     _session_count: Number(r.session_count || 0)
   }));
+  if (!rows.length) return { created: false, reason: "no_session_data", month };
   const sessionCount = rows.reduce((sum, row) => sum + row._session_count, 0);
   const publicRows = rows.map(({ _session_count, ...row }) => row);
-  const status = rows.length ? "generated" : "needs_review";
+  const status = "generated";
   await db.prepare(`
     INSERT OR IGNORE INTO btrc_dis_monthly_reports
       (report_month,period_start_utc,period_end_utc,subscriber_count,session_count,source,report_json,status)
