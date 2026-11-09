@@ -437,8 +437,15 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
    statements.push(env.DB.prepare("INSERT INTO network_nat_mappings(router_id,customer_id,pppoe_username,customer_code,session_id,private_ip,private_port,public_ip,public_port,destination_ip,destination_port,protocol,mapping_started_at,mapping_ended_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,linkedCustomer?.id??null,username||ipMatch?.pppoe_username||null,linkedCustomer?.client_code??null,sessionId||ipMatch?.session_id||null,priv,privPort,pub,pubPort,dst,dstPort,proto,started,ended,eventId));
   }
  }
- const event=await env.DB.prepare("INSERT OR IGNORE INTO network_accounting_events(router_id,event_id,event_type,source_timestamp,record_count) VALUES(?,?,?,?,?)").bind(routerId,eventId,type,timestamp,records.length).run();
- if(Number(event.meta?.changes||0)===0)return Response.json({success:true,duplicate:true,accepted:0},{headers});
+ await env.DB.prepare("INSERT OR IGNORE INTO network_accounting_events(router_id,event_id,event_type,source_timestamp,record_count) VALUES(?,?,?,?,?)").bind(routerId,eventId,type,timestamp,records.length).run();
+ const claim=await env.DB.prepare("UPDATE network_accounting_events SET processing_status='processing',lease_until=unixepoch()+120 WHERE router_id=? AND event_id=? AND event_type=? AND (processing_status='pending' OR (processing_status='processing' AND lease_until<unixepoch())) RETURNING id").bind(routerId,eventId,type).first<{id:number}>();
+ if(!claim){
+  const existing=await env.DB.prepare("SELECT event_type,processing_status FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<{event_type:string;processing_status:string}>();
+  if(!existing||existing.event_type!==type)return Response.json({success:false,error:"Event ID conflicts with an existing event."},{status:409,headers});
+  if(existing.processing_status==="processed")return Response.json({success:true,duplicate:true,accepted:0},{headers});
+  return Response.json({success:false,error:"Event is being processed; retry later."},{status:409,headers});
+ }
+ statements.push(env.DB.prepare("UPDATE network_accounting_events SET processing_status='processed',lease_until=NULL WHERE id=? AND processing_status='processing'").bind(claim.id));
  for(let i=0;i<statements.length;i+=80)await env.DB.batch(statements.slice(i,i+80));
  await env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId).run();
  await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId).run();
