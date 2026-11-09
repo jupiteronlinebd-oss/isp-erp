@@ -380,6 +380,10 @@ function acctTime(v:unknown,fallback:string):string|null{const s=typeof v==="str
 async function acctCustomer(env:Env,username:string):Promise<{id:number;client_code:string|null}|null>{
  return env.DB.prepare("SELECT id,client_code FROM customers WHERE username IS NOT NULL AND lower(trim(username))=lower(trim(?)) LIMIT 1").bind(username).first<{id:number;client_code:string|null}>();
 }
+async function acctSessionByRemoteIp(env:Env,remoteIp:string,at:string):Promise<{customer_id:number|null;pppoe_username:string;customer_code:string|null;session_id:string}|null>{
+ const matches=await env.DB.prepare("SELECT customer_id,pppoe_username,customer_code,session_id FROM network_pppoe_sessions WHERE remote_ip=? AND started_at<=? AND (ended_at IS NULL OR ended_at>=?) ORDER BY started_at DESC LIMIT 2").bind(remoteIp,at,at).all<any>();
+ return matches.results?.length===1?matches.results[0]:null;
+}
 async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:number):Promise<Response>{
  const headers={"Cache-Control":"no-store"};
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405,headers});
@@ -404,8 +408,8 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
  const statements:D1PreparedStatement[]=[];
  for(const r of records){
   const username=acctText(r?.pppoe_username),sessionId=acctText(r?.session_id);
-  if(!username||!sessionId)return Response.json({success:false,error:"PPPoE Username and session ID are required."},{status:400,headers});
-  const customer=await acctCustomer(env,username);
+  if((type==="pppoe_session"||type==="pppoe_usage_sample")&&(!username||!sessionId))return Response.json({success:false,error:"PPPoE Username and session ID are required for session accounting."},{status:400,headers});
+  const customer=username?await acctCustomer(env,username):null;
   if(type==="pppoe_session"){
    const status=acctText(r?.status,16).toLowerCase(),started=acctTime(r?.started_at,timestamp!),ended=r?.ended_at==null?null:acctTime(r.ended_at,timestamp!);
    const upload=acctInt(r?.upload_bytes),download=acctInt(r?.download_bytes),duration=acctInt(r?.duration_seconds);
@@ -424,11 +428,13 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
   }else if(type==="flow_batch"){
    const src=acctIp(r?.source_ip),dst=acctIp(r?.destination_ip),sp=acctPort(r?.source_port),dp=acctPort(r?.destination_port),proto=acctText(r?.protocol,16).toLowerCase(),octets=acctInt(r?.bytes),packets=acctInt(r?.packets),first=acctTime(r?.first_seen_at,timestamp!),last=acctTime(r?.last_seen_at,timestamp!),translated=acctIp(r?.translated_source_ip),translatedPort=acctPort(r?.translated_source_port);
    if(!src||!dst||!["tcp","udp","icmp","icmpv6","gre","esp","other"].includes(proto)||octets===null||packets===null||!first||!last||(r?.source_port!=null&&sp===null)||(r?.destination_port!=null&&dp===null)||(r?.translated_source_ip&&!translated)||(r?.translated_source_port!=null&&translatedPort===null))return Response.json({success:false,error:"Invalid flow record."},{status:400,headers});
-   statements.push(env.DB.prepare("INSERT INTO network_flow_records(router_id,customer_id,pppoe_username,customer_code,session_id,source_ip,source_port,destination_ip,destination_port,protocol,bytes,packets,first_seen_at,last_seen_at,translated_source_ip,translated_source_port,flow_direction,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,customer?.id??null,username,customer?.client_code??null,sessionId,src,sp,dst,dp,proto,octets,packets,first,last,translated,translatedPort,["inbound","outbound","unknown"].includes(acctText(r?.flow_direction,16))?acctText(r.flow_direction,16):"unknown",eventId));
+   const ipMatch=customer?null:await acctSessionByRemoteIp(env,src,first),linkedCustomer=customer|| (ipMatch?.customer_id?{id:ipMatch.customer_id,client_code:ipMatch.customer_code}:null);
+   statements.push(env.DB.prepare("INSERT INTO network_flow_records(router_id,customer_id,pppoe_username,customer_code,session_id,source_ip,source_port,destination_ip,destination_port,protocol,bytes,packets,first_seen_at,last_seen_at,translated_source_ip,translated_source_port,flow_direction,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,linkedCustomer?.id??null,username||ipMatch?.pppoe_username||null,linkedCustomer?.client_code??null,sessionId||ipMatch?.session_id||null,src,sp,dst,dp,proto,octets,packets,first,last,translated,translatedPort,["inbound","outbound","unknown"].includes(acctText(r?.flow_direction,16))?acctText(r.flow_direction,16):"unknown",eventId));
   }else{
    const priv=acctIp(r?.private_ip),pub=acctIp(r?.public_ip),privPort=acctPort(r?.private_port),pubPort=acctPort(r?.public_port),proto=acctText(r?.protocol,16).toLowerCase(),dst=acctIp(r?.destination_ip),dstPort=acctPort(r?.destination_port),started=acctTime(r?.mapping_started_at,timestamp!),ended=r?.mapping_ended_at==null?null:acctTime(r.mapping_ended_at,timestamp!);
    if(!priv||!pub||privPort===null||pubPort===null||!["tcp","udp","icmp","icmpv6","other"].includes(proto)||(r?.destination_ip&&!dst)||(r?.destination_port!=null&&dstPort===null)||!started||(r?.mapping_ended_at!=null&&!ended))return Response.json({success:false,error:"Invalid NAT mapping record."},{status:400,headers});
-   statements.push(env.DB.prepare("INSERT INTO network_nat_mappings(router_id,customer_id,pppoe_username,customer_code,session_id,private_ip,private_port,public_ip,public_port,destination_ip,destination_port,protocol,mapping_started_at,mapping_ended_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,customer?.id??null,username,customer?.client_code??null,sessionId,priv,privPort,pub,pubPort,dst,dstPort,proto,started,ended,eventId));
+   const ipMatch=customer?null:await acctSessionByRemoteIp(env,priv,started),linkedCustomer=customer|| (ipMatch?.customer_id?{id:ipMatch.customer_id,client_code:ipMatch.customer_code}:null);
+   statements.push(env.DB.prepare("INSERT INTO network_nat_mappings(router_id,customer_id,pppoe_username,customer_code,session_id,private_ip,private_port,public_ip,public_port,destination_ip,destination_port,protocol,mapping_started_at,mapping_ended_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,linkedCustomer?.id??null,username||ipMatch?.pppoe_username||null,linkedCustomer?.client_code??null,sessionId||ipMatch?.session_id||null,priv,privPort,pub,pubPort,dst,dstPort,proto,started,ended,eventId));
   }
  }
  const event=await env.DB.prepare("INSERT OR IGNORE INTO network_accounting_events(router_id,event_id,event_type,source_timestamp,record_count) VALUES(?,?,?,?,?)").bind(routerId,eventId,type,timestamp,records.length).run();
