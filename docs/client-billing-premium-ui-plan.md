@@ -32,3 +32,12 @@ Responsive: mobile cards or horizontally scrollable table with accessible action
 
 ## Reference
 Approved mockup shown in ChatGPT conversation on 2026-11-10. The mockup contains illustrative data, not actual ERP financial data.
+
+## Visual acceptance criteria — approved mockup is authoritative
+- Desktop: dark navy gradient top bar and left navigation; active Clients menu vivid purple; white content surface with subtle gray borders, rounded cards and modest shadows.
+- Main content: breadcrumb, compact left client identity card, horizontal tab navigation, purple-to-navy billing header with four small KPI cards, five primary action tiles, second-row billing tabs, filter row, invoice table, pagination, and bottom quick summary cards.
+- Keep the same hierarchy, approximate proportions, button grouping, typography density, icon treatment and color relationships as the approved mockup. Do not substitute an unrelated template or generic dashboard.
+- Preserve all previously enumerated client tabs and actions; overflow goes under More, not removed.
+- Use real ERP data only after binding verified APIs; illustrative mockup numbers and personal details must never be seeded into production.
+- Mobile adapts layout without changing design identity: sidebar drawer, horizontally scrollable tabs, 2-column or stacked KPI cards, accessible action menu and readable invoice rows.
+- Visual QA: compare desktop screenshot to approved reference at equivalent viewport; test mobile at 360px, 390px and 768px. Any material visual deviation requires explicit approval before merge.
