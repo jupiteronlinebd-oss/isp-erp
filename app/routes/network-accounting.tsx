@@ -52,7 +52,7 @@ export default function NetworkAccountingPage() {
    {(["sessions","usage","flows","nat","dns"] as View[]).map(v=><button key={v} onClick={()=>{setView(v);setPage(1)}} style={{padding:"9px 12px",borderRadius:8,border:"1px solid "+(view===v?"#2563eb":"#dbe3ed"),background:view===v?"#eff6ff":"#fff",color:view===v?"#1d4ed8":"#475569",fontWeight:700,fontSize:12}}>{titles[v]}</button>)}
   </section>
   <section style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:9,marginTop:12,padding:12,background:"#fff",border:"1px solid #e2e8f0",borderRadius:12}}>
-   <input value={q} onChange={e=>{setQ(e.target.value);setPage(1)}} placeholder="Customer Code / PPPoE / IP" style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,minWidth:0}}/>
+   <input value={q} onChange={e=>{setQ(e.target.value);setPage(1)}} placeholder="Customer Code / PPPoE / IP / Domain" style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,minWidth:0}}/>
    <select value={routerId} onChange={e=>{setRouterId(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,background:"#fff"}}><option value="">All Routers</option>{routers.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select>
    <input type="date" value={from} onChange={e=>{setFrom(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8}}/>
    <input type="date" value={to} onChange={e=>{setTo(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8}}/>
