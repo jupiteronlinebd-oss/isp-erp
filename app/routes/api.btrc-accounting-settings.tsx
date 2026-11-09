@@ -1,5 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 function allowed(s:any,key:string){return s.role==="admin"||s.role==="super_admin"||hasPermission(s,key)}
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;const session=await getStaffSession(env,request);
@@ -10,6 +10,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
 }
 export async function action({context,request}:ActionFunctionArgs){
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed"},{status:405});
+ if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked"},{status:403});
  const env=context.cloudflare.env as AuthEnv;const session=await getStaffSession(env,request);
  if(!session)return Response.json({success:false,error:"Authentication required"},{status:401});
  if(!allowed(session,"btrc.accounting.manage"))return Response.json({success:false,error:"BTRC settings permission required"},{status:403});
