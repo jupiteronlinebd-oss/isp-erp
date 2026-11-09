@@ -57,7 +57,6 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string)
     JOIN network_pppoe_sessions s ON s.customer_id=c.id
     LEFT JOIN packages p ON p.id=c.package_id
     WHERE s.started_at < ? AND COALESCE(s.ended_at, s.last_seen_at, s.started_at) >= ?
-      AND c.archived_at IS NULL
     GROUP BY c.id
     ORDER BY c.id
   `).bind(end, start).all<Record<string, unknown>>();
