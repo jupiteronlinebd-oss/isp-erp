@@ -40,8 +40,8 @@
             :local rx [:tonum ($stat->"rx-byte")]
             :local tx [:tonum ($stat->"tx-byte")]
             :if (([:typeof $rx] != "nil") && ([:typeof $tx] != "nil")) do={
-                :local sessionRecord ("{\\"pppoe_username\\":\\"" . $username . "\\",\\"session_id\\":\\"" . $sessionId . "\\",\\"caller_id\\":\\"" . $callerId . "\\",\\"service_name\\":\\"pppoe\\",\\"remote_ip\\":\\"" . $remoteIp . "\\",\\"status\\":\\"active\\",\\"started_at\\":\\"" . $stamp . "\\",\\"duration_seconds\\":0,\\"upload_bytes\\":" . $rx . ",\\"download_bytes\\":" . $tx . "}")
-                :local usageRecord ("{\\"pppoe_username\\":\\"" . $username . "\\",\\"session_id\\":\\"" . $sessionId . "\\",\\"remote_ip\\":\\"" . $remoteIp . "\\",\\"upload_bytes_total\\":" . $rx . ",\\"download_bytes_total\\":" . $tx . ",\\"sampled_at\\":\\"" . $stamp . "\\"}")
+                :local sessionRecord ("{\"pppoe_username\":\"" . $username . "\",\"session_id\":\"" . $sessionId . "\",\"caller_id\":\"" . $callerId . "\",\"service_name\":\"pppoe\",\"remote_ip\":\"" . $remoteIp . "\",\"status\":\"active\",\"started_at\":\"" . $stamp . "\",\"duration_seconds\":0,\"upload_bytes\":" . $rx . ",\"download_bytes\":" . $tx . "}")
+                :local usageRecord ("{\"pppoe_username\":\"" . $username . "\",\"session_id\":\"" . $sessionId . "\",\"remote_ip\":\"" . $remoteIp . "\",\"upload_bytes_total\":" . $rx . ",\"download_bytes_total\":" . $tx . ",\"sampled_at\":\"" . $stamp . "\"}")
 
                 :if ($sessionCount = 0) do={ :set sessionRecords $sessionRecord } else={ :set sessionRecords ($sessionRecords . "," . $sessionRecord) }
                 :if ($usageCount = 0) do={ :set usageRecords $usageRecord } else={ :set usageRecords ($usageRecords . "," . $usageRecord) }
@@ -50,7 +50,7 @@
 
                 :if ($sessionCount >= 20) do={
                     :set batch ($batch + 1)
-                    :local payload ("{\\"event_id\\":\\"JOSR5-S-" . $runId . "-" . $batch . "\\",\\"event_type\\":\\"pppoe_session\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"records\\":[" . $sessionRecords . "]}")
+                    :local payload ("{\"event_id\":\"JOSR5-S-" . $runId . "-" . $batch . "\",\"event_type\":\"pppoe_session\",\"timestamp\":\"" . $stamp . "\",\"records\":[" . $sessionRecords . "]}")
                     /tool fetch url=$endpoint http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes keep-result=no
                     :set sentSessions ($sentSessions + $sessionCount)
                     :set sessionRecords ""
@@ -58,7 +58,7 @@
                 }
                 :if ($usageCount >= 20) do={
                     :set batch ($batch + 1)
-                    :local payload ("{\\"event_id\\":\\"JOSR5-U-" . $runId . "-" . $batch . "\\",\\"event_type\\":\\"pppoe_usage_sample\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"records\\":[" . $usageRecords . "]}")
+                    :local payload ("{\"event_id\":\"JOSR5-U-" . $runId . "-" . $batch . "\",\"event_type\":\"pppoe_usage_sample\",\"timestamp\":\"" . $stamp . "\",\"records\":[" . $usageRecords . "]}")
                     /tool fetch url=$endpoint http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes keep-result=no
                     :set sentUsage ($sentUsage + $usageCount)
                     :set usageRecords ""
@@ -71,13 +71,13 @@
 
 :if ($sessionCount > 0) do={
     :set batch ($batch + 1)
-    :local payload ("{\\"event_id\\":\\"JOSR5-S-" . $runId . "-" . $batch . "\\",\\"event_type\\":\\"pppoe_session\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"records\\":[" . $sessionRecords . "]}")
+    :local payload ("{\"event_id\":\"JOSR5-S-" . $runId . "-" . $batch . "\",\"event_type\":\"pppoe_session\",\"timestamp\":\"" . $stamp . "\",\"records\":[" . $sessionRecords . "]}")
     /tool fetch url=$endpoint http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes keep-result=no
     :set sentSessions ($sentSessions + $sessionCount)
 }
 :if ($usageCount > 0) do={
     :set batch ($batch + 1)
-    :local payload ("{\\"event_id\\":\\"JOSR5-U-" . $runId . "-" . $batch . "\\",\\"event_type\\":\\"pppoe_usage_sample\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"records\\":[" . $usageRecords . "]}")
+    :local payload ("{\"event_id\":\"JOSR5-U-" . $runId . "-" . $batch . "\",\"event_type\":\"pppoe_usage_sample\",\"timestamp\":\"" . $stamp . "\",\"records\":[" . $usageRecords . "]}")
     /tool fetch url=$endpoint http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$payload check-certificate=yes keep-result=no
     :set sentUsage ($sentUsage + $usageCount)
 }
