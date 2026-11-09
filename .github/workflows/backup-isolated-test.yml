@@ -5,6 +5,7 @@ on:
       - "workers/lib/backup-*.ts"
       - "scripts/test-backup-isolated.mjs"
       - "scripts/test-backup-d1-verify.mjs"
+      - "scripts/test-backup-d1-export.mjs"
       - ".github/workflows/backup-isolated-test.yml"
   workflow_dispatch:
 jobs:
@@ -20,3 +21,4 @@ jobs:
       - run: npm install --include=dev --include=optional --no-audit --no-fund
       - run: node scripts/test-backup-isolated.mjs
       - run: node scripts/test-backup-d1-verify.mjs
+      - run: node scripts/test-backup-d1-export.mjs
