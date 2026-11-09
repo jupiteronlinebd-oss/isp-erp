@@ -42,6 +42,8 @@ All schedule times are intended to use `Asia/Dhaka`:
 
 The scheduler must explicitly read the saved Admin settings and must not run merely because the settings row has default enabled flags.
 
+Cloudflare Cron Triggers are evaluated in UTC. Bangladesh Standard Time is UTC+6, so a 02:00 `Asia/Dhaka` backup run must be scheduled at 20:00 UTC on the preceding calendar day (`0 20 * * *`) and then checked against the saved local schedule before creating a run. Do not repurpose the existing `0 2 * * *` trigger: it currently runs other maintenance and BTRC tasks at 08:00 Bangladesh time. Weekly Friday 02:00 Bangladesh corresponds to Thursday 20:00 UTC; monthly day-1 02:00 Bangladesh corresponds to the previous month's final day at 20:00 UTC. The scheduler must evaluate the target local date after timezone conversion, including month/year boundaries.
+
 ## Do not
 
 - Reuse or rename `isp-erp-customer-documents`.
