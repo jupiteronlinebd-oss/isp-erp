@@ -371,6 +371,74 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
 }
 
 
+
+function acctText(v:unknown,n=128):string{return typeof v==="string"?v.trim().slice(0,n):"";}
+function acctIp(v:unknown):string|null{const s=acctText(v,45);return s&&/^[0-9a-fA-F:.]{2,45}$/.test(s)?s:null;}
+function acctPort(v:unknown):number|null{if(v==null||v==="")return null;const n=Number(v);return Number.isSafeInteger(n)&&n>=0&&n<=65535?n:null;}
+function acctInt(v:unknown):number|null{const n=Number(v);return Number.isSafeInteger(n)&&n>=0?n:null;}
+function acctTime(v:unknown,fallback:string):string|null{const s=typeof v==="string"&&v.trim()?v.trim():fallback;const n=Date.parse(s);return Number.isFinite(n)?new Date(n).toISOString():null;}
+async function acctCustomer(env:Env,username:string):Promise<{id:number;client_code:string|null}|null>{
+ return env.DB.prepare("SELECT id,client_code FROM customers WHERE username IS NOT NULL AND lower(trim(username))=lower(trim(?)) LIMIT 1").bind(username).first<{id:number;client_code:string|null}>();
+}
+async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:number):Promise<Response>{
+ const headers={"Cache-Control":"no-store"};
+ if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405,headers});
+ const match=(request.headers.get("Authorization")||"").match(/^Bearer ([0-9a-f]{64})$/i);
+ if(!match)return Response.json({success:false,error:"Unauthorized."},{status:401,headers});
+ const credential=await env.DB.prepare("SELECT token_hash FROM network_ingest_credentials WHERE router_id=?").bind(routerId).first<{token_hash:string}>();
+ if(!credential||!ingestSafeEqual(await ingestTokenHash(match[1]),credential.token_hash))return Response.json({success:false,error:"Unauthorized."},{status:401,headers});
+ const rate=await env.DB.prepare("INSERT INTO network_accounting_ingest_rate_limits(router_id,window_started_at,request_count) VALUES(?,unixepoch(),1) ON CONFLICT(router_id) DO UPDATE SET request_count=CASE WHEN window_started_at<=unixepoch()-60 THEN 1 ELSE request_count+1 END,window_started_at=CASE WHEN window_started_at<=unixepoch()-60 THEN unixepoch() ELSE window_started_at END RETURNING request_count").bind(routerId).first<{request_count:number}>();
+ if(Number(rate?.request_count||0)>1200)return Response.json({success:false,error:"Accounting rate limit exceeded."},{status:429,headers:{...headers,"Retry-After":"60"}});
+ if((request.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return Response.json({success:false,error:"Content-Type must be application/json."},{status:415,headers});
+ const reader=request.body?.getReader();if(!reader)return Response.json({success:false,error:"Request body required."},{status:400,headers});
+ const chunks:Uint8Array[]=[];let size=0;
+ try{while(true){const p=await reader.read();if(p.done)break;size+=p.value.byteLength;if(size>8192){await reader.cancel();return Response.json({success:false,error:"Payload too large."},{status:413,headers});}chunks.push(p.value);}}
+ catch{return Response.json({success:false,error:"Unable to read request body."},{status:400,headers});}
+ const bytes=new Uint8Array(size);let offset=0;for(const p of chunks){bytes.set(p,offset);offset+=p.byteLength;}
+ let body:any;try{body=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));}catch{return Response.json({success:false,error:"Invalid UTF-8 JSON."},{status:400,headers});}
+ const eventId=acctText(body?.event_id,100),type=acctText(body?.event_type,40),now=new Date().toISOString(),timestamp=acctTime(body?.timestamp,now);
+ const timeMs=timestamp?Date.parse(timestamp):NaN;
+ if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["pppoe_session","pppoe_usage_sample","flow_batch","nat_mapping_batch"].includes(type)||!Number.isFinite(timeMs)||timeMs>Date.now()+300000||timeMs<Date.now()-30*86400000)return Response.json({success:false,error:"Invalid event ID, type or timestamp."},{status:400,headers});
+ const records=type==="pppoe_session"?[body]:body?.records;
+ if(!Array.isArray(records)||records.length<1||records.length>(type==="pppoe_session"?1:50))return Response.json({success:false,error:"Provide 1–50 bounded records."},{status:400,headers});
+ const statements:D1PreparedStatement[]=[];
+ for(const r of records){
+  const username=acctText(r?.pppoe_username),sessionId=acctText(r?.session_id);
+  if(!username||!sessionId)return Response.json({success:false,error:"PPPoE Username and session ID are required."},{status:400,headers});
+  const customer=await acctCustomer(env,username);
+  if(type==="pppoe_session"){
+   const status=acctText(r?.status,16).toLowerCase(),started=acctTime(r?.started_at,timestamp!),ended=r?.ended_at==null?null:acctTime(r.ended_at,timestamp!);
+   const upload=acctInt(r?.upload_bytes),download=acctInt(r?.download_bytes),duration=acctInt(r?.duration_seconds);
+   const local=acctIp(r?.local_ip),remote=acctIp(r?.remote_ip),nas=acctIp(r?.nas_ip);
+   if(!["active","closed","unknown"].includes(status)||!started||!ended&&r?.ended_at!=null||upload===null||download===null||duration===null||(r?.local_ip&&!local)||(r?.remote_ip&&!remote)||(r?.nas_ip&&!nas))return Response.json({success:false,error:"Invalid PPPoE session fields."},{status:400,headers});
+   statements.push(env.DB.prepare("INSERT INTO network_pppoe_sessions(router_id,customer_id,pppoe_username,customer_code,session_id,caller_id,service_name,local_ip,remote_ip,nas_ip,started_at,ended_at,last_seen_at,duration_seconds,upload_bytes,download_bytes,terminate_cause,status,source_event_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id,session_id) DO UPDATE SET customer_id=COALESCE(excluded.customer_id,network_pppoe_sessions.customer_id),customer_code=COALESCE(excluded.customer_code,network_pppoe_sessions.customer_code),caller_id=COALESCE(excluded.caller_id,network_pppoe_sessions.caller_id),service_name=COALESCE(excluded.service_name,network_pppoe_sessions.service_name),local_ip=COALESCE(excluded.local_ip,network_pppoe_sessions.local_ip),remote_ip=COALESCE(excluded.remote_ip,network_pppoe_sessions.remote_ip),nas_ip=COALESCE(excluded.nas_ip,network_pppoe_sessions.nas_ip),ended_at=COALESCE(excluded.ended_at,network_pppoe_sessions.ended_at),last_seen_at=excluded.last_seen_at,duration_seconds=MAX(network_pppoe_sessions.duration_seconds,excluded.duration_seconds),upload_bytes=MAX(network_pppoe_sessions.upload_bytes,excluded.upload_bytes),download_bytes=MAX(network_pppoe_sessions.download_bytes,excluded.download_bytes),terminate_cause=COALESCE(excluded.terminate_cause,network_pppoe_sessions.terminate_cause),status=excluded.status,source_event_id=excluded.source_event_id,updated_at=datetime('now')")
+    .bind(routerId,customer?.id??null,username,customer?.client_code??null,sessionId,acctText(r?.caller_id,64)||null,acctText(r?.service_name,64)||null,local,remote,nas,started,ended,timestamp,duration,upload,download,acctText(r?.terminate_cause)||null,status,eventId));
+  }else if(type==="pppoe_usage_sample"){
+   const upload=acctInt(r?.upload_bytes_total),download=acctInt(r?.download_bytes_total),sampled=acctTime(r?.sampled_at,timestamp!),remote=acctIp(r?.remote_ip);
+   if(upload===null||download===null||!sampled||(r?.remote_ip&&!remote))return Response.json({success:false,error:"Invalid PPPoE usage sample."},{status:400,headers});
+   const prev=await env.DB.prepare("SELECT upload_bytes_total,download_bytes_total FROM network_pppoe_usage_samples WHERE router_id=? AND session_id=? ORDER BY sampled_at DESC,id DESC LIMIT 1").bind(routerId,sessionId).first<{upload_bytes_total:number;download_bytes_total:number}>();
+   const upDelta=prev&&upload>=Number(prev.upload_bytes_total)?upload-Number(prev.upload_bytes_total):upload;
+   const downDelta=prev&&download>=Number(prev.download_bytes_total)?download-Number(prev.download_bytes_total):download;
+   statements.push(env.DB.prepare("INSERT OR IGNORE INTO network_pppoe_usage_samples(router_id,customer_id,pppoe_username,customer_code,session_id,remote_ip,upload_bytes_total,download_bytes_total,upload_bytes_delta,download_bytes_delta,sampled_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,customer?.id??null,username,customer?.client_code??null,sessionId,remote,upload,download,upDelta,downDelta,sampled,eventId));
+   statements.push(env.DB.prepare("UPDATE network_pppoe_sessions SET upload_bytes=MAX(upload_bytes,?),download_bytes=MAX(download_bytes,?),remote_ip=COALESCE(?,remote_ip),last_seen_at=?,updated_at=datetime('now') WHERE router_id=? AND session_id=?").bind(upload,download,remote,sampled,routerId,sessionId));
+  }else if(type==="flow_batch"){
+   const src=acctIp(r?.source_ip),dst=acctIp(r?.destination_ip),sp=acctPort(r?.source_port),dp=acctPort(r?.destination_port),proto=acctText(r?.protocol,16).toLowerCase(),octets=acctInt(r?.bytes),packets=acctInt(r?.packets),first=acctTime(r?.first_seen_at,timestamp!),last=acctTime(r?.last_seen_at,timestamp!),translated=acctIp(r?.translated_source_ip),translatedPort=acctPort(r?.translated_source_port);
+   if(!src||!dst||!["tcp","udp","icmp","icmpv6","gre","esp","other"].includes(proto)||octets===null||packets===null||!first||!last||(r?.source_port!=null&&sp===null)||(r?.destination_port!=null&&dp===null)||(r?.translated_source_ip&&!translated)||(r?.translated_source_port!=null&&translatedPort===null))return Response.json({success:false,error:"Invalid flow record."},{status:400,headers});
+   statements.push(env.DB.prepare("INSERT INTO network_flow_records(router_id,customer_id,pppoe_username,customer_code,session_id,source_ip,source_port,destination_ip,destination_port,protocol,bytes,packets,first_seen_at,last_seen_at,translated_source_ip,translated_source_port,flow_direction,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,customer?.id??null,username,customer?.client_code??null,sessionId,src,sp,dst,dp,proto,octets,packets,first,last,translated,translatedPort,["inbound","outbound","unknown"].includes(acctText(r?.flow_direction,16))?acctText(r.flow_direction,16):"unknown",eventId));
+  }else{
+   const priv=acctIp(r?.private_ip),pub=acctIp(r?.public_ip),privPort=acctPort(r?.private_port),pubPort=acctPort(r?.public_port),proto=acctText(r?.protocol,16).toLowerCase(),dst=acctIp(r?.destination_ip),dstPort=acctPort(r?.destination_port),started=acctTime(r?.mapping_started_at,timestamp!),ended=r?.mapping_ended_at==null?null:acctTime(r.mapping_ended_at,timestamp!);
+   if(!priv||!pub||privPort===null||pubPort===null||!["tcp","udp","icmp","icmpv6","other"].includes(proto)||(r?.destination_ip&&!dst)||(r?.destination_port!=null&&dstPort===null)||!started||(r?.mapping_ended_at!=null&&!ended))return Response.json({success:false,error:"Invalid NAT mapping record."},{status:400,headers});
+   statements.push(env.DB.prepare("INSERT INTO network_nat_mappings(router_id,customer_id,pppoe_username,customer_code,session_id,private_ip,private_port,public_ip,public_port,destination_ip,destination_port,protocol,mapping_started_at,mapping_ended_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,customer?.id??null,username,customer?.client_code??null,sessionId,priv,privPort,pub,pubPort,dst,dstPort,proto,started,ended,eventId));
+  }
+ }
+ const event=await env.DB.prepare("INSERT OR IGNORE INTO network_accounting_events(router_id,event_id,event_type,source_timestamp,record_count) VALUES(?,?,?,?,?)").bind(routerId,eventId,type,timestamp,records.length).run();
+ if(Number(event.meta?.changes||0)===0)return Response.json({success:true,duplicate:true,accepted:0},{headers});
+ for(let i=0;i<statements.length;i+=80)await env.DB.batch(statements.slice(i,i+80));
+ await env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId).run();
+ await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId).run();
+ return Response.json({success:true,accepted:records.length,event_type:type},{headers});
+}
+
 async function fetchRouterPppProfiles(env:Env,routerId:number):Promise<Record<string,string>[]>{
  const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
  const router=await env.DB.prepare("SELECT host,port,username,password_ciphertext,timeout_seconds FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
@@ -600,11 +668,17 @@ export default {
     const publicPaths = new Set(["/login", "/api/login", "/api/bootstrap-admin", "/client/login", "/api/client/login"]);
     const isPublicInvoice = path.startsWith("/invoice/view/");
     const publicNetworkIngest = path.match(/^\/api\/network-ingest\/(\d+)$/);
+    const publicNetworkAccountingIngest = path.match(/^\/api\/network-accounting-ingest\/(\d+)$/);
     const isClientOnlyPath = path === "/client" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location";
 
     if (publicNetworkIngest) {
       const id=Number(publicNetworkIngest[1]);
       return securityHeaders(await handleNetworkIngest(request,env,id));
+    }
+
+    if (publicNetworkAccountingIngest) {
+      const id=Number(publicNetworkAccountingIngest[1]);
+      return securityHeaders(await handleNetworkAccountingIngest(request,env,id));
     }
 
     if (isClientOnlyPath) {
