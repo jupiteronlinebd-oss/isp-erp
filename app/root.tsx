@@ -13,7 +13,7 @@ export const meta: MetaFunction = () => [
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const pathname = new URL(request.url).pathname;
   if (pathname === "/login" || pathname === "/forgot-password" || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
-    return { stats: null, nextBillDate: null, sessionRole: null };
+    return { stats: null, nextBillDate: null, sessionRole: null, sessionPermissions: [] as string[] };
   }
   const env = context.cloudflare.env as Env;
   const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
@@ -21,7 +21,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     getDashboardStats(env.DB),
     env.DB.prepare("SELECT MIN(due_date) AS due_date FROM invoices WHERE archived_at IS NULL AND status IN ('unpaid','partial','overdue') AND due_date >= date('now')").first<{due_date:string|null}>().catch(()=>null)
   ]);
-  return { stats, nextBillDate: nextBill?.due_date || null, sessionRole: session?.role || null };
+  return { stats, nextBillDate: nextBill?.due_date || null, sessionRole: session?.role || null, sessionPermissions: session?.permissions || [] };
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -134,7 +134,7 @@ const navGroups = [
 ];
 
 export default function App() {
-  const { stats, nextBillDate, sessionRole } = useLoaderData<typeof loader>();
+  const { stats, nextBillDate, sessionRole, sessionPermissions } = useLoaderData<typeof loader>();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [customerQuery, setCustomerQuery] = useState("");
@@ -232,6 +232,11 @@ export default function App() {
               ))}
             </section>
           ))}
+          {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view") || sessionPermissions.includes("btrc.accounting.view")) && <section className="j-nav-group">
+            <div className="j-nav-label">BTRC</div>
+            {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view")) && <NavLink to="/reports/btrc-dis"><span className="j-nav-icon">▤</span>{t("BTRC DIS Subscriber Report")}</NavLink>}
+            {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.view")) && <NavLink to="/network/accounting"><span className="j-nav-icon">◷</span>{t("BTRC Network & Usage Logs")}</NavLink>}
+          </section>}
           {sessionRole && <section className="j-nav-group">
             <div className="j-nav-label">JOS AI</div>
             <NavLink to="/jos-ai"><span className="j-nav-icon">✧</span>{t("Jos AI Assistant")}</NavLink>
