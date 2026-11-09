@@ -488,12 +488,20 @@ async function handleMikrotikPppProfiles(request:Request,env:Env):Promise<Respon
  }
 }
 
-async function handleMikrotikInterfaceStatus(request:Request,env:Env):Promise<Response>{
+async function networkBranchPopAllowed(db:D1Database,session:{staffId:number;role:string},branchId:number|null,popId:number|null):Promise<boolean>{
+ if(session.role==="admin"||session.role==="super_admin")return true;
+ if(!branchId)return false;
+ const row=await db.prepare("SELECT 1 AS ok FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id=?) LIMIT 1").bind(session.staffId,branchId,popId).first();
+ return Boolean(row);
+}
+function networkIsAdmin(session:{role:string}):boolean{return session.role==="admin"||session.role==="super_admin";}
+async function handleMikrotikInterfaceStatus(request:Request,env:Env,session:{staffId:number;role:string}):Promise<Response>{
  if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405,headers:{"Cache-Control":"no-store"}});
  const url=new URL(request.url),routerId=Number(url.searchParams.get("router_id")||0);
  if(!Number.isSafeInteger(routerId)||routerId<1)return Response.json({success:false,error:"Select a valid MikroTik router."},{status:400});
- const router=await env.DB.prepare("SELECT id,name,host,port,username,password_ciphertext,timeout_seconds FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
+ const router=await env.DB.prepare("SELECT id,name,host,port,username,password_ciphertext,timeout_seconds,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
  if(!router)return Response.json({success:false,error:"Active MikroTik router not found."},{status:404});
+ if(!await networkBranchPopAllowed(env.DB,session,router.branch_id==null?null:Number(router.branch_id),router.pop_id==null?null:Number(router.pop_id)))return Response.json({success:false,error:"Router is outside your assigned Branch/POP scope."},{status:403});
  const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
  let timer:ReturnType<typeof setTimeout>|undefined;
  const socket=connect({hostname:String(router.host),port:Number(router.port)},{secureTransport:"on",allowHalfOpen:false});
@@ -532,17 +540,18 @@ async function handleMikrotikInterfaceStatus(request:Request,env:Env):Promise<Re
  }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
 }
 
-async function handleMikrotikRouters(request:Request,env:Env):Promise<Response>{
+async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:number;role:string}):Promise<Response>{
  const db=env.DB;
- if(request.method==="GET"){const rows=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id ORDER BY r.name").all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
+ if(request.method==="GET"){const isAdmin=networkIsAdmin(session);const rows=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name").bind(isAdmin?1:0,session.staffId).all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
  const form=await request.formData(),op=String(form.get("op")||"");
- if(op==="delete"){const id=Number(form.get("id"));if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid router."},{status:400});await db.prepare("UPDATE packages SET mikrotik_router_id=NULL,mikrotik_profile_name=NULL WHERE mikrotik_router_id=?").bind(id).run();await db.prepare("DELETE FROM erp_mikrotik_routers WHERE id=?").bind(id).run();return Response.json({success:true,message:"Router removed. Package mappings were cleared safely."});}
+ if(op==="delete"){const id=Number(form.get("id"));if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid router."},{status:400});const target=await db.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(id).first<any>();if(!target)return Response.json({success:false,error:"Router not found."},{status:404});if(!await networkBranchPopAllowed(db,session,target.branch_id==null?null:Number(target.branch_id),target.pop_id==null?null:Number(target.pop_id)))return Response.json({success:false,error:"Router is outside your assigned Branch/POP scope."},{status:403});await db.prepare("UPDATE packages SET mikrotik_router_id=NULL,mikrotik_profile_name=NULL WHERE mikrotik_router_id=?").bind(id).run();await db.prepare("DELETE FROM erp_mikrotik_routers WHERE id=?").bind(id).run();return Response.json({success:true,message:"Router removed. Package mappings were cleared safely."});}
  if(op!=="save-test")return Response.json({success:false,error:"Unsupported operation."},{status:400});
  const name=String(form.get("name")||"").trim().slice(0,80),rawHost=String(form.get("host")||""),username=String(form.get("username")||"").trim().slice(0,128),password=String(form.get("password")||""),port=Number(form.get("port")||8729),timeout=Math.max(5,Math.min(30,Number(form.get("timeoutSeconds")||10))),branchId=Number(form.get("branch_id")||0)||null,popId=Number(form.get("pop_id")||0)||null;
  if(!name||!username||!password||password.length>256||!Number.isInteger(port)||port<1||port>65535||!Number.isInteger(timeout))return Response.json({success:false,error:"Router name, public address, username, password, valid port and timeout are required."},{status:400});
  if(branchId&&!await db.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branchId).first())return Response.json({success:false,error:"Select an active branch."},{status:400});
  if(popId&&!await db.prepare("SELECT id FROM pops WHERE id=? AND branch_id=?").bind(popId,branchId).first())return Response.json({success:false,error:"Selected POP must belong to the selected branch."},{status:400});
+ if(!await networkBranchPopAllowed(db,session,branchId,popId))return Response.json({success:false,error:"Selected Branch/POP is outside your assigned scope."},{status:403});
  let host:string;try{host=validateRouterHost(rawHost);}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Invalid router address."},{status:400});}
  try{const result=await testRouterApi(host,port,username,password,timeout),secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY,ciphertext=await encryptRouterPassword(password,secret),now=new Date().toISOString();
  await db.prepare("INSERT INTO erp_mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at,branch_id,pop_id) VALUES (?,?,?,?,?,'v3',?,?,?,?, 'connected', ?, ?,?,?) ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version='v3',timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at,branch_id=excluded.branch_id,pop_id=excluded.pop_id").bind(name,host,port,username,ciphertext,timeout,result.version,result.boardName,now,result.version,now,branchId,popId).run();
