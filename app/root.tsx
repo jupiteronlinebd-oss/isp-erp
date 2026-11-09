@@ -5,6 +5,7 @@ import { getStaffSession, type AuthEnv } from "./lib/auth.server";
 import { useEffect, useState } from "react";
 import { translateText } from "./locales";
 
+// Sidebar navigation: Report > BTRC and Tutorials at bottom; UI-only change.
 export const meta: MetaFunction = () => [
   { title: "JupiterBD | ISP Management" },
   { name: "description", content: "JupiterBD ISP Management System" },
@@ -145,7 +146,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       {to:"/staff-permissions",label:"Staff & Permissions"},
       {to:"/security-activity",label:"Security Activity"}
     ] },
-    { to: "/modules/tutorials", label: "Tutorials", icon: "▶" },
+
   ]},
 ];
 
@@ -230,7 +231,25 @@ export default function App() {
           {navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
               <div className="j-nav-label">{t(group.title)}</div>
-              {group.items.map((item) => item.children ? (
+              {group.items.map((item) => item.label === "Report" ? (
+                <details key={item.to} className="j-nav-parent" open={location.pathname.startsWith("/modules/reports") || location.pathname.startsWith("/reports/btrc") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
+                  <summary><span className="j-nav-icon">{item.icon}</span>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                  <div className="j-subnav">
+                    <NavLink to="/modules/reports"><span className="j-nav-icon">◦</span>{t("Report Overview")}</NavLink>
+                    {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view") || sessionPermissions.includes("btrc.accounting.view") || sessionPermissions.includes("btrc.accounting.manage")) && (
+            <details className="j-nav-parent" open={location.pathname.startsWith("/reports/btrc-dis") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
+              <summary><span className="j-nav-icon">▤</span>{t("BTRC")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+              <div className="j-subnav">
+                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view")) && <><NavLink to="/reports/btrc-dis"><span className="j-nav-icon">◦</span>{t("BTRC Monthly DIS Report")}</NavLink><NavLink to="/reports/btrc-client-detail"><span className="j-nav-icon">◦</span>{t("BTRC Detailed Client Report")}</NavLink><NavLink to="/reports/btrc-upstream"><span className="j-nav-icon">◦</span>{t("BTRC Monthly DIS Upstream Report")}</NavLink></>}
+                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.view")) && <NavLink to="/network/accounting"><span className="j-nav-icon">◦</span>{t("BTRC Log")}</NavLink>}
+                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.manage")) && <NavLink to="/btrc/settings"><span className="j-nav-icon">◦</span>{t("BTRC Settings")}</NavLink>}
+              </div>
+            </details>
+
+                    )}
+                  </div>
+                </details>
+              ) : item.children ? (
                 <details
                   key={item.to}
                   className="j-nav-parent"
@@ -263,16 +282,6 @@ export default function App() {
               ))}
             </section>
           ))}
-          {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view") || sessionPermissions.includes("btrc.accounting.view") || sessionPermissions.includes("btrc.accounting.manage")) && <section className="j-nav-group">
-            <details className="j-nav-parent" open={location.pathname.startsWith("/reports/btrc-dis") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
-              <summary><span className="j-nav-icon">▤</span>{t("BTRC")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-              <div className="j-subnav">
-                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view")) && <><NavLink to="/reports/btrc-dis"><span className="j-nav-icon">◦</span>{t("BTRC Monthly DIS Report")}</NavLink><NavLink to="/reports/btrc-client-detail"><span className="j-nav-icon">◦</span>{t("BTRC Detailed Client Report")}</NavLink><NavLink to="/reports/btrc-upstream"><span className="j-nav-icon">◦</span>{t("BTRC Monthly DIS Upstream Report")}</NavLink></>}
-                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.view")) && <NavLink to="/network/accounting"><span className="j-nav-icon">◦</span>{t("BTRC Log")}</NavLink>}
-                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.manage")) && <NavLink to="/btrc/settings"><span className="j-nav-icon">◦</span>{t("BTRC Settings")}</NavLink>}
-              </div>
-            </details>
-          </section>}
           {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("backup.view")) && <section className="j-nav-group">
             <div className="j-nav-label">SYSTEM</div>
             <NavLink to="/backup-settings"><span className="j-nav-icon">▣</span>{t("Backup & Recovery")}</NavLink>
@@ -285,6 +294,9 @@ export default function App() {
             <div className="j-nav-label">JOS AI CONTROL</div>
             <NavLink to="/jos-ai-logs"><span className="j-nav-icon">✧</span>{t("Jos AI Activity & Logs")}</NavLink>
           </section>}
+          <section className="j-nav-group">
+            <NavLink to="/modules/tutorials"><span className="j-nav-icon">▶</span>{t("Tutorials")}</NavLink>
+          </section>
         </nav>
         <form className="j-mobile-logout" action="/api/logout" method="post"><button type="submit">↪ &nbsp; {t("Logout")}</button></form>
         <div className="j-side-foot">JupiterBD ISP ERP · Control Center</div>
