@@ -1,0 +1,20 @@
+name: Isolated backup crypto smoke test
+on:
+  pull_request:
+    paths:
+      - "workers/lib/backup-*.ts"
+      - "scripts/test-backup-isolated.mjs"
+      - ".github/workflows/backup-isolated-test.yml"
+  workflow_dispatch:
+jobs:
+  isolated-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --include=optional
+      - run: node scripts/test-backup-isolated.mjs
