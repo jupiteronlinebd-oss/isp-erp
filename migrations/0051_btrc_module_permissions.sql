@@ -3,6 +3,7 @@ INSERT OR IGNORE INTO permissions (permission_key,module,action,description) VAL
  ('btrc.dis.view','btrc','dis_view','View BTRC DIS subscriber report'),
  ('btrc.dis.export','btrc','dis_export','Export BTRC DIS subscriber report'),
  ('btrc.accounting.view','btrc','accounting_view','View BTRC PPPoE usage, session and network metadata logs'),
+ ('btrc.accounting.export','btrc','accounting_export','Export BTRC accounting logs and reports'),
  ('btrc.accounting.manage','btrc','accounting_manage','Manage BTRC accounting collection settings and retention policies');
 
 INSERT OR IGNORE INTO role_permissions (role_id,permission_id,allowed)
