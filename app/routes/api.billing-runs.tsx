@@ -1,5 +1,5 @@
 import type { ActionFunctionArgs } from "react-router";
-import { getStaffSession, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { generateMonthlyInvoices } from "../lib/monthly-billing.server";
 
 function validPeriod(value: unknown): value is string {
@@ -39,7 +39,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
   const env = context.cloudflare.env as Env;
   const session = await getStaffSession(env as AuthEnv, request);
-  if (!session) return Response.json({ success: false, error: "Authentication required" }, { status: 401 });
+  if (!session || !hasPermission(session, "billing.manage")) return Response.json({ success: false, error: "Billing management permission required" }, { status: 403 });
+  if (!isSameOrigin(request)) return Response.json({ success: false, error: "Same-origin request required" }, { status: 403 });
 
   try {
     const result = await generateMonthlyInvoices(env.DB, {
