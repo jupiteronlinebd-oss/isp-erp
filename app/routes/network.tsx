@@ -443,14 +443,14 @@ const [data, setData] = useState<Payload | null>(null);
         </div>)}
       </div> : <p style={{fontSize:12,color:"#8792a6",marginTop:10}}>এখনো Router telemetry আসেনি। Generated Script RouterOS-এ চালানোর পর এখানে live তথ্য দেখা যাবে; demo data দেখানো হচ্ছে না।</p>}
       <h3 style={{fontSize:14,margin:"16px 0 8px"}}>MikroTik থেকে Internet Target Ping</h3>
-      {(ingestData?.pingSamples||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:7}}>
-        {(ingestData?.pingSamples||[]).map((p:any)=><div key={p.router_id+"-"+p.target_key} style={{border:"1px solid #e5eaf2",borderRadius:8,padding:9}}>
-          <div style={{fontSize:12,fontWeight:700}}>{p.target_label}</div>
-          <div style={{fontSize:11,fontWeight:700,color:p.status==="online"?"#15966b":"#dc5656",marginTop:4}}>{p.status.toUpperCase()}</div>
+      {(monitoring?.targets||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:7}}>
+        {(monitoring.targets||[]).map((p:any,i:number)=><div key={p.source_router_id+"-"+p.address+"-"+i} style={{border:"1px solid #e5eaf2",borderRadius:8,padding:9}}>
+          <div style={{fontSize:12,fontWeight:700}}>{p.name}</div>
+          <div style={{fontSize:11,fontWeight:700,color:p.online?"#15966b":"#dc5656",marginTop:4}}>{p.online?"ONLINE":"OFFLINE"}</div>
           <div style={{fontSize:10,color:"#64748b"}}>{p.latency_ms!=null?Number(p.latency_ms).toFixed(1)+" ms":"Latency unavailable"} · loss {p.packet_loss!=null?Number(p.packet_loss).toFixed(0)+"%":"—"}</div>
-          <div style={{fontSize:10,color:"#94a3b8"}}>{p.router_name} · {p.target_address||"DNS unavailable"}</div>
+          <div style={{fontSize:10,color:"#94a3b8"}}>{p.source_router||"API-SSL Router"} · {p.address||"Address unavailable"}</div>
         </div>)}
-      </div> : <p style={{fontSize:12,color:"#8792a6"}}>এখনো ping sample নেই। Script চালালে Google, Facebook, YouTube, WhatsApp, IMO ও Cloudflare-এর ICMP reachability দেখা যাবে।</p>}
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>{monitorError||"API-SSL Live Ping data এখনো পাওয়া যায়নি। Router monitoring সংযোগ যাচাই করুন; পুরোনো HTTPS telemetry sample-কে Live Ping হিসেবে দেখানো হবে না।"}</p>}
       <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Ping Telemetry Sample History / Raw Data</h3>
       <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>প্রতিটি রেকর্ডের Router, Router source time, ERP received time এবং unique Event ID যাচাই করুন। LEGACY FIXED-IP চিহ্নিত রেকর্ড পুরোনো স্থির IP পরীক্ষার ফল; এগুলো সংরক্ষিত থাকবে, কিন্তু বর্তমান DNS-resolved live target-এর ফল হিসেবে ধরবেন না। Raw payload-এ Bearer token রাখা হয় না।</p>
       {(ingestData?.pingHistory||[]).length ? <div style={{overflowX:"auto",border:"1px solid #e5eaf2",borderRadius:9}}>
