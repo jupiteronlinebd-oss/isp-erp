@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
-type View = "sessions" | "usage" | "flows" | "nat";
+type View = "sessions" | "usage" | "flows" | "nat" | "dns";
 const titles: Record<View, string> = {
-  sessions: "PPPoE Session History", usage: "Client Usage History", flows: "Destination IP / Port Flow Logs", nat: "Public IP / NAT Mapping Logs"
+  sessions: "PPPoE Session History", usage: "Client Usage History", flows: "Destination IP / Port Flow Logs", nat: "Public IP / NAT Mapping Logs", dns: "DNS Domain Activity"
 };
 const th: CSSProperties = { padding: "10px 9px", textAlign: "left", background: "#f1f5f9", color: "#334155", fontSize: 11, whiteSpace: "nowrap", borderBottom: "1px solid #e2e8f0" };
 const td: CSSProperties = { padding: "9px", fontSize: 12, borderBottom: "1px solid #edf1f5", whiteSpace: "nowrap", color: "#334155" };
@@ -36,6 +36,8 @@ export default function NetworkAccountingPage() {
   ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Client","customer_name"],["Period","period"],["Upload","upload_bytes"],["Download","download_bytes"],["Samples","sample_count"],["First Sample","first_sample"],["Last Sample","last_sample"]
  ]:view==="flows"?[
   ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Router","router_name"],["Source IP","source_ip"],["Source Port","source_port"],["Destination IP","destination_ip"],["Destination Port","destination_port"],["Protocol","protocol"],["Bytes","bytes"],["Packets","packets"],["Translated Source","translated_source_ip"],["First Seen","first_seen_at"]
+ ]:view==="dns"?[
+  ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Client","customer_name"],["Router","router_name"],["Client IP","client_ip"],["Domain","queried_domain"],["Query Type","query_type"],["Response","response_code"],["Resolved IPs","response_ips"],["Transport","transport"],["Queried At","queried_at"]
  ]:[
   ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Router","router_name"],["Private IP","private_ip"],["Private Port","private_port"],["Public IP","public_ip"],["Public Port","public_port"],["Destination IP","destination_ip"],["Destination Port","destination_port"],["Protocol","protocol"],["Mapping Start","mapping_started_at"],["Mapping End","mapping_ended_at"]
  ],[view]);
@@ -43,11 +45,11 @@ export default function NetworkAccountingPage() {
  const exportCsv=()=>{const csv=[columns.map(x=>x[0]),...rows.map(row=>columns.map(([,key])=>row[key]??""))].map(line=>line.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(",")).join("\r\n");const url=URL.createObjectURL(new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8"}));const a=document.createElement("a");a.href=url;a.download="jupiterbd-"+view+"-accounting.csv";a.click();URL.revokeObjectURL(url)};
  return <main style={{padding:18,maxWidth:1600,margin:"0 auto",color:"#1e293b"}}>
   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}>
-   <div><h1 style={{fontSize:24,margin:"0 0 5px"}}>Client Usage & BTRC Network Logs</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>PPPoE Session · Usage Accounting · Destination Flow · CGNAT NAT Mapping</p></div>
+   <div><h1 style={{fontSize:24,margin:"0 0 5px"}}>Client Usage & BTRC Network Logs</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>PPPoE Session · Usage Accounting · Destination Flow · CGNAT NAT Mapping · DNS Domain Activity</p></div>
    <button onClick={()=>{setPage(1);setRefreshTick(v=>v+1)}} style={{padding:"9px 13px",border:"1px solid #dbe3ed",borderRadius:8,background:"#fff",fontWeight:650}}>↻ Refresh</button>
   </div>
   <section style={{display:"flex",gap:7,flexWrap:"wrap",marginTop:16}}>
-   {(["sessions","usage","flows","nat"] as View[]).map(v=><button key={v} onClick={()=>{setView(v);setPage(1)}} style={{padding:"9px 12px",borderRadius:8,border:"1px solid "+(view===v?"#2563eb":"#dbe3ed"),background:view===v?"#eff6ff":"#fff",color:view===v?"#1d4ed8":"#475569",fontWeight:700,fontSize:12}}>{titles[v]}</button>)}
+   {(["sessions","usage","flows","nat","dns"] as View[]).map(v=><button key={v} onClick={()=>{setView(v);setPage(1)}} style={{padding:"9px 12px",borderRadius:8,border:"1px solid "+(view===v?"#2563eb":"#dbe3ed"),background:view===v?"#eff6ff":"#fff",color:view===v?"#1d4ed8":"#475569",fontWeight:700,fontSize:12}}>{titles[v]}</button>)}
   </section>
   <section style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:9,marginTop:12,padding:12,background:"#fff",border:"1px solid #e2e8f0",borderRadius:12}}>
    <input value={q} onChange={e=>{setQ(e.target.value);setPage(1)}} placeholder="Customer Code / PPPoE / IP" style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,minWidth:0}}/>
