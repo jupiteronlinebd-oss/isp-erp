@@ -87,6 +87,7 @@ export default [
   route("api/map-devices", "routes/api.map-devices.tsx"),
   route("api/map-fiber", "routes/api.map-fiber.tsx"),
   route("api/network-topology", "routes/api.network-topology.tsx"),
+  route("api/network-accounting", "routes/api.network-accounting.tsx"),
   route("api/ip-management", "routes/api.ip-management.tsx"),
   route("api/customer-network-devices", "routes/api.customer-network-devices.tsx"),
   route("api/ip-management/allocations", "routes/api.ip-management-allocations.tsx"),
