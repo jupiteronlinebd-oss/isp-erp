@@ -3,10 +3,12 @@ import { Form, Link, redirect, useLoaderData, useActionData } from "react-router
 import { useEffect, useRef, useState } from "react";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer } from "../lib/db";
-import { getStaffSession, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
-export async function loader({ context }: LoaderFunctionArgs) {
-  const env = context.cloudflare.env as Env;
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as Env & AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session || !["admin", "super_admin"].includes(session.role)) throw new Response("Admin session required", { status: 403 });
   const [pkg, zoneRows, subZoneRows, boxRows] = await Promise.all([
     env.DB.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY price ASC").all(),
     env.DB.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
@@ -17,9 +19,13 @@ export async function loader({ context }: LoaderFunctionArgs) {
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
+  if (request.method !== "POST") throw new Response("Method not allowed", { status: 405 });
+  const env = context.cloudflare.env as Env & AuthEnv & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
+  const session = await getStaffSession(env, request);
+  if (!session || !["admin", "super_admin"].includes(session.role)) throw new Response("Admin session required", { status: 403 });
+  if (!isSameOrigin(request)) throw new Response("Same-origin request required", { status: 403 });
   const form = await request.formData();
   const input = Object.fromEntries(form.entries()) as Record<string, unknown>;
-  const env = context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
   const bucket = env.CUSTOMER_DOCUMENTS;
   const uploaded: string[] = [];
   try {
@@ -33,8 +39,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
       await bucket!.put(key, item.file.stream(), { httpMetadata: { contentType: item.file.type, cacheControl: "private, no-store" } });
       uploaded.push(key); input[item.field] = key;
     }
-    const session = await getStaffSession(env as AuthEnv, request);
-    if (!session) throw new Error("Please sign in before creating a customer.");
     const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY);
     const customerId = Number(created.meta?.last_row_id || 0);
     if (customerId > 0) {
