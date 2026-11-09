@@ -1,3 +1,4 @@
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, useFetcher, useLoaderData, useSearchParams, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
@@ -5,6 +6,8 @@ import { useEffect, useState } from "react";
 
 const PAGE_SIZE = 20;
 export async function loader({ context, request }: LoaderFunctionArgs) {
+  const staff = await getStaffSession(context.cloudflare.env as AuthEnv, request);
+  if (!staff || !hasPermission(staff, "invoices.create")) throw new Response("Invoice creation permission required", { status: 403 });
   const db = (context.cloudflare.env as Env).DB;
   const url = new URL(request.url);
   const page = Math.max(1, Math.floor(Number(url.searchParams.get("page")) || 1));
