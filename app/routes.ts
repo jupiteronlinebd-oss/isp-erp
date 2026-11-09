@@ -107,6 +107,7 @@ export default [
   route("api/sms-logs", "routes/api.sms-logs.tsx"),
   route("api/sms-send", "routes/api.sms-send.tsx"),
   route("api/tickets-new", "routes/api.tickets-new.tsx"),
+  route("api/tickets-update", "routes/api.tickets-update.tsx"),
   route("api/tickets", "routes/api.tickets.tsx"),
   route("api/zones", "routes/api.zones.tsx"),
 ] satisfies RouteConfig[];
