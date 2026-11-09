@@ -91,3 +91,13 @@ CGNAT deliberately shares public addresses across subscribers, so public IP alon
 The BTRC Settings page stores a separate configuration for each registered telemetry router. Collection defaults to OFF for every router. The ingest receiver checks the saved master flag and then the matching event-type flag before accepting session, usage, flow or NAT data. The UI/API cannot silently change RouterOS configuration; a future sender must read or be provisioned from these settings. Flow and NAT remain OFF by default. Sampling interval and retention are policy values; they do not yet schedule a router poll or automatically delete/archive records.
 
 For non-admin staff, router settings and accounting logs are limited to the linked ERP MikroTik inventory record's branch/POP assignment using `staff_branch_scopes`. A telemetry router must be linked through `network_ingest_routers.mikrotik_router_id` and the MikroTik inventory row must have branch/POP ownership. Routers without that mapping remain hidden from scoped staff rather than being shown globally.
+
+
+## MikroTik / OLT / Switch category permissions
+
+Migration 0053 adds independent permission keys:
+- `network.mikrotik.view` / `network.mikrotik.manage`
+- `network.olt.view` / `network.olt.manage`
+- `network.switch.view` / `network.switch.manage`
+
+The inventory page/API also uses the generic `network.devices.view` / `network.devices.manage` gate; the Worker then enforces the relevant OLT or Switch category permission for each record/action. Non-admin device records and MikroTik router/interface access are filtered and validated against `staff_branch_scopes`. Unassigned branch/POP records are admin-only. The built-in `network_engineer` role receives view-only category permissions; administrators can grant category-specific manage permissions to selected roles. This does not configure OLT/Switch vendor polling; inventory and access control are separate from live vendor connectors.
