@@ -78,6 +78,13 @@ RouterOS connection tracking exposes original `src-address` / `dst-address`, rep
 
 CGNAT deliberately shares public addresses across subscribers, so public IP alone is not a subscriber identifier. A trace lookup must use public IP + public source port + protocol + precise time, then correlate the private tuple to the PPPoE remote IP/session for that same time. MikroTik documents this extra logging need for CGNAT and also describes deterministic port-block mapping as an alternative design; do not assume JupiterBD uses deterministic mapping unless its NAT rules are confirmed. Reference: https://help.mikrotik.com/docs/spaces/ROS/pages/3211299/NAT
 
+## Accounting ordering and scoped monitoring hardening
+
+- Completed accounting event IDs are acknowledged as duplicates before record-level processing, preserving retry idempotency. A reused event ID with a different event type is rejected.
+- Usage samples are accepted in strictly increasing sample-time order per router/session. Out-of-order samples are rejected rather than silently inflating interval deltas; senders should submit one sample per session in each batch.
+- Inactive telemetry routers cannot submit accounting events, even if a credential remains stored.
+- Network status, router-originated monitoring, PPP profile synchronization, MikroTik inventory, and OLT/Switch inventory enforce category permissions and Branch/POP scope server-side. BTRC accounting router filter options are returned by the accounting API under its own BTRC view permission, rather than depending on broad network-status access.
+
 ## Ingest reliability and access control
 
 - Accounting query API and page require an authenticated staff session plus `btrc.accounting.view` permission. Non-admin queries are filtered by the staff member's branch/POP scope; admin/super_admin bypass follows existing ERP conventions.
