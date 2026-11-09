@@ -7,9 +7,9 @@ type BtrcDisDb = {
 };
 
 const DIS_HEADERS = [
-  "client_type","connection_type","client_username","bandwidth_distribution_point","connectivity_type",
-  "activation_date","bandwidth_allocation","allocated_ip","division","district","thana","address",
-  "client_mobile","client_email","selling_price_bdt_excluding_vat"
+  "Sl","Month","Year","Client's Username","Client Type","Client Mobile No.",
+  "Client Address","Bandwidth Allocation (Mbps)","Allocated IP","Activation Date",
+  "Selling Price BDT (Excluding VAT)"
 ] as const;
 
 function bdMonthWindow(month: string) {
@@ -57,26 +57,18 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string)
     JOIN network_pppoe_sessions s ON s.customer_id=c.id
     LEFT JOIN packages p ON p.id=c.package_id
     WHERE s.started_at < ? AND COALESCE(s.ended_at, s.last_seen_at, s.started_at) >= ?
-      AND c.archived_at IS NULL
     GROUP BY c.id
     ORDER BY c.id
   `).bind(end, start).all<Record<string, unknown>>();
 
   const rows = (result.results || []).map((r) => ({
-    client_type: String(r.client_type || ""),
-    connection_type: String(r.connection_type || ""),
     client_username: String(r.client_username || ""),
-    bandwidth_distribution_point: String(r.bandwidth_distribution_point || ""),
-    connectivity_type: "",
-    activation_date: r.activation_date == null ? "" : String(r.activation_date).slice(0, 10),
-    bandwidth_allocation: r.bandwidth_allocation == null ? "" : Number(r.bandwidth_allocation),
-    allocated_ip: String(r.allocated_ip || ""),
-    division: "",
-    district: String(r.district || ""),
-    thana: String(r.thana || ""),
-    address: String(r.address || ""),
+    client_type: String(r.client_type || ""),
     client_mobile: String(r.client_mobile || ""),
-    client_email: String(r.client_email || ""),
+    client_address: String(r.address || ""),
+    bandwidth_allocation_mbps: r.bandwidth_allocation == null ? "" : Number(r.bandwidth_allocation),
+    allocated_ip: String(r.allocated_ip || ""),
+    activation_date: r.activation_date == null ? "" : String(r.activation_date).slice(0, 10),
     selling_price_bdt_excluding_vat: r.selling_price_bdt_excluding_vat == null ? "" : Number(r.selling_price_bdt_excluding_vat),
     _session_count: Number(r.session_count || 0)
   }));
