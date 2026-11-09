@@ -26,7 +26,7 @@ export default function TrafficAnalyticsLive(){
  const rangeStart=useMemo(()=>{const now=Date.now();if(range==="lastHour")return now-3600000;if(range==="today"){const d=new Date();d.setHours(0,0,0,0);return d.getTime();}if(range==="last24")return now-86400000;return all.length?Date.parse(all[Math.max(0,all.length-15)].source_timestamp):now;},[all,range]);
  const rows=useMemo(()=>range==="last15"?all.slice(-15):all.filter(s=>Date.parse(s.source_timestamp)>=rangeStart),[all,range,rangeStart]);
  const estimatedRxBytes=estimateBytes(rows,"rx",rangeStart),estimatedTxBytes=estimateBytes(rows,"tx",rangeStart),hasUsageIntervals=rows.some(s=>s.previous_source_timestamp&&Number(s.elapsed_seconds)>0);
- const latest=rows[rows.length-1]||all[all.length-1]||null;
+ const latest=rows[rows.length-1]||null;
  const peakRx=rows.length?Math.max(...rows.map(s=>Number(s.rx_bps))):0,peakTx=rows.length?Math.max(...rows.map(s=>Number(s.tx_bps))):0,max=Math.max(1,...rows.flatMap(s=>[Number(s.rx_bps),Number(s.tx_bps)]));
  const latestByRouter=useMemo(()=>{const m=new Map<number,Sample>();for(const s of samples.filter(x=>x.interface_name?.toLowerCase()==="aggregate")){const p=m.get(s.router_id);if(!p||Date.parse(s.source_timestamp)>Date.parse(p.source_timestamp))m.set(s.router_id,s);}return [...m.values()].sort((a,b)=>a.router_name.localeCompare(b.router_name));},[samples]);
  const W=820,H=250,P=38,x=(i:number)=>rows.length<2?W/2:P+i*(W-2*P)/(rows.length-1),y=(v:number)=>H-P-v/max*(H-2*P);
