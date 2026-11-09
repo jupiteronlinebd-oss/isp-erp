@@ -1,3 +1,4 @@
+import { billingDate, isValidBillingDate } from "./billing-calendar";
 type MonthlyBillingInput = {
   period: string;
   dueDate: string;
@@ -10,7 +11,11 @@ type MonthlyBillingInput = {
 };
 
 export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBillingInput) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(input.period) || !isValidBillingDate(input.dueDate)) {
+    throw new RangeError("Invalid billing period or due date");
+  }
   const issueDate = `${input.period}-01`;
+  if (input.dueDate < issueDate) throw new RangeError("Due date precedes billing period");
   const runId = crypto.randomUUID();
   const statements = [
     db.prepare(`
@@ -80,7 +85,7 @@ export async function runScheduledMonthlyBilling(db: D1Database, now: Date) {
   }).formatToParts(now).reduce<Record<string,string>>((out, part) => { out[part.type] = part.value; return out; }, {});
   if (Number(parts.day) !== Number(settings.billing_day) || Number(parts.hour) !== Number(settings.billing_hour) || Number(parts.minute) !== Number(settings.billing_minute)) return null;
   const period = `${parts.year}-${parts.month}`;
-  const dueDate = `${period}-${String(settings.due_day).padStart(2,"0")}`;
+  const dueDate = billingDate(Number(parts.year), Number(parts.month), Number(settings.due_day));
   return generateMonthlyInvoices(db, {
     period, dueDate, initiatedBy: null, initiatedByName: "Monthly billing scheduler",
     initiatedByEmail: "system@jupiterbd.net", source: "scheduled",
