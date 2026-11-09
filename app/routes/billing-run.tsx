@@ -1,3 +1,4 @@
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { useEffect, useState } from "react";
 import { Form, useFetcher, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
@@ -19,6 +20,8 @@ function lastDayOfPeriod(period: string) {
 const money = (value: unknown) => "৳" + Number(value || 0).toLocaleString("en-BD", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
+  const staff = await getStaffSession(context.cloudflare.env as AuthEnv, request);
+  if (!staff || !hasPermission(staff, "invoices.create")) throw new Response("Invoice creation permission required", { status: 403 });
   const url = new URL(request.url);
   const requested = url.searchParams.get("period") || currentPeriod();
   const period = validPeriod(requested) ? requested : currentPeriod();
