@@ -151,10 +151,23 @@ const [data, setData] = useState<Payload | null>(null);
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const poll = async () => { try { const r = await fetch("/api/network-monitoring", { headers: { Accept: "application/json" }, cache: "no-store" }); const j = await r.json(); if (!r.ok || !j.success) throw new Error(j.error || "Monitoring unavailable"); if (active) { setMonitoring(j); setMonitorError(""); } } catch (e) { if (active) setMonitorError(e instanceof Error ? e.message : "Monitoring unavailable"); } };
-    void poll(); const timer = window.setInterval(poll, 30000); return () => { active = false; window.clearInterval(timer); };
-  }, []);
+    if (!ingestData) return;
+    const pingRows = Array.isArray(ingestData.pingSamples) ? ingestData.pingSamples : [];
+    setMonitoring({
+      mode: pingRows.length ? "live" : "unconfigured",
+      checked_at: pingRows[0]?.source_timestamp || null,
+      targets: pingRows.map((sample: any) => ({
+        name: sample.target_label || sample.target_key,
+        address: sample.target_address || "—",
+        online: sample.status === "online",
+        latency_ms: sample.latency_ms,
+        packet_loss: sample.packet_loss,
+        source_router: sample.router_name,
+        source_router_id: sample.router_id
+      }))
+    });
+    setMonitorError("");
+  }, [ingestData]);
 
   const [ingestRosVersion, setIngestRosVersion] = useState<"7"|"6">("7");
   const ingestScript = ingestToken && ingestRouter ? (() => {
