@@ -64,10 +64,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
     return Response.json({ success: false, message: "Due date must use YYYY-MM-DD" }, { status: 400 });
   }
 
-  const customer = await env.DB.prepare("SELECT id,name,phone,email FROM customers WHERE id = ?")
+  const customer = await env.DB.prepare("SELECT id,name,phone,email FROM customers WHERE id = ? AND archived_at IS NULL AND lower(status) = 'active'")
     .bind(customerId).first<{id:number;name:string;phone:string;email:string|null}>();
   if (!customer) {
-    return Response.json({ success: false, message: "Customer not found" }, { status: 404 });
+    return Response.json({ success: false, message: "Active customer not found" }, { status: 404 });
   }
   if (packageId !== null) {
     const pkg = await env.DB.prepare("SELECT id FROM packages WHERE id = ?")
