@@ -5,7 +5,7 @@ import { getStaffSession, type AuthEnv } from "./lib/auth.server";
 import { useEffect, useState } from "react";
 import { translateText } from "./locales";
 
-// Sidebar navigation: Report > BTRC and Tutorials at bottom; UI-only change.
+// Sidebar navigation: Report > BTRC and Tutorials at bottom; UI-only change. Production build revalidation.
 export const meta: MetaFunction = () => [
   { title: "JupiterBD | ISP Management" },
   { name: "description", content: "JupiterBD ISP Management System" },
