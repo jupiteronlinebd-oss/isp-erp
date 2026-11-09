@@ -37,6 +37,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare(`SELECT
       SUM(CASE WHEN lower(type) LIKE '%olt%' THEN 1 ELSE 0 END) AS olts,
       SUM(CASE WHEN lower(type) LIKE '%router%' OR lower(type) LIKE '%mikrotik%' THEN 1 ELSE 0 END) AS routers,
+      SUM(CASE WHEN lower(type) LIKE '%switch%' THEN 1 ELSE 0 END) AS switches,
+      SUM(CASE WHEN lower(type) LIKE '%switch%' AND lower(status)='online' THEN 1 ELSE 0 END) AS onlineSwitches,
+      SUM(CASE WHEN lower(type) LIKE '%switch%' AND lower(status)='offline' THEN 1 ELSE 0 END) AS offlineSwitches,
       SUM(CASE WHEN lower(type) LIKE '%pop%' THEN 1 ELSE 0 END) AS pops,
       SUM(CASE WHEN lower(status)='online' THEN 1 ELSE 0 END) AS online,
       SUM(CASE WHEN lower(status)='offline' THEN 1 ELSE 0 END) AS offline,
@@ -306,17 +309,7 @@ export default function DashboardPage() {
       </Link>)}
     </section>
     {showNetwork&&<section className="jbd-panel" style={{marginBottom:12}}>
-      <div className="jbd-panel-head"><h2>📡 MikroTik Live Status & Traffic</h2><span className="jbd-pill">Auto refresh · 30s</span></div>
-      {telemetryError?<div className="jbd-empty" role="status">Telemetry load হয়নি: {telemetryError}</div>:<>
-        <div className="jbd-network-grid">
-          <div className="jbd-network-item"><div className="jbd-network-title">Registered Routers</div><div className="jbd-network-count">{telemetryRouters.length}</div></div>
-          <div className="jbd-network-item"><div className="jbd-network-title">MikroTik Online</div><div className="jbd-network-count" style={{color:"#15966b"}}>{liveOnlineRouters}</div><div className="jbd-network-meta">Heartbeat within 3 minutes</div></div>
-          <div className="jbd-network-item"><div className="jbd-network-title">Offline / Stale</div><div className="jbd-network-count" style={{color:"#d63c45"}}>{liveOfflineRouters}</div></div>
-        </div>
-        {telemetryRouters.length?<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:8,marginTop:10}}>
-          {telemetryRouters.map((router:any)=><div key={router.id} className="jbd-network-item"><div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong>{router.name}</strong><span className={routerFresh(router)?"jbd-network-meta":"jbd-network-meta offline"}>{routerFresh(router)?"ONLINE":"OFFLINE"}</span></div><div className="jbd-network-meta" style={{marginTop:5}}>Last heartbeat: {router.last_seen_at?new Date(String(router.last_seen_at).replace(" ","T")+"Z").toLocaleString():"Not received"}</div></div>)}
-        </div>:<div className="jbd-empty">কোনো HTTPS telemetry router নেই। Network → Network Diagram থেকে Router যোগ করুন।</div>}
-      </>}
+      {telemetryError&&<div className="jbd-empty" role="status">Telemetry load হয়নি: {telemetryError}</div>}
       <div style={{borderTop:"1px solid #e6edf5",marginTop:14,paddingTop:12}}>
         <div className="jbd-panel-head"><h2>Live Bandwidth (RX / TX)</h2><Link className="jbd-pill" to="/network">Network details →</Link></div>
         {latestTraffic?<><div className="jbd-network-grid">
@@ -351,9 +344,10 @@ export default function DashboardPage() {
     </section>}
     <div className="jbd-row">
       {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>♧ {tr("Network Summary")}</h2><Link className="jbd-pill" to="/network">{tr("View details")} →</Link></div>
-        <div className="jbd-network-grid" style={{gridTemplateColumns:"repeat(2,minmax(0,1fr))"}}>
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">OLT</div><div className="jbd-network-count">{Number(network.olts||0)}</div><div className="jbd-network-meta">● {Number(network.onlineOlts||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineOlts||0)} {tr("Offline")}</div></Link>
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">{tr("Network Devices")}</div><div className="jbd-network-count">{Number(network.total||0)}</div><div className="jbd-network-meta">● {onlineCount} {tr("Online")}</div><div className="jbd-network-meta offline">● {offlineCount} {tr("Offline")}</div></Link>
+        <div className="jbd-network-grid" style={{gridTemplateColumns:"repeat(3,minmax(0,1fr))"}}>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">MikroTik Routers</div><div className="jbd-network-count">{Number(network.routers||0)}</div><div className="jbd-network-meta">● {Number(network.onlineRouters||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineRouters||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>Router list & traffic details →</div></Link>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">OLT</div><div className="jbd-network-count">{Number(network.olts||0)}</div><div className="jbd-network-meta">● {Number(network.onlineOlts||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineOlts||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>OLT list & details →</div></Link>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">Switch</div><div className="jbd-network-count">{Number(network.switches||0)}</div><div className="jbd-network-meta">● {Number(network.onlineSwitches||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineSwitches||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>Switch list & details →</div></Link>
         </div>
         {!Number(network.total||0)&&<div className="jbd-empty">{tr("No network inventory records yet. Add OLTs and network devices from Network configuration.")}</div>}
       </section>}
