@@ -1,5 +1,5 @@
 /**
- * Five-year retention for operational, network, usage, and audit logs.
+ * Five-year retention for verified operational, network, usage, and audit logs.
  * Financial accounting records (invoices, payments, ledger and reconciliation)
  * are deliberately excluded and retained for the lifetime of the ERP.
  * Monthly BTRC DIS snapshots are retained for five years.
@@ -14,13 +14,13 @@ type RetentionDb = {
   };
 };
 
-// Only verified log/history tables are listed. Financial accounting tables are not.
+// Table and timestamp columns verified against the repository migrations.
 const RETENTION_TABLES: Array<{ table: string; column: string }> = [
-  { table: "system_logs", column: "created_at" },
-  { table: "network_monitoring", column: "checked_at" },
-  { table: "pon_power_logs", column: "checked_at" },
-  { table: "bandwidth_sessions", column: "created_at" },
-  { table: "bandwidth_usage", column: "date" },
+  { table: "network_ingest_events", column: "received_at" },
+  { table: "network_traffic_samples", column: "source_timestamp" },
+  { table: "network_router_telemetry", column: "received_at" },
+  { table: "network_router_ping_samples", column: "source_timestamp" },
+  { table: "network_router_link_events", column: "source_timestamp" },
   { table: "staff_login_activity", column: "created_at" },
   { table: "customer_audit_logs", column: "created_at" },
   { table: "customer_nid_staff_access_logs", column: "created_at" },
@@ -32,11 +32,6 @@ const RETENTION_TABLES: Array<{ table: string; column: string }> = [
   { table: "network_flow_records", column: "last_seen_at" },
   { table: "network_nat_mappings", column: "mapping_started_at" },
   { table: "network_dns_activity_records", column: "queried_at" },
-  { table: "network_accounting_events", column: "received_at" },
-  { table: "network_traffic_samples", column: "source_timestamp" },
-  { table: "network_ingest_events", column: "received_at" },
-  { table: "network_router_ping_samples", column: "source_timestamp" },
-  { table: "network_router_link_events", column: "source_timestamp" },
   { table: "btrc_dis_monthly_reports", column: "generated_at" }
 ];
 
