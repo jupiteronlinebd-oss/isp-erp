@@ -441,8 +441,8 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["pppoe_session","pppoe_usage_sample","flow_batch","nat_mapping_batch","dns_activity_batch"].includes(type)||!Number.isFinite(timeMs)||timeMs>Date.now()+300000||timeMs<Date.now()-30*86400000)return Response.json({success:false,error:"Invalid event ID, type or timestamp."},{status:400,headers});
  const priorEvent=await env.DB.prepare("SELECT event_type,processing_status,lease_until FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<{event_type:string;processing_status:string;lease_until:number|null}>();
  if(priorEvent){if(priorEvent.event_type!==type)return Response.json({success:false,error:"Event ID conflicts with an existing event."},{status:409,headers});if(priorEvent.processing_status==="processed")return Response.json({success:true,duplicate:true,accepted:0},{headers});if(priorEvent.processing_status==="processing"&&Number(priorEvent.lease_until||0)>=Math.floor(Date.now()/1000))return Response.json({success:false,error:"Event is being processed; retry later."},{status:409,headers});}
- const records=type==="pppoe_session"?[body]:body?.records;
- const maxRecords=type==="pppoe_session"?1:type==="pppoe_usage_sample"?40:50;
+ const records=type==="pppoe_session"?(Array.isArray(body?.records)?body.records:[body]):body?.records;
+ const maxRecords=type==="pppoe_session"?40:type==="pppoe_usage_sample"?40:50;
  if(!Array.isArray(records)||records.length<1||records.length>maxRecords)return Response.json({success:false,error:"Provide a bounded batch (1 session, up to 40 usage samples, or up to 50 flow/NAT records). "},{status:400,headers});
  const statements:D1PreparedStatement[]=[];
  const usageSessionsInBatch=new Set<string>();
