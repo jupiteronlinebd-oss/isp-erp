@@ -302,7 +302,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
   const authorization=request.headers.get("Authorization")||"";
   const match=authorization.match(/^Bearer ([0-9a-f]{64})$/i);
   if(!match)return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
-  const credential=await env.DB.prepare("SELECT token_hash FROM network_ingest_credentials WHERE router_id=?").bind(routerId).first<{token_hash:string}>();
+  const credential=await env.DB.prepare("SELECT c.token_hash FROM network_ingest_credentials c JOIN network_ingest_routers r ON r.id=c.router_id WHERE c.router_id=? AND r.is_active=1").bind(routerId).first<{token_hash:string}>();
   if(!credential)return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
   const suppliedHash=await ingestTokenHash(match[1]);
   if(!ingestSafeEqual(suppliedHash,credential.token_hash))return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
