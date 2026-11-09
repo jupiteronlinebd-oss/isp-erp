@@ -30,3 +30,40 @@ This module adds a separate, append-oriented accounting data path. It does not r
 - Keep `main` and live deployment untouched. Implement and test on the dedicated feature branch first.
 - Do not change the existing `jupiterbd-telemetry-heartbeat` script, scheduler, ping targets, gateway detection or aggregate traffic sampler.
 - Do not change the Proxmox VM or introduce a collector service in this phase.
+## HTTPS ingest contract
+
+The accounting sender uses a separate endpoint so existing heartbeat and traffic telemetry rate limits remain unchanged:
+
+`POST /api/network-accounting-ingest/{network_ingest_router_id}`
+
+Headers: `Authorization: Bearer <existing per-router token>` and `Content-Type: application/json`. Payloads are limited to 8 KiB and 50 records per batch. The accounting endpoint has its own per-router request limit (1,200/minute) and event deduplication key.
+
+### PPPoE usage sample
+
+```json
+{
+  "event_id": "jos-r5-usage-20261109T100000Z-0001",
+  "event_type": "pppoe_usage_sample",
+  "timestamp": "2026-11-09T10:00:00Z",
+  "records": [{
+    "pppoe_username": "subscriber-001",
+    "session_id": "router-session-id",
+    "remote_ip": "100.64.1.25",
+    "upload_bytes_total": 123456,
+    "download_bytes_total": 987654,
+    "sampled_at": "2026-11-09T10:00:00Z"
+  }]
+}
+```
+
+### Flow and NAT batches
+
+A `flow_batch` record carries `pppoe_username`, `session_id`, `source_ip`, `source_port`, `destination_ip`, `destination_port`, `protocol`, `bytes`, `packets`, `first_seen_at`, `last_seen_at`, and optional translated source tuple.
+
+A `nat_mapping_batch` record carries `pppoe_username`, `session_id`, `private_ip`, `private_port`, `public_ip`, `public_port`, `protocol`, optional destination tuple, and mapping start/end timestamps.
+
+The endpoint validates each record, resolves the customer only by exact case-insensitive PPPoE Username, snapshots Customer Code, and leaves unknown usernames unmatched rather than guessing from an IP address.
+
+## Current implementation boundary
+
+The schema, authenticated receiver, paginated query API, and Network > Client Usage / BTRC Logs screen are implemented on the feature branch. RouterOS sender configuration is intentionally not installed or deployed yet. Before generating the production sender, test the exact RouterOS v7 command output and byte direction on JOS-R5, and measure batch size/runtime with representative session counts. Flow and NAT event production must be separately load-tested; do not enable high-volume connection tracking exports blindly.
