@@ -151,24 +151,35 @@ const [data, setData] = useState<Payload | null>(null);
     return () => { active = false; };
   }, []);
 
+  // Gateway and device ping must come from the live API-SSL monitor.
+  // HTTPS telemetry heartbeat/token status is a separate channel and must not
+  // decide whether Router-originated Ping is shown as live or unavailable.
   useEffect(() => {
-    if (!ingestData) return;
-    const pingRows = Array.isArray(ingestData.pingSamples) ? ingestData.pingSamples : [];
-    setMonitoring({
-      mode: pingRows.length ? "live" : "unconfigured",
-      checked_at: pingRows[0]?.source_timestamp || null,
-      targets: pingRows.map((sample: any) => ({
-        name: sample.target_label || sample.target_key,
-        address: sample.target_address || "—",
-        online: sample.status === "online",
-        latency_ms: sample.latency_ms,
-        packet_loss: sample.packet_loss,
-        source_router: sample.router_name,
-        source_router_id: sample.router_id
-      }))
-    });
-    setMonitorError("");
-  }, [ingestData]);
+    let active = true;
+    const refreshMonitoring = async () => {
+      try {
+        const r = await fetch("/api/network-monitoring", {
+          headers: { Accept: "application/json" },
+          cache: "no-store"
+        });
+        const j = await r.json();
+        if (!r.ok || !j.success) throw new Error(j.error || "Live RouterOS monitoring unavailable.");
+        if (active) {
+          setMonitoring({
+            mode: j.mode === "live" && Array.isArray(j.targets) && j.targets.length ? "live" : "unconfigured",
+            checked_at: j.checked_at || null,
+            targets: Array.isArray(j.targets) ? j.targets : []
+          });
+          setMonitorError("");
+        }
+      } catch (e) {
+        if (active) setMonitorError(e instanceof Error ? e.message : "Live RouterOS monitoring unavailable.");
+      }
+    };
+    void refreshMonitoring();
+    const timer = window.setInterval(refreshMonitoring, 30000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
 
   const [ingestRosVersion, setIngestRosVersion] = useState<"7"|"6">("7");
   const ingestScript = ingestToken && ingestRouter ? (() => {
