@@ -22,6 +22,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     backup_bucket: { status: "missing", detail: "BACKUPS binding is not configured" },
     encryption_key: { status: "missing", detail: "Backup encryption secret is not configured" },
     backup_schema: { status: "missing", detail: "Backup tables are not available" },
+    backup_runner: { status: "missing", detail: "Encrypted archive, integrity verification and isolated restore are not implemented or certified" },
   };
 
   try {
@@ -58,6 +59,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     checks.backup_schema = { status: "error", detail: "Could not inspect backup schema" };
   }
 
+  // Never advertise operational readiness solely because storage and secrets exist.
+  // A verified backup runner and isolated restore test are mandatory before activation.
   const ready = Object.values(checks).every((check) => check.status === "ready");
   return Response.json(
     { success: true, ready, checks, backup_started: false },
