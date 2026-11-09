@@ -1,3 +1,4 @@
+import { isValidBillingDate } from "../lib/billing-calendar";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getInvoices } from "../lib/db";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
@@ -67,7 +68,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) {
     return Response.json({ success: false, message: "Invalid package" }, { status: 400 });
   }
-  if (dueDate && (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || Number.isNaN(Date.parse(dueDate + "T00:00:00Z")) || new Date(dueDate + "T00:00:00Z").toISOString().slice(0,10) !== dueDate)) {
+  if (dueDate && !isValidBillingDate(dueDate)) {
     return Response.json({ success: false, message: "Due date must use YYYY-MM-DD" }, { status: 400 });
   }
 
