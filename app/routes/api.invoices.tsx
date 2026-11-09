@@ -76,18 +76,17 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   const invoiceNumber = `JBD-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-  const result = await env.DB.prepare(`
-    INSERT INTO invoices (invoice_number, customer_id, package_id, amount, status, due_date, notes)
-    VALUES (?, ?, ?, ?, 'unpaid', ?, ?)
-  `).bind(invoiceNumber, customerId, packageId, amount, dueDate || null, notes || null).run();
-
-  const invoiceId = Number(result.meta?.last_row_id || 0);
+  // Prepare the secure access token before inserting the invoice, so a failed
+  // token operation cannot leave an inaccessible invoice that invites retries.
   const tokenBytes = crypto.getRandomValues(new Uint8Array(32));
   const accessToken = Array.from(tokenBytes, b => b.toString(16).padStart(2, "0")).join("");
   const tokenDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(accessToken));
   const tokenHash = Array.from(new Uint8Array(tokenDigest), b => b.toString(16).padStart(2, "0")).join("");
-  await env.DB.prepare("UPDATE invoices SET access_token_hash=?, access_expires_at=datetime('now','+90 days') WHERE id=?")
-    .bind(tokenHash, invoiceId).run();
+  const result = await env.DB.prepare(`
+    INSERT INTO invoices (invoice_number, customer_id, package_id, amount, status, due_date, notes, access_token_hash, access_expires_at)
+    VALUES (?, ?, ?, ?, 'unpaid', ?, ?, ?, datetime('now','+90 days'))
+  `).bind(invoiceNumber, customerId, packageId, amount, dueDate || null, notes, tokenHash).run();
+  const invoiceId = Number(result.meta?.last_row_id || 0);
 
   const invoiceUrl = new URL("/invoice/view/" + accessToken, request.url).toString();
   const smsMessage = `JupiterBD: Invoice ${invoiceNumber} for BDT ${amount.toFixed(2)} is generated. Due: ${dueDate || "Please check invoice"}. View/download: ${invoiceUrl}`;
