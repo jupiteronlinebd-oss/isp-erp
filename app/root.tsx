@@ -233,10 +233,14 @@ export default function App() {
             </section>
           ))}
           {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view") || sessionPermissions.includes("btrc.accounting.view") || sessionPermissions.includes("btrc.accounting.manage")) && <section className="j-nav-group">
-            <div className="j-nav-label">BTRC</div>
-            {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view")) && <NavLink to="/reports/btrc-dis"><span className="j-nav-icon">▤</span>{t("BTRC DIS Subscriber Report")}</NavLink>}
-            {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.view")) && <NavLink to="/network/accounting"><span className="j-nav-icon">◷</span>{t("BTRC Network & Usage Logs")}</NavLink>}
-            {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.manage")) && <NavLink to="/btrc/settings"><span className="j-nav-icon">⚙</span>{t("BTRC Settings")}</NavLink>}
+            <details className="j-nav-parent" open={location.pathname.startsWith("/reports/btrc-dis") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
+              <summary><span className="j-nav-icon">▤</span>{t("BTRC")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+              <div className="j-subnav">
+                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view")) && <NavLink to="/reports/btrc-dis"><span className="j-nav-icon">◦</span>{t("BTRC Monthly DIS Report")}</NavLink>}
+                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.view")) && <NavLink to="/network/accounting"><span className="j-nav-icon">◦</span>{t("BTRC Log")}</NavLink>}
+                {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.manage")) && <NavLink to="/btrc/settings"><span className="j-nav-icon">◦</span>{t("BTRC Settings")}</NavLink>}
+              </div>
+            </details>
           </section>}
           {sessionRole && <section className="j-nav-group">
             <div className="j-nav-label">JOS AI</div>
