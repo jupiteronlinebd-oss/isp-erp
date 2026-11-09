@@ -24,7 +24,8 @@ function whereFor(f:Filters){
  if(f.box&&/^\d+$/.test(f.box))add("b.id=?",Number(f.box));
  if(f.server)add("c.server_name=? ",f.server);
  if(f.from&&validDate(f.from))add("date(c.connection_date)>=date(?)",f.from);
- if(f.to&&validDate(f.to))add("date(c.connection_date)<=date(?)",f.to);\n if(f.month&&validMonth(f.month)){const w=bdMonthWindow(f.month);clauses.push("EXISTS(SELECT 1 FROM network_pppoe_sessions ms WHERE ms.customer_id=c.id AND ms.started_at < ? AND COALESCE(ms.ended_at,ms.last_seen_at,ms.started_at) >= ?)");values.push(w.end,w.start);}
+ if(f.to&&validDate(f.to))add("date(c.connection_date)<=date(?)",f.to);
+ if(f.month&&validMonth(f.month)){const w=bdMonthWindow(f.month);clauses.push("EXISTS(SELECT 1 FROM network_pppoe_sessions ms WHERE ms.customer_id=c.id AND ms.started_at < ? AND COALESCE(ms.ended_at,ms.last_seen_at,ms.started_at) >= ?)");values.push(w.end,w.start);}
  if(f.ipType==="assigned")clauses.push("EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.ip_address IS NOT NULL AND d.ip_address!='')");
  if(f.ipType==="unassigned")clauses.push("NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.ip_address IS NOT NULL AND d.ip_address!='') AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.customer_id=c.id AND a.status='allocated')");
  return {sql:" WHERE "+clauses.join(" AND "),values};
@@ -61,7 +62,8 @@ export async function loader({request,context}:LoaderFunctionArgs){
  if(url.searchParams.get("format")==="csv"){
   if(!hasPermission(session,"btrc.dis.export"))throw new Response("Forbidden",{status:403});
   const all=await env.DB.prepare(selectSql+baseSql+sql+" ORDER BY c.id DESC LIMIT 10000").bind(...values).all<any>();
-  const csv=[headers.map(csvCell).join(","),...(all.results||[]).map((r:any)=>toRow(r).map(csvCell).join(","))].join("\r\n");
+  const csv=[headers.map(csvCell).join(","),...(all.results||[]).map((r:any)=>toRow(r).map(csvCell).join(","))].join("\r
+");
   return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-Client-Detail.csv"',"Cache-Control":"no-store"}});
  }
  return {filters:f,rows:(rows.results||[]).map((r:any)=>({...r,cells:toRow(r)})),total,page,pages,pageSize:PAGE_SIZE,zones:zones.results||[],subZones:subZones.results||[],boxes:boxes.results||[],servers:servers.results||[],types:types.results||[],connections:connections.results||[],canExport:hasPermission(session,"btrc.dis.export")};
@@ -88,7 +90,8 @@ export default function BtrcDetailedClientReport(){
     <label style={label}>Sub Zone{select("subZone",d.subZones,f.subZone,"All sub zones")}</label>
     <label style={label}>Box{select("box",d.boxes,f.box,"All boxes")}</label>
     <label style={label}>Allocated IP Type<select name="ipType" defaultValue={f.ipType} style={input}><option value="">All</option><option value="assigned">IP assigned</option><option value="unassigned">No IP</option></select></label>
-    <label style={label}>Report Month<input type="month" name="month" defaultValue={f.month} style={input}/></label>\n    <label style={label}>Activation From<input type="date" name="from" defaultValue={f.from} style={input}/></label>
+    <label style={label}>Report Month<input type="month" name="month" defaultValue={f.month} style={input}/></label>
+    <label style={label}>Activation From<input type="date" name="from" defaultValue={f.from} style={input}/></label>
     <label style={label}>Activation To<input type="date" name="to" defaultValue={f.to} style={input}/></label>
     <div style={{display:"flex",gap:8,alignItems:"end"}}><button style={{height:39,padding:"0 17px",border:0,borderRadius:8,background:"#087eae",color:"#fff",fontWeight:750,cursor:"pointer"}}>Apply Filters</button><a href="/reports/btrc-client-detail" style={{height:39,display:"grid",placeItems:"center",padding:"0 12px",border:"1px solid #d4e0e7",borderRadius:8}}>Reset</a></div>
    </form>
