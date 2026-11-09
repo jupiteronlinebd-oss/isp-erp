@@ -16,6 +16,14 @@ type RetentionDb = {
 };
 
 const RETENTION_TABLES: Array<{ table: string; column: string }> = [
+  { table: "system_logs", column: "created_at" },
+  { table: "network_monitoring", column: "checked_at" },
+  { table: "pon_power_logs", column: "checked_at" },
+  { table: "bandwidth_sessions", column: "created_at" },
+  { table: "bandwidth_usage", column: "date" },
+  { table: "employee_attendance", column: "date" },
+  { table: "invoice_generation_runs", column: "created_at" },
+  { table: "invoice_notification_queue", column: "created_at" },
   { table: "network_pppoe_sessions", column: "started_at" },
   { table: "network_pppoe_usage_samples", column: "sampled_at" },
   { table: "network_flow_records", column: "last_seen_at" },
