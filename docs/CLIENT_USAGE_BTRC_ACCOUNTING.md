@@ -2,7 +2,7 @@
 
 ## Scope
 
-This module adds a separate, append-oriented accounting data path. It does not replace or modify the existing heartbeat, ping, gateway, router snapshot, or aggregate traffic-sample pipeline. Customer Code remains a distinct ERP identifier; PPPoE Username is the RouterOS session identity. Incoming records are linked to a customer only by an exact normalized PPPoE Username match, with the Customer Code copied as a historical snapshot.
+This module adds a separate, append-oriented accounting data path. It does not replace or modify the existing heartbeat, ping, gateway, router snapshot, or aggregate traffic-sample pipeline. Customer Code remains a distinct ERP identifier; PPPoE Username is the RouterOS session identity. Incoming records are linked to a customer only by an exact PPPoE Username match (case-sensitive; surrounding input whitespace is trimmed), with the Customer Code copied as a historical snapshot.
 
 ## Data layers
 
@@ -38,7 +38,7 @@ The accounting sender uses a separate endpoint so existing heartbeat and traffic
 
 `POST /api/network-accounting-ingest/{network_ingest_router_id}`
 
-Headers: `Authorization: Bearer <existing per-router token>` and `Content-Type: application/json`. Payloads are limited to 8 KiB and 50 records per batch. The accounting endpoint has its own per-router request limit (1,200/minute) and event deduplication key.
+Headers: `Authorization: Bearer <existing per-router token>` and `Content-Type: application/json`. Payloads are limited to 8 KiB; PPPoE session events contain one record, usage batches allow up to 40 records (two D1 writes per sample), and flow/NAT batches allow up to 50 records. The accounting endpoint has its own per-router request limit (1,200/minute) and event deduplication key.
 
 ### PPPoE usage sample
 
@@ -64,7 +64,7 @@ A `flow_batch` record carries `pppoe_username`, `session_id`, `source_ip`, `sour
 
 A `nat_mapping_batch` record carries `pppoe_username`, `session_id`, `private_ip`, `private_port`, `public_ip`, `public_port`, `protocol`, optional destination tuple, and mapping start/end timestamps.
 
-The endpoint validates each record, resolves the customer only by exact case-insensitive PPPoE Username, snapshots Customer Code, and leaves unknown usernames unmatched rather than guessing from an IP address.
+The endpoint validates each record, resolves the customer only by exact case-sensitive PPPoE Username after trimming surrounding whitespace, snapshots Customer Code, and leaves unknown usernames unmatched rather than guessing from an IP address.
 
 ## Current implementation boundary
 
@@ -80,7 +80,7 @@ CGNAT deliberately shares public addresses across subscribers, so public IP alon
 
 ## Accounting ordering and scoped monitoring hardening
 
-- Completed accounting event IDs are acknowledged as duplicates before record-level processing, preserving retry idempotency. A reused event ID with a different event type is rejected.
+- Completed accounting event IDs are acknowledged as duplicates before record-level processing, preserving retry idempotency. A reused event ID with a different event type is rejected. Usage batches allow at most one sample per PPPoE session.
 - Usage samples are accepted in strictly increasing sample-time order per router/session. Out-of-order samples are rejected rather than silently inflating interval deltas; senders should submit one sample per session in each batch.
 - Inactive telemetry routers cannot submit accounting events, even if a credential remains stored.
 - Network status, router-originated monitoring, PPP profile synchronization, MikroTik inventory, and OLT/Switch inventory enforce category permissions and Branch/POP scope server-side. BTRC accounting router filter options are returned by the accounting API under its own BTRC view permission, rather than depending on broad network-status access.
