@@ -34,7 +34,7 @@ export default function NetworkAccountingPage() {
  const columns=useMemo(()=>view==="sessions"?[
   ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Client","customer_name"],["Router","router_name"],["Session ID","session_id"],["Remote IP","remote_ip"],["Start","started_at"],["End","ended_at"],["Duration (sec)","duration_seconds"],["Upload","upload_bytes"],["Download","download_bytes"],["Status","status"]
  ]:view==="usage"?[
-  ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Client","customer_name"],["Period","period"],["Upload","upload_bytes"],["Download","download_bytes"],["Avg Upload","average_upload_bps"],["Avg Download","average_download_bps"],["Peak Upload","peak_upload_bps"],["Peak Download","peak_download_bps"],["Samples","sample_count"],["First Sample","first_sample"],["Last Sample","last_sample"]
+  ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Client","customer_name"],["Router","router_name"],["Period","period"],["Upload","upload_bytes"],["Download","download_bytes"],["Avg Upload","average_upload_bps"],["Avg Download","average_download_bps"],["Peak Upload","peak_upload_bps"],["Peak Download","peak_download_bps"],["Samples","sample_count"],["First Sample","first_sample"],["Last Sample","last_sample"]
  ]:view==="flows"?[
   ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Router","router_name"],["Source IP","source_ip"],["Source Port","source_port"],["Destination IP","destination_ip"],["Destination Port","destination_port"],["Protocol","protocol"],["Bytes","bytes"],["Packets","packets"],["Translated Source","translated_source_ip"],["First Seen","first_seen_at"]
  ]:view==="dns"?[
