@@ -26,7 +26,9 @@ This module adds a separate, append-oriented accounting data path. It does not r
 ## Security and rollout
 
 - Reuse each router's existing per-router bearer credential over HTTPS; never expose it in UI, logs, generated scripts or screenshots.
-- Staff reads require `network.view`; router/accounting configuration requires `network.manage`.
+- Staff reads require `btrc.accounting.view`; router/accounting configuration requires `btrc.accounting.manage`. Admin/super_admin bypass follows ERP conventions.
+- Non-admin staff are restricted to router inventory rows whose MikroTik record is inside their `staff_branch_scopes` branch/POP assignment. Unlinked telemetry routers are not exposed to scoped staff until linked to an ERP MikroTik inventory record with branch/POP ownership.
+- The ingest endpoint enforces the saved per-router master switch and the event-type switches (sessions, usage, flow, NAT); missing settings default to disabled. Turning the master switch off also clears subordinate switches.
 - Keep `main` and live deployment untouched. Implement and test on the dedicated feature branch first.
 - Do not change the existing `jupiterbd-telemetry-heartbeat` script, scheduler, ping targets, gateway detection or aggregate traffic sampler.
 - Do not change the Proxmox VM or introduce a collector service in this phase.
@@ -78,7 +80,14 @@ CGNAT deliberately shares public addresses across subscribers, so public IP alon
 
 ## Ingest reliability and access control
 
-- Accounting query API and page require an authenticated staff session plus `network.view` permission (admin/super_admin bypass follows existing ERP conventions).
+- Accounting query API and page require an authenticated staff session plus `btrc.accounting.view` permission. Non-admin queries are filtered by the staff member's branch/POP scope; admin/super_admin bypass follows existing ERP conventions.
 - Event ingestion uses a two-minute processing lease. Accounting row writes and the final `processed` marker are submitted in the same D1 batch. An interrupted claim becomes retryable after its lease expires. Replayed completed events are acknowledged as duplicates; event-ID/type conflicts are rejected.
 - Usage period labels (second/minute/hour/day/month/year) are grouping choices, not a promise of per-second source accuracy. Actual granularity cannot exceed the RouterOS sampling interval and clock accuracy.
 - Flow/NAT capture remains separately gated until a low-volume test and router resource review are completed. No packet payloads are stored.
+
+
+## Per-router collection controls and branch scope
+
+The BTRC Settings page stores a separate configuration for each registered telemetry router. Collection defaults to OFF for every router. The ingest receiver checks the saved master flag and then the matching event-type flag before accepting session, usage, flow or NAT data. The UI/API cannot silently change RouterOS configuration; a future sender must read or be provisioned from these settings. Flow and NAT remain OFF by default. Sampling interval and retention are policy values; they do not yet schedule a router poll or automatically delete/archive records.
+
+For non-admin staff, router settings and accounting logs are limited to the linked ERP MikroTik inventory record's branch/POP assignment using `staff_branch_scopes`. A telemetry router must be linked through `network_ingest_routers.mikrotik_router_id` and the MikroTik inventory row must have branch/POP ownership. Routers without that mapping remain hidden from scoped staff rather than being shown globally.
