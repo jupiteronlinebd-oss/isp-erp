@@ -1,3 +1,4 @@
+import { isValidBillingDate } from "../lib/billing-calendar";
 import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { generateMonthlyInvoices } from "../lib/monthly-billing.server";
@@ -8,11 +9,6 @@ function validPeriod(value: unknown): value is string {
   return year >= 2000 && year <= 2100;
 }
 
-function validDate(value: unknown): value is string {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
-}
 
 export async function action({ context, request }: ActionFunctionArgs) {
   if (!isSameOrigin(request)) return Response.json({success:false,error:"Same-origin request required"},{status:403});
@@ -30,7 +26,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
   const body = input as Record<string, unknown>;
   if (!validPeriod(body.period)) return Response.json({ success: false, error: "Choose a valid billing month" }, { status: 400 });
-  if (!validDate(body.due_date) || body.due_date < `${body.period}-01`) {
+  if (typeof body.due_date !== "string" || !isValidBillingDate(body.due_date) || body.due_date < `${body.period}-01`) {
     return Response.json({ success: false, error: "Due date must be a valid date on or after the billing month starts" }, { status: 400 });
   }
   if ((body.notify_sms != null && typeof body.notify_sms !== "boolean") ||
