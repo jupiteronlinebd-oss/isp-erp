@@ -15,7 +15,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
  const env = context.cloudflare.env as AuthEnv;
  const session = await getStaffSession(env, request);
  if (!session) throw new Response("Unauthorized", { status: 401 });
- if (!(session.role === "admin" || session.role === "super_admin" || hasPermission(session, "network.view"))) throw new Response("Forbidden", { status: 403 });
+ if (!(session.role === "admin" || session.role === "super_admin" || hasPermission(session, "btrc.accounting.view"))) throw new Response("Forbidden", { status: 403 });
  return null;
 }
 
