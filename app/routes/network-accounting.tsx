@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import type { LoaderFunctionArgs } from "react-router";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 type View = "sessions" | "usage" | "flows" | "nat";
 const titles: Record<View, string> = {
@@ -9,20 +11,26 @@ const td: CSSProperties = { padding: "9px", fontSize: 12, borderBottom: "1px sol
 function bytes(v: unknown) { const n = Number(v || 0); if (!Number.isFinite(n)) return "—"; const units = ["B", "KB", "MB", "GB", "TB"]; let x = n, i = 0; while (x >= 1024 && i < units.length - 1) { x /= 1024; i++; } return x.toFixed(i ? 2 : 0) + " " + units[i]; }
 function stamp(v: unknown) { if (!v) return "—"; const d = new Date(String(v)); return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }); }
 function cell(v: unknown) { return v == null || v === "" ? "—" : String(v); }
-export async function loader() { return null; }
+export async function loader({ context, request }: LoaderFunctionArgs) {
+ const env = context.cloudflare.env as AuthEnv;
+ const session = await getStaffSession(env, request);
+ if (!session) throw new Response("Unauthorized", { status: 401 });
+ if (!(session.role === "admin" || session.role === "super_admin" || hasPermission(session, "network.view"))) throw new Response("Forbidden", { status: 403 });
+ return null;
+}
 
 export default function NetworkAccountingPage() {
  const [view,setView]=useState<View>("sessions"),[q,setQ]=useState(""),[period,setPeriod]=useState("hour");
  const [from,setFrom]=useState(""),[to,setTo]=useState(""),[routerId,setRouterId]=useState("");
  const [routers,setRouters]=useState<any[]>([]),[rows,setRows]=useState<any[]>([]);
  const [page,setPage]=useState(1),[loading,setLoading]=useState(false),[error,setError]=useState("");
- const [updated,setUpdated]=useState("");
+ const [updated,setUpdated]=useState(""),[refreshTick,setRefreshTick]=useState(0);
  useEffect(()=>{let active=true;fetch("/api/network-ingest/status",{cache:"no-store"}).then(r=>r.json()).then(j=>{if(active&&j.success)setRouters(j.routers||[])}).catch(()=>{});return()=>{active=false}},[]);
  useEffect(()=>{let active=true;const controller=new AbortController();setLoading(true);setError("");
   const params=new URLSearchParams({view,page:String(page),limit:"50"});if(q.trim())params.set("q",q.trim());if(routerId)params.set("router_id",routerId);if(from)params.set("from",new Date(from+"T00:00:00+06:00").toISOString());if(to)params.set("to",new Date(to+"T23:59:59+06:00").toISOString());if(view==="usage")params.set("period",period);
   fetch("/api/network-accounting?"+params.toString(),{headers:{Accept:"application/json"},cache:"no-store",signal:controller.signal}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Accounting data could not be loaded");if(active){setRows(j.data||[]);setUpdated(new Date().toISOString())}}).catch(e=>{if(active&&e.name!=="AbortError"){setError(e.message||"Accounting data unavailable");setRows([])}}).finally(()=>{if(active)setLoading(false)});
   return()=>{active=false;controller.abort()};
- },[view,q,page,period,from,to,routerId]);
+ },[view,q,page,period,from,to,routerId,refreshTick]);
  const columns=useMemo(()=>view==="sessions"?[
   ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Client","customer_name"],["Router","router_name"],["Session ID","session_id"],["Remote IP","remote_ip"],["Start","started_at"],["End","ended_at"],["Duration (sec)","duration_seconds"],["Upload","upload_bytes"],["Download","download_bytes"],["Status","status"]
  ]:view==="usage"?[
@@ -37,7 +45,7 @@ export default function NetworkAccountingPage() {
  return <main style={{padding:18,maxWidth:1600,margin:"0 auto",color:"#1e293b"}}>
   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}>
    <div><h1 style={{fontSize:24,margin:"0 0 5px"}}>Client Usage & BTRC Network Logs</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>PPPoE Session · Usage Accounting · Destination Flow · CGNAT NAT Mapping</p></div>
-   <button onClick={()=>setPage(1)} style={{padding:"9px 13px",border:"1px solid #dbe3ed",borderRadius:8,background:"#fff",fontWeight:650}}>↻ Refresh</button>
+   <button onClick={()=>{setPage(1);setRefreshTick(v=>v+1)}} style={{padding:"9px 13px",border:"1px solid #dbe3ed",borderRadius:8,background:"#fff",fontWeight:650}}>↻ Refresh</button>
   </div>
   <section style={{display:"flex",gap:7,flexWrap:"wrap",marginTop:16}}>
    {(["sessions","usage","flows","nat"] as View[]).map(v=><button key={v} onClick={()=>{setView(v);setPage(1)}} style={{padding:"9px 12px",borderRadius:8,border:"1px solid "+(view===v?"#2563eb":"#dbe3ed"),background:view===v?"#eff6ff":"#fff",color:view===v?"#1d4ed8":"#475569",fontWeight:700,fontSize:12}}>{titles[v]}</button>)}
