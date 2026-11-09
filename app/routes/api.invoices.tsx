@@ -1,5 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getInvoices } from "../lib/db";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { sendSms } from "../lib/sms";
 import { sendInvoiceEmail } from "../lib/email";
 
@@ -8,8 +9,10 @@ import { sendInvoiceEmail } from "../lib/email";
  * Payment confirmation remains separate and disabled until provider verification
  * and reconciliation are implemented.
  */
-export async function loader({ context }: LoaderFunctionArgs) {
-  const env = context.cloudflare.env as Env;
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as Env & AuthEnv;
+  const staff = await getStaffSession(env, request);
+  if (!staff || !hasPermission(staff, "invoices.view")) return Response.json({success:false,message:"Invoice view permission required"},{status:403});
   const data = await getInvoices(env.DB);
   return Response.json(
     { success: true, data },
@@ -18,6 +21,10 @@ export async function loader({ context }: LoaderFunctionArgs) {
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
+  const env = context.cloudflare.env as Env & AuthEnv;
+  const staff = await getStaffSession(env, request);
+  if (!staff || !hasPermission(staff, "invoices.create")) return Response.json({success:false,message:"Invoice creation permission required"},{status:403});
+  if (!isSameOrigin(request)) return Response.json({success:false,message:"Same-origin request required"},{status:403});
   if (request.method !== "POST") {
     return Response.json({ success: false, message: "Method not allowed" }, { status: 405 });
   }
@@ -55,7 +62,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
     return Response.json({ success: false, message: "Due date must use YYYY-MM-DD" }, { status: 400 });
   }
 
-  const env = context.cloudflare.env as Env;
   const customer = await env.DB.prepare("SELECT id,name,phone,email FROM customers WHERE id = ?")
     .bind(customerId).first<{id:number;name:string;phone:string;email:string|null}>();
   if (!customer) {
