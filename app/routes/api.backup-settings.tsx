@@ -1,5 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 function allowed(session: Awaited<ReturnType<typeof getStaffSession>>, permission: string) {
   return Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session, permission)));
@@ -25,6 +25,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
 export async function action({ context, request }: ActionFunctionArgs) {
   if (request.method !== "POST") return Response.json({success:false,error:"Method not allowed"},{status:405});
+  if (!isSameOrigin(request)) return Response.json({success:false,error:"Cross-origin request blocked"},{status:403});
   if (!request.headers.get("Content-Type")?.toLowerCase().includes("application/json")) return Response.json({success:false,error:"JSON required"},{status:415});
   const env=context.cloudflare.env as Env;
   const session=await getStaffSession(env as AuthEnv,request);
