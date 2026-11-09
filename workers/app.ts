@@ -205,13 +205,14 @@ async function ingestTokenHash(token: string): Promise<string> {
 function ingestSafeEqual(a: string,b: string): boolean {
   if(a.length!==b.length)return false;let diff=0;for(let i=0;i<a.length;i++)diff|=a.charCodeAt(i)^b.charCodeAt(i);return diff===0;
 }
-async function handleNetworkIngestCredentials(request:Request,env:Env,staffId:number):Promise<Response>{
+async function handleNetworkIngestCredentials(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
   const routerId=Number(body?.router_id);
   if(!Number.isSafeInteger(routerId)||routerId<=0)return Response.json({success:false,error:"Valid router_id is required."},{status:400});
-  const router=await env.DB.prepare("SELECT id,name FROM network_ingest_routers WHERE id=? AND is_active=1").bind(routerId).first<{id:number;name:string}>();
+  const router=await env.DB.prepare("SELECT r.id,r.name,m.branch_id,m.pop_id FROM network_ingest_routers r JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE r.id=? AND r.is_active=1").bind(routerId).first<{id:number;name:string;branch_id:number|null;pop_id:number|null}>();
   if(!router)return Response.json({success:false,error:"Active MikroTik router not found."},{status:404});
+  if(!hasPermission(session,"network.mikrotik.manage")||!await networkBranchPopAllowed(env.DB,session,router.branch_id,router.pop_id))return Response.json({success:false,error:"MikroTik router is outside your assigned management scope."},{status:403});
   let deviceIds:number[]|null=null;
   if(body?.device_ids!==undefined){
     if(!Array.isArray(body.device_ids)||body.device_ids.length>500)return Response.json({success:false,error:"device_ids must be an array of at most 500 device IDs."},{status:400});
@@ -221,31 +222,32 @@ async function handleNetworkIngestCredentials(request:Request,env:Env,staffId:nu
   }
   const token=ingestHex(crypto.getRandomValues(new Uint8Array(32)));
   const tokenHash=await ingestTokenHash(token);
-  await env.DB.prepare("INSERT INTO network_ingest_credentials (router_id,token_hash,created_by,created_at,updated_at) VALUES (?,?,?,datetime('now'),datetime('now')) ON CONFLICT(router_id) DO UPDATE SET token_hash=excluded.token_hash,created_by=excluded.created_by,updated_at=datetime('now')").bind(routerId,tokenHash,staffId).run();
+  await env.DB.prepare("INSERT INTO network_ingest_credentials (router_id,token_hash,created_by,created_at,updated_at) VALUES (?,?,?,datetime('now'),datetime('now')) ON CONFLICT(router_id) DO UPDATE SET token_hash=excluded.token_hash,created_by=excluded.created_by,updated_at=datetime('now')").bind(routerId,tokenHash,session.staffId).run();
   if(deviceIds!==null){
     const statements=[env.DB.prepare("DELETE FROM network_ingest_device_map WHERE router_id=?").bind(routerId),...deviceIds.map(id=>env.DB.prepare("INSERT INTO network_ingest_device_map (router_id,device_id,created_by) VALUES (?,?,?)").bind(routerId,id,staffId))];
     await env.DB.batch(statements);
   }
-  await env.DB.prepare("INSERT INTO system_logs (level,category,message,entity_type,entity_id,staff_id) VALUES ('warning','security','Network ingest token rotated','mikrotik_router',?,?)").bind(routerId,staffId).run();
+  await env.DB.prepare("INSERT INTO system_logs (level,category,message,entity_type,entity_id,staff_id) VALUES ('warning','security','Network ingest token rotated','mikrotik_router',?,?)").bind(routerId,session.staffId).run();
   return Response.json({success:true,router_id:routerId,router_name:router.name,token,warning:"Copy this token now. It will not be shown again."},{headers:{"Cache-Control":"no-store"}});
 }
 
 
-async function handleNetworkIngestRouters(request:Request,env:Env,staffId:number):Promise<Response>{
+async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
   const mikrotikRouterId=Number(body?.mikrotik_router_id||0)||null;
   let name=typeof body?.name==="string"?body.name.trim().slice(0,80):"";
   if(mikrotikRouterId!==null){
     if(!Number.isSafeInteger(mikrotikRouterId)||mikrotikRouterId<1)return Response.json({success:false,error:"Invalid MikroTik inventory router."},{status:400});
-    const inventory=await env.DB.prepare("SELECT id,name FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(mikrotikRouterId).first<{id:number;name:string}>();
+    const inventory=await env.DB.prepare("SELECT id,name,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(mikrotikRouterId).first<{id:number;name:string;branch_id:number|null;pop_id:number|null}>();
     if(!inventory)return Response.json({success:false,error:"Active MikroTik inventory router not found."},{status:404});
+    if(!hasPermission(session,"network.mikrotik.manage")||!await networkBranchPopAllowed(env.DB,session,inventory.branch_id,inventory.pop_id))return Response.json({success:false,error:"MikroTik router is outside your assigned management scope."},{status:403});
     name=inventory.name;
     const existing=await env.DB.prepare("SELECT id,name,is_active,last_seen_at FROM network_ingest_routers WHERE mikrotik_router_id=?").bind(mikrotikRouterId).first<any>();
     if(existing)return Response.json({success:true,already_registered:true,router:existing},{headers:{"Cache-Control":"no-store"}});
   }
   if(!name)return Response.json({success:false,error:"Router name or an existing MikroTik inventory router is required."},{status:400});
-  const result=await env.DB.prepare("INSERT INTO network_ingest_routers (name,mikrotik_router_id,created_by) VALUES (?,?,?)").bind(name,mikrotikRouterId,staffId).run();
+  const result=await env.DB.prepare("INSERT INTO network_ingest_routers (name,mikrotik_router_id,created_by) VALUES (?,?,?)").bind(name,mikrotikRouterId,session.staffId).run();
   return Response.json({success:true,router:{id:result.meta.last_row_id,name,is_active:1,last_seen_at:null,mikrotik_router_id:mikrotikRouterId}},{headers:{"Cache-Control":"no-store"}});
 }
 
