@@ -100,7 +100,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     statuses:readCustomers?statuses:[],
     network:readNetwork?network||{}:{},
     operations:scopedOperations,
-    cardPermissions:permissions
+    cardPermissions:permissions,
+    dashboardRole:session?.role||"staff"
   };
 }
 
@@ -143,6 +144,9 @@ const dashboardBn: Record<string,string> = {
 };
 export default function DashboardPage() {
   const [lang, setLang] = useState<"bn"|"en">("bn");
+  const { dashboardRole = "staff" } = useLoaderData<typeof loader>();
+  const normalizedRole = String(dashboardRole).toLowerCase().replace(/[\\s-]+/g,"_");
+  const dashboardRoleLabel = normalizedRole==="admin"||normalizedRole==="super_admin" ? "Admin Dashboard" : normalizedRole.includes("branch") ? "Branch Employee Dashboard" : normalizedRole.includes("client")||normalizedRole.includes("customer") ? "Client Dashboard" : "Staff Dashboard";
   const [liveTelemetry, setLiveTelemetry] = useState<any>(null);
   const [telemetryError, setTelemetryError] = useState("");
   useEffect(() => {
@@ -262,7 +266,7 @@ export default function DashboardPage() {
       .jbd-hero:before{content:"";position:absolute;z-index:-1;right:0;top:0;width:58%;height:100%;opacity:.42;background:radial-gradient(circle at 70% 60%,#14b8ff 0 2px,transparent 3px),repeating-radial-gradient(ellipse at 70% 110%,transparent 0 24px,#56c7ff55 25px 26px,transparent 27px 48px)}
       .jbd-hero:after{content:"";position:absolute;z-index:-1;right:5%;bottom:-75px;width:220px;height:180px;border:1px solid #63caff66;border-radius:50%;box-shadow:0 0 0 20px #ffffff08,0 0 0 45px #ffffff08}
       .jbd-hero-brand{display:flex;align-items:center;gap:22px}.jbd-logo{width:58px;height:58px;object-fit:contain;background:transparent;border-radius:0;padding:0;filter:none;flex:0 0 auto}.jbd-brand-lockup{display:flex;align-items:center;gap:9px;padding-right:22px;border-right:1px solid #ffffff55}.jbd-brand-wordmark{display:flex;flex-direction:column;line-height:1}.jbd-brand-wordmark strong{font-size:24px;font-weight:900;letter-spacing:1px;color:#fff}.jbd-brand-wordmark span{display:inline-block;margin-top:4px;background:#079ed0;color:white;border-radius:4px;padding:3px 6px;font-size:11px;font-weight:800;letter-spacing:1.4px}.jbd-brand-wordmark small{font-size:9px;color:#f4d9ef;font-weight:700;letter-spacing:1px;margin-top:4px}.jbd-hero h1{font-size:clamp(23px,3vw,32px);font-weight:900;line-height:1.1;margin:0;color:#fff}.jbd-hero p{font-size:13px;margin:5px 0 0;color:#dbeeff}
-      .jbd-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-bottom:12px}
+      .jbd-role-heading{font-size:13px;font-weight:800;color:#17365d;text-align:left;margin:2px 0 9px;padding-left:3px;letter-spacing:.1px}.jbd-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-bottom:12px}
       .jbd-kpi{display:flex;align-items:center;gap:12px;min-width:0;min-height:96px;padding:13px;border:1px solid #dce5ef;border-radius:13px;background:linear-gradient(135deg,#079ed0,#087eae);box-shadow:0 5px 14px #14365a18;text-decoration:none;color:#fff;transition:transform .16s ease,box-shadow .16s ease}
       .jbd-kpi:hover{transform:translateY(-2px);box-shadow:0 9px 20px #14365a25}
       .jbd-kpi:nth-child(2){background:linear-gradient(135deg,#079ed0,#087eae)}
@@ -303,6 +307,7 @@ export default function DashboardPage() {
       }
 
     `}</style>
+    <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
     <section className="jbd-kpis">
       {primaryCards.map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" key={String(label)}>
         <span className="jbd-kpi-icon">{icon}</span><span><span className="jbd-kpi-label">{tr(String(label))}</span><span className="jbd-kpi-value">{typeof value==="number"?value.toLocaleString("en-BD"):value}</span><span className="jbd-kpi-note">{tr(String(note))}</span></span>
