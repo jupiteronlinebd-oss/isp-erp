@@ -1,0 +1,80 @@
+import type { LoaderFunctionArgs } from "react-router";
+
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as Env;
+  const url = new URL(request.url);
+  const view = url.searchParams.get("view") || "sessions";
+  const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
+  const routerId = Number(url.searchParams.get("router_id") || 0) || null;
+  const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") || 50)));
+  const page = Math.max(1, Math.min(10000, Number(url.searchParams.get("page") || 1)));
+  const offset = (page - 1) * limit;
+  const from = url.searchParams.get("from") || "";
+  const to = url.searchParams.get("to") || "";
+  const validDate = (value: string) => !value || Number.isFinite(Date.parse(value));
+  if (!["sessions", "usage", "flows", "nat"].includes(view) || !validDate(from) || !validDate(to)) {
+    return Response.json({ success: false, error: "Invalid accounting query." }, { status: 400 });
+  }
+
+  const routerClause = routerId ? " AND x.router_id=?" : "";
+  const dateClause = (column: string) => (from ? " AND " + column + ">=?" : "") + (to ? " AND " + column + "<=?" : "");
+  const base: (string | number)[] = [];
+  if (routerId) base.push(routerId);
+  const addDates = (params: (string | number)[]) => {
+    if (from) params.push(new Date(from).toISOString());
+    if (to) params.push(new Date(to).toISOString());
+  };
+  const like = "%" + q + "%";
+  let result: any;
+
+  if (view === "sessions") {
+    const params = [...base];
+    addDates(params);
+    const search = q ? " AND (x.pppoe_username LIKE ? OR COALESCE(x.customer_code,c.client_code,'') LIKE ? OR COALESCE(x.remote_ip,'') LIKE ? OR COALESCE(c.name,'') LIKE ?)" : "";
+    if (q) params.push(like, like, like, like);
+    result = await env.DB.prepare(
+      "SELECT x.id,x.router_id,r.name AS router_name,x.customer_id,COALESCE(x.customer_code,c.client_code) AS customer_code,x.pppoe_username,COALESCE(c.name,'Unmatched') AS customer_name,x.session_id,x.caller_id,x.local_ip,x.remote_ip,x.nas_ip,x.started_at,x.ended_at,x.last_seen_at,x.duration_seconds,x.upload_bytes,x.download_bytes,x.terminate_cause,x.status " +
+      "FROM network_pppoe_sessions x JOIN network_ingest_routers r ON r.id=x.router_id LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" + routerClause + dateClause("x.started_at") + search +
+      " ORDER BY x.started_at DESC LIMIT ? OFFSET ?"
+    ).bind(...params, limit, offset).all();
+  } else if (view === "usage") {
+    const period = url.searchParams.get("period") || "hour";
+    const formats: Record<string, string> = {
+      second: "%Y-%m-%d %H:%M:%S", minute: "%Y-%m-%d %H:%M", hour: "%Y-%m-%d %H",
+      day: "%Y-%m-%d", month: "%Y-%m", year: "%Y"
+    };
+    if (!formats[period]) return Response.json({ success: false, error: "Invalid usage period." }, { status: 400 });
+    const params = [...base];
+    addDates(params);
+    const search = q ? " AND (x.pppoe_username LIKE ? OR COALESCE(x.customer_code,c.client_code,'') LIKE ? OR COALESCE(x.remote_ip,'') LIKE ? OR COALESCE(c.name,'') LIKE ?)" : "";
+    if (q) params.push(like, like, like, like);
+    result = await env.DB.prepare(
+      "SELECT x.customer_id,COALESCE(x.customer_code,c.client_code) AS customer_code,x.pppoe_username,COALESCE(c.name,'Unmatched') AS customer_name,strftime('" + formats[period] + "',x.sampled_at) AS period,SUM(x.upload_bytes_delta) AS upload_bytes,SUM(x.download_bytes_delta) AS download_bytes,COUNT(*) AS sample_count,MIN(x.sampled_at) AS first_sample,MAX(x.sampled_at) AS last_sample " +
+      "FROM network_pppoe_usage_samples x LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" + routerClause + dateClause("x.sampled_at") + search +
+      " GROUP BY x.customer_id,x.pppoe_username,period ORDER BY period DESC LIMIT ? OFFSET ?"
+    ).bind(...params, limit, offset).all();
+  } else if (view === "flows") {
+    const params = [...base];
+    addDates(params);
+    const search = q ? " AND (x.pppoe_username LIKE ? OR COALESCE(x.customer_code,c.client_code,'') LIKE ? OR x.source_ip LIKE ? OR x.destination_ip LIKE ? OR x.translated_source_ip LIKE ?)" : "";
+    if (q) params.push(like, like, like, like, like);
+    result = await env.DB.prepare(
+      "SELECT x.*,r.name AS router_name,COALESCE(c.name,'Unmatched') AS customer_name FROM network_flow_records x JOIN network_ingest_routers r ON r.id=x.router_id LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" +
+      routerClause + dateClause("x.first_seen_at") + search + " ORDER BY x.first_seen_at DESC LIMIT ? OFFSET ?"
+    ).bind(...params, limit, offset).all();
+  } else {
+    const params = [...base];
+    addDates(params);
+    const search = q ? " AND (x.pppoe_username LIKE ? OR COALESCE(x.customer_code,c.client_code,'') LIKE ? OR x.private_ip LIKE ? OR x.public_ip LIKE ? OR x.destination_ip LIKE ?)" : "";
+    if (q) params.push(like, like, like, like, like);
+    result = await env.DB.prepare(
+      "SELECT x.*,r.name AS router_name,COALESCE(c.name,'Unmatched') AS customer_name FROM network_nat_mappings x JOIN network_ingest_routers r ON r.id=x.router_id LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" +
+      routerClause + dateClause("x.mapping_started_at") + search + " ORDER BY x.mapping_started_at DESC LIMIT ? OFFSET ?"
+    ).bind(...params, limit, offset).all();
+  }
+
+  return Response.json(
+    { success: true, view, page, limit, filters: { q, router_id: routerId, from, to }, data: result.results || [] },
+    { headers: { "Cache-Control": "no-store" } }
+  );
+}
