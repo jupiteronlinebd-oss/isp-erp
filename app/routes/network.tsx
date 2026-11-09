@@ -266,7 +266,7 @@ const [data, setData] = useState<Payload | null>(null);
       ':local routeId ""',
       ':local immediate ""',
       ':local routeRows [/ip route print as-value where dst-address="0.0.0.0/0"]',
-      ':foreach routeRow in=$routeRows do={ :local routeFlags ($routeRow->".flags"); :local activePos [:find $routeFlags "A"]; :if ([:typeof $activePos] != "nil" && $gateway = "") do={ :set routeId ($routeRow->".id"); :set gateway ($routeRow->"gateway"); :set immediate ($routeRow->"immediate-gw") } }',
+      ':foreach routeRow in=$routeRows do={ :local candidateImmediate ($routeRow->"immediate-gw"); :local candidateGateway ($routeRow->"gateway"); :if ($gateway = "" && $candidateImmediate != "" && $candidateGateway != "") do={ :set routeId ($routeRow->".id"); :set gateway $candidateGateway; :set immediate $candidateImmediate } }',
       ':local wanIf $immediate',
       ':if ($wanIf = "") do={ :local gwStatus ""; :do { :set gwStatus [/ip route get $routeId gateway-status] } on-error={}; :local viaPos [:find $gwStatus "via "]; :if ([:typeof $viaPos] != "nil") do={ :set wanIf [:pick $gwStatus ($viaPos + 4) [:len $gwStatus]] } }',
       ':local pct [:find $immediate "%"]',
