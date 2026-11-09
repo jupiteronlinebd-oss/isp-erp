@@ -75,3 +75,10 @@ MikroTik's RouterOS 7 PPP AAA manual documents `/ppp/active/print stats` as the 
 RouterOS connection tracking exposes original `src-address` / `dst-address`, reply `reply-dst-address` / `reply-dst-port`, `srcnat`, protocol, ports and byte counters. For an outbound source-NAT connection, preserve the original private source tuple and the translated reply-destination tuple as the public IP/port mapping. Reference: https://manual.mikrotik.com/docs/firewall-and-quality-of-service/connection-tracking/
 
 CGNAT deliberately shares public addresses across subscribers, so public IP alone is not a subscriber identifier. A trace lookup must use public IP + public source port + protocol + precise time, then correlate the private tuple to the PPPoE remote IP/session for that same time. MikroTik documents this extra logging need for CGNAT and also describes deterministic port-block mapping as an alternative design; do not assume JupiterBD uses deterministic mapping unless its NAT rules are confirmed. Reference: https://help.mikrotik.com/docs/spaces/ROS/pages/3211299/NAT
+
+## Ingest reliability and access control
+
+- Accounting query API and page require an authenticated staff session plus `network.view` permission (admin/super_admin bypass follows existing ERP conventions).
+- Event ingestion uses a two-minute processing lease. Accounting row writes and the final `processed` marker are submitted in the same D1 batch. An interrupted claim becomes retryable after its lease expires. Replayed completed events are acknowledged as duplicates; event-ID/type conflicts are rejected.
+- Usage period labels (second/minute/hour/day/month/year) are grouping choices, not a promise of per-second source accuracy. Actual granularity cannot exceed the RouterOS sampling interval and clock accuracy.
+- Flow/NAT capture remains separately gated until a low-volume test and router resource review are completed. No packet payloads are stored.
