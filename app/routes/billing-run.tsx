@@ -36,7 +36,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     FROM customers c
     WHERE c.archived_at IS NULL AND lower(c.status)='active'
   `).bind(period,period,period,period,period,period).first();
-  const settings = await db.prepare("SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email FROM monthly_billing_settings WHERE id=1").first();
+  const settings = await db.prepare("SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email,invoice_generation_mode FROM monthly_billing_settings WHERE id=1").first();
   return { period, defaultDueDate: lastDayOfPeriod(period), preview, settings };
 }
 
@@ -47,7 +47,8 @@ export default function BillingRunPage() {
   const settingsFetcher = useFetcher<{ success?: boolean; error?: string; message?: string }>();
   const revalidator = useRevalidator();
   const [dueDate, setDueDate] = useState(data.defaultDueDate);
-  const initialSettings = data.settings as {enabled:number;billing_day:number;billing_hour:number;billing_minute:number;due_day:number;notify_sms:number;notify_email:number};
+  const initialSettings = data.settings as {enabled:number;billing_day:number;billing_hour:number;billing_minute:number;due_day:number;notify_sms:number;notify_email:number;invoice_generation_mode:string};
+  const [invoiceMode,setInvoiceMode] = useState(initialSettings?.invoice_generation_mode || "monthly_fixed_date");
   const [scheduleEnabled, setScheduleEnabled] = useState(Boolean(initialSettings?.enabled));
   const [billingDay, setBillingDay] = useState(Number(initialSettings?.billing_day || 1));
   const [billingHour, setBillingHour] = useState(Number(initialSettings?.billing_hour ?? 8));
@@ -60,6 +61,7 @@ export default function BillingRunPage() {
   useEffect(() => {
     setDueDate(data.defaultDueDate);
     const s = data.settings as typeof initialSettings;
+    setInvoiceMode(s?.invoice_generation_mode || "monthly_fixed_date");
     setScheduleEnabled(Boolean(s?.enabled));setBillingDay(Number(s?.billing_day||1));setBillingHour(Number(s?.billing_hour??8));setBillingMinute(Number(s?.billing_minute??0));
     setDueDay(Number(s?.due_day||10));setNotifySms(Boolean(s?.notify_sms));setNotifyEmail(Boolean(s?.notify_email));
   }, [data.period, data.defaultDueDate, data.settings]);
@@ -80,7 +82,7 @@ export default function BillingRunPage() {
   };
   const saveSchedule = (event:React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();setSettingsNotice("");
-    settingsFetcher.submit({enabled:scheduleEnabled,billing_day:billingDay,billing_hour:billingHour,billing_minute:billingMinute,due_day:dueDay,notify_sms:notifySms,notify_email:notifyEmail},{method:"post",action:"/api/monthly-billing-settings",encType:"application/json"});
+    settingsFetcher.submit({invoice_generation_mode:invoiceMode,enabled:scheduleEnabled,billing_day:billingDay,billing_hour:billingHour,billing_minute:billingMinute,due_day:dueDay,notify_sms:notifySms,notify_email:notifyEmail},{method:"post",action:"/api/monthly-billing-settings",encType:"application/json"});
   };
   useEffect(()=>{if(!settingsFetcher.data)return;setSettingsNotice(settingsFetcher.data.success?t("Automatic billing schedule saved."):settingsFetcher.data.error||t("Settings could not be saved."));if(settingsFetcher.data.success)revalidator.revalidate();},[settingsFetcher.data,revalidator]);
 
@@ -115,10 +117,11 @@ export default function BillingRunPage() {
     </section>
     <section className="run-card">
       <h2 style={{fontSize:17,marginTop:0}}>{t("Automatic monthly schedule")} · {t("Bangladesh time")}</h2>
-      <p className="run-muted">All eligible customers are processed together on the selected day and hour. Scheduled SMS/email is queued and delivered in small background batches. The schedule uses Asia/Dhaka time; choose a day from 1-28 so it exists in every month.</p>
+      <p className="run-muted">Choose fixed-date or per-client billing dates. Per-client mode requires an explicit billing day for each client. Scheduled SMS/email is queued and delivered in small background batches. The schedule uses Asia/Dhaka time; choose a day from 1-28 so it exists in every month.</p>
       <Form className="run-form" onSubmit={saveSchedule}>
         <div><label htmlFor="schedule-enabled">{t("Automatic invoice generation")}</label><select id="schedule-enabled" value={scheduleEnabled?"on":"off"} onChange={event=>setScheduleEnabled(event.currentTarget.value==="on")}><option value="off">{t("Disabled")}</option><option value="on">{t("Enabled")}</option></select></div>
-        <div><label htmlFor="schedule-day">{t("Generate on day")}</label><select id="schedule-day" value={billingDay} onChange={event=>setBillingDay(Number(event.currentTarget.value))}>{Array.from({length:28},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>
+        <div><label htmlFor="invoice-mode">Invoice Generation Mode</label><select id="invoice-mode" value={invoiceMode} onChange={event=>setInvoiceMode(event.currentTarget.value)}><option value="monthly_fixed_date">Monthly Fixed Date</option><option value="client_billing_date">Client Billing Date</option></select></div>
+        {invoiceMode==="monthly_fixed_date" && <div><label htmlFor="schedule-day">{t("Generate on day")}</label><select id="schedule-day" value={billingDay} onChange={event=>setBillingDay(Number(event.currentTarget.value))}>{Array.from({length:28},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>}
         <div><label htmlFor="schedule-hour">{t("Generate at (Asia/Dhaka)")}</label><select id="schedule-hour" value={billingHour} onChange={event=>setBillingHour(Number(event.currentTarget.value))}>{Array.from({length:24},(_,i)=><option key={i} value={i}>{String(i).padStart(2,"0")}:00</option>)}</select></div>
         <div><label htmlFor="schedule-minute">{t("Minute")}</label><select id="schedule-minute" value={billingMinute} onChange={event=>setBillingMinute(Number(event.currentTarget.value))}>{Array.from({length:12},(_,i)=><option key={i*5} value={i*5}>{String(i*5).padStart(2,"0")}</option>)}</select></div>
         <div><label htmlFor="schedule-due-day">{t("Due day each month")}</label><select id="schedule-due-day" value={dueDay} onChange={event=>setDueDay(Number(event.currentTarget.value))}>{Array.from({length:28},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>
