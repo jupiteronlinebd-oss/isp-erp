@@ -160,10 +160,17 @@ async function routerDefaultGateways(host:string,port:number,username:string,pas
       const reader=new RouterSentenceReader(socket.readable.getReader());const writer=socket.writable.getWriter();
       await routerCommand(writer,reader,["/login","=name="+username,"=password="+password]);
       const routes=await routerCommand(writer,reader,["/ip/route/print","?dst-address=0.0.0.0/0"]);
-      // RouterOS exposes route activity as the A flag, not a reliable `active` property.
-      // Filter the returned default routes by that flag before extracting next hops.
-      const activeRoutes=routes.filter(row=>String(row[".flags"]||"").includes("A"));
-      const gateways=activeRoutes.map(row=>String(row["immediate-gw"]||row.gateway||"").split("%")[0].trim())
+      // RouterOS API print rows do not consistently expose CLI-style flags.
+      // A resolved immediate-gw is the strongest indication that a default route is active.
+      // Fall back to gateway only when the API explicitly marks the route active.
+      const gateways=routes
+        .filter(row=>{
+          const flags=String(row[".flags"]||"");
+          const active=String(row.active||"").toLowerCase();
+          return Boolean(String(row["immediate-gw"]||"").trim()) ||
+            flags.includes("A") || active==="true" || active==="yes";
+        })
+        .map(row=>String(row["immediate-gw"]||row.gateway||"").split("%")[0].trim())
         .filter((value,index,all)=>/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)&&all.indexOf(value)===index);
       return gateways;
     };
