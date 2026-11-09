@@ -251,15 +251,19 @@ export default function DashboardPage() {
   const routerFresh=(router:any)=>{if(!router.last_seen_at)return false;const raw=String(router.last_seen_at);const stamp=Date.parse(raw.includes("T")?(raw.endsWith("Z")?raw:raw+"Z"):raw.replace(" ","T")+"Z");return Number.isFinite(stamp)&&Date.now()-stamp<=180000;};
   const liveOnlineRouters=telemetryRouters.filter(routerFresh).length;
   const liveOfflineRouters=telemetryRouters.length-liveOnlineRouters;
-  const trafficSamples=(liveTelemetry?.trafficSamples||[]).slice(0,30).reverse();
-  const latestTraffic=trafficSamples.length?trafficSamples[trafficSamples.length-1]:null;
+  const trafficSamples=(liveTelemetry?.trafficSamples||[]).filter((sample:any)=>String(sample.interface_name||"").toLowerCase()!=="aggregate");
+  const trafficByInterface=Object.values(trafficSamples.reduce((groups:any,sample:any)=>{
+    const key=String(sample.router_id)+":"+String(sample.interface_name||"");
+    if(!groups[key])groups[key]={router_name:sample.router_name,interface_name:sample.interface_name,samples:[]};
+    groups[key].samples.push(sample);
+    return groups;
+  },{})).map((group:any)=>({...group,samples:group.samples.sort((a:any,b:any)=>Date.parse(a.source_timestamp||"")-Date.parse(b.source_timestamp||""))})).sort((a:any,b:any)=>String(a.router_name).localeCompare(String(b.router_name))||String(a.interface_name).localeCompare(String(b.interface_name)));
   const pingTargets=[["gateway","Gateway"],["google","Google"],["facebook","Facebook"],["youtube","YouTube"],["whatsapp","WhatsApp"],["imo","IMO"],["cloudflare","Cloudflare"]] as const;
   const pingSamples=(liveTelemetry?.pingSamples||[]);
   const latestPings=pingTargets.map(([key,label])=>({key,label,sample:pingSamples.filter((p:any)=>String(p.target_key).toLowerCase()===key).sort((a:any,b:any)=>String(b.source_timestamp||"").localeCompare(String(a.source_timestamp||""))||Number(b.id||0)-Number(a.id||0))[0]||null}));
   const pingIsStale=(sample:any)=>!sample?.source_timestamp||Date.now()-Date.parse(sample.source_timestamp)>180000;
   const pingLatencyLabel=(value:any)=>value==null?"—":Number(value)===0?"<1 ms":Number(value)<1?Number(value).toFixed(2)+" ms":Number(value).toFixed(1)+" ms";
 
-  const trafficMax=Math.max(1,...trafficSamples.map((sample:any)=>Math.max(Number(sample.rx_bps||0),Number(sample.tx_bps||0))));
   const formatRate=(bps:number)=>bps>=1e9?(bps/1e9).toFixed(2)+" Gbps":bps>=1e6?(bps/1e6).toFixed(2)+" Mbps":bps>=1e3?(bps/1e3).toFixed(1)+" Kbps":Math.round(bps)+" bps";
   const recentTickets = (tickets as any[]).slice(0, 3);
   return <div className="jbd-dashboard">
@@ -329,13 +333,32 @@ export default function DashboardPage() {
       </>}
       <div style={{borderTop:"1px solid #e6edf5",marginTop:14,paddingTop:12}}>
         <div className="jbd-panel-head"><h2>Live Bandwidth (RX / TX)</h2><Link className="jbd-pill" to="/network">Network details →</Link></div>
-        {latestTraffic?<><div className="jbd-network-grid">
-          <div className="jbd-network-item"><div className="jbd-network-title">Download · RX</div><div className="jbd-network-count">{formatRate(Number(latestTraffic.rx_bps||0))}</div></div>
-          <div className="jbd-network-item"><div className="jbd-network-title">Upload · TX</div><div className="jbd-network-count">{formatRate(Number(latestTraffic.tx_bps||0))}</div></div>
-          <div className="jbd-network-item"><div className="jbd-network-title">Interface</div><div className="jbd-network-count" style={{fontSize:18}}>{latestTraffic.interface_name}</div><div className="jbd-network-meta">{latestTraffic.router_name}</div></div>
-        </div><div style={{display:"flex",alignItems:"end",gap:4,height:110,marginTop:14,borderBottom:"1px solid #cbd8e7"}}>
-          {trafficSamples.map((sample:any,index:number)=><div key={sample.id||index} title={"RX "+formatRate(Number(sample.rx_bps||0))+" / TX "+formatRate(Number(sample.tx_bps||0))} style={{flex:1,minWidth:2,height:"100%",display:"flex",alignItems:"end",gap:1}}><span style={{flex:1,background:"#168bd2",height:Math.max(2,Number(sample.rx_bps||0)/trafficMax*100)+"%"}}/><span style={{flex:1,background:"#19a875",height:Math.max(2,Number(sample.tx_bps||0)/trafficMax*100)+"%"}}/></div>)}
-        </div><div style={{fontSize:11,color:"#64748b",marginTop:7}}>RX Download　 <span style={{color:"#15966b"}}>TX Upload</span>　{trafficSamples.length} samples</div></>:<div className="jbd-empty">এখনো Traffic Sample পাওয়া যায়নি। Router traffic telemetry চালু হলে এখানে RX/TX rate ও history দেখা যাবে। Heartbeat একা bandwidth data পাঠায় না।</div>}
+        {trafficByInterface.length>0?<><div className="jbd-network-grid">
+          {trafficByInterface.map((group:any)=>{
+            const latest=group.samples[group.samples.length-1];
+            const fresh=latest?.source_timestamp&&Date.now()-Date.parse(latest.source_timestamp)<=180000;
+            const maxRate=Math.max(1,...group.samples.map((sample:any)=>Math.max(Number(sample.rx_bps||0),Number(sample.tx_bps||0))));
+            const history=group.samples.slice(-24);
+            return <div className="jbd-network-item" key={String(group.router_name)+":"+String(group.interface_name)}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
+                <strong className="jbd-network-title">{group.interface_name}</strong>
+                <span className={fresh?"jbd-network-meta":"jbd-network-meta offline"}>{fresh?"LIVE":"STALE"}</span>
+              </div>
+              <div className="jbd-network-meta" style={{marginTop:3}}>{group.router_name}</div>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginTop:10}}>
+                <div><div className="jbd-network-title">Download · RX</div><div className="jbd-network-count">{formatRate(Number(latest.rx_bps||0))}</div></div>
+                <div><div className="jbd-network-title">Upload · TX</div><div className="jbd-network-count" style={{color:"#15966b"}}>{formatRate(Number(latest.tx_bps||0))}</div></div>
+              </div>
+              <div title="RX Download / TX Upload" style={{display:"flex",alignItems:"end",gap:2,height:42,marginTop:10,borderBottom:"1px solid #cbd8e7"}}>
+                {history.map((sample:any,index:number)=><div key={sample.id||index} style={{flex:1,minWidth:2,height:"100%",display:"flex",alignItems:"end",gap:1}}>
+                  <span style={{flex:1,background:"#168bd2",height:Math.max(2,Number(sample.rx_bps||0)/maxRate*100)+"%"}}/>
+                  <span style={{flex:1,background:"#19a875",height:Math.max(2,Number(sample.tx_bps||0)/maxRate*100)+"%"}}/>
+                </div>)}
+              </div>
+              <div className="jbd-network-meta" style={{marginTop:6}}>History: {group.samples.length} samples · Updated {latest.source_timestamp?new Date(latest.source_timestamp).toLocaleTimeString():"—"}</div>
+            </div>;
+          })}
+        </div><div style={{fontSize:11,color:"#64748b",marginTop:7}}>প্রতিটি MikroTik interface-এর আলাদা RX Download ও TX Upload · নীল RX · সবুজ TX</div></>:<div className="jbd-empty">এখনো per-interface Traffic Sample পাওয়া যায়নি। Network → Network Diagram থেকে RouterOS v7-এর নতুন per-port telemetry script কপি করে Router-এ চালু করুন।</div>}
       </div>
       <div style={{borderTop:"1px solid #e6edf5",marginTop:14,paddingTop:12}}>
         <div className="jbd-panel-head"><h2>📡 Live Ping Monitor</h2><span className="jbd-pill">Router-originated · 30s refresh</span></div>
