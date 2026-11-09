@@ -12,8 +12,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const routerValue = url.searchParams.get("router_id");
   const routerId = routerValue ? Number(routerValue) : null;
   if (routerId !== null && (!Number.isSafeInteger(routerId) || routerId < 1)) return Response.json({ success: false, error: "Invalid router filter." }, { status: 400 });
-  const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") || 50)));
-  const page = Math.max(1, Math.min(10000, Number(url.searchParams.get("page") || 1)));
+  const limitValue = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 50;
+  const pageValue = url.searchParams.has("page") ? Number(url.searchParams.get("page")) : 1;
+  if (!Number.isSafeInteger(limitValue) || limitValue < 1 || limitValue > 100 || !Number.isSafeInteger(pageValue) || pageValue < 1 || pageValue > 10000) return Response.json({ success: false, error: "Invalid pagination values." }, { status: 400 });
+  const limit = limitValue;
+  const page = pageValue;
   const offset = (page - 1) * limit;
   const from = url.searchParams.get("from") || "";
   const to = url.searchParams.get("to") || "";
