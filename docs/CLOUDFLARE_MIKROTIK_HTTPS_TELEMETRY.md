@@ -109,6 +109,8 @@ Send the same Bearer token in the Authorization header. Use a unique `event_id` 
 
 The Worker accepts authenticated `traffic_sample` events and stores deduplicated RX/TX bit rates per interface. The dashboard displays samples received in the last 24 hours. Each event must include a unique `event_id`, `event_type: traffic_sample`, `interface_name`, non-negative `rx_bps` and `tx_bps`, and an ISO timestamp. Rates are instantaneous bits per second, not cumulative byte counters. Send one sample per monitored interface every 30–60 seconds using the existing Bearer token. Never expose the token in a dashboard URL, screenshot, or public script.
 
+For traffic-volume estimates, the ERP orders samples by their source timestamps per router and interface, calculates the actual elapsed seconds between adjacent samples, and integrates the two instantaneous rates over that interval (trapezoidal estimate: average rate × actual elapsed seconds ÷ 8). It does **not** assume a fixed 60-second interval. The result is an estimate, not a verified cumulative byte counter; the first sample without a previous sample has no volume estimate. Missing samples are not fabricated. Keep the router clock synchronized with NTP so source timestamps remain reliable. The aggregate estimate is router-wide and must not be presented as per-customer usage.
+
 ## Security and capability limits
 
 - The token is displayed once and only its SHA-256 hash is stored in D1. Rotating it invalidates the previous token.
