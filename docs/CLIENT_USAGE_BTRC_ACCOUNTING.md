@@ -9,7 +9,7 @@ This module adds a separate, append-oriented accounting data path. It does not r
 1. **PPPoE session accounting** — router, username, session ID, caller ID, local/remote IP, start/end/last-seen times, duration, upload/download counters and termination cause.
 2. **Usage samples** — cumulative RouterOS counters plus calculated deltas, timestamped per session. These are the source for second/minute/hour/day/month/year reports; report resolution is limited by the configured sampling interval.
 3. **Flow metadata** — source/destination IP and port, protocol, bytes, packets, first/last seen, session/customer association and translated source tuple when available.
-4. **NAT mapping metadata** — private/public IP and port tuples, protocol, destination tuple and mapping start/end timestamps. This is essential for correlating a public IP + source port + protocol + exact time to a subscriber behind CGNAT.
+4. **NAT mapping metadata** — private/public IP and port tuples, protocol, destination tuple and mapping start/end timestamps. This is essential for correlating a public IP + source port + protocol + exact time to a subscriber behind CGNAT.\n5. **DNS domain activity metadata** — subscriber/client IP, resolver IP, queried domain, DNS query type, response code, resolved IPs, transport and exact query timestamp. This is a separately gated source (`dns_activity_batch`) and is disabled by default.
 
 ## Important implementation constraints
 
@@ -18,7 +18,7 @@ This module adds a separate, append-oriented accounting data path. It does not r
 - A PPPoE remote IP identifies a session only within its router/time scope. Do not infer a subscriber from an IP address alone when addresses can be reused.
 - Traffic Flow/IPFIX and NAT translation visibility varies by RouterOS version and configuration. Do not claim that a plain traffic counter or a post-NAT flow record alone proves the original subscriber. Preserve both original and translated tuples whenever the router can supply them.
 - Flow/NAT records can be high-volume. Retention, batching, sampling, partitioning and export limits must be configured and load-tested before enabling full detail for approximately 20,000 clients.
-- Do not store payload contents, URLs, DNS query contents, passwords, or other application content. Store only the network metadata needed for accounting and lawful traceability.
+- Do not store packet payloads, full URLs, page content, passwords, messages or other application content. DNS domain metadata is a separate opt-in activity record; enable it only after confirming the applicable lawful purpose, notice and retention requirements.
 - Store timestamps in UTC ISO-8601; display Bangladesh time (Asia/Dhaka) in the ERP.
 - Do not automatically delete records. Retention and export policy must follow the applicable current BTRC directions and legal review.
 - No Radius server is required for this design. RouterOS PPP session accounting is the primary source.
@@ -64,7 +64,7 @@ A `flow_batch` record carries `pppoe_username`, `session_id`, `source_ip`, `sour
 
 A `nat_mapping_batch` record carries `pppoe_username`, `session_id`, `private_ip`, `private_port`, `public_ip`, `public_port`, `protocol`, optional destination tuple, and mapping start/end timestamps.
 
-The endpoint validates each record, resolves the customer only by exact case-sensitive PPPoE Username after trimming surrounding whitespace, snapshots Customer Code, and leaves unknown usernames unmatched rather than guessing from an IP address.
+The endpoint validates each record, resolves the customer only by exact case-sensitive PPPoE Username after trimming surrounding whitespace, snapshots Customer Code, and leaves unknown usernames unmatched rather than guessing from an IP address.\n\n### DNS domain activity batch\n\nA `dns_activity_batch` record carries `client_ip`, `queried_domain`, `queried_at`, optional `pppoe_username` / `session_id`, `resolver_ip`, `query_type`, `response_code`, `response_ips` and `transport`. The receiver links the record by exact PPPoE Username when supplied, otherwise by a unique active session matching router + client IP + query time. Ambiguous or unmatched IPs are not guessed. Domain metadata is not a full URL or page-content record.
 
 ## Current implementation boundary
 
@@ -90,7 +90,7 @@ CGNAT deliberately shares public addresses across subscribers, so public IP alon
 - Accounting query API and page require an authenticated staff session plus `btrc.accounting.view` permission. Non-admin queries are filtered by the staff member's branch/POP scope; admin/super_admin bypass follows existing ERP conventions.
 - Event ingestion uses a two-minute processing lease. Accounting row writes and the final `processed` marker are submitted in the same D1 batch. An interrupted claim becomes retryable after its lease expires. Replayed completed events are acknowledged as duplicates; event-ID/type conflicts are rejected.
 - Usage period labels (second/minute/hour/day/month/year) are grouping choices, not a promise of per-second source accuracy. Actual granularity cannot exceed the RouterOS sampling interval and clock accuracy.
-- Flow/NAT capture remains separately gated until a low-volume test and router resource review are completed. No packet payloads are stored.
+- Flow/NAT and DNS domain capture remain separately gated until a low-volume test, privacy/legal review and router resource review are completed. No packet payloads, full URLs, page content or message contents are stored.
 
 
 ## Per-router collection controls and branch scope
