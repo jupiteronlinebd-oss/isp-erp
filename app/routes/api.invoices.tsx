@@ -54,8 +54,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (!Number.isSafeInteger(customerId) || customerId <= 0) {
     return Response.json({ success: false, message: "Valid customer is required" }, { status: 400 });
   }
-  if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000) {
-    return Response.json({ success: false, message: "Invalid invoice amount" }, { status: 400 });
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000 || Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001) {
+    return Response.json({ success: false, message: "Invoice amount must be positive and have at most two decimal places" }, { status: 400 });
   }
   if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) {
     return Response.json({ success: false, message: "Invalid package" }, { status: 400 });
