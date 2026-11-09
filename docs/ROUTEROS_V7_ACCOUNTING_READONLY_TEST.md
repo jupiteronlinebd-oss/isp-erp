@@ -19,12 +19,10 @@ Replace `TEST_PPPOE_USERNAME` with one currently connected PPPoE username:
 
 ```routeros
 /ppp active print detail where name="TEST_PPPOE_USERNAME"
-/ppp active print stats detail where name="TEST_PPPOE_USERNAME"
 :put [/ppp active print as-value where name="TEST_PPPOE_USERNAME"]
-:put [/ppp active print stats as-value where name="TEST_PPPOE_USERNAME"]
 ```
 
-We need the exact field names/types returned for `name`, `session-id`, `address`, `caller-id`, `uptime`, and `bytes`. The accounting direction is mapped only after confirming the actual target output.
+Do not use the `stats` keyword here; RouterOS v7 `/ppp active print` does not accept it in this command context. We need the exact field names/types returned by the two read-only commands for `name`, `session-id`, `address`, `caller-id`, `uptime`, and any `bytes`/counter fields that are actually present. The accounting direction is mapped only after confirming the actual target output; if no counters are exposed, we will use a separately verified read-only source rather than guess.
 
 ## 3. Inspect a small sample of connection-tracking metadata
 
@@ -46,7 +44,7 @@ For any returned row, redact unrelated IPs if necessary, but preserve the field 
 
 ## What happens after verification
 
-The separate accounting sender will:
+The separate accounting sender will (only after these exact fields are verified):
 1. Read active PPPoE sessions and cumulative byte counters.
 2. Send a bounded HTTPS batch to `/api/network-accounting-ingest/1` using the router's existing per-router credential, without displaying or changing that credential.
 3. Use a separate scheduler/script name and interval; never edit `jupiterbd-telemetry-heartbeat` or `jupiterbd-traffic-sampler`.
