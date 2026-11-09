@@ -516,7 +516,7 @@ const [data, setData] = useState<Payload | null>(null);
         <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?"● LIVE ROUTER PROBES":"● NOT CONNECTED"}</span>
       </div>
       {monitorError ? <p role="alert" style={{color:"#c24141",fontSize:13}}>{monitorError}</p> : null}
-      {monitoring?.mode==="unconfigured" ? <p style={{fontSize:13,color:"#64748b",marginBottom:0}}>কোনো MikroTik Router API-SSL সংযুক্ত নেই। আগে MikroTik Server মডিউল থেকে Router connect করুন। Live data না থাকলে কোনো demo ping দেখানো হচ্ছে না।</p> : null}
+      {monitoring?.mode==="unconfigured" ? <p style={{fontSize:13,color:"#64748b",marginBottom:0}}>এই Router থেকে HTTPS Ping Telemetry sample এখনো পাওয়া যায়নি। Router heartbeat সচল থাকলেও ping sample না এলে এখানে কোনো demo result দেখানো হবে না।</p> : null}
       {monitoring?.mode==="live" ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:10,marginTop:14}}>
         {(monitoring.targets||[]).map((p:any,i:number)=><div key={p.source_router_id+"-"+p.address+"-"+i} style={{border:"1px solid #e5eaf2",borderRadius:11,padding:12,background:"#fbfdff"}}>
           <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:13}}>{p.name}</strong><span style={{fontSize:11,fontWeight:700,color:p.online?"#15966b":"#dc5656"}}>{p.online?"ONLINE":"OFFLINE"}</span></div>
