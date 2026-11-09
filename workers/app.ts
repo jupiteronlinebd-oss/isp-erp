@@ -409,7 +409,7 @@ function acctPort(v:unknown):number|null{if(v==null||v==="")return null;const n=
 function acctInt(v:unknown):number|null{const n=Number(v);return Number.isSafeInteger(n)&&n>=0?n:null;}
 function acctTime(v:unknown,fallback:string):string|null{const s=typeof v==="string"&&v.trim()?v.trim():fallback;const n=Date.parse(s);return Number.isFinite(n)?new Date(n).toISOString():null;}
 async function acctCustomer(env:Env,username:string):Promise<{id:number;client_code:string|null}|null>{
- return env.DB.prepare("SELECT id,client_code FROM customers WHERE username IS NOT NULL AND lower(trim(username))=lower(trim(?)) LIMIT 1").bind(username).first<{id:number;client_code:string|null}>();
+ return env.DB.prepare("SELECT id,client_code FROM customers WHERE username=? LIMIT 1").bind(username).first<{id:number;client_code:string|null}>();
 }
 async function acctSessionByRemoteIp(env:Env,routerId:number,remoteIp:string,at:string):Promise<{customer_id:number|null;pppoe_username:string;customer_code:string|null;session_id:string}|null>{
  const matches=await env.DB.prepare("SELECT customer_id,pppoe_username,customer_code,session_id FROM network_pppoe_sessions WHERE router_id=? AND remote_ip=? AND started_at<=? AND (ended_at IS NULL OR ended_at>=?) ORDER BY started_at DESC LIMIT 2").bind(routerId,remoteIp,at,at).all<any>();
