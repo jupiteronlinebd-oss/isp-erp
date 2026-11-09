@@ -13,16 +13,19 @@ Do not paste bearer tokens, passwords, customer names, phone numbers, or full cu
 /system package print
 ```
 
-## 2. Inspect one active PPPoE session and its cumulative counters
+## 2. Inspect one active PPPoE session and map its dynamic interface
 
 Replace `TEST_PPPOE_USERNAME` with one currently connected PPPoE username:
 
 ```routeros
 /ppp active print detail where name="TEST_PPPOE_USERNAME"
 :put [/ppp active print as-value where name="TEST_PPPOE_USERNAME"]
+/interface print stats as-value where name~"TEST_PPPOE_USERNAME"
 ```
 
-Do not use the `stats` keyword here; RouterOS v7 `/ppp active print` does not accept it in this command context. We need the exact field names/types returned by the two read-only commands for `name`, `session-id`, `address`, `caller-id`, `uptime`, and any `bytes`/counter fields that are actually present. The accounting direction is mapped only after confirming the actual target output; if no counters are exposed, we will use a separately verified read-only source rather than guess.
+The active PPP output previously observed on JOS-R5 includes `name`, `.id`, `service=pppoe`, `address`, `caller-id`, `uptime` and `session-id`; it did not expose cumulative byte counters in the inspected rows. The dynamic PPPoE interface statistics output exposes `name`, `rx-byte`, `tx-byte` and packet counters. The sender must match the exact dynamic interface name to the PPPoE username and verify RX/TX direction against a controlled single-client download/upload test before assigning upload/download labels.
+
+Do not use the `stats` keyword on `/ppp active print`; RouterOS v7 rejected it in this command context. The separate `/interface print stats` command is the verified place to inspect per-interface byte counters. We still need one current `as-value` output to confirm exact field types and name formatting before generating a RouterOS sender.
 
 ## 3. Inspect a small sample of connection-tracking metadata
 
