@@ -33,3 +33,9 @@
 .customer-profile .cp-invoice-filter label{font-weight:750}
 .customer-profile .cp-invoice-filter select{border:1px solid #d7dcf3;border-radius:8px;background:#fff;color:#182b5b;padding:9px 12px;max-width:100%}
 .customer-profile .cp-invoice-filter span{color:#64718e}
+
+.customer-profile .cp-invoice-search{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.customer-profile .cp-invoice-search input[type="search"]{border:1px solid #d7dcf3;border-radius:8px;background:#fff;color:#182b5b;padding:9px 12px;min-width:180px;max-width:100%}
+.customer-profile .cp-invoice-search button{border:0;border-radius:8px;padding:9px 14px;background:#5130ad;color:#fff;font-weight:700;cursor:pointer}
+.customer-profile .cp-invoice-search a{color:#5130ad;font-weight:700;text-decoration:underline}
+@media(max-width:600px){.customer-profile .cp-invoice-search{width:100%}.customer-profile .cp-invoice-search input[type="search"]{flex:1;min-width:0}}
