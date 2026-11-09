@@ -2,6 +2,8 @@ export const en = {
   "app.dashboard": "Dashboard",
   "nav.main_menu": "MAIN MENU",
   "nav.clients_billing": "Client & Billing",
+  "nav.clients": "Clients",
+  "nav.billing": "Billing",
   "nav.new_request": "New Request",
   "nav.add_client": "Add New Client",
   "nav.client_list": "Client List",
