@@ -1,7 +1,7 @@
 import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
 import { runAutoCleanup } from "../app/lib/cleanup";
-import { runThreeYearRetentionCleanup } from "../app/lib/retention-cleanup";
+import { runFiveYearRetentionCleanup } from "../app/lib/retention-cleanup";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../app/lib/auth.server";
 import { getClientSession } from "../app/lib/client-auth.server";
