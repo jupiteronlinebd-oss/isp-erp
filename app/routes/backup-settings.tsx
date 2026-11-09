@@ -12,10 +12,10 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const {results:history}=await env.DB.prepare("SELECT id,backup_type,status,size_bytes,table_count,file_count,started_at,completed_at,error_message FROM erp_backup_runs ORDER BY id DESC LIMIT 20").all();
  return {settings,history:history||[],canManage:session.role==="admin"||session.role==="super_admin"||hasPermission(session,"backup.manage")};
 }
-const initial={daily_enabled:true,weekly_enabled:true,monthly_enabled:true,recipient_email:"",daily_hour:2,daily_minute:0,weekly_day:5,monthly_day:1,retention_daily_days:30,retention_weekly_weeks:12,retention_monthly_months:24};
+const initial={daily_enabled:false,weekly_enabled:false,monthly_enabled:false,recipient_email:"",daily_hour:2,daily_minute:0,weekly_day:5,monthly_day:1,retention_daily_days:30,retention_weekly_weeks:12,retention_monthly_months:24};
 export default function BackupSettings(){
  const data=useLoaderData<typeof loader>();
- const [form,setForm]=useState<any>({...initial,...data.settings, daily_enabled:Boolean(data.settings?.daily_enabled??1),weekly_enabled:Boolean(data.settings?.weekly_enabled??1),monthly_enabled:Boolean(data.settings?.monthly_enabled??1)});
+ const [form,setForm]=useState<any>({...initial,...data.settings, daily_enabled:Boolean(data.settings?.daily_enabled??0),weekly_enabled:Boolean(data.settings?.weekly_enabled??0),monthly_enabled:Boolean(data.settings?.monthly_enabled??0)});
  const [saving,setSaving]=useState(false),[message,setMessage]=useState("");
  const [preflight,setPreflight]=useState<any>(null),[checking,setChecking]=useState(true);
  useEffect(()=>{let active=true;fetch("/api/backup-preflight",{headers:{"Accept":"application/json"}}).then(async response=>{const result=await response.json();if(!response.ok||!result.success)throw new Error(result.error||"Preflight check failed");if(active)setPreflight(result);}).catch(error=>{if(active)setPreflight({ready:false,checks:{preflight:{status:"error",detail:error instanceof Error?error.message:"Preflight check failed"}}});}).finally(()=>{if(active)setChecking(false);});return()=>{active=false;};},[]);
