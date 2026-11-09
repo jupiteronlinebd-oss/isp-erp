@@ -23,9 +23,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   }
 
   const routerClause = routerId ? " AND x.router_id=?" : "";
+  const isAdmin = session.role === "admin" || session.role === "super_admin";
+  const scopeClause = isAdmin ? "" : " AND EXISTS(SELECT 1 FROM network_ingest_routers nr JOIN erp_mikrotik_routers mr ON mr.id=nr.mikrotik_router_id JOIN staff_branch_scopes sc ON sc.branch_id=mr.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=mr.pop_id) WHERE nr.id=x.router_id AND sc.staff_id=?)";
   const dateClause = (column: string) => (from ? " AND " + column + ">=?" : "") + (to ? " AND " + column + "<=?" : "");
   const base: (string | number)[] = [];
   if (routerId) base.push(routerId);
+  if (!isAdmin) base.push(session.staffId);
   const addDates = (params: (string | number)[]) => {
     if (from) params.push(new Date(from).toISOString());
     if (to) params.push(new Date(to).toISOString());
@@ -40,7 +43,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     if (q) params.push(like, like, like, like);
     result = await env.DB.prepare(
       "SELECT x.id,x.router_id,r.name AS router_name,x.customer_id,COALESCE(x.customer_code,c.client_code) AS customer_code,x.pppoe_username,COALESCE(c.name,'Unmatched') AS customer_name,x.session_id,x.caller_id,x.local_ip,x.remote_ip,x.nas_ip,x.started_at,x.ended_at,x.last_seen_at,x.duration_seconds,x.upload_bytes,x.download_bytes,x.terminate_cause,x.status " +
-      "FROM network_pppoe_sessions x JOIN network_ingest_routers r ON r.id=x.router_id LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" + routerClause + dateClause("x.started_at") + search +
+      "FROM network_pppoe_sessions x JOIN network_ingest_routers r ON r.id=x.router_id LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" + routerClause + scopeClause + dateClause("x.started_at") + search +
       " ORDER BY x.started_at DESC LIMIT ? OFFSET ?"
     ).bind(...params, limit, offset).all();
   } else if (view === "usage") {
@@ -56,7 +59,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     if (q) params.push(like, like, like, like);
     result = await env.DB.prepare(
       "SELECT x.customer_id,COALESCE(x.customer_code,c.client_code) AS customer_code,x.pppoe_username,COALESCE(c.name,'Unmatched') AS customer_name,strftime('" + formats[period] + "',x.sampled_at) AS period,SUM(x.upload_bytes_delta) AS upload_bytes,SUM(x.download_bytes_delta) AS download_bytes,COUNT(*) AS sample_count,MIN(x.sampled_at) AS first_sample,MAX(x.sampled_at) AS last_sample " +
-      "FROM network_pppoe_usage_samples x LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" + routerClause + dateClause("x.sampled_at") + search +
+      "FROM network_pppoe_usage_samples x LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" + routerClause + scopeClause + dateClause("x.sampled_at") + search +
       " GROUP BY x.customer_id,x.pppoe_username,period ORDER BY period DESC LIMIT ? OFFSET ?"
     ).bind(...params, limit, offset).all();
   } else if (view === "flows") {
@@ -66,7 +69,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     if (q) params.push(like, like, like, like, like, like, like);
     result = await env.DB.prepare(
       "SELECT x.*,r.name AS router_name,COALESCE(c.name,'Unmatched') AS customer_name FROM network_flow_records x JOIN network_ingest_routers r ON r.id=x.router_id LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" +
-      routerClause + dateClause("x.first_seen_at") + search + " ORDER BY x.first_seen_at DESC LIMIT ? OFFSET ?"
+      routerClause + scopeClause + dateClause("x.first_seen_at") + search + " ORDER BY x.first_seen_at DESC LIMIT ? OFFSET ?"
     ).bind(...params, limit, offset).all();
   } else {
     const params = [...base];
@@ -75,7 +78,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     if (q) params.push(like, like, like, like, like, like, like, like);
     result = await env.DB.prepare(
       "SELECT x.*,r.name AS router_name,COALESCE(c.name,'Unmatched') AS customer_name FROM network_nat_mappings x JOIN network_ingest_routers r ON r.id=x.router_id LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" +
-      routerClause + dateClause("x.mapping_started_at") + search + " ORDER BY x.mapping_started_at DESC LIMIT ? OFFSET ?"
+      routerClause + scopeClause + dateClause("x.mapping_started_at") + search + " ORDER BY x.mapping_started_at DESC LIMIT ? OFFSET ?"
     ).bind(...params, limit, offset).all();
   }
 
