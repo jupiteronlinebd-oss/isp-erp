@@ -25,10 +25,9 @@ export default function NetworkAccountingPage() {
  const [routers,setRouters]=useState<any[]>([]),[rows,setRows]=useState<any[]>([]);
  const [page,setPage]=useState(1),[loading,setLoading]=useState(false),[error,setError]=useState("");
  const [updated,setUpdated]=useState(""),[refreshTick,setRefreshTick]=useState(0);
- useEffect(()=>{let active=true;fetch("/api/network-ingest/status",{cache:"no-store"}).then(r=>r.json()).then(j=>{if(active&&j.success)setRouters(j.routers||[])}).catch(()=>{});return()=>{active=false}},[]);
  useEffect(()=>{let active=true;const controller=new AbortController();setLoading(true);setError("");
   const params=new URLSearchParams({view,page:String(page),limit:"50"});if(q.trim())params.set("q",q.trim());if(routerId)params.set("router_id",routerId);if(from)params.set("from",new Date(from+"T00:00:00+06:00").toISOString());if(to)params.set("to",new Date(to+"T23:59:59+06:00").toISOString());if(view==="usage")params.set("period",period);
-  fetch("/api/network-accounting?"+params.toString(),{headers:{Accept:"application/json"},cache:"no-store",signal:controller.signal}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Accounting data could not be loaded");if(active){setRows(j.data||[]);setUpdated(new Date().toISOString())}}).catch(e=>{if(active&&e.name!=="AbortError"){setError(e.message||"Accounting data unavailable");setRows([])}}).finally(()=>{if(active)setLoading(false)});
+  fetch("/api/network-accounting?"+params.toString(),{headers:{Accept:"application/json"},cache:"no-store",signal:controller.signal}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Accounting data could not be loaded");if(active){setRows(j.data||[]);setRouters(j.routers||[]);setUpdated(new Date().toISOString())}}).catch(e=>{if(active&&e.name!=="AbortError"){setError(e.message||"Accounting data unavailable");setRows([])}}).finally(()=>{if(active)setLoading(false)});
   return()=>{active=false;controller.abort()};
  },[view,q,page,period,from,to,routerId,refreshTick]);
  const columns=useMemo(()=>view==="sessions"?[
