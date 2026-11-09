@@ -61,6 +61,10 @@ const [data, setData] = useState<Payload | null>(null);
   const [ingestToken, setIngestToken] = useState("");
   const [ingestBusy, setIngestBusy] = useState(false);
   const [ingestMessage, setIngestMessage] = useState("");
+  const [interfaceRouter, setInterfaceRouter] = useState("");
+  const [interfaceData, setInterfaceData] = useState<any>(null);
+  const [interfaceError, setInterfaceError] = useState("");
+  const [interfaceLoading, setInterfaceLoading] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -108,6 +112,29 @@ const [data, setData] = useState<Payload | null>(null);
     } catch (e) { setIngestMessage(e instanceof Error ? e.message : "Token তৈরি করা যায়নি।"); }
     finally { setIngestBusy(false); }
   };
+
+  useEffect(() => {
+    const activeRouters=(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1);
+    if(!interfaceRouter&&activeRouters.length) setInterfaceRouter(String(activeRouters[0].id));
+  },[ingestData,interfaceRouter]);
+
+  useEffect(() => {
+    if(!interfaceRouter){setInterfaceData(null);return;}
+    let active=true;
+    const poll=async()=>{
+      setInterfaceLoading(true);
+      try{
+        const r=await fetch("/api/mikrotik/interfaces?router_id="+encodeURIComponent(interfaceRouter),{headers:{Accept:"application/json"},cache:"no-store"});
+        const j=await r.json();
+        if(!r.ok||!j.success)throw new Error(j.error||"Interface polling failed");
+        if(active){setInterfaceData(j);setInterfaceError("");}
+      }catch(e){if(active)setInterfaceError(e instanceof Error?e.message:"Router interface data unavailable");}
+      finally{if(active)setInterfaceLoading(false);}
+    };
+    void poll();
+    const timer=window.setInterval(poll,60000);
+    return()=>{active=false;window.clearInterval(timer);};
+  },[interfaceRouter]);
 
   useEffect(() => {
     let active = true;
@@ -418,6 +445,39 @@ const [data, setData] = useState<Payload | null>(null);
         </div>)}
       </div> : <p style={{fontSize:12,color:"#8792a6"}}>কোনো link event নেই।</p>}
       <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>Default route থেকে WAN interface এবং gateway reachability আলাদাভাবে ট্র্যাক হয়; অন্যান্য interface-এর running state-ও দেখা যায়।</p>
+    </section>
+
+    <section style={{ ...card, marginTop: 16 }}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+        <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>Router Port Status & Live Traffic</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>Existing API-SSL connection · read-only polling · 60s refresh</p></div>
+        <span style={{fontSize:11,color:interfaceLoading?"#b7791f":"#15966b",fontWeight:700}}>{interfaceLoading?"POLLING…":interfaceData?.polled_at?"LIVE API":"NOT CONNECTED"}</span>
+      </div>
+      <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",marginTop:10}}>
+        <label style={{fontSize:12,fontWeight:650}}>Router
+          <select value={interfaceRouter} onChange={e=>{setInterfaceRouter(e.target.value);setInterfaceData(null);}} style={{display:"block",minWidth:220,padding:9,marginTop:4,border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>
+            <option value="">Select connected MikroTik</option>
+            {(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1).map((r:any)=><option key={r.id} value={r.id}>{r.name} · {r.host}:{r.port}</option>)}
+          </select>
+        </label>
+        <button onClick={()=>{setInterfaceData(null);setInterfaceError("");}} disabled={!interfaceRouter||interfaceLoading} style={{marginTop:17,padding:"9px 12px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>↻ Refresh</button>
+      </div>
+      {interfaceError?<p role="status" style={{fontSize:12,color:"#b45309",marginTop:10}}>{interfaceError}. API-SSL reachability এবং read-only interface permission যাচাই করুন।</p>:null}
+      {interfaceData?.interfaces?.length?<div style={{overflowX:"auto",marginTop:12,border:"1px solid #e5eaf2",borderRadius:9}}>
+        <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:720}}>
+          <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Port / Interface","Type","Status","RX","TX","RX pps","TX pps","Last Link Up"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2",whiteSpace:"nowrap"}}>{h}</th>)}</tr></thead>
+          <tbody>{interfaceData.interfaces.map((p:any)=><tr key={p.name}>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700}}>{p.name}<div style={{fontSize:9,color:"#94a3b8",fontWeight:400}}>{p.mac_address||""}</div></td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.type}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700,color:p.status==="up"?"#15966b":p.status==="disabled"?"#8792a6":"#dc5656"}}>{p.status.toUpperCase()}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.rx_bps==null?"—":formatRate(p.rx_bps)}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.tx_bps==null?"—":formatRate(p.tx_bps)}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.rx_pps==null?"—":Number(p.rx_pps).toFixed(0)}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.tx_pps==null?"—":Number(p.tx_pps).toFixed(0)}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.last_link_up||"—"}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>:interfaceRouter&&!interfaceLoading&&!interfaceError?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>এই Router থেকে এখনো interface data পাওয়া যায়নি।</p>:!interfaceRouter?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>ERP-এর MikroTik Servers-এ API-SSL দিয়ে connected router নির্বাচন করুন। কোনো router configuration পরিবর্তন করা হবে না।</p>:null}
+      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>এটি read-only RouterOS API polling। কোনো configuration, port enable/disable, routing বা firewall command চালানো হয় না।</p>
     </section>
 
     <section style={{ ...card, marginTop: 16 }}>
