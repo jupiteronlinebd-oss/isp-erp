@@ -245,7 +245,7 @@ export default function DashboardPage() {
   const liveOfflineRouters=telemetryRouters.length-liveOnlineRouters;
   const trafficSamples=(liveTelemetry?.trafficSamples||[]).slice(0,30).reverse();
   const latestTraffic=trafficSamples.length?trafficSamples[trafficSamples.length-1]:null;
-  const pingTargets=[["gateway","Gateway"],["google","Google"],["facebook","Facebook"],["youtube","YouTube"],["whatsapp","WhatsApp"],["imo","IMO"],["cloudflare","Cloudflare"]] as const;
+  const pingTargets=[["google","Google"],["facebook","Facebook"],["youtube","YouTube"],["whatsapp","WhatsApp"],["imo","IMO"],["cloudflare","Cloudflare"]] as const;
   const pingSamples=(liveTelemetry?.pingSamples||[]);
   const latestPings=pingTargets.map(([key,label])=>({key,label,sample:pingSamples.filter((p:any)=>String(p.target_key).toLowerCase()===key).sort((a:any,b:any)=>String(b.source_timestamp||"").localeCompare(String(a.source_timestamp||""))||Number(b.id||0)-Number(a.id||0))[0]||null}));
   const pingIsStale=(sample:any)=>!sample?.source_timestamp||Date.now()-Date.parse(sample.source_timestamp)>180000;
