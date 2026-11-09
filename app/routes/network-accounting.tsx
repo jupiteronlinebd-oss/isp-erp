@@ -25,10 +25,10 @@ export default function NetworkAccountingPage() {
  const [from,setFrom]=useState(""),[to,setTo]=useState(""),[routerId,setRouterId]=useState("");
  const [routers,setRouters]=useState<any[]>([]),[rows,setRows]=useState<any[]>([]);
  const [page,setPage]=useState(1),[loading,setLoading]=useState(false),[error,setError]=useState("");
- const [updated,setUpdated]=useState(""),[refreshTick,setRefreshTick]=useState(0);
+ const [updated,setUpdated]=useState(""),[refreshTick,setRefreshTick]=useState(0),[canExport,setCanExport]=useState(false);
  useEffect(()=>{let active=true;const controller=new AbortController();setLoading(true);setError("");
   const params=new URLSearchParams({view,page:String(page),limit:"50"});if(q.trim())params.set("q",q.trim());if(routerId)params.set("router_id",routerId);if(from)params.set("from",new Date(from+"T00:00:00+06:00").toISOString());if(to)params.set("to",new Date(to+"T23:59:59+06:00").toISOString());if(view==="usage")params.set("period",period);
-  fetch("/api/network-accounting?"+params.toString(),{headers:{Accept:"application/json"},cache:"no-store",signal:controller.signal}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Accounting data could not be loaded");if(active){setRows(j.data||[]);setRouters(j.routers||[]);setUpdated(new Date().toISOString())}}).catch(e=>{if(active&&e.name!=="AbortError"){setError(e.message||"Accounting data unavailable");setRows([])}}).finally(()=>{if(active)setLoading(false)});
+  fetch("/api/network-accounting?"+params.toString(),{headers:{Accept:"application/json"},cache:"no-store",signal:controller.signal}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Accounting data could not be loaded");if(active){setRows(j.data||[]);setRouters(j.routers||[]);setCanExport(!!j.can_export);setUpdated(new Date().toISOString())}}).catch(e=>{if(active&&e.name!=="AbortError"){setError(e.message||"Accounting data unavailable");setRows([])}}).finally(()=>{if(active)setLoading(false)});
   return()=>{active=false;controller.abort()};
  },[view,q,page,period,from,to,routerId,refreshTick]);
  const columns=useMemo(()=>view==="sessions"?[
@@ -58,7 +58,7 @@ export default function NetworkAccountingPage() {
    <input type="date" value={from} onChange={e=>{setFrom(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8}}/>
    <input type="date" value={to} onChange={e=>{setTo(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8}}/>
    {view==="usage"?<select value={period} onChange={e=>{setPeriod(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,background:"#fff"}}>{["second","minute","hour","day","month","year"].map(x=><option key={x} value={x}>{x[0].toUpperCase()+x.slice(1)}</option>)}</select>:null}
-   <button onClick={exportCsv} disabled={!rows.length} style={{padding:"9px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#f8fafc",fontWeight:700}}>Export CSV</button>
+   {canExport?<button onClick={exportCsv} disabled={!rows.length} style={{padding:"9px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#f8fafc",fontWeight:700}}>Export CSV</button>:null}
   </section>
   <section style={{marginTop:12,background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,overflow:"hidden"}}>
    <div style={{padding:"12px 14px",display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",borderBottom:"1px solid #e2e8f0"}}><strong style={{fontSize:14}}>{titles[view]}</strong><span style={{fontSize:11,color:"#64748b"}}>{loading?"Loading…":rows.length+" records"}{updated?" · "+stamp(updated):""}</span></div>
