@@ -7,7 +7,7 @@ This module adds a separate, append-oriented accounting data path. It does not r
 ## Data layers
 
 1. **PPPoE session accounting** — router, username, session ID, caller ID, local/remote IP, start/end/last-seen times, duration, upload/download counters and termination cause.
-2. **Usage samples** — cumulative RouterOS counters plus calculated deltas, timestamped per session. These are the source for second/minute/hour/day/month/year reports; report resolution is limited by the configured sampling interval.
+2. **Usage samples** — cumulative RouterOS counters plus calculated deltas, timestamped per session. These are the source for second/minute/hour/day/month/year reports; report resolution is limited by the configured sampling interval. Average and peak upload/download rates are derived from byte deltas divided by the configured sample interval, not from packet-level one-second measurements.
 3. **Flow metadata** — source/destination IP and port, protocol, bytes, packets, first/last seen, session/customer association and translated source tuple when available.
 4. **NAT mapping metadata** — private/public IP and port tuples, protocol, destination tuple and mapping start/end timestamps. This is essential for correlating a public IP + source port + protocol + exact time to a subscriber behind CGNAT.\n5. **DNS domain activity metadata** — subscriber/client IP, resolver IP, queried domain, DNS query type, response code, resolved IPs, transport and exact query timestamp. This is a separately gated source (`dns_activity_batch`) and is disabled by default.
 
