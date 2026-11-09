@@ -4,13 +4,13 @@ import { getAdminSession, hasPermission, type AuthEnv } from "../lib/auth.server
 
 const PAGE_SIZE = 50;
 const headers = ["Client Code","PPPoE Username","Client Name","Client Type","Connection Type","Server / POP","Distributed Point","Status","Activation Date","Bandwidth (Mbps)","Allocated IP","Division","District","Thana","Address","Mobile","Email","Monthly Bill (BDT)"] as const;
-type Filters = { q:string; clientType:string; connectionType:string; status:string; zone:string; subZone:string; box:string; server:string; ipType:string; from:string; to:string; page:number };
+type Filters = { q:string; clientType:string; connectionType:string; status:string; zone:string; subZone:string; box:string; server:string; ipType:string; month:string; from:string; to:string; page:number };
 const validDate = (v:string) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v);
 function csvCell(value:unknown){let s=String(value??"");if(/^\s*[=+@-]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
 function readFilters(url:URL):Filters {
  const p=url.searchParams;
  const n=(v:string)=>/^\d+$/.test(v)?Number(v):0;
- return {q:(p.get("q")||"").trim().slice(0,100),clientType:(p.get("clientType")||"").slice(0,40),connectionType:(p.get("connectionType")||"").slice(0,40),status:(p.get("status")||"").slice(0,20),zone:(p.get("zone")||"").slice(0,12),subZone:(p.get("subZone")||"").slice(0,12),box:(p.get("box")||"").slice(0,12),server:(p.get("server")||"").slice(0,100),ipType:(p.get("ipType")||"").slice(0,20),from:(p.get("from")||"").slice(0,10),to:(p.get("to")||"").slice(0,10),page:Math.max(1,Math.min(100000,n(p.get("page")||"1")||1))};
+ return {q:(p.get("q")||"").trim().slice(0,100),clientType:(p.get("clientType")||"").slice(0,40),connectionType:(p.get("connectionType")||"").slice(0,40),status:(p.get("status")||"").slice(0,20),zone:(p.get("zone")||"").slice(0,12),subZone:(p.get("subZone")||"").slice(0,12),box:(p.get("box")||"").slice(0,12),server:(p.get("server")||"").slice(0,100),ipType:(p.get("ipType")||"").slice(0,20),month:(p.get("month")||"").slice(0,7),from:(p.get("from")||"").slice(0,10),to:(p.get("to")||"").slice(0,10),page:Math.max(1,Math.min(100000,n(p.get("page")||"1")||1))};
 }
 function whereFor(f:Filters){
  const clauses=["c.archived_at IS NULL"], values:unknown[]=[];
@@ -24,7 +24,7 @@ function whereFor(f:Filters){
  if(f.box&&/^\d+$/.test(f.box))add("b.id=?",Number(f.box));
  if(f.server)add("c.server_name=? ",f.server);
  if(f.from&&validDate(f.from))add("date(c.connection_date)>=date(?)",f.from);
- if(f.to&&validDate(f.to))add("date(c.connection_date)<=date(?)",f.to);
+ if(f.to&&validDate(f.to))add("date(c.connection_date)<=date(?)",f.to);\n if(f.month&&validMonth(f.month)){const w=bdMonthWindow(f.month);clauses.push("EXISTS(SELECT 1 FROM network_pppoe_sessions ms WHERE ms.customer_id=c.id AND ms.started_at < ? AND COALESCE(ms.ended_at,ms.last_seen_at,ms.started_at) >= ?)");values.push(w.end,w.start);}
  if(f.ipType==="assigned")clauses.push("EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.ip_address IS NOT NULL AND d.ip_address!='')");
  if(f.ipType==="unassigned")clauses.push("NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.ip_address IS NOT NULL AND d.ip_address!='') AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.customer_id=c.id AND a.status='allocated')");
  return {sql:" WHERE "+clauses.join(" AND "),values};
@@ -45,7 +45,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  if(!session)throw new Response("Unauthorized",{status:401});
  if(!hasPermission(session,"btrc.dis.view"))throw new Response("Forbidden",{status:403});
  const url=new URL(request.url);const f=readFilters(url);
- if(!validDate(f.from)||!validDate(f.to))throw new Response("Invalid date filter",{status:400});
+ if(!validDate(f.from)||!validDate(f.to)||!validMonth(f.month))throw new Response("Invalid date or month filter",{status:400});
  const {sql,values}=whereFor(f);
  const count=await env.DB.prepare("SELECT COUNT(*) AS total"+baseSql+sql).bind(...values).first<{total:number}>();
  const total=Number(count?.total||0),pages=Math.max(1,Math.ceil(total/PAGE_SIZE)),page=Math.min(f.page,pages);
@@ -88,7 +88,7 @@ export default function BtrcDetailedClientReport(){
     <label style={label}>Sub Zone{select("subZone",d.subZones,f.subZone,"All sub zones")}</label>
     <label style={label}>Box{select("box",d.boxes,f.box,"All boxes")}</label>
     <label style={label}>Allocated IP Type<select name="ipType" defaultValue={f.ipType} style={input}><option value="">All</option><option value="assigned">IP assigned</option><option value="unassigned">No IP</option></select></label>
-    <label style={label}>Activation From<input type="date" name="from" defaultValue={f.from} style={input}/></label>
+    <label style={label}>Report Month<input type="month" name="month" defaultValue={f.month} style={input}/></label>\n    <label style={label}>Activation From<input type="date" name="from" defaultValue={f.from} style={input}/></label>
     <label style={label}>Activation To<input type="date" name="to" defaultValue={f.to} style={input}/></label>
     <div style={{display:"flex",gap:8,alignItems:"end"}}><button style={{height:39,padding:"0 17px",border:0,borderRadius:8,background:"#087eae",color:"#fff",fontWeight:750,cursor:"pointer"}}>Apply Filters</button><a href="/reports/btrc-client-detail" style={{height:39,display:"grid",placeItems:"center",padding:"0 12px",border:"1px solid #d4e0e7",borderRadius:8}}>Reset</a></div>
    </form>
