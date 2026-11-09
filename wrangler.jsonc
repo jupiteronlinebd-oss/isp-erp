@@ -19,7 +19,8 @@
     }
   ],
   "r2_buckets": [
-    { "binding": "CUSTOMER_DOCUMENTS", "bucket_name": "isp-erp-customer-documents" }
+    { "binding": "CUSTOMER_DOCUMENTS", "bucket_name": "isp-erp-customer-documents" },
+    { "binding": "BACKUPS", "bucket_name": "jupiterbd-erp-backups" }
   ],
   "kv_namespaces": [
     {
