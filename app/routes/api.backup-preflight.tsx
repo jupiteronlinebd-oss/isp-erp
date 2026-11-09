@@ -21,6 +21,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     database: { status: "error", detail: "Database check not completed" },
     backup_bucket: { status: "missing", detail: "BACKUPS binding is not configured" },
     encryption_key: { status: "missing", detail: "Backup encryption secret is not configured" },
+    encryption_runtime: { status: "missing", detail: "Cryptographic self-test not completed" },
     backup_schema: { status: "missing", detail: "Backup tables are not available" },
     backup_runner: { status: "missing", detail: "Encrypted archive, integrity verification and isolated restore are not implemented or certified" },
   };
@@ -43,6 +44,26 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
   if (typeof env.BACKUP_ENCRYPTION_KEY === "string" && /^[0-9a-f]{64}$/i.test(env.BACKUP_ENCRYPTION_KEY)) {
     checks.encryption_key = { status: "ready", detail: "A 256-bit hexadecimal secret is configured; its value is never returned" };
+  }
+
+  // Cryptographic capability self-test only: ephemeral plaintext, no D1 or R2 writes.
+  // This is NOT a backup archive or restore certification.
+  if (checks.encryption_key.status === "ready") {
+    try {
+      const secret = env.BACKUP_ENCRYPTION_KEY!;
+      const raw = new Uint8Array(32);
+      for (let i = 0; i < 32; i++) raw[i] = Number.parseInt(secret.slice(i * 2, i * 2 + 2), 16);
+      const key = await crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+      raw.fill(0);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const sample = crypto.getRandomValues(new Uint8Array(32));
+      const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, sample);
+      const recovered = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext));
+      if (recovered.length !== sample.length || !recovered.every((byte, i) => byte === sample[i])) throw new Error("Round-trip mismatch");
+      checks.encryption_runtime = { status: "ready", detail: "AES-256-GCM ephemeral encrypt/decrypt self-test passed; no backup was created" };
+    } catch {
+      checks.encryption_runtime = { status: "error", detail: "AES-256-GCM self-test failed" };
+    }
   }
 
   try {
