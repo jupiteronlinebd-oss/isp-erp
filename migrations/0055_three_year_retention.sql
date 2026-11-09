@@ -1,5 +1,5 @@
--- Enforce a single three-year retention period for BTRC collection settings.
-UPDATE btrc_accounting_router_settings SET retention_days=1095 WHERE retention_days<>1095;
+-- Enforce a single five-year retention period for BTRC collection settings.
+UPDATE btrc_accounting_router_settings SET retention_days=1825 WHERE retention_days<>1095;
 
 -- Keep Jos AI audit records append-only during their retention period, but permit
 -- expiry-only deletion after 1095 days by the scheduled retention worker.
