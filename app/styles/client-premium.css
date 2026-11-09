@@ -28,3 +28,8 @@
 .customer-profile .cp-premium-actions .cp-not-ready{color:#5c6278;background:#f2f4f8;border-color:#e2e7ef;cursor:not-allowed}
 @media(max-width:1100px){.customer-profile .cp-layout{grid-template-columns:minmax(0,1fr)!important}}
 @media(max-width:600px){.customer-profile .cp-premium-head{padding:14px}.customer-profile .cp-premium-stats{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.customer-profile .cp-premium-stat{min-width:0}.customer-profile .cp-premium-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.customer-profile .cp-premium-actions>*{text-align:center;padding:12px 7px!important}.customer-profile .cp-tabs{flex-wrap:nowrap!important;overflow-x:auto!important}.customer-profile .cp-tabs a{white-space:nowrap!important;flex-shrink:0}.customer-profile .cp-content{padding:10px!important}}
+
+.customer-profile .cp-invoice-filter{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px;color:#263b68;font-size:12px}
+.customer-profile .cp-invoice-filter label{font-weight:750}
+.customer-profile .cp-invoice-filter select{border:1px solid #d7dcf3;border-radius:8px;background:#fff;color:#182b5b;padding:9px 12px;max-width:100%}
+.customer-profile .cp-invoice-filter span{color:#64718e}
