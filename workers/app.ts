@@ -2,7 +2,7 @@ import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
 import { runAutoCleanup } from "../app/lib/cleanup";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
-import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../app/lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../app/lib/auth.server";
 import { getClientSession } from "../app/lib/client-auth.server";
 import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
 import { sendSms } from "../app/lib/sms";
@@ -169,24 +169,34 @@ async function routerDefaultGateways(host:string,port:number,username:string,pas
   }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
 }
 
-async function handleNetworkMonitoring(request:Request,env:Env):Promise<Response>{
+async function handleNetworkMonitoring(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
+  if(!networkIsAdmin(session)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(session,key)))return Response.json({success:false,error:"Network category view permission required."},{status:403});
   const db=env.DB;const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
   try{
-    const routers=await db.prepare("SELECT id,name,host,port,username,password_ciphertext,timeout_seconds,routeros_version FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY name").all<any>();
-    if(!routers.results?.length)return Response.json({success:true,mode:"unconfigured",message:"Connect a MikroTik router to start router-originated ICMP monitoring.",checked_at:new Date().toISOString(),routers:[],targets:[]},{headers:{"Cache-Control":"no-store"}});
+    const allRouters=await db.prepare("SELECT id,name,host,port,username,password_ciphertext,timeout_seconds,routeros_version,branch_id,pop_id FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY name").all<any>();
+    const routers:any[]=[];
+    for(const router of allRouters.results||[]){
+      if(await networkBranchPopAllowed(db,session,router.branch_id==null?null:Number(router.branch_id),router.pop_id==null?null:Number(router.pop_id)))routers.push(router);
+    }
+    if(!routers.length)return Response.json({success:true,mode:"unconfigured",message:"No MikroTik routers are assigned to your permitted Branch/POP scope.",checked_at:new Date().toISOString(),routers:[],targets:[]},{headers:{"Cache-Control":"no-store"}});
     const results:any[]=[];
-    for(const router of routers.results){
-      // Monitor only ISP devices explicitly registered in ERP. Public internet endpoints
-      // (Google/Facebook/YouTube) are intentionally not implicit ping targets.
+    for(const router of routers){
       const targets:any[]=[];
       const password=await decryptRouterPassword(router.password_ciphertext,secret);
-      try {
+      try{
         const gateways=await routerDefaultGateways(router.host,router.port,router.username,password,router.timeout_seconds);
         gateways.forEach((gateway,index)=>targets.push({name:gateways.length===1?"Gateway":`Gateway ${index+1}`,address:gateway,kind:"gateway"}));
-      } catch {/* Other device probes remain available if gateway lookup fails. */}
-      const devices=await db.prepare("SELECT id,name,ip_address,type FROM network_devices WHERE ip_address IS NOT NULL AND trim(ip_address)<>'' AND lower(type) IN ('olt','router','mikrotik','link','uplink','upstream') ORDER BY name").all<any>();
-      for(const d of devices.results||[])targets.push({name:d.name,address:d.ip_address,kind:String(d.type||"device").toLowerCase(),device_id:d.id});
+      }catch{}
+      const deviceRows=await db.prepare("SELECT id,name,ip_address,type,device_type,branch_id,pop_id FROM network_devices WHERE ip_address IS NOT NULL AND trim(ip_address)<>'' AND lower(COALESCE(device_type,type,'')) IN ('olt','switch','router','mikrotik','link','uplink','upstream') ORDER BY name").all<any>();
+      for(const d of deviceRows.results||[]){
+        const kind=String(d.device_type||d.type||"").toLowerCase();
+        const categoryAllowed=kind==="olt"?(networkIsAdmin(session)||hasPermission(session,"network.olt.view")):kind==="switch"?(networkIsAdmin(session)||hasPermission(session,"network.switch.view")):(networkIsAdmin(session)||hasPermission(session,"network.mikrotik.view"));
+        if(!categoryAllowed)continue;
+        if(!await networkBranchPopAllowed(db,session,d.branch_id==null?null:Number(d.branch_id),d.pop_id==null?null:Number(d.pop_id)))continue;
+        if(!networkIsAdmin(session)&&(Number(d.branch_id||0)!==Number(router.branch_id||0)||(d.pop_id!=null&&router.pop_id!=null&&Number(d.pop_id)!==Number(router.pop_id))))continue;
+        targets.push({name:d.name,address:d.ip_address,kind:kind||"device",device_id:d.id});
+      }
       const probes=await Promise.all(targets.map(async target=>{
         try{const p=await routerPing(router.host,router.port,router.username,password,router.timeout_seconds,target.address);return {...target,...p,source_router:router.name,source_router_id:router.id,checked_at:new Date().toISOString()};}
         catch{return {...target,online:false,latency_ms:null,packet_loss:100,sent:4,received:0,source_router:router.name,source_router_id:router.id,checked_at:new Date().toISOString()};}
@@ -197,7 +207,6 @@ async function handleNetworkMonitoring(request:Request,env:Env):Promise<Response
   }catch(error){return Response.json({success:false,error:"Router-originated monitoring failed. Verify router API-SSL reachability and credentials."},{status:503,headers:{"Cache-Control":"no-store"}});}
 }
 
-
 function ingestHex(bytes: Uint8Array): string { return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join(""); }
 async function ingestTokenHash(token: string): Promise<string> {
   return ingestHex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))));
@@ -205,73 +214,95 @@ async function ingestTokenHash(token: string): Promise<string> {
 function ingestSafeEqual(a: string,b: string): boolean {
   if(a.length!==b.length)return false;let diff=0;for(let i=0;i<a.length;i++)diff|=a.charCodeAt(i)^b.charCodeAt(i);return diff===0;
 }
-async function handleNetworkIngestCredentials(request:Request,env:Env,staffId:number):Promise<Response>{
+async function handleNetworkIngestCredentials(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
   const routerId=Number(body?.router_id);
   if(!Number.isSafeInteger(routerId)||routerId<=0)return Response.json({success:false,error:"Valid router_id is required."},{status:400});
-  const router=await env.DB.prepare("SELECT id,name FROM network_ingest_routers WHERE id=? AND is_active=1").bind(routerId).first<{id:number;name:string}>();
+  const router=await env.DB.prepare("SELECT r.id,r.name,m.branch_id,m.pop_id FROM network_ingest_routers r JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE r.id=? AND r.is_active=1").bind(routerId).first<{id:number;name:string;branch_id:number|null;pop_id:number|null}>();
   if(!router)return Response.json({success:false,error:"Active MikroTik router not found."},{status:404});
+  if(!hasPermission(session,"network.mikrotik.manage")||!await networkBranchPopAllowed(env.DB,session,router.branch_id,router.pop_id))return Response.json({success:false,error:"MikroTik router is outside your assigned management scope."},{status:403});
   let deviceIds:number[]|null=null;
   if(body?.device_ids!==undefined){
     if(!Array.isArray(body.device_ids)||body.device_ids.length>500)return Response.json({success:false,error:"device_ids must be an array of at most 500 device IDs."},{status:400});
     deviceIds=[...new Set(body.device_ids.map(Number))];
     if(deviceIds.some(id=>!Number.isSafeInteger(id)||id<=0))return Response.json({success:false,error:"Invalid device_ids."},{status:400});
-    for(const id of deviceIds){const found=await env.DB.prepare("SELECT id FROM network_devices WHERE id=?").bind(id).first();if(!found)return Response.json({success:false,error:"One or more network devices were not found."},{status:404});}
+    for(const id of deviceIds){const found=await env.DB.prepare("SELECT id,device_type,branch_id,pop_id FROM network_devices WHERE id=?").bind(id).first<any>();if(!found)return Response.json({success:false,error:"One or more network devices were not found."},{status:404});const manageKey=found.device_type==="olt"?"network.olt.manage":"network.switch.manage";if(!hasPermission(session,manageKey)||!await networkBranchPopAllowed(env.DB,session,found.branch_id==null?null:Number(found.branch_id),found.pop_id==null?null:Number(found.pop_id)))return Response.json({success:false,error:"A mapped device is outside your category permission or Branch/POP scope."},{status:403});if(Number(found.branch_id||0)!==Number(router.branch_id||0)||(found.pop_id!=null&&router.pop_id!=null&&Number(found.pop_id)!==Number(router.pop_id)))return Response.json({success:false,error:"Mapped device must belong to the same Branch and compatible POP as the MikroTik router."},{status:400});}
   }
   const token=ingestHex(crypto.getRandomValues(new Uint8Array(32)));
   const tokenHash=await ingestTokenHash(token);
-  await env.DB.prepare("INSERT INTO network_ingest_credentials (router_id,token_hash,created_by,created_at,updated_at) VALUES (?,?,?,datetime('now'),datetime('now')) ON CONFLICT(router_id) DO UPDATE SET token_hash=excluded.token_hash,created_by=excluded.created_by,updated_at=datetime('now')").bind(routerId,tokenHash,staffId).run();
+  await env.DB.prepare("INSERT INTO network_ingest_credentials (router_id,token_hash,created_by,created_at,updated_at) VALUES (?,?,?,datetime('now'),datetime('now')) ON CONFLICT(router_id) DO UPDATE SET token_hash=excluded.token_hash,created_by=excluded.created_by,updated_at=datetime('now')").bind(routerId,tokenHash,session.staffId).run();
   if(deviceIds!==null){
-    const statements=[env.DB.prepare("DELETE FROM network_ingest_device_map WHERE router_id=?").bind(routerId),...deviceIds.map(id=>env.DB.prepare("INSERT INTO network_ingest_device_map (router_id,device_id,created_by) VALUES (?,?,?)").bind(routerId,id,staffId))];
+    const statements=[env.DB.prepare("DELETE FROM network_ingest_device_map WHERE router_id=?").bind(routerId),...deviceIds.map(id=>env.DB.prepare("INSERT INTO network_ingest_device_map (router_id,device_id,created_by) VALUES (?,?,?)").bind(routerId,id,session.staffId))];
     await env.DB.batch(statements);
   }
-  await env.DB.prepare("INSERT INTO system_logs (level,category,message,entity_type,entity_id,staff_id) VALUES ('warning','security','Network ingest token rotated','mikrotik_router',?,?)").bind(routerId,staffId).run();
+  await env.DB.prepare("INSERT INTO system_logs (level,category,message,entity_type,entity_id,staff_id) VALUES ('warning','security','Network ingest token rotated','mikrotik_router',?,?)").bind(routerId,session.staffId).run();
   return Response.json({success:true,router_id:routerId,router_name:router.name,token,warning:"Copy this token now. It will not be shown again."},{headers:{"Cache-Control":"no-store"}});
 }
 
 
-async function handleNetworkIngestRouters(request:Request,env:Env,staffId:number):Promise<Response>{
+async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
   const mikrotikRouterId=Number(body?.mikrotik_router_id||0)||null;
+  if(mikrotikRouterId===null&&!networkIsAdmin(session))return Response.json({success:false,error:"Only administrators may register an unlinked telemetry router. Link it to an ERP MikroTik inventory record first."},{status:403});
   let name=typeof body?.name==="string"?body.name.trim().slice(0,80):"";
   if(mikrotikRouterId!==null){
     if(!Number.isSafeInteger(mikrotikRouterId)||mikrotikRouterId<1)return Response.json({success:false,error:"Invalid MikroTik inventory router."},{status:400});
-    const inventory=await env.DB.prepare("SELECT id,name FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(mikrotikRouterId).first<{id:number;name:string}>();
+    const inventory=await env.DB.prepare("SELECT id,name,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(mikrotikRouterId).first<{id:number;name:string;branch_id:number|null;pop_id:number|null}>();
     if(!inventory)return Response.json({success:false,error:"Active MikroTik inventory router not found."},{status:404});
+    if(!hasPermission(session,"network.mikrotik.manage")||!await networkBranchPopAllowed(env.DB,session,inventory.branch_id,inventory.pop_id))return Response.json({success:false,error:"MikroTik router is outside your assigned management scope."},{status:403});
     name=inventory.name;
     const existing=await env.DB.prepare("SELECT id,name,is_active,last_seen_at FROM network_ingest_routers WHERE mikrotik_router_id=?").bind(mikrotikRouterId).first<any>();
     if(existing)return Response.json({success:true,already_registered:true,router:existing},{headers:{"Cache-Control":"no-store"}});
   }
   if(!name)return Response.json({success:false,error:"Router name or an existing MikroTik inventory router is required."},{status:400});
-  const result=await env.DB.prepare("INSERT INTO network_ingest_routers (name,mikrotik_router_id,created_by) VALUES (?,?,?)").bind(name,mikrotikRouterId,staffId).run();
+  const result=await env.DB.prepare("INSERT INTO network_ingest_routers (name,mikrotik_router_id,created_by) VALUES (?,?,?)").bind(name,mikrotikRouterId,session.staffId).run();
   return Response.json({success:true,router:{id:result.meta.last_row_id,name,is_active:1,last_seen_at:null,mikrotik_router_id:mikrotikRouterId}},{headers:{"Cache-Control":"no-store"}});
 }
 
-async function handleNetworkIngestStatus(request:Request,env:Env):Promise<Response>{
+async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
-  const [routers,devices,mappings,traffic,telemetry,pings,pingHistory,links,linkEvents,erpRouters]=await Promise.all([
-    env.DB.prepare("SELECT r.id,r.name,r.is_active,r.mikrotik_router_id,COALESCE(c.last_seen_at,r.last_seen_at) AS last_seen_at FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.name").all<any>(),
-    env.DB.prepare("SELECT id,name,type,ip_address,status FROM network_devices ORDER BY type,name").all<any>(),
-    env.DB.prepare("SELECT router_id,device_id FROM network_ingest_device_map ORDER BY router_id,device_id").all<any>(),
-    env.DB.prepare("WITH recent AS (SELECT t.* FROM network_traffic_samples t WHERE julianday(t.source_timestamp)>=julianday('now','-24 hours') UNION ALL SELECT p.* FROM network_traffic_samples p WHERE p.id IN (SELECT (SELECT p2.id FROM network_traffic_samples p2 WHERE p2.router_id=t.router_id AND p2.interface_name=t.interface_name AND julianday(p2.source_timestamp)<julianday('now','-24 hours') ORDER BY p2.source_timestamp DESC,p2.id DESC LIMIT 1) FROM network_traffic_samples t WHERE julianday(t.source_timestamp)>=julianday('now','-24 hours') GROUP BY t.router_id,t.interface_name)),traffic_with_previous AS (SELECT recent.*,LAG(source_timestamp) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_source_timestamp,LAG(rx_bps) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_rx_bps,LAG(tx_bps) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_tx_bps,ROW_NUMBER() OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp DESC,id DESC) AS sample_rank FROM recent) SELECT t.id,t.router_id,r.name AS router_name,t.interface_name,t.rx_bps,t.tx_bps,t.source_timestamp,t.received_at,t.previous_source_timestamp,t.previous_rx_bps,t.previous_tx_bps,CASE WHEN t.previous_source_timestamp IS NOT NULL AND julianday(t.source_timestamp)>julianday(t.previous_source_timestamp) THEN ROUND((julianday(t.source_timestamp)-julianday(t.previous_source_timestamp))*86400,3) ELSE NULL END AS elapsed_seconds FROM traffic_with_previous t JOIN network_ingest_routers r ON r.id=t.router_id WHERE julianday(t.source_timestamp)>=julianday('now','-24 hours') AND t.sample_rank<=2881 ORDER BY t.source_timestamp DESC,t.id DESC").all<any>(),
-    env.DB.prepare("SELECT t.*,r.name AS router_name FROM network_router_telemetry t JOIN network_ingest_routers r ON r.id=t.router_id ORDER BY t.received_at DESC").all<any>(),
-    env.DB.prepare("SELECT p.*,r.name AS router_name FROM (SELECT samples.*,ROW_NUMBER() OVER(PARTITION BY router_id,target_key ORDER BY source_timestamp DESC,id DESC) AS sample_rank FROM network_router_ping_samples samples) p JOIN network_ingest_routers r ON r.id=p.router_id WHERE p.sample_rank=1 ORDER BY p.router_id,p.target_key").all<any>(),
-    env.DB.prepare("SELECT p.*,r.name AS router_name FROM network_router_ping_samples p JOIN network_ingest_routers r ON r.id=p.router_id ORDER BY p.received_at DESC,p.id DESC LIMIT 100").all<any>(),
-    env.DB.prepare("SELECT s.*,r.name AS router_name FROM network_router_link_state s JOIN network_ingest_routers r ON r.id=s.router_id ORDER BY r.name,s.interface_name").all<any>(),
-    env.DB.prepare("SELECT e.*,r.name AS router_name FROM network_router_link_events e JOIN network_ingest_routers r ON r.id=e.router_id ORDER BY e.source_timestamp DESC LIMIT 100").all<any>(),
-    env.DB.prepare("SELECT id,name,host,port,routeros_version,board_name,last_test_status FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY name").all<any>()
-  ]);
-  return Response.json({success:true,routers:routers.results||[],devices:devices.results||[],mappings:mappings.results||[],trafficSamples:traffic.results||[],telemetry:telemetry.results||[],pingSamples:pings.results||[],pingHistory:pingHistory.results||[],linkStates:links.results||[],linkEvents:linkEvents.results||[],erpRouters:erpRouters.results||[]},{headers:{"Cache-Control":"no-store"}});
+  const admin=networkIsAdmin(session);
+  const canMikrotik=admin||hasPermission(session,"network.mikrotik.view");
+  const canOlt=admin||hasPermission(session,"network.olt.view");
+  const canSwitch=admin||hasPermission(session,"network.switch.view");
+  const erpRows=canMikrotik?await env.DB.prepare("SELECT id,name,host,port,routeros_version,board_name,last_test_status,branch_id,pop_id FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY name").all<any>():{results:[] as any[]};
+  const visibleErp:any[]=[];
+  for(const row of erpRows.results||[]){
+    if(await networkBranchPopAllowed(env.DB,session,row.branch_id==null?null:Number(row.branch_id),row.pop_id==null?null:Number(row.pop_id)))visibleErp.push(row);
+  }
+  const visibleErpIds=new Set(visibleErp.map(r=>Number(r.id)));
+  const ingestRows=canMikrotik?await env.DB.prepare("SELECT r.id,r.name,r.is_active,r.mikrotik_router_id,COALESCE(c.last_seen_at,r.last_seen_at) AS last_seen_at FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.name").all<any>():{results:[] as any[]};
+  const visibleRouters=(ingestRows.results||[]).filter((r:any)=>admin||(r.mikrotik_router_id!=null&&visibleErpIds.has(Number(r.mikrotik_router_id))));
+  const visibleRouterIds=visibleRouters.map((r:any)=>Number(r.id));
+  const deviceRows=await env.DB.prepare("SELECT id,name,type,device_type,ip_address,status,branch_id,pop_id FROM network_devices ORDER BY type,name").all<any>();
+  const visibleDevices:any[]=[];
+  for(const d of deviceRows.results||[]){
+    const kind=String(d.device_type||d.type||"").toLowerCase();
+    const categoryAllowed=admin||(kind==="olt"?canOlt:kind==="switch"?canSwitch:false);
+    if(categoryAllowed&&await networkBranchPopAllowed(env.DB,session,d.branch_id==null?null:Number(d.branch_id),d.pop_id==null?null:Number(d.pop_id)))visibleDevices.push(d);
+  }
+  const visibleDeviceIds=new Set(visibleDevices.map(d=>Number(d.id)));
+  const hasRouters=visibleRouterIds.length>0,routerMarks=visibleRouterIds.map(()=>"?").join(",");
+  const [mappings,traffic,telemetry,pings,pingHistory,links,linkEvents]=hasRouters?await Promise.all([
+    env.DB.prepare("SELECT router_id,device_id FROM network_ingest_device_map WHERE router_id IN ("+routerMarks+") ORDER BY router_id,device_id").bind(...visibleRouterIds).all<any>(),
+    env.DB.prepare("WITH recent AS (SELECT t.* FROM network_traffic_samples t WHERE t.router_id IN ("+routerMarks+") AND julianday(t.source_timestamp)>=julianday('now','-24 hours') UNION ALL SELECT p.* FROM network_traffic_samples p WHERE p.router_id IN ("+routerMarks+") AND p.id IN (SELECT (SELECT p2.id FROM network_traffic_samples p2 WHERE p2.router_id=t.router_id AND p2.interface_name=t.interface_name AND julianday(p2.source_timestamp)<julianday('now','-24 hours') ORDER BY p2.source_timestamp DESC,p2.id DESC LIMIT 1) FROM network_traffic_samples t WHERE t.router_id IN ("+routerMarks+") AND julianday(t.source_timestamp)>=julianday('now','-24 hours') GROUP BY t.router_id,t.interface_name)),traffic_with_previous AS (SELECT recent.*,LAG(source_timestamp) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_source_timestamp,LAG(rx_bps) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_rx_bps,LAG(tx_bps) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_tx_bps,ROW_NUMBER() OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp DESC,id DESC) AS sample_rank FROM recent) SELECT t.id,t.router_id,r.name AS router_name,t.interface_name,t.rx_bps,t.tx_bps,t.source_timestamp,t.received_at,t.previous_source_timestamp,t.previous_rx_bps,t.previous_tx_bps,CASE WHEN t.previous_source_timestamp IS NOT NULL AND julianday(t.source_timestamp)>julianday(t.previous_source_timestamp) THEN ROUND((julianday(t.source_timestamp)-julianday(t.previous_source_timestamp))*86400,3) ELSE NULL END AS elapsed_seconds FROM traffic_with_previous t JOIN network_ingest_routers r ON r.id=t.router_id WHERE t.router_id IN ("+routerMarks+") AND julianday(t.source_timestamp)>=julianday('now','-24 hours') AND t.sample_rank<=2881 ORDER BY t.source_timestamp DESC,t.id DESC").bind(...visibleRouterIds,...visibleRouterIds,...visibleRouterIds,...visibleRouterIds).all<any>(),
+    env.DB.prepare("SELECT t.*,r.name AS router_name FROM network_router_telemetry t JOIN network_ingest_routers r ON r.id=t.router_id WHERE t.router_id IN ("+routerMarks+") ORDER BY t.received_at DESC").bind(...visibleRouterIds).all<any>(),
+    env.DB.prepare("SELECT p.*,r.name AS router_name FROM (SELECT samples.*,ROW_NUMBER() OVER(PARTITION BY router_id,target_key ORDER BY source_timestamp DESC,id DESC) AS sample_rank FROM network_router_ping_samples samples WHERE samples.router_id IN ("+routerMarks+")) p JOIN network_ingest_routers r ON r.id=p.router_id WHERE p.sample_rank=1 ORDER BY p.router_id,p.target_key").bind(...visibleRouterIds).all<any>(),
+    env.DB.prepare("SELECT p.*,r.name AS router_name FROM network_router_ping_samples p JOIN network_ingest_routers r ON r.id=p.router_id WHERE p.router_id IN ("+routerMarks+") ORDER BY p.received_at DESC,p.id DESC LIMIT 100").bind(...visibleRouterIds).all<any>(),
+    env.DB.prepare("SELECT s.*,r.name AS router_name FROM network_router_link_state s JOIN network_ingest_routers r ON r.id=s.router_id WHERE s.router_id IN ("+routerMarks+") ORDER BY r.name,s.interface_name").bind(...visibleRouterIds).all<any>(),
+    env.DB.prepare("SELECT e.*,r.name AS router_name FROM network_router_link_events e JOIN network_ingest_routers r ON r.id=e.router_id WHERE e.router_id IN ("+routerMarks+") ORDER BY e.source_timestamp DESC LIMIT 100").bind(...visibleRouterIds).all<any>()
+  ]):[{results:[]},{results:[]},{results:[]},{results:[]},{results:[]},{results:[]},{results:[]}];
+  const filteredMappings=(mappings.results||[]).filter((m:any)=>visibleDeviceIds.has(Number(m.device_id)));
+  return Response.json({success:true,routers:visibleRouters,devices:visibleDevices,mappings:filteredMappings,trafficSamples:traffic.results||[],telemetry:telemetry.results||[],pingSamples:pings.results||[],pingHistory:pingHistory.results||[],linkStates:links.results||[],linkEvents:linkEvents.results||[],erpRouters:visibleErp},{headers:{"Cache-Control":"no-store"}});
 }
-
 async function handleNetworkIngest(request:Request,env:Env,routerId:number):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405,headers:{"Cache-Control":"no-store"}});
   const authorization=request.headers.get("Authorization")||"";
   const match=authorization.match(/^Bearer ([0-9a-f]{64})$/i);
   if(!match)return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
-  const credential=await env.DB.prepare("SELECT token_hash FROM network_ingest_credentials WHERE router_id=?").bind(routerId).first<{token_hash:string}>();
+  const credential=await env.DB.prepare("SELECT c.token_hash FROM network_ingest_credentials c JOIN network_ingest_routers r ON r.id=c.router_id WHERE c.router_id=? AND r.is_active=1").bind(routerId).first<{token_hash:string}>();
   if(!credential)return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
   const suppliedHash=await ingestTokenHash(match[1]);
   if(!ingestSafeEqual(suppliedHash,credential.token_hash))return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
@@ -371,6 +402,103 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
 }
 
 
+
+function acctText(v:unknown,n=128):string{return typeof v==="string"?v.trim().slice(0,n):"";}
+function acctIp(v:unknown):string|null{const s=acctText(v,45);return s&&/^[0-9a-fA-F:.]{2,45}$/.test(s)?s:null;}
+function acctPort(v:unknown):number|null{if(v==null||v==="")return null;const n=Number(v);return Number.isSafeInteger(n)&&n>=0&&n<=65535?n:null;}
+function acctInt(v:unknown):number|null{const n=Number(v);return Number.isSafeInteger(n)&&n>=0?n:null;}
+function acctTime(v:unknown,fallback:string):string|null{const s=typeof v==="string"&&v.trim()?v.trim():fallback;const n=Date.parse(s);return Number.isFinite(n)?new Date(n).toISOString():null;}
+async function acctCustomer(env:Env,username:string):Promise<{id:number;client_code:string|null}|null>{
+ return env.DB.prepare("SELECT id,client_code FROM customers WHERE username=? LIMIT 1").bind(username).first<{id:number;client_code:string|null}>();
+}
+async function acctSessionByRemoteIp(env:Env,routerId:number,remoteIp:string,at:string):Promise<{customer_id:number|null;pppoe_username:string;customer_code:string|null;session_id:string}|null>{
+ const matches=await env.DB.prepare("SELECT customer_id,pppoe_username,customer_code,session_id FROM network_pppoe_sessions WHERE router_id=? AND remote_ip=? AND started_at<=? AND (ended_at IS NULL OR ended_at>=?) ORDER BY started_at DESC LIMIT 2").bind(routerId,remoteIp,at,at).all<any>();
+ return matches.results?.length===1?matches.results[0]:null;
+}
+async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:number):Promise<Response>{
+ const headers={"Cache-Control":"no-store"};
+ if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405,headers});
+ const match=(request.headers.get("Authorization")||"").match(/^Bearer ([0-9a-f]{64})$/i);
+ if(!match)return Response.json({success:false,error:"Unauthorized."},{status:401,headers});
+ const credential=await env.DB.prepare("SELECT c.token_hash FROM network_ingest_credentials c JOIN network_ingest_routers r ON r.id=c.router_id WHERE c.router_id=? AND r.is_active=1").bind(routerId).first<{token_hash:string}>();
+ if(!credential||!ingestSafeEqual(await ingestTokenHash(match[1]),credential.token_hash))return Response.json({success:false,error:"Unauthorized."},{status:401,headers});
+ const rate=await env.DB.prepare("INSERT INTO network_accounting_ingest_rate_limits(router_id,window_started_at,request_count) VALUES(?,unixepoch(),1) ON CONFLICT(router_id) DO UPDATE SET request_count=CASE WHEN window_started_at<=unixepoch()-60 THEN 1 ELSE request_count+1 END,window_started_at=CASE WHEN window_started_at<=unixepoch()-60 THEN unixepoch() ELSE window_started_at END RETURNING request_count").bind(routerId).first<{request_count:number}>();
+ if(Number(rate?.request_count||0)>1200)return Response.json({success:false,error:"Accounting rate limit exceeded."},{status:429,headers:{...headers,"Retry-After":"60"}});
+ if((request.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return Response.json({success:false,error:"Content-Type must be application/json."},{status:415,headers});
+ const reader=request.body?.getReader();if(!reader)return Response.json({success:false,error:"Request body required."},{status:400,headers});
+ const chunks:Uint8Array[]=[];let size=0;
+ try{while(true){const p=await reader.read();if(p.done)break;size+=p.value.byteLength;if(size>8192){await reader.cancel();return Response.json({success:false,error:"Payload too large."},{status:413,headers});}chunks.push(p.value);}}
+ catch{return Response.json({success:false,error:"Unable to read request body."},{status:400,headers});}
+ const bytes=new Uint8Array(size);let offset=0;for(const p of chunks){bytes.set(p,offset);offset+=p.byteLength;}
+ let body:any;try{body=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));}catch{return Response.json({success:false,error:"Invalid UTF-8 JSON."},{status:400,headers});}
+ const eventId=acctText(body?.event_id,100),type=acctText(body?.event_type,40),now=new Date().toISOString(),timestamp=acctTime(body?.timestamp,now);
+ const setting=await env.DB.prepare("SELECT accounting_enabled,session_enabled,usage_enabled,flow_enabled,nat_enabled,dns_enabled FROM btrc_accounting_router_settings WHERE router_id=?").bind(routerId).first<{accounting_enabled:number;session_enabled:number;usage_enabled:number;flow_enabled:number;nat_enabled:number;dns_enabled:number}>();
+ if(Number(setting?.accounting_enabled||0)!==1)return Response.json({success:false,error:"BTRC accounting is disabled for this router."},{status:403,headers});
+ const typeEnabled=type==="pppoe_session"?setting?.session_enabled:type==="pppoe_usage_sample"?setting?.usage_enabled:type==="flow_batch"?setting?.flow_enabled:type==="nat_mapping_batch"?setting?.nat_enabled:type==="dns_activity_batch"?setting?.dns_enabled:0;
+ if(Number(typeEnabled||0)!==1)return Response.json({success:false,error:"This accounting event type is disabled for this router."},{status:403,headers});
+ const timeMs=timestamp?Date.parse(timestamp):NaN;
+ if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["pppoe_session","pppoe_usage_sample","flow_batch","nat_mapping_batch","dns_activity_batch"].includes(type)||!Number.isFinite(timeMs)||timeMs>Date.now()+300000||timeMs<Date.now()-30*86400000)return Response.json({success:false,error:"Invalid event ID, type or timestamp."},{status:400,headers});
+ const priorEvent=await env.DB.prepare("SELECT event_type,processing_status,lease_until FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<{event_type:string;processing_status:string;lease_until:number|null}>();
+ if(priorEvent){if(priorEvent.event_type!==type)return Response.json({success:false,error:"Event ID conflicts with an existing event."},{status:409,headers});if(priorEvent.processing_status==="processed")return Response.json({success:true,duplicate:true,accepted:0},{headers});if(priorEvent.processing_status==="processing"&&Number(priorEvent.lease_until||0)>=Math.floor(Date.now()/1000))return Response.json({success:false,error:"Event is being processed; retry later."},{status:409,headers});}
+ const records=type==="pppoe_session"?[body]:body?.records;
+ const maxRecords=type==="pppoe_session"?1:type==="pppoe_usage_sample"?40:50;
+ if(!Array.isArray(records)||records.length<1||records.length>maxRecords)return Response.json({success:false,error:"Provide a bounded batch (1 session, up to 40 usage samples, or up to 50 flow/NAT records). "},{status:400,headers});
+ const statements:D1PreparedStatement[]=[];
+ const usageSessionsInBatch=new Set<string>();
+ for(const r of records){
+  const username=acctText(r?.pppoe_username),sessionId=acctText(r?.session_id);
+  if(type==="pppoe_usage_sample"){const key=routerId+":"+sessionId;if(usageSessionsInBatch.has(key))return Response.json({success:false,error:"Only one usage sample per PPPoE session is allowed in each batch."},{status:400,headers});usageSessionsInBatch.add(key);}
+  if((type==="pppoe_session"||type==="pppoe_usage_sample")&&(!username||!sessionId))return Response.json({success:false,error:"PPPoE Username and session ID are required for session accounting."},{status:400,headers});
+  const customer=username?await acctCustomer(env,username):null;
+  if(type==="pppoe_session"){
+   const status=acctText(r?.status,16).toLowerCase(),started=acctTime(r?.started_at,timestamp!),ended=r?.ended_at==null?null:acctTime(r.ended_at,timestamp!);
+   const upload=acctInt(r?.upload_bytes),download=acctInt(r?.download_bytes),duration=acctInt(r?.duration_seconds);
+   const local=acctIp(r?.local_ip),remote=acctIp(r?.remote_ip),nas=acctIp(r?.nas_ip);
+   if(!["active","closed","unknown"].includes(status)||!started||!ended&&r?.ended_at!=null||upload===null||download===null||duration===null||(r?.local_ip&&!local)||(r?.remote_ip&&!remote)||(r?.nas_ip&&!nas))return Response.json({success:false,error:"Invalid PPPoE session fields."},{status:400,headers});
+   statements.push(env.DB.prepare("INSERT INTO network_pppoe_sessions(router_id,customer_id,pppoe_username,customer_code,session_id,caller_id,service_name,local_ip,remote_ip,nas_ip,started_at,ended_at,last_seen_at,duration_seconds,upload_bytes,download_bytes,terminate_cause,status,source_event_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id,session_id) DO UPDATE SET customer_id=COALESCE(excluded.customer_id,network_pppoe_sessions.customer_id),customer_code=COALESCE(excluded.customer_code,network_pppoe_sessions.customer_code),caller_id=COALESCE(excluded.caller_id,network_pppoe_sessions.caller_id),service_name=COALESCE(excluded.service_name,network_pppoe_sessions.service_name),local_ip=COALESCE(excluded.local_ip,network_pppoe_sessions.local_ip),remote_ip=COALESCE(excluded.remote_ip,network_pppoe_sessions.remote_ip),nas_ip=COALESCE(excluded.nas_ip,network_pppoe_sessions.nas_ip),ended_at=COALESCE(excluded.ended_at,network_pppoe_sessions.ended_at),last_seen_at=excluded.last_seen_at,duration_seconds=MAX(network_pppoe_sessions.duration_seconds,excluded.duration_seconds),upload_bytes=MAX(network_pppoe_sessions.upload_bytes,excluded.upload_bytes),download_bytes=MAX(network_pppoe_sessions.download_bytes,excluded.download_bytes),terminate_cause=COALESCE(excluded.terminate_cause,network_pppoe_sessions.terminate_cause),status=excluded.status,source_event_id=excluded.source_event_id,updated_at=datetime('now')")
+    .bind(routerId,customer?.id??null,username,customer?.client_code??null,sessionId,acctText(r?.caller_id,64)||null,acctText(r?.service_name,64)||null,local,remote,nas,started,ended,timestamp,duration,upload,download,acctText(r?.terminate_cause)||null,status,eventId));
+  }else if(type==="pppoe_usage_sample"){
+   const upload=acctInt(r?.upload_bytes_total),download=acctInt(r?.download_bytes_total),sampled=acctTime(r?.sampled_at,timestamp!),remote=acctIp(r?.remote_ip);
+   if(upload===null||download===null||!sampled||(r?.remote_ip&&!remote))return Response.json({success:false,error:"Invalid PPPoE usage sample."},{status:400,headers});
+   const prev=await env.DB.prepare("SELECT upload_bytes_total,download_bytes_total,sampled_at FROM network_pppoe_usage_samples WHERE router_id=? AND session_id=? ORDER BY sampled_at DESC,id DESC LIMIT 1").bind(routerId,sessionId).first<{upload_bytes_total:number;download_bytes_total:number;sampled_at:string}>();
+   if(prev&&Date.parse(sampled)<=Date.parse(prev.sampled_at))return Response.json({success:false,error:"Out-of-order usage sample rejected to protect cumulative usage totals."},{status:409,headers});
+   const upDelta=prev&&upload>=Number(prev.upload_bytes_total)?upload-Number(prev.upload_bytes_total):upload;
+   const downDelta=prev&&download>=Number(prev.download_bytes_total)?download-Number(prev.download_bytes_total):download;
+   statements.push(env.DB.prepare("INSERT OR IGNORE INTO network_pppoe_usage_samples(router_id,customer_id,pppoe_username,customer_code,session_id,remote_ip,upload_bytes_total,download_bytes_total,upload_bytes_delta,download_bytes_delta,sampled_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,customer?.id??null,username,customer?.client_code??null,sessionId,remote,upload,download,upDelta,downDelta,sampled,eventId));
+   statements.push(env.DB.prepare("UPDATE network_pppoe_sessions SET upload_bytes=MAX(upload_bytes,?),download_bytes=MAX(download_bytes,?),remote_ip=COALESCE(?,remote_ip),last_seen_at=?,updated_at=datetime('now') WHERE router_id=? AND session_id=?").bind(upload,download,remote,sampled,routerId,sessionId));
+  }else if(type==="flow_batch"){
+   const src=acctIp(r?.source_ip),dst=acctIp(r?.destination_ip),sp=acctPort(r?.source_port),dp=acctPort(r?.destination_port),proto=acctText(r?.protocol,16).toLowerCase(),octets=acctInt(r?.bytes),packets=acctInt(r?.packets),first=acctTime(r?.first_seen_at,timestamp!),last=acctTime(r?.last_seen_at,timestamp!),translated=acctIp(r?.translated_source_ip),translatedPort=acctPort(r?.translated_source_port);
+   if(!src||!dst||!["tcp","udp","icmp","icmpv6","gre","esp","other"].includes(proto)||octets===null||packets===null||!first||!last||(r?.source_port!=null&&sp===null)||(r?.destination_port!=null&&dp===null)||(r?.translated_source_ip&&!translated)||(r?.translated_source_port!=null&&translatedPort===null))return Response.json({success:false,error:"Invalid flow record."},{status:400,headers});
+   const ipMatch=customer?null:await acctSessionByRemoteIp(env,routerId,src,first),linkedCustomer=customer|| (ipMatch?.customer_id?{id:ipMatch.customer_id,client_code:ipMatch.customer_code}:null);
+   statements.push(env.DB.prepare("INSERT INTO network_flow_records(router_id,customer_id,pppoe_username,customer_code,session_id,source_ip,source_port,destination_ip,destination_port,protocol,bytes,packets,first_seen_at,last_seen_at,translated_source_ip,translated_source_port,flow_direction,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,linkedCustomer?.id??null,username||ipMatch?.pppoe_username||null,linkedCustomer?.client_code??null,sessionId||ipMatch?.session_id||null,src,sp,dst,dp,proto,octets,packets,first,last,translated,translatedPort,["inbound","outbound","unknown"].includes(acctText(r?.flow_direction,16))?acctText(r.flow_direction,16):"unknown",eventId));
+  }else if(type==="dns_activity_batch"){
+   const clientIp=acctIp(r?.client_ip),resolverIp=acctIp(r?.resolver_ip),domain=acctText(r?.queried_domain,253).toLowerCase(),queryType=acctText(r?.query_type,16).toUpperCase()||"A",responseCode=acctText(r?.response_code,16).toUpperCase()||null,transport=acctText(r?.transport,8).toLowerCase()||"udp",queried=acctTime(r?.queried_at,timestamp!);
+   const responseIps=Array.isArray(r?.response_ips)?r.response_ips.map((v:unknown)=>acctIp(v)).filter(Boolean).slice(0,16):[];
+   if(!clientIp||!domain||! /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(domain)||!queried||!["A","AAAA","CNAME","HTTPS","SVCB","PTR","MX","TXT","NS","OTHER"].includes(queryType)||!["udp","tcp","https","tls","other"].includes(transport)||(r?.resolver_ip&&!resolverIp)||(r?.response_ips!=null&&!Array.isArray(r.response_ips))||(Array.isArray(r?.response_ips)&&r.response_ips.some((v:unknown)=>!acctIp(v))))return Response.json({success:false,error:"Invalid DNS activity metadata."},{status:400,headers});
+   const ipMatch=username?null:await acctSessionByRemoteIp(env,routerId,clientIp,queried),linkedCustomer=customer||(ipMatch?.customer_id?{id:ipMatch.customer_id,client_code:ipMatch.customer_code}:null);
+   statements.push(env.DB.prepare("INSERT INTO network_dns_activity_records(router_id,customer_id,pppoe_username,customer_code,session_id,client_ip,resolver_ip,queried_domain,query_type,response_code,response_ips,transport,queried_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,linkedCustomer?.id??null,username||ipMatch?.pppoe_username||null,linkedCustomer?.client_code??null,sessionId||ipMatch?.session_id||null,clientIp,resolverIp,domain,queryType,responseCode,responseIps.length?JSON.stringify(responseIps):null,transport,queried,eventId));
+  }else{
+   const priv=acctIp(r?.private_ip),pub=acctIp(r?.public_ip),privPort=acctPort(r?.private_port),pubPort=acctPort(r?.public_port),proto=acctText(r?.protocol,16).toLowerCase(),dst=acctIp(r?.destination_ip),dstPort=acctPort(r?.destination_port),started=acctTime(r?.mapping_started_at,timestamp!),ended=r?.mapping_ended_at==null?null:acctTime(r.mapping_ended_at,timestamp!);
+   if(!priv||!pub||privPort===null||pubPort===null||!["tcp","udp","icmp","icmpv6","other"].includes(proto)||(r?.destination_ip&&!dst)||(r?.destination_port!=null&&dstPort===null)||!started||(r?.mapping_ended_at!=null&&!ended))return Response.json({success:false,error:"Invalid NAT mapping record."},{status:400,headers});
+   const ipMatch=customer?null:await acctSessionByRemoteIp(env,routerId,priv,started),linkedCustomer=customer|| (ipMatch?.customer_id?{id:ipMatch.customer_id,client_code:ipMatch.customer_code}:null);
+   statements.push(env.DB.prepare("INSERT INTO network_nat_mappings(router_id,customer_id,pppoe_username,customer_code,session_id,private_ip,private_port,public_ip,public_port,destination_ip,destination_port,protocol,mapping_started_at,mapping_ended_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,linkedCustomer?.id??null,username||ipMatch?.pppoe_username||null,linkedCustomer?.client_code??null,sessionId||ipMatch?.session_id||null,priv,privPort,pub,pubPort,dst,dstPort,proto,started,ended,eventId));
+  }
+ }
+ await env.DB.prepare("INSERT OR IGNORE INTO network_accounting_events(router_id,event_id,event_type,source_timestamp,record_count) VALUES(?,?,?,?,?)").bind(routerId,eventId,type,timestamp,records.length).run();
+ const claim=await env.DB.prepare("UPDATE network_accounting_events SET processing_status='processing',lease_until=unixepoch()+120 WHERE router_id=? AND event_id=? AND event_type=? AND (processing_status='pending' OR (processing_status='processing' AND lease_until<unixepoch())) RETURNING id").bind(routerId,eventId,type).first<{id:number}>();
+ if(!claim){
+  const existing=await env.DB.prepare("SELECT event_type,processing_status FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<{event_type:string;processing_status:string}>();
+  if(!existing||existing.event_type!==type)return Response.json({success:false,error:"Event ID conflicts with an existing event."},{status:409,headers});
+  if(existing.processing_status==="processed")return Response.json({success:true,duplicate:true,accepted:0},{headers});
+  return Response.json({success:false,error:"Event is being processed; retry later."},{status:409,headers});
+ }
+ statements.push(env.DB.prepare("UPDATE network_accounting_events SET processing_status='processed',lease_until=NULL WHERE id=? AND processing_status='processing'").bind(claim.id));
+ await env.DB.batch(statements);
+ await env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId).run();
+ await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId).run();
+ return Response.json({success:true,accepted:records.length,event_type:type},{headers});
+}
+
 async function fetchRouterPppProfiles(env:Env,routerId:number):Promise<Record<string,string>[]>{
  const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
  const router=await env.DB.prepare("SELECT host,port,username,password_ciphertext,timeout_seconds FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
@@ -388,10 +516,14 @@ async function fetchRouterPppProfiles(env:Env,routerId:number):Promise<Record<st
   return await Promise.race([task(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("MikroTik profile sync timed out.")),Math.max(5,Math.min(30,Number(router.timeout_seconds)||10))*1000);})]);
  }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
 }
-async function handleMikrotikPppProfiles(request:Request,env:Env):Promise<Response>{
+async function handleMikrotikPppProfiles(request:Request,env:Env,session:StaffSession):Promise<Response>{
  const form=await request.formData();
  const routerId=Number(form.get("router_id")||0);
  if(!Number.isSafeInteger(routerId)||routerId<1)return Response.json({success:false,error:"Valid router is required."},{status:400});
+ const scope=await env.DB.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
+ if(!scope)return Response.json({success:false,error:"Active MikroTik router not found."},{status:404});
+ if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"MikroTik view permission required."},{status:403});
+ if(!await networkBranchPopAllowed(env.DB,session,scope.branch_id==null?null:Number(scope.branch_id),scope.pop_id==null?null:Number(scope.pop_id)))return Response.json({success:false,error:"Router is outside your assigned Branch/POP scope."},{status:403});
  try{
   const rows=await fetchRouterPppProfiles(env,routerId);
   const profiles=rows.filter(r=>String(r.name||"").trim()).map(r=>({name:String(r.name).trim(),rate_limit:String(r["rate-limit"]||""),local_address:String(r["local-address"]||""),remote_address:String(r["remote-address"]||"")}));
@@ -403,12 +535,20 @@ async function handleMikrotikPppProfiles(request:Request,env:Env):Promise<Respon
  }
 }
 
-async function handleMikrotikInterfaceStatus(request:Request,env:Env):Promise<Response>{
+async function networkBranchPopAllowed(db:D1Database,session:{staffId:number;role:string},branchId:number|null,popId:number|null):Promise<boolean>{
+ if(session.role==="admin"||session.role==="super_admin")return true;
+ if(!branchId)return false;
+ const row=await db.prepare("SELECT 1 AS ok FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id=?) LIMIT 1").bind(session.staffId,branchId,popId).first();
+ return Boolean(row);
+}
+function networkIsAdmin(session:{role:string}):boolean{return session.role==="admin"||session.role==="super_admin";}
+async function handleMikrotikInterfaceStatus(request:Request,env:Env,session:{staffId:number;role:string}):Promise<Response>{
  if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405,headers:{"Cache-Control":"no-store"}});
  const url=new URL(request.url),routerId=Number(url.searchParams.get("router_id")||0);
  if(!Number.isSafeInteger(routerId)||routerId<1)return Response.json({success:false,error:"Select a valid MikroTik router."},{status:400});
- const router=await env.DB.prepare("SELECT id,name,host,port,username,password_ciphertext,timeout_seconds FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
+ const router=await env.DB.prepare("SELECT id,name,host,port,username,password_ciphertext,timeout_seconds,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
  if(!router)return Response.json({success:false,error:"Active MikroTik router not found."},{status:404});
+ if(!await networkBranchPopAllowed(env.DB,session,router.branch_id==null?null:Number(router.branch_id),router.pop_id==null?null:Number(router.pop_id)))return Response.json({success:false,error:"Router is outside your assigned Branch/POP scope."},{status:403});
  const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
  let timer:ReturnType<typeof setTimeout>|undefined;
  const socket=connect({hostname:String(router.host),port:Number(router.port)},{secureTransport:"on",allowHalfOpen:false});
@@ -447,31 +587,36 @@ async function handleMikrotikInterfaceStatus(request:Request,env:Env):Promise<Re
  }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
 }
 
-async function handleMikrotikRouters(request:Request,env:Env):Promise<Response>{
+async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:number;role:string}):Promise<Response>{
  const db=env.DB;
- if(request.method==="GET"){const rows=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id ORDER BY r.name").all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
+ if(request.method==="GET"){const isAdmin=networkIsAdmin(session);const rows=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name").bind(isAdmin?1:0,session.staffId).all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
  const form=await request.formData(),op=String(form.get("op")||"");
- if(op==="delete"){const id=Number(form.get("id"));if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid router."},{status:400});await db.prepare("UPDATE packages SET mikrotik_router_id=NULL,mikrotik_profile_name=NULL WHERE mikrotik_router_id=?").bind(id).run();await db.prepare("DELETE FROM erp_mikrotik_routers WHERE id=?").bind(id).run();return Response.json({success:true,message:"Router removed. Package mappings were cleared safely."});}
+ if(op==="delete"){const id=Number(form.get("id"));if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid router."},{status:400});const target=await db.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(id).first<any>();if(!target)return Response.json({success:false,error:"Router not found."},{status:404});if(!await networkBranchPopAllowed(db,session,target.branch_id==null?null:Number(target.branch_id),target.pop_id==null?null:Number(target.pop_id)))return Response.json({success:false,error:"Router is outside your assigned Branch/POP scope."},{status:403});await db.prepare("UPDATE packages SET mikrotik_router_id=NULL,mikrotik_profile_name=NULL WHERE mikrotik_router_id=?").bind(id).run();await db.prepare("DELETE FROM erp_mikrotik_routers WHERE id=?").bind(id).run();return Response.json({success:true,message:"Router removed. Package mappings were cleared safely."});}
  if(op!=="save-test")return Response.json({success:false,error:"Unsupported operation."},{status:400});
  const name=String(form.get("name")||"").trim().slice(0,80),rawHost=String(form.get("host")||""),username=String(form.get("username")||"").trim().slice(0,128),password=String(form.get("password")||""),port=Number(form.get("port")||8729),timeout=Math.max(5,Math.min(30,Number(form.get("timeoutSeconds")||10))),branchId=Number(form.get("branch_id")||0)||null,popId=Number(form.get("pop_id")||0)||null;
  if(!name||!username||!password||password.length>256||!Number.isInteger(port)||port<1||port>65535||!Number.isInteger(timeout))return Response.json({success:false,error:"Router name, public address, username, password, valid port and timeout are required."},{status:400});
  if(branchId&&!await db.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branchId).first())return Response.json({success:false,error:"Select an active branch."},{status:400});
  if(popId&&!await db.prepare("SELECT id FROM pops WHERE id=? AND branch_id=?").bind(popId,branchId).first())return Response.json({success:false,error:"Selected POP must belong to the selected branch."},{status:400});
+ if(!await networkBranchPopAllowed(db,session,branchId,popId))return Response.json({success:false,error:"Selected Branch/POP is outside your assigned scope."},{status:403});
+ if(!await networkBranchPopAllowed(db,session,branchId,popId))return Response.json({success:false,error:"Selected Branch/POP is outside your assigned scope."},{status:403});
  let host:string;try{host=validateRouterHost(rawHost);}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Invalid router address."},{status:400});}
+ const existingRouter=await db.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE host=? AND port=?").bind(host,port).first<any>();if(existingRouter&&!await networkBranchPopAllowed(db,session,existingRouter.branch_id==null?null:Number(existingRouter.branch_id),existingRouter.pop_id==null?null:Number(existingRouter.pop_id)))return Response.json({success:false,error:"An existing router with this endpoint is outside your assigned Branch/POP scope."},{status:403});
  try{const result=await testRouterApi(host,port,username,password,timeout),secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY,ciphertext=await encryptRouterPassword(password,secret),now=new Date().toISOString();
  await db.prepare("INSERT INTO erp_mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at,branch_id,pop_id) VALUES (?,?,?,?,?,'v3',?,?,?,?, 'connected', ?, ?,?,?) ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version='v3',timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at,branch_id=excluded.branch_id,pop_id=excluded.pop_id").bind(name,host,port,username,ciphertext,timeout,result.version,result.boardName,now,result.version,now,branchId,popId).run();
  return Response.json({success:true,message:"Connected and saved. RouterOS "+result.version+" ("+result.boardName+")."});}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Router API connection failed."},{status:400});}
 }
-async function handleNetworkDevices(request:Request,env:Env):Promise<Response>{
+async function handleNetworkDevices(request:Request,env:Env,session:StaffSession):Promise<Response>{
  const db=env.DB;
- if(request.method==="GET"){const rows=await db.prepare("SELECT d.id,d.device_type,d.name,d.vendor,d.model,d.management_host,d.management_port,d.branch_id,d.pop_id,d.serial_number,d.notes,d.status,d.created_at,b.name AS branch_name,p.name AS pop_name FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id ORDER BY d.device_type,d.name").all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
+ if(request.method==="GET"){const rows=await db.prepare("SELECT d.id,d.device_type,d.name,d.vendor,d.model,d.management_host,d.management_port,d.branch_id,d.pop_id,d.serial_number,d.notes,d.status,d.created_at,b.name AS branch_name,p.name AS pop_name FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id ORDER BY d.device_type,d.name").all<any>();const visible:any[]=[];for(const d of rows.results||[]){const key=d.device_type==="olt"?"network.olt.view":"network.switch.view";if((networkIsAdmin(session)||hasPermission(session,key))&&await networkBranchPopAllowed(db,session,d.branch_id==null?null:Number(d.branch_id),d.pop_id==null?null:Number(d.pop_id)))visible.push(d);}return Response.json({success:true,data:visible},{headers:{"Cache-Control":"no-store"}});}
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
  const f=await request.formData(),op=String(f.get("op")||""),id=Number(f.get("id")||0);
- if(op==="delete"){if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid device."},{status:400});await db.prepare("DELETE FROM network_devices WHERE id=?").bind(id).run();return Response.json({success:true,message:"Device removed from inventory."});}
+ if(op==="delete"){if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid device."},{status:400});const target=await db.prepare("SELECT device_type,branch_id,pop_id FROM network_devices WHERE id=?").bind(id).first<any>();if(!target)return Response.json({success:false,error:"Device not found."},{status:404});const key=target.device_type==="olt"?"network.olt.manage":"network.switch.manage";if(!networkIsAdmin(session)&&!hasPermission(session,key))return Response.json({success:false,error:"Device-category manage permission required."},{status:403});if(!await networkBranchPopAllowed(db,session,target.branch_id==null?null:Number(target.branch_id),target.pop_id==null?null:Number(target.pop_id)))return Response.json({success:false,error:"Device is outside your assigned Branch/POP scope."},{status:403});await db.prepare("DELETE FROM network_devices WHERE id=?").bind(id).run();return Response.json({success:true,message:"Device removed from inventory."});}
  if(op!=="save")return Response.json({success:false,error:"Unsupported operation."},{status:400});
  const type=String(f.get("device_type")||"").toLowerCase(),name=String(f.get("name")||"").trim().slice(0,100),vendor=String(f.get("vendor")||"").trim().slice(0,80),model=String(f.get("model")||"").trim().slice(0,100),host=String(f.get("management_host")||"").trim().slice(0,253),port=Number(f.get("management_port")||0)||null,serial=String(f.get("serial_number")||"").trim().slice(0,100),notes=String(f.get("notes")||"").trim().slice(0,500),branchId=Number(f.get("branch_id")||0)||null,popId=Number(f.get("pop_id")||0)||null;
  if(!["olt","switch"].includes(type)||!name)return Response.json({success:false,error:"Choose OLT or Switch and enter a device name."},{status:400});
+ const managePermission=type==="olt"?"network.olt.manage":"network.switch.manage";if(!networkIsAdmin(session)&&!hasPermission(session,managePermission))return Response.json({success:false,error:"Device-category manage permission required."},{status:403});
+ if(id){const existingDevice=await db.prepare("SELECT device_type,branch_id,pop_id FROM network_devices WHERE id=?").bind(id).first<any>();if(!existingDevice)return Response.json({success:false,error:"Device not found."},{status:404});const oldManage=existingDevice.device_type==="olt"?"network.olt.manage":"network.switch.manage";if(!networkIsAdmin(session)&&!hasPermission(session,oldManage))return Response.json({success:false,error:"You cannot move or edit a device outside your category permission."},{status:403});if(!await networkBranchPopAllowed(db,session,existingDevice.branch_id==null?null:Number(existingDevice.branch_id),existingDevice.pop_id==null?null:Number(existingDevice.pop_id)))return Response.json({success:false,error:"Existing device is outside your assigned Branch/POP scope."},{status:403});}
  if(port!==null&&(!Number.isInteger(port)||port<1||port>65535))return Response.json({success:false,error:"Invalid management port."},{status:400});
  if(branchId&&!await db.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branchId).first())return Response.json({success:false,error:"Select an active branch."},{status:400});
  if(popId&&!await db.prepare("SELECT id FROM pops WHERE id=? AND branch_id=?").bind(popId,branchId).first())return Response.json({success:false,error:"Selected POP must belong to the selected branch."},{status:400});
@@ -496,6 +641,9 @@ function securityHeaders(response: Response): Response {
 
 function requiredPermission(path: string, method: string): string | null {
   if (path === "/" || path === "/api/dashboard") return "dashboard.view";
+  if (path === "/reports/btrc-dis") return "btrc.dis.view";
+  if (path === "/network/accounting" || path === "/api/network-accounting") return "btrc.accounting.view";
+  if (path === "/btrc/settings" || path === "/api/btrc-accounting-settings") return "btrc.accounting.manage";
   if (path === "/staff-permissions") return "roles.manage";
   if (path === "/api/hrm/devices" || path === "/api/hrm/adapters") return method === "GET" || method === "HEAD" ? "hrm.devices.view" : "hrm.devices.manage";
   if (path === "/api/hrm/payroll") return method === "GET" || method === "HEAD" ? "hrm.payroll.view" : "hrm.payroll.generate";
@@ -504,8 +652,13 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/hrm/payroll/approve") return "hrm.payroll.approve";
   if (path.startsWith("/modules/staff") || path.startsWith("/modules/hr-payroll")) return "hrm.view";
   if (path === "/api/client-portal/credentials") return "customers.portal.manage";
-  if (path === "/api/network-ingest/status") return "network.view";
-  if (path === "/api/network-ingest/credentials") return "network.manage";
+  if (path === "/api/network-ingest/status" || path === "/api/network-monitoring") return null;
+  if (path === "/api/network-ingest/routers" || path === "/api/network-ingest/credentials") return "network.mikrotik.manage";
+  if (path === "/api/mikrotik/ppp-profiles") return "network.mikrotik.view";
+  if (path === "/modules/mikrotik" || path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces") return method === "GET" || method === "HEAD" ? "network.mikrotik.view" : "network.mikrotik.manage";
+  if (path === "/modules/olts") return "network.devices.view";
+  if (path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.devices.view" : "network.devices.manage";
+  if (path === "/api/network-ingest/credentials") return "network.mikrotik.manage";
   if (path === "/api/mikrotik/ppp-profiles" || path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.view" : "network.manage";
   if (path === "/payments/approvals" || path === "/api/payments/approvals") return "payments.approve";
   if (path === "/payments/transfers") return "payments.view";
@@ -600,11 +753,17 @@ export default {
     const publicPaths = new Set(["/login", "/api/login", "/api/bootstrap-admin", "/client/login", "/api/client/login"]);
     const isPublicInvoice = path.startsWith("/invoice/view/");
     const publicNetworkIngest = path.match(/^\/api\/network-ingest\/(\d+)$/);
+    const publicNetworkAccountingIngest = path.match(/^\/api\/network-accounting-ingest\/(\d+)$/);
     const isClientOnlyPath = path === "/client" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location";
 
     if (publicNetworkIngest) {
       const id=Number(publicNetworkIngest[1]);
       return securityHeaders(await handleNetworkIngest(request,env,id));
+    }
+
+    if (publicNetworkAccountingIngest) {
+      const id=Number(publicNetworkAccountingIngest[1]);
+      return securityHeaders(await handleNetworkAccountingIngest(request,env,id));
     }
 
     if (isClientOnlyPath) {
@@ -633,25 +792,23 @@ export default {
       if (path === "/modules/reports" && !reportReader && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Report access permission required" }, { status: 403 }));
       }
-      if (!permission && path !== "/api/reports" && path !== "/modules/reports" && session.role !== "admin" && session.role !== "super_admin") {
+      if (!permission && path !== "/api/reports" && path !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-monitoring" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
     }
 
-    if (path === "/api/network-ingest/routers") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.manage"))return securityHeaders(Response.json({success:false,error:"Network management permission required."},{status:403})); return securityHeaders(await handleNetworkIngestRouters(request,env,staffSession.staffId)); }
-    if (path === "/api/network-ingest/status") return securityHeaders(await handleNetworkIngestStatus(request,env));
+    if (path === "/api/network-ingest/routers") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleNetworkIngestRouters(request,env,staffSession)); }
+    if (path === "/api/network-ingest/status") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkIngestStatus(request,env,staffSession)); }
     if (path === "/api/network-ingest/credentials") {
       const staffSession=await getStaffSession(env as AuthEnv,request);
       if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
-      if(!hasPermission(staffSession,"network.manage"))return securityHeaders(Response.json({success:false,error:"Network management permission required."},{status:403}));
-      return securityHeaders(await handleNetworkIngestCredentials(request,env,staffSession.staffId));
+      if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403}));
+      return securityHeaders(await handleNetworkIngestCredentials(request,env,staffSession));
     }
     if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
-    if (path === "/api/mikrotik/ppp-profiles") return securityHeaders(await handleMikrotikPppProfiles(request, env));
-    if (path === "/api/mikrotik/routers") return securityHeaders(await handleMikrotikRouters(request, env));
-    if (path === "/api/mikrotik/interfaces") return securityHeaders(await handleMikrotikInterfaceStatus(request, env));
-    if (path === "/api/network/devices") return securityHeaders(await handleNetworkDevices(request, env));
-    if (path === "/api/network-monitoring") return securityHeaders(await handleNetworkMonitoring(request, env));
+    if (path === "/api/mikrotik/ppp-profiles") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikPppProfiles(request,env,staffSession)); }
+    if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); return securityHeaders(await handleNetworkDevices(request,env,staffSession)); }
+    if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }
 
     const response = await requestHandler(request, { cloudflare: { env, ctx } });
     return securityHeaders(response);

@@ -9,7 +9,7 @@ function dateValue(v:unknown):string|null{if(v==null||v==="")return null;const s
 export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;const session=await getAdminSession(env,request);
  if(!session)throw new Response("Unauthorized",{status:401});
- if(!hasPermission(session,"customers.view"))throw new Response("Forbidden",{status:403});
+ if(!hasPermission(session,"btrc.dis.view"))throw new Response("Forbidden",{status:403});
  const u=new URL(request.url),clientType=(u.searchParams.get("client_type")||"").slice(0,40),district=(u.searchParams.get("district")||"").slice(0,100),thana=(u.searchParams.get("thana")||"").slice(0,100),q=(u.searchParams.get("q")||"").trim().slice(0,100),missing=u.searchParams.get("missing")==="1";
  const clauses=["c.archived_at IS NULL"],args:(string|number)[]=[];
  if(clientType){clauses.push("COALESCE(c.client_type,'')=?");args.push(clientType);}
@@ -27,7 +27,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const duplicateIps=[...counts].filter(([,n])=>n>1).map(([ip])=>ip);
  const missingRows=rows.filter(r=>HEADERS.some(h=>r[h]==null||String(r[h]).trim()==="")).length;
  const invalidDates=rows.filter(r=>r.activation_date&&!/^\\d{4}-\\d{2}-\\d{2}$/.test(String(r.activation_date))).length;
- if(u.searchParams.get("format")==="csv"){const csv=[HEADERS.map(cell).join(","),...rows.map(r=>HEADERS.map(h=>cell(r[h])).join(","))].join("\\r\\n");return new Response("\\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-DIS-Report.csv"',"Cache-Control":"no-store"}});}
+ if(u.searchParams.get("format")==="csv"){if(!hasPermission(session,"btrc.dis.export"))throw new Response("Forbidden",{status:403});const csv=[HEADERS.map(cell).join(","),...rows.map(r=>HEADERS.map(h=>cell(r[h])).join(","))].join("\\r\\n");return new Response("\\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-DIS-Report.csv"',"Cache-Control":"no-store"}});}
  const {results:opts=[]}=await env.DB.prepare("SELECT DISTINCT district,upazila FROM customers WHERE archived_at IS NULL ORDER BY district,upazila").all<{district:string|null;upazila:string|null}>();
  return {rows,headers:[...HEADERS],clientType,district,thana,q,missing,districts:[...new Set(opts.map(x=>x.district).filter((x):x is string=>!!x))],thanas:[...new Set(opts.filter(x=>!district||x.district===district).map(x=>x.upazila).filter((x):x is string=>!!x))],stats:{total:rows.length,missing:missingRows,duplicateIps:duplicateIps.length,invalidDates},duplicateIps};
 }
