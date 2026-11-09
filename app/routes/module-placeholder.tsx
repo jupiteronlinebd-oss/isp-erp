@@ -159,6 +159,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
 
 type AdminRow={id:number;name:string;email:string;phone?:string|null;is_active:number;created_at?:string};
 function AdminSecuritySettings(){
+  const { t } = useUiLanguage();
   const [admins,setAdmins]=useState<AdminRow[]>([]);
   const [loading,setLoading]=useState(true);
   const [busy,setBusy]=useState(false);
