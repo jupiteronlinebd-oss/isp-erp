@@ -438,6 +438,8 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
  if(Number(typeEnabled||0)!==1)return Response.json({success:false,error:"This accounting event type is disabled for this router."},{status:403,headers});
  const timeMs=timestamp?Date.parse(timestamp):NaN;
  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["pppoe_session","pppoe_usage_sample","flow_batch","nat_mapping_batch"].includes(type)||!Number.isFinite(timeMs)||timeMs>Date.now()+300000||timeMs<Date.now()-30*86400000)return Response.json({success:false,error:"Invalid event ID, type or timestamp."},{status:400,headers});
+ const priorEvent=await env.DB.prepare("SELECT event_type,processing_status,lease_until FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<{event_type:string;processing_status:string;lease_until:number|null}>();
+ if(priorEvent){if(priorEvent.event_type!==type)return Response.json({success:false,error:"Event ID conflicts with an existing event."},{status:409,headers});if(priorEvent.processing_status==="processed")return Response.json({success:true,duplicate:true,accepted:0},{headers});if(priorEvent.processing_status==="processing"&&Number(priorEvent.lease_until||0)>=Math.floor(Date.now()/1000))return Response.json({success:false,error:"Event is being processed; retry later."},{status:409,headers});}
  const records=type==="pppoe_session"?[body]:body?.records;
  if(!Array.isArray(records)||records.length<1||records.length>(type==="pppoe_session"?1:50))return Response.json({success:false,error:"Provide 1–50 bounded records."},{status:400,headers});
  const statements:D1PreparedStatement[]=[];
@@ -455,7 +457,8 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
   }else if(type==="pppoe_usage_sample"){
    const upload=acctInt(r?.upload_bytes_total),download=acctInt(r?.download_bytes_total),sampled=acctTime(r?.sampled_at,timestamp!),remote=acctIp(r?.remote_ip);
    if(upload===null||download===null||!sampled||(r?.remote_ip&&!remote))return Response.json({success:false,error:"Invalid PPPoE usage sample."},{status:400,headers});
-   const prev=await env.DB.prepare("SELECT upload_bytes_total,download_bytes_total FROM network_pppoe_usage_samples WHERE router_id=? AND session_id=? ORDER BY sampled_at DESC,id DESC LIMIT 1").bind(routerId,sessionId).first<{upload_bytes_total:number;download_bytes_total:number}>();
+   const prev=await env.DB.prepare("SELECT upload_bytes_total,download_bytes_total,sampled_at FROM network_pppoe_usage_samples WHERE router_id=? AND session_id=? ORDER BY sampled_at DESC,id DESC LIMIT 1").bind(routerId,sessionId).first<{upload_bytes_total:number;download_bytes_total:number;sampled_at:string}>();
+   if(prev&&Date.parse(sampled)<=Date.parse(prev.sampled_at))return Response.json({success:false,error:"Out-of-order usage sample rejected to protect cumulative usage totals."},{status:409,headers});
    const upDelta=prev&&upload>=Number(prev.upload_bytes_total)?upload-Number(prev.upload_bytes_total):upload;
    const downDelta=prev&&download>=Number(prev.download_bytes_total)?download-Number(prev.download_bytes_total):download;
    statements.push(env.DB.prepare("INSERT OR IGNORE INTO network_pppoe_usage_samples(router_id,customer_id,pppoe_username,customer_code,session_id,remote_ip,upload_bytes_total,download_bytes_total,upload_bytes_delta,download_bytes_delta,sampled_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,customer?.id??null,username,customer?.client_code??null,sessionId,remote,upload,download,upDelta,downDelta,sampled,eventId));
