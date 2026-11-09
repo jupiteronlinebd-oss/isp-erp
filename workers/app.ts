@@ -7,6 +7,7 @@ import { getClientSession } from "../app/lib/client-auth.server";
 import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
 import { sendSms } from "../app/lib/sms";
 import { sendMonthlyBillingEmail } from "../app/lib/email";
+import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
 
 
 function routerMasterKeyBytes(secret?: string): Uint8Array {
@@ -817,6 +818,11 @@ export default {
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (event.cron === "0 2 * * *") {
       await Promise.all([runAutoCleanup(env.DB), runAutoSuspend(env.DB)]);
+      try {
+        await runMonthlyBtrcDisSchedule(env.DB, new Date(event.scheduledTime));
+      } catch (error) {
+        console.error("Scheduled monthly BTRC DIS snapshot failed", error);
+      }
       return;
     }
     if (event.cron === "*/5 * * * *") {
