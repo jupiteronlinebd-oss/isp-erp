@@ -16,5 +16,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci --include=optional
+      - run: npm install --include=dev --include=optional --no-audit --no-fund
       - run: node scripts/test-backup-isolated.mjs
