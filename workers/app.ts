@@ -169,24 +169,34 @@ async function routerDefaultGateways(host:string,port:number,username:string,pas
   }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
 }
 
-async function handleNetworkMonitoring(request:Request,env:Env):Promise<Response>{
+async function handleNetworkMonitoring(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
+  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"MikroTik view permission required."},{status:403});
   const db=env.DB;const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
   try{
-    const routers=await db.prepare("SELECT id,name,host,port,username,password_ciphertext,timeout_seconds,routeros_version FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY name").all<any>();
-    if(!routers.results?.length)return Response.json({success:true,mode:"unconfigured",message:"Connect a MikroTik router to start router-originated ICMP monitoring.",checked_at:new Date().toISOString(),routers:[],targets:[]},{headers:{"Cache-Control":"no-store"}});
+    const allRouters=await db.prepare("SELECT id,name,host,port,username,password_ciphertext,timeout_seconds,routeros_version,branch_id,pop_id FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY name").all<any>();
+    const routers:any[]=[];
+    for(const router of allRouters.results||[]){
+      if(await networkBranchPopAllowed(db,session,router.branch_id==null?null:Number(router.branch_id),router.pop_id==null?null:Number(router.pop_id)))routers.push(router);
+    }
+    if(!routers.length)return Response.json({success:true,mode:"unconfigured",message:"No MikroTik routers are assigned to your permitted Branch/POP scope.",checked_at:new Date().toISOString(),routers:[],targets:[]},{headers:{"Cache-Control":"no-store"}});
     const results:any[]=[];
-    for(const router of routers.results){
-      // Monitor only ISP devices explicitly registered in ERP. Public internet endpoints
-      // (Google/Facebook/YouTube) are intentionally not implicit ping targets.
+    for(const router of routers){
       const targets:any[]=[];
       const password=await decryptRouterPassword(router.password_ciphertext,secret);
-      try {
+      try{
         const gateways=await routerDefaultGateways(router.host,router.port,router.username,password,router.timeout_seconds);
         gateways.forEach((gateway,index)=>targets.push({name:gateways.length===1?"Gateway":`Gateway ${index+1}`,address:gateway,kind:"gateway"}));
-      } catch {/* Other device probes remain available if gateway lookup fails. */}
-      const devices=await db.prepare("SELECT id,name,ip_address,type FROM network_devices WHERE ip_address IS NOT NULL AND trim(ip_address)<>'' AND lower(type) IN ('olt','router','mikrotik','link','uplink','upstream') ORDER BY name").all<any>();
-      for(const d of devices.results||[])targets.push({name:d.name,address:d.ip_address,kind:String(d.type||"device").toLowerCase(),device_id:d.id});
+      }catch{}
+      const deviceRows=await db.prepare("SELECT id,name,ip_address,type,device_type,branch_id,pop_id FROM network_devices WHERE ip_address IS NOT NULL AND trim(ip_address)<>'' AND lower(COALESCE(device_type,type,'')) IN ('olt','router','mikrotik','link','uplink','upstream') ORDER BY name").all<any>();
+      for(const d of deviceRows.results||[]){
+        const kind=String(d.device_type||d.type||"").toLowerCase();
+        const categoryAllowed=kind==="olt"?(networkIsAdmin(session)||hasPermission(session,"network.olt.view")):kind==="switch"?(networkIsAdmin(session)||hasPermission(session,"network.switch.view")):(networkIsAdmin(session)||hasPermission(session,"network.mikrotik.view"));
+        if(!categoryAllowed)continue;
+        if(!await networkBranchPopAllowed(db,session,d.branch_id==null?null:Number(d.branch_id),d.pop_id==null?null:Number(d.pop_id)))continue;
+        if(!networkIsAdmin(session)&&(Number(d.branch_id||0)!==Number(router.branch_id||0)||(d.pop_id!=null&&router.pop_id!=null&&Number(d.pop_id)!==Number(router.pop_id))))continue;
+        targets.push({name:d.name,address:d.ip_address,kind:kind||"device",device_id:d.id});
+      }
       const probes=await Promise.all(targets.map(async target=>{
         try{const p=await routerPing(router.host,router.port,router.username,password,router.timeout_seconds,target.address);return {...target,...p,source_router:router.name,source_router_id:router.id,checked_at:new Date().toISOString()};}
         catch{return {...target,online:false,latency_ms:null,packet_loss:100,sent:4,received:0,source_router:router.name,source_router_id:router.id,checked_at:new Date().toISOString()};}
@@ -196,7 +206,6 @@ async function handleNetworkMonitoring(request:Request,env:Env):Promise<Response
     return Response.json({success:true,mode:"live",checked_at:new Date().toISOString(),routers:results,targets:results.flatMap(r=>r.targets)},{headers:{"Cache-Control":"no-store"}});
   }catch(error){return Response.json({success:false,error:"Router-originated monitoring failed. Verify router API-SSL reachability and credentials."},{status:503,headers:{"Cache-Control":"no-store"}});}
 }
-
 
 function ingestHex(bytes: Uint8Array): string { return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join(""); }
 async function ingestTokenHash(token: string): Promise<string> {
@@ -627,7 +636,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/hrm/payroll/approve") return "hrm.payroll.approve";
   if (path.startsWith("/modules/staff") || path.startsWith("/modules/hr-payroll")) return "hrm.view";
   if (path === "/api/client-portal/credentials") return "customers.portal.manage";
-  if (path === "/api/network-ingest/status") return null;
+  if (path === "/api/network-ingest/status" || path === "/api/network-monitoring") return null;
   if (path === "/modules/mikrotik" || path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces") return method === "GET" || method === "HEAD" ? "network.mikrotik.view" : "network.mikrotik.manage";
   if (path === "/modules/olts") return "network.devices.view";
   if (path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.devices.view" : "network.devices.manage";
@@ -781,7 +790,7 @@ export default {
     if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
     if (path === "/api/mikrotik/ppp-profiles") return securityHeaders(await handleMikrotikPppProfiles(request, env));
     if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); return securityHeaders(await handleNetworkDevices(request,env,staffSession)); }
-    if (path === "/api/network-monitoring") return securityHeaders(await handleNetworkMonitoring(request, env));
+    if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }
 
     const response = await requestHandler(request, { cloudflare: { env, ctx } });
     return securityHeaders(response);
