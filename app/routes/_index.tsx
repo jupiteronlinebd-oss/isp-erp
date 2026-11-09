@@ -217,15 +217,10 @@ export default function DashboardPage() {
   const visibleFinanceCards=financeCards.filter(([, , , , module])=>canViewModule(module));
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString(lang==="bn"?"bn-BD":"en",{month:"short"});};
-  // Six compact KPI cards use only values already loaded from the database.
-  // Keep the billing totals permission-scoped by the loader above.
-  const primaryCards = [
-    cards[0],
-    cards[1],
-    cards[2],
-    ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "purple", "৳", "/billing/list?payment_status=due"],
-    ["Total Due", money(finance?.due || 0), "Outstanding invoice balance", "dark", "▤", "/billing/list?payment_status=due"],
-    ["Collected Bill", money(operations[9]?.total || 0), "Payments received this month", "teal", "✓", "/billing/collections"]
+  // Four customer summary cards follow the approved dashboard reference.
+  // Billing-sensitive values remain permission-scoped by the loader above.
+  const primaryCards = [cards[0], cards[1], cards[2],
+    ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "purple", "৳", "/billing/list?payment_status=due"]
   ];
   const financePreview = visibleFinanceCards.slice(0, 8);
   // Network Summary uses saved inventory records only. Live MikroTik heartbeat
@@ -238,7 +233,7 @@ export default function DashboardPage() {
     "Monthly Bill":"৳ ২,৫০,০০০","Collected Bill":"৳ ২,২০,০০০","Discount":"৳ ৫,০০০","Total Due":"৳ ৩০,০০০",
     "Service Sales Invoice":"৳ ১২,০০০","Product Sales Invoice":"৳ ৮,০০০","Income":"৳ ২,৩২,০০০","Expense":"৳ ১,৪৫,০০০"
   };
-  const financeValue = (label:string,value:string) => demoFinance ? (demoFinanceValues[label] || value) : value;
+  const financeValue = (_label:string,value:string) => value;
   const demoActivities = [
     {subject:"নতুন গ্রাহক যোগ করা হয়েছে",customer_name:"Customer Code: C-20456",status:"আজ ০৪:১০ PM"},
     {subject:"বিল পরিশোধ হয়েছে",customer_name:"Customer: Rahim (C-19876)",status:"আজ ০৩:৫২ PM"},
@@ -261,7 +256,7 @@ export default function DashboardPage() {
   const recentTickets = (tickets as any[]).slice(0, 3);
   return <div className="jbd-dashboard">
     <style>{`
-      .jbd-dashboard{--navy:#64105f;--blue:#079ed0;--purple:#941b81;--cyan:#00aeef;--ink:#30243a;--muted:#716779;--line:#e7e0eb;background:#f7f5f8;color:var(--ink);padding:10px 8px 24px;font-family:inherit}
+      .jbd-dashboard{--navy:#082d63;--blue:#0877d5;--purple:#7842bd;--cyan:#00aeef;--ink:#142b49;--muted:#64748b;--line:#dce5ef;background:#eef4fb;color:var(--ink);padding:10px 8px 24px;font-family:inherit}
       .jbd-hero{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;min-height:112px;margin:0 0 12px;padding:18px 22px;border-radius:16px;color:white;background:linear-gradient(110deg,#64105f 0%,#7e176f 56%,#079ed0 100%);box-shadow:0 7px 18px #0b37651c}
       .jbd-hero:before{content:"";position:absolute;z-index:-1;right:0;top:0;width:58%;height:100%;opacity:.42;background:radial-gradient(circle at 70% 60%,#14b8ff 0 2px,transparent 3px),repeating-radial-gradient(ellipse at 70% 110%,transparent 0 24px,#56c7ff55 25px 26px,transparent 27px 48px)}
       .jbd-hero:after{content:"";position:absolute;z-index:-1;right:5%;bottom:-75px;width:220px;height:180px;border:1px solid #63caff66;border-radius:50%;box-shadow:0 0 0 20px #ffffff08,0 0 0 45px #ffffff08}
@@ -299,7 +294,19 @@ export default function DashboardPage() {
       .j-shell:has(.jbd-dashboard) .j-main{min-width:0;flex:1}
       .j-shell:has(.jbd-dashboard) .j-menu-toggle{display:flex}
       .j-shell:has(.jbd-dashboard) .j-content{min-width:0;max-width:none}
-      .jbd-bottom-nav{display:none!important}
+      .jbd-reference-hero{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;gap:16px;min-height:112px;margin:0 0 12px;padding:18px 26px;border-radius:16px;color:#fff;background:linear-gradient(105deg,#082d63 0%,#064a91 58%,#0877d5 100%);box-shadow:0 6px 18px #082d6320}
+      .jbd-reference-hero:after{content:"";position:absolute;z-index:-1;right:0;top:-70px;width:54%;height:240px;border:1px solid #62c8ff55;border-radius:50%;box-shadow:0 0 0 22px #ffffff08,0 0 0 48px #ffffff08,0 0 0 78px #ffffff08}
+      .jbd-reference-mark{font-size:46px;font-weight:900;color:#ff9c24;text-shadow:0 2px 12px #0005}
+      .jbd-reference-hero h1{font-size:clamp(23px,3vw,31px);font-weight:900;line-height:1.1;margin:0;color:#fff}
+      .jbd-reference-hero p{font-size:13px;margin:5px 0 0;color:#e1efff}
+      .jbd-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
+      .jbd-kpi:nth-child(1),.jbd-kpi:nth-child(2){background:linear-gradient(135deg,#1598e2,#0874c7)}
+      .jbd-kpi:nth-child(3){background:linear-gradient(135deg,#e64d5b,#c72f4a)}
+      .jbd-kpi:nth-child(4){background:linear-gradient(135deg,#7842bd,#602e9e)}
+      .jbd-bottom-nav{display:none}
+      @media(max-width:850px){.jbd-bottom-nav{display:grid!important;position:fixed;z-index:1000;left:0;right:0;bottom:0;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;padding:7px 4px calc(7px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #d9e3ed;box-shadow:0 -4px 16px #16365a18}.jbd-bottom-nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#243b59;text-decoration:none;font-size:10px;font-weight:800;min-width:0}.jbd-bottom-nav a span:first-child{font-size:22px;line-height:1.1}.jbd-bottom-nav a.active{color:#0877d5}.jbd-dashboard{padding-bottom:90px}}
+      @media(max-width:560px){.jbd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-reference-hero{min-height:96px;padding:14px}.jbd-reference-mark{font-size:36px}}
+      /* Reference-inspired palette and spacing; preserve existing ERP shell/navigation. */
       @media(max-width:850px){
         .j-shell:has(.jbd-dashboard) .j-sidebar{display:none!important}
         .j-shell:has(.jbd-dashboard) .j-menu-toggle{display:flex!important}
@@ -307,7 +314,10 @@ export default function DashboardPage() {
       }
 
     `}</style>
-    <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
+    <section className="jbd-reference-hero" aria-label="JupiterBD dashboard banner">
+      <div className="jbd-reference-mark" aria-hidden="true">✦</div>
+      <div><h1>{tr(dashboardRoleLabel)}</h1><p>JupiterBD ISP Management System</p></div>
+    </section>
     <section className="jbd-kpis">
       {primaryCards.map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" key={String(label)}>
         <span className="jbd-kpi-icon">{icon}</span><span><span className="jbd-kpi-label">{tr(String(label))}</span><span className="jbd-kpi-value">{typeof value==="number"?value.toLocaleString("en-BD"):value}</span><span className="jbd-kpi-note">{tr(String(note))}</span></span>
@@ -362,7 +372,7 @@ export default function DashboardPage() {
       </section>}
     </div>
     {visibleFinanceCards.length>0&&<section className="jbd-panel">
-      <div className="jbd-panel-head"><h2>▰ {tr("Monthly Account Summary")}</h2><span style={{display:"flex",alignItems:"center",gap:6}}>{demoFinance&&<span className="jbd-demo-pill">DEMO</span>}<span className="jbd-pill">{tr("This month")}</span></span></div>
+      <div className="jbd-panel-head"><h2>▰ {tr("Monthly Account Summary")}</h2><span style={{display:"flex",alignItems:"center",gap:6}}><span className="jbd-pill">{tr("This month")}</span></span></div>
       <div className="jbd-finance-grid">{financePreview.map(([label,value,note,to]:any,i:number)=><Link to={to} className="jbd-finance" key={label}><span className="jbd-fin-icon">{["▤","✓","◷","%","🛒","◇","↗","↘"][i]}</span><span><span className="jbd-fin-label">{tr(String(label))}</span><span className="jbd-fin-value">{financeValue(String(label),String(value))}</span><span className="jbd-fin-note">{tr(String(note))}</span></span></Link>)}</div>
     </section>}
     {showBilling&&<section className="jbd-panel" style={{marginTop:12}}>
@@ -384,8 +394,8 @@ export default function DashboardPage() {
       {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>⚠ {tr("Recent Link Down / Alerts")}</h2><Link className="jbd-pill" to="/network">{tr("View all")}</Link></div>
         {offlineCount>0?<><div className="jbd-activity"><span className="jbd-activity-icon">!</span><span className="jbd-activity-main"><span className="jbd-activity-title">{offlineCount} {tr("network devices currently offline")}</span><span className="jbd-activity-sub">{tr("Current saved device status; live polling timestamps are not available here.")}</span></span><span className="jbd-status">{tr("Offline")}</span></div></>:<div className="jbd-empty">{tr("No offline devices are currently recorded.")}</div>}
       </section>}
-      {showSupport&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>◷ {tr("Recent Activities")}</h2><span style={{display:"flex",alignItems:"center",gap:6}}>{!recentTickets.length&&<span className="jbd-demo-pill">DEMO</span>}<Link className="jbd-pill" to="/support">{tr("View all")}</Link></span></div>
-        {recentTickets.length?recentTickets.map((ticket:any,i:number)=><div className="jbd-activity" key={ticket.id||i}><span className="jbd-activity-icon">{i===0?"＋":"◉"}</span><span className="jbd-activity-main"><span className="jbd-activity-title">{ticket.subject||ticket.title||tr("Support ticket")}</span><span className="jbd-activity-sub">{ticket.customer_name||ticket.customerName||""} · {tr(String(ticket.status||""))}</span></span></div>):demoActivities.map((ticket,i)=><div className="jbd-activity" key={i}><span className="jbd-activity-icon">{i===0?"＋":"◉"}</span><span className="jbd-activity-main"><span className="jbd-activity-title">{ticket.subject}</span><span className="jbd-activity-sub">{ticket.customer_name} · {ticket.status}</span></span></div>)}
+      {showSupport&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>◷ {tr("Recent Activities")}</h2><span style={{display:"flex",alignItems:"center",gap:6}}><Link className="jbd-pill" to="/support">{tr("View all")}</Link></span></div>
+        {recentTickets.length?recentTickets.map((ticket:any,i:number)=><div className="jbd-activity" key={ticket.id||i}><span className="jbd-activity-icon">{i===0?"＋":"◉"}</span><span className="jbd-activity-main"><span className="jbd-activity-title">{ticket.subject||ticket.title||tr("Support ticket")}</span><span className="jbd-activity-sub">{ticket.customer_name||ticket.customerName||""} · {tr(String(ticket.status||""))}</span></span></div>):<div className="jbd-empty">{tr("No recent activity records.")}</div>}
       </section>}
     </div>
     <nav className="jbd-bottom-nav" aria-label="Mobile navigation">
