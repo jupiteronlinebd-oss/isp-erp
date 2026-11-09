@@ -1,0 +1,53 @@
+import { useEffect, useState } from "react";
+import type { LoaderFunctionArgs } from "react-router";
+import { useLoaderData } from "react-router";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+
+export async function loader({context,request}:LoaderFunctionArgs){
+ const env=context.cloudflare.env as Env;
+ const session=await getStaffSession(env as AuthEnv,request);
+ if(!session)return Response.redirect(new URL("/login",request.url));
+ if(!(session.role==="admin"||session.role==="super_admin"||hasPermission(session,"backup.view")))throw new Response("Forbidden",{status:403});
+ const settings=await env.DB.prepare("SELECT daily_enabled,weekly_enabled,monthly_enabled,recipient_email,timezone,daily_hour,daily_minute,weekly_day,monthly_day,retention_daily_days,retention_weekly_weeks,retention_monthly_months FROM erp_backup_settings WHERE id=1").first();
+ const {results:history}=await env.DB.prepare("SELECT id,backup_type,status,size_bytes,table_count,file_count,started_at,completed_at,error_message FROM erp_backup_runs ORDER BY id DESC LIMIT 20").all();
+ return {settings,history:history||[],canManage:session.role==="admin"||session.role==="super_admin"||hasPermission(session,"backup.manage")};
+}
+const initial={daily_enabled:true,weekly_enabled:true,monthly_enabled:true,recipient_email:"",daily_hour:2,daily_minute:0,weekly_day:5,monthly_day:1,retention_daily_days:30,retention_weekly_weeks:12,retention_monthly_months:24};
+export default function BackupSettings(){
+ const data=useLoaderData<typeof loader>();
+ const [form,setForm]=useState<any>({...initial,...data.settings, daily_enabled:Boolean(data.settings?.daily_enabled??1),weekly_enabled:Boolean(data.settings?.weekly_enabled??1),monthly_enabled:Boolean(data.settings?.monthly_enabled??1)});
+ const [saving,setSaving]=useState(false),[message,setMessage]=useState("");
+ const update=(key:string,value:any)=>setForm((old:any)=>({...old,[key]:value}));
+ async function save(){
+  setSaving(true);setMessage("");
+  try{const response=await fetch("/api/backup-settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});
+   const result=await response.json();if(!response.ok||!result.success)throw new Error(result.error||"Save failed");
+   setMessage("Backup settings saved.");}
+  catch(e){setMessage(e instanceof Error?e.message:"Could not save settings");}
+  finally{setSaving(false);}
+ }
+ const field=(label:string,key:string,min:number,max:number)=> <label style={{display:"grid",gap:5,fontSize:13,color:"#334155"}}>{label}<input type="number" min={min} max={max} value={form[key]} onChange={e=>update(key,Number(e.target.value))} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8,width:"100%"}}/></label>;
+ const toggle=(label:string,key:string)=><label style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,padding:"13px 0",borderBottom:"1px solid #e2e8f0"}}><span>{label}</span><input type="checkbox" checked={form[key]} onChange={e=>update(key,e.target.checked)} disabled={!data.canManage}/></label>;
+ return <main style={{maxWidth:1100,margin:"0 auto",display:"grid",gap:18}}>
+  <header><h1 style={{margin:"0 0 5px",fontSize:24}}>ERP Backup & Recovery</h1><p style={{margin:0,color:"#64748b"}}>Manage automatic backup schedules, notification email and retention.</p></header>
+  <section style={{background:"white",border:"1px solid #e2e8f0",borderRadius:14,padding:20}}>
+   <h2 style={{marginTop:0,fontSize:18}}>Automatic schedules</h2>
+   {toggle("Daily backup", "daily_enabled")}{toggle("Weekly backup (Friday)", "weekly_enabled")}{toggle("Monthly backup (1st day)", "monthly_enabled")}
+   <p style={{fontSize:12,color:"#64748b"}}>Timezone: Bangladesh (Asia/Dhaka). Default time: 02:00 AM.</p>
+   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:12}}>{field("Hour (0–23)","daily_hour",0,23)}{field("Minute (0–59)","daily_minute",0,59)}</div>
+  </section>
+  <section style={{background:"white",border:"1px solid #e2e8f0",borderRadius:14,padding:20}}>
+   <h2 style={{marginTop:0,fontSize:18}}>Email & retention</h2>
+   <label style={{display:"grid",gap:5,fontSize:13}}>Backup notification email<input type="email" value={form.recipient_email||""} onChange={e=>update("recipient_email",e.target.value)} placeholder="your-email@example.com" disabled={!data.canManage} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}/></label>
+   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:12,marginTop:14}}>{field("Daily retention (days)","retention_daily_days",7,365)}{field("Weekly retention (weeks)","retention_weekly_weeks",4,104)}{field("Monthly retention (months)","retention_monthly_months",6,120)}</div>
+   <p style={{fontSize:12,color:"#64748b"}}>Email notification is sent only after a backup has been verified successfully; failure alerts are recorded separately.</p>
+   {data.canManage&&<button onClick={save} disabled={saving} style={{marginTop:16,padding:"10px 18px",border:0,borderRadius:8,background:"#12344a",color:"white",fontWeight:700,cursor:"pointer"}}>{saving?"Saving…":"Save backup settings"}</button>}
+   {message&&<p role="status" style={{color:message.includes("saved")?"#15803d":"#b91c1c"}}>{message}</p>}
+  </section>
+  <section style={{background:"white",border:"1px solid #e2e8f0",borderRadius:14,padding:20,overflowX:"auto"}}>
+   <h2 style={{marginTop:0,fontSize:18}}>Backup history</h2>
+   <p style={{fontSize:13,color:"#64748b"}}>No backup runs are shown until storage and encryption are configured and the backup runner is enabled.</p>
+   <table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Type","Status","Started","Size","Tables"].map(x=><th key={x} style={{textAlign:"left",padding:9,borderBottom:"1px solid #e2e8f0"}}>{x}</th>)}</tr></thead><tbody>{data.history.length?data.history.map((x:any)=><tr key={x.id}>{[x.backup_type,x.status,x.started_at,Number(x.size_bytes||0).toLocaleString()+" B",x.table_count].map((v:any,i)=><td key={i} style={{padding:9,borderBottom:"1px solid #f1f5f9"}}>{v}</td>)}</tr>):<tr><td colSpan={5} style={{padding:12,color:"#64748b"}}>No backup history yet.</td></tr>}</tbody></table>
+  </section>
+ </main>;
+}
