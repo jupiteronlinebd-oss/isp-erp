@@ -242,6 +242,10 @@ export default function App() {
               </div>
             </details>
           </section>}
+          {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("backup.view")) && <section className="j-nav-group">
+            <div className="j-nav-label">SYSTEM</div>
+            <NavLink to="/backup-settings"><span className="j-nav-icon">▣</span>{t("Backup & Recovery")}</NavLink>
+          </section>}
           {sessionRole && <section className="j-nav-group">
             <div className="j-nav-label">JOS AI</div>
             <NavLink to="/jos-ai"><span className="j-nav-icon">✧</span>{t("Jos AI Assistant")}</NavLink>
