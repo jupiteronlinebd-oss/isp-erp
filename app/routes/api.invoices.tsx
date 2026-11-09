@@ -91,27 +91,34 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
   const invoiceUrl = new URL("/invoice/view/" + accessToken, request.url).toString();
   const smsMessage = `JupiterBD: Invoice ${invoiceNumber} for BDT ${amount.toFixed(2)} is generated. Due: ${dueDate || "Please check invoice"}. View/download: ${invoiceUrl}`;
-  const smsResult = customer.phone ? await sendSms(env.DB, customer.phone, smsMessage) : {success:false,error:"Customer phone missing"};
-  await env.DB.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
-    .bind(invoiceId,"sms",customer.phone||"missing",smsResult.success?"sent":(smsResult.error==="SMS gateway not configured"?"not_configured":"failed"),smsResult.error||null).run();
-  const emailResult = customer.email
-    ? await sendInvoiceEmail(env as Env & { RESEND_API_KEY?: string; INVOICE_FROM_EMAIL?: string; INVOICE_FROM_NAME?: string }, {
-        to: customer.email,
-        customerName: customer.name,
-        invoiceNumber,
-        amount,
-        dueDate: dueDate || null,
-        invoiceUrl
-      })
-    : { success: false, error: "Customer email missing" };
-  await env.DB.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
-    .bind(
-      invoiceId,
-      "email",
-      customer.email || "missing",
-      emailResult.success ? "sent" : (emailResult.error?.startsWith("Email provider not configured") ? "not_configured" : "failed"),
-      emailResult.error || null
-    ).run();
+  // Delivery is best-effort: a provider outage must not make an already-created
+  // invoice look like a failed creation (which could trigger duplicate retries).
+  let smsResult: { success: boolean; error?: string } = { success: false, error: "Customer phone missing" };
+  try {
+    if (customer.phone) smsResult = await sendSms(env.DB, customer.phone, smsMessage);
+  } catch (error) {
+    smsResult = { success: false, error: "SMS delivery failed" };
+    console.error("Invoice SMS delivery failed", invoiceId, error);
+  }
+  try {
+    await env.DB.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
+      .bind(invoiceId,"sms",customer.phone||"missing",smsResult.success?"sent":(smsResult.error==="SMS gateway not configured"?"not_configured":"failed"),smsResult.error||null).run();
+  } catch (error) { console.error("Invoice SMS audit insert failed", invoiceId, error); }
+
+  let emailResult: { success: boolean; error?: string } = { success: false, error: "Customer email missing" };
+  try {
+    if (customer.email) emailResult = await sendInvoiceEmail(env as Env & { RESEND_API_KEY?: string; INVOICE_FROM_EMAIL?: string; INVOICE_FROM_NAME?: string }, {
+      to: customer.email, customerName: customer.name, invoiceNumber, amount,
+      dueDate: dueDate || null, invoiceUrl
+    });
+  } catch (error) {
+    emailResult = { success: false, error: "Email delivery failed" };
+    console.error("Invoice email delivery failed", invoiceId, error);
+  }
+  try {
+    await env.DB.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
+      .bind(invoiceId,"email",customer.email||"missing",emailResult.success?"sent":(emailResult.error?.startsWith("Email provider not configured")?"not_configured":"failed"),emailResult.error||null).run();
+  } catch (error) { console.error("Invoice email audit insert failed", invoiceId, error); }
 
   return Response.json(
     { success: true, message: "Invoice created", invoice_number: invoiceNumber, invoice_url: invoiceUrl, sms_sent: smsResult.success, email_sent: emailResult.success, email_status: emailResult.success ? "sent" : (emailResult.error?.startsWith("Email provider not configured") ? "not_configured" : "failed"), meta: result.meta },
