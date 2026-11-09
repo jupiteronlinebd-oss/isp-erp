@@ -1,0 +1,74 @@
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import type { LoaderFunctionArgs } from "react-router";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+
+type View = "sessions" | "usage" | "flows" | "nat" | "dns";
+const titles: Record<View, string> = {
+  sessions: "PPPoE Session History", usage: "Client Usage History", flows: "Destination IP / Port Flow Logs", nat: "Public IP / NAT Mapping Logs", dns: "DNS Domain Activity"
+};
+const th: CSSProperties = { padding: "10px 9px", textAlign: "left", background: "#f1f5f9", color: "#334155", fontSize: 11, whiteSpace: "nowrap", borderBottom: "1px solid #e2e8f0" };
+const td: CSSProperties = { padding: "9px", fontSize: 12, borderBottom: "1px solid #edf1f5", whiteSpace: "nowrap", color: "#334155" };
+function bytes(v: unknown) { const n = Number(v || 0); if (!Number.isFinite(n)) return "—"; const units = ["B", "KB", "MB", "GB", "TB"]; let x = n, i = 0; while (x >= 1024 && i < units.length - 1) { x /= 1024; i++; } return x.toFixed(i ? 2 : 0) + " " + units[i]; }
+function speed(v: unknown) { const n=Number(v||0); if(!Number.isFinite(n)) return "—"; if(n>=1_000_000) return (n/1_000_000).toFixed(2)+" Mbps"; if(n>=1_000) return (n/1_000).toFixed(2)+" Kbps"; return n.toFixed(0)+" bps"; }
+function stamp(v: unknown) { if (!v) return "—"; const d = new Date(String(v)); return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }); }
+function cell(v: unknown) { return v == null || v === "" ? "—" : String(v); }
+export async function loader({ context, request }: LoaderFunctionArgs) {
+ const env = context.cloudflare.env as AuthEnv;
+ const session = await getStaffSession(env, request);
+ if (!session) throw new Response("Unauthorized", { status: 401 });
+ if (!(session.role === "admin" || session.role === "super_admin" || hasPermission(session, "btrc.accounting.view"))) throw new Response("Forbidden", { status: 403 });
+ return null;
+}
+
+export default function NetworkAccountingPage() {
+ const [view,setView]=useState<View>("sessions"),[q,setQ]=useState(""),[period,setPeriod]=useState("hour");
+ const [from,setFrom]=useState(""),[to,setTo]=useState(""),[routerId,setRouterId]=useState("");
+ const [routers,setRouters]=useState<any[]>([]),[rows,setRows]=useState<any[]>([]);
+ const [page,setPage]=useState(1),[loading,setLoading]=useState(false),[error,setError]=useState("");
+ const [updated,setUpdated]=useState(""),[refreshTick,setRefreshTick]=useState(0),[canExport,setCanExport]=useState(false);
+ useEffect(()=>{let active=true;const controller=new AbortController();setLoading(true);setError("");
+  const params=new URLSearchParams({view,page:String(page),limit:"50"});if(q.trim())params.set("q",q.trim());if(routerId)params.set("router_id",routerId);if(from)params.set("from",new Date(from+"T00:00:00+06:00").toISOString());if(to)params.set("to",new Date(to+"T23:59:59+06:00").toISOString());if(view==="usage")params.set("period",period);
+  fetch("/api/network-accounting?"+params.toString(),{headers:{Accept:"application/json"},cache:"no-store",signal:controller.signal}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Accounting data could not be loaded");if(active){setRows(j.data||[]);setRouters(j.routers||[]);setCanExport(!!j.can_export);setUpdated(new Date().toISOString())}}).catch(e=>{if(active&&e.name!=="AbortError"){setError(e.message||"Accounting data unavailable");setRows([])}}).finally(()=>{if(active)setLoading(false)});
+  return()=>{active=false;controller.abort()};
+ },[view,q,page,period,from,to,routerId,refreshTick]);
+ const columns=useMemo(()=>view==="sessions"?[
+  ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Client","customer_name"],["Router","router_name"],["Session ID","session_id"],["Remote IP","remote_ip"],["Start","started_at"],["End","ended_at"],["Duration (sec)","duration_seconds"],["Upload","upload_bytes"],["Download","download_bytes"],["Status","status"]
+ ]:view==="usage"?[
+  ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Client","customer_name"],["Router","router_name"],["Period","period"],["Upload","upload_bytes"],["Download","download_bytes"],["Avg Upload","average_upload_bps"],["Avg Download","average_download_bps"],["Peak Upload","peak_upload_bps"],["Peak Download","peak_download_bps"],["Samples","sample_count"],["First Sample","first_sample"],["Last Sample","last_sample"]
+ ]:view==="flows"?[
+  ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Router","router_name"],["Source IP","source_ip"],["Source Port","source_port"],["Destination IP","destination_ip"],["Destination Port","destination_port"],["Protocol","protocol"],["Bytes","bytes"],["Packets","packets"],["Translated Source","translated_source_ip"],["First Seen","first_seen_at"]
+ ]:view==="dns"?[
+  ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Client","customer_name"],["Router","router_name"],["Client IP","client_ip"],["Domain","queried_domain"],["Query Type","query_type"],["Response","response_code"],["Resolved IPs","response_ips"],["Transport","transport"],["Queried At","queried_at"]
+ ]:[
+  ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Router","router_name"],["Private IP","private_ip"],["Private Port","private_port"],["Public IP","public_ip"],["Public Port","public_port"],["Destination IP","destination_ip"],["Destination Port","destination_port"],["Protocol","protocol"],["Mapping Start","mapping_started_at"],["Mapping End","mapping_ended_at"]
+ ],[view]);
+ const display=(key:string,value:any)=>key.includes("_at")||key==="period"?stamp(value):key.endsWith("_bps")?speed(value):key.includes("bytes")||key==="bytes"?bytes(value):cell(value);
+ const exportCsv=()=>{const csvCell=(value:unknown)=>{let s=String(value??"");if(/^[\\s]*[=+@-]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};const csv=[columns.map(x=>x[0]),...rows.map(row=>columns.map(([,key])=>row[key]??""))].map(line=>line.map(csvCell).join(",")).join("\\r\\n");const url=URL.createObjectURL(new Blob(["\\uFEFF"+csv],{type:"text/csv;charset=utf-8"}));const a=document.createElement("a");a.href=url;a.download="jupiterbd-"+view+"-accounting.csv";a.click();URL.revokeObjectURL(url)};
+ return <main style={{padding:18,maxWidth:1600,margin:"0 auto",color:"#1e293b"}}>
+  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}>
+   <div><h1 style={{fontSize:24,margin:"0 0 5px"}}>Client Usage & BTRC Network Logs</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>PPPoE Session · Usage Accounting · Destination Flow · CGNAT NAT Mapping · DNS Domain Activity</p></div>
+   <button onClick={()=>{setPage(1);setRefreshTick(v=>v+1)}} style={{padding:"9px 13px",border:"1px solid #dbe3ed",borderRadius:8,background:"#fff",fontWeight:650}}>↻ Refresh</button>
+  </div>
+  <section style={{display:"flex",gap:7,flexWrap:"wrap",marginTop:16}}>
+   {(["sessions","usage","flows","nat","dns"] as View[]).map(v=><button key={v} onClick={()=>{setView(v);setPage(1)}} style={{padding:"9px 12px",borderRadius:8,border:"1px solid "+(view===v?"#2563eb":"#dbe3ed"),background:view===v?"#eff6ff":"#fff",color:view===v?"#1d4ed8":"#475569",fontWeight:700,fontSize:12}}>{titles[v]}</button>)}
+  </section>
+  <section style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:9,marginTop:12,padding:12,background:"#fff",border:"1px solid #e2e8f0",borderRadius:12}}>
+   <input value={q} onChange={e=>{setQ(e.target.value);setPage(1)}} placeholder="Customer Code / PPPoE / IP / Domain" style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,minWidth:0}}/>
+   <select value={routerId} onChange={e=>{setRouterId(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,background:"#fff"}}><option value="">All Routers</option>{routers.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select>
+   <input type="date" value={from} onChange={e=>{setFrom(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8}}/>
+   <input type="date" value={to} onChange={e=>{setTo(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8}}/>
+   {view==="usage"?<select value={period} onChange={e=>{setPeriod(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,background:"#fff"}}>{["second","minute","hour","day","month","year"].map(x=><option key={x} value={x}>{x[0].toUpperCase()+x.slice(1)}</option>)}</select>:null}
+   {canExport?<button onClick={exportCsv} disabled={!rows.length} style={{padding:"9px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#f8fafc",fontWeight:700}}>Export Current Page CSV</button>:null}
+  </section>
+  <section style={{marginTop:12,background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,overflow:"hidden"}}>
+   <div style={{padding:"12px 14px",display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",borderBottom:"1px solid #e2e8f0"}}><strong style={{fontSize:14}}>{titles[view]}</strong><span style={{fontSize:11,color:"#64748b"}}>{loading?"Loading…":rows.length+" records"}{updated?" · "+stamp(updated):""}</span></div>
+   {error?<p style={{padding:16,color:"#b91c1c",fontSize:13}}>{error}</p>:null}
+   <div style={{overflowX:"auto"}}><table style={{borderCollapse:"collapse",width:"100%",minWidth:900}}><thead><tr>{columns.map(([label])=><th key={label} style={th}>{label}</th>)}</tr></thead><tbody>
+    {rows.map((row,i)=><tr key={row.id||row.session_id||i}>{columns.map(([label,key])=><td key={key} style={td}>{display(key,row[key])}</td>)}</tr>)}
+    {!loading&&!rows.length?<tr><td colSpan={columns.length} style={{padding:30,textAlign:"center",fontSize:13,color:"#64748b"}}>No accounting records received yet. Configure the separate accounting HTTPS sender after testing the RouterOS data source.</td></tr>:null}
+   </tbody></table></div>
+   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:12,borderTop:"1px solid #e2e8f0"}}><span style={{fontSize:11,color:"#64748b"}}>Page {page} · 50 records per page</span><div style={{display:"flex",gap:7}}><button disabled={page<=1||loading} onClick={()=>setPage(p=>Math.max(1,p-1))} style={{padding:"7px 11px",border:"1px solid #dbe3ed",borderRadius:7,background:"#fff"}}>Previous</button><button disabled={rows.length<50||loading} onClick={()=>setPage(p=>p+1)} style={{padding:"7px 11px",border:"1px solid #dbe3ed",borderRadius:7,background:"#fff"}}>Next</button></div></div>
+  </section>
+  <p style={{fontSize:11,color:"#64748b",marginTop:10}}>Times are displayed in Bangladesh time. Flow/NAT records are metadata only; this page does not capture packet contents or browsing content.</p>
+ </main>;
+}
