@@ -56,8 +56,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   } else if (view === "flows") {
     const params = [...base];
     addDates(params);
-    const search = q ? " AND (x.pppoe_username LIKE ? OR COALESCE(x.customer_code,c.client_code,'') LIKE ? OR x.source_ip LIKE ? OR x.destination_ip LIKE ? OR x.translated_source_ip LIKE ?)" : "";
-    if (q) params.push(like, like, like, like, like);
+    const search = q ? " AND (x.pppoe_username LIKE ? OR COALESCE(x.customer_code,c.client_code,'') LIKE ? OR x.source_ip LIKE ? OR x.destination_ip LIKE ? OR x.translated_source_ip LIKE ? OR CAST(x.source_port AS TEXT) LIKE ? OR CAST(x.destination_port AS TEXT) LIKE ?)" : "";
+    if (q) params.push(like, like, like, like, like, like, like);
     result = await env.DB.prepare(
       "SELECT x.*,r.name AS router_name,COALESCE(c.name,'Unmatched') AS customer_name FROM network_flow_records x JOIN network_ingest_routers r ON r.id=x.router_id LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" +
       routerClause + dateClause("x.first_seen_at") + search + " ORDER BY x.first_seen_at DESC LIMIT ? OFFSET ?"
@@ -65,8 +65,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   } else {
     const params = [...base];
     addDates(params);
-    const search = q ? " AND (x.pppoe_username LIKE ? OR COALESCE(x.customer_code,c.client_code,'') LIKE ? OR x.private_ip LIKE ? OR x.public_ip LIKE ? OR x.destination_ip LIKE ?)" : "";
-    if (q) params.push(like, like, like, like, like);
+    const search = q ? " AND (x.pppoe_username LIKE ? OR COALESCE(x.customer_code,c.client_code,'') LIKE ? OR x.private_ip LIKE ? OR x.public_ip LIKE ? OR x.destination_ip LIKE ? OR CAST(x.private_port AS TEXT) LIKE ? OR CAST(x.public_port AS TEXT) LIKE ? OR CAST(x.destination_port AS TEXT) LIKE ?)" : "";
+    if (q) params.push(like, like, like, like, like, like, like, like);
     result = await env.DB.prepare(
       "SELECT x.*,r.name AS router_name,COALESCE(c.name,'Unmatched') AS customer_name FROM network_nat_mappings x JOIN network_ingest_routers r ON r.id=x.router_id LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" +
       routerClause + dateClause("x.mapping_started_at") + search + " ORDER BY x.mapping_started_at DESC LIMIT ? OFFSET ?"
