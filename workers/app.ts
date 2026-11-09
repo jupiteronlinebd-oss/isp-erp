@@ -506,7 +506,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/client-portal/credentials") return "customers.portal.manage";
   if (path === "/api/network-ingest/status") return "network.view";
   if (path === "/api/network-ingest/credentials") return "network.manage";
-  if (path === "/api/mikrotik/ppp-profiles" || path === "/api/mikrotik/routers" || path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.view" : "network.manage";
+  if (path === "/api/mikrotik/ppp-profiles" || path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.view" : "network.manage";
   if (path === "/payments/approvals" || path === "/api/payments/approvals") return "payments.approve";
   if (path === "/payments/transfers") return "payments.view";
   if (path === "/finance-controls") return "dashboard.view";
@@ -649,6 +649,7 @@ export default {
     if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
     if (path === "/api/mikrotik/ppp-profiles") return securityHeaders(await handleMikrotikPppProfiles(request, env));
     if (path === "/api/mikrotik/routers") return securityHeaders(await handleMikrotikRouters(request, env));
+    if (path === "/api/mikrotik/interfaces") return securityHeaders(await handleMikrotikInterfaceStatus(request, env));
     if (path === "/api/network/devices") return securityHeaders(await handleNetworkDevices(request, env));
     if (path === "/api/network-monitoring") return securityHeaders(await handleNetworkMonitoring(request, env));
 
