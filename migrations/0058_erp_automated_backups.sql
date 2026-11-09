@@ -1,11 +1,11 @@
 -- Automated backup controls and immutable execution history.
--- Schedule defaults are enabled, but execution remains gated on BACKUPS R2 binding
--- and a verified backup encryption key before production activation.
+-- Fail closed: schedules default disabled until full backup and isolated restore certification.
+-- Storage binding and encryption key alone do not authorize execution.
 CREATE TABLE IF NOT EXISTS erp_backup_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  daily_enabled INTEGER NOT NULL DEFAULT 1 CHECK (daily_enabled IN (0,1)),
-  weekly_enabled INTEGER NOT NULL DEFAULT 1 CHECK (weekly_enabled IN (0,1)),
-  monthly_enabled INTEGER NOT NULL DEFAULT 1 CHECK (monthly_enabled IN (0,1)),
+  daily_enabled INTEGER NOT NULL DEFAULT 0 CHECK (daily_enabled IN (0,1)),
+  weekly_enabled INTEGER NOT NULL DEFAULT 0 CHECK (weekly_enabled IN (0,1)),
+  monthly_enabled INTEGER NOT NULL DEFAULT 0 CHECK (monthly_enabled IN (0,1)),
   recipient_email TEXT,
   timezone TEXT NOT NULL DEFAULT 'Asia/Dhaka',
   daily_hour INTEGER NOT NULL DEFAULT 2 CHECK (daily_hour BETWEEN 0 AND 23),
