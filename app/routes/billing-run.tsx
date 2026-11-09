@@ -36,7 +36,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     FROM customers c
     WHERE c.archived_at IS NULL AND lower(c.status)='active'
   `).bind(period,period,period,period,period,period).first();
-  const settings = await db.prepare("SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email FROM monthly_billing_settings WHERE id=1").first();
+  const settings = await db.prepare("SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email,grace_period_days FROM monthly_billing_settings WHERE id=1").first();
   return { period, defaultDueDate: lastDayOfPeriod(period), preview, settings };
 }
 
@@ -47,12 +47,13 @@ export default function BillingRunPage() {
   const settingsFetcher = useFetcher<{ success?: boolean; error?: string; message?: string }>();
   const revalidator = useRevalidator();
   const [dueDate, setDueDate] = useState(data.defaultDueDate);
-  const initialSettings = data.settings as {enabled:number;billing_day:number;billing_hour:number;billing_minute:number;due_day:number;notify_sms:number;notify_email:number};
+  const initialSettings = data.settings as {enabled:number;billing_day:number;billing_hour:number;billing_minute:number;due_day:number;notify_sms:number;notify_email:number;grace_period_days:number};
   const [scheduleEnabled, setScheduleEnabled] = useState(Boolean(initialSettings?.enabled));
   const [billingDay, setBillingDay] = useState(Number(initialSettings?.billing_day || 1));
   const [billingHour, setBillingHour] = useState(Number(initialSettings?.billing_hour ?? 8));
   const [billingMinute, setBillingMinute] = useState(Number(initialSettings?.billing_minute ?? 0));
   const [dueDay, setDueDay] = useState(Number(initialSettings?.due_day || 10));
+  const [graceDays, setGraceDays] = useState(Number(initialSettings?.grace_period_days ?? 0));
   const [notifySms, setNotifySms] = useState(Boolean(initialSettings?.notify_sms));
   const [notifyEmail, setNotifyEmail] = useState(Boolean(initialSettings?.notify_email));
   const [notice, setNotice] = useState("");
@@ -61,7 +62,7 @@ export default function BillingRunPage() {
     setDueDate(data.defaultDueDate);
     const s = data.settings as typeof initialSettings;
     setScheduleEnabled(Boolean(s?.enabled));setBillingDay(Number(s?.billing_day||1));setBillingHour(Number(s?.billing_hour??8));setBillingMinute(Number(s?.billing_minute??0));
-    setDueDay(Number(s?.due_day||10));setNotifySms(Boolean(s?.notify_sms));setNotifyEmail(Boolean(s?.notify_email));
+    setDueDay(Number(s?.due_day||10));setGraceDays(Number(s?.grace_period_days??0));setNotifySms(Boolean(s?.notify_sms));setNotifyEmail(Boolean(s?.notify_email));
   }, [data.period, data.defaultDueDate, data.settings]);
   useEffect(() => {
     if (!fetcher.data) return;
@@ -80,7 +81,7 @@ export default function BillingRunPage() {
   };
   const saveSchedule = (event:React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();setSettingsNotice("");
-    settingsFetcher.submit({enabled:scheduleEnabled,billing_day:billingDay,billing_hour:billingHour,billing_minute:billingMinute,due_day:dueDay,notify_sms:notifySms,notify_email:notifyEmail},{method:"post",action:"/api/monthly-billing-settings",encType:"application/json"});
+    settingsFetcher.submit({enabled:scheduleEnabled,billing_day:billingDay,billing_hour:billingHour,billing_minute:billingMinute,due_day:dueDay,grace_period_days:graceDays,notify_sms:notifySms,notify_email:notifyEmail},{method:"post",action:"/api/monthly-billing-settings",encType:"application/json"});
   };
   useEffect(()=>{if(!settingsFetcher.data)return;setSettingsNotice(settingsFetcher.data.success?t("Automatic billing schedule saved."):settingsFetcher.data.error||t("Settings could not be saved."));if(settingsFetcher.data.success)revalidator.revalidate();},[settingsFetcher.data,revalidator]);
 
@@ -122,6 +123,7 @@ export default function BillingRunPage() {
         <div><label htmlFor="schedule-hour">{t("Generate at (Asia/Dhaka)")}</label><select id="schedule-hour" value={billingHour} onChange={event=>setBillingHour(Number(event.currentTarget.value))}>{Array.from({length:24},(_,i)=><option key={i} value={i}>{String(i).padStart(2,"0")}:00</option>)}</select></div>
         <div><label htmlFor="schedule-minute">{t("Minute")}</label><select id="schedule-minute" value={billingMinute} onChange={event=>setBillingMinute(Number(event.currentTarget.value))}>{Array.from({length:12},(_,i)=><option key={i*5} value={i*5}>{String(i*5).padStart(2,"0")}</option>)}</select></div>
         <div><label htmlFor="schedule-due-day">{t("Due day each month")}</label><select id="schedule-due-day" value={dueDay} onChange={event=>setDueDay(Number(event.currentTarget.value))}>{Array.from({length:28},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>
+        <div><label htmlFor="grace-days">Grace Period (0–90 days)</label><input id="grace-days" type="number" min={0} max={90} step={1} value={graceDays} onChange={event=>setGraceDays(Number(event.currentTarget.value))} required /></div>
         <div className="run-checks"><label><input type="checkbox" checked={notifySms} onChange={event=>setNotifySms(event.currentTarget.checked)}/> {t("Automatic SMS")}</label><label><input type="checkbox" checked={notifyEmail} onChange={event=>setNotifyEmail(event.currentTarget.checked)}/> {t("Automatic email")}</label></div>
         <button className="run-button" type="submit" disabled={settingsFetcher.state!=="idle"}>{settingsFetcher.state!=="idle"?t("Saving."):t("Save Schedule")}</button>
       </Form>
