@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 
 type View = "sessions" | "usage" | "flows" | "nat";
 const titles: Record<View, string> = {
   sessions: "PPPoE Session History", usage: "Client Usage History", flows: "Destination IP / Port Flow Logs", nat: "Public IP / NAT Mapping Logs"
 };
-const th: React.CSSProperties = { padding: "10px 9px", textAlign: "left", background: "#f1f5f9", color: "#334155", fontSize: 11, whiteSpace: "nowrap", borderBottom: "1px solid #e2e8f0" };
-const td: React.CSSProperties = { padding: "9px", fontSize: 12, borderBottom: "1px solid #edf1f5", whiteSpace: "nowrap", color: "#334155" };
+const th: CSSProperties = { padding: "10px 9px", textAlign: "left", background: "#f1f5f9", color: "#334155", fontSize: 11, whiteSpace: "nowrap", borderBottom: "1px solid #e2e8f0" };
+const td: CSSProperties = { padding: "9px", fontSize: 12, borderBottom: "1px solid #edf1f5", whiteSpace: "nowrap", color: "#334155" };
 function bytes(v: unknown) { const n = Number(v || 0); if (!Number.isFinite(n)) return "—"; const units = ["B", "KB", "MB", "GB", "TB"]; let x = n, i = 0; while (x >= 1024 && i < units.length - 1) { x /= 1024; i++; } return x.toFixed(i ? 2 : 0) + " " + units[i]; }
 function stamp(v: unknown) { if (!v) return "—"; const d = new Date(String(v)); return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }); }
 function cell(v: unknown) { return v == null || v === "" ? "—" : String(v); }
