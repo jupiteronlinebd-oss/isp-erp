@@ -107,7 +107,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
 const money=(v:unknown)=>"৳ "+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 const dashboardBn: Record<string,string> = {
-"Dashboard":"ড্যাশবোর্ড","Network Operations Center":"নেটওয়ার্ক অপারেশনস সেন্টার","DEVICE SETUP READY":"ডিভাইস সেটআপ প্রস্তুত",
+"Dashboard":"ড্যাশবোর্ড","Admin Dashboard":"অ্যাডমিন ড্যাশবোর্ড","Staff Dashboard":"স্টাফ ড্যাশবোর্ড","Branch Employee Dashboard":"ব্রাঞ্চ কর্মী ড্যাশবোর্ড","Client Dashboard":"ক্লায়েন্ট ড্যাশবোর্ড","Network Operations Center":"নেটওয়ার্ক অপারেশনস সেন্টার","DEVICE SETUP READY":"ডিভাইস সেটআপ প্রস্তুত",
 "OLT Monitoring":"OLT মনিটরিং","Core Router":"কোর রাউটার","Link Monitoring":"লিংক মনিটরিং","REGISTERED":"নিবন্ধিত","TRACKED":"ট্র্যাক করা",
 "Not configured":"কনফিগার করা হয়নি","Add OLT from Network configuration":"নেটওয়ার্ক কনফিগারেশন থেকে OLT যোগ করুন",
 "Add MikroTik from Network configuration":"নেটওয়ার্ক কনফিগারেশন থেকে MikroTik যোগ করুন",
