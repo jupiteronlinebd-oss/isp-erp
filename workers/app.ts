@@ -418,7 +418,7 @@ async function handleMikrotikInterfaceStatus(request:Request,env:Env):Promise<Re
    const password=await decryptRouterPassword(String(router.password_ciphertext),secret);
    await routerCommand(writer,reader,["/login","=name="+String(router.username),"=password="+password]);
    const rows=await routerCommand(writer,reader,["/interface/print"]);
-   const interfaces=rows.slice(0,64);
+   const interfaces=rows.slice(0,32);
    const result:any[]=[];
    for(const row of interfaces){
     const name=String(row.name||"").trim();if(!name)continue;
