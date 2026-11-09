@@ -236,6 +236,7 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
   const mikrotikRouterId=Number(body?.mikrotik_router_id||0)||null;
+  if(mikrotikRouterId===null&&!networkIsAdmin(session))return Response.json({success:false,error:"Only administrators may register an unlinked telemetry router. Link it to an ERP MikroTik inventory record first."},{status:403});
   let name=typeof body?.name==="string"?body.name.trim().slice(0,80):"";
   if(mikrotikRouterId!==null){
     if(!Number.isSafeInteger(mikrotikRouterId)||mikrotikRouterId<1)return Response.json({success:false,error:"Invalid MikroTik inventory router."},{status:400});
