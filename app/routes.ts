@@ -33,6 +33,7 @@ export default [
   route("api/reports", "routes/api.reports.tsx"),
   route("modules/reports", "routes/reports.tsx"),
   route("reports/btrc-dis", "routes/btrc-dis-report.tsx"),
+  route("reports/btrc-client-detail", "routes/btrc-client-detail.tsx"),
   route("jos-ai", "routes/jos-ai.tsx"),
   route("api/jos-ai", "routes/api.jos-ai.tsx"),
   route("jos-ai-logs", "routes/jos-ai-logs.tsx"),
