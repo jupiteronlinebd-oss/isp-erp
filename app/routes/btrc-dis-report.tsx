@@ -13,9 +13,10 @@ function validMonth(value: string) { return /^\\d{4}-(0[1-9]|1[0-2])$/.test(valu
 function snapshotRows(value: string, month: string): Row[] {
   const parsed = JSON.parse(value) as { rows?: Record<string, unknown>[] };
   const [year, monthNumber] = month.split("-");
+  const monthName = ["January","February","March","April","May","June","July","August","September","October","November","December"][Number(monthNumber)-1] || monthNumber;
   return (Array.isArray(parsed.rows) ? parsed.rows : []).map((r, index) => ({
     "Sl": index + 1,
-    "Month": monthNumber,
+    "Month": monthName,
     "Year": year,
     "Client's Username": String(r.client_username || ""),
     "Client Type": String(r.client_type || ""),
@@ -23,7 +24,7 @@ function snapshotRows(value: string, month: string): Row[] {
     "Client Address": String(r.client_address || ""),
     "Bandwidth Allocation (Mbps)": r.bandwidth_allocation_mbps == null ? "" : Number(r.bandwidth_allocation_mbps),
     "Allocated IP": String(r.allocated_ip || ""),
-    "Activation Date": String(r.activation_date || "").slice(0,10),
+    "Activation Date": (() => { const value=String(r.activation_date || "").slice(0,10); const match=/^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(value); return match ? `${match[3]}-${match[2]}-${match[1]}` : value; })(),
     "Selling Price BDT (Excluding VAT)": r.selling_price_bdt_excluding_vat == null ? "" : Number(r.selling_price_bdt_excluding_vat)
   }));
 }
