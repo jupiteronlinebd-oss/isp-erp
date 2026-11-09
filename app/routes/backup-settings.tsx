@@ -40,7 +40,7 @@ export default function BackupSettings(){
    <h2 style={{marginTop:0,fontSize:18}}>Email & retention</h2>
    <label style={{display:"grid",gap:5,fontSize:13}}>Backup notification email<input type="email" value={form.recipient_email||""} onChange={e=>update("recipient_email",e.target.value)} placeholder="your-email@example.com" disabled={!data.canManage} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}/></label>
    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:12,marginTop:14}}>{field("Daily retention (days)","retention_daily_days",7,365)}{field("Weekly retention (weeks)","retention_weekly_weeks",4,104)}{field("Monthly retention (months)","retention_monthly_months",6,120)}</div>
-   <p style={{fontSize:12,color:"#64748b"}}>Email notification is sent only after a backup has been verified successfully; failure alerts are recorded separately.</p>
+   <p style={{fontSize:12,color:"#64748b"}}>Email delivery and failure alerts will become active after the dedicated backup storage, encryption and verified backup runner are configured.</p>
    {data.canManage&&<button onClick={save} disabled={saving} style={{marginTop:16,padding:"10px 18px",border:0,borderRadius:8,background:"#12344a",color:"white",fontWeight:700,cursor:"pointer"}}>{saving?"Saving…":"Save backup settings"}</button>}
    {message&&<p role="status" style={{color:message.includes("saved")?"#15803d":"#b91c1c"}}>{message}</p>}
   </section>
