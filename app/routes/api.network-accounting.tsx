@@ -61,8 +61,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const search = q ? " AND (x.pppoe_username LIKE ? OR COALESCE(x.customer_code,c.client_code,'') LIKE ? OR COALESCE(x.remote_ip,'') LIKE ? OR COALESCE(c.name,'') LIKE ?)" : "";
     if (q) params.push(like, like, like, like);
     result = await env.DB.prepare(
-      "SELECT x.customer_id,COALESCE(x.customer_code,c.client_code) AS customer_code,x.pppoe_username,COALESCE(c.name,'Unmatched') AS customer_name,strftime('" + formats[period] + "',x.sampled_at) AS period,SUM(x.upload_bytes_delta) AS upload_bytes,SUM(x.download_bytes_delta) AS download_bytes,COUNT(*) AS sample_count,MIN(x.sampled_at) AS first_sample,MAX(x.sampled_at) AS last_sample " +
-      "FROM network_pppoe_usage_samples x LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" + routerClause + scopeClause + dateClause("x.sampled_at") + search +
+      "SELECT x.customer_id,COALESCE(x.customer_code,c.client_code) AS customer_code,x.pppoe_username,COALESCE(c.name,'Unmatched') AS customer_name,strftime('" + formats[period] + "',x.sampled_at) AS period,SUM(x.upload_bytes_delta) AS upload_bytes,SUM(x.download_bytes_delta) AS download_bytes,AVG(x.upload_bytes_delta*8.0/COALESCE(s.sampling_interval_seconds,60)) AS average_upload_bps,AVG(x.download_bytes_delta*8.0/COALESCE(s.sampling_interval_seconds,60)) AS average_download_bps,MAX(x.upload_bytes_delta*8.0/COALESCE(s.sampling_interval_seconds,60)) AS peak_upload_bps,MAX(x.download_bytes_delta*8.0/COALESCE(s.sampling_interval_seconds,60)) AS peak_download_bps,COUNT(*) AS sample_count,MIN(x.sampled_at) AS first_sample,MAX(x.sampled_at) AS last_sample " +
+      "FROM network_pppoe_usage_samples x LEFT JOIN customers c ON c.id=x.customer_id LEFT JOIN btrc_accounting_router_settings s ON s.router_id=x.router_id WHERE 1=1" + routerClause + scopeClause + dateClause("x.sampled_at") + search +
       " GROUP BY x.customer_id,x.pppoe_username,period ORDER BY period DESC LIMIT ? OFFSET ?"
     ).bind(...params, limit, offset).all();
   } else if (view === "flows") {
