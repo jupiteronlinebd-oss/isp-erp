@@ -218,13 +218,13 @@ async function handleNetworkIngestCredentials(request:Request,env:Env,session:St
     if(!Array.isArray(body.device_ids)||body.device_ids.length>500)return Response.json({success:false,error:"device_ids must be an array of at most 500 device IDs."},{status:400});
     deviceIds=[...new Set(body.device_ids.map(Number))];
     if(deviceIds.some(id=>!Number.isSafeInteger(id)||id<=0))return Response.json({success:false,error:"Invalid device_ids."},{status:400});
-    for(const id of deviceIds){const found=await env.DB.prepare("SELECT id FROM network_devices WHERE id=?").bind(id).first();if(!found)return Response.json({success:false,error:"One or more network devices were not found."},{status:404});}
+    for(const id of deviceIds){const found=await env.DB.prepare("SELECT id,device_type,branch_id,pop_id FROM network_devices WHERE id=?").bind(id).first<any>();if(!found)return Response.json({success:false,error:"One or more network devices were not found."},{status:404});const manageKey=found.device_type==="olt"?"network.olt.manage":"network.switch.manage";if(!hasPermission(session,manageKey)||!await networkBranchPopAllowed(env.DB,session,found.branch_id==null?null:Number(found.branch_id),found.pop_id==null?null:Number(found.pop_id)))return Response.json({success:false,error:"A mapped device is outside your category permission or Branch/POP scope."},{status:403});if(Number(found.branch_id||0)!==Number(router.branch_id||0)||(found.pop_id!=null&&router.pop_id!=null&&Number(found.pop_id)!==Number(router.pop_id)))return Response.json({success:false,error:"Mapped device must belong to the same Branch and compatible POP as the MikroTik router."},{status:400});}
   }
   const token=ingestHex(crypto.getRandomValues(new Uint8Array(32)));
   const tokenHash=await ingestTokenHash(token);
   await env.DB.prepare("INSERT INTO network_ingest_credentials (router_id,token_hash,created_by,created_at,updated_at) VALUES (?,?,?,datetime('now'),datetime('now')) ON CONFLICT(router_id) DO UPDATE SET token_hash=excluded.token_hash,created_by=excluded.created_by,updated_at=datetime('now')").bind(routerId,tokenHash,session.staffId).run();
   if(deviceIds!==null){
-    const statements=[env.DB.prepare("DELETE FROM network_ingest_device_map WHERE router_id=?").bind(routerId),...deviceIds.map(id=>env.DB.prepare("INSERT INTO network_ingest_device_map (router_id,device_id,created_by) VALUES (?,?,?)").bind(routerId,id,staffId))];
+    const statements=[env.DB.prepare("DELETE FROM network_ingest_device_map WHERE router_id=?").bind(routerId),...deviceIds.map(id=>env.DB.prepare("INSERT INTO network_ingest_device_map (router_id,device_id,created_by) VALUES (?,?,?)").bind(routerId,id,session.staffId))];
     await env.DB.batch(statements);
   }
   await env.DB.prepare("INSERT INTO system_logs (level,category,message,entity_type,entity_id,staff_id) VALUES ('warning','security','Network ingest token rotated','mikrotik_router',?,?)").bind(routerId,session.staffId).run();
