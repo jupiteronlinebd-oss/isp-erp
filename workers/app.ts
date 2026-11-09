@@ -403,6 +403,50 @@ async function handleMikrotikPppProfiles(request:Request,env:Env):Promise<Respon
  }
 }
 
+async function handleMikrotikInterfaceStatus(request:Request,env:Env):Promise<Response>{
+ if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405,headers:{"Cache-Control":"no-store"}});
+ const url=new URL(request.url),routerId=Number(url.searchParams.get("router_id")||0);
+ if(!Number.isSafeInteger(routerId)||routerId<1)return Response.json({success:false,error:"Select a valid MikroTik router."},{status:400});
+ const router=await env.DB.prepare("SELECT id,name,host,port,username,password_ciphertext,timeout_seconds FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
+ if(!router)return Response.json({success:false,error:"Active MikroTik router not found."},{status:404});
+ const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ const socket=connect({hostname:String(router.host),port:Number(router.port)},{secureTransport:"on",allowHalfOpen:false});
+ try{
+  const work=async()=>{
+   const reader=new RouterSentenceReader(socket.readable.getReader()),writer=socket.writable.getWriter();
+   const password=await decryptRouterPassword(String(router.password_ciphertext),secret);
+   await routerCommand(writer,reader,["/login","=name="+String(router.username),"=password="+password]);
+   const rows=await routerCommand(writer,reader,["/interface/print"]);
+   const interfaces=rows.slice(0,64);
+   const result:any[]=[];
+   for(const row of interfaces){
+    const name=String(row.name||"").trim();if(!name)continue;
+    const flags=String(row[".flags"]||"");
+    const disabled=flags.includes("X")||String(row.disabled||"").toLowerCase()==="true";
+    const running=!disabled&&(flags.includes("R")||String(row.running||"").toLowerCase()==="true");
+    let rx=0,tx=0,rxPackets=0,txPackets=0,trafficAvailable=false,trafficError:string|null=null;
+    if(running){
+     try{
+      const samples=await routerCommand(writer,reader,["/interface/monitor-traffic","=interface="+name,"=once="]);
+      const sample=samples[0]||{};
+      rx=Number(sample["rx-bits-per-second"]||0);tx=Number(sample["tx-bits-per-second"]||0);
+      rxPackets=Number(sample["rx-packets-per-second"]||0);txPackets=Number(sample["tx-packets-per-second"]||0);
+      trafficAvailable=[rx,tx,rxPackets,txPackets].every(Number.isFinite);
+     }catch{trafficError="Traffic sample unavailable";}
+    }
+    result.push({name,type:String(row.type||"unknown"),status:disabled?"disabled":running?"up":"down",disabled,running,mac_address:row["mac-address"]||null,mtu:row.mtu||null,rx_bps:trafficAvailable?rx:null,tx_bps:trafficAvailable?tx:null,rx_pps:trafficAvailable?rxPackets:null,tx_pps:trafficAvailable?txPackets:null,traffic_available:trafficAvailable,traffic_error:trafficError,last_link_up:row["last-link-up-time"]||null,last_link_down:row["last-link-down-time"]||null});
+   }
+   return result;
+  };
+  const interfaces=await Promise.race([work(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Interface polling timed out.")),Math.max(10,Math.min(30,Number(router.timeout_seconds)||15))*1000);})]);
+  return Response.json({success:true,router:{id:router.id,name:router.name},interfaces,polled_at:new Date().toISOString(),read_only:true},{headers:{"Cache-Control":"no-store"}});
+ }catch(error){
+  const message=error instanceof Error?error.message:"Interface polling failed.";
+  return Response.json({success:false,error:/timed out/i.test(message)?"Router interface polling timed out.":/login|password|permission|not permitted/i.test(message)?"Router API login or read permission failed.":"Unable to read router interfaces through API-SSL."},{status:502,headers:{"Cache-Control":"no-store"}});
+ }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
+}
+
 async function handleMikrotikRouters(request:Request,env:Env):Promise<Response>{
  const db=env.DB;
  if(request.method==="GET"){const rows=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id ORDER BY r.name").all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
