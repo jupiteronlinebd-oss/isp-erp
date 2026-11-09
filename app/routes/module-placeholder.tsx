@@ -1,4 +1,5 @@
 import { useUiLanguage } from "../lib/use-ui-language";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { useEffect, useState } from "react";
 import { useLoaderData, useParams } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
@@ -7,19 +8,23 @@ type RouterRow = { id: number; name: string; host: string; port: number; usernam
 type DeviceScope={branches:{id:number;name:string;branch_code:string}[];pops:{id:number;name:string;branch_id:number}[]};
 type InventoryDevice={id:number;device_type:string;name:string;vendor:string|null;model:string|null;management_host:string|null;management_port:number|null;serial_number:string|null;branch_name:string|null;pop_name:string|null;status:string};
 
-export async function loader({ context, params }: LoaderFunctionArgs) {
- const db=(context.cloudflare.env as Env).DB;
+export async function loader({ context, params, request }: LoaderFunctionArgs) {
+ const env=context.cloudflare.env as AuthEnv,db=env.DB;
+ const session=await getStaffSession(env,request);
+ if(!session)throw new Response("Unauthorized",{status:401});
+ const isAdmin=session.role==="admin"||session.role==="super_admin";
  if(params.module==="mikrotik"||params.module==="olts"){
   const [branches,pops]=await Promise.all([
-   db.prepare("SELECT id,name,branch_code FROM branches WHERE status='active' ORDER BY name").all(),
-   db.prepare("SELECT id,name,branch_id FROM pops WHERE status='active' AND branch_id IS NOT NULL ORDER BY name").all()
+   db.prepare("SELECT id,name,branch_code FROM branches b WHERE status='active' AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=b.id)) ORDER BY name").bind(isAdmin?1:0,session.staffId).all(),
+   db.prepare("SELECT id,name,branch_id FROM pops p WHERE status='active' AND branch_id IS NOT NULL AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id))) ORDER BY name").bind(isAdmin?1:0,session.staffId).all()
   ]);
   if(params.module==="mikrotik"){
-   try{const result=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id ORDER BY r.name").all<RouterRow>();return {routers:result.results||[],routerLoadError:false,branches:branches.results||[],pops:pops.results||[]};}
-   catch{return {routers:[] as RouterRow[],routerLoadError:true,branches:branches.results||[],pops:pops.results||[]};}
+   try{const result=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name").bind(isAdmin?1:0,session.staffId).all<RouterRow>();return {routers:result.results||[],routerLoadError:false,branches:branches.results||[],pops:pops.results||[],canManage:isAdmin||hasPermission(session,"network.mikrotik.manage")};}
+   catch{return {routers:[] as RouterRow[],routerLoadError:true,branches:branches.results||[],pops:pops.results||[],canManage:isAdmin||hasPermission(session,"network.mikrotik.manage")};}
   }
-  const result=await db.prepare("SELECT d.id,d.device_type,d.name,d.vendor,d.model,d.management_host,d.management_port,d.serial_number,d.status,b.name AS branch_name,p.name AS pop_name FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id ORDER BY d.device_type,d.name").all<InventoryDevice>();
-  return {devices:result.results||[],branches:branches.results||[],pops:pops.results||[]};
+  const result=await db.prepare("SELECT d.id,d.device_type,d.name,d.vendor,d.model,d.management_host,d.management_port,d.branch_id,d.pop_id,d.serial_number,d.status,b.name AS branch_name,p.name AS pop_name FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id))) ORDER BY d.device_type,d.name").bind(isAdmin?1:0,session.staffId).all<InventoryDevice>();
+  const allowedTypes=["olt","switch"].filter(type=>isAdmin||hasPermission(session,type==="olt"?"network.olt.view":"network.switch.view"));
+  return {devices:(result.results||[]).filter(d=>allowedTypes.includes(d.device_type)),branches:branches.results||[],pops:pops.results||[],allowedTypes,manageTypes:["olt","switch"].filter(type=>isAdmin||hasPermission(session,type==="olt"?"network.olt.manage":"network.switch.manage"))};
  }
  return {routers:[] as RouterRow[]};
 }
@@ -63,7 +68,7 @@ const modules:Record<string,{title:string;description:string;status:string}>={
  release:{title:"Release Notes",description:"Application version and release history.",status:"Release history is planned"},
 };
 
-function MikroTikPage({ routers, routerLoadError, branches, pops }: { routers: RouterRow[]; routerLoadError: boolean; branches:any[]; pops:any[] }) {
+function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: { routers: RouterRow[]; routerLoadError: boolean; branches:any[]; pops:any[]; canManage:boolean }) {
   const { t } = useUiLanguage();
   const [savedRouters, setSavedRouters] = useState(routers);
   const [pending, setPending] = useState(false);
@@ -117,7 +122,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops }: { routers: R
       <div style={{fontSize:12,color:"#718096"}}>{t("MikroTik Server / RouterOS API")}</div>
       <h1 style={{fontSize:24,margin:"7px 0 6px",color:"#18364d"}}>{t("MikroTik Server")}</h1>
       <p style={{fontSize:14,color:"#64748b",margin:"0 0 16px"}}>{t("RouterOS API v3 over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save.")}</p>
-      <form method="post" action="/api/mikrotik/routers" onSubmit={saveRouter} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
+      {canManage&&<form method="post" action="/api/mikrotik/routers" onSubmit={saveRouter} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
         <input type="hidden" name="op" value="save-test"/>
         <label style={label}>{t("Server name")}<input style={input} name="name" placeholder="e.g. Main POP" required maxLength={80}/></label>\n        <label style={label}>Branch<select style={input} name="branch_id"><option value="">Unassigned / Main Settings</option>{branches.map((b:any)=><option key={b.id} value={b.id}>{b.branch_code} — {b.name}</option>)}</select></label>\n        <label style={label}>POP<select style={input} name="pop_id"><option value="">Whole Branch</option>{pops.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         <label style={label}>{t("Public IP / DNS")}<input style={input} name="host" placeholder="router.example.com" required maxLength={253}/></label>
@@ -129,7 +134,8 @@ function MikroTikPage({ routers, routerLoadError, branches, pops }: { routers: R
           <button style={button} type="submit" disabled={pending}>{pending?"Testing…":"Test & Save Router"}</button>
           <span style={{fontSize:13,color:result?.success?"#087443":result?.error?"#a33b35":"#68778a"}}>{result?.success?result.message:result?.error||"Saving runs a read-only /system/resource/print check first."}</span>
         </div>
-      </form>
+      </form>}
+      {!canManage&&<p style={{fontSize:13,color:"#64748b"}}>You have read-only access to MikroTik routers in your assigned Branch/POP scope.</p>}
     </section>
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20}}>
       <h2 style={{fontSize:18,margin:"0 0 6px",color:"#18364d"}}>{t("Saved Routers")}</h2>
@@ -140,7 +146,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops }: { routers: R
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.host}:{router.port}<div style={{fontSize:11,color:"#6b7786"}}>API {router.protocol_version} · timeout {router.timeout_seconds}s</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.routeros_version||"—"}<div style={{fontSize:11,color:"#6b7786"}}>{router.board_name||""}</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1",color:router.last_test_status==="connected"?"#087443":"#9a6700"}}>{router.last_test_status==="connected"?"Connected":router.last_test_status}<div style={{fontSize:11,color:"#6b7786"}}>{router.last_test_at||""}</div></td>
-        <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><form method="post" action="/api/mikrotik/routers" onSubmit={removeRouter}><input type="hidden" name="op" value="delete"/><input type="hidden" name="id" value={router.id}/><button type="submit" style={{...button,background:"#b42318",padding:"7px 10px"}} disabled={pending}>{t("Remove")}</button></form></td>
+        <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{canManage?<form method="post" action="/api/mikrotik/routers" onSubmit={removeRouter}><input type="hidden" name="op" value="delete"/><input type="hidden" name="id" value={router.id}/><button type="submit" style={{...button,background:"#b42318",padding:"7px 10px"}} disabled={pending}>{t("Remove")}</button></form>:<span style={{color:"#64748b"}}>View only</span>}</td>
       </tr>)}</tbody></table></div>}
     </section>
     <section style={{background:"#eff8ff",border:"1px solid #bae6fd",borderRadius:12,padding:18}}>
@@ -230,7 +236,7 @@ function StaffHrmPage(){
 }
 
 
-function NetworkDeviceInventory({devices,branches,pops}:{devices:InventoryDevice[];branches:any[];pops:any[]}){
+function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes}:{devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[]}){
  const [rows,setRows]=useState(devices),[pending,setPending]=useState(false),[message,setMessage]=useState("");
  const input:React.CSSProperties={width:"100%",minWidth:0,height:40,border:"1px solid #d5dee8",borderRadius:8,padding:"0 10px"};
  const reload=async()=>{const r=await fetch("/api/network/devices",{credentials:"same-origin"}),j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Could not reload inventory");setRows(j.data||[]);};
@@ -239,9 +245,9 @@ function NetworkDeviceInventory({devices,branches,pops}:{devices:InventoryDevice
  return <main style={{maxWidth:1100,display:"grid",gap:16}}>
  <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / Network</div><h1 style={{fontSize:25,color:"#18364d",margin:"6px 0"}}>OLT & Switch Inventory</h1><p style={{color:"#64748b",fontSize:13}}>Register physical devices and assign each device to its Branch and POP. Live monitoring is kept separate until a vendor connector is configured.</p></header>
  <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>Add Network Device</h2>
- <form onSubmit={save} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:10}}>
+ {manageTypes.length>0&&<form onSubmit={save} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:10}}>
  <input type="hidden" name="op" value="save"/>
- <label style={{display:"grid",gap:5,fontSize:12}}>Device Type<select name="device_type" required style={input}><option value="olt">OLT</option><option value="switch">Switch</option></select></label>
+ <label style={{display:"grid",gap:5,fontSize:12}}>Device Type<select name="device_type" required style={input}>{manageTypes.map(type=><option key={type} value={type}>{type.toUpperCase()}</option>)}</select></label>
  <label style={{display:"grid",gap:5,fontSize:12}}>Device Name<input name="name" required maxLength={100} style={input} placeholder="e.g. Main POP OLT"/></label>
  <label style={{display:"grid",gap:5,fontSize:12}}>Vendor<input name="vendor" style={input} placeholder="ZTE / Huawei / VSOL / Cisco"/></label>
  <label style={{display:"grid",gap:5,fontSize:12}}>Model<input name="model" style={input}/></label>
@@ -252,8 +258,8 @@ function NetworkDeviceInventory({devices,branches,pops}:{devices:InventoryDevice
  <label style={{display:"grid",gap:5,fontSize:12}}>POP<select name="pop_id" style={input}><option value="">Whole Branch / Unassigned</option>{pops.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
  <label style={{display:"grid",gap:5,fontSize:12}}>Notes<input name="notes" maxLength={500} style={input}/></label>
  <div style={{display:"flex",alignItems:"end",gap:10}}><button disabled={pending} style={{height:40,padding:"0 18px",border:0,borderRadius:8,background:"#1e415c",color:"#fff",fontWeight:700}}>{pending?"Saving…":"Save Device"}</button><span style={{fontSize:12,color:"#64748b"}}>{message}</span></div>
- </form></section>
- <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>Registered Devices ({rows.length})</h2><div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Type","Device","Vendor / Model","Management","Branch / POP","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{x}</th>)}</tr></thead><tbody>{rows.map(d=><tr key={d.id}><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.device_type.toUpperCase()}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><b>{d.name}</b><div style={{fontSize:11,color:"#64748b"}}>{d.serial_number||"No serial"}</div></td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{[d.vendor,d.model].filter(Boolean).join(" / ")||"—"}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.management_host||"—"}{d.management_port?":"+d.management_port:""}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.branch_name||"Main / Unassigned"}{d.pop_name?" · "+d.pop_name:""}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><button disabled={pending} onClick={()=>remove(d.id)} style={{border:0,borderRadius:6,padding:"7px 10px",background:"#b42318",color:"#fff"}}>Remove</button></td></tr>)}{!rows.length&&<tr><td colSpan={6} style={{padding:16,color:"#64748b"}}>No OLT or Switch registered yet.</td></tr>}</tbody></table></div></section></main>;
+ </form>}{manageTypes.length===0&&<p style={{padding:18,color:"#64748b"}}>You have read-only access to the device categories assigned to your Branch/POP scope.</p>}</section>
+ <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>Registered Devices ({rows.length})</h2><div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Type","Device","Vendor / Model","Management","Branch / POP","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{x}</th>)}</tr></thead><tbody>{rows.map(d=><tr key={d.id}><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.device_type.toUpperCase()}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><b>{d.name}</b><div style={{fontSize:11,color:"#64748b"}}>{d.serial_number||"No serial"}</div></td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{[d.vendor,d.model].filter(Boolean).join(" / ")||"—"}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.management_host||"—"}{d.management_port?":"+d.management_port:""}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.branch_name||"Main / Unassigned"}{d.pop_name?" · "+d.pop_name:""}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{manageTypes.includes(d.device_type)?<button disabled={pending} onClick={()=>remove(d.id)} style={{border:0,borderRadius:6,padding:"7px 10px",background:"#b42318",color:"#fff"}}>Remove</button>:<span style={{color:"#64748b"}}>View only</span>}</td></tr>)}{!rows.length&&<tr><td colSpan={6} style={{padding:16,color:"#64748b"}}>No OLT or Switch registered yet.</td></tr>}</tbody></table></div></section></main>;
 }
 
 export default function ModulePlaceholder() {
@@ -262,8 +268,8 @@ export default function ModulePlaceholder() {
   const data = useLoaderData<typeof loader>();
   if (module === "settings") return <AdminSecuritySettings/>;
   if (module === "staff" || module === "hr-payroll") return <StaffHrmPage/>;
-  if (module === "mikrotik") { const moduleData = data as { routers: RouterRow[]; routerLoadError?: boolean; branches:any[]; pops:any[] }; return <MikroTikPage routers={moduleData.routers || []} routerLoadError={Boolean(moduleData.routerLoadError)} branches={moduleData.branches||[]} pops={moduleData.pops||[]}/>; }
-  if (module === "olts") { const moduleData=data as {devices:InventoryDevice[];branches:any[];pops:any[]}; return <NetworkDeviceInventory devices={moduleData.devices||[]} branches={moduleData.branches||[]} pops={moduleData.pops||[]}/>; }
+  if (module === "mikrotik") { const moduleData = data as { routers: RouterRow[]; routerLoadError?: boolean; branches:any[]; pops:any[]; canManage:boolean }; return <MikroTikPage routers={moduleData.routers || []} routerLoadError={Boolean(moduleData.routerLoadError)} branches={moduleData.branches||[]} pops={moduleData.pops||[]} canManage={Boolean(moduleData.canManage)}/>; }
+  if (module === "olts") { const moduleData=data as {devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[]}; return <NetworkDeviceInventory devices={moduleData.devices||[]} branches={moduleData.branches||[]} pops={moduleData.pops||[]} allowedTypes={moduleData.allowedTypes||[]} manageTypes={moduleData.manageTypes||[]}/>; }
   const item = modules[module] || { title:"Module",description:"ERP module",status:"Not configured" };
   return <div style={{background:"#fff",border:"1px solid #e5eaf2",borderRadius:14,padding:24,maxWidth:760}}><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / Module</div><h1 style={{fontSize:25,margin:"8px 0"}}>{item.title}</h1><p style={{color:"#64748b"}}>{item.description}</p><div style={{padding:14,background:"#f6f8fc",borderRadius:10,color:"#475569",fontSize:13}}>{item.status}</div><p style={{fontSize:12,color:"#8792a6"}}>এই মেনুটি Navigation-এ রাখা হয়েছে; সংশ্লিষ্ট কার্যকরী পেজ ও API আলাদাভাবে audit ও implement না করা পর্যন্ত কোনো পরিবর্তন বা live action চালু করা হচ্ছে না।</p></div>;
 }
