@@ -13,7 +13,9 @@ const DIS_HEADERS = [
 ] as const;
 
 function bdMonthWindow(month: string) {
-  if (!/^\\d{4}-\\d{2}$/.test(month)) throw new Error("Invalid BTRC report month.");
+  if (!/^\d{4}-\d{2}$/.test(month)) throw new Error("Invalid BTRC report month.");
+  const monthNumber = Number(month.slice(5, 7));
+  if (monthNumber < 1 || monthNumber > 12) throw new Error("Invalid BTRC report month.");
   const [year, mon] = month.split("-").map(Number);
   const start = new Date(Date.UTC(year, mon - 1, 1) - 6 * 60 * 60 * 1000);
   const end = new Date(Date.UTC(year, mon, 1) - 6 * 60 * 60 * 1000);
