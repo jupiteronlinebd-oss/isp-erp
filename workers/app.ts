@@ -577,6 +577,8 @@ function securityHeaders(response: Response): Response {
 
 function requiredPermission(path: string, method: string): string | null {
   if (path === "/" || path === "/api/dashboard") return "dashboard.view";
+  if (path === "/reports/btrc-dis") return "btrc.dis.view";
+  if (path === "/network/accounting" || path === "/api/network-accounting") return "btrc.accounting.view";
   if (path === "/staff-permissions") return "roles.manage";
   if (path === "/api/hrm/devices" || path === "/api/hrm/adapters") return method === "GET" || method === "HEAD" ? "hrm.devices.view" : "hrm.devices.manage";
   if (path === "/api/hrm/payroll") return method === "GET" || method === "HEAD" ? "hrm.payroll.view" : "hrm.payroll.generate";
