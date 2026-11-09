@@ -32,9 +32,16 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const base: (string | number)[] = [];
   if (routerId) base.push(routerId);
   if (!isAdmin) base.push(session.staffId);
+  // Date-only filters are Bangladesh calendar dates; convert local day bounds to UTC.
+  const dateBound = (value: string, endOfDay: boolean) => {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      return new Date(value + (endOfDay ? "T23:59:59.999+06:00" : "T00:00:00+06:00")).toISOString();
+    }
+    return new Date(value).toISOString();
+  };
   const addDates = (params: (string | number)[]) => {
-    if (from) params.push(new Date(from).toISOString());
-    if (to) params.push(new Date(to).toISOString());
+    if (from) params.push(dateBound(from, false));
+    if (to) params.push(dateBound(to, true));
   };
   const like = "%" + q + "%";
   let result: any;
@@ -61,7 +68,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const search = q ? " AND (x.pppoe_username LIKE ? OR COALESCE(x.customer_code,c.client_code,'') LIKE ? OR COALESCE(x.remote_ip,'') LIKE ? OR COALESCE(c.name,'') LIKE ?)" : "";
     if (q) params.push(like, like, like, like);
     result = await env.DB.prepare(
-      "SELECT x.router_id,r.name AS router_name,x.customer_id,COALESCE(x.customer_code,c.client_code) AS customer_code,x.pppoe_username,COALESCE(c.name,'Unmatched') AS customer_name,strftime('" + formats[period] + "',x.sampled_at) AS period,SUM(x.upload_bytes_delta) AS upload_bytes,SUM(x.download_bytes_delta) AS download_bytes,AVG(x.upload_bytes_delta*8.0/COALESCE(s.sampling_interval_seconds,60)) AS average_upload_bps,AVG(x.download_bytes_delta*8.0/COALESCE(s.sampling_interval_seconds,60)) AS average_download_bps,MAX(x.upload_bytes_delta*8.0/COALESCE(s.sampling_interval_seconds,60)) AS peak_upload_bps,MAX(x.download_bytes_delta*8.0/COALESCE(s.sampling_interval_seconds,60)) AS peak_download_bps,COUNT(*) AS sample_count,MIN(x.sampled_at) AS first_sample,MAX(x.sampled_at) AS last_sample " +
+      "SELECT x.router_id,r.name AS router_name,x.customer_id,COALESCE(x.customer_code,c.client_code) AS customer_code,x.pppoe_username,COALESCE(c.name,'Unmatched') AS customer_name,strftime('" + formats[period] + "',datetime(x.sampled_at,'+6 hours')) AS period,SUM(x.upload_bytes_delta) AS upload_bytes,SUM(x.download_bytes_delta) AS download_bytes,AVG(x.upload_bytes_delta*8.0/COALESCE(s.sampling_interval_seconds,60)) AS average_upload_bps,AVG(x.download_bytes_delta*8.0/COALESCE(s.sampling_interval_seconds,60)) AS average_download_bps,MAX(x.upload_bytes_delta*8.0/COALESCE(s.sampling_interval_seconds,60)) AS peak_upload_bps,MAX(x.download_bytes_delta*8.0/COALESCE(s.sampling_interval_seconds,60)) AS peak_download_bps,COUNT(*) AS sample_count,MIN(x.sampled_at) AS first_sample,MAX(x.sampled_at) AS last_sample " +
       "FROM network_pppoe_usage_samples x JOIN network_ingest_routers r ON r.id=x.router_id LEFT JOIN customers c ON c.id=x.customer_id LEFT JOIN btrc_accounting_router_settings s ON s.router_id=x.router_id WHERE 1=1" + routerClause + scopeClause + dateClause("x.sampled_at") + search +
       " GROUP BY x.router_id,x.customer_id,x.pppoe_username,period ORDER BY period DESC LIMIT ? OFFSET ?"
     ).bind(...params, limit, offset).all();
