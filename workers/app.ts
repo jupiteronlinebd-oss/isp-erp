@@ -656,6 +656,7 @@ function securityHeaders(response: Response): Response {
 }
 
 function requiredPermission(path: string, method: string): string | null {
+  if (path === "/backup-settings" || path === "/api/backup-settings") return method === "GET" || method === "HEAD" ? "backup.view" : "backup.manage";
   if (path === "/" || path === "/api/dashboard") return "dashboard.view";
   if (path === "/reports/btrc-dis") return "btrc.dis.view";
   if (path === "/network/accounting" || path === "/api/network-accounting") return "btrc.accounting.view";
