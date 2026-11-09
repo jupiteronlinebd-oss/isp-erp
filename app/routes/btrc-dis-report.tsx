@@ -11,10 +11,13 @@ function csvCell(value: unknown) {
 }
 function validMonth(value: string) { return /^\d{4}-(0[1-9]|1[0-2])$/.test(value); }
 function snapshotRows(value: string, month: string): Row[] {
-  const parsed = JSON.parse(value) as { rows?: Record<string, unknown>[] };
+  const parsed: unknown = JSON.parse(value);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid snapshot format");
+  const data = parsed as { rows?: unknown };
+  if (!Array.isArray(data.rows) || !data.rows.every(row => row && typeof row === "object" && !Array.isArray(row))) throw new Error("Invalid snapshot rows");
   const [year, monthNumber] = month.split("-");
   const monthName = ["January","February","March","April","May","June","July","August","September","October","November","December"][Number(monthNumber)-1] || monthNumber;
-  return (Array.isArray(parsed.rows) ? parsed.rows : []).map((r, index) => ({
+  return (data.rows as Record<string, unknown>[]).map((r, index) => ({
     "Sl": index + 1,
     "Month": monthName,
     "Year": year,
@@ -42,7 +45,9 @@ export async function loader({request,context}:LoaderFunctionArgs) {
     if(!month) throw new Response("Select a saved monthly report before downloading CSV.",{status:400});
     const snapshot=await env.DB.prepare("SELECT report_json FROM btrc_dis_monthly_reports WHERE report_month=?").bind(month).first<{report_json:string}>();
     if(!snapshot) throw new Response("Monthly BTRC report not found.",{status:404});
-    const rows=snapshotRows(snapshot.report_json,month);
+    let rows:Row[];
+    try { rows=snapshotRows(snapshot.report_json,month); }
+    catch { throw new Response("Saved BTRC report data is invalid.",{status:500}); }
     const csv=[HEADERS.map(csvCell).join(","),...rows.map(row=>HEADERS.map(h=>csvCell(row[h])).join(","))].join("\r\n");
     return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-DIS-'+month+'.csv"',"Cache-Control":"no-store"}});
   }
