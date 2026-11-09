@@ -21,7 +21,7 @@ The user already supplied live read-only output from JOS-R5:
 - Leaves flow, NAT and DNS activity disabled.
 - Does not edit the existing heartbeat, scheduler, aggregate sampler, firewall, NAT, PPPoE profiles, or Proxmox VM.
 
-The first observed `started_at` is the time accounting is enabled, not a reconstruction of the session's original start time. Usage totals are cumulative counters at each sample; the receiver calculates deltas per router/session. The first sample establishes a baseline and is not a measured interval. Report resolution is limited to the configured sampling interval.
+The first observed `started_at` is the time accounting is enabled, not a reconstruction of the session's original start time. `duration_seconds` is currently sent as 0; it is not a measured session duration. Usage totals are cumulative counters at each sample; the receiver calculates deltas per router/session. The first sample establishes a baseline and is not a measured interval. Report resolution is limited to the configured sampling interval.
 
 ## Required one-time setup
 
