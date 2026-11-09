@@ -251,21 +251,20 @@ const [data, setData] = useState<Payload | null>(null);
       ':local ifRunning [/interface get $iface running]',
       ':local ifState "down"',
       ':if ($ifRunning = true) do={ :set ifState "up" }',
-      ':local ifPayload ("{\\"event_id\\":\\"if-" . $eventBase . "-" . $ifIndex . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $ifName . "\\",\\"link_type\\":\\"interface\\",\\"status\\":\\"" . $ifState . "\\"}")',
+      ':local ifPayload ("{\\\"event_id\\\":\\\"if-" . $eventBase . "-" . $ifIndex . "\\\",\\\"event_type\\\":\\\"link_status\\\",\\\"timestamp\\\":\\\"" . $stamp . "\\\",\\\"interface_name\\\":\\\"" . $ifName . "\\\",\\\"link_type\\\":\\\"interface\\\",\\\"status\\\":\\\"" . $ifState . "\\\"}")',
       '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$ifPayload check-certificate=yes output=none',
-      '}',
-      '}'
-    );
-    // RouterOS v7: send router-wide aggregate RX/TX with the same authenticated telemetry token.
-    // This supplements heartbeat and is intentionally not presented as per-subscriber usage.
-    lines.push(
+      // Collect a distinct traffic sample for this exact interface.
       ':global jupiterTrafficRx 0',
       ':global jupiterTrafficTx 0',
-      '/interface monitor-traffic aggregate once do={ :global jupiterTrafficRx; :global jupiterTrafficTx; :set jupiterTrafficRx $"received-bits-per-second"; :set jupiterTrafficTx $"sent-bits-per-second" }',
-      ':local trafficRx [:tonum $jupiterTrafficRx]',
-      ':local trafficTx [:tonum $jupiterTrafficTx]',
-      ':local trafficEvent ("{\\"event_id\\":\\"traffic-" . $eventBase . "\\",\\"event_type\\":\\"traffic_sample\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"aggregate\\",\\"rx_bps\\":" . $trafficRx . ",\\"tx_bps\\":" . $trafficTx . "}")',
-      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$trafficEvent check-certificate=yes output=none'
+      ':local trafficRx 0',
+      ':local trafficTx 0',
+      '/interface monitor-traffic $ifName once do={ :global jupiterTrafficRx; :global jupiterTrafficTx; :set jupiterTrafficRx $"rx-bits-per-second"; :set jupiterTrafficTx $"tx-bits-per-second" }',
+      ':set trafficRx [:tonum $jupiterTrafficRx]',
+      ':set trafficTx [:tonum $jupiterTrafficTx]',
+      ':local trafficEvent ("{\\\"event_id\\\":\\\"traffic-" . $eventBase . "-" . $ifIndex . "\\\",\\\"event_type\\\":\\\"traffic_sample\\\",\\\"timestamp\\\":\\\"" . $stamp . "\\\",\\\"interface_name\\\":\\\"" . $ifName . "\\\",\\\"rx_bps\\\":" . $trafficRx . ",\\\"tx_bps\\\":" . $trafficTx . "}")',
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$trafficEvent check-certificate=yes output=none',
+      '}',
+      '}'
     );
     return lines.join("\n");
   })() : "";
