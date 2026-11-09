@@ -818,7 +818,7 @@ export default {
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (event.cron === "0 2 * * *") {
-      await Promise.all([runAutoCleanup(env.DB), runAutoSuspend(env.DB), runThreeYearRetentionCleanup(env.DB)]);
+      await Promise.all([runAutoCleanup(env.DB), runAutoSuspend(env.DB), runFiveYearRetentionCleanup(env.DB)]);
       try {
         await runMonthlyBtrcDisSchedule(env.DB, new Date(event.scheduledTime));
       } catch (error) {
