@@ -47,7 +47,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const amount = Number(input.amount);
   const packageId = input.package_id == null || input.package_id === "" ? null : Number(input.package_id);
   const dueDate = typeof input.due_date === "string" ? input.due_date.trim() : "";
-  const notes = typeof input.notes === "string" ? input.notes.trim().slice(0, 1000) : null;
+  const userNotes = typeof input.notes === "string" ? input.notes.trim().slice(0, 950) : "";
+  // Explicitly classify one-off invoices so they never consume a recurring billing period.
+  const notes = "Manual invoice |" + (userNotes ? " " + userNotes : "");
 
   if (!Number.isSafeInteger(customerId) || customerId <= 0) {
     return Response.json({ success: false, message: "Valid customer is required" }, { status: 400 });
