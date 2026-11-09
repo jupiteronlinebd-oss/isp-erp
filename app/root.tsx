@@ -62,6 +62,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 const navGroups = [
   { title: "MAIN MENU", items: [
     { to: "/", label: "Dashboard", icon: "⌂", end: true },
+    { to: "/modules/vas", label: "VAS", icon: "✦" },
     { to: "/customers", label: "Clients", icon: "♙", children: [
       { to: "/customers/requests", label: "New Request" },
       { to: "/customers/new", label: "Add New Client" },
@@ -232,11 +233,11 @@ export default function App() {
               ) : (
                 item.to === "/" ? (
                 <a key={item.to} href="/" className={location.pathname === "/" ? "active" : ""} aria-current={location.pathname === "/" ? "page" : undefined}>
-                  <span className="j-nav-icon">{item.icon}</span>{item.label}
+                  <span className="j-nav-icon">{item.icon}</span>{t(item.label)}
                 </a>
               ) : (
                 <NavLink key={item.to} to={item.to} end={item.end}>
-                  <span className="j-nav-icon">{item.icon}</span>{item.label}
+                  <span className="j-nav-icon">{item.icon}</span>{t(item.label)}
                 </NavLink>
               )
               ))}

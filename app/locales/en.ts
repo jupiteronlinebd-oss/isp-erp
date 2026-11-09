@@ -4,6 +4,7 @@ export const en = {
   "nav.clients_billing": "Client & Billing",
   "nav.clients": "Clients",
   "nav.billing": "Billing",
+  "nav.vas": "VAS",
   "nav.new_request": "New Request",
   "nav.add_client": "Add New Client",
   "nav.client_list": "Client List",
