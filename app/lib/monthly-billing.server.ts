@@ -29,7 +29,7 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
           SELECT 1 FROM invoices existing
           WHERE existing.customer_id = c.id
             AND (existing.billing_period = cycle.period
-              OR (existing.billing_period IS NULL AND substr(existing.issue_date, 1, 7) = cycle.period))
+              OR (existing.billing_period IS NULL AND substr(existing.issue_date, 1, 7) = cycle.period AND coalesce(existing.notes,'') NOT LIKE 'Manual invoice |%'))
         )
     `).bind(input.period, issueDate, input.dueDate, runId),
     db.prepare(`
