@@ -6,10 +6,10 @@ const HEADERS = ["Sl","Month","Year","Client's Username","Client Type","Client M
 type Row = Record<(typeof HEADERS)[number], string | number>;
 function csvCell(value: unknown) {
   let text = String(value ?? "");
-  if (/^[\\s]*[=+@-]/.test(text)) text = "'" + text;
+  if (/^[\s]*[=+@-]/.test(text)) text = "'" + text;
   return '"' + text.replaceAll('"','""') + '"';
 }
-function validMonth(value: string) { return /^\\d{4}-(0[1-9]|1[0-2])$/.test(value); }
+function validMonth(value: string) { return /^\d{4}-(0[1-9]|1[0-2])$/.test(value); }
 function snapshotRows(value: string, month: string): Row[] {
   const parsed = JSON.parse(value) as { rows?: Record<string, unknown>[] };
   const [year, monthNumber] = month.split("-");
@@ -24,7 +24,7 @@ function snapshotRows(value: string, month: string): Row[] {
     "Client Address": String(r.client_address || ""),
     "Bandwidth Allocation (Mbps)": r.bandwidth_allocation_mbps == null ? "" : Number(r.bandwidth_allocation_mbps),
     "Allocated IP": String(r.allocated_ip || ""),
-    "Activation Date": (() => { const value=String(r.activation_date || "").slice(0,10); const match=/^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(value); return match ? `${match[3]}-${match[2]}-${match[1]}` : value; })(),
+    "Activation Date": (() => { const value=String(r.activation_date || "").slice(0,10); const match=/^(\d{4})-(\d{2})-(\d{2})$/.exec(value); return match ? `${match[3]}-${match[2]}-${match[1]}` : value; })(),
     "Selling Price BDT (Excluding VAT)": r.selling_price_bdt_excluding_vat == null ? "" : Number(r.selling_price_bdt_excluding_vat)
   }));
 }
@@ -43,8 +43,8 @@ export async function loader({request,context}:LoaderFunctionArgs) {
     const snapshot=await env.DB.prepare("SELECT report_json FROM btrc_dis_monthly_reports WHERE report_month=?").bind(month).first<{report_json:string}>();
     if(!snapshot) throw new Response("Monthly BTRC report not found.",{status:404});
     const rows=snapshotRows(snapshot.report_json,month);
-    const csv=[HEADERS.map(csvCell).join(","),...rows.map(row=>HEADERS.map(h=>csvCell(row[h])).join(","))].join("\\r\\n");
-    return new Response("\\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-DIS-'+month+'.csv"',"Cache-Control":"no-store"}});
+    const csv=[HEADERS.map(csvCell).join(","),...rows.map(row=>HEADERS.map(h=>csvCell(row[h])).join(","))].join("\r\n");
+    return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-DIS-'+month+'.csv"',"Cache-Control":"no-store"}});
   }
   let rows:Row[]=[];
   let generatedAt:string|null=null;
