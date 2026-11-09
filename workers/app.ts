@@ -441,7 +441,8 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
  const priorEvent=await env.DB.prepare("SELECT event_type,processing_status,lease_until FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<{event_type:string;processing_status:string;lease_until:number|null}>();
  if(priorEvent){if(priorEvent.event_type!==type)return Response.json({success:false,error:"Event ID conflicts with an existing event."},{status:409,headers});if(priorEvent.processing_status==="processed")return Response.json({success:true,duplicate:true,accepted:0},{headers});if(priorEvent.processing_status==="processing"&&Number(priorEvent.lease_until||0)>=Math.floor(Date.now()/1000))return Response.json({success:false,error:"Event is being processed; retry later."},{status:409,headers});}
  const records=type==="pppoe_session"?[body]:body?.records;
- if(!Array.isArray(records)||records.length<1||records.length>(type==="pppoe_session"?1:50))return Response.json({success:false,error:"Provide 1–50 bounded records."},{status:400,headers});
+ const maxRecords=type==="pppoe_session"?1:type==="pppoe_usage_sample"?40:50;
+ if(!Array.isArray(records)||records.length<1||records.length>maxRecords)return Response.json({success:false,error:"Provide a bounded batch (1 session, up to 40 usage samples, or up to 50 flow/NAT records). "},{status:400,headers});
  const statements:D1PreparedStatement[]=[];
  const usageSessionsInBatch=new Set<string>();
  for(const r of records){
@@ -486,7 +487,7 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
   return Response.json({success:false,error:"Event is being processed; retry later."},{status:409,headers});
  }
  statements.push(env.DB.prepare("UPDATE network_accounting_events SET processing_status='processed',lease_until=NULL WHERE id=? AND processing_status='processing'").bind(claim.id));
- for(let i=0;i<statements.length;i+=80)await env.DB.batch(statements.slice(i,i+80));
+ await env.DB.batch(statements);
  await env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId).run();
  await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId).run();
  return Response.json({success:true,accepted:records.length,event_type:type},{headers});
