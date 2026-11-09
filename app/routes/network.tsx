@@ -486,8 +486,8 @@ const [data, setData] = useState<Payload | null>(null);
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700}}>{p.name}<div style={{fontSize:9,color:"#94a3b8",fontWeight:400}}>{p.mac_address||""}</div></td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.type}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700,color:p.status==="up"?"#15966b":p.status==="disabled"?"#8792a6":"#dc5656"}}>{p.status.toUpperCase()}</td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.rx_bps==null?"—":formatRate(p.rx_bps)}</td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.tx_bps==null?"—":formatRate(p.tx_bps)}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.rx_bps==null?"—":formatAggregateRate(Number(p.rx_bps))}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.tx_bps==null?"—":formatAggregateRate(Number(p.tx_bps))}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.rx_pps==null?"—":Number(p.rx_pps).toFixed(0)}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.tx_pps==null?"—":Number(p.tx_pps).toFixed(0)}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.last_link_up||"—"}</td>
