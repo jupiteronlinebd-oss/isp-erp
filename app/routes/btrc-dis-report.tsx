@@ -1,30 +1,46 @@
-import type { LoaderFunctionArgs } from "react-router";
-import { useLoaderData } from "react-router";
-import { getAdminSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { redirect, useLoaderData } from "react-router";
+import { getAdminSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import { generateMonthlyBtrcDisReport } from "../../workers/lib/btrc-dis-monthly";
 
 const HEADERS = ["Sl","Month","Year","Client's Username","Client Type","Client Mobile No.","Client Address","Bandwidth Allocation (Mbps)","Allocated IP","Activation Date","Selling Price BDT (Excluding VAT)"] as const;
 type Row = Record<(typeof HEADERS)[number], string | number>;
 function csvCell(value: unknown) {
   let text = String(value ?? "");
-  if (/^[\s]*[=+@-]/.test(text)) text = "'" + text;
+  if (/^[\\s]*[=+@-]/.test(text)) text = "'" + text;
   return '"' + text.replaceAll('"','""') + '"';
 }
-function validMonth(value: string) { return /^\d{4}-(0[1-9]|1[0-2])$/.test(value); }
+function validMonth(value: string) { return /^\\d{4}-(0[1-9]|1[0-2])$/.test(value); }
+function previousCompleteBangladeshMonth(now = new Date()) {
+  const bd = new Date(now.getTime() + 6 * 60 * 60 * 1000);
+  const previous = new Date(Date.UTC(bd.getUTCFullYear(), bd.getUTCMonth() - 1, 1));
+  return `${previous.getUTCFullYear()}-${String(previous.getUTCMonth()+1).padStart(2,"0")}`;
+}
+export async function action({request,context}:ActionFunctionArgs) {
+  const env=context.cloudflare.env as AuthEnv;
+  const session=await getAdminSession(env,request);
+  if(!session) throw new Response("Unauthorized",{status:401});
+  if(!isSameOrigin(request)) throw new Response("Invalid request origin",{status:403});
+  if(!hasPermission(session,"btrc.dis.view") || !hasPermission(session,"btrc.dis.export")) throw new Response("Forbidden",{status:403});
+  const form=await request.formData();
+  const month=String(form.get("month")||"");
+  const allowedMonth=previousCompleteBangladeshMonth();
+  if(!validMonth(month) || month!==allowedMonth) throw new Response("Manual test is limited to the previous completed Bangladesh calendar month.",{status:400});
+  const result=await generateMonthlyBtrcDisReport(env.DB,month);
+  const status=result.created ? "created" : result.reason || "unknown";
+  return redirect("/reports/btrc-dis?month="+encodeURIComponent(month)+"&test="+encodeURIComponent(status));
+}
 function snapshotRows(value: string, month: string): Row[] {
   const parsed = JSON.parse(value) as { rows?: Record<string, unknown>[] };
   const [year, monthNumber] = month.split("-");
   const monthName = ["January","February","March","April","May","June","July","August","September","October","November","December"][Number(monthNumber)-1] || monthNumber;
   return (Array.isArray(parsed.rows) ? parsed.rows : []).map((r, index) => ({
-    "Sl": index + 1,
-    "Month": monthName,
-    "Year": year,
-    "Client's Username": String(r.client_username || ""),
-    "Client Type": String(r.client_type || ""),
-    "Client Mobile No.": String(r.client_mobile || ""),
-    "Client Address": String(r.client_address || ""),
+    "Sl": index + 1, "Month": monthName, "Year": year,
+    "Client's Username": String(r.client_username || ""), "Client Type": String(r.client_type || ""),
+    "Client Mobile No.": String(r.client_mobile || ""), "Client Address": String(r.client_address || ""),
     "Bandwidth Allocation (Mbps)": r.bandwidth_allocation_mbps == null ? "" : Number(r.bandwidth_allocation_mbps),
     "Allocated IP": String(r.allocated_ip || ""),
-    "Activation Date": (() => { const value=String(r.activation_date || "").slice(0,10); const match=/^(\d{4})-(\d{2})-(\d{2})$/.exec(value); return match ? `${match[3]}-${match[2]}-${match[1]}` : value; })(),
+    "Activation Date": (() => { const value=String(r.activation_date || "").slice(0,10); const match=/^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(value); return match ? `${match[3]}-${match[2]}-${match[1]}` : value; })(),
     "Selling Price BDT (Excluding VAT)": r.selling_price_bdt_excluding_vat == null ? "" : Number(r.selling_price_bdt_excluding_vat)
   }));
 }
@@ -43,34 +59,34 @@ export async function loader({request,context}:LoaderFunctionArgs) {
     const snapshot=await env.DB.prepare("SELECT report_json FROM btrc_dis_monthly_reports WHERE report_month=?").bind(month).first<{report_json:string}>();
     if(!snapshot) throw new Response("Monthly BTRC report not found.",{status:404});
     const rows=snapshotRows(snapshot.report_json,month);
-    const csv=[HEADERS.map(csvCell).join(","),...rows.map(row=>HEADERS.map(h=>csvCell(row[h])).join(","))].join("\r\n");
-    return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-DIS-'+month+'.csv"',"Cache-Control":"no-store"}});
+    const csv=[HEADERS.map(csvCell).join(","),...rows.map(row=>HEADERS.map(h=>csvCell(row[h])).join(","))].join("\\r\\n");
+    return new Response("\\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-DIS-'+month+'.csv"',"Cache-Control":"no-store"}});
   }
-  let rows:Row[]=[];
-  let generatedAt:string|null=null;
-  let sessionCount=0;
+  let rows:Row[]=[]; let generatedAt:string|null=null; let sessionCount=0;
   if(month) {
     const snapshot=await env.DB.prepare("SELECT report_json,generated_at,session_count FROM btrc_dis_monthly_reports WHERE report_month=?").bind(month).first<{report_json:string;generated_at:string;session_count:number}>();
     if(!snapshot) throw new Response("Monthly BTRC report not found.",{status:404});
     try { rows=snapshotRows(snapshot.report_json,month); } catch { throw new Response("Saved BTRC report data is invalid.",{status:500}); }
-    generatedAt=snapshot.generated_at;
-    sessionCount=Number(snapshot.session_count||0);
+    generatedAt=snapshot.generated_at; sessionCount=Number(snapshot.session_count||0);
   }
-  return {month,months,rows,generatedAt,sessionCount,headers:[...HEADERS],canExport:hasPermission(session,"btrc.dis.export")};
+  return {month,months,rows,generatedAt,sessionCount,headers:[...HEADERS],canExport:hasPermission(session,"btrc.dis.export"),testStatus:url.searchParams.get("test")||""};
 }
 export default function BtrcDisReport() {
   const d=useLoaderData<typeof loader>();
   const download="/reports/btrc-dis?month="+encodeURIComponent(d.month)+"&format=csv";
+  const testMonth=previousCompleteBangladeshMonth();
   return <main style={{maxWidth:1400,margin:"0 auto",padding:20,display:"grid",gap:14,color:"#173047"}}>
     <header style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",flexWrap:"wrap"}}>
       <div><small>JupiterBD ERP / BTRC</small><h1 style={{margin:"6px 0"}}>BTRC Monthly DIS Report</h1><small>Automatic monthly snapshot · Excel-compatible CSV · 11 columns</small></div>
       {d.month&&d.canExport?<a href={download} style={primary}>Download CSV</a>:null}
     </header>
+    {d.testStatus?<aside style={{padding:12,border:"1px solid #b9dfcf",borderRadius:9,background:"#f0fdf4",fontSize:12,color:"#176044"}}>Test result: {d.testStatus==="created"?"Report generated successfully.":d.testStatus==="already_exists"?"This month already had a saved report; no duplicate was created.":d.testStatus==="no_session_data"?"No qualifying PPPoE session history was found; no empty report was created.":"Test completed: "+d.testStatus} · {testMonth}</aside>:null}
     <section style={panel}>
       <form method="get" style={{display:"flex",gap:10,alignItems:"end",flexWrap:"wrap"}}>
         <label style={lab}>Saved monthly report<select name="month" defaultValue={d.month} style={field}><option value="">Select month</option>{d.months.map(x=><option key={x.report_month} value={x.report_month}>{x.report_month} · {Number(x.subscriber_count).toLocaleString("en-BD")} clients</option>)}</select></label>
         <button style={primary}>View Report</button>
       </form>
+      {d.canExport?<form method="post" style={{marginTop:12,borderTop:"1px solid #e5edf3",paddingTop:12,display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}><input type="hidden" name="month" value={testMonth}/><button type="submit" style={secondary}>Run test for previous month ({testMonth})</button><small>Admin permission required · creates only a real snapshot from existing PPPoE session history · safe to retry</small></form>:null}
       <div style={{marginTop:12,borderTop:"1px solid #e5edf3",paddingTop:10}}>
         <b>Saved reports (up to 60 months)</b>
         <div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:8}}>{d.months.map(x=><a key={x.report_month} href={"/reports/btrc-dis?month="+encodeURIComponent(x.report_month)} style={link}>{x.report_month} · {Number(x.subscriber_count).toLocaleString("en-BD")}</a>)}</div>
@@ -85,4 +101,5 @@ const panel:React.CSSProperties={background:"#fff",border:"1px solid #dce5ed",bo
 const lab:React.CSSProperties={display:"grid",gap:5,fontSize:11,fontWeight:700};
 const field:React.CSSProperties={height:38,padding:"0 9px",border:"1px solid #d4dee7",borderRadius:7,background:"#fff",minWidth:220};
 const primary:React.CSSProperties={display:"inline-flex",alignItems:"center",justifyContent:"center",height:37,padding:"0 13px",border:0,borderRadius:7,background:"#087f83",color:"#fff",fontWeight:700,textDecoration:"none",cursor:"pointer"};
+const secondary:React.CSSProperties={...primary,background:"#24465d"};
 const link:React.CSSProperties={display:"inline-flex",alignItems:"center",justifyContent:"center",height:32,padding:"0 9px",border:"1px solid #d4dee7",borderRadius:7,background:"#fff",color:"#24465d",fontWeight:650,textDecoration:"none",cursor:"pointer"};
