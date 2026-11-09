@@ -611,7 +611,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/modules/mikrotik" || path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces") return method === "GET" || method === "HEAD" ? "network.mikrotik.view" : "network.mikrotik.manage";
   if (path === "/modules/olts") return "network.devices.view";
   if (path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.devices.view" : "network.devices.manage";
-  if (path === "/api/network-ingest/credentials") return "network.manage";
+  if (path === "/api/network-ingest/credentials") return "network.mikrotik.manage";
   if (path === "/api/mikrotik/ppp-profiles" || path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.view" : "network.manage";
   if (path === "/payments/approvals" || path === "/api/payments/approvals") return "payments.approve";
   if (path === "/payments/transfers") return "payments.view";
@@ -750,13 +750,13 @@ export default {
       }
     }
 
-    if (path === "/api/network-ingest/routers") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.manage"))return securityHeaders(Response.json({success:false,error:"Network management permission required."},{status:403})); return securityHeaders(await handleNetworkIngestRouters(request,env,staffSession.staffId)); }
+    if (path === "/api/network-ingest/routers") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleNetworkIngestRouters(request,env,staffSession)); }
     if (path === "/api/network-ingest/status") return securityHeaders(await handleNetworkIngestStatus(request,env));
     if (path === "/api/network-ingest/credentials") {
       const staffSession=await getStaffSession(env as AuthEnv,request);
       if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
-      if(!hasPermission(staffSession,"network.manage"))return securityHeaders(Response.json({success:false,error:"Network management permission required."},{status:403}));
-      return securityHeaders(await handleNetworkIngestCredentials(request,env,staffSession.staffId));
+      if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403}));
+      return securityHeaders(await handleNetworkIngestCredentials(request,env,staffSession));
     }
     if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
     if (path === "/api/mikrotik/ppp-profiles") return securityHeaders(await handleMikrotikPppProfiles(request, env));
