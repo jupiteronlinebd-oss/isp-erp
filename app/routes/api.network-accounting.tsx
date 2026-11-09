@@ -85,8 +85,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     ).bind(...params, limit, offset).all();
   }
 
+  const routerOptions = await env.DB.prepare("SELECT r.id,r.name FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers mr ON mr.id=r.mikrotik_router_id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=mr.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=mr.pop_id))) ORDER BY r.name").bind(isAdmin?1:0,session.staffId).all<{id:number;name:string}>();
   return Response.json(
-    { success: true, view, page, limit, filters: { q, router_id: routerId, from, to }, data: result.results || [] },
+    { success: true, view, page, limit, filters: { q, router_id: routerId, from, to }, routers: routerOptions.results || [], data: result.results || [] },
     { headers: { "Cache-Control": "no-store" } }
   );
 }
