@@ -443,8 +443,10 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
  const records=type==="pppoe_session"?[body]:body?.records;
  if(!Array.isArray(records)||records.length<1||records.length>(type==="pppoe_session"?1:50))return Response.json({success:false,error:"Provide 1–50 bounded records."},{status:400,headers});
  const statements:D1PreparedStatement[]=[];
+ const usageSessionsInBatch=new Set<string>();
  for(const r of records){
   const username=acctText(r?.pppoe_username),sessionId=acctText(r?.session_id);
+  if(type==="pppoe_usage_sample"){const key=routerId+":"+sessionId;if(usageSessionsInBatch.has(key))return Response.json({success:false,error:"Only one usage sample per PPPoE session is allowed in each batch."},{status:400,headers});usageSessionsInBatch.add(key);}
   if((type==="pppoe_session"||type==="pppoe_usage_sample")&&(!username||!sessionId))return Response.json({success:false,error:"PPPoE Username and session ID are required for session accounting."},{status:400,headers});
   const customer=username?await acctCustomer(env,username):null;
   if(type==="pppoe_session"){
