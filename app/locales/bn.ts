@@ -5,7 +5,6 @@ export const bn = {
   "nav.clients": "গ্রাহক",
   "nav.billing": "বিলিং",
   "nav.vas": "ভ্যালু অ্যাডেড সার্ভিস",
-  "nav.release_notes": "রিলিজ নোট",
   "nav.new_request": "নতুন আবেদন",
   "nav.add_client": "নতুন গ্রাহক যোগ",
   "nav.client_list": "গ্রাহক তালিকা",

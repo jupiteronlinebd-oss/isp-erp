@@ -133,7 +133,6 @@ const navGroups = [
       {to:"/security-activity",label:"Security Activity"}
     ] },
     { to: "/modules/tutorials", label: "Tutorials", icon: "▶" },
-    { to: "/modules/release", label: "Release Notes", icon: "↗" },
   ]},
 ];
 
