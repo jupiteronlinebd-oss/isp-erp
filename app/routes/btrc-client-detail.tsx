@@ -62,8 +62,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  if(url.searchParams.get("format")==="csv"){
   if(!hasPermission(session,"btrc.dis.export"))throw new Response("Forbidden",{status:403});
   const all=await env.DB.prepare(selectSql+baseSql+sql+" ORDER BY c.id DESC LIMIT 10000").bind(...values).all<any>();
-  const csv=[headers.map(csvCell).join(","),...(all.results||[]).map((r:any)=>toRow(r).map(csvCell).join(","))].join("\r
-");
+  const csv=[headers.map(csvCell).join(","),...(all.results||[]).map((r:any)=>toRow(r).map(csvCell).join(","))].join("\\r\\n");
   return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-Client-Detail.csv"',"Cache-Control":"no-store"}});
  }
  return {filters:f,rows:(rows.results||[]).map((r:any)=>({...r,cells:toRow(r)})),total,page,pages,pageSize:PAGE_SIZE,zones:zones.results||[],subZones:subZones.results||[],boxes:boxes.results||[],servers:servers.results||[],types:types.results||[],connections:connections.results||[],canExport:hasPermission(session,"btrc.dis.export")};
