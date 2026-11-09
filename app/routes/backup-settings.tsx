@@ -37,7 +37,7 @@ export default function BackupSettings(){
    <p style={{fontSize:13,color:"#64748b"}}>Read-only checks. This does not start a backup or change stored objects.</p>
    {checking?<p style={{fontSize:13,color:"#64748b"}}>Checking Worker bindings and backup schema…</p>:<div style={{display:"grid",gap:9}}>
     {Object.entries(preflight?.checks||{}).map(([key,value]:[string,any])=><div key={key} style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",padding:"9px 0",borderBottom:"1px solid #f1f5f9"}}>
-     <span style={{fontSize:13,fontWeight:600}}>{({database:"D1 database",backup_bucket:"Private R2 backup bucket",encryption_key:"Encryption secret",backup_schema:"Backup database tables"} as Record<string,string>)[key]||key}</span>
+     <span style={{fontSize:13,fontWeight:600}}>{({database:"D1 database",backup_bucket:"Private R2 backup bucket",encryption_key:"Encryption secret",backup_schema:"Backup database tables",backup_runner:"Verified backup and restore runner"} as Record<string,string>)[key]||key}</span>
      <span style={{fontSize:12,color:value.status==="ready"?"#15803d":value.status==="missing"?"#b45309":"#b91c1c"}}>{value.status==="ready"?"Ready":value.status==="missing"?"Missing":"Check failed"} — {value.detail}</span>
     </div>)}
    </div>}
