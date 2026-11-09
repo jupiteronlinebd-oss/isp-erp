@@ -5,7 +5,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as AuthEnv;
   const session = await getStaffSession(env, request);
   if (!session) return Response.json({ success: false, error: "Authentication required" }, { status: 401 });
-  if (!(session.role === "admin" || session.role === "super_admin" || hasPermission(session, "network.view"))) return Response.json({ success: false, error: "Network view permission required" }, { status: 403 });
+  if (!(session.role === "admin" || session.role === "super_admin" || hasPermission(session, "btrc.accounting.view"))) return Response.json({ success: false, error: "BTRC accounting view permission required" }, { status: 403 });
   const url = new URL(request.url);
   const view = url.searchParams.get("view") || "sessions";
   const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
