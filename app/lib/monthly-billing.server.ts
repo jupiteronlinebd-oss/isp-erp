@@ -83,7 +83,8 @@ export async function runScheduledMonthlyBilling(db: D1Database, now: Date) {
   const period = `${year}-${String(month).padStart(2,"0")}`;
   const date = `${period}-${String(day).padStart(2,"0")}`;
   const dueDay = effectiveBillingDay(year,month,Number(settings.due_day));
-  const dueDate = `${period}-${String(dueDay).padStart(2,"0")}`;
+  const configuredDueDate = `${period}-${String(dueDay).padStart(2,"0")}`;
+  const dueDate = configuredDueDate < date ? date : configuredDueDate;
   const mode = settings.invoice_generation_mode;
   if (mode === "monthly_fixed_date") {
     if (day !== effectiveBillingDay(year,month,Number(settings.billing_day))) return null;
