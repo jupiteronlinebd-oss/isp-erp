@@ -277,7 +277,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
   if(!ingestSafeEqual(suppliedHash,credential.token_hash))return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store"}});
   // Per-router abuse protection: supports the normal heartbeat cadence plus bounded device events.
   const rate=await env.DB.prepare("INSERT INTO network_ingest_rate_limits (router_id,window_started_at,request_count) VALUES (?,unixepoch(),1) ON CONFLICT(router_id) DO UPDATE SET request_count=CASE WHEN window_started_at<=unixepoch()-60 THEN 1 ELSE request_count+1 END,window_started_at=CASE WHEN window_started_at<=unixepoch()-60 THEN unixepoch() ELSE window_started_at END RETURNING request_count").bind(routerId).first<{request_count:number}>();
-  if(Number(rate?.request_count||0)>120)return Response.json({success:false,error:"Router telemetry rate limit exceeded. Retry shortly."},{status:429,headers:{"Cache-Control":"no-store","Retry-After":"60"}});
+  if(Number(rate?.request_count||0)>180)return Response.json({success:false,error:"Router telemetry rate limit exceeded. Retry shortly."},{status:429,headers:{"Cache-Control":"no-store","Retry-After":"60"}});
   const contentType=request.headers.get("Content-Type")||"";
   if(contentType.split(";")[0].trim().toLowerCase()!=="application/json")return Response.json({success:false,error:"Content-Type must be application/json."},{status:415});
   const declaredLength=Number(request.headers.get("Content-Length")||0);
@@ -317,7 +317,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
   if(eventType==="traffic_sample"){
     const interfaceName=typeof body?.interface_name==="string"?body.interface_name.trim().slice(0,64):"";
     const rxBps=Number(body?.rx_bps),txBps=Number(body?.tx_bps);
-    if(!/^[A-Za-z0-9_.:@-]{1,64}$/.test(interfaceName)||!Number.isFinite(rxBps)||rxBps<0||rxBps>1000000000000||!Number.isFinite(txBps)||txBps<0||txBps>1000000000000)return Response.json({success:false,error:"traffic_sample requires interface_name and valid rx_bps/tx_bps."},{status:400});
+    if(!/^[^\u0000-\u001F\u007F]{1,64}$/.test(interfaceName)||!Number.isFinite(rxBps)||rxBps<0||rxBps>1000000000000||!Number.isFinite(txBps)||txBps<0||txBps>1000000000000)return Response.json({success:false,error:"traffic_sample requires interface_name and valid rx_bps/tx_bps."},{status:400});
     inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_traffic_samples (router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,rxBps,txBps,isoTimestamp).run();
   }else if(eventType==="router_snapshot"){
     const identity=typeof body?.identity==="string"?body.identity.trim().slice(0,64):"";
@@ -347,7 +347,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     const interfaceName=typeof body?.interface_name==="string"?body.interface_name.trim().slice(0,64):"";
     const linkType=String(body?.link_type||"interface").toLowerCase();
     const linkStatus=String(body?.status||"").toLowerCase();
-    if(!/^[A-Za-z0-9_.:@-]{1,64}$/.test(interfaceName)||!["interface","wan","gateway","upstream"].includes(linkType)||!["up","down"].includes(linkStatus))
+    if(!/^[^\u0000-\u001F\u007F]{1,64}$/.test(interfaceName)||!["interface","wan","gateway","upstream"].includes(linkType)||!["up","down"].includes(linkStatus))
       return Response.json({success:false,error:"link_status requires interface_name, valid link_type and up/down status."},{status:400});
     const previous=await env.DB.prepare("SELECT status FROM network_router_link_state WHERE router_id=? AND interface_name=?").bind(routerId,interfaceName).first<{status:string}>();
     if(previous?.status===linkStatus){
