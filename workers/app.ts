@@ -221,9 +221,16 @@ async function handleNetworkIngestCredentials(request:Request,env:Env,session:St
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
   const routerId=Number(body?.router_id);
   if(!Number.isSafeInteger(routerId)||routerId<=0)return Response.json({success:false,error:"Valid router_id is required."},{status:400});
-  const router=await env.DB.prepare("SELECT r.id,r.name,m.branch_id,m.pop_id FROM network_ingest_routers r JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE r.id=? AND r.is_active=1").bind(routerId).first<{id:number;name:string;branch_id:number|null;pop_id:number|null}>();
-  if(!router)return Response.json({success:false,error:"Active MikroTik router not found."},{status:404});
-  if(!hasPermission(session,"network.mikrotik.manage")||!await networkBranchPopAllowed(env.DB,session,router.branch_id,router.pop_id))return Response.json({success:false,error:"MikroTik router is outside your assigned management scope."},{status:403});
+  const router=await env.DB.prepare("SELECT r.id,r.name,r.mikrotik_router_id,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE r.id=? AND r.is_active=1").bind(routerId).first<{id:number;name:string;mikrotik_router_id:number|null;branch_id:number|null;pop_id:number|null}>();
+  if(!router)return Response.json({success:false,error:"Active telemetry router not found."},{status:404});
+  if(!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"MikroTik management permission required."},{status:403});
+  // Older CGNAT telemetry registrations may predate the ERP inventory link.
+  // Only administrators may issue credentials for those legacy rows.
+  if(router.mikrotik_router_id==null){
+    if(!networkIsAdmin(session))return Response.json({success:false,error:"This telemetry router is not linked to an ERP MikroTik inventory record. Ask an administrator to link it before issuing a token."},{status:409});
+  }else if(!await networkBranchPopAllowed(env.DB,session,router.branch_id,router.pop_id)){
+    return Response.json({success:false,error:"MikroTik router is outside your assigned management scope."},{status:403});
+  }
   let deviceIds:number[]|null=null;
   if(body?.device_ids!==undefined){
     if(!Array.isArray(body.device_ids)||body.device_ids.length>500)return Response.json({success:false,error:"device_ids must be an array of at most 500 device IDs."},{status:400});
