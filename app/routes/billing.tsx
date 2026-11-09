@@ -45,12 +45,16 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     ORDER BY i.created_at DESC,i.id DESC LIMIT ? OFFSET ?
   `).bind(...args,PAGE_SIZE,(current-1)*PAGE_SIZE).all();
   const {results: customers} = await db.prepare("SELECT id,name,phone,monthly_bill,package_id FROM customers WHERE status != 'left' ORDER BY name LIMIT 500").all();
+  const selectedId = Number(url.searchParams.get("customer_id"));
+  const selectedCustomer = Number.isSafeInteger(selectedId) && selectedId > 0
+    ? await db.prepare("SELECT id,name,phone,monthly_bill,package_id FROM customers WHERE id=? AND archived_at IS NULL AND status != 'left'").bind(selectedId).first()
+    : null;
   const summary = await db.prepare(`SELECT
     COUNT(*) AS total,
     COALESCE(SUM(CASE WHEN status IN ('unpaid','overdue') THEN amount ELSE 0 END),0) AS due,
     COALESCE(SUM(CASE WHEN status='paid' THEN amount ELSE 0 END),0) AS collected
     FROM invoices`).first();
-  return {invoices,customers,summary,total,page:current,pages,status,q};
+  return {invoices,customers,selectedCustomer,summary,total,page:current,pages,status,q};
 }
 
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -60,8 +64,8 @@ const data=useLoaderData<typeof loader>();
  const fetcher=useFetcher<any>();
  const revalidator=useRevalidator();
  const [searchParams]=useSearchParams();
- const [customerId,setCustomerId]=useState("");
- const [amount,setAmount]=useState("");
+ const [customerId,setCustomerId]=useState(String((data.selectedCustomer as any)?.id||""));
+ const [amount,setAmount]=useState((data.selectedCustomer as any)?.monthly_bill!=null?String((data.selectedCustomer as any).monthly_bill):"");
  const [dueDate,setDueDate]=useState("");
  const [notes,setNotes]=useState("");
  const [notice,setNotice]=useState("");
@@ -74,7 +78,7 @@ const data=useLoaderData<typeof loader>();
  <header className="bill-head"><div><h1>{t("Billing & Invoice")}</h1><div className="bill-muted">{t("Invoice generation, due tracking and delivery status")}</div></div><a href="/billing/collections" style={{background:"#1e3a5f",color:"#fff",padding:"9px 13px",borderRadius:8,fontSize:12,fontWeight:700}}>{t("Daily Bill Collection →")}</a><span className="bill-muted">{data.total} invoices</span></header>
  <section className="bill-stats"><div className="bill-stat"><small>{t("Total invoices")}</small><strong>{Number((data.summary as any)?.total||0).toLocaleString("en-BD")}</strong></div><div className="bill-stat"><small>{t("Total collected")}</small><strong>{money((data.summary as any)?.collected)}</strong></div><div className="bill-stat"><small>{t("Outstanding due")}</small><strong>{money((data.summary as any)?.due)}</strong></div></section>
  <div className="bill-grid"><section className="bill-card"><h2>{t("Create Invoice")}</h2><div className="bill-muted">{t("Customer bill will be saved before delivery attempts.")}</div>
- <form className="bill-form" onSubmit={submit}><label>{t("Customer *")}</label><select required value={customerId} onChange={e=>{setCustomerId(e.target.value);const c=data.customers.find((x:any)=>String(x.id)===e.target.value) as any;if(c)setAmount(String(c.monthly_bill||""));}}><option value="">{t("Select customer")}</option>{data.customers.map((c:any)=><option key={c.id} value={c.id}>{c.name} · {c.phone}</option>)}</select>
+ <form className="bill-form" onSubmit={submit}><label>{t("Customer *")}</label><select required value={customerId} onChange={e=>{setCustomerId(e.target.value);const c=data.customers.find((x:any)=>String(x.id)===e.target.value) as any;if(c)setAmount(String(c.monthly_bill||""));}}><option value="">{t("Select customer")}</option>{data.selectedCustomer&&!data.customers.some((c:any)=>c.id===(data.selectedCustomer as any).id)&&<option value={(data.selectedCustomer as any).id}>{(data.selectedCustomer as any).name} · {(data.selectedCustomer as any).phone}</option>}{data.customers.map((c:any)=><option key={c.id} value={c.id}>{c.name} · {c.phone}</option>)}</select>
  <label>{t("Invoice amount (BDT) *")}</label><input type="number" min="0.01" max="100000000" step="0.01" required value={amount} onChange={e=>setAmount(e.target.value)} placeholder="e.g. 1000"/>
  <label>{t("Due date")}</label><input type="date" value={dueDate} onChange={e=>setDueDate(e.target.value)}/>
  <label>{t("Notes")}</label><textarea rows={3} maxLength={1000} value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Optional note"/>
