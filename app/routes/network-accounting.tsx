@@ -9,6 +9,7 @@ const titles: Record<View, string> = {
 const th: CSSProperties = { padding: "10px 9px", textAlign: "left", background: "#f1f5f9", color: "#334155", fontSize: 11, whiteSpace: "nowrap", borderBottom: "1px solid #e2e8f0" };
 const td: CSSProperties = { padding: "9px", fontSize: 12, borderBottom: "1px solid #edf1f5", whiteSpace: "nowrap", color: "#334155" };
 function bytes(v: unknown) { const n = Number(v || 0); if (!Number.isFinite(n)) return "—"; const units = ["B", "KB", "MB", "GB", "TB"]; let x = n, i = 0; while (x >= 1024 && i < units.length - 1) { x /= 1024; i++; } return x.toFixed(i ? 2 : 0) + " " + units[i]; }
+function speed(v: unknown) { const n=Number(v||0); if(!Number.isFinite(n)) return "—"; if(n>=1_000_000) return (n/1_000_000).toFixed(2)+" Mbps"; if(n>=1_000) return (n/1_000).toFixed(2)+" Kbps"; return n.toFixed(0)+" bps"; }
 function stamp(v: unknown) { if (!v) return "—"; const d = new Date(String(v)); return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }); }
 function cell(v: unknown) { return v == null || v === "" ? "—" : String(v); }
 export async function loader({ context, request }: LoaderFunctionArgs) {
@@ -33,7 +34,7 @@ export default function NetworkAccountingPage() {
  const columns=useMemo(()=>view==="sessions"?[
   ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Client","customer_name"],["Router","router_name"],["Session ID","session_id"],["Remote IP","remote_ip"],["Start","started_at"],["End","ended_at"],["Duration (sec)","duration_seconds"],["Upload","upload_bytes"],["Download","download_bytes"],["Status","status"]
  ]:view==="usage"?[
-  ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Client","customer_name"],["Period","period"],["Upload","upload_bytes"],["Download","download_bytes"],["Samples","sample_count"],["First Sample","first_sample"],["Last Sample","last_sample"]
+  ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Client","customer_name"],["Period","period"],["Upload","upload_bytes"],["Download","download_bytes"],["Avg Upload","average_upload_bps"],["Avg Download","average_download_bps"],["Peak Upload","peak_upload_bps"],["Peak Download","peak_download_bps"],["Samples","sample_count"],["First Sample","first_sample"],["Last Sample","last_sample"]
  ]:view==="flows"?[
   ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Router","router_name"],["Source IP","source_ip"],["Source Port","source_port"],["Destination IP","destination_ip"],["Destination Port","destination_port"],["Protocol","protocol"],["Bytes","bytes"],["Packets","packets"],["Translated Source","translated_source_ip"],["First Seen","first_seen_at"]
  ]:view==="dns"?[
@@ -41,7 +42,7 @@ export default function NetworkAccountingPage() {
  ]:[
   ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Router","router_name"],["Private IP","private_ip"],["Private Port","private_port"],["Public IP","public_ip"],["Public Port","public_port"],["Destination IP","destination_ip"],["Destination Port","destination_port"],["Protocol","protocol"],["Mapping Start","mapping_started_at"],["Mapping End","mapping_ended_at"]
  ],[view]);
- const display=(key:string,value:any)=>key.includes("_at")||key==="period"?stamp(value):key.includes("bytes")||key==="bytes"?bytes(value):cell(value);
+ const display=(key:string,value:any)=>key.includes("_at")||key==="period"?stamp(value):key.endsWith("_bps")?speed(value):key.includes("bytes")||key==="bytes"?bytes(value):cell(value);
  const exportCsv=()=>{const csv=[columns.map(x=>x[0]),...rows.map(row=>columns.map(([,key])=>row[key]??""))].map(line=>line.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(",")).join("\r\n");const url=URL.createObjectURL(new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8"}));const a=document.createElement("a");a.href=url;a.download="jupiterbd-"+view+"-accounting.csv";a.click();URL.revokeObjectURL(url)};
  return <main style={{padding:18,maxWidth:1600,margin:"0 auto",color:"#1e293b"}}>
   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}>
