@@ -21,7 +21,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const from = url.searchParams.get("from") || "";
   const to = url.searchParams.get("to") || "";
   const validDate = (value: string) => !value || (Number.isFinite(Date.parse(value)) && /^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(value));
-  if (!["sessions", "usage", "flows", "nat"].includes(view) || !validDate(from) || !validDate(to)) {
+  if (!["sessions", "usage", "flows", "nat", "dns"].includes(view) || !validDate(from) || !validDate(to)) {
     return Response.json({ success: false, error: "Invalid accounting query." }, { status: 400 });
   }
 
@@ -73,6 +73,15 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     result = await env.DB.prepare(
       "SELECT x.*,r.name AS router_name,COALESCE(c.name,'Unmatched') AS customer_name FROM network_flow_records x JOIN network_ingest_routers r ON r.id=x.router_id LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" +
       routerClause + scopeClause + dateClause("x.first_seen_at") + search + " ORDER BY x.first_seen_at DESC LIMIT ? OFFSET ?"
+    ).bind(...params, limit, offset).all();
+  } else if (view === "dns") {
+    const params = [...base];
+    addDates(params);
+    const search = q ? " AND (x.pppoe_username LIKE ? OR COALESCE(x.customer_code,c.client_code,'') LIKE ? OR x.client_ip LIKE ? OR x.queried_domain LIKE ? OR x.response_ips LIKE ?)" : "";
+    if (q) params.push(like, like, like, like, like);
+    result = await env.DB.prepare(
+      "SELECT x.*,r.name AS router_name,COALESCE(c.name,'Unmatched') AS customer_name FROM network_dns_activity_records x JOIN network_ingest_routers r ON r.id=x.router_id LEFT JOIN customers c ON c.id=x.customer_id WHERE 1=1" +
+      routerClause + scopeClause + dateClause("x.queried_at") + search + " ORDER BY x.queried_at DESC LIMIT ? OFFSET ?"
     ).bind(...params, limit, offset).all();
   } else {
     const params = [...base];
