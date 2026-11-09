@@ -401,6 +401,10 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
  const bytes=new Uint8Array(size);let offset=0;for(const p of chunks){bytes.set(p,offset);offset+=p.byteLength;}
  let body:any;try{body=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));}catch{return Response.json({success:false,error:"Invalid UTF-8 JSON."},{status:400,headers});}
  const eventId=acctText(body?.event_id,100),type=acctText(body?.event_type,40),now=new Date().toISOString(),timestamp=acctTime(body?.timestamp,now);
+ const setting=await env.DB.prepare("SELECT accounting_enabled,session_enabled,usage_enabled,flow_enabled,nat_enabled FROM btrc_accounting_router_settings WHERE router_id=?").bind(routerId).first<{accounting_enabled:number;session_enabled:number;usage_enabled:number;flow_enabled:number;nat_enabled:number}>();
+ if(Number(setting?.accounting_enabled||0)!==1)return Response.json({success:false,error:"BTRC accounting is disabled for this router."},{status:403,headers});
+ const typeEnabled=type==="pppoe_session"?setting?.session_enabled:type==="pppoe_usage_sample"?setting?.usage_enabled:type==="flow_batch"?setting?.flow_enabled:type==="nat_mapping_batch"?setting?.nat_enabled:0;
+ if(Number(typeEnabled||0)!==1)return Response.json({success:false,error:"This accounting event type is disabled for this router."},{status:403,headers});
  const timeMs=timestamp?Date.parse(timestamp):NaN;
  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["pppoe_session","pppoe_usage_sample","flow_batch","nat_mapping_batch"].includes(type)||!Number.isFinite(timeMs)||timeMs>Date.now()+300000||timeMs<Date.now()-30*86400000)return Response.json({success:false,error:"Invalid event ID, type or timestamp."},{status:400,headers});
  const records=type==="pppoe_session"?[body]:body?.records;
