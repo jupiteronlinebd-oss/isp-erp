@@ -146,6 +146,7 @@ type BoxItem={id:number;name:string;description:string|null;status:string;parent
 type BoxParent={id:number;name:string;zone_id:number;zone_name:string};
 
 function BoxConfiguration({items,parents}:{items:BoxItem[];parents:BoxParent[]}){
+ const {t}=useUiLanguage();
  const [modalOpen,setModalOpen]=useState(false);
  const [editing,setEditing]=useState<BoxItem|null>(null);
  const [zoneId,setZoneId]=useState("");
