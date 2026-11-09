@@ -1,4 +1,5 @@
 import { useUiLanguage } from "../lib/use-ui-language";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { useEffect, useState } from "react";
 import { useLoaderData, useParams } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
@@ -7,19 +8,24 @@ type RouterRow = { id: number; name: string; host: string; port: number; usernam
 type DeviceScope={branches:{id:number;name:string;branch_code:string}[];pops:{id:number;name:string;branch_id:number}[]};
 type InventoryDevice={id:number;device_type:string;name:string;vendor:string|null;model:string|null;management_host:string|null;management_port:number|null;serial_number:string|null;branch_name:string|null;pop_name:string|null;status:string};
 
-export async function loader({ context, params }: LoaderFunctionArgs) {
- const db=(context.cloudflare.env as Env).DB;
+export async function loader({ context, params, request }: LoaderFunctionArgs) {
+ const env=context.cloudflare.env as AuthEnv,db=env.DB;
+ const session=await getStaffSession(env,request);
+ if(!session)throw new Response("Unauthorized",{status:401});
+ const isAdmin=session.role==="admin"||session.role==="super_admin";
+ const scope="(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=branch_id AND (sc.pop_id IS NULL OR sc.pop_id=pop_id)))";
  if(params.module==="mikrotik"||params.module==="olts"){
   const [branches,pops]=await Promise.all([
-   db.prepare("SELECT id,name,branch_code FROM branches WHERE status='active' ORDER BY name").all(),
-   db.prepare("SELECT id,name,branch_id FROM pops WHERE status='active' AND branch_id IS NOT NULL ORDER BY name").all()
+   db.prepare("SELECT id,name,branch_code FROM branches b WHERE status='active' AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=b.id)) ORDER BY name").bind(isAdmin?1:0,session.staffId).all(),
+   db.prepare("SELECT id,name,branch_id FROM pops p WHERE status='active' AND branch_id IS NOT NULL AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id))) ORDER BY name").bind(isAdmin?1:0,session.staffId).all()
   ]);
   if(params.module==="mikrotik"){
-   try{const result=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id ORDER BY r.name").all<RouterRow>();return {routers:result.results||[],routerLoadError:false,branches:branches.results||[],pops:pops.results||[]};}
+   try{const result=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name").bind(isAdmin?1:0,session.staffId).all<RouterRow>();return {routers:result.results||[],routerLoadError:false,branches:branches.results||[],pops:pops.results||[]};}
    catch{return {routers:[] as RouterRow[],routerLoadError:true,branches:branches.results||[],pops:pops.results||[]};}
   }
-  const result=await db.prepare("SELECT d.id,d.device_type,d.name,d.vendor,d.model,d.management_host,d.management_port,d.serial_number,d.status,b.name AS branch_name,p.name AS pop_name FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id ORDER BY d.device_type,d.name").all<InventoryDevice>();
-  return {devices:result.results||[],branches:branches.results||[],pops:pops.results||[]};
+  const result=await db.prepare("SELECT d.id,d.device_type,d.name,d.vendor,d.model,d.management_host,d.management_port,d.branch_id,d.pop_id,d.serial_number,d.status,b.name AS branch_name,p.name AS pop_name FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id))) ORDER BY d.device_type,d.name").bind(isAdmin?1:0,session.staffId).all<InventoryDevice>();
+  const allowedTypes=["olt","switch"].filter(type=>isAdmin||hasPermission(session,type==="olt"?"network.olt.view":"network.switch.view"));
+  return {devices:(result.results||[]).filter(d=>allowedTypes.includes(d.device_type)),branches:branches.results||[],pops:pops.results||[],allowedTypes,manageTypes:["olt","switch"].filter(type=>isAdmin||hasPermission(session,type==="olt"?"network.olt.manage":"network.switch.manage"))};
  }
  return {routers:[] as RouterRow[]};
 }
