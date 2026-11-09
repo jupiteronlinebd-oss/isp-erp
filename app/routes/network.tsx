@@ -59,6 +59,7 @@ const [data, setData] = useState<Payload | null>(null);
   const [ingestExistingRouter, setIngestExistingRouter] = useState("");
   const [ingestDevices, setIngestDevices] = useState<number[]>([]);
   const [ingestToken, setIngestToken] = useState("");
+  const [showIngestToken, setShowIngestToken] = useState(false);
   const [ingestBusy, setIngestBusy] = useState(false);
   const [ingestMessage, setIngestMessage] = useState("");
   const [interfaceRouter, setInterfaceRouter] = useState("");
@@ -176,8 +177,7 @@ const [data, setData] = useState<Payload | null>(null);
       ':local d [/system clock get date]',
       ':local t [/system clock get time]',
       ':if ([:len $d] != 10) do={ :error "RouterOS v7 date format unexpected; sync NTP first" }',
-      ':local isoDate $d',
-      ':local stamp ($isoDate . "T" . $t . "+06:00")'
+      ':local isoDate $d',      ':local stamp ($isoDate . "T" . $t . "+06:00")'
     ].join("\n") : [
       ':local d [/system clock get date]',
       ':local t [/system clock get time]',
@@ -326,8 +326,7 @@ const [data, setData] = useState<Payload | null>(null);
     if (value >= 1_000_000) return (value / 1_000_000).toFixed(2) + " Mbps";
     if (value >= 1_000) return (value / 1_000).toFixed(2) + " Kbps";
     return value.toFixed(0) + " bps";
-  };
-  const customerPill = (c: CustomerLink, key: string) => (
+  };  const customerPill = (c: CustomerLink, key: string) => (
     <span className="nt-customer" key={key}>
       <i className="nt-dot" style={{ background: statusColor(c.ont_status) }} />
       {c.customer_name || c.ont_name || "Customer"}
@@ -393,8 +392,12 @@ const [data, setData] = useState<Payload | null>(null);
       <button disabled={ingestBusy||!ingestRouter} onClick={issueIngestToken} style={{marginTop:12,padding:"10px 14px",border:0,borderRadius:8,background:"#941b81",color:"#fff",fontWeight:650,opacity:(ingestBusy||!ingestRouter)?0.55:1}}>{ingestBusy?"Token তৈরি হচ্ছে…":"Generate / Rotate Router Token"}</button>
       {ingestMessage ? <p role="status" style={{fontSize:12,color:ingestToken?"#15803d":"#b45309"}}>{ingestMessage}</p> : null}
       {ingestToken ? <div style={{marginTop:8,padding:10,border:"1px solid #f0d28a",borderRadius:8,background:"#fffbeb"}}>
-        <strong style={{fontSize:12}}>{t("One-time Router Token")}</strong><code style={{display:"block",overflowWrap:"anywhere",fontSize:11,margin:"7px 0"}}>{ingestToken}</code>
-        <button onClick={()=>navigator.clipboard.writeText(ingestToken)} style={{padding:"7px 10px",border:"1px solid #d6b96d",borderRadius:7,background:"#fff"}}>{t("Copy Token")}</button>
+        <strong style={{fontSize:12}}>{t("One-time Router Token")}</strong>
+        <div style={{display:"flex",alignItems:"center",gap:8,marginTop:7}}>
+          <code style={{display:"block",flex:1,minWidth:0,overflowWrap:"anywhere",fontSize:11,margin:0}}>{showIngestToken ? ingestToken : "•".repeat(Math.min(ingestToken.length, 32))}</code>
+          <button type="button" onClick={()=>setShowIngestToken(value=>!value)} aria-label={showIngestToken ? "Hide router token" : "Show router token"} title={showIngestToken ? "Hide token" : "Show token"} style={{flexShrink:0,width:38,height:34,border:"1px solid #d6b96d",borderRadius:7,background:"#fff",cursor:"pointer",fontSize:17}}>{showIngestToken ? "🙈" : "👁️"}</button>
+        </div>
+        <button onClick={()=>navigator.clipboard.writeText(ingestToken)} style={{marginTop:8,padding:"7px 10px",border:"1px solid #d6b96d",borderRadius:7,background:"#fff"}}>{t("Copy Token")}</button>
       </div> : null}
       <p style={{fontSize:11,color:"#8792a6",marginBottom:0}}>Token D1-তে plaintext হিসেবে রাখা হয় না। Token rotate করলে আগের token সঙ্গে সঙ্গে অকার্যকর হবে।</p>
       {ingestToken ? <div style={{marginTop:14,padding:12,border:"1px solid #dce5ef",borderRadius:9,background:"#f8fafc"}}>
@@ -507,8 +510,7 @@ const [data, setData] = useState<Payload | null>(null);
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.last_link_up||"—"}</td>
           </tr>)}</tbody>
         </table>
-      </div>:interfaceRouter&&!interfaceLoading&&!interfaceError?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>এই Router থেকে এখনো interface data পাওয়া যায়নি।</p>:!interfaceRouter?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>Port-by-port traffic ও API-SSL interface details-এর জন্য Router-টি আগে ERP-এর MikroTik Servers inventory-তে API-SSL credentials সহ registered থাকতে হবে। ততক্ষণ বিদ্যমান HTTPS telemetry থেকে aggregate RX/TX উপরে দেখানো হবে। কোনো Router configuration পরিবর্তন করা হবে না।</p>:null}
-      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>এটি read-only RouterOS API polling। কোনো configuration, port enable/disable, routing বা firewall command চালানো হয় না।</p>
+      </div>:interfaceRouter&&!interfaceLoading&&!interfaceError?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>এই Router থেকে এখনো interface data পাওয়া যায়নি।</p>:!interfaceRouter?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>Port-by-port traffic ও API-SSL interface details-এর জন্য Router-টি আগে ERP-এর MikroTik Servers inventory-তে API-SSL credentials সহ registered থাকতে হবে। ততক্ষণ বিদ্যমান HTTPS telemetry থেকে aggregate RX/TX উপরে দেখানো হবে। কোনো Router configuration পরিবর্তন করা হবে না।</p>:null}      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>এটি read-only RouterOS API polling। কোনো configuration, port enable/disable, routing বা firewall command চালানো হয় না।</p>
     </section>
 
     <section style={{ ...card, marginTop: 16 }}>
