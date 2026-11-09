@@ -247,7 +247,7 @@ function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes}
  <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>Add Network Device</h2>
  {manageTypes.length>0&&<form onSubmit={save} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:10}}>
  <input type="hidden" name="op" value="save"/>
- <label style={{display:"grid",gap:5,fontSize:12}}>Device Type<select name="device_type" required style={input}>{allowedTypes.map(type=><option key={type} value={type}>{type.toUpperCase()}</option>)}</select></label>
+ <label style={{display:"grid",gap:5,fontSize:12}}>Device Type<select name="device_type" required style={input}>{manageTypes.map(type=><option key={type} value={type}>{type.toUpperCase()}</option>)}</select></label>
  <label style={{display:"grid",gap:5,fontSize:12}}>Device Name<input name="name" required maxLength={100} style={input} placeholder="e.g. Main POP OLT"/></label>
  <label style={{display:"grid",gap:5,fontSize:12}}>Vendor<input name="vendor" style={input} placeholder="ZTE / Huawei / VSOL / Cisco"/></label>
  <label style={{display:"grid",gap:5,fontSize:12}}>Model<input name="model" style={input}/></label>
