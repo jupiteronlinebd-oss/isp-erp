@@ -43,6 +43,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   const input = body as Record<string, unknown>;
+  // Reject implicit JS coercions such as true -> 1 or whitespace -> 0.
+  const validNumericInput = (value: unknown) =>
+    typeof value === "number" || (typeof value === "string" && value.trim() !== "" && /^\\d+(?:\\.\\d+)?$/.test(value.trim()));
+  if (!validNumericInput(input.customer_id) || !validNumericInput(input.amount) ||
+      (input.package_id != null && input.package_id !== "" && !validNumericInput(input.package_id))) {
+    return Response.json({ success: false, message: "Customer, package and amount must be numeric values" }, { status: 400 });
+  }
   const customerId = Number(input.customer_id);
   const amount = Number(input.amount);
   const packageId = input.package_id == null || input.package_id === "" ? null : Number(input.package_id);
