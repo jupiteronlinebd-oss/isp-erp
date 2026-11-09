@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
@@ -17,6 +17,8 @@ export default function BackupSettings(){
  const data=useLoaderData<typeof loader>();
  const [form,setForm]=useState<any>({...initial,...data.settings, daily_enabled:Boolean(data.settings?.daily_enabled??1),weekly_enabled:Boolean(data.settings?.weekly_enabled??1),monthly_enabled:Boolean(data.settings?.monthly_enabled??1)});
  const [saving,setSaving]=useState(false),[message,setMessage]=useState("");
+ const [preflight,setPreflight]=useState<any>(null),[checking,setChecking]=useState(true);
+ useEffect(()=>{let active=true;fetch("/api/backup-preflight",{headers:{"Accept":"application/json"}}).then(async response=>{const result=await response.json();if(!response.ok||!result.success)throw new Error(result.error||"Preflight check failed");if(active)setPreflight(result);}).catch(error=>{if(active)setPreflight({ready:false,checks:{preflight:{status:"error",detail:error instanceof Error?error.message:"Preflight check failed"}}});}).finally(()=>{if(active)setChecking(false);});return()=>{active=false;};},[]);
  const update=(key:string,value:any)=>setForm((old:any)=>({...old,[key]:value}));
  async function save(){
   setSaving(true);setMessage("");
@@ -30,6 +32,17 @@ export default function BackupSettings(){
  const toggle=(label:string,key:string)=><label style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,padding:"13px 0",borderBottom:"1px solid #e2e8f0"}}><span>{label}</span><input type="checkbox" checked={form[key]} onChange={e=>update(key,e.target.checked)} disabled={!data.canManage}/></label>;
  return <main style={{maxWidth:1100,margin:"0 auto",display:"grid",gap:18}}>
   <header><h1 style={{margin:"0 0 5px",fontSize:24}}>ERP Backup & Recovery</h1><p style={{margin:0,color:"#64748b"}}>Manage automatic backup schedules, notification email and retention.</p></header>
+  <section style={{background:"white",border:"1px solid #e2e8f0",borderRadius:14,padding:20}}>
+   <h2 style={{marginTop:0,fontSize:18}}>Infrastructure preflight</h2>
+   <p style={{fontSize:13,color:"#64748b"}}>Read-only checks. This does not start a backup or change stored objects.</p>
+   {checking?<p style={{fontSize:13,color:"#64748b"}}>Checking Worker bindings and backup schema…</p>:<div style={{display:"grid",gap:9}}>
+    {Object.entries(preflight?.checks||{}).map(([key,value]:[string,any])=><div key={key} style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",padding:"9px 0",borderBottom:"1px solid #f1f5f9"}}>
+     <span style={{fontSize:13,fontWeight:600}}>{({database:"D1 database",backup_bucket:"Private R2 backup bucket",encryption_key:"Encryption secret",backup_schema:"Backup database tables"} as Record<string,string>)[key]||key}</span>
+     <span style={{fontSize:12,color:value.status==="ready"?"#15803d":value.status==="missing"?"#b45309":"#b91c1c"}}>{value.status==="ready"?"Ready":value.status==="missing"?"Missing":"Check failed"} — {value.detail}</span>
+    </div>)}
+   </div>}
+   <p style={{fontSize:12,color:"#64748b"}}>Even when all checks pass, backups remain inactive until the export, encryption, archive verification and isolated restore workflow are implemented and tested.</p>
+  </section>
   <section style={{background:"white",border:"1px solid #e2e8f0",borderRadius:14,padding:20}}>
    <h2 style={{marginTop:0,fontSize:18}}>Automatic schedules</h2>
    {toggle("Daily backup", "daily_enabled")}{toggle("Weekly backup (Friday)", "weekly_enabled")}{toggle("Monthly backup (1st day)", "monthly_enabled")}
