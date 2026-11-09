@@ -65,6 +65,7 @@ const [data, setData] = useState<Payload | null>(null);
   const [interfaceData, setInterfaceData] = useState<any>(null);
   const [interfaceError, setInterfaceError] = useState("");
   const [interfaceLoading, setInterfaceLoading] = useState(false);
+  const [interfaceRefresh, setInterfaceRefresh] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -134,7 +135,7 @@ const [data, setData] = useState<Payload | null>(null);
     void poll();
     const timer=window.setInterval(poll,60000);
     return()=>{active=false;window.clearInterval(timer);};
-  },[interfaceRouter]);
+  },[interfaceRouter,interfaceRefresh]);
 
   useEffect(() => {
     let active = true;
@@ -459,7 +460,7 @@ const [data, setData] = useState<Payload | null>(null);
             {(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1).map((r:any)=><option key={r.id} value={r.id}>{r.name} · {r.host}:{r.port}</option>)}
           </select>
         </label>
-        <button onClick={()=>{setInterfaceData(null);setInterfaceError("");}} disabled={!interfaceRouter||interfaceLoading} style={{marginTop:17,padding:"9px 12px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>↻ Refresh</button>
+        <button onClick={()=>{setInterfaceData(null);setInterfaceError("");setInterfaceRefresh(v=>v+1);}} disabled={!interfaceRouter||interfaceLoading} style={{marginTop:17,padding:"9px 12px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>↻ Refresh</button>
       </div>
       {interfaceError?<p role="status" style={{fontSize:12,color:"#b45309",marginTop:10}}>{interfaceError}. API-SSL reachability এবং read-only interface permission যাচাই করুন।</p>:null}
       {interfaceData?.interfaces?.length?<div style={{overflowX:"auto",marginTop:12,border:"1px solid #e5eaf2",borderRadius:9}}>
