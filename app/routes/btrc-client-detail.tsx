@@ -25,7 +25,7 @@ function whereFor(f:Filters){
  if(f.server)add("c.server_name=? ",f.server);
  if(f.from&&validDate(f.from))add("date(c.connection_date)>=date(?)",f.from);
  if(f.to&&validDate(f.to))add("date(c.connection_date)<=date(?)",f.to);
- if(f.ipType==="assigned")clauses.push("EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.ip_address IS NOT NULL AND d.ip_address!='') OR EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.customer_id=c.id AND a.status='allocated')");
+ if(f.ipType==="assigned")clauses.push("EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.ip_address IS NOT NULL AND d.ip_address!='')");
  if(f.ipType==="unassigned")clauses.push("NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.ip_address IS NOT NULL AND d.ip_address!='') AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.customer_id=c.id AND a.status='allocated')");
  return {sql:" WHERE "+clauses.join(" AND "),values};
 }
@@ -80,7 +80,6 @@ export default function BtrcDetailedClientReport(){
   <section style={{background:"#fff",border:"1px solid #dce6ed",borderRadius:12,padding:14}}>
    <form method="get" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10}}>
     <label style={label}>Search<input name="q" defaultValue={f.q} placeholder="Code, PPPoE, name, mobile…" style={input}/></label>
-    <label style={label}>Previous Month<select name="previousMonth" defaultValue="" style={input}><option value="">Any activation date</option><option value="1">Previous calendar month</option></select></label>
     <label style={label}>User Type{select("clientType",d.types,f.clientType,"All client types")}</label>
     <label style={label}>Connection Type{select("connectionType",d.connections,f.connectionType,"All connections")}</label>
     <label style={label}>Server / POP{select("server",d.servers,f.server,"All servers")}</label>
