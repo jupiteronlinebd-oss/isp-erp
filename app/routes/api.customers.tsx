@@ -1,5 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer, getCustomersPaginated } from "../lib/db";
+import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 /**
  * Admin-only customer directory and creation endpoint.
@@ -7,7 +8,9 @@ import { createCustomer, getCustomersPaginated } from "../lib/db";
  * Financial fields and portal credentials are deliberately never client-writable.
  */
 export async function loader({ context, request }: LoaderFunctionArgs) {
-  const env = context.cloudflare.env as Env;
+  const env = context.cloudflare.env as Env & AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session || !["admin", "super_admin"].includes(session.role)) return Response.json({ success: false, message: "Admin session required" }, { status: 403 });
   const url = new URL(request.url);
   const rawPage = url.searchParams.get("page") ?? "1";
   const rawLimit = url.searchParams.get("limit") ?? "20";
@@ -34,6 +37,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
+  const env = context.cloudflare.env as Env & AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session || !["admin", "super_admin"].includes(session.role)) return Response.json({ success: false, message: "Admin session required" }, { status: 403 });
+  if (!isSameOrigin(request)) return Response.json({ success: false, message: "Same-origin request required" }, { status: 403 });
   if (request.method !== "POST") {
     return Response.json({ success: false, message: "Method not allowed" }, { status: 405 });
   }
@@ -54,7 +61,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   try {
-    const env = context.cloudflare.env as Env;
     const keys = env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string };
     const result = await createCustomer(env.DB, input, keys.PPPOE_ENCRYPTION_KEY, keys.NID_ENCRYPTION_KEY);
     return Response.json(
