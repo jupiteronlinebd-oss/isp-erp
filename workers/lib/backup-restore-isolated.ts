@@ -26,31 +26,40 @@ export async function verifyAndRestoreDocumentToIsolatedBucket(
   const restoredKey = destinationPrefix.replace(/\/$/, "") + "/" + record.sourceKey;
   if (await isolatedDestination.head(restoredKey)) throw new Error("Restore destination already exists");
 
-  // R2 multipart upload allows large documents without buffering them all in memory.
+  // Coalesce 4 MiB encrypted chunks into multipart parts >= 5 MiB.
+  // Only the final multipart part may be smaller.
   const upload = await isolatedDestination.createMultipartUpload(restoredKey, {
     customMetadata: { restoreRunId: runId, sourceEtag: record.sourceEtag },
   });
   const parts: R2UploadedPart[] = [];
   let total = 0;
+  let buffered: Uint8Array[] = [];
+  let bufferedSize = 0;
+  const minPartBytes = 5 * 1024 * 1024;
   try {
     for (let index = 0; index < record.chunks.length; index++) {
       const plain = await decryptVerifiedBackupChunk(backups, secret, runId, record.chunks[index]);
-      const isEmptyMarker = record.sourceSize === 0 && record.chunks.length === 1;
-      if (isEmptyMarker && (plain.byteLength !== 1 || plain[0] !== 0)) {
-        throw new Error("Invalid empty-document marker");
-      }
-      const bytes = isEmptyMarker ? new Uint8Array(0) : plain;
-      total += bytes.byteLength;
-      // Multipart R2 requires all non-final parts to be at least 5 MiB.
-      // The backup chunks are at most 4 MiB, so this API must not be used
-      // to restore multi-chunk files until a streaming coalescer is implemented.
-      if (record.chunks.length > 1) throw new Error("Large-document restore coalescer not implemented");
-      if (isEmptyMarker) {
+      if (record.sourceSize === 0) {
+        if (record.chunks.length !== 1 || plain.byteLength !== 1 || plain[0] !== 0) {
+          throw new Error("Invalid empty-document marker");
+        }
         await upload.abort();
         await isolatedDestination.put(restoredKey, new Uint8Array(0));
         return { restoredKey, bytes: 0 };
       }
-      parts.push(await upload.uploadPart(index + 1, bytes));
+      total += plain.byteLength;
+      if (total > record.sourceSize) throw new Error("Restored document exceeds source size");
+      buffered.push(plain);
+      bufferedSize += plain.byteLength;
+      const isFinal = index === record.chunks.length - 1;
+      if (bufferedSize >= minPartBytes || isFinal) {
+        const merged = new Uint8Array(bufferedSize);
+        let offset = 0;
+        for (const chunk of buffered) { merged.set(chunk, offset); offset += chunk.byteLength; }
+        parts.push(await upload.uploadPart(parts.length + 1, merged));
+        buffered = [];
+        bufferedSize = 0;
+      }
     }
     if (total !== record.sourceSize) throw new Error("Restored document size mismatch");
     await upload.complete(parts);
