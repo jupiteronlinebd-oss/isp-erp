@@ -151,10 +151,23 @@ const [data, setData] = useState<Payload | null>(null);
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const poll = async () => { try { const r = await fetch("/api/network-monitoring", { headers: { Accept: "application/json" }, cache: "no-store" }); const j = await r.json(); if (!r.ok || !j.success) throw new Error(j.error || "Monitoring unavailable"); if (active) { setMonitoring(j); setMonitorError(""); } } catch (e) { if (active) setMonitorError(e instanceof Error ? e.message : "Monitoring unavailable"); } };
-    void poll(); const timer = window.setInterval(poll, 30000); return () => { active = false; window.clearInterval(timer); };
-  }, []);
+    if (!ingestData) return;
+    const pingRows = Array.isArray(ingestData.pingSamples) ? ingestData.pingSamples : [];
+    setMonitoring({
+      mode: pingRows.length ? "live" : "unconfigured",
+      checked_at: pingRows[0]?.source_timestamp || null,
+      targets: pingRows.map((sample: any) => ({
+        name: sample.target_label || sample.target_key,
+        address: sample.target_address || "—",
+        online: sample.status === "online",
+        latency_ms: sample.latency_ms,
+        packet_loss: sample.packet_loss,
+        source_router: sample.router_name,
+        source_router_id: sample.router_id
+      }))
+    });
+    setMonitorError("");
+  }, [ingestData]);
 
   const [ingestRosVersion, setIngestRosVersion] = useState<"7"|"6">("7");
   const ingestScript = ingestToken && ingestRouter ? (() => {
@@ -304,6 +317,16 @@ const [data, setData] = useState<Payload | null>(null);
     return v === "online" || v === "active" || v === "connected" ? "#15966b"
       : v === "offline" || v === "inactive" || v === "disconnected" ? "#dc5656" : "#8792a6";
   };
+  const aggregateTrafficSamples = (ingestData?.trafficSamples || []).filter((sample: any) => String(sample.interface_name || "").toLowerCase() === "aggregate");
+  const latestAggregateTraffic = aggregateTrafficSamples[0] || null;
+  const formatAggregateRate = (bps: number) => {
+    const value = Number(bps);
+    if (!Number.isFinite(value) || value < 0) return "—";
+    if (value >= 1_000_000_000) return (value / 1_000_000_000).toFixed(2) + " Gbps";
+    if (value >= 1_000_000) return (value / 1_000_000).toFixed(2) + " Mbps";
+    if (value >= 1_000) return (value / 1_000).toFixed(2) + " Kbps";
+    return value.toFixed(0) + " bps";
+  };
   const customerPill = (c: CustomerLink, key: string) => (
     <span className="nt-customer" key={key}>
       <i className="nt-dot" style={{ background: statusColor(c.ont_status) }} />
@@ -451,7 +474,7 @@ const [data, setData] = useState<Payload | null>(null);
     <section style={{ ...card, marginTop: 16 }}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
         <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>Router Port Status & Live Traffic</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>Existing API-SSL connection · read-only polling · 60s refresh</p></div>
-        <span style={{fontSize:11,color:interfaceLoading?"#b7791f":"#15966b",fontWeight:700}}>{interfaceLoading?"POLLING…":interfaceData?.polled_at?"LIVE API":"NOT CONNECTED"}</span>
+        <span style={{fontSize:11,color:interfaceLoading?"#b7791f":interfaceData?.polled_at||latestAggregateTraffic?"#15966b":"#8792a6",fontWeight:700}}>{interfaceLoading?"POLLING…":interfaceData?.polled_at?"LIVE API":latestAggregateTraffic?"HTTPS TELEMETRY":"NOT CONNECTED"}</span>
       </div>
       <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",marginTop:10}}>
         <label style={{fontSize:12,fontWeight:650}}>Router
@@ -463,6 +486,12 @@ const [data, setData] = useState<Payload | null>(null);
         <button onClick={()=>{setInterfaceData(null);setInterfaceError("");setInterfaceRefresh(v=>v+1);}} disabled={!interfaceRouter||interfaceLoading} style={{marginTop:17,padding:"9px 12px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>↻ Refresh</button>
       </div>
       {interfaceError?<p role="status" style={{fontSize:12,color:"#b45309",marginTop:10}}>{interfaceError}. API-SSL reachability এবং read-only interface permission যাচাই করুন।</p>:null}
+      {!interfaceData?.interfaces?.length && latestAggregateTraffic ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8,marginTop:12}}>
+        <div style={{background:"#f0fdfa",border:"1px solid #ccebe4",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>Aggregate RX</div><strong style={{fontSize:19,color:"#087f83"}}>{formatAggregateRate(Number(latestAggregateTraffic.rx_bps))}</strong></div>
+        <div style={{background:"#f5f3ff",border:"1px solid #e5ddff",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>Aggregate TX</div><strong style={{fontSize:19,color:"#6d28d9"}}>{formatAggregateRate(Number(latestAggregateTraffic.tx_bps))}</strong></div>
+        <div style={{background:"#f8fafc",border:"1px solid #e5eaf2",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>Telemetry Source</div><strong style={{fontSize:14}}>{latestAggregateTraffic.router_name}</strong><div style={{fontSize:10,color:"#94a3b8"}}>{latestAggregateTraffic.source_timestamp}</div></div>
+      </div> : null}
+
       {interfaceData?.interfaces?.length?<div style={{overflowX:"auto",marginTop:12,border:"1px solid #e5eaf2",borderRadius:9}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:720}}>
           <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Port / Interface","Type","Status","RX","TX","RX pps","TX pps","Last Link Up"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2",whiteSpace:"nowrap"}}>{h}</th>)}</tr></thead>
@@ -470,14 +499,14 @@ const [data, setData] = useState<Payload | null>(null);
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700}}>{p.name}<div style={{fontSize:9,color:"#94a3b8",fontWeight:400}}>{p.mac_address||""}</div></td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.type}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700,color:p.status==="up"?"#15966b":p.status==="disabled"?"#8792a6":"#dc5656"}}>{p.status.toUpperCase()}</td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.rx_bps==null?"—":formatRate(p.rx_bps)}</td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.tx_bps==null?"—":formatRate(p.tx_bps)}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.rx_bps==null?"—":formatAggregateRate(Number(p.rx_bps))}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.tx_bps==null?"—":formatAggregateRate(Number(p.tx_bps))}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.rx_pps==null?"—":Number(p.rx_pps).toFixed(0)}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.tx_pps==null?"—":Number(p.tx_pps).toFixed(0)}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.last_link_up||"—"}</td>
           </tr>)}</tbody>
         </table>
-      </div>:interfaceRouter&&!interfaceLoading&&!interfaceError?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>এই Router থেকে এখনো interface data পাওয়া যায়নি।</p>:!interfaceRouter?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>ERP-এর MikroTik Servers-এ API-SSL দিয়ে connected router নির্বাচন করুন। কোনো router configuration পরিবর্তন করা হবে না।</p>:null}
+      </div>:interfaceRouter&&!interfaceLoading&&!interfaceError?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>এই Router থেকে এখনো interface data পাওয়া যায়নি।</p>:!interfaceRouter?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>Port-by-port traffic ও API-SSL interface details-এর জন্য Router-টি আগে ERP-এর MikroTik Servers inventory-তে API-SSL credentials সহ registered থাকতে হবে। ততক্ষণ বিদ্যমান HTTPS telemetry থেকে aggregate RX/TX উপরে দেখানো হবে। কোনো Router configuration পরিবর্তন করা হবে না।</p>:null}
       <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>এটি read-only RouterOS API polling। কোনো configuration, port enable/disable, routing বা firewall command চালানো হয় না।</p>
     </section>
 
@@ -487,7 +516,7 @@ const [data, setData] = useState<Payload | null>(null);
         <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?"● LIVE ROUTER PROBES":"● NOT CONNECTED"}</span>
       </div>
       {monitorError ? <p role="alert" style={{color:"#c24141",fontSize:13}}>{monitorError}</p> : null}
-      {monitoring?.mode==="unconfigured" ? <p style={{fontSize:13,color:"#64748b",marginBottom:0}}>কোনো MikroTik Router API-SSL সংযুক্ত নেই। আগে MikroTik Server মডিউল থেকে Router connect করুন। Live data না থাকলে কোনো demo ping দেখানো হচ্ছে না।</p> : null}
+      {monitoring?.mode==="unconfigured" ? <p style={{fontSize:13,color:"#64748b",marginBottom:0}}>এই Router থেকে HTTPS Ping Telemetry sample এখনো পাওয়া যায়নি। Router heartbeat সচল থাকলেও ping sample না এলে এখানে কোনো demo result দেখানো হবে না।</p> : null}
       {monitoring?.mode==="live" ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:10,marginTop:14}}>
         {(monitoring.targets||[]).map((p:any,i:number)=><div key={p.source_router_id+"-"+p.address+"-"+i} style={{border:"1px solid #e5eaf2",borderRadius:11,padding:12,background:"#fbfdff"}}>
           <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:13}}>{p.name}</strong><span style={{fontSize:11,fontWeight:700,color:p.online?"#15966b":"#dc5656"}}>{p.online?"ONLINE":"OFFLINE"}</span></div>
