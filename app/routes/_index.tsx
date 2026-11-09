@@ -37,6 +37,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare(`SELECT
       SUM(CASE WHEN lower(type) LIKE '%olt%' THEN 1 ELSE 0 END) AS olts,
       SUM(CASE WHEN lower(type) LIKE '%router%' OR lower(type) LIKE '%mikrotik%' THEN 1 ELSE 0 END) AS routers,
+      SUM(CASE WHEN lower(type) LIKE '%switch%' THEN 1 ELSE 0 END) AS switches,
+      SUM(CASE WHEN lower(type) LIKE '%switch%' AND lower(status)='online' THEN 1 ELSE 0 END) AS onlineSwitches,
+      SUM(CASE WHEN lower(type) LIKE '%switch%' AND lower(status)='offline' THEN 1 ELSE 0 END) AS offlineSwitches,
       SUM(CASE WHEN lower(type) LIKE '%pop%' THEN 1 ELSE 0 END) AS pops,
       SUM(CASE WHEN lower(status)='online' THEN 1 ELSE 0 END) AS online,
       SUM(CASE WHEN lower(status)='offline' THEN 1 ELSE 0 END) AS offline,
@@ -97,13 +100,14 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     statuses:readCustomers?statuses:[],
     network:readNetwork?network||{}:{},
     operations:scopedOperations,
-    cardPermissions:permissions
+    cardPermissions:permissions,
+    dashboardRole:session?.role||"staff"
   };
 }
 
 const money=(v:unknown)=>"৳ "+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 const dashboardBn: Record<string,string> = {
-"Dashboard":"ড্যাশবোর্ড","Network Operations Center":"নেটওয়ার্ক অপারেশনস সেন্টার","DEVICE SETUP READY":"ডিভাইস সেটআপ প্রস্তুত",
+"Dashboard":"ড্যাশবোর্ড","Admin Dashboard":"অ্যাডমিন ড্যাশবোর্ড","Staff Dashboard":"স্টাফ ড্যাশবোর্ড","Branch Employee Dashboard":"ব্রাঞ্চ কর্মী ড্যাশবোর্ড","Client Dashboard":"ক্লায়েন্ট ড্যাশবোর্ড","Network Operations Center":"নেটওয়ার্ক অপারেশনস সেন্টার","DEVICE SETUP READY":"ডিভাইস সেটআপ প্রস্তুত",
 "OLT Monitoring":"OLT মনিটরিং","Core Router":"কোর রাউটার","Link Monitoring":"লিংক মনিটরিং","REGISTERED":"নিবন্ধিত","TRACKED":"ট্র্যাক করা",
 "Not configured":"কনফিগার করা হয়নি","Add OLT from Network configuration":"নেটওয়ার্ক কনফিগারেশন থেকে OLT যোগ করুন",
 "Add MikroTik from Network configuration":"নেটওয়ার্ক কনফিগারেশন থেকে MikroTik যোগ করুন",
@@ -140,6 +144,9 @@ const dashboardBn: Record<string,string> = {
 };
 export default function DashboardPage() {
   const [lang, setLang] = useState<"bn"|"en">("bn");
+  const { dashboardRole = "staff" } = useLoaderData<typeof loader>();
+  const normalizedRole = String(dashboardRole).toLowerCase().replace(/[\\s-]+/g,"_");
+  const dashboardRoleLabel = normalizedRole==="admin"||normalizedRole==="super_admin" ? "Admin Dashboard" : normalizedRole.includes("branch") ? "Branch Employee Dashboard" : normalizedRole.includes("client")||normalizedRole.includes("customer") ? "Client Dashboard" : "Staff Dashboard";
   const [liveTelemetry, setLiveTelemetry] = useState<any>(null);
   const [telemetryError, setTelemetryError] = useState("");
   useEffect(() => {
@@ -259,7 +266,7 @@ export default function DashboardPage() {
       .jbd-hero:before{content:"";position:absolute;z-index:-1;right:0;top:0;width:58%;height:100%;opacity:.42;background:radial-gradient(circle at 70% 60%,#14b8ff 0 2px,transparent 3px),repeating-radial-gradient(ellipse at 70% 110%,transparent 0 24px,#56c7ff55 25px 26px,transparent 27px 48px)}
       .jbd-hero:after{content:"";position:absolute;z-index:-1;right:5%;bottom:-75px;width:220px;height:180px;border:1px solid #63caff66;border-radius:50%;box-shadow:0 0 0 20px #ffffff08,0 0 0 45px #ffffff08}
       .jbd-hero-brand{display:flex;align-items:center;gap:22px}.jbd-logo{width:58px;height:58px;object-fit:contain;background:transparent;border-radius:0;padding:0;filter:none;flex:0 0 auto}.jbd-brand-lockup{display:flex;align-items:center;gap:9px;padding-right:22px;border-right:1px solid #ffffff55}.jbd-brand-wordmark{display:flex;flex-direction:column;line-height:1}.jbd-brand-wordmark strong{font-size:24px;font-weight:900;letter-spacing:1px;color:#fff}.jbd-brand-wordmark span{display:inline-block;margin-top:4px;background:#079ed0;color:white;border-radius:4px;padding:3px 6px;font-size:11px;font-weight:800;letter-spacing:1.4px}.jbd-brand-wordmark small{font-size:9px;color:#f4d9ef;font-weight:700;letter-spacing:1px;margin-top:4px}.jbd-hero h1{font-size:clamp(23px,3vw,32px);font-weight:900;line-height:1.1;margin:0;color:#fff}.jbd-hero p{font-size:13px;margin:5px 0 0;color:#dbeeff}
-      .jbd-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-bottom:12px}
+      .jbd-role-heading{font-size:13px;font-weight:800;color:#17365d;text-align:left;margin:2px 0 9px;padding-left:3px;letter-spacing:.1px}.jbd-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-bottom:12px}
       .jbd-kpi{display:flex;align-items:center;gap:12px;min-width:0;min-height:96px;padding:13px;border:1px solid #dce5ef;border-radius:13px;background:linear-gradient(135deg,#079ed0,#087eae);box-shadow:0 5px 14px #14365a18;text-decoration:none;color:#fff;transition:transform .16s ease,box-shadow .16s ease}
       .jbd-kpi:hover{transform:translateY(-2px);box-shadow:0 9px 20px #14365a25}
       .jbd-kpi:nth-child(2){background:linear-gradient(135deg,#079ed0,#087eae)}
@@ -300,23 +307,14 @@ export default function DashboardPage() {
       }
 
     `}</style>
+    <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
     <section className="jbd-kpis">
       {primaryCards.map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" key={String(label)}>
         <span className="jbd-kpi-icon">{icon}</span><span><span className="jbd-kpi-label">{tr(String(label))}</span><span className="jbd-kpi-value">{typeof value==="number"?value.toLocaleString("en-BD"):value}</span><span className="jbd-kpi-note">{tr(String(note))}</span></span>
       </Link>)}
     </section>
     {showNetwork&&<section className="jbd-panel" style={{marginBottom:12}}>
-      <div className="jbd-panel-head"><h2>📡 MikroTik Live Status & Traffic</h2><span className="jbd-pill">Auto refresh · 30s</span></div>
-      {telemetryError?<div className="jbd-empty" role="status">Telemetry load হয়নি: {telemetryError}</div>:<>
-        <div className="jbd-network-grid">
-          <div className="jbd-network-item"><div className="jbd-network-title">Registered Routers</div><div className="jbd-network-count">{telemetryRouters.length}</div></div>
-          <div className="jbd-network-item"><div className="jbd-network-title">MikroTik Online</div><div className="jbd-network-count" style={{color:"#15966b"}}>{liveOnlineRouters}</div><div className="jbd-network-meta">Heartbeat within 3 minutes</div></div>
-          <div className="jbd-network-item"><div className="jbd-network-title">Offline / Stale</div><div className="jbd-network-count" style={{color:"#d63c45"}}>{liveOfflineRouters}</div></div>
-        </div>
-        {telemetryRouters.length?<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:8,marginTop:10}}>
-          {telemetryRouters.map((router:any)=><div key={router.id} className="jbd-network-item"><div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong>{router.name}</strong><span className={routerFresh(router)?"jbd-network-meta":"jbd-network-meta offline"}>{routerFresh(router)?"ONLINE":"OFFLINE"}</span></div><div className="jbd-network-meta" style={{marginTop:5}}>Last heartbeat: {router.last_seen_at?new Date(String(router.last_seen_at).replace(" ","T")+"Z").toLocaleString():"Not received"}</div></div>)}
-        </div>:<div className="jbd-empty">কোনো HTTPS telemetry router নেই। Network → Network Diagram থেকে Router যোগ করুন।</div>}
-      </>}
+      {telemetryError&&<div className="jbd-empty" role="status">Telemetry load হয়নি: {telemetryError}</div>}
       <div style={{borderTop:"1px solid #e6edf5",marginTop:14,paddingTop:12}}>
         <div className="jbd-panel-head"><h2>Live Bandwidth (RX / TX)</h2><Link className="jbd-pill" to="/network">Network details →</Link></div>
         {latestTraffic?<><div className="jbd-network-grid">
@@ -351,9 +349,10 @@ export default function DashboardPage() {
     </section>}
     <div className="jbd-row">
       {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>♧ {tr("Network Summary")}</h2><Link className="jbd-pill" to="/network">{tr("View details")} →</Link></div>
-        <div className="jbd-network-grid" style={{gridTemplateColumns:"repeat(2,minmax(0,1fr))"}}>
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">OLT</div><div className="jbd-network-count">{Number(network.olts||0)}</div><div className="jbd-network-meta">● {Number(network.onlineOlts||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineOlts||0)} {tr("Offline")}</div></Link>
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">{tr("Network Devices")}</div><div className="jbd-network-count">{Number(network.total||0)}</div><div className="jbd-network-meta">● {onlineCount} {tr("Online")}</div><div className="jbd-network-meta offline">● {offlineCount} {tr("Offline")}</div></Link>
+        <div className="jbd-network-grid" style={{gridTemplateColumns:"repeat(3,minmax(0,1fr))"}}>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">MikroTik Routers</div><div className="jbd-network-count">{Number(network.routers||0)}</div><div className="jbd-network-meta">● {Number(network.onlineRouters||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineRouters||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>Router list & traffic details →</div></Link>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">OLT</div><div className="jbd-network-count">{Number(network.olts||0)}</div><div className="jbd-network-meta">● {Number(network.onlineOlts||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineOlts||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>OLT list & details →</div></Link>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">Switch</div><div className="jbd-network-count">{Number(network.switches||0)}</div><div className="jbd-network-meta">● {Number(network.onlineSwitches||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineSwitches||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>Switch list & details →</div></Link>
         </div>
         {!Number(network.total||0)&&<div className="jbd-empty">{tr("No network inventory records yet. Add OLTs and network devices from Network configuration.")}</div>}
       </section>}
