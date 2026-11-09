@@ -4,14 +4,14 @@ import { getAdminSession, hasPermission, type AuthEnv } from "../lib/auth.server
 
 const HEADERS = ["operator_type","operator_name","bandwidth_allocation","unit_price","bw_distribution_point","activation_date","from_date","to_date","buying_price"] as const;
 type UpstreamRow = {id:number;operator_type:string;operator_name:string;bandwidth_allocation:number;unit_price:number;bw_distribution_point:string;activation_date:string;from_date:string;to_date:string;buying_price:number;report_month:string;created_at:string};
-const validMonth=(v:string)=>/^\\d{4}-(0[1-9]|1[0-2])$/.test(v);
-const validDate=(v:string)=>/^\\d{4}-\\d{2}-\\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v+"T00:00:00Z"));
+const validMonth=(v:string)=>/^\d{4}-(0[1-9]|1[0-2])$/.test(v);
+const validDate=(v:string)=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v+"T00:00:00Z"));
 function parseCsv(text:string){
  const rows:string[][]=[];let row:string[]=[],cell="",quoted=false;
- for(let i=0;i<text.length;i++){const c=text[i];if(quoted){if(c==='"'&&text[i+1]==='"'){cell+='"';i++;}else if(c==='"')quoted=false;else cell+=c;}else if(c==='"')quoted=true;else if(c===","){row.push(cell.trim());cell="";}else if(c==="\\n"||c==="\\r"){if(c==="\\r"&&text[i+1]==="\\n")i++;row.push(cell.trim());if(row.some(x=>x!==""))rows.push(row);row=[];cell="";}else cell+=c;}
+ for(let i=0;i<text.length;i++){const c=text[i];if(quoted){if(c==='"'&&text[i+1]==='"'){cell+='"';i++;}else if(c==='"')quoted=false;else cell+=c;}else if(c==='"')quoted=true;else if(c===","){row.push(cell.trim());cell="";}else if(c==="\n"||c==="\r"){if(c==="\r"&&text[i+1]==="\n")i++;row.push(cell.trim());if(row.some(x=>x!==""))rows.push(row);row=[];cell="";}else cell+=c;}
  row.push(cell.trim());if(row.some(x=>x!==""))rows.push(row);return rows;
 }
-function normalizeDate(v:string){const s=v.trim();if(validDate(s))return s;const m=/^(\\d{1,2})[\\/-](\\d{1,2})[\\/-](\\d{4})$/.exec(s);if(m)return m[3]+"-"+m[1].padStart(2,"0")+"-"+m[2].padStart(2,"0");return s;}
+function normalizeDate(v:string){const s=v.trim();if(validDate(s))return s;const m=/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/.exec(s);if(m)return m[3]+"-"+m[1].padStart(2,"0")+"-"+m[2].padStart(2,"0");return s;}
 function validate(r:Record<string,string>){const month=r.report_month;const nums=["bandwidth_allocation","unit_price","buying_price"].map(k=>Number(r[k]));if(!r.operator_type||!r.operator_name||!r.bw_distribution_point||!validMonth(month)||!validDate(r.activation_date)||!validDate(r.from_date)||!validDate(r.to_date)||Date.parse(r.to_date)<Date.parse(r.from_date)||nums.some(n=>!Number.isFinite(n)||n<0))return false;return true;}
 async function auth(request:Request,context:any,permission:string){const env=context.cloudflare.env as AuthEnv;const session=await getAdminSession(env,request);if(!session)throw new Response("Unauthorized",{status:401});if(!hasPermission(session,permission))throw new Response("Forbidden",{status:403});return {env,session};}
 export async function action({request,context}:ActionFunctionArgs){
@@ -23,7 +23,7 @@ export async function action({request,context}:ActionFunctionArgs){
   return {ok:true,message:"Upstream record সংরক্ষণ হয়েছে।"};
  }
  if(intent==="import"){
-  const reportMonth=String(form.get("report_month")||"").trim();const raw=String(form.get("csv")||"").replace(/^\\uFEFF/,"");
+  const reportMonth=String(form.get("report_month")||"").trim();const raw=String(form.get("csv")||"").replace(/^\uFEFF/,"");
   if(!validMonth(reportMonth))return {ok:false,message:"সঠিক Report Month নির্বাচন করুন।"};
   const rows=parseCsv(raw);if(rows.length<2)return {ok:false,message:"Header সহ অন্তত একটি CSV data row দিন।"};
   const header=rows[0].map(x=>x.toLowerCase());const idx=HEADERS.map(h=>header.indexOf(h));if(idx.some(i=>i<0))return {ok:false,message:"CSV header নমুনা ফাইলের ৯টি field name-এর সঙ্গে মিলছে না।"};
@@ -37,7 +37,7 @@ export async function action({request,context}:ActionFunctionArgs){
 }
 export async function loader({request,context}:LoaderFunctionArgs){
  const {env,session}=await auth(request,context,"btrc.upstream.view");const url=new URL(request.url);const month=(url.searchParams.get("month")||new Date().toISOString().slice(0,7)).trim();if(!validMonth(month))throw new Response("Invalid report month",{status:400});
- if(url.searchParams.get("format")==="csv"){if(!hasPermission(session,"btrc.upstream.export"))throw new Response("Forbidden",{status:403});const result=await env.DB.prepare("SELECT operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id").bind(month).all<any>();const csv=[HEADERS.join(","),...(result.results||[]).map(r=>HEADERS.map(h=>{const s=String(r[h]??"");return '"'+s.replaceAll('"','""')+'"';}).join(","))].join("\\r\\n");return new Response("\\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-Upstream-'+month+'.csv"',"Cache-Control":"no-store"}});}
+ if(url.searchParams.get("format")==="csv"){if(!hasPermission(session,"btrc.upstream.export"))throw new Response("Forbidden",{status:403});const result=await env.DB.prepare("SELECT operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id").bind(month).all<any>();const csv=[HEADERS.join(","),...(result.results||[]).map(r=>HEADERS.map(h=>{const s=String(r[h]??"");return '"'+s.replaceAll('"','""')+'"';}).join(","))].join("\r\n");return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-Upstream-'+month+'.csv"',"Cache-Control":"no-store"}});}
  const [rows,months,summary]=await Promise.all([
   env.DB.prepare("SELECT * FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id LIMIT 2000").bind(month).all<UpstreamRow>(),
   env.DB.prepare("SELECT report_month,COUNT(*) AS total FROM btrc_upstream_records GROUP BY report_month ORDER BY report_month DESC LIMIT 60").all<any>(),
