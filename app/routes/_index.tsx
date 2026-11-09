@@ -301,7 +301,7 @@ export default function DashboardPage() {
       .jbd-kpi:nth-child(4){background:linear-gradient(135deg,#7842bd,#602e9e)}
       .jbd-bottom-nav{display:none}
       @media(max-width:850px){.jbd-bottom-nav{display:grid!important;position:fixed;z-index:1000;left:0;right:0;bottom:0;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;padding:7px 4px calc(7px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #d9e3ed;box-shadow:0 -4px 16px #16365a18}.jbd-bottom-nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#243b59;text-decoration:none;font-size:10px;font-weight:800;min-width:0}.jbd-bottom-nav a span:first-child{font-size:22px;line-height:1.1}.jbd-bottom-nav a.active{color:#0877d5}.jbd-dashboard{padding-bottom:90px}}
-      @media(max-width:560px){.jbd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+      @media(max-width:560px){.jbd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
       /* Reference-inspired palette and spacing; preserve existing ERP shell/navigation. */
       @media(max-width:850px){
         .j-shell:has(.jbd-dashboard) .j-sidebar{display:none!important}
