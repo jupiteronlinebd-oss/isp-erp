@@ -62,14 +62,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
 const navGroups = [
   { title: "MAIN MENU", items: [
     { to: "/", label: "Dashboard", icon: "⌂", end: true },
-    { to: "/customers", label: "Client & Billing", icon: "♙", children: [
+    { to: "/customers", label: "Clients", icon: "♙", children: [
       { to: "/customers/requests", label: "New Request" },
       { to: "/customers/new", label: "Add New Client" },
       { to: "/customers", label: "Client List" },
       { to: "/customers?status=left", label: "Left Client" },
       { to: "/customers/scheduler", label: "Scheduler" },
       { to: "/customers/change-requests", label: "Change Request" },
-      { to: "/modules/client-portal-manage", label: "Portal Manage" },
+      { to: "/modules/client-portal-manage", label: "Portal Manage" }
+    ] },
+    { to: "/billing", label: "Billing", icon: "৳", children: [
       { to: "/billing/list", label: "Billing List" },
       { to: "/billing/run", label: "Monthly Bill Generation" },
       { to: "/billing", label: "Invoice Management" },
@@ -215,7 +217,15 @@ export default function App() {
             <section className="j-nav-group" key={group.title}>
               <div className="j-nav-label">{t(group.title)}</div>
               {group.items.map((item) => item.children ? (
-                <details key={item.to} className="j-nav-parent">
+                <details
+                  key={item.to}
+                  className="j-nav-parent"
+                  open={item.label === "Clients"
+                    ? location.pathname.startsWith("/customers") || location.pathname === "/modules/client-portal-manage"
+                    : item.label === "Billing"
+                      ? location.pathname.startsWith("/billing") || location.pathname.startsWith("/payments/") || ["/finance-controls", "/demo-finance"].includes(location.pathname)
+                      : undefined}
+                >
                   <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.map((child) => <NavLink key={child.to} to={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
                 </details>

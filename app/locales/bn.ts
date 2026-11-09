@@ -2,6 +2,8 @@ export const bn = {
   "app.dashboard": "ড্যাশবোর্ড",
   "nav.main_menu": "প্রধান মেনু",
   "nav.clients_billing": "গ্রাহক ও বিলিং",
+  "nav.clients": "গ্রাহক",
+  "nav.billing": "বিলিং",
   "nav.new_request": "নতুন আবেদন",
   "nav.add_client": "নতুন গ্রাহক যোগ",
   "nav.client_list": "গ্রাহক তালিকা",
