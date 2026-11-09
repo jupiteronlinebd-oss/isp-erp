@@ -1,17 +1,23 @@
 import type { LoaderFunctionArgs } from "react-router";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
-  const env = context.cloudflare.env as Env;
+  const env = context.cloudflare.env as AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session) return Response.json({ success: false, error: "Authentication required" }, { status: 401 });
+  if (!(session.role === "admin" || session.role === "super_admin" || hasPermission(session, "network.view"))) return Response.json({ success: false, error: "Network view permission required" }, { status: 403 });
   const url = new URL(request.url);
   const view = url.searchParams.get("view") || "sessions";
   const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
-  const routerId = Number(url.searchParams.get("router_id") || 0) || null;
+  const routerValue = url.searchParams.get("router_id");
+  const routerId = routerValue ? Number(routerValue) : null;
+  if (routerId !== null && (!Number.isSafeInteger(routerId) || routerId < 1)) return Response.json({ success: false, error: "Invalid router filter." }, { status: 400 });
   const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") || 50)));
   const page = Math.max(1, Math.min(10000, Number(url.searchParams.get("page") || 1)));
   const offset = (page - 1) * limit;
   const from = url.searchParams.get("from") || "";
   const to = url.searchParams.get("to") || "";
-  const validDate = (value: string) => !value || Number.isFinite(Date.parse(value));
+  const validDate = (value: string) => !value || (Number.isFinite(Date.parse(value)) && /^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(value));
   if (!["sessions", "usage", "flows", "nat"].includes(view) || !validDate(from) || !validDate(to)) {
     return Response.json({ success: false, error: "Invalid accounting query." }, { status: 400 });
   }
