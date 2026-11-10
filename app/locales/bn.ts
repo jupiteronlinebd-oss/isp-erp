@@ -136,6 +136,8 @@ export const bn = {
   "Generate Excel": "Excel তৈরি করুন",
   "Generate PDF": "PDF তৈরি করুন",
   "More Bulk Client Operations": "অতিরিক্ত একাধিক ক্লায়েন্ট অপারেশন",
+  "Bulk Client Operations": "একাধিক ক্লায়েন্ট পরিচালনা",
+  "Clear Selection": "নির্বাচন বাতিল",
   "Monthly Bill Generation": "মাসিক বিল তৈরি",
   "Bulk Zone / Box Change": "একাধিক জোন / বক্স পরিবর্তন",
   "Select destination Box": "গন্তব্য বক্স নির্বাচন",
