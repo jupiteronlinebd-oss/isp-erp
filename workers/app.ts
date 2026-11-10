@@ -1,4 +1,5 @@
 import { createRequestHandler } from "react-router";
+import { publicConnectionApplication } from "./lib/public-connection-application";
 import { connect } from "cloudflare:sockets";
 import { runAutoCleanup } from "../app/lib/cleanup";
 import { runFiveYearRetentionCleanup } from "../app/lib/retention-cleanup";
@@ -836,6 +837,7 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    if(path==="/api/public/connection-applications")return securityHeaders(await publicConnectionApplication(request,env));
     const publicPaths = new Set(["/login", "/api/login", "/api/bootstrap-admin", "/client/login", "/api/client/login"]);
     const isPublicInvoice = path.startsWith("/invoice/view/");
     const publicNetworkIngest = path.match(/^\/api\/network-ingest\/(\d+)$/);
