@@ -51,6 +51,7 @@ const { data, search, status, page, total, totalPages, stats } =
 
   return (
     <div className="customers-page">
+      <div style={{display:"flex",justifyContent:"flex-end",marginBottom:12}}><Link to="/customers/bulk-import" className="customer-btn">Bulk Import Preview</Link></div>
       <style>{`
         .customers-page { width:100%; color:#1e293b; }
         .customer-header {
