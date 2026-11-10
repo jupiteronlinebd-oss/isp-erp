@@ -1,3 +1,4 @@
+import {formatPingTimestamp} from "../lib/ping-timestamp";
 import { Link, useLoaderData } from "react-router";
 import { useEffect, useState } from "react";
 import { translateText } from "../locales";
@@ -330,8 +331,8 @@ export default function DashboardPage() {
             {sample?.target_address&&<div className="jbd-network-meta" style={{color:"#64748b",marginTop:3}}>{sample.target_address}</div>}
             {sample&&<div style={{fontSize:10,color:"#64748b",lineHeight:1.55,marginTop:6,borderTop:"1px solid #e6edf5",paddingTop:5}}>
               <div>Router: <b>{sample.router_name||"Unknown router"}</b></div>
-              <div>Time of Ping (UTC): {sample.source_timestamp||"—"}</div>
-              <div>Received by ERP (UTC): {sample.received_at||"—"}</div>
+              <div>Time of Ping (BDT): {formatPingTimestamp(sample.source_timestamp)}</div>
+              <div>Received by ERP (BDT): {formatPingTimestamp(sample.received_at)}</div>
               <div style={{fontFamily:"monospace",wordBreak:"break-all"}}>Event ID: {sample.event_id||"—"}</div>
             </div>}
           </div>)}
