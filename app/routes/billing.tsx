@@ -56,7 +56,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ${where}
     ORDER BY i.created_at DESC,i.id DESC LIMIT ? OFFSET ?
   `).bind(...args,limit,(current-1)*limit).all();
-  const {results: customers} = await db.prepare("SELECT id,name,phone,client_code,username,monthly_bill,package_id FROM customers WHERE status != 'left' AND archived_at IS NULL ORDER BY name,id LIMIT 500").all();
+  const {results: customers} = await db.prepare("SELECT id,name,phone,client_code,username,monthly_bill,package_id FROM customers WHERE lower(status) = 'active' AND archived_at IS NULL ORDER BY name,id LIMIT 500").all();
   const summary = await db.prepare(`SELECT
     COUNT(*) AS total,
     COALESCE(SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(i.amount-COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status)='completed'),0),0) ELSE 0 END),0) AS due,
