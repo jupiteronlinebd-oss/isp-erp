@@ -34,7 +34,31 @@
  :local body ("{\"event_id\":\"traffic-" . $prefix . "\",\"event_type\":\"traffic_sample\",\"interface_name\":\"aggregate\",\"rx_bps\":" . $rx . ",\"tx_bps\":" . $tx . ",\"timestamp\":\"" . $stamp . "\"}")
  /tool fetch url=$endpoint http-method=post http-header-field=$headers http-data=$body check-certificate=yes keep-result=no
 } on-error={ :log warning "JupiterBD traffic failed" }
-:local fixedTargets {"google,8.8.8.8";"facebook,facebook.com";"youtube,youtube.com";"whatsapp,whatsapp.com";"imo,imo.im";"cloudflare,1.1.1.1";"gateway,172.18.31.102"}
+:do {
+ :local identity [/system identity get name]
+ :local board [/system resource get board-name]
+ :local version [/system resource get version]
+ :local uptime [/system resource get uptime]
+ :local cpu [/system resource get cpu-load]
+ :local free [/system resource get free-memory]
+ :local total [/system resource get total-memory]
+ :local body ("{\\"event_id\\":\\"meta-" . $prefix . "\\",\\"event_type\\":\\"router_snapshot\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"identity\\":\\"" . $identity . "\\",\\"board_name\\":\\"" . $board . "\\",\\"routeros_version\\":\\"" . $version . "\\",\\"uptime\\":\\"" . $uptime . "\\",\\"cpu_load\\":" . $cpu . ",\\"free_memory\\":" . $free . ",\\"total_memory\\":" . $total . "}")
+ /tool fetch url=$endpoint http-method=post http-header-field=$headers http-data=$body check-certificate=yes keep-result=no
+} on-error={ :log warning "JupiterBD snapshot failed" }
+:do {
+ :local ifIndex 0
+ :foreach iface in=[/interface find] do={
+  :set ifIndex ($ifIndex + 1)
+  :if ($ifIndex <= 50) do={
+   :local ifName [/interface get $iface name]
+   :local ifState "down"
+   :if ([/interface get $iface running] = true) do={ :set ifState "up" }
+   :local body ("{\\"event_id\\":\\"if-" . $prefix . "-" . $ifIndex . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $ifName . "\\",\\"link_type\\":\\"interface\\",\\"status\\":\\"" . $ifState . "\\"}")
+   :do { /tool fetch url=$endpoint http-method=post http-header-field=$headers http-data=$body check-certificate=yes keep-result=no } on-error={ :log warning "JupiterBD interface status failed" }
+  }
+ }
+} on-error={ :log warning "JupiterBD interface scan failed" }
+:local fixedTargets {"google,google.com";"facebook,facebook.com";"youtube,youtube.com";"whatsapp,whatsapp.com";"imo,imo.im";"cloudflare,cloudflare.com";"gateway,172.18.31.102"}
 :foreach entry in=$fixedTargets do={
  :local sep [:find $entry ","]
  :local k [:pick $entry 0 $sep]
