@@ -25,6 +25,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       ? await env.DB.prepare("SELECT id, name, code FROM jos_inventory_branches WHERE active=1 ORDER BY name LIMIT 500").all()
       : await env.DB.prepare("SELECT b.id,b.name,b.code FROM jos_inventory_branches b JOIN jos_inventory_staff_branches sb ON sb.branch_id=b.id WHERE sb.staff_id=? AND b.active=1 ORDER BY b.name LIMIT 500").bind(session.staffId).all();
     const branches = authorizedBranches.results as Array<{ id: number; name: string; code: string }>;
+    if (branches.length >= 500) {
+      return Response.json({ success: false, error: "Branch scope exceeds safe query limit; contact administrator" }, { status: 422, headers: { "Cache-Control": "no-store" } });
+    }
     if (branchId !== null && !branches.some(b => b.id === branchId)) {
       return Response.json({ success: false, error: "Branch access denied" }, { status: 403 });
     }
