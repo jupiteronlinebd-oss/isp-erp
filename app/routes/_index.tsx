@@ -317,17 +317,6 @@ export default function DashboardPage() {
       </Link>)}
     </section>
     {showNetwork&&<section className="jbd-panel" style={{marginBottom:12}}>
-      {telemetryError&&<div className="jbd-empty" role="status">Telemetry load হয়নি: {telemetryError}</div>}
-      <div style={{borderTop:"1px solid #e6edf5",marginTop:14,paddingTop:12}}>
-        <div className="jbd-panel-head"><h2>Live Bandwidth (RX / TX)</h2><Link className="jbd-pill" to="/network">Network details →</Link></div>
-        {latestTraffic?<><div className="jbd-network-grid">
-          <div className="jbd-network-item"><div className="jbd-network-title">Download · RX</div><div className="jbd-network-count">{formatRate(Number(latestTraffic.rx_bps||0))}</div></div>
-          <div className="jbd-network-item"><div className="jbd-network-title">Upload · TX</div><div className="jbd-network-count">{formatRate(Number(latestTraffic.tx_bps||0))}</div></div>
-          <div className="jbd-network-item"><div className="jbd-network-title">Interface</div><div className="jbd-network-count" style={{fontSize:18}}>{latestTraffic.interface_name}</div><div className="jbd-network-meta">{latestTraffic.router_name}</div></div>
-        </div><div style={{display:"flex",alignItems:"end",gap:4,height:110,marginTop:14,borderBottom:"1px solid #cbd8e7"}}>
-          {trafficSamples.map((sample:any,index:number)=><div key={sample.id||index} title={"RX "+formatRate(Number(sample.rx_bps||0))+" / TX "+formatRate(Number(sample.tx_bps||0))} style={{flex:1,minWidth:2,height:"100%",display:"flex",alignItems:"end",gap:1}}><span style={{flex:1,background:"#168bd2",height:Math.max(2,Number(sample.rx_bps||0)/trafficMax*100)+"%"}}/><span style={{flex:1,background:"#19a875",height:Math.max(2,Number(sample.tx_bps||0)/trafficMax*100)+"%"}}/></div>)}
-        </div><div style={{fontSize:11,color:"#64748b",marginTop:7}}>RX Download　 <span style={{color:"#15966b"}}>TX Upload</span>　{trafficSamples.length} samples</div></>:<div className="jbd-empty">এখনো Traffic Sample পাওয়া যায়নি। Router traffic telemetry চালু হলে এখানে RX/TX rate ও history দেখা যাবে। Heartbeat একা bandwidth data পাঠায় না।</div>}
-      </div>
       <div style={{borderTop:"1px solid #e6edf5",marginTop:14,paddingTop:12}}>
         <div className="jbd-panel-head"><h2>📡 Live Ping Monitor</h2><span className="jbd-pill">Router-originated · 30s refresh</span></div>
         <div className="jbd-network-grid">
