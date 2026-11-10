@@ -355,7 +355,7 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
  if(to){where.push("p.source_timestamp<?");params.push(to+"T23:59:59.999");}
  const clause=where.join(" AND ");
  const [records,stats,total]=await Promise.all([
- env.DB.prepare("SELECT p.id,p.router_id,r.name AS router_name,p.target_key,p.target_label,p.target_address,p.packet_loss,p.latency_ms,p.source_timestamp,p.received_at,p.event_id FROM network_router_ping_samples p JOIN network_ingest_routers r ON r.id=p.router_id WHERE "+clause+" ORDER BY p.source_timestamp DESC,p.id DESC LIMIT ? OFFSET ?").bind(...params,limit,offset).all<any>(),
+ env.DB.prepare("SELECT p.id,p.router_id,r.name AS router_name,p.target_key,p.target_label,p.target_address,p.source_ip,p.destination_ip,p.wan_interface,p.gateway_ip,p.packet_loss,p.latency_ms,p.source_timestamp,p.received_at,p.event_id FROM network_router_ping_samples p JOIN network_ingest_routers r ON r.id=p.router_id WHERE "+clause+" ORDER BY p.source_timestamp DESC,p.id DESC LIMIT ? OFFSET ?").bind(...params,limit,offset).all<any>(),
  env.DB.prepare("SELECT p.target_key,p.target_label,COUNT(*) AS incidents,ROUND(AVG(p.packet_loss),2) AS average_loss,MAX(p.packet_loss) AS maximum_loss,MAX(p.source_timestamp) AS last_occurrence FROM network_router_ping_samples p WHERE "+clause+" GROUP BY p.target_key,p.target_label ORDER BY incidents DESC").bind(...params).all<any>(),
  env.DB.prepare("SELECT COUNT(*) AS total FROM network_router_ping_samples p WHERE "+clause).bind(...params).first<any>()
  ]);
@@ -432,13 +432,21 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     const pingLatency=body?.latency_ms==null?null:Number(body.latency_ms);
     const pingLoss=body?.packet_loss==null?null:Number(body.packet_loss);
     const pingErrors:string[]=[];
-    if(!labels[target])pingErrors.push("target_key");
+    const customTarget=/^custom_[0-9a-f]{24}$/.test(target)?await env.DB.prepare("SELECT name,address FROM network_ping_targets WHERE target_key=? AND is_enabled=1").bind(target).first<{name:string;address:string}>():null;
+    if(!labels[target]&&!customTarget)pingErrors.push("target_key");
+    const sourceIp=typeof body?.source_ip==="string"?body.source_ip.trim():null;
+    const destinationIp=typeof body?.destination_ip==="string"?body.destination_ip.trim():null;
+    const wanInterface=typeof body?.wan_interface==="string"?body.wan_interface.trim():null;
+    const gatewayIp=typeof body?.gateway_ip==="string"?body.gateway_ip.trim():null;
+    for(const [field,value] of [["source_ip",sourceIp],["destination_ip",destinationIp],["wan_interface",wanInterface],["gateway_ip",gatewayIp]] as const){
+      if(value!==null&&(value.length>100||!(/^[A-Za-z0-9_.:%/+-]+$/.test(value))))pingErrors.push(field);
+    }
     if(!["online","offline"].includes(pingStatus))pingErrors.push("status");
     if(address&&!/^[A-Za-z0-9_.%:/+-]{1,100}$/.test(address))pingErrors.push("target_address");
     if(pingLatency!==null&&(!Number.isFinite(pingLatency)||pingLatency<0||pingLatency>60000))pingErrors.push("latency_ms");
     if(pingLoss!==null&&(!Number.isFinite(pingLoss)||pingLoss<0||pingLoss>100))pingErrors.push("packet_loss");
     if(pingErrors.length)return Response.json({success:false,error:"Invalid ping_sample fields: "+pingErrors.join(", "),invalid_fields:pingErrors},{status:400,headers:{"Cache-Control":"no-store"}});
-    inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_router_ping_samples (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,raw_payload) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,labels[target],address||null,pingStatus,pingLatency,pingLoss,isoTimestamp,raw).run();
+    inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_router_ping_samples (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,raw_payload,source_ip,destination_ip,wan_interface,gateway_ip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,labels[target]||customTarget?.name,address||customTarget?.address||null,pingStatus,pingLatency,pingLoss,isoTimestamp,raw,sourceIp,destinationIp,wanInterface,gatewayIp).run();
   }else if(eventType==="link_status"){
     const interfaceName=typeof body?.interface_name==="string"?body.interface_name.trim().slice(0,64):"";
     const linkType=String(body?.link_type||"interface").toLowerCase();
