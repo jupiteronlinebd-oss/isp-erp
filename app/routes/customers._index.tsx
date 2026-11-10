@@ -1,6 +1,7 @@
 import { useUiLanguage } from "../lib/use-ui-language";
 
-import { Form, Link, useLoaderData } from "react-router";
+import { Form, Link, useLoaderData, useRevalidator } from "react-router";
+import { useState } from "react";
 import type { LoaderFunctionArgs } from "react-router";
 import { getCustomersPaginated } from "../lib/db";
 
@@ -40,6 +41,21 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
 export default function CustomersPage() {
     const { t } = useUiLanguage();
+  const revalidator = useRevalidator();
+  const [busyId,setBusyId] = useState<number|null>(null);
+  const toggleStatus = async (customer:any) => {
+    if(busyId!==null) return;
+    const status = customer.status==="active"?"inactive":"active";
+    if(!window.confirm(`${customer.name}: ${status==="active"?"Enable":"Disable"} customer status? This changes the ERP customer status only, not the router session.`))return;
+    setBusyId(customer.id);
+    try {
+      const response=await fetch("/api/customers/bulk",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"set-status",ids:[customer.id],status})});
+      const result=await response.json() as {success?:boolean;message?:string};
+      if(!response.ok||!result.success)throw new Error(result.message||"Permission denied or update failed");
+      revalidator.revalidate();
+    } catch(error) {window.alert(error instanceof Error?error.message:"Status update failed");}
+    finally {setBusyId(null);}
+  };
 const { data, search, status, page, total, totalPages, stats } =
     useLoaderData<typeof loader>();
 
@@ -269,7 +285,7 @@ const { data, search, status, page, total, totalPages, stats } =
                     <td>{money(customer.balance)}</td>
                     <td><span className="customer-status">{customer.billing_status || "pending"}</span></td>
                     <td><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{customer.status || "Unknown"}</span></td>
-                    <td><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code || customer.username || customer.name || "")}`} style={{fontWeight:800,color:"#173d9c"}}>Billing / On-Off</Link></td>
+                    <td><button type="button" disabled={busyId!==null} onClick={()=>toggleStatus(customer)} style={{padding:"8px 12px",marginRight:8,borderRadius:8,fontWeight:800,background:customer.status==="active"?"#fee2e2":"#dcfce7",color:customer.status==="active"?"#991b1b":"#166534"}}>{busyId===customer.id?"Saving…":customer.status==="active"?"Disable":"Enable"}</button><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code || customer.username || customer.name || "")}`} style={{fontWeight:800,color:"#173d9c"}}>Billing / On-Off</Link></td>
                     <td><details><summary style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:130}}><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoice Management")}</Link></div></details></td>
                   </tr>
                 ))
@@ -297,7 +313,7 @@ const { data, search, status, page, total, totalPages, stats } =
                 <div><small>{t("Billing Status")}</small><strong>{customer.billing_status || "pending"}</strong></div>
                 <div><small>{t("Zone / Sub Zone / Box")}</small><strong>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || "Not assigned"}</strong></div>
               </div>
-              <div className="customer-mobile-actions"><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code || customer.username || customer.name || "")}`}>Billing Details / On-Off</Link><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoices")}</Link></div>
+              <div className="customer-mobile-actions"><button type="button" disabled={busyId!==null} onClick={()=>toggleStatus(customer)} style={{padding:"10px 15px",borderRadius:8,fontSize:14,fontWeight:800,background:customer.status==="active"?"#fee2e2":"#dcfce7",color:customer.status==="active"?"#991b1b":"#166534"}}>{busyId===customer.id?"Saving…":customer.status==="active"?"Disable":"Enable"}</button><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code || customer.username || customer.name || "")}`}>Billing Details / On-Off</Link><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoices")}</Link></div>
             </article>
           )) : <div className="customer-muted" style={{padding:18,textAlign:"center"}}>{t("No customers found.")}</div>}
         </div>
