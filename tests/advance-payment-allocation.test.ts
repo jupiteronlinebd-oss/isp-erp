@@ -35,6 +35,11 @@ describe("advance settlement authorization invariants", () => {
       appliedPaisa: 100000, remainingAdvancePaisa: 0, remainingInvoicePaisa: 0
     });
   });
+  it("honors a partial requested settlement without consuming all available credit", () => {
+    assert.deepEqual(validateAdvanceSettlement({...approved, requestedPaisa:25000}), {
+      appliedPaisa: 25000, remainingAdvancePaisa: 75000, remainingInvoicePaisa: 75000
+    });
+  });
   it("rejects unapproved or cross-customer settlements", () => {
     assert.throws(() => validateAdvanceSettlement({...approved, receiptStatus:"pending"}));
     assert.throws(() => validateAdvanceSettlement({...approved, invoiceCustomerId:43}));
