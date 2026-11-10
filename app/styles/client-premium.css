@@ -117,3 +117,14 @@
  .customer-profile .cp-content table td{font-size:13px!important;white-space:nowrap}
  .customer-profile .cp-bar{font-size:15px!important;line-height:1.4!important}
 }
+
+/* Mobile screenshot QA: improve readability without changing data or behavior. */
+@media(max-width:600px){
+ .customer-profile .cp-summary>div:not(.cp-actions) span{font-size:14px!important;font-weight:650!important}
+ .customer-profile .cp-summary>div:not(.cp-actions) b{font-size:15px!important}
+ .customer-profile .cp-tabs a{font-size:14px!important;font-weight:800!important;min-height:46px!important}
+ .customer-profile .cp-content table th,.customer-profile .cp-content table td{font-size:14px!important;line-height:1.5!important}
+ .customer-profile .cp-info small{font-size:14px!important;font-weight:700!important}
+ .customer-profile .cp-info b{font-size:15px!important}
+ .customer-profile .cp-actions a{min-height:46px!important;font-size:14px!important}
+}
