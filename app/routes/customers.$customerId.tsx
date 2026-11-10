@@ -65,7 +65,7 @@ export default function CustomerProfile(){
    const { t } = useUiLanguage();
 const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory}=useLoaderData<typeof loader>();
  const [params,setParams]=useSearchParams();
- const tabs=[["discounts","Discount & Approval"],["service","Service Information"],["network","Network & Product Information"],["devices","Connected Devices"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["remarks","Remarks History"],["messages","Message History"],["changelog","Customer Change Log"],["statuslog","Customer Enable/Disable Log"],["sales","Product & Service Sales Invoices"],["usage","Usage & Sessions"]];
+ const tabs=[["service","Service Information"],["network","Network & Product Information"],["devices","Connected Devices"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["remarks","Remarks History"],["messages","Message History"],["changelog","Customer Change Log"],["statuslog","Customer Enable/Disable Log"],["sales","Product & Service Sales Invoices"],["usage","Usage & Sessions"]];
  const active=params.get("tab")||"service";
  const title=tabs.find(([k])=>k===active)?.[1]||"Service Information";
  const setTab=(k:string)=>setParams(k==="service"?{}:{tab:k});
