@@ -37,3 +37,7 @@ CREATE INDEX IF NOT EXISTS idx_billing_discount_audit_logs_discount
 CREATE UNIQUE INDEX IF NOT EXISTS idx_discount_single_terminal_decision
  ON billing_discount_audit_logs(discount_id)
  WHERE action IN ('approved','rejected');
+
+-- Explicit permission registration. Role grants remain opt-in; no automatic staff escalation.
+INSERT OR IGNORE INTO permissions(permission_key,module,action,description)
+VALUES('invoices.discount.approve','billing','approve','Approve or reject customer billing discounts');
