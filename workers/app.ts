@@ -326,8 +326,8 @@ async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSes
  let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON"},{status:400});}
  const address=String(body?.address||"").trim().toLowerCase();
  const name=String(body?.name||address).trim();
- const ipv4=/^(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)$/.test(address);
- const domain=/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$/.test(address);
+ const ipv4=/^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(address);
+ const domain=/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(address);
  if(!name||name.length>80||(!ipv4&&!domain))return Response.json({success:false,error:"Valid domain or IPv4 and name (max 80) required"},{status:400});
  const existing=await env.DB.prepare("SELECT id FROM network_ping_targets WHERE address=?").bind(address).first<any>();
  if(existing)return Response.json({success:false,error:"Site already exists"},{status:409});
