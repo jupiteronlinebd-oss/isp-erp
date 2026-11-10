@@ -43,6 +43,7 @@ export default [
   route("jos-ai-logs", "routes/jos-ai-logs.tsx"),
   route("api/jos-ai-logs", "routes/api.jos-ai-logs.tsx"),
   route("api/jos-inventory", "routes/api.jos-inventory.tsx"),
+  route("api/jos-inventory/serials", "routes/api.jos-inventory-serials.tsx"),
   route("modules/inventory", "routes/jos-inventory.tsx"),
   route("modules/:module", "routes/module-placeholder.tsx"),
   route("login", "routes/login.tsx"),
