@@ -52,7 +52,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
   const placeholders = ids.map(() => "?").join(",");
   const { results } = await env.DB.prepare(
-    "SELECT c.id AS customer_id,c.phone,c.email,i.id AS invoice_id " +
+    "SELECT c.id AS customer_id,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) AS phone,NULLIF(trim(c.email),'') AS email,i.id AS invoice_id " +
     "FROM customers c LEFT JOIN invoices i ON i.id=(" +
       "SELECT oi.id FROM invoices oi WHERE oi.customer_id=c.id AND oi.archived_at IS NULL " +
       "AND oi.status IN ('unpaid','partial','overdue') " +
