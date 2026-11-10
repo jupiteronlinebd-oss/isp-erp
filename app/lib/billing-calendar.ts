@@ -28,3 +28,11 @@ export function isValidBillingDate(value: string): boolean {
   const date = new Date(`${value}T00:00:00.000Z`);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
+
+/** Returns true only on the configured day, clamped for shorter months. */
+export function isScheduledBillingDay(date: string, preferredDay: number): boolean {
+  if (!isValidBillingDate(date)) return false;
+  const year = Number(date.slice(0, 4));
+  const month = Number(date.slice(5, 7));
+  return date === billingDate(year, month, preferredDay);
+}
