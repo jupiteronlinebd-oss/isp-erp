@@ -18,15 +18,14 @@ export async function action({context,request}:ActionFunctionArgs) {
   const decision=body.decision;
   if (typeof id!=="number"||!Number.isSafeInteger(id)||id<=0||(decision!=="approved"&&decision!=="rejected")) return Response.json({success:false,error:"Invalid discount or decision"},{status:400});
   const actor=staff.staffId;
-  // SQLite RETURNING provides an auditable decision only if pending -> final transition succeeded.
-  // A failed statement prevents the batch audit insert; never approve a discount twice.
+  // D1 batch executes both statements in a transaction. SQLite changes() gates the\n  // audit insert on this request actually transitioning the pending row.
   try {
     const results=await env.DB.batch([
       env.DB.prepare(`UPDATE customer_billing_discounts SET status=?,approved_by=CASE WHEN ?='approved' THEN ? ELSE NULL END,
         approved_at=CASE WHEN ?='approved' THEN datetime('now') ELSE NULL END,updated_at=datetime('now')
         WHERE id=? AND status='pending' AND created_by<>?`).bind(decision,decision,actor,decision,id,actor),
       env.DB.prepare(`INSERT INTO billing_discount_audit_logs(discount_id,actor_staff_id,action,details_json)
-        SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM customer_billing_discounts WHERE id=? AND status=?)`)
+        SELECT ?,?,?,? WHERE changes()=1 AND EXISTS(SELECT 1 FROM customer_billing_discounts WHERE id=? AND status=?)`)
         .bind(id,actor,decision,JSON.stringify({decision}),id,decision)
     ]);
     if (Number(results[0]?.meta?.changes||0)!==1) return Response.json({success:false,error:"Pending discount not found or self-approval prohibited"},{status:409});
