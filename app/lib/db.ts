@@ -59,11 +59,13 @@ export async function getCustomersPaginated(db: D1Database, search = "", page = 
   const offset = (currentPage - 1) * safePageSize;
   const { results } = await db.prepare(`
     SELECT c.id, c.name, c.phone, c.email, c.address, c.package_id,
-      c.status, c.billing_status, c.expire_date, c.monthly_bill, c.balance, c.connection_date, c.client_code, c.username,\n      ccs.connection_status, ccs.last_online_at, ccs.last_checked_at,
+      c.status, c.billing_status, c.expire_date, c.monthly_bill, c.balance, c.connection_date, c.client_code, c.username,
+      ccs.connection_status, ccs.last_online_at, ccs.last_checked_at,
       c.created_at, c.updated_at, p.name AS package_name, p.speed_mbps,
       b.name AS box_name, sz.name AS sub_zone_name, z.name AS zone_name
     FROM customers c
-    LEFT JOIN customer_connection_state ccs ON ccs.customer_id = c.id\n    LEFT JOIN packages p ON c.package_id = p.id
+    LEFT JOIN customer_connection_state ccs ON ccs.customer_id = c.id
+    LEFT JOIN packages p ON c.package_id = p.id
     LEFT JOIN config_options b ON b.id = c.box_id AND b.category = 'box'
     LEFT JOIN config_options sz ON sz.id = b.parent_id AND sz.category = 'sub-zone'
     LEFT JOIN config_options z ON z.id = sz.parent_id AND z.category = 'zone'
