@@ -313,13 +313,37 @@ async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSe
   const filteredMappings=(mappings.results||[]).filter((m:any)=>visibleDeviceIds.has(Number(m.device_id)));
   return Response.json({success:true,routers:visibleRouters,devices:visibleDevices,mappings:filteredMappings,trafficSamples:traffic.results||[],telemetry:telemetry.results||[],pingSamples:pings.results||[],pingHistory:pingHistory.results||[],linkStates:links.results||[],linkEvents:linkEvents.results||[],erpRouters:visibleErp},{headers:{"Cache-Control":"no-store"}});
 }
+async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSession):Promise<Response>{
+ if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"Network view permission required"},{status:403});
+ if(request.method==="GET"){
+  const rows=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,created_at FROM network_ping_targets ORDER BY id DESC").all<any>();
+  return Response.json({success:true,targets:rows.results||[]},{headers:{"Cache-Control":"no-store"}});
+ }
+ if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed"},{status:405});
+ if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"Network management permission required"},{status:403});
+ if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked"},{status:403});
+ if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))return Response.json({success:false,error:"JSON required"},{status:415});
+ let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON"},{status:400});}
+ const address=String(body?.address||"").trim().toLowerCase();
+ const name=String(body?.name||address).trim();
+ const ipv4=/^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(address);
+ const domain=/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(address);
+ if(!name||name.length>80||(!ipv4&&!domain))return Response.json({success:false,error:"Valid domain or IPv4 and name (max 80) required"},{status:400});
+ const existing=await env.DB.prepare("SELECT id FROM network_ping_targets WHERE address=?").bind(address).first<any>();
+ if(existing)return Response.json({success:false,error:"Site already exists"},{status:409});
+ const targetKey="custom_"+Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(address)))).slice(0,12).map(v=>v.toString(16).padStart(2,"0")).join("");
+ await env.DB.prepare("INSERT INTO network_ping_targets(name,address,target_key,created_by) VALUES(?,?,?,?)").bind(name,address,targetKey,session.staffId).run();
+ const target=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,created_at FROM network_ping_targets WHERE target_key=?").bind(targetKey).first<any>();
+ return Response.json({success:true,target},{status:201,headers:{"Cache-Control":"no-store"}});
+}
+
 async function handlePacketLossHistory(request:Request,env:Env,session:StaffSession):Promise<Response>{
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"MikroTik view permission required"},{status:403});
  const url=new URL(request.url),limit=Math.min(200,Math.max(1,Number(url.searchParams.get("limit"))||100)),offset=Math.min(100000,Math.max(0,Number(url.searchParams.get("offset"))||0));
  const routerFilter=Number(url.searchParams.get("router")||0),target=String(url.searchParams.get("target")||"");
  const from=url.searchParams.get("from")||"",to=url.searchParams.get("to")||"";
  const allowedTargets=["google","facebook","youtube","whatsapp","imo","cloudflare","gateway"];
- if(target&&!allowedTargets.includes(target))return Response.json({success:false,error:"Invalid target"},{status:400});
+ if(target&&!allowedTargets.includes(target)&&!/^custom_[0-9a-f]{24}$/.test(target))return Response.json({success:false,error:"Invalid target"},{status:400});
  if((from&&!/^\d{4}-\d{2}-\d{2}$/.test(from))||(to&&!/^\d{4}-\d{2}-\d{2}$/.test(to)))return Response.json({success:false,error:"Invalid date"},{status:400});
  const routers=await env.DB.prepare("SELECT r.id,r.name,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id").all<any>();
  const ids:number[]=[];for(const r of routers.results||[]){if(await networkBranchPopAllowed(env.DB,session,r.branch_id==null?null:Number(r.branch_id),r.pop_id==null?null:Number(r.pop_id)))ids.push(Number(r.id));}
@@ -331,11 +355,21 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
  if(to){where.push("p.source_timestamp<?");params.push(to+"T23:59:59.999");}
  const clause=where.join(" AND ");
  const [records,stats,total]=await Promise.all([
- env.DB.prepare("SELECT p.id,p.router_id,r.name AS router_name,p.target_key,p.target_label,p.target_address,p.packet_loss,p.latency_ms,p.source_timestamp,p.received_at,p.event_id FROM network_router_ping_samples p JOIN network_ingest_routers r ON r.id=p.router_id WHERE "+clause+" ORDER BY p.source_timestamp DESC,p.id DESC LIMIT ? OFFSET ?").bind(...params,limit,offset).all<any>(),
- env.DB.prepare("SELECT p.target_key,p.target_label,COUNT(*) AS incidents,ROUND(AVG(p.packet_loss),2) AS average_loss,MAX(p.packet_loss) AS maximum_loss,MAX(p.source_timestamp) AS last_occurrence FROM network_router_ping_samples p WHERE "+clause+" GROUP BY p.target_key,p.target_label ORDER BY incidents DESC").bind(...params).all<any>(),
- env.DB.prepare("SELECT COUNT(*) AS total FROM network_router_ping_samples p WHERE "+clause).bind(...params).first<any>()
+ env.DB.prepare("SELECT p.id,p.router_id,r.name AS router_name,p.target_key,p.target_label,p.target_address,p.source_ip,p.destination_ip,p.wan_interface,p.gateway_ip,p.packet_loss,p.latency_ms,p.source_timestamp,p.received_at,p.event_id FROM (SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_router_ping_samples UNION ALL SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_custom_ping_samples) p JOIN network_ingest_routers r ON r.id=p.router_id WHERE "+clause+" ORDER BY p.source_timestamp DESC,p.id DESC LIMIT ? OFFSET ?").bind(...params,limit,offset).all<any>(),
+ env.DB.prepare("SELECT p.target_key,p.target_label,COUNT(*) AS incidents,ROUND(AVG(p.packet_loss),2) AS average_loss,MAX(p.packet_loss) AS maximum_loss,MAX(p.source_timestamp) AS last_occurrence FROM (SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_router_ping_samples UNION ALL SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_custom_ping_samples) p WHERE "+clause+" GROUP BY p.target_key,p.target_label ORDER BY incidents DESC").bind(...params).all<any>(),
+ env.DB.prepare("SELECT COUNT(*) AS total FROM (SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_router_ping_samples UNION ALL SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_custom_ping_samples) p WHERE "+clause).bind(...params).first<any>()
  ]);
  return Response.json({success:true,rows:records.results||[],summary:stats.results||[],total:Number(total?.total||0),limit,offset},{headers:{"Cache-Control":"no-store"}});
+}
+
+async function handleRouterPingTargetPull(request:Request,env:Env,routerId:number):Promise<Response>{
+ if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed"},{status:405});
+ const match=(request.headers.get("Authorization")||"").match(/^Bearer ([0-9a-f]{64})$/i);
+ if(!match)return Response.json({success:false,error:"Unauthorized"},{status:401});
+ const credential=await env.DB.prepare("SELECT c.token_hash FROM network_ingest_credentials c JOIN network_ingest_routers r ON r.id=c.router_id WHERE c.router_id=? AND r.is_active=1").bind(routerId).first<{token_hash:string}>();
+ if(!credential||!ingestSafeEqual(await ingestTokenHash(match[1]),credential.token_hash))return Response.json({success:false,error:"Unauthorized"},{status:401});
+ const rows=await env.DB.prepare("SELECT target_key,name,address FROM network_ping_targets WHERE is_enabled=1 ORDER BY id ASC LIMIT 100").all<any>();
+ return Response.json({success:true,targets:rows.results||[]},{headers:{"Cache-Control":"no-store"}});
 }
 
 async function handleNetworkIngest(request:Request,env:Env,routerId:number):Promise<Response>{
@@ -408,13 +442,22 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     const pingLatency=body?.latency_ms==null?null:Number(body.latency_ms);
     const pingLoss=body?.packet_loss==null?null:Number(body.packet_loss);
     const pingErrors:string[]=[];
-    if(!labels[target])pingErrors.push("target_key");
+    const customTarget=/^custom_[0-9a-f]{24}$/.test(target)?await env.DB.prepare("SELECT name,address FROM network_ping_targets WHERE target_key=? AND is_enabled=1").bind(target).first<{name:string;address:string}>():null;
+    if(!labels[target]&&!customTarget)pingErrors.push("target_key");
+    const sourceIp=typeof body?.source_ip==="string"?body.source_ip.trim():null;
+    const destinationIp=typeof body?.destination_ip==="string"?body.destination_ip.trim():null;
+    const wanInterface=typeof body?.wan_interface==="string"?body.wan_interface.trim():null;
+    const gatewayIp=typeof body?.gateway_ip==="string"?body.gateway_ip.trim():null;
+    for(const [field,value] of [["source_ip",sourceIp],["destination_ip",destinationIp],["wan_interface",wanInterface],["gateway_ip",gatewayIp]] as const){
+      if(value!==null&&(value.length>100||!(/^[A-Za-z0-9_.:%/+-]+$/.test(value))))pingErrors.push(field);
+    }
     if(!["online","offline"].includes(pingStatus))pingErrors.push("status");
     if(address&&!/^[A-Za-z0-9_.%:/+-]{1,100}$/.test(address))pingErrors.push("target_address");
     if(pingLatency!==null&&(!Number.isFinite(pingLatency)||pingLatency<0||pingLatency>60000))pingErrors.push("latency_ms");
     if(pingLoss!==null&&(!Number.isFinite(pingLoss)||pingLoss<0||pingLoss>100))pingErrors.push("packet_loss");
     if(pingErrors.length)return Response.json({success:false,error:"Invalid ping_sample fields: "+pingErrors.join(", "),invalid_fields:pingErrors},{status:400,headers:{"Cache-Control":"no-store"}});
-    inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_router_ping_samples (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,raw_payload) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,labels[target],address||null,pingStatus,pingLatency,pingLoss,isoTimestamp,raw).run();
+    inserted=await env.DB.prepare("INSERT OR IGNORE INTO "+(customTarget?"network_custom_ping_samples":"network_router_ping_samples")+" (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,raw_payload,source_ip,destination_ip,wan_interface,gateway_ip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,labels[target]||customTarget?.name,address||customTarget?.address||null,pingStatus,pingLatency,pingLoss,isoTimestamp,raw,sourceIp,destinationIp,wanInterface,gatewayIp).run();
+    if(customTarget&&Number(inserted?.meta?.changes||0)>0)await env.DB.prepare("UPDATE network_ping_targets SET sync_status='synced',updated_at=CURRENT_TIMESTAMP WHERE target_key=? AND sync_status!='synced'").bind(target).run();
   }else if(eventType==="link_status"){
     const interfaceName=typeof body?.interface_name==="string"?body.interface_name.trim().slice(0,64):"";
     const linkType=String(body?.link_type||"interface").toLowerCase();
@@ -763,6 +806,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path.startsWith("/modules/staff") || path.startsWith("/modules/hr-payroll")) return "hrm.view";
   if (path === "/api/client-portal/credentials") return "customers.portal.manage";
   if (path === "/api/network-ingest/status" || path === "/api/network-monitoring") return null;
+  if (path === "/api/network-ingest/ping-targets") return method === "GET" || method === "HEAD" ? "network.mikrotik.view" : "network.mikrotik.manage";
   if (path === "/api/network-ingest/routers" || path === "/api/network-ingest/credentials") return "network.mikrotik.manage";
   if (path === "/api/mikrotik/sync-selected-clients") return "network.mikrotik.manage";
   if (path === "/api/mikrotik/ppp-profiles") return "network.mikrotik.view";
@@ -864,8 +908,11 @@ export default {
     const publicPaths = new Set(["/login", "/api/login", "/api/bootstrap-admin", "/client/login", "/api/client/login"]);
     const isPublicInvoice = path.startsWith("/invoice/view/");
     const publicNetworkIngest = path.match(/^\/api\/network-ingest\/(\d+)$/);
+    const publicPingTargetPull = path.match(/^\/api\/network-ingest\/(\d+)\/ping-targets$/);
     const publicNetworkAccountingIngest = path.match(/^\/api\/network-accounting-ingest\/(\d+)$/);
     const isClientOnlyPath = path === "/client" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location";
+
+    if (publicPingTargetPull) return securityHeaders(await handleRouterPingTargetPull(request,env,Number(publicPingTargetPull[1])));
 
     if (publicNetworkIngest) {
       const id=Number(publicNetworkIngest[1]);
@@ -909,6 +956,7 @@ export default {
     }
 
     if (path === "/api/network-ingest/routers") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleNetworkIngestRouters(request,env,staffSession)); }
+    if (path === "/api/network-ingest/ping-targets") { const session=await getStaffSession(env as AuthEnv,request); if(!session)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handleNetworkPingTargets(request,env,session)); }
     if (path === "/api/network-ingest/packet-loss") { const session=await getStaffSession(env as AuthEnv,request); if(!session)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handlePacketLossHistory(request,env,session)); }
     if (path === "/api/network-ingest/status") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkIngestStatus(request,env,staffSession)); }
     if (path === "/api/network-ingest/credentials") {
