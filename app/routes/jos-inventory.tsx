@@ -18,7 +18,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
 function csvCell(value: string | number): string {
   const raw = String(value);
-  const safe = /^[=+@\t\r-]/.test(raw) ? "'" + raw : raw;
+  const safe = /^[\s\u0000-\u001f]*[=+@-]/.test(raw) ? "'" + raw : raw;
   return '"' + safe.replace(/"/g, '""') + '"';
 }
 
@@ -62,8 +62,10 @@ export default function JosInventory() {
     const link = document.createElement("a");
     link.href = url;
     link.download = "jos-inventory-stock.csv";
+    document.body.appendChild(link);
     link.click();
-    URL.revokeObjectURL(url);
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   return <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
     <header><h1 className="text-2xl font-bold">JOS Inventory</h1><p className="text-sm text-slate-600">Branch-scoped stock overview. Stock updates remain disabled until transactional controls are verified.</p></header>
