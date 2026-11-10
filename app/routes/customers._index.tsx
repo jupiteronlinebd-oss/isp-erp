@@ -43,7 +43,7 @@ export default function CustomersPage() {
 const { data, search, status, page, total, totalPages, stats } =
     useLoaderData<typeof loader>();
 
-  const money = (value: number | string) =>
+  const remainingDays = (value?: string | null) => {\n    if (!value) return '—';\n    const day = String(value).slice(0,10);\n    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(day)) return '—';\n    const expiry = Date.parse(day + 'T00:00:00Z');\n    if (!Number.isFinite(expiry)) return '—';\n    const today = new Date();\n    const currentDay = Date.UTC(today.getUTCFullYear(),today.getUTCMonth(),today.getUTCDate());\n    const n = Math.ceil((expiry-currentDay)/86400000);\n    return n < 0 ? `Expired ${Math.abs(n)}d` : `${n}d`;\n  };\n  const money = (value: number | string) =>
     "৳" + Number(value || 0).toLocaleString("en-BD");
 
   const pageUrl = (number: number) =>
@@ -325,7 +325,7 @@ const { data, search, status, page, total, totalPages, stats } =
                 <th>{t("Monthly Bill")}</th>
                 <th>{t("Balance")}</th>
                 <th>{t("Billing Status")}</th>
-                <th>{t("Customer Status")}</th>
+                <th>{t("Customer Status")}</th>\n                <th>C.Status</th><th>R.Days</th>
                 <th>{t("Billing Details / On-Off")}</th>
                 <th>{t("Action")}</th>
               </tr>
@@ -350,13 +350,13 @@ const { data, search, status, page, total, totalPages, stats } =
                     <td>{money(customer.balance)}</td>
                     <td><span className="customer-status">{customer.billing_status || "pending"}</span></td>
                     <td><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{customer.status || "Unknown"}</span></td>
-                    <td><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code || customer.username || customer.name || "")}`} style={{fontWeight:800,color:"#173d9c"}}>Billing / On-Off</Link></td>
+                    <td><span className={"customer-status " + (customer.connection_status === "online" ? "active" : "")} title={customer.last_checked_at ? "Last checked: "+customer.last_checked_at : "No verified session time"}>{customer.connection_status === "online" ? "Online" : customer.connection_status === "offline" ? "Offline" : "Unknown"}</span></td><td><strong>{remainingDays(customer.expire_date)}</strong></td>\n                    <td><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code || customer.username || customer.name || "")}`} style={{fontWeight:800,color:"#173d9c"}}>Billing / On-Off</Link></td>
                     <td><details><summary style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:130}}><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoice Management")}</Link></div></details></td>
                   </tr>
                 ))
               ) : (
                 <tr>
-                  <td colSpan={12} style={{ textAlign: "center", padding: 35 }}>
+                  <td colSpan={14} style={{ textAlign: "center", padding: 35 }}>
                     {t("No customers found.")}
                   </td>
                 </tr>
@@ -370,7 +370,7 @@ const { data, search, status, page, total, totalPages, stats } =
             <article className="customer-mobile-item" key={`mobile-${customer.id}`}>
               <div className="customer-mobile-head"><div><div className="customer-mobile-code">{customer.client_code || "—"}</div><Link className="customer-mobile-name" to={`/customers/${customer.id}`}>{customer.name}</Link></div><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{customer.status || "Unknown"}</span></div>
               <div className="customer-muted">PPPoE: {customer.username || "—"} · ID #{customer.id}</div>
-              <div className="customer-mobile-grid">
+              <div className="customer-mobile-grid">\n                <div><small>C.Status</small><strong>{customer.connection_status === "online" ? "Online" : customer.connection_status === "offline" ? "Offline" : "Unknown"}</strong></div>\n                <div><small>R.Days</small><strong>{remainingDays(customer.expire_date)}</strong></div>
                 <div><small>{t("Mobile")}</small><strong>{customer.mobile_number || customer.phone || "—"}</strong></div>
                 <div><small>{t("Package")}</small><strong>{customer.package_name || "No package"}</strong></div>
                 <div><small>{t("Monthly Bill")}</small><strong>{money(customer.monthly_bill)}</strong></div>
