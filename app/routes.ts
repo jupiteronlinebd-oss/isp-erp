@@ -72,6 +72,7 @@ export default [
   route("api/customers", "routes/api.customers.tsx"),
   route("api/customer-documents/:customerId/:kind", "routes/api.customer-documents.$customerId.$kind.ts"),
   route("api/customers/bulk", "routes/api.customers-bulk.tsx"),
+  route("api/billing-notifications", "routes/api.billing-notifications.tsx"),
   route("api/dashboard", "routes/api.dashboard.tsx"),
   route("api/invoices", "routes/api.invoices.tsx"),
   route("api/billing-runs", "routes/api.billing-runs.tsx"),
