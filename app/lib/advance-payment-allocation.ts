@@ -60,5 +60,9 @@ export function validateAdvanceSettlement(input: {
       input.requestedPaisa > input.invoiceOutstandingPaisa) {
     throw new Error("Settlement exceeds available advance or outstanding invoice");
   }
-  return allocateApprovedAdvance(available, input.invoiceOutstandingPaisa);
+  return {
+    appliedPaisa: input.requestedPaisa,
+    remainingAdvancePaisa: available - input.requestedPaisa,
+    remainingInvoicePaisa: input.invoiceOutstandingPaisa - input.requestedPaisa
+  };
 }
