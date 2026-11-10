@@ -1,0 +1,45 @@
+name: JOS Inventory Phase 1 Controlled D1 Migration
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Type APPLY-JOS-INVENTORY to create only additive JOS inventory tables'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: isp-erp-production
+  cancel-in-progress: false
+jobs:
+  inventory-migration:
+    if: inputs.confirmation == 'APPLY-JOS-INVENTORY'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save wrangler
+      - name: Download reviewed SQL from pinned PR commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://raw.githubusercontent.com/jupiteronlinebd-oss/isp-erp/46e4a15630967bc86d033ddff425900cf8543dc5/migrations"
+          curl --fail --location --silent --show-error "$BASE/2026-11-10-jos-inventory-foundation.sql" -o /tmp/jos-foundation.sql
+          curl --fail --location --silent --show-error "$BASE/2026-11-10-jos-inventory-branch-rbac.sql" -o /tmp/jos-branch.sql
+          grep -q 'CREATE TABLE IF NOT EXISTS jos_inventory_serial_units' /tmp/jos-foundation.sql
+          grep -q 'CREATE TABLE IF NOT EXISTS jos_inventory_branch_stock' /tmp/jos-branch.sql
+          if grep -Ei '(^|[[:space:]])(DROP|DELETE|UPDATE|INSERT|ALTER|REPLACE|TRUNCATE)[[:space:]]' /tmp/jos-foundation.sql /tmp/jos-branch.sql; then
+            echo 'Unsafe SQL operation detected'; exit 1
+          fi
+      - name: Apply only additive JOS Inventory tables
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: "4cef4754dcb4078128b3ce8bc10269a8"
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx wrangler d1 execute isp-erp-db --remote --file=/tmp/jos-foundation.sql
+          npx wrangler d1 execute isp-erp-db --remote --file=/tmp/jos-branch.sql
+          npx wrangler d1 execute isp-erp-db --remote --command "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'jos_inventory_%' ORDER BY name"
