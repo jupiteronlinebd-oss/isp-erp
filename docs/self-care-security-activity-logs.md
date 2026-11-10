@@ -19,7 +19,7 @@ Event types: registration_started, registration_otp_requested, registration_otp_
 - GPS needs browser permission and transparent disclosure; record unavailable if denied, do not silently infer precise coordinates.
 - Record login and registration events server-side, including failed attempts. For portal page actions, emit server-authorized events and avoid logging sensitive URL query strings or page contents.
 - Keep immutable append-only audit events; restrict read/export to authorized roles, with filters by customer, event, date, IP and result. Record administrator audit-log access.
-- Set retention for security/activity logs to 3 years, subject to applicable legal requirements; purge by audited retention jobs, not ordinary staff deletion.
+- Retain Self-Care registration, login, logout, session and portal security/activity audit logs for the lifetime of the ERP service by default (no automatic age-based deletion), subject to applicable legal requirements and lawful erasure obligations. Protect long-term records with access controls, integrity checks and encrypted archival; ordinary staff cannot delete or alter them.
 - For active sessions, capture login time, last activity, logout or expiration and calculate session duration from timestamps. Support explicit session revocation.
 - Apply least privilege, encryption in transit/at rest, abuse detection and data minimization.
 - Never claim an event was logged unless the database write succeeded; define safe failure behavior and monitoring for log pipeline outages.
