@@ -260,6 +260,23 @@ async function handleNetworkIngestCredentials(request:Request,env:Env,session:St
 async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
+  // Link an existing HTTPS telemetry registration without rotating its token or touching RouterOS.
+  if(body?.existing_ingest_router_id!==undefined){
+    if(!networkIsAdmin(session)||!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"Administrator MikroTik management permission required."},{status:403});
+    if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked"},{status:403});
+    const ingestId=Number(body.existing_ingest_router_id),inventoryId=Number(body.mikrotik_router_id);
+    if(!Number.isSafeInteger(ingestId)||ingestId<1||!Number.isSafeInteger(inventoryId)||inventoryId<1)return Response.json({success:false,error:"Valid telemetry and inventory router IDs required."},{status:400});
+    const inventory=await env.DB.prepare("SELECT id,name,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(inventoryId).first<any>();
+    if(!inventory)return Response.json({success:false,error:"Active MikroTik inventory router not found."},{status:404});
+    if(!await networkBranchPopAllowed(env.DB,session,inventory.branch_id,inventory.pop_id))return Response.json({success:false,error:"Router outside assigned scope."},{status:403});
+    const existing=await env.DB.prepare("SELECT id,mikrotik_router_id FROM network_ingest_routers WHERE id=? AND is_active=1").bind(ingestId).first<any>();
+    if(!existing)return Response.json({success:false,error:"Active telemetry router not found."},{status:404});
+    if(existing.mikrotik_router_id!=null&&Number(existing.mikrotik_router_id)!==inventoryId)return Response.json({success:false,error:"Telemetry router is already linked to another inventory router."},{status:409});
+    const conflict=await env.DB.prepare("SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND id<>?").bind(inventoryId,ingestId).first<any>();
+    if(conflict)return Response.json({success:false,error:"Inventory router is already linked to another telemetry registration."},{status:409});
+    if(existing.mikrotik_router_id==null)await env.DB.prepare("UPDATE network_ingest_routers SET mikrotik_router_id=? WHERE id=? AND mikrotik_router_id IS NULL").bind(inventoryId,ingestId).run();
+    return Response.json({success:true,linked:true,router_id:ingestId,mikrotik_router_id:inventoryId},{headers:{"Cache-Control":"no-store"}});
+  }
   const mikrotikRouterId=Number(body?.mikrotik_router_id||0)||null;
   if(mikrotikRouterId===null&&!networkIsAdmin(session))return Response.json({success:false,error:"Only administrators may register an unlinked telemetry router. Link it to an ERP MikroTik inventory record first."},{status:403});
   let name=typeof body?.name==="string"?body.name.trim().slice(0,80):"";
