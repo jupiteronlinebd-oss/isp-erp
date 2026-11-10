@@ -5,6 +5,7 @@ import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server
 
 type Branch = { id: number; name: string; code: string };
 type StockItem = { id: number; name: string; sku: string | null; category: string; unit: string; min_quantity: number; quantity: number; reserved_quantity: number };
+type SerialUnit = { id: number; product_name: string; serial_number: string; mac_address: string | null; status: string; warranty_expires_at: string | null };
 type StockResponse = { success: boolean; branches?: Branch[]; items?: StockItem[]; error?: string };
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
@@ -19,6 +20,8 @@ export default function JosInventory() {
   useLoaderData<typeof loader>();
   const [branch, setBranch] = useState("");
   const [search, setSearch] = useState("");
+  const [serials, setSerials] = useState<SerialUnit[]>([]);
+  const [serialError, setSerialError] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [items, setItems] = useState<StockItem[]>([]);
@@ -37,6 +40,9 @@ export default function JosInventory() {
       })
       .catch(err => { if (!controller.signal.aborted) { setError(err instanceof Error ? err.message : "Inventory unavailable"); setItems([]); } })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    fetch("/api/jos-inventory/serials" + (branch ? "?branch_id=" + encodeURIComponent(branch) : ""), { credentials: "same-origin", signal: controller.signal })
+      .then(async response => { const data = await response.json() as { success: boolean; units?: SerialUnit[]; error?: string }; if (!response.ok || !data.success) throw new Error(data.error || "Serial registry unavailable"); setSerials(data.units || []); setSerialError(""); })
+      .catch(err => { if (!controller.signal.aborted) { setSerials([]); setSerialError(err instanceof Error ? err.message : "Serial registry unavailable"); } });
     return () => controller.abort();
   }, [branch]);
   const visibleItems = items.filter(i => (!lowOnly || i.quantity - i.reserved_quantity <= i.min_quantity) && (!search.trim() || [i.name, i.sku || "", i.category].some(v => v.toLowerCase().includes(search.trim().toLowerCase()))));
@@ -62,5 +68,14 @@ export default function JosInventory() {
         </table>
         {visibleItems.length === 0 && <p className="p-4 text-slate-600">No stock records for the selected branches.</p>}
       </section>}
+    <section className="overflow-x-auto rounded-xl border bg-white">
+      <h2 className="p-4 text-lg font-bold">Serial / MAC Device Registry</h2>
+      {serialError ? <p role="alert" className="p-4 text-red-700">{serialError}</p> :
+      <table className="w-full min-w-[640px] text-left text-sm">
+        <thead className="bg-slate-100"><tr><th className="p-3">Device</th><th className="p-3">Serial</th><th className="p-3">MAC</th><th className="p-3">Status</th><th className="p-3">Warranty expires</th></tr></thead>
+        <tbody>{serials.filter(u => !search.trim() || [u.product_name,u.serial_number,u.mac_address || ""].some(v => v.toLowerCase().includes(search.trim().toLowerCase()))).map(u => <tr key={u.id} className="border-t"><td className="p-3">{u.product_name}</td><td className="p-3">{u.serial_number}</td><td className="p-3">{u.mac_address || "—"}</td><td className="p-3">{u.status}</td><td className="p-3">{u.warranty_expires_at || "—"}</td></tr>)}</tbody>
+      </table>}
+      {!serialError && !serials.length && <p className="p-4 text-slate-600">No serial devices recorded.</p>}
+    </section>
   </main>;
 }
