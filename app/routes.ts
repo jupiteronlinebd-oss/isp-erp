@@ -32,6 +32,7 @@ export default [
   route("branches", "routes/branches.tsx"),
   route("invoice/view/:token", "routes/invoice-view.$token.tsx"),
   route("configuration/:type", "routes/configuration.$type.tsx"),
+  route("modules/vas", "routes/vas.tsx"),
   route("staff-permissions", "routes/staff-permissions.tsx"),
   route("security-activity", "routes/security-activity.tsx"),
   route("api/reports", "routes/api.reports.tsx"),

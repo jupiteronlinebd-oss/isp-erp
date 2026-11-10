@@ -12,7 +12,7 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   const customer=await env.DB.prepare(`
     SELECT c.id,c.name,c.client_code,c.pppoe_username,c.phone,c.email,c.address,c.status,
       c.connection_date,c.created_at,c.monthly_bill,c.expire_date,c.billing_status,
-      c.client_type,c.reference_by,c.customer_photo_key,p.name AS package_name
+      c.client_type,c.reference_by,c.customer_photo_key,p.name AS package_name,p.display_on_profile
     FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? LIMIT 1
   `).bind(session.customerId).first<any>();
   if(!customer) throw redirect("/client/login");
@@ -104,7 +104,7 @@ const {customer,audit}=useLoaderData<typeof loader>();
           <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))"}}>
             {[
               ["Package",customer.package_name],["Joining Date",customer.connection_date],
-              ["Profile",customer.package_name],["Client Type",customer.client_type],
+              ...(customer.display_on_profile===0?[]:[["Profile",customer.package_name]]),["Client Type",customer.client_type],
               ["Username / IP",customer.pppoe_username],["Expire Date",customer.expire_date],
               ["Monthly Bill",customer.monthly_bill==null?"—":"৳"+Number(customer.monthly_bill).toLocaleString("en-BD")],
               ["Phone",customer.phone],["Email",customer.email],["Address",customer.address]
