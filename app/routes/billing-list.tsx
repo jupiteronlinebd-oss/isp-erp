@@ -240,7 +240,7 @@ export default function BillingListPage(){
           <td>{dateText(r.expire_date)}</td><td>{money(r.monthly_bill)}</td><td>{money(r.received)}</td><td title="VAT is not tracked in this ledger">—</td>
           <td><span className={"bl-pill "+(Number(r.due)>0?"bl-due":"bl-paid")}>{money(r.due)}</span></td><td title="Advance ledger is not configured">—</td><td>{dateText(r.last_payment)}</td><td>{r.server_name||"—"}</td>
           <td><span className={"bl-pill "+(r.connection_status==="online"?"bl-online":r.connection_status==="offline"?"bl-offline":"bl-unknown")}>{r.connection_status==="online"?"Online":r.connection_status==="offline"?"Offline":"Unknown"}</span><div className="bl-muted">Last seen: {r.last_online_at||"—"}</div><div className="bl-muted">Checked: {r.last_checked_at||"never"}</div></td>
-          <td><span className={"bl-pill "+(r.billing_status==="paid"?"bl-paid":r.billing_status==="due"?"bl-due":"")}>{r.billing_status||"pending"}</span></td>
+          <td><span className={"bl-pill "+(Number(r.due)>0?"bl-due":Number(r.received)>0?"bl-paid":"")}>{Number(r.due)>0?(Number(r.received)>0?"Partial · Due":"Due"):Number(r.received)>0?"Paid":(r.billing_status||"pending")}</span></td>
           <td><div className="bl-row-actions">{Number(r.due)>0?<Link className="bl-action-link bl-pay" to={"/billing/collections?customer_id="+r.id}>{t("Pay")}</Link>:<span className="bl-pill bl-paid">{t("Paid")}</span>}{d.canBulk&&<Link className="bl-action-link" to={"/customers/"+r.id+"/edit"}>{t("Edit")}</Link>}<Link className="bl-action-link bl-view" to={"/customers/"+r.id}>{t("View")}</Link></div></td>
         </tr>)}
         {!d.rows.length&&<tr><td colSpan={22} style={{textAlign:"center",padding:25,color:"#94a3b8"}}>No billing records found.</td></tr>}
