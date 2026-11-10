@@ -1,5 +1,5 @@
 import type { ActionFunctionArgs } from "react-router";
-import { getStaffSession, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { generateMonthlyInvoices } from "../lib/monthly-billing.server";
 
 function validPeriod(value: unknown): value is string {
@@ -16,6 +16,7 @@ function validDate(value: unknown): value is string {
 
 export async function action({ context, request }: ActionFunctionArgs) {
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed" }, { status: 405 });
+  if (!isSameOrigin(request)) return Response.json({ success: false, error: "Invalid request origin" }, { status: 403 });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
     return Response.json({ success: false, error: "JSON request body required" }, { status: 415 });
   }
@@ -40,6 +41,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const session = await getStaffSession(env as AuthEnv, request);
   if (!session) return Response.json({ success: false, error: "Authentication required" }, { status: 401 });
+  if (!hasPermission(session, "billing.create_invoice")) return Response.json({ success: false, error: "Invoice generation permission required" }, { status: 403 });
 
   try {
     const result = await generateMonthlyInvoices(env.DB, {

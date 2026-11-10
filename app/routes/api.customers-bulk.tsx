@@ -1,16 +1,17 @@
 import type { ActionFunctionArgs } from "react-router";
-import { getAdminSession, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 /**
  * Bulk customer operations are limited to status, Box, staff assignment and
  * expiry date. Each successful operation is written to an immutable audit row.
  * Financial records, invoices, payments, credentials and network settings are out of scope.
- * Worker middleware enforces admin authentication and same-origin writes.
+ * The route checks the customer update permission and same-origin writes.
  */
 export async function action({ context, request }: ActionFunctionArgs) {
   if (request.method !== "POST") {
     return Response.json({ success: false, message: "Method not allowed" }, { status: 405 });
   }
+  if (!isSameOrigin(request)) return Response.json({ success: false, message: "Invalid request origin" }, { status: 403 });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
     return Response.json({ success: false, message: "JSON request body required" }, { status: 415 });
   }
@@ -36,8 +37,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   const env = context.cloudflare.env as Env;
-  const session = await getAdminSession(env as AuthEnv, request);
+  const session = await getStaffSession(env as AuthEnv, request);
   if (!session) return Response.json({ success: false, message: "Authentication required" }, { status: 401 });
+  if (!hasPermission(session, "customers.update")) return Response.json({ success: false, message: "Customer update permission required" }, { status: 403 });
 
   const db = env.DB;
   const placeholders = ids.map(() => "?").join(",");

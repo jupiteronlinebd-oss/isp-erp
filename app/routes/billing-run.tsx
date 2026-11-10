@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Form, useFetcher, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 function currentPeriod() {
   return new Date().toISOString().slice(0, 7);
@@ -19,10 +20,14 @@ function lastDayOfPeriod(period: string) {
 const money = (value: unknown) => "৳" + Number(value || 0).toLocaleString("en-BD", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as Env & AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session) throw new Response("Unauthorized", { status: 401 });
+  if (!hasPermission(session, "billing.view")) throw new Response("Billing view permission required", { status: 403 });
   const url = new URL(request.url);
   const requested = url.searchParams.get("period") || currentPeriod();
   const period = validPeriod(requested) ? requested : currentPeriod();
-  const db = (context.cloudflare.env as Env).DB;
+  const db = env.DB;
   const preview = await db.prepare(`
     SELECT
       SUM(CASE WHEN round(coalesce(c.monthly_bill,0),2)>0
@@ -37,7 +42,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     WHERE c.archived_at IS NULL AND lower(c.status)='active'
   `).bind(period,period,period,period,period,period).first();
   const settings = await db.prepare("SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email FROM monthly_billing_settings WHERE id=1").first();
-  return { period, defaultDueDate: lastDayOfPeriod(period), preview, settings };
+  return { period, defaultDueDate: lastDayOfPeriod(period), preview, settings, canCreate: hasPermission(session, "billing.create_invoice") };
 }
 
 export default function BillingRunPage() {
@@ -103,7 +108,7 @@ export default function BillingRunPage() {
       </div>
       <div className="run-warning">{t("Only active, non-archived customers with a positive monthly bill are included. Customers already invoiced for this billing month are skipped, including cancelled invoices. Old invoices, due balances and payment records are not changed.")}</div>
     </section>
-    <section className="run-card">
+    {data.canCreate&&<section className="run-card">
       <h2 style={{fontSize:17,marginTop:0}}>{t("Confirm invoice cycle")}</h2>
       <p className="run-muted">{t("Billing month:")} <b>{data.period}</b> · {t("Issue date:")} <b>{data.period}-01</b>. {t("The default due date is the last day of the month; adjust it if your billing policy uses a different date.")}</p>
       <div className="run-form">
@@ -112,8 +117,8 @@ export default function BillingRunPage() {
         <button type="button" className="run-button" disabled={!Number(preview.eligible || 0) || fetcher.state !== "idle" || !dueDate} onClick={createRun}>{fetcher.state !== "idle" ? t("Generating.") : t("Generate Monthly Invoices")}</button>
       </div>
       {notice && <div className="run-notice" role="status">{notice}</div>}
-    </section>
-    <section className="run-card">
+    </section>}
+    {data.canCreate&&<section className="run-card">
       <h2 style={{fontSize:17,marginTop:0}}>{t("Automatic monthly schedule")} · {t("Bangladesh time")}</h2>
       <p className="run-muted">All eligible customers are processed together on the selected day and hour. Scheduled SMS/email is queued and delivered in small background batches. The schedule uses Asia/Dhaka time; choose a day from 1-28 so it exists in every month.</p>
       <Form className="run-form" onSubmit={saveSchedule}>
@@ -126,7 +131,7 @@ export default function BillingRunPage() {
         <button className="run-button" type="submit" disabled={settingsFetcher.state!=="idle"}>{settingsFetcher.state!=="idle"?t("Saving."):t("Save Schedule")}</button>
       </Form>
       {settingsNotice&&<div className="run-notice" role="status">{settingsNotice}</div>}
-    </section>
+    </section>}
   </main>;
 }
 
