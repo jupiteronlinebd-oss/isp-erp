@@ -251,6 +251,17 @@ const { data, search, status, page, total, totalPages, stats } =
           .customer-mobile-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
           .customer-pagination { align-items:flex-start; }
         }
+        /* Final mobile override: legacy billing's ONE CLIENT = ONE TABLE ROW. */
+        @media screen and (max-width:1024px), screen and (max-device-width:760px) {
+          .customers-page .customer-mobile-list { display:none !important; }
+          .customers-page .customer-table-wrap { display:block !important; width:100% !important; max-width:100% !important; overflow-x:auto !important; -webkit-overflow-scrolling:touch; }
+          .customers-page .customer-table { display:table !important; min-width:1120px !important; width:1120px !important; table-layout:auto; border-collapse:collapse !important; }
+          .customers-page .customer-table th { background:#21445e !important; color:white !important; padding:7px 8px !important; font-size:12px !important; border:1px solid #49677b !important; }
+          .customers-page .customer-table td { padding:6px 8px !important; font-size:12px !important; line-height:1.3 !important; border:1px solid #e1e8ee !important; }
+          .customers-page .customer-table td a { font-size:12px !important; }
+          .customers-page .customer-table .customer-muted { font-size:10px !important; }
+          .customers-page .customer-table td details summary { font-size:16px !important; }
+        }
       `}</style>
 
       <div className="customer-header">
