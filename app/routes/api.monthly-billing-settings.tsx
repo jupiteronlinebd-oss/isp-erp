@@ -17,11 +17,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const billingHour = Number(body.billing_hour);
   const billingMinute = Number(body.billing_minute);
   const dueDay = Number(body.due_day);
-  if (![billingDay, dueDay].every(value => Number.isSafeInteger(value) && value >= 1 && value <= 28) || dueDay < billingDay ||
+  if (![billingDay, dueDay].every(value => Number.isSafeInteger(value) && value >= 1 && value <= 31) || dueDay < billingDay ||
       !Number.isSafeInteger(billingHour) || billingHour < 0 || billingHour > 23 ||
       !Number.isSafeInteger(billingMinute) || billingMinute < 0 || billingMinute > 55 || billingMinute % 5 !== 0 ||
       typeof body.enabled !== "boolean" || typeof body.notify_sms !== "boolean" || typeof body.notify_email !== "boolean") {
-    return Response.json({ success: false, error: "Choose a due day on or after the billing day, days from 1-28, a valid hour/minute, and explicit notification options" }, { status: 400 });
+    return Response.json({ success: false, error: "Choose a due day on or after the billing day, days from 1-31, a valid hour/minute, and explicit notification options" }, { status: 400 });
   }
 
   const env = context.cloudflare.env as Env;
