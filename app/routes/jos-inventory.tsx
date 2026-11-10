@@ -16,6 +16,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   return { canView: true };
 }
 
+function csvCell(value: string | number): string {
+  const raw = String(value);
+  const safe = /^[=+@\t\r-]/.test(raw) ? "'" + raw : raw;
+  return '"' + safe.replace(/"/g, '""') + '"';
+}
+
 export default function JosInventory() {
   useLoaderData<typeof loader>();
   const [branch, setBranch] = useState("");
@@ -46,6 +52,19 @@ export default function JosInventory() {
     return () => controller.abort();
   }, [branch]);
   const visibleItems = items.filter(i => (!lowOnly || i.quantity - i.reserved_quantity <= i.min_quantity) && (!search.trim() || [i.name, i.sku || "", i.category].some(v => v.toLowerCase().includes(search.trim().toLowerCase()))));
+  function exportCsv() {
+    const rows = [
+      ["Product", "SKU", "Category", "On hand", "Reserved", "Available", "Unit"],
+      ...visibleItems.map(i => [i.name, i.sku || "", i.category, i.quantity, i.reserved_quantity, i.quantity - i.reserved_quantity, i.unit])
+    ];
+    const csv = "\\uFEFF" + rows.map(row => row.map(csvCell).join(",")).join("\\r\\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "jos-inventory-stock.csv";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
   return <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
     <header><h1 className="text-2xl font-bold">JOS Inventory</h1><p className="text-sm text-slate-600">Branch-scoped stock overview. Stock updates remain disabled until transactional controls are verified.</p></header>
     <section className="rounded-xl border bg-white p-4">
@@ -59,6 +78,7 @@ export default function JosInventory() {
       <label htmlFor="jos-stock-search" className="sr-only">Search inventory</label>
       <input id="jos-stock-search" type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search product, SKU or category" className="min-w-0 flex-1 rounded-lg border p-2" />
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={lowOnly} onChange={e => setLowOnly(e.target.checked)} /> Low stock only</label>
+      <button type="button" disabled={loading || !!error} onClick={exportCsv} className="rounded-lg bg-blue-800 px-4 py-2 font-semibold text-white disabled:opacity-50">Export filtered CSV</button>
     </section>
     {loading ? <p role="status">Loading inventory…</p> : error ? <p role="alert" className="rounded-lg border p-4 text-red-700">{error}</p> :
       <section className="overflow-x-auto rounded-xl border bg-white">
