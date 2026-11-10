@@ -1,11 +1,23 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
 type Notice = { text: string; error: boolean } | null;
 export default function LoginPage() {
   const {language,t,toggle}=useUiLanguage();
  const [notice,setNotice]=useState<Notice>(null);const [busy,setBusy]=useState(false);
+ const locationRef=useRef<{latitude:number;longitude:number;accuracy:number;capturedAt:number}|null>(null);
+ useEffect(()=>{let active=true;
+  if(!navigator.geolocation||!navigator.permissions?.query)return;
+  void navigator.permissions.query({name:"geolocation"}).then(permission=>{
+   if(!active||permission.state!=="granted")return;
+   navigator.geolocation.getCurrentPosition(position=>{
+    if(active)locationRef.current={latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy,capturedAt:Date.now()};
+   },()=>{},{enableHighAccuracy:false,maximumAge:30000,timeout:3000});
+  }).catch(()=>{});
+  return()=>{active=false;};
+ },[]);
+
  async function submit(path:string,payload:Record<string,string|boolean|number>){setBusy(true);setNotice(null);try{const response=await fetch(path,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});const result=await response.json() as {success?:boolean;error?:string};if(!response.ok||!result.success){setNotice({text:result.error||"Request failed. Please try again.",error:true});return;}window.location.assign("/");}catch{setNotice({text:"Could not connect to the server. Please try again.",error:true});}finally{setBusy(false);}}
- function login(event:FormEvent<HTMLFormElement>){event.preventDefault();const form=new FormData(event.currentTarget);if(!navigator.geolocation){setNotice({text:"This browser does not support location verification. Please use a supported browser.",error:true});return;}setBusy(true);setNotice({text:"Please allow location access to securely sign in…",error:false});navigator.geolocation.getCurrentPosition(position=>{void submit("/api/login",{email:String(form.get("email")||""),password:String(form.get("password")||""),rememberMe:form.get("rememberMe")==="on",latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy});},error=>{setBusy(false);const message=error.code===1?"Location permission is required. Allow location access in your browser settings, then try again.":error.code===2?"Your location could not be determined. Enable device location and try again.":"Location verification timed out. Please try again.";setNotice({text:message,error:true});},{enableHighAccuracy:false,maximumAge:60000,timeout:5000});}
+ function login(event:FormEvent<HTMLFormElement>){event.preventDefault();const form=new FormData(event.currentTarget);if(!navigator.geolocation){setNotice({text:"This browser does not support location verification. Please use a supported browser.",error:true});return;}setBusy(true);setNotice({text:"Please allow location access to securely sign in…",error:false});const sendLogin=(latitude:number,longitude:number,accuracy:number)=>void submit("/api/login",{email:String(form.get("email")||""),password:String(form.get("password")||""),rememberMe:form.get("rememberMe")==="on",latitude,longitude,accuracy});const cached=locationRef.current;if(cached&&Date.now()-cached.capturedAt<30000&&cached.accuracy>0&&cached.accuracy<=10000){sendLogin(cached.latitude,cached.longitude,cached.accuracy);return;}navigator.geolocation.getCurrentPosition(position=>{sendLogin(position.coords.latitude,position.coords.longitude,position.coords.accuracy);},error=>{setBusy(false);const message=error.code===1?"Location permission is required. Allow location access in your browser settings, then try again.":error.code===2?"Your location could not be determined. Enable device location and try again.":"Location verification timed out. Please try again.";setNotice({text:message,error:true});},{enableHighAccuracy:false,maximumAge:60000,timeout:5000});}
  return <main className="j-login"><style>{`
  .j-login{--ink:#142b3b;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:28px 18px;background:#12344a;position:relative;overflow:hidden;color:var(--ink);font-family:Inter,system-ui,sans-serif}
  .j-login:before,.j-login:after{content:"";position:absolute;border:1px solid #f4c9ed24;border-radius:50%;pointer-events:none}.j-login:before{width:620px;height:620px;left:-310px;top:-360px}.j-login:after{width:780px;height:780px;right:-430px;bottom:-500px}
