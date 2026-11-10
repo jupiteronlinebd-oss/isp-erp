@@ -85,7 +85,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
   }
   const discountNote = discountPaisa > 0 ? ` | Discount: ${(discountPaisa/100).toFixed(2)} BDT (${discountType} ${discountValue}) | Gross: ${grossAmount.toFixed(2)} BDT` : "";
-  const notes = "Manual invoice |" + (userNotes ? " " + userNotes : "") + discountNote;
+  const discountReason = typeof input.discount_reason === "string" ? input.discount_reason.trim() : "";
+  if (discountPaisa > 0 && (discountReason.length < 3 || discountReason.length > 200)) {
+    return Response.json({success:false,message:"Discount reason (3–200 characters) is required"},{status:400});
+  }
+  const notes = ("Manual invoice |" + (userNotes ? " " + userNotes : "") +
+    (discountPaisa > 0 ? discountNote + " | Reason: " + discountReason : "")).slice(0, 1200);
 
   if (!Number.isSafeInteger(customerId) || customerId <= 0) {
     return Response.json({ success: false, message: "Valid customer is required" }, { status: 400 });
