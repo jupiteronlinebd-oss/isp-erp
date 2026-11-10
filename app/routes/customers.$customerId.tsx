@@ -9,6 +9,8 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const id=Number(params.customerId);
  if(!Number.isSafeInteger(id)||id<=0) throw new Response("Customer not found",{status:404});
  const env=context.cloudflare.env as Env & { NID_ENCRYPTION_KEY?: string };
+ const staff=await getStaffSession(env as AuthEnv,request);
+ if(!staff) throw new Response("Authentication required",{status:401});
  const db=env.DB;
  const customer=await db.prepare(`
  SELECT c.*,p.name AS package_name,p.speed_mbps,b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name
@@ -17,7 +19,6 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone'
  LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE c.id=?`).bind(id).first<any>();
  if(!customer) throw new Response("Customer not found",{status:404});
- const staff=await getStaffSession(env as AuthEnv,request);
  const canViewNid=Boolean(staff&&hasPermission(staff,"customers.nid.view"));
  if(canViewNid && (customer.nid_number_ciphertext || customer.nid_number)){
   await db.prepare("INSERT INTO customer_nid_staff_access_logs(customer_id,staff_id,access_type) VALUES(?,?,'staff_view')").bind(id,staff!.staffId).run();
