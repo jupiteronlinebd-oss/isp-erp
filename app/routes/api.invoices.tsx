@@ -63,10 +63,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
     return Response.json({ success: false, message: "Due date must use YYYY-MM-DD" }, { status: 400 });
   }
 
-  const customer = await env.DB.prepare("SELECT id,name,phone,email FROM customers WHERE id = ?")
-    .bind(customerId).first<{id:number;name:string;phone:string;email:string|null}>();
+  const customer = await env.DB.prepare("SELECT id,name,phone,email,status,archived_at FROM customers WHERE id = ?")
+    .bind(customerId).first<{id:number;name:string;phone:string;email:string|null;status:string|null;archived_at:string|null}>();
   if (!customer) {
     return Response.json({ success: false, message: "Customer not found" }, { status: 404 });
+  }
+  if (customer.archived_at || String(customer.status || "").toLowerCase() !== "active") {
+    return Response.json({ success: false, message: "Only active customers can receive new invoices" }, { status: 409 });
   }
   if (packageId !== null) {
     const pkg = await env.DB.prepare("SELECT id FROM packages WHERE id = ?")
@@ -77,8 +80,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const invoiceNumber = `JBD-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   const result = await env.DB.prepare(`
     INSERT INTO invoices (invoice_number, customer_id, package_id, amount, status, due_date, notes)
-    VALUES (?, ?, ?, ?, 'unpaid', ?, ?)
-  `).bind(invoiceNumber, customerId, packageId, amount, dueDate || null, notes || null).run();
+    SELECT ?, c.id, ?, ?, 'unpaid', ?, ? FROM customers c
+    WHERE c.id = ? AND c.archived_at IS NULL AND lower(c.status) = 'active'
+  `).bind(invoiceNumber, packageId, amount, dueDate || null, notes || null, customerId).run();
+  if (Number(result.meta?.changes || 0) !== 1) {
+    return Response.json({ success: false, message: "Customer is no longer active; invoice was not created" }, { status: 409 });
+  }
 
   const invoiceId = Number(result.meta?.last_row_id || 0);
   const tokenBytes = crypto.getRandomValues(new Uint8Array(32));
