@@ -262,6 +262,28 @@ const { data, search, status, page, total, totalPages, stats } =
           .customers-page .customer-table .customer-muted { font-size:10px !important; }
           .customers-page .customer-table td details summary { font-size:16px !important; }
         }
+        /* Compact billing-inspired table: narrow cells with distinct soft column colors. */
+        .customers-page .customer-table { border-collapse:collapse !important; min-width:1040px !important; font-size:12px !important; }
+        .customers-page .customer-table th { padding:7px 6px !important; font-size:11px !important; line-height:1.25 !important; white-space:normal !important; background:#21445e !important; color:#fff !important; border:1px solid #4c687c !important; }
+        .customers-page .customer-table td { padding:5px 6px !important; font-size:12px !important; line-height:1.25 !important; border:1px solid #dbe4ea !important; vertical-align:middle !important; }
+        .customers-page .customer-table td:nth-child(6n + 1) { background:#eef6ff; }
+        .customers-page .customer-table td:nth-child(6n + 2) { background:#f1f8f4; }
+        .customers-page .customer-table td:nth-child(6n + 3) { background:#fff8ed; }
+        .customers-page .customer-table td:nth-child(6n + 4) { background:#f6f1fb; }
+        .customers-page .customer-table td:nth-child(6n + 5) { background:#eef9fa; }
+        .customers-page .customer-table td:nth-child(6n) { background:#f8f5f0; }
+        .customers-page .customer-table tr:hover td { filter:brightness(.97); }
+        .customers-page .customer-table td .customer-muted { font-size:10px !important; line-height:1.2 !important; }
+        .customers-page .customer-table td a { font-size:12px !important; }
+        .customers-page .customer-status { padding:2px 6px !important; font-size:11px !important; }
+        @media screen and (max-width:1024px), screen and (max-device-width:760px) {
+          .customers-page .customer-mobile-list { display:none !important; }
+          .customers-page .customer-table-wrap { display:block !important; max-width:100%; overflow-x:auto !important; -webkit-overflow-scrolling:touch; }
+          .customers-page .customer-table { display:table !important; min-width:1040px !important; width:1040px !important; }
+          .customers-page .customer-table th { padding:6px 5px !important; font-size:11px !important; }
+          .customers-page .customer-table td { padding:4px 5px !important; font-size:11px !important; }
+          .customers-page .customer-table td a { font-size:11px !important; }
+        }
       `}</style>
 
       <div className="customer-header">
