@@ -1,6 +1,6 @@
 import { useUiLanguage } from "../lib/use-ui-language";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { Form, useLoaderData } from "react-router";
+import { Form, useActionData, useLoaderData } from "react-router";
 import { useMemo, useState } from "react";
 
 const categories: Record<string,{title:string;description:string}> = {
@@ -22,9 +22,19 @@ export async function loader({context,params}:LoaderFunctionArgs){
  if(!category) throw new Response("Not found",{status:404});
  const db=(context.cloudflare.env as Env).DB;
  let items:any[]=[];
+ let clientTypes:any[]=[];
+ let vasServices:any[]=[];
  if(type==="package"){
-   const r=await db.prepare("SELECT id AS operational_id,name,speed_mbps,price,duration_days,description,mikrotik_router_id,mikrotik_profile_name,CASE WHEN is_active=1 THEN 'active' ELSE 'inactive' END AS status,created_at FROM packages ORDER BY name").all();
-   items=r.results as any[];
+   const [r,types,services,links]=await Promise.all([
+     db.prepare("SELECT p.id AS operational_id,p.name,p.speed_mbps,p.bandwidth_allocation_mb,p.price,p.duration_days,p.description,p.client_type_id,p.display_on_profile,p.mikrotik_router_id,p.mikrotik_profile_name,CASE WHEN p.is_active=1 THEN 'active' ELSE 'inactive' END AS status,ct.name AS client_type_name FROM packages p LEFT JOIN config_options ct ON ct.id=p.client_type_id AND ct.category='client-type' ORDER BY p.name").all(),
+     db.prepare("SELECT id,name FROM config_options WHERE category='client-type' AND status='active' ORDER BY name").all(),
+     db.prepare("SELECT id,name,price,billing_cycle,is_active FROM vas_services ORDER BY is_active DESC,name").all(),
+     db.prepare("SELECT pvs.package_id,pvs.vas_service_id,pvs.assignment_mode,v.name AS vas_service_name FROM package_vas_services pvs JOIN vas_services v ON v.id=pvs.vas_service_id").all()
+   ]);
+   clientTypes=types.results||[]; vasServices=services.results||[];
+   const linkedByPackage=new Map<number,any[]>();
+   for(const link of links.results as any[]){const current=linkedByPackage.get(Number(link.package_id))||[];current.push(link);linkedByPackage.set(Number(link.package_id),current);}
+   items=(r.results as any[]).map(item=>({...item,vas_services:linkedByPackage.get(Number(item.operational_id))||[]}));
  }else{
    const r=await db.prepare(`
      SELECT c.id,c.name,c.code,c.description,c.status,c.parent_id,c.created_at,p.name AS parent_name,c.operational_id,z.name AS zone_name,z.id AS zone_id
@@ -45,7 +55,7 @@ export async function loader({context,params}:LoaderFunctionArgs){
  }
  const routers=type==="package"?(await db.prepare("SELECT id,name FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY name").all()).results||[]:[];
  const profiles=type==="package"?(await db.prepare("SELECT router_id,profile_name,rate_limit FROM mikrotik_ppp_profiles ORDER BY profile_name").all()).results||[]:[];
- return {type,category,items,parents,routers,profiles};
+ return {type,category,items,parents,routers,profiles,clientTypes,vasServices};
 }
 
 export async function action({context,params,request}:ActionFunctionArgs){
@@ -64,10 +74,25 @@ export async function action({context,params,request}:ActionFunctionArgs){
    const status=String(form.get("status")||"active");
    const routerId=Number(form.get("mikrotik_router_id")||0);
    const profileName=String(form.get("mikrotik_profile_name")||"").trim();
+   const clientTypeRaw=String(form.get("client_type_id")||"");
+   const clientTypeId=clientTypeRaw?Number(clientTypeRaw):null;
+   const bandwidthRaw=String(form.get("bandwidth_allocation_mb")||"");
+   const bandwidthAllocation=bandwidthRaw===""?null:Number(bandwidthRaw);
+   const displayOnProfile=String(form.get("display_on_profile")||"")==="1"?1:0;
+   const assignmentMode=String(form.get("assignment_mode")||"manual");
+   const vasIds=[...new Set(form.getAll("vas_service_ids").map(Number))];
    if(intent!=="delete"){
-    if(!Number.isSafeInteger(routerId)||routerId<1||!profileName)return Response.json({error:"Select a synced MikroTik router and PPPoE profile."},{status:400});
-    const validProfile=await db.prepare("SELECT 1 AS ok FROM mikrotik_ppp_profiles p JOIN erp_mikrotik_routers r ON r.id=p.router_id AND r.is_active=1 WHERE p.router_id=? AND p.profile_name=?").bind(routerId,profileName).first();
-    if(!validProfile)return Response.json({error:"This profile is not in the latest successful sync. Sync again before saving."},{status:400});
+    if((routerId||profileName)&&(!Number.isSafeInteger(routerId)||routerId<1||!profileName))return Response.json({error:"Choose both a MikroTik router and a synced PPPoE profile, or leave both empty."},{status:400});
+    if(routerId&&profileName){
+      const validProfile=await db.prepare("SELECT 1 AS ok FROM mikrotik_ppp_profiles p JOIN erp_mikrotik_routers r ON r.id=p.router_id AND r.is_active=1 WHERE p.router_id=? AND p.profile_name=?").bind(routerId,profileName).first();
+      if(!validProfile)return Response.json({error:"This profile is not in the latest successful sync. Sync again before saving."},{status:400});
+    }
+    if(clientTypeId!==null){
+      if(!Number.isSafeInteger(clientTypeId)||clientTypeId<1||!await db.prepare("SELECT 1 FROM config_options WHERE id=? AND category='client-type' AND status='active'").bind(clientTypeId).first())return Response.json({error:"Select a valid active Client Type."},{status:400});
+    }
+    if(bandwidthAllocation!==null&&(!Number.isSafeInteger(bandwidthAllocation)||bandwidthAllocation<0||bandwidthAllocation>1000000000))return Response.json({error:"Enter a valid BTRC bandwidth allocation in MB."},{status:400});
+    if(!["automatic","manual"].includes(assignmentMode))return Response.json({error:"Choose automatic or manual VAS assignment."},{status:400});
+    for(const vasId of vasIds){if(!Number.isSafeInteger(vasId)||vasId<1||!await db.prepare("SELECT 1 FROM vas_services WHERE id=? AND (is_active=1 OR (?='update' AND EXISTS (SELECT 1 FROM package_vas_services WHERE package_id=? AND vas_service_id=vas_services.id)))").bind(vasId,intent,id).first())return Response.json({error:"One selected VAS service is unavailable. Refresh the page and try again."},{status:400});}
    }
    if(!name||!Number.isSafeInteger(speed)||speed<1||speed>100000||!Number.isFinite(price)||price<0||price>100000000||!Number.isSafeInteger(duration)||duration<1||duration>3650||!["active","inactive"].includes(status))
      return Response.json({error:"Enter a valid name, speed, price, duration and status."},{status:400});
@@ -76,14 +101,19 @@ export async function action({context,params,request}:ActionFunctionArgs){
        if(!Number.isSafeInteger(id)||id<1) return Response.json({error:"Invalid package"},{status:400});
        const used=await db.prepare("SELECT id FROM customers WHERE package_id=? UNION ALL SELECT id FROM invoices WHERE package_id=? LIMIT 1").bind(id,id).first();
        if(used) return Response.json({error:"Cannot delete: this package is used by customers or invoices. Set it inactive instead."},{status:409});
+       await db.prepare("DELETE FROM package_vas_services WHERE package_id=?").bind(id).run();
        await db.prepare("DELETE FROM packages WHERE id=?").bind(id).run();
      }else if(intent==="update"){
        if(!Number.isSafeInteger(id)||id<1) return Response.json({error:"Invalid package"},{status:400});
-       await db.prepare("UPDATE packages SET name=?,speed_mbps=?,price=?,duration_days=?,description=?,is_active=?,mikrotik_router_id=?,mikrotik_profile_name=? WHERE id=?")
-        .bind(name,speed,price,duration,description||null,status==="active"?1:0,routerId,profileName,id).run();
+       await db.prepare("UPDATE packages SET name=?,speed_mbps=?,bandwidth_allocation_mb=?,price=?,duration_days=?,description=?,is_active=?,mikrotik_router_id=?,mikrotik_profile_name=?,client_type_id=?,display_on_profile=? WHERE id=?")
+        .bind(name,speed,bandwidthAllocation,price,duration,description||null,status==="active"?1:0,routerId||null,profileName||null,clientTypeId,displayOnProfile,id).run();
+       const statements=[db.prepare("DELETE FROM package_vas_services WHERE package_id=?").bind(id),...vasIds.map(vasId=>db.prepare("INSERT INTO package_vas_services(package_id,vas_service_id,assignment_mode) VALUES(?,?,?)").bind(id,vasId,assignmentMode))];
+       await db.batch(statements);
      }else{
-       await db.prepare("INSERT INTO packages(name,speed_mbps,price,duration_days,description,is_active,mikrotik_router_id,mikrotik_profile_name) VALUES(?,?,?,?,?,?,?,?)")
-        .bind(name,speed,price,duration,description||null,status==="active"?1:0,routerId,profileName).run();
+       const created=await db.prepare("INSERT INTO packages(name,speed_mbps,bandwidth_allocation_mb,price,duration_days,description,is_active,mikrotik_router_id,mikrotik_profile_name,client_type_id,display_on_profile) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(name,speed,bandwidthAllocation,price,duration,description||null,status==="active"?1:0,routerId||null,profileName||null,clientTypeId,displayOnProfile).run();
+       const packageId=Number(created.meta?.last_row_id);
+       if(vasIds.length){await db.batch(vasIds.map(vasId=>db.prepare("INSERT INTO package_vas_services(package_id,vas_service_id,assignment_mode) VALUES(?,?,?)").bind(packageId,vasId,assignmentMode)));}
      }
    }catch{return Response.json({error:"Could not save package. Check for duplicate or invalid values."},{status:409});}
    return Response.redirect(new URL("/configuration/package",request.url).toString(),303);
@@ -230,10 +260,10 @@ function PackageMikrotikProfileFields({routers,profiles,defaultRouterId="",defau
   }catch(e){setMessage(e instanceof Error?e.message:"Profile sync failed.");}
  }
  return <div style={{display:"grid",gap:7,minWidth:180}}>
-  <select name="mikrotik_router_id" required value={routerId} onChange={e=>{setRouterId(e.target.value);setProfileName("");setProfileRows(profiles.filter((p:any)=>String(p.router_id)===e.target.value));setMessage("");}} style={input} aria-label="MikroTik Router">
+  <select name="mikrotik_router_id" value={routerId} onChange={e=>{setRouterId(e.target.value);setProfileName("");setProfileRows(profiles.filter((p:any)=>String(p.router_id)===e.target.value));setMessage("");}} style={input} aria-label="MikroTik Router">
    <option value="">Select MikroTik Router</option>{routers.map((r:any)=><option key={r.id} value={r.id}>{r.name}</option>)}
   </select>
-  <select name="mikrotik_profile_name" required value={profileName} onChange={e=>setProfileName(e.target.value)} style={input} aria-label="MikroTik PPPoE Profile">
+  <select name="mikrotik_profile_name" required={Boolean(routerId)} value={profileName} onChange={e=>setProfileName(e.target.value)} style={input} aria-label="MikroTik PPPoE Profile">
    <option value="">Select synced PPPoE Profile</option>{profileRows.map((p:any)=><option key={p.profile_name||p.name} value={p.profile_name||p.name}>{p.profile_name||p.name}{p.rate_limit?" — "+p.rate_limit:""}</option>)}
   </select>
   <button type="button" onClick={sync} style={{...button,whiteSpace:"nowrap"}}>Sync PPPoE Profiles</button>
@@ -241,13 +271,60 @@ function PackageMikrotikProfileFields({routers,profiles,defaultRouterId="",defau
  </div>;
 }
 
+type PackageRecord={operational_id:number;name:string;speed_mbps:number;bandwidth_allocation_mb:number|null;price:number;duration_days:number;description:string|null;client_type_id:number|null;client_type_name:string|null;display_on_profile:number;mikrotik_router_id:number|null;mikrotik_profile_name:string|null;status:string;vas_services:any[]};
+type ConfigChoice={id:number;name:string};
+type VasChoice={id:number;name:string;price:number;billing_cycle:string;is_active:number};
+
+function PackageForm({item,routers,profiles,clientTypes,vasServices}:{item?:PackageRecord|null;routers:any[];profiles:any[];clientTypes:ConfigChoice[];vasServices:VasChoice[]}){
+ const {t}=useUiLanguage();
+ const linked=new Set((item?.vas_services||[]).map((x:any)=>Number(x.vas_service_id)));
+ const currentModes=(item?.vas_services||[]).map((x:any)=>x.assignment_mode);
+ const defaultMode=currentModes.length&&currentModes.every((x:string)=>x==="automatic")?"automatic":"manual";
+ return <Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:8,alignItems:"end"}}>
+  <input type="hidden" name="intent" value={item?"update":"create"}/>{item&&<input type="hidden" name="id" value={item.operational_id}/>}
+  <label style={compactLabel}>{t("Client Type")}<select name="client_type_id" defaultValue={item?.client_type_id?String(item.client_type_id):""} style={input}><option value="">All client types</option>{clientTypes.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+  <label style={compactLabel}>{t("Package Name")} *<input name="name" required maxLength={120} defaultValue={item?.name||""} placeholder="Package name" style={input}/></label>
+  <label style={compactLabel}>{t("Speed (Mbps)")} *<input name="speed_mbps" type="number" min="1" max="100000" required defaultValue={item?.speed_mbps||""} placeholder="Speed" style={input}/></label>
+  <label style={compactLabel}>{t("Bandwidth Allocation (MB)")}<input name="bandwidth_allocation_mb" type="number" min="0" max="1000000000" defaultValue={item?.bandwidth_allocation_mb??""} placeholder="For BTRC reports" style={input}/></label>
+  <label style={compactLabel}>{t("Monthly price (BDT)")} *<input name="price" type="number" min="0" max="100000000" step="0.01" required defaultValue={item?.price??""} placeholder="Price" style={input}/></label>
+  <label style={compactLabel}>{t("Duration (days)")}<input name="duration_days" type="number" min="1" max="3650" defaultValue={item?.duration_days||30} style={input}/></label>
+  <PackageMikrotikProfileFields routers={routers} profiles={profiles} defaultRouterId={item?.mikrotik_router_id||""} defaultProfileName={item?.mikrotik_profile_name||""}/>
+  <label style={{...compactLabel,gridColumn:"1/-1"}}>{t("Description")}<textarea name="description" maxLength={500} defaultValue={item?.description||""} rows={2} placeholder="Optional package details" style={{...input,resize:"vertical"}}/></label>
+  <section style={{gridColumn:"1/-1",border:"1px solid #e2e8f0",borderRadius:8,padding:10,background:"#f8fafc"}}>
+   <strong style={{display:"block",fontSize:12,marginBottom:7}}>{t("Add VAS (Value Added Service)")}</strong>
+   {vasServices.length?<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:6}}>{vasServices.map(service=><label key={service.id} style={{display:"flex",alignItems:"flex-start",gap:7,padding:8,border:"1px solid #e2e8f0",borderRadius:7,background:"#fff",fontSize:12,opacity:service.is_active?1:.7}}><input type="checkbox" name="vas_service_ids" value={service.id} defaultChecked={linked.has(service.id)} disabled={!service.is_active&&!linked.has(service.id)}/><span><b>{service.name}{!service.is_active&&" (Inactive; linked)"}</b><small style={{display:"block",color:"#64748b"}}>৳{Number(service.price).toFixed(2)} · {service.billing_cycle==="one_time"?"One time":"Monthly"}</small></span></label>)}</div>:<p style={{fontSize:12,color:"#64748b",margin:0}}>Add active services under Settings → VAS to include them in packages.</p>}
+   <div style={{display:"flex",gap:14,flexWrap:"wrap",marginTop:9,fontSize:12}}><span style={{fontWeight:700}}>{t("VAS User Assignment")}</span><label><input type="radio" name="assignment_mode" value="automatic" defaultChecked={defaultMode==="automatic"}/> {t("Add Automatically")}</label><label><input type="radio" name="assignment_mode" value="manual" defaultChecked={defaultMode!=="automatic"}/> {t("Add Manually")}</label></div>
+  </section>
+  <label style={{display:"flex",alignItems:"center",gap:7,fontSize:12}}><input type="checkbox" name="display_on_profile" value="1" defaultChecked={item?item.display_on_profile!==0:true}/>{t("Show on client profile")}</label>
+  <label style={compactLabel}>{t("Status")}<select name="status" defaultValue={item?.status||"active"} style={input}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select></label>
+  <button style={button}>{item?t("Save changes"):t("Save package")}</button>
+ </Form>;
+}
+
+function PackageConfiguration({items,routers,profiles,clientTypes,vasServices}:{items:PackageRecord[];routers:any[];profiles:any[];clientTypes:ConfigChoice[];vasServices:VasChoice[]}){
+ const {t}=useUiLanguage();
+ const actionData=useActionData<typeof action>() as {error?:string}|undefined;
+ const [editing,setEditing]=useState<PackageRecord|null>(null);
+ return <main style={{maxWidth:1100,display:"grid",gap:14}}>
+  <header><div style={{fontSize:11,color:"#718096"}}>JupiterBD ERP / Settings / Configuration</div><h1 style={{fontSize:20,margin:"5px 0"}}>{t("Package")}</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>Packages connect client type, speed, BTRC bandwidth, MikroTik profile and optional services.</p></header>
+  {actionData?.error&&<div role="alert" style={{padding:10,borderRadius:8,background:"#fff1f0",color:"#a33b35",fontSize:12}}>{actionData.error}</div>}
+  <section style={compactCard}><h2 style={{fontSize:14,margin:"0 0 10px"}}>{t("Add Package")}</h2><PackageForm routers={routers} profiles={profiles} clientTypes={clientTypes} vasServices={vasServices}/></section>
+  <section style={compactCard}><h2 style={{fontSize:14,margin:"0 0 10px"}}>{t("Packages")} ({items.length})</h2><div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",minWidth:940}}><thead><tr>{["Name","Client Type","Speed","BTRC MB","Price","Duration","VAS","Profile","Status","Action"].map(x=><th key={x} style={th}>{x}</th>)}</tr></thead><tbody>
+   {items.map(item=><tr key={item.operational_id}><td style={td}><strong>{item.name}</strong></td><td style={td}>{item.client_type_name||"All"}</td><td style={td}>{item.speed_mbps} Mbps</td><td style={td}>{item.bandwidth_allocation_mb??"—"}</td><td style={td}>৳{Number(item.price).toFixed(2)}</td><td style={td}>{item.duration_days||30} days</td><td style={td}><div>{item.vas_services.length?item.vas_services.map((x:any)=>x.vas_service_name||"VAS").join(", "):"—"}</div>{item.vas_services.length>0&&<small style={{color:"#64748b"}}>{item.vas_services[0].assignment_mode==="automatic"?t("Automatic"):t("Manual")}</small>}</td><td style={td}>{item.mikrotik_profile_name||"—"}{item.display_on_profile===0&&<small style={{display:"block",color:"#64748b"}}>Hidden from client profile</small>}</td><td style={td}>{item.status}</td><td style={td}><div style={{display:"flex",gap:6,flexWrap:"wrap"}}><button type="button" onClick={()=>setEditing(item)} style={button}>{t("Edit")}</button><Form method="post" onSubmit={event=>{if(!window.confirm("Delete this package?"))event.preventDefault();}}><input type="hidden" name="intent" value="delete"/><input type="hidden" name="id" value={item.operational_id}/><input type="hidden" name="name" value={item.name}/><input type="hidden" name="speed_mbps" value={item.speed_mbps}/><input type="hidden" name="price" value={item.price}/><input type="hidden" name="duration_days" value={item.duration_days||30}/><input type="hidden" name="status" value={item.status}/><button style={danger}>{t("Delete")}</button></Form></div></td></tr>)}
+   {!items.length&&<tr><td colSpan={10} style={{...td,textAlign:"center",padding:24,color:"#64748b"}}>No packages yet.</td></tr>}
+  </tbody></table></div></section>
+  {editing&&<div role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setEditing(null)}} style={modalBackdrop}><section role="dialog" aria-modal="true" aria-labelledby="edit-package-title" style={{...modalPanel,width:"min(960px,100%)"}}><header style={modalHeader}><h2 id="edit-package-title" style={{margin:0,fontSize:15}}>{t("Edit Package")}: {editing.name}</h2><button type="button" onClick={()=>setEditing(null)} style={modalClose}>×</button></header><div style={{padding:14}}><PackageForm item={editing} routers={routers} profiles={profiles} clientTypes={clientTypes} vasServices={vasServices}/></div></section></div>}
+ </main>;
+}
+
 export default function ConfigurationPage(){
   const { t } = useUiLanguage();
- const {type,category,items,parents,routers,profiles}=useLoaderData<typeof loader>();
+ const {type,category,items,parents,routers,profiles,clientTypes,vasServices}=useLoaderData<typeof loader>();
  const hasParent=type==="sub-zone"||type==="box";
  const isPackage=type==="package";
  const parentLabel=type==="sub-zone"?"Parent Zone":"Parent Sub Zone";
  if(type==="box") return <BoxConfiguration items={items} parents={parents}/>;
+ if(isPackage)return <PackageConfiguration items={items as PackageRecord[]} routers={routers} profiles={profiles} clientTypes={clientTypes} vasServices={vasServices}/>;
  return <div style={{maxWidth:1100,fontSize:13}}>
   <div style={{marginBottom:14}}><div style={{fontSize:11,color:"#718096"}}>JupiterBD ERP / Configuration</div><h1 style={{fontSize:20,margin:"5px 0"}}>{category.title}</h1><p style={{fontSize:12,color:"#64748b",margin:"0 0 12px"}}>{category.description}</p></div>
   {(type==="zone"||type==="sub-zone"||type==="box")&&<div style={{background:"#eff6ff",border:"1px solid #bfdbfe",borderRadius:10,padding:13,marginBottom:16,color:"#1e40af",fontWeight:600}}>Location hierarchy: Zone → Sub Zone → Box</div>}
@@ -287,6 +364,8 @@ const button:React.CSSProperties={padding:"8px 12px",border:0,borderRadius:7,bac
 const danger:React.CSSProperties={...button,background:"#b91c1c"};
 const th:React.CSSProperties={textAlign:"left",padding:"8px 9px",background:"#f1f5f9",fontSize:11.5};
 const td:React.CSSProperties={padding:"8px 9px",borderBottom:"1px solid #e2e8f0",fontSize:12,verticalAlign:"top"};
+const compactCard:React.CSSProperties={background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:14,marginBottom:14};
+const compactLabel:React.CSSProperties={display:"grid",gap:5,fontSize:11,fontWeight:700,color:"#52677c"};
 
 const boxTh:React.CSSProperties={textAlign:"left",padding:"8px 9px",background:"#1e415c",color:"#fff",fontSize:11.5,border:"1px solid #e2e8f0"};
 const boxTd:React.CSSProperties={padding:"8px 9px",borderBottom:"1px solid #e2e8f0",fontSize:12,verticalAlign:"middle"};
