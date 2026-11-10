@@ -18,6 +18,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 export default function JosInventory() {
   useLoaderData<typeof loader>();
   const [branch, setBranch] = useState("");
+  const [search, setSearch] = useState("");
+  const [lowOnly, setLowOnly] = useState(false);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [items, setItems] = useState<StockItem[]>([]);
   const [error, setError] = useState("");
@@ -37,6 +39,7 @@ export default function JosInventory() {
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [branch]);
+  const visibleItems = items.filter(i => (!lowOnly || i.quantity - i.reserved_quantity <= i.min_quantity) && (!search.trim() || [i.name, i.sku || "", i.category].some(v => v.toLowerCase().includes(search.trim().toLowerCase()))));
   return <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
     <header><h1 className="text-2xl font-bold">JOS Inventory</h1><p className="text-sm text-slate-600">Branch-scoped stock overview. Stock updates remain disabled until transactional controls are verified.</p></header>
     <section className="rounded-xl border bg-white p-4">
@@ -46,13 +49,18 @@ export default function JosInventory() {
         {branches.map(b => <option key={b.id} value={b.id}>{b.name} ({b.code})</option>)}
       </select>
     </section>
+    <section className="flex flex-wrap items-center gap-3 rounded-xl border bg-white p-4">
+      <label htmlFor="jos-stock-search" className="sr-only">Search inventory</label>
+      <input id="jos-stock-search" type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search product, SKU or category" className="min-w-0 flex-1 rounded-lg border p-2" />
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={lowOnly} onChange={e => setLowOnly(e.target.checked)} /> Low stock only</label>
+    </section>
     {loading ? <p role="status">Loading inventory…</p> : error ? <p role="alert" className="rounded-lg border p-4 text-red-700">{error}</p> :
       <section className="overflow-x-auto rounded-xl border bg-white">
         <table className="w-full min-w-[640px] text-left text-sm">
           <thead className="bg-slate-100"><tr><th className="p-3">Product</th><th className="p-3">SKU</th><th className="p-3">Category</th><th className="p-3">On hand</th><th className="p-3">Reserved</th><th className="p-3">Available</th></tr></thead>
-          <tbody>{items.map(i => <tr key={i.id} className="border-t"><td className="p-3 font-medium">{i.name}</td><td className="p-3">{i.sku || "—"}</td><td className="p-3">{i.category}</td><td className="p-3">{i.quantity} {i.unit}</td><td className="p-3">{i.reserved_quantity}</td><td className="p-3">{i.quantity - i.reserved_quantity}</td></tr>)}</tbody>
+          <tbody>{visibleItems.map(i => <tr key={i.id} className="border-t"><td className="p-3 font-medium">{i.name}</td><td className="p-3">{i.sku || "—"}</td><td className="p-3">{i.category}</td><td className="p-3">{i.quantity} {i.unit}</td><td className="p-3">{i.reserved_quantity}</td><td className="p-3">{i.quantity - i.reserved_quantity}</td></tr>)}</tbody>
         </table>
-        {items.length === 0 && <p className="p-4 text-slate-600">No stock records for the selected branches.</p>}
+        {visibleItems.length === 0 && <p className="p-4 text-slate-600">No stock records for the selected branches.</p>}
       </section>}
   </main>;
 }
