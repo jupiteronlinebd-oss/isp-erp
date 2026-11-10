@@ -1,8 +1,10 @@
 import { useUiLanguage } from "../lib/use-ui-language";
 
+import { useState } from "react";
 import { Form, Link, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getCustomersPaginated } from "../lib/db";
+import { getStaffSession } from "../lib/auth.server";
 
 const PAGE_SIZE = 20;
 
@@ -25,6 +27,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND COALESCE(balance, 0) > 0").first<any>(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND date(created_at) >= date('now', 'start of month')").first<any>()
   ]);
+  const session = await getStaffSession(env, request);
+  const [staffRows, boxRows] = session?.role === "admin" || session?.role === "super_admin" ? await Promise.all([
+    env.DB.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name").all<any>(),
+    env.DB.prepare("SELECT b.id,b.name,sz.name sub_zone_name,z.name zone_name FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY z.name,sz.name,b.name").all<any>()
+  ]) : [{ results: [] }, { results: [] }];
 
   return {
     data,
@@ -35,13 +42,38 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     totalPages: Math.max(1, pagination.totalPages),
     pageSize: PAGE_SIZE,
     stats: { active: Number(activeCount?.n || 0), due: Number(dueCount?.n || 0), newThisMonth: Number(newCount?.n || 0) },
+    canBulk: session?.role === "admin" || session?.role === "super_admin",
+    staff: staffRows.results || [], boxes: boxRows.results || [],
   };
 }
 
 export default function CustomersPage() {
     const { t } = useUiLanguage();
-const { data, search, status, page, total, totalPages, stats } =
+const { data, search, status, page, total, totalPages, stats, canBulk, staff, boxes } =
     useLoaderData<typeof loader>();
+  const [selected, setSelected] = useState<number[]>([]);
+  const [bulkAction, setBulkAction] = useState("set-status");
+  const [bulkValue, setBulkValue] = useState("inactive");
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkMessage, setBulkMessage] = useState("");
+  const pageIds = data.map((customer: any) => Number(customer.id));
+  const allSelected = pageIds.length > 0 && pageIds.every((id: number) => selected.includes(id));
+  const runBulk = async () => {
+    if (!selected.length || selected.length > 100) { setBulkMessage("Select between 1 and 100 clients."); return; }
+    const payload: Record<string, unknown> = { action: bulkAction, ids: selected };
+    if (bulkAction === "set-status") payload.status = bulkValue;
+    if (bulkAction === "set-box") payload.boxId = Number(bulkValue);
+    if (bulkAction === "assign-employee") payload.staffId = Number(bulkValue);
+    if (bulkAction === "extend-expiry") payload.days = Number(bulkValue);
+    setBulkBusy(true); setBulkMessage("");
+    try {
+      const response = await fetch("/api/customers/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Bulk update failed");
+      setBulkMessage(`${result.updated} client records updated and audited.`); setSelected([]); window.location.reload();
+    } catch (error) { setBulkMessage(error instanceof Error ? error.message : "Bulk update failed"); }
+    finally { setBulkBusy(false); }
+  };
 
   const money = (value: number | string) =>
     "৳" + Number(value || 0).toLocaleString("en-BD");
@@ -299,6 +331,21 @@ const { data, search, status, page, total, totalPages, stats } =
         </Form>
       </div>
 
+      {canBulk && <div className="customer-card" style={{display:"flex",alignItems:"end",gap:9,flexWrap:"wrap"}}>
+        <strong style={{alignSelf:"center"}}>Bulk client actions</strong>
+        <span className="customer-muted">{selected.length} selected (max 100)</span>
+        <select aria-label="Bulk action" value={bulkAction} onChange={e=>{setBulkAction(e.target.value);setBulkValue(e.target.value === "set-status" ? "inactive" : "");}} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}>
+          <option value="set-status">Change status</option><option value="set-box">Change Box</option><option value="assign-employee">Assign employee</option><option value="extend-expiry">Extend expiry</option>
+        </select>
+        {bulkAction === "set-status" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="active">Active</option><option value="inactive">Inactive</option></select>}
+        {bulkAction === "set-box" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">Choose Box</option>{boxes.map((b:any)=><option key={b.id} value={b.id}>{b.zone_name} / {b.sub_zone_name} / {b.name}</option>)}</select>}
+        {bulkAction === "assign-employee" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">Choose employee</option>{staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select>}
+        {bulkAction === "extend-expiry" && <label>Days <input type="number" min="1" max="365" value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{width:80,padding:9,border:"1px solid #cbd5e1",borderRadius:8}}/></label>}
+        <button type="button" disabled={bulkBusy || selected.length===0 || selected.length>100 || (bulkAction!=="extend-expiry" && !bulkValue)} onClick={()=>void runBulk()} className="customer-btn">{bulkBusy?"Updating…":"Apply to selected"}</button>
+        {selected.length>0&&<button type="button" onClick={()=>setSelected([])} className="customer-btn">Clear selection</button>}
+        {bulkMessage&&<span role="status" className="customer-muted">{bulkMessage}</span>}
+      </div>}
+
       <div className="customer-card">
         <div className="customer-header">
           <div>
@@ -316,6 +363,7 @@ const { data, search, status, page, total, totalPages, stats } =
           <table className="customer-table">
             <thead>
               <tr>
+                {canBulk && <th><input type="checkbox" aria-label="Select all clients on this page" checked={allSelected} onChange={e=>setSelected(e.target.checked?[...new Set([...selected,...pageIds])]:selected.filter(id=>!pageIds.includes(id)))}/></th>}
                 <th>{t("Customer Code")}</th>
                 <th>{t("ID / PPPoE Username")}</th>
                 <th>{t("Customer Name")}</th>
@@ -335,6 +383,7 @@ const { data, search, status, page, total, totalPages, stats } =
               {data.length > 0 ? (
                 data.map((customer: any) => (
                   <tr key={customer.id}>
+                    {canBulk && <td><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} onChange={e=>setSelected(prev=>e.target.checked?[...new Set([...prev,Number(customer.id)])]:prev.filter(id=>id!==Number(customer.id)))}/></td>}
                     <td style={{fontWeight:700,color:"#1e3a5f"}}>{customer.client_code || "—"}</td>
                     <td>{customer.username || "—"}<div className="customer-muted">Internal ID: #{customer.id}</div></td>
                     <td><Link to={`/customers/${customer.id}`} style={{color:"#941b81",fontWeight:700}}>{customer.name}</Link><div className="customer-muted">{customer.email || "No email"}</div></td>
@@ -356,7 +405,7 @@ const { data, search, status, page, total, totalPages, stats } =
                 ))
               ) : (
                 <tr>
-                  <td colSpan={12} style={{ textAlign: "center", padding: 35 }}>
+                  <td colSpan={canBulk ? 13 : 12} style={{ textAlign: "center", padding: 35 }}>
                     {t("No customers found.")}
                   </td>
                 </tr>

@@ -69,7 +69,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/customers/requests", label: "New Request" },
       { to: "/customers/new", label: "Add New Client" },
       { to: "/customers", label: "Client List" },
-      { to: "/customers?status=left", label: "Left Client" },
+      { to: "/customers/left", label: "Left Client" },
       { to: "/customers/scheduler", label: "Scheduler" },
       { to: "/customers/change-requests", label: "Change Request" },
       { to: "/modules/client-portal-manage", label: "Portal Manage" }
