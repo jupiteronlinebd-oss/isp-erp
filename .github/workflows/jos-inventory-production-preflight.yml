@@ -22,6 +22,7 @@ jobs:
           set -euo pipefail
           echo "Checking required Inventory tables (read-only)"
           npx wrangler d1 execute isp-erp-db --remote --command "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('inventory_items','staff','customers','jos_inventory_branches','jos_inventory_staff_branches','jos_inventory_branch_stock','jos_inventory_serial_units') ORDER BY name"
-          echo "Checking migration metadata (read-only)"
+          echo "Checking inventory table details and migration metadata (read-only)"
+          npx wrangler d1 execute isp-erp-db --remote --command "SELECT id, name FROM d1_migrations ORDER BY id DESC LIMIT 12"
           npx wrangler d1 execute isp-erp-db --remote --command "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%migration%' ORDER BY name"
           echo "No migrations were applied by this workflow."
