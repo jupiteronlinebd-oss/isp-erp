@@ -451,6 +451,20 @@ const [data, setData] = useState<Payload | null>(null);
         </div>)}
       </div> : <p style={{fontSize:12,color:"#8792a6"}}>{monitorError||"API-SSL Live Ping data এখনো পাওয়া যায়নি। Router monitoring সংযোগ যাচাই করুন; পুরোনো HTTPS telemetry sample-কে Live Ping হিসেবে দেখানো হবে না।"}</p>}
       <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Packet Loss Events (1% or higher)</h3>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8,margin:"10px 0"}}>
+        {Object.values((ingestData?.pingHistory||[]).filter((p:any)=>Number.isFinite(Number(p.packet_loss))&&Number(p.packet_loss)>=1).reduce((acc:any,p:any)=>{
+          const key=String(p.target_label||p.target_key||"Unknown");
+          if(!acc[key])acc[key]={name:key,count:0,total:0,max:0,latest:""};
+          acc[key].count++;acc[key].total+=Number(p.packet_loss);acc[key].max=Math.max(acc[key].max,Number(p.packet_loss));
+          if(String(p.source_timestamp||"")>acc[key].latest)acc[key].latest=String(p.source_timestamp||"");
+          return acc;
+        },{})).map((s:any)=><div key={s.name} style={{border:"1px solid #e5eaf2",borderRadius:8,padding:10}}>
+          <b style={{fontSize:12}}>{s.name}</b>
+          <div style={{fontSize:11,marginTop:4}}>Events: {s.count} · Max: {s.max.toFixed(1)}% · Avg: {(s.total/s.count).toFixed(1)}%</div>
+          <div style={{fontSize:10,color:"#64748b"}}>Latest: {s.latest||"Unknown"}</div>
+        </div>)}
+      </div>
+
       <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>Showing matching records from the latest telemetry batch only. This is not yet the lifetime report. Source IP, hop path and hop-specific loss require separately verified router measurements; missing values are not inferred. PDF verification is not yet available.</p>
       {(ingestData?.pingHistory||[]).filter((p:any)=>Number.isFinite(Number(p.packet_loss))&&Number(p.packet_loss)>=1).length ? <div style={{overflowX:"auto",border:"1px solid #e5eaf2",borderRadius:9}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:900}}>
