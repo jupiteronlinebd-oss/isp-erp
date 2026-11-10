@@ -1,6 +1,7 @@
 import "../styles/client-premium.css";
 import { useUiLanguage } from "../lib/use-ui-language";
-import { Link, useLoaderData, useSearchParams } from "react-router";
+import { Link, useLoaderData, useSearchParams, useRevalidator } from "react-router";
+import { useState } from "react";
 import type { LoaderFunctionArgs } from "react-router";
 import { decryptNid, maskNid } from "../lib/nid-encryption.server";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
@@ -40,7 +41,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
    return [];
   }
  };
- const [invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory]=await Promise.all([
+ const [invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory,discounts]=await Promise.all([
  safeRows("invoices",db.prepare("SELECT id,invoice_number,amount,status,issue_date,due_date,paid_date FROM invoices WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all()),
  safeRows("payments",db.prepare("SELECT id,invoice_id,amount,payment_method,transaction_id,payment_date FROM payments WHERE customer_id=? ORDER BY payment_date DESC,id DESC LIMIT 50").bind(id).all()),
  safeRows("tickets",db.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all()),
@@ -49,9 +50,10 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  safeRows("audit",db.prepare("SELECT a.id,a.action,a.changes_json,a.created_at,s.name AS created_by_name FROM customer_audit_logs a LEFT JOIN staff s ON s.id=CAST(json_extract(a.changes_json,'$.created_by_staff_id') AS INTEGER) WHERE a.customer_id=? ORDER BY a.created_at DESC,a.id DESC LIMIT 100").bind(id).all()),
  safeRows("messages",db.prepare("SELECT n.id,n.channel,n.recipient,n.status,n.detail,n.created_at,i.invoice_number FROM invoice_notifications n JOIN invoices i ON i.id=n.invoice_id WHERE i.customer_id=? ORDER BY n.created_at DESC,n.id DESC LIMIT 100").bind(id).all()),
  safeRows("devices",db.prepare("SELECT id,customer_id,device_type,ownership,mac_address,ip_address,hostname,brand,model,serial_number,firmware_version,pppoe_username,router_id,olt_name,pon_port,connection_source,status,last_seen_at,notes,created_at,updated_at FROM customer_network_devices WHERE customer_id=? AND status!='retired' ORDER BY CASE status WHEN 'online' THEN 0 WHEN 'offline' THEN 1 ELSE 2 END,last_seen_at DESC,id DESC").bind(id).all()),
- safeRows("deviceHistory",db.prepare("SELECT h.id,h.event_type,h.old_mac_address,h.new_mac_address,h.snapshot_json,h.source,h.created_at FROM customer_connected_device_history h WHERE h.customer_id=? ORDER BY h.created_at DESC,h.id DESC LIMIT 100").bind(id).all())
+ safeRows("deviceHistory",db.prepare("SELECT h.id,h.event_type,h.old_mac_address,h.new_mac_address,h.snapshot_json,h.source,h.created_at FROM customer_connected_device_history h WHERE h.customer_id=? ORDER BY h.created_at DESC,h.id DESC LIMIT 100").bind(id).all()),
+ safeRows("discounts",db.prepare("SELECT id,discount_type,discount_value_paisa,discount_percent,starts_on,ends_on,reason,status,created_by FROM customer_billing_discounts WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all())
  ]);
- return {customer,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory};
+ return {customer,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory,discounts,canCreateDiscount:Boolean(staff&&hasPermission(staff,"invoices.create")),canApproveDiscount:Boolean(staff&&hasPermission(staff,"invoices.discount.approve")),staffId:staff?.staffId??null};
 }
 const money=(v:any)=>"৳"+Number(v||0).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
@@ -63,7 +65,7 @@ function Info({items}:any){return <div className="cp-info">{items.map(([k,v]:any
 function Table({headers,rows,empty}:any){return <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:600,borderCollapse:"collapse"}}><thead><tr>{headers.map((x:string)=><th key={x} style={th}>{x}</th>)}</tr></thead><tbody>{rows.length?rows.map((r:any)=><tr key={r.id}>{r.cells.map((v:any,i:number)=><td key={i} style={td}>{v??"—"}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",color:"#64748b"}}>{empty||"No records found."}</td></tr>}</tbody></table></div>}
 export default function CustomerProfile(){
    const { t } = useUiLanguage();
-const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory}=useLoaderData<typeof loader>();
+const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory,discounts,canCreateDiscount,canApproveDiscount,staffId}=useLoaderData<typeof loader>();
  const [params,setParams]=useSearchParams();
  const tabs=[["service","Service Information"],["network","Network & Product Information"],["devices","Connected Devices"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["remarks","Remarks History"],["messages","Message History"],["changelog","Customer Change Log"],["statuslog","Customer Enable/Disable Log"],["sales","Product & Service Sales Invoices"],["usage","Usage & Sessions"]];
  const active=params.get("tab")||"service";
@@ -120,6 +122,7 @@ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,device
  {active==="personal"&&section("Personal Information",info([["Name",c.name],["Phone",c.phone],["Mobile",c.mobile_number],["Email",c.email],["Gender",c.gender],["Date of Birth",c.date_of_birth],["NID",c.nid_number],["Registration Form",c.registration_form_no],["Occupation",c.occupation],["Father",c.father_name],["Mother",c.mother_name],["District",c.district],["Upazila",c.upazila],["Present Address",c.present_address||c.address],["Permanent Address",c.permanent_address],["Road",c.road_number],["House",c.house_number],["Special Note",c.special_note]]))}
  {active==="invoices"&&<><div className="cp-premium-head"><div><h2>▣ Billing & Invoice Management</h2><p>Client billing, invoice, package and payment management</p></div><div className="cp-premium-stats"><div className="cp-premium-stat">Monthly Bill<strong>{money(c.monthly_bill)}</strong></div><div className="cp-premium-stat">Invoices Loaded<strong>{invoices.length}</strong></div><div className="cp-premium-stat">Payments Loaded<strong>{payments.length}</strong></div><div className="cp-premium-stat">Client Status<strong>{c.billing_status||"—"}</strong></div></div></div><div className="cp-premium-actions"><Link to={`/billing?customer_id=${c.id}`}>＋ Generate Manual Invoice</Link><span className="cp-not-ready" title="Invoice changes require server-side permission and audit controls">✎ Edit Invoice · Coming Soon</span><Link to={`/customers/${c.id}/edit`}>⇄ Change Package / Client</Link><Link to="/billing/collections">▤ Payment Collections</Link><span className="cp-not-ready" title="Financial adjustments are not enabled until authorization is implemented">⚖ Adjustment · Coming Soon</span></div></>}
  {active==="invoices"&&section("Generated & Updated Bill / Invoices",<><div className="cp-invoice-filter"><label htmlFor="cp-invoice-status">Invoice status</label><select id="cp-invoice-status" value={invoiceStatusFilter} onChange={e=>{const next=new URLSearchParams(params);if(e.target.value==="all")next.delete("invoice_status");else next.set("invoice_status",e.target.value);setParams(next);}}><option value="all">All statuses</option>{Array.from(new Set(invoices.map((i:any)=>String(i.status||"unknown").toLowerCase()))).sort().map(status=><option key={status} value={status}>{status}</option>)}</select><form method="get" className="cp-invoice-search"><input type="hidden" name="tab" value="invoices"/>{invoiceStatusFilter!=="all"&&<input type="hidden" name="invoice_status" value={invoiceStatusFilter}/>}<input name="invoice_q" type="search" aria-label="Search invoice number" placeholder="Search invoice number" defaultValue={params.get("invoice_q")||""}/><button type="submit">Search</button>{invoiceSearch&&<Link to={`/customers/${c.id}?tab=invoices${invoiceStatusFilter!=="all"?`&invoice_status=${encodeURIComponent(invoiceStatusFilter)}`:""}`}>Clear</Link>}</form><span>{filteredInvoices.length} of {invoices.length} loaded invoices</span></div><Table headers={["Invoice","Amount","Status","Issue Date","Due Date","Paid Date"]} rows={invoiceRows}/></>)}
+ {active==="invoices"&&section("Client Discount Requests",<DiscountPanel customerId={Number(c.id)} discounts={discounts} canCreate={canCreateDiscount} canApprove={canApproveDiscount} staffId={staffId}/>)}
  {active==="payments"&&section("Received Bill History",<Table headers={["Date","Amount","Method","Transaction ID","Invoice ID"]} rows={paymentRows}/>)}
  {active==="tickets"&&section("Complain History",<Table headers={["Ticket","Subject","Priority","Status","Created","Updated"]} rows={ticketRows}/>)}
  {active==="usage"&&<>{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration (sec)","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
@@ -129,4 +132,36 @@ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,device
  {active==="statuslog"&&section("Customer Enable/Disable Log",<Table headers={["Date","Status Change"]} rows={audit.filter((a:any)=>{const changes=safeChanges(a.changes_json);return Object.keys(changes).some(k=>["status","billing_status"].includes(k));}).map((a:any)=>({id:a.id,cells:[date(a.created_at),Object.entries(safeChanges(a.changes_json)).filter(([k])=>["status","billing_status"].includes(k)).map(([k,v]:any)=>`${k}: ${v.from??"—"} → ${v.to??"—"}`).join("; ")]}))} empty="No customer enable/disable changes recorded."/>) }
  {active==="sales"&&section("Product & Service Sales Invoices",<p className="cp-muted">A separate product/service sales invoice source is not yet available in the database. Billing invoices are shown in the Generated & Updated Bill/Invoices tab and are not duplicated here.</p>)}
  </div></section></div></main>;
+}
+
+function DiscountPanel({customerId,discounts,canCreate,canApprove,staffId}:{customerId:number;discounts:any[];canCreate:boolean;canApprove:boolean;staffId:number|null}) {
+ const [message,setMessage]=useState("");
+ const [busy,setBusy]=useState(false);
+ const revalidator=useRevalidator();
+ async function submit(url:string,body:Record<string,unknown>) {
+  setBusy(true);setMessage("");
+  try {
+   const response=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+   const result=await response.json() as {success?:boolean;error?:string};
+   setMessage(result.success?"Saved successfully":result.error||"Request failed");
+   if(result.success) revalidator.revalidate();
+  } catch {setMessage("Network error; please retry");}
+  finally {setBusy(false);}
+ }
+ return <div className="cp-discount-panel">
+  {canCreate&&<form onSubmit={event=>{event.preventDefault();const data=new FormData(event.currentTarget);void submit("/api/billing-discount-request",{customer_id:customerId,discount_type:data.get("discount_type"),value:Number(data.get("value")),starts_on:data.get("starts_on"),ends_on:data.get("ends_on")||null,reason:data.get("reason")});}}>
+   <h3>Request Discount (approval required)</h3>
+   <label>Type <select name="discount_type"><option value="fixed">Fixed BDT</option><option value="percent">Percentage</option></select></label>
+   <label>Amount / Percent <input name="value" type="number" min="0.01" step="0.01" required/></label>
+   <label>Start date <input name="starts_on" type="date" required/></label>
+   <label>End date (optional) <input name="ends_on" type="date"/></label>
+   <label>Reason <textarea name="reason" minLength={3} maxLength={500} required/></label>
+   <button type="submit" disabled={busy}>Submit for approval</button>
+  </form>}
+  {message&&<p role="status">{message}</p>}
+  <div style={{overflowX:"auto"}}><table><thead><tr><th>Type / Value</th><th>Valid dates</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead><tbody>
+   {discounts.map(d=><tr key={d.id}><td>{d.discount_type==="fixed"?"৳"+(Number(d.discount_value_paisa)/100).toFixed(2):d.discount_percent+"%"}</td><td>{d.starts_on} — {d.ends_on||"ongoing"}</td><td>{d.reason}</td><td>{d.status}</td><td>{canApprove&&d.status==="pending"&&d.created_by!==staffId?<><button type="button" disabled={busy} onClick={()=>void submit("/api/billing-discount-approval",{discount_id:d.id,decision:"approved"})}>Approve</button> <button type="button" disabled={busy} onClick={()=>void submit("/api/billing-discount-approval",{discount_id:d.id,decision:"rejected"})}>Reject</button></>:"—"}</td></tr>)}
+   {!discounts.length&&<tr><td colSpan={5}>No discount requests recorded.</td></tr>}
+  </tbody></table></div>
+ </div>;
 }
