@@ -15,3 +15,26 @@ ALTER TABLE network_router_ping_samples ADD COLUMN source_ip TEXT;
 ALTER TABLE network_router_ping_samples ADD COLUMN destination_ip TEXT;
 ALTER TABLE network_router_ping_samples ADD COLUMN wan_interface TEXT;
 ALTER TABLE network_router_ping_samples ADD COLUMN gateway_ip TEXT;
+
+-- Custom samples are isolated because the legacy table CHECK allows only seven built-in keys.
+-- No rebuild of the legacy telemetry table is necessary.
+CREATE TABLE IF NOT EXISTS network_custom_ping_samples (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ router_id INTEGER NOT NULL REFERENCES network_ingest_routers(id) ON DELETE CASCADE,
+ event_id TEXT NOT NULL,
+ target_key TEXT NOT NULL REFERENCES network_ping_targets(target_key),
+ target_label TEXT NOT NULL,
+ target_address TEXT,
+ status TEXT NOT NULL CHECK(status IN ('online','offline')),
+ latency_ms REAL,
+ packet_loss REAL,
+ source_timestamp TEXT NOT NULL,
+ received_at TEXT NOT NULL DEFAULT (datetime('now')),
+ raw_payload TEXT,
+ source_ip TEXT,
+ destination_ip TEXT,
+ wan_interface TEXT,
+ gateway_ip TEXT,
+ UNIQUE(router_id,event_id)
+);
+CREATE INDEX IF NOT EXISTS idx_network_custom_ping_latest ON network_custom_ping_samples(router_id,target_key,source_timestamp DESC);
