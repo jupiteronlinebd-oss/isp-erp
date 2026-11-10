@@ -25,13 +25,18 @@ jobs:
         with:
           node-version: 22
       - run: npm install --no-save wrangler
-      - name: Download reviewed SQL from pinned PR commit
+      - name: Checkout reviewed inventory SQL from pinned PR commit
+        uses: actions/checkout@v4
+        with:
+          ref: 46e4a15630967bc86d033ddff425900cf8543dc5
+          path: inventory-reviewed
+          persist-credentials: false
+      - name: Validate reviewed additive SQL
         shell: bash
         run: |
           set -euo pipefail
-          BASE="https://raw.githubusercontent.com/jupiteronlinebd-oss/isp-erp/46e4a15630967bc86d033ddff425900cf8543dc5/migrations"
-          curl --fail --location --silent --show-error "$BASE/2026-11-10-jos-inventory-foundation.sql" -o /tmp/jos-foundation.sql
-          curl --fail --location --silent --show-error "$BASE/2026-11-10-jos-inventory-branch-rbac.sql" -o /tmp/jos-branch.sql
+          cp inventory-reviewed/migrations/2026-11-10-jos-inventory-foundation.sql /tmp/jos-foundation.sql
+          cp inventory-reviewed/migrations/2026-11-10-jos-inventory-branch-rbac.sql /tmp/jos-branch.sql
           grep -q 'CREATE TABLE IF NOT EXISTS jos_inventory_serial_units' /tmp/jos-foundation.sql
           grep -q 'CREATE TABLE IF NOT EXISTS jos_inventory_branch_stock' /tmp/jos-branch.sql
           if grep -Ei '(^|[[:space:]])(DROP|DELETE|UPDATE|INSERT|ALTER|REPLACE|TRUNCATE)[[:space:]]' /tmp/jos-foundation.sql /tmp/jos-branch.sql; then
