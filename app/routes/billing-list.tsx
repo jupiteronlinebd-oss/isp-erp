@@ -2,11 +2,16 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, useLoaderData, useSearchParams, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { useState } from "react";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 const PAGE_SIZES = [25, 50, 100];
 const textParam = (v: string | null) => (v || "").trim().slice(0, 80);
 export async function loader({ context, request }: LoaderFunctionArgs) {
-  const db = (context.cloudflare.env as Env).DB;
+  const env = context.cloudflare.env as Env & AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session) throw new Response("Unauthorized", { status: 401 });
+  if (!hasPermission(session, "billing.view")) throw new Response("Billing view permission required", { status: 403 });
+  const db = env.DB;
   const u = new URL(request.url);
   const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
   const limitRaw = Number(u.searchParams.get("limit")) || 100;
@@ -37,7 +42,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'
     LEFT JOIN (SELECT i.customer_id,COUNT(*) invoice_count,
       SUM(CASE WHEN i.status='paid' THEN 1 ELSE 0 END) paid_count,
-      SUM(CASE WHEN i.status IN ('unpaid','overdue') THEN MAX(i.amount-COALESCE((SELECT SUM(py.amount) FROM payments py WHERE py.invoice_id=i.id AND py.payment_status='completed'),0),0) ELSE 0 END) due,
+      SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(i.amount-COALESCE((SELECT SUM(py.amount) FROM payments py WHERE py.invoice_id=i.id AND lower(py.payment_status)='completed'),0),0) ELSE 0 END) due,
       SUM(CASE WHEN i.status='paid' THEN i.amount ELSE 0 END) paid
       FROM invoices i WHERE i.archived_at IS NULL GROUP BY i.customer_id) inv ON inv.customer_id=c.id
     LEFT JOIN (SELECT customer_id,SUM(amount) received,MAX(payment_date) last_payment FROM payments WHERE payment_status='completed' GROUP BY customer_id) pay ON pay.customer_id=c.id
@@ -49,9 +54,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const summary=await db.prepare(`SELECT
     (SELECT COUNT(*) FROM customers WHERE archived_at IS NULL AND status='active') active,
     (SELECT COUNT(*) FROM invoices WHERE archived_at IS NULL AND status='paid') paid_count,
-    (SELECT COUNT(*) FROM invoices WHERE archived_at IS NULL AND status IN ('unpaid','overdue')) due_count,
+    (SELECT COUNT(*) FROM invoices WHERE archived_at IS NULL AND status IN ('unpaid','partial','overdue')) due_count,
     (SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_status='completed') received,
-    (SELECT COALESCE(SUM(MAX(i.amount-COALESCE((SELECT SUM(py.amount) FROM payments py WHERE py.invoice_id=i.id AND py.payment_status='completed'),0),0)),0) FROM invoices i WHERE i.archived_at IS NULL AND i.status IN ('unpaid','overdue')) due,
+    (SELECT COALESCE(SUM(MAX(i.amount-COALESCE((SELECT SUM(py.amount) FROM payments py WHERE py.invoice_id=i.id AND lower(py.payment_status)='completed'),0),0)),0) FROM invoices i WHERE i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')) due,
     (SELECT COALESCE(SUM(monthly_bill),0) FROM customers WHERE archived_at IS NULL AND status='active') monthly`).first();
   const [servers,protocols,zones,subs,boxes,packages,billings,connections,clients,staff]=await Promise.all([
     db.prepare("SELECT DISTINCT server_name value FROM customers WHERE server_name IS NOT NULL AND trim(server_name)<>'' ORDER BY value").all(),
@@ -66,7 +71,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name").all()
   ]);
   const auditRows=await db.prepare("SELECT id,actor_name,action,summary,affected_count,created_at FROM customer_bulk_audit ORDER BY id DESC LIMIT 25").all();
-  return {rows:rows.results,summary,total,pages,page:current,limit,f,servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results,auditRows:auditRows.results};
+  const canBulk=session.role==="admin"||session.role==="super_admin"||hasPermission(session,"customers.update");
+  return {rows:rows.results,summary,total,pages,page:current,limit,f,servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results,auditRows:auditRows.results,canBulk};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 const dateText=(v:unknown)=>v?String(v).slice(0,10):"—";
@@ -104,9 +110,9 @@ export default function BillingListPage(){
     .bl-page{width:100%;min-width:0;color:#1e293b}.bl-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.bl-head h1{font-size:23px;margin:0 0 4px}.bl-muted{font-size:11px;color:#718096}.bl-actions{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.bl-btn{border:0;border-radius:22px;background:#1e3a52;color:white;padding:9px 14px;font-size:11px;font-weight:700;cursor:pointer;display:inline-block}.bl-blue{background:#941b81}.bl-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:14px}.bl-stat{border-radius:8px;padding:13px 15px;color:white;min-height:70px;box-shadow:0 3px 8px #0f172a20}.bl-stat small{font-size:11px}.bl-stat strong{display:block;font-size:19px;margin-top:4px}.bl-stat:nth-child(1){background:linear-gradient(110deg,#0e9cc7,#26bdd0)}.bl-stat:nth-child(2){background:linear-gradient(110deg,#159e9b,#31b6b0)}.bl-stat:nth-child(3){background:linear-gradient(110deg,#7552ca,#9273dc)}.bl-stat:nth-child(4){background:linear-gradient(110deg,#505a62,#66717a)}.bl-stat:nth-child(5){background:linear-gradient(110deg,#0e9cc7,#26bdd0)}.bl-stat:nth-child(6){background:linear-gradient(110deg,#7552ca,#9273dc)}.bl-card{background:white;border:1px solid #e5eaf0;border-radius:8px;padding:13px;margin-bottom:14px}.bl-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 12px}.bl-field label{display:block;font-size:10px;color:#586579;margin-bottom:4px;text-transform:uppercase}.bl-field input,.bl-field select,.bl-search input,.bl-size select{width:100%;height:35px;border:1px solid #cbd5e1;border-radius:5px;padding:6px 8px;font-size:11px;background:white;color:#334155;min-width:0}.bl-search{margin-top:10px}.bl-filter-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}.bl-toolbar{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0}.bl-wrap{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;border:1px solid #e5eaf0}.bl-table{border-collapse:collapse;width:100%;min-width:1280px;font-size:11px}.bl-table th{background:#24465e;color:white;text-align:left;padding:10px 8px;white-space:nowrap}.bl-table td{padding:9px 8px;border-bottom:1px solid #edf0f4;white-space:nowrap}.bl-table tr:hover td{background:#f8fbff}.bl-code{font-weight:700;color:#1e3a5f}.bl-pill{display:inline-block;padding:4px 7px;border-radius:4px;background:#e2e8f0;font-size:10px}.bl-paid{background:#dcfce7;color:#166534}.bl-online{background:#dcfce7;color:#166534}.bl-offline{background:#fee2e2;color:#b91c1c}.bl-unknown{background:#e2e8f0;color:#475569}.bl-due{background:#fee2e2;color:#b91c1c}.bl-menu{position:relative}.bl-menu summary{list-style:none;cursor:pointer;font-size:22px;font-weight:bold}.bl-menu summary::-webkit-details-marker{display:none}.bl-menu nav{position:absolute;right:0;top:22px;z-index:20;min-width:140px;background:white;border:1px solid #dbe2ea;border-radius:7px;box-shadow:0 8px 25px #0f172a22;padding:5px}.bl-menu a{display:block;padding:8px;font-size:11px}.bl-pages{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:12px;font-size:11px;color:#64748b}.bl-pages a{padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;margin-left:4px}@media(max-width:700px){.bl-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.bl-card{padding:10px}.bl-head h1{font-size:19px}}@media(max-width:390px){.bl-fields{grid-template-columns:1fr}.bl-stats{grid-template-columns:1fr 1fr}.bl-stat{padding:10px}.bl-stat strong{font-size:16px}}@media print{.bl-actions,.bl-filter,.bl-toolbar,.bl-pages,.bl-head a{display:none!important}.bl-table{min-width:0;font-size:8px}}
   `}</style>
   <header className="bl-head"><div><h1>{t("Billing List")}</h1><div className="bl-muted">Customer billing overview · Customer Code and PPPoE Username remain separate</div></div><Link className="bl-btn" to="/billing">{t("Invoice Management")}</Link></header>
-  <div className="bl-actions"><button className="bl-btn" onClick={csv}>▣ Generate Excel (Current Page)</button><button className="bl-btn" onClick={()=>window.print()}>▣ Generate PDF / Print</button><Link className="bl-btn" to="/billing/collections">↻ Daily Bill Collection</Link></div><div className="bl-actions" style={{alignItems:"center"}}><span className="bl-muted">{selected.length} selected</span><button className="bl-btn bl-blue" disabled={!selected.length||bulkBusy} onClick={()=>bulkStatus("active")}>✓ Enable Selected Clients</button><button className="bl-btn" disabled={!selected.length||bulkBusy} onClick={()=>bulkStatus("inactive")}>⊘ Disable Selected Clients</button></div>
+  <div className="bl-actions"><button className="bl-btn" onClick={csv}>▣ Generate Excel (Current Page)</button><button className="bl-btn" onClick={()=>window.print()}>▣ Generate PDF / Print</button><Link className="bl-btn" to="/billing/collections">↻ Daily Bill Collection</Link><Link className="bl-btn" to="/billing/payment-matching">↔ Payment Matching</Link></div>{d.canBulk&&<div className="bl-actions" style={{alignItems:"center"}}><span className="bl-muted">{selected.length} selected</span><button className="bl-btn bl-blue" disabled={!selected.length||bulkBusy} onClick={()=>bulkStatus("active")}>✓ Enable Selected Clients</button><button className="bl-btn" disabled={!selected.length||bulkBusy} onClick={()=>bulkStatus("inactive")}>⊘ Disable Selected Clients</button></div>}
 
-  <section className="bl-card" style={{display:"flex",gap:10,flexWrap:"wrap",alignItems:"end"}}>
+  {d.canBulk&&<section className="bl-card" style={{display:"flex",gap:10,flexWrap:"wrap",alignItems:"end"}}>
     <div className="bl-field" style={{minWidth:190,flex:"1 1 190px"}}>
       <label>{t("Bulk Zone / Box Change")}</label>
       <select value={bulkBox} onChange={e=>setBulkBox(e.currentTarget.value)}>
@@ -128,7 +134,7 @@ export default function BillingListPage(){
       <input type="number" min="1" max="365" value={extendDays} onChange={e=>setExtendDays(e.currentTarget.value)}/>
       <button className="bl-btn" disabled={!selected.length||!extendDays||Number(extendDays)<1||Number(extendDays)>365||bulkBusy} onClick={()=>runBulk("extend-expiry",{days:Number(extendDays)},`extend expiry by ${extendDays} days`)}>{t("Bulk Billing Date Extend")}</button>
     </div>
-  </section>
+  </section>}
   <section className="bl-card">
     <h2 style={{fontSize:15,margin:"0 0 10px"}}>{t("Recent Bulk Operation Audit")}</h2>
     <div className="bl-wrap"><table className="bl-table" style={{minWidth:650}}><thead><tr><th>{t("Date / Time")}</th><th>{t("Performed By")}</th><th>{t("Action")}</th><th>{t("Details")}</th><th>{t("Customers Updated")}</th></tr></thead><tbody>

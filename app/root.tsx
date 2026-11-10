@@ -79,6 +79,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/billing/run", label: "Monthly Bill Generation" },
       { to: "/billing", label: "Invoice Management" },
       { to: "/billing/collections", label: "Daily Bill Collection" },
+      { to: "/billing/payment-matching", label: "Payment Matching" },
       { to: "/payments/approvals", label: "Payment Approvals" },
       { to: "/payments/transfers", label: "Account Transfers" },
       { to: "/finance-controls", label: "Finance Ledger & Archive" },

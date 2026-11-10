@@ -2,17 +2,24 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, useFetcher, useLoaderData, useSearchParams, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { useEffect, useState } from "react";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 const PAGE_SIZE = 20;
 export async function loader({ context, request }: LoaderFunctionArgs) {
-  const db = (context.cloudflare.env as Env).DB;
+  const env = context.cloudflare.env as Env & AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session) throw new Response("Unauthorized", { status: 401 });
+  if (!hasPermission(session, "billing.view")) throw new Response("Billing view permission required", { status: 403 });
+  const db = env.DB;
   const url = new URL(request.url);
   const page = Math.max(1, Math.floor(Number(url.searchParams.get("page")) || 1));
-  const status = ["unpaid","paid","overdue","cancelled"].includes(url.searchParams.get("status") || "") ? url.searchParams.get("status")! : "";
+  const status = ["unpaid","partial","paid","overdue","cancelled"].includes(url.searchParams.get("status") || "") ? url.searchParams.get("status")! : "";
   const q = (url.searchParams.get("q") || "").trim().slice(0,100);
+  const customerId = Number(url.searchParams.get("customer") || 0);
   const clauses: string[] = [];
   const args: (string|number)[] = [];
   if (status) { clauses.push("i.status = ?"); args.push(status); }
+  if (Number.isSafeInteger(customerId) && customerId > 0) { clauses.push("i.customer_id = ?"); args.push(customerId); }
   if (q) {
     const pattern = "%"+q+"%";
     clauses.push(`(
@@ -47,10 +54,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const {results: customers} = await db.prepare("SELECT id,name,phone,monthly_bill,package_id FROM customers WHERE status != 'left' ORDER BY name LIMIT 500").all();
   const summary = await db.prepare(`SELECT
     COUNT(*) AS total,
-    COALESCE(SUM(CASE WHEN status IN ('unpaid','overdue') THEN amount ELSE 0 END),0) AS due,
+    COALESCE(SUM(CASE WHEN status IN ('unpaid','partial','overdue') THEN MAX(amount-COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=invoices.id AND lower(p.payment_status)='completed'),0),0) ELSE 0 END),0) AS due,
     COALESCE(SUM(CASE WHEN status='paid' THEN amount ELSE 0 END),0) AS collected
     FROM invoices`).first();
-  return {invoices,customers,summary,total,page:current,pages,status,q};
+  return {invoices,customers,summary,total,page:current,pages,status,q,canCreate:hasPermission(session,"billing.create_invoice")};
 }
 
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -73,15 +80,15 @@ const data=useLoaderData<typeof loader>();
  .bill-page{color:#1e293b}.bill-head{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:18px}.bill-head h1{font-size:24px;margin:0}.bill-muted{color:#718096;font-size:12px}.bill-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:16px 0}.bill-stat,.bill-card{background:#fff;border:1px solid #e2e8f0;border-radius:11px;padding:15px}.bill-stat small{display:block;color:#64748b}.bill-stat strong{display:block;font-size:20px;margin-top:6px;overflow-wrap:anywhere}.bill-grid{display:grid;grid-template-columns:minmax(260px,340px) minmax(0,1fr);gap:14px;align-items:start}.bill-card h2{font-size:16px;margin:0 0 13px}.bill-form label{display:block;font-size:12px;font-weight:700;margin:10px 0 5px}.bill-form input,.bill-form select,.bill-form textarea,.bill-filter input,.bill-filter select{width:100%;border:1px solid #cbd5e1;border-radius:7px;padding:10px;background:#fff;color:#1e293b}.bill-form button{width:100%;border:0;border-radius:8px;background:#1d4ed8;color:#fff;padding:11px;margin-top:13px;font-weight:700}.bill-form button:disabled{opacity:.55}.bill-filter{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.bill-filter input{flex:1;min-width:150px}.bill-filter select{width:auto}.bill-table-wrap{overflow:auto}.bill-table{width:100%;border-collapse:collapse;min-width:690px;font-size:12px}.bill-table th{text-align:left;background:#f8fafc;color:#475569;padding:11px 9px}.bill-table td{padding:11px 9px;border-bottom:1px solid #edf0f4}.bill-status{padding:4px 8px;border-radius:20px;background:#fff7ed;color:#9a5410;font-size:10px}.bill-status.paid{background:#dcfce7;color:#166534}.bill-pages{display:flex;justify-content:space-between;gap:10px;align-items:center;margin-top:13px;font-size:12px}.bill-pages a{border:1px solid #cbd5e1;border-radius:6px;padding:7px 10px}.bill-notice{background:#eff6ff;color:#1e40af;padding:10px;border-radius:8px;font-size:12px;margin:10px 0}.bill-empty{text-align:center;padding:24px;color:#94a3b8}@media(max-width:1100px){.bill-grid{grid-template-columns:1fr}.bill-stats{grid-template-columns:1fr 1fr 1fr}}@media(max-width:520px){.bill-stats{grid-template-columns:1fr}.bill-card{padding:12px}}`}</style>
  <header className="bill-head"><div><h1>{t("Billing & Invoice")}</h1><div className="bill-muted">{t("Invoice generation, due tracking and delivery status")}</div></div><a href="/billing/collections" style={{background:"#1e3a5f",color:"#fff",padding:"9px 13px",borderRadius:8,fontSize:12,fontWeight:700}}>{t("Daily Bill Collection →")}</a><span className="bill-muted">{data.total} invoices</span></header>
  <section className="bill-stats"><div className="bill-stat"><small>{t("Total invoices")}</small><strong>{Number((data.summary as any)?.total||0).toLocaleString("en-BD")}</strong></div><div className="bill-stat"><small>{t("Total collected")}</small><strong>{money((data.summary as any)?.collected)}</strong></div><div className="bill-stat"><small>{t("Outstanding due")}</small><strong>{money((data.summary as any)?.due)}</strong></div></section>
- <div className="bill-grid"><section className="bill-card"><h2>{t("Create Invoice")}</h2><div className="bill-muted">{t("Customer bill will be saved before delivery attempts.")}</div>
+ <div className="bill-grid" style={!data.canCreate?{gridTemplateColumns:"1fr"}:undefined}>{data.canCreate&&<section className="bill-card"><h2>{t("Create Invoice")}</h2><div className="bill-muted">{t("Customer bill will be saved before delivery attempts.")}</div>
  <form className="bill-form" onSubmit={submit}><label>{t("Customer *")}</label><select required value={customerId} onChange={e=>{setCustomerId(e.target.value);const c=data.customers.find((x:any)=>String(x.id)===e.target.value) as any;if(c)setAmount(String(c.monthly_bill||""));}}><option value="">{t("Select customer")}</option>{data.customers.map((c:any)=><option key={c.id} value={c.id}>{c.name} · {c.phone}</option>)}</select>
  <label>{t("Invoice amount (BDT) *")}</label><input type="number" min="0.01" max="100000000" step="0.01" required value={amount} onChange={e=>setAmount(e.target.value)} placeholder="e.g. 1000"/>
  <label>{t("Due date")}</label><input type="date" value={dueDate} onChange={e=>setDueDate(e.target.value)}/>
  <label>{t("Notes")}</label><textarea rows={3} maxLength={1000} value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Optional note"/>
  <button type="submit" disabled={fetcher.state!=="idle"||!customerId||!amount}>{fetcher.state!=="idle"?"Creating...":"Create & Send Invoice"}</button></form>
  {notice&&<div className="bill-notice" role="status">{notice}</div>}
- <p className="bill-muted">SMS/Email delivery depends on provider configuration. Invoice link supports print / save as PDF.</p></section>
- <section className="bill-card"><h2>{t("Invoice Records")}</h2><Form method="get" action="/billing" className="bill-filter"><input name="q" defaultValue={data.q} placeholder="Search invoice, Customer Code, name, mobile, PPPoE, package, transaction ID..."/><select name="status" defaultValue={data.status}><option value="">{t("All statuses")}</option><option value="unpaid">{t("Unpaid")}</option><option value="overdue">{t("Overdue")}</option><option value="paid">{t("Paid")}</option><option value="cancelled">{t("Cancelled")}</option></select><button style={{border:0,borderRadius:7,padding:"9px 13px",background:"#1e293b",color:"#fff"}}>{t("Filter")}</button></Form>
+ <p className="bill-muted">SMS/Email delivery depends on provider configuration. Invoice link supports print / save as PDF.</p></section>}
+ <section className="bill-card"><h2>{t("Invoice Records")}</h2><Form method="get" action="/billing" className="bill-filter"><input name="q" defaultValue={data.q} placeholder="Search invoice, Customer Code, name, mobile, PPPoE, package, transaction ID..."/><select name="status" defaultValue={data.status}><option value="">{t("All statuses")}</option><option value="unpaid">{t("Unpaid")}</option><option value="partial">Partially Paid</option><option value="overdue">{t("Overdue")}</option><option value="paid">{t("Paid")}</option><option value="cancelled">{t("Cancelled")}</option></select><button style={{border:0,borderRadius:7,padding:"9px 13px",background:"#1e293b",color:"#fff"}}>{t("Filter")}</button></Form>
  <div className="bill-table-wrap"><table className="bill-table"><thead><tr><th>{t("Invoice")}</th><th>{t("Customer")}</th><th>{t("Amount")}</th><th>{t("Due")}</th><th>{t("Status")}</th><th>{t("SMS")}</th><th>{t("Email")}</th></tr></thead><tbody>{data.invoices.map((i:any)=><tr key={i.id}><td><b>{i.invoice_number}</b><div className="bill-muted">#{i.id}</div></td><td>{i.customer_name||"—"}<div className="bill-muted">{i.client_code ? `Code: ${i.client_code}` : ""}{i.customer_phone ? ` · ${i.customer_phone}` : ""}{i.username ? ` · PPPoE: ${i.username}` : ""}</div></td><td>{money(i.amount)}</td><td>{i.due_date||"—"}</td><td><span className={"bill-status "+(i.status==="paid"?"paid":"")}>{i.status}</span></td><td>{i.sms_status||"—"}</td><td>{i.email_status||"—"}</td></tr>)}</tbody></table>{!data.invoices.length&&<div className="bill-empty">{t("No invoice records found.")}</div>}</div>
  <div className="bill-pages"><span>Page {data.page} of {data.pages} · {data.total} records</span><span><a href={pageUrl(Math.max(1,data.page-1))}>{t("Previous")}</a> <a href={pageUrl(Math.min(data.pages,data.page+1))}>{t("Next")}</a></span></div>
  </section></div></div>;

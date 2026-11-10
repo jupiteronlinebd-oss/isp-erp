@@ -2,14 +2,17 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getInvoices } from "../lib/db";
 import { sendSms } from "../lib/sms";
 import { sendInvoiceEmail } from "../lib/email";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 /**
- * Admin-only invoice list/create API.
+ * Permission-checked invoice list/create API.
  * Payment confirmation remains separate and disabled until provider verification
  * and reconciliation are implemented.
  */
-export async function loader({ context }: LoaderFunctionArgs) {
-  const env = context.cloudflare.env as Env;
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as Env & AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session || !hasPermission(session, "billing.view")) return Response.json({ success: false, message: "Billing view permission required" }, { status: session ? 403 : 401 });
   const data = await getInvoices(env.DB);
   return Response.json(
     { success: true, data },
@@ -21,6 +24,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (request.method !== "POST") {
     return Response.json({ success: false, message: "Method not allowed" }, { status: 405 });
   }
+  if (!isSameOrigin(request)) return Response.json({ success: false, message: "Invalid request origin" }, { status: 403 });
+  const env = context.cloudflare.env as Env & AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session) return Response.json({ success: false, message: "Authentication required" }, { status: 401 });
+  if (!hasPermission(session, "billing.create_invoice")) return Response.json({ success: false, message: "Invoice creation permission required" }, { status: 403 });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
     return Response.json({ success: false, message: "JSON request body required" }, { status: 415 });
   }
@@ -55,7 +63,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
     return Response.json({ success: false, message: "Due date must use YYYY-MM-DD" }, { status: 400 });
   }
 
-  const env = context.cloudflare.env as Env;
   const customer = await env.DB.prepare("SELECT id,name,phone,email FROM customers WHERE id = ?")
     .bind(customerId).first<{id:number;name:string;phone:string;email:string|null}>();
   if (!customer) {
