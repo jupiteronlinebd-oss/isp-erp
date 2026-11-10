@@ -1,4 +1,4 @@
-import { billingDate, isValidBillingDate } from "./billing-calendar";
+import { billingDate, isScheduledBillingDay, isValidBillingDate } from "./billing-calendar";
 type MonthlyBillingInput = {
   period: string;
   dueDate: string;
@@ -88,7 +88,7 @@ export async function runScheduledMonthlyBilling(db: D1Database, now: Date) {
     timeZone: "Asia/Dhaka", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
   }).formatToParts(now).reduce<Record<string,string>>((out, part) => { out[part.type] = part.value; return out; }, {});
   const effectiveBillingDate = billingDate(Number(parts.year), Number(parts.month), Number(settings.billing_day));
-  if (`${parts.year}-${parts.month}-${parts.day}` !== effectiveBillingDate || Number(parts.hour) !== Number(settings.billing_hour) || Number(parts.minute) !== Number(settings.billing_minute)) return null;
+  if (!isScheduledBillingDay(`${parts.year}-${parts.month}-${parts.day}`, Number(settings.billing_day)) || Number(parts.hour) !== Number(settings.billing_hour) || Number(parts.minute) !== Number(settings.billing_minute)) return null;
   const period = `${parts.year}-${parts.month}`;
   const dueDate = billingDate(Number(parts.year), Number(parts.month), Number(settings.due_day));
   return generateMonthlyInvoices(db, {
