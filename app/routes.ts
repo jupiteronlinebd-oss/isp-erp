@@ -16,6 +16,7 @@ export default [
   route("backup-settings", "routes/backup-settings.tsx"),
   route("api/backup-settings", "routes/api.backup-settings.tsx"),
   route("api/backup-preflight", "routes/api.backup-preflight.tsx"),
+  route("inventory/items", "routes/inventory-items.tsx"),
   route("customers/new", "routes/customers.new.tsx"),
   route("customers/requests", "routes/customer-requests.tsx"),
   route("customers/change-requests", "routes/customer-change-requests.tsx"),
