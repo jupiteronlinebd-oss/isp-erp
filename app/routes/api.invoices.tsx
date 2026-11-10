@@ -1,3 +1,4 @@
+import { calculateDiscountPaisa } from "../lib/billing-discount";
 import { isValidBillingDate } from "../lib/billing-calendar";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getInvoices } from "../lib/db";
@@ -52,17 +53,40 @@ export async function action({ context, request }: ActionFunctionArgs) {
     return Response.json({ success: false, message: "Customer, package and amount must be numeric values" }, { status: 400 });
   }
   const customerId = Number(input.customer_id);
-  const amount = Number(input.amount);
+  const grossAmount = Number(input.amount);
   const packageId = input.package_id == null || input.package_id === "" ? null : Number(input.package_id);
   const dueDate = typeof input.due_date === "string" ? input.due_date.trim() : "";
   const userNotes = typeof input.notes === "string" ? input.notes.trim().slice(0, 950) : "";
   // Explicitly classify one-off invoices so they never consume a recurring billing period.
-  const notes = "Manual invoice |" + (userNotes ? " " + userNotes : "");
+  const discountType = input.discount_type == null || input.discount_type === "" ? null : input.discount_type;
+  const discountValue = input.discount_value == null || input.discount_value === "" ? 0 : Number(input.discount_value);
+  if (discountType !== null && discountType !== "fixed" && discountType !== "percent") {
+    return Response.json({success:false,message:"Invalid discount type"},{status:400});
+  }
+  if ((discountType === null && discountValue !== 0) ||
+      (discountType !== null && (!validNumericInput(input.discount_value) || !Number.isFinite(discountValue) || discountValue < 0))) {
+    return Response.json({success:false,message:"Invalid discount value"},{status:400});
+  }
+  let discountPaisa = 0;
+  let amount = grossAmount;
+  if (discountType !== null) {
+    try {
+      const value = discountType === "fixed" ? Math.round(discountValue * 100) : discountValue;
+      if (discountType === "fixed" && Math.abs(discountValue * 100 - value) > 0.000001) throw new RangeError("Invalid fixed discount precision");
+      const result = calculateDiscountPaisa(Math.round(grossAmount * 100), {type:discountType,value}, new Date().toISOString().slice(0,10));
+      discountPaisa = result.discountPaisa;
+      amount = result.payablePaisa / 100;
+    } catch {
+      return Response.json({success:false,message:"Invalid discount amount or percentage"},{status:400});
+    }
+  }
+  const discountNote = discountPaisa > 0 ? ` | Discount: ${(discountPaisa/100).toFixed(2)} BDT (${discountType} ${discountValue}) | Gross: ${grossAmount.toFixed(2)} BDT` : "";
+  const notes = "Manual invoice |" + (userNotes ? " " + userNotes : "") + discountNote;
 
   if (!Number.isSafeInteger(customerId) || customerId <= 0) {
     return Response.json({ success: false, message: "Valid customer is required" }, { status: 400 });
   }
-  if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000 || Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001) {
+  if (!Number.isFinite(grossAmount) || grossAmount <= 0 || grossAmount > 100000000 || Math.abs(grossAmount * 100 - Math.round(grossAmount * 100)) > 0.000001 || amount <= 0) {
     return Response.json({ success: false, message: "Invoice amount must be positive and have at most two decimal places" }, { status: 400 });
   }
   if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) {
