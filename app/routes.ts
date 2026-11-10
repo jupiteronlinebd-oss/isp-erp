@@ -20,6 +20,7 @@ export default [
   route("customers/new", "routes/customers.new.tsx"),
   route("customers/left", "routes/customers-left.tsx"),
   route("customers/requests", "routes/customer-requests.tsx"),
+  route("api/website-connection-requests", "routes/api.website-connection-requests.tsx"),
   route("customers/change-requests", "routes/customer-change-requests.tsx"),
   route("customers/scheduler", "routes/customer-scheduler.tsx"),
   route("customers/:customerId/edit", "routes/customers.$customerId.edit.tsx"),
