@@ -313,6 +313,31 @@ async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSe
   const filteredMappings=(mappings.results||[]).filter((m:any)=>visibleDeviceIds.has(Number(m.device_id)));
   return Response.json({success:true,routers:visibleRouters,devices:visibleDevices,mappings:filteredMappings,trafficSamples:traffic.results||[],telemetry:telemetry.results||[],pingSamples:pings.results||[],pingHistory:pingHistory.results||[],linkStates:links.results||[],linkEvents:linkEvents.results||[],erpRouters:visibleErp},{headers:{"Cache-Control":"no-store"}});
 }
+async function handlePacketLossHistory(request:Request,env:Env,session:StaffSession):Promise<Response>{
+ if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"MikroTik view permission required"},{status:403});
+ const url=new URL(request.url),limit=Math.min(200,Math.max(1,Number(url.searchParams.get("limit"))||100)),offset=Math.min(100000,Math.max(0,Number(url.searchParams.get("offset"))||0));
+ const routerFilter=Number(url.searchParams.get("router")||0),target=String(url.searchParams.get("target")||"");
+ const from=url.searchParams.get("from")||"",to=url.searchParams.get("to")||"";
+ const allowedTargets=["google","facebook","youtube","whatsapp","imo","cloudflare","gateway"];
+ if(target&&!allowedTargets.includes(target))return Response.json({success:false,error:"Invalid target"},{status:400});
+ if((from&&!/^\\d{4}-\\d{2}-\\d{2}$/.test(from))||(to&&!/^\\d{4}-\\d{2}-\\d{2}$/.test(to)))return Response.json({success:false,error:"Invalid date"},{status:400});
+ const routers=await env.DB.prepare("SELECT r.id,r.name,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id").all<any>();
+ const ids:number[]=[];for(const r of routers.results||[]){if(await networkBranchPopAllowed(env.DB,session,r.branch_id==null?null:Number(r.branch_id),r.pop_id==null?null:Number(r.pop_id)))ids.push(Number(r.id));}
+ if(!ids.length)return Response.json({success:true,rows:[],summary:[],total:0,limit,offset});
+ const where=["p.router_id IN ("+ids.map(()=>"?").join(",")+")","p.packet_loss>=1"],params:any[]=[...ids];
+ if(routerFilter){if(!ids.includes(routerFilter))return Response.json({success:false,error:"Router not accessible"},{status:403});where.push("p.router_id=?");params.push(routerFilter);}
+ if(target){where.push("p.target_key=?");params.push(target);}
+ if(from){where.push("p.source_timestamp>=?");params.push(from+"T00:00:00");}
+ if(to){where.push("p.source_timestamp<?");params.push(to+"T23:59:59.999");}
+ const clause=where.join(" AND ");
+ const [records,stats,total]=await Promise.all([
+ env.DB.prepare("SELECT p.id,p.router_id,r.name AS router_name,p.target_key,p.target_label,p.target_address,p.packet_loss,p.latency_ms,p.source_timestamp,p.received_at,p.event_id FROM network_router_ping_samples p JOIN network_ingest_routers r ON r.id=p.router_id WHERE "+clause+" ORDER BY p.source_timestamp DESC,p.id DESC LIMIT ? OFFSET ?").bind(...params,limit,offset).all<any>(),
+ env.DB.prepare("SELECT p.target_key,p.target_label,COUNT(*) AS incidents,ROUND(AVG(p.packet_loss),2) AS average_loss,MAX(p.packet_loss) AS maximum_loss,MAX(p.source_timestamp) AS last_occurrence FROM network_router_ping_samples p WHERE "+clause+" GROUP BY p.target_key,p.target_label ORDER BY incidents DESC").bind(...params).all<any>(),
+ env.DB.prepare("SELECT COUNT(*) AS total FROM network_router_ping_samples p WHERE "+clause).bind(...params).first<any>()
+ ]);
+ return Response.json({success:true,rows:records.results||[],summary:stats.results||[],total:Number(total?.total||0),limit,offset},{headers:{"Cache-Control":"no-store"}});
+}
+
 async function handleNetworkIngest(request:Request,env:Env,routerId:number):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405,headers:{"Cache-Control":"no-store"}});
   const authorization=request.headers.get("Authorization")||"";
@@ -884,7 +909,7 @@ export default {
     }
 
     if (path === "/api/network-ingest/routers") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleNetworkIngestRouters(request,env,staffSession)); }
-    if (path === "/api/network-ingest/status") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkIngestStatus(request,env,staffSession)); }
+    if (path === "/api/network-ingest/packet-loss") { const session=await getStaffSession(env as AuthEnv,request); if(!session)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handlePacketLossHistory(request,env,session)); }\n    if (path === "/api/network-ingest/status") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkIngestStatus(request,env,staffSession)); }
     if (path === "/api/network-ingest/credentials") {
       const staffSession=await getStaffSession(env as AuthEnv,request);
       if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
