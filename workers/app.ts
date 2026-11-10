@@ -343,7 +343,7 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
  const routerFilter=Number(url.searchParams.get("router")||0),target=String(url.searchParams.get("target")||"");
  const from=url.searchParams.get("from")||"",to=url.searchParams.get("to")||"";
  const allowedTargets=["google","facebook","youtube","whatsapp","imo","cloudflare","gateway"];
- if(target&&!allowedTargets.includes(target))return Response.json({success:false,error:"Invalid target"},{status:400});
+ if(target&&!allowedTargets.includes(target)&&!/^custom_[0-9a-f]{24}$/.test(target))return Response.json({success:false,error:"Invalid target"},{status:400});
  if((from&&!/^\d{4}-\d{2}-\d{2}$/.test(from))||(to&&!/^\d{4}-\d{2}-\d{2}$/.test(to)))return Response.json({success:false,error:"Invalid date"},{status:400});
  const routers=await env.DB.prepare("SELECT r.id,r.name,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id").all<any>();
  const ids:number[]=[];for(const r of routers.results||[]){if(await networkBranchPopAllowed(env.DB,session,r.branch_id==null?null:Number(r.branch_id),r.pop_id==null?null:Number(r.pop_id)))ids.push(Number(r.id));}
