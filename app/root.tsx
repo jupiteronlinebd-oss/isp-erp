@@ -86,7 +86,8 @@ const navGroups: { title: string; items: NavItem[] }[] = [
     { to: "/network", label: "Network", icon: "⌘", children: [
       {to:"/network",label:"Network Diagram"},
       {to:"/network/traffic-analytics",label:"Network Traffic Analytics",children:[
-        {to:"/network/packet-loss",label:"Packet Loss History"}
+        {to:"/network/packet-loss",label:"Packet Loss History"},
+        {to:"/network/packet-loss/targets",label:"Manage Ping Targets"}
       ]},
       {to:"/network/ip-management",label:"IP Management"},
       {to:"/modules/olts",label:"OLT Management"},
