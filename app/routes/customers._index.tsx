@@ -399,7 +399,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, staff, bo
                     <td>{money(customer.monthly_bill)}</td>
                     <td>{money(customer.balance)}</td>
                     <td><span className="customer-status">{customer.billing_status || "pending"}</span></td>
-                    <td><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{customer.status || "Unknown"}</span> <CustomerStatusToggle id={Number(customer.id)} status={customer.status} allowed={canBulk}/></td>
+                    <td><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{customer.status || "Unknown"}</span> </td>
                     <td><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code || customer.username || customer.name || "")}`} style={{fontWeight:800,color:"#173d9c"}}>Billing / On-Off</Link></td>
                     <td><details><summary style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:130}}><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoice Management")}</Link></div></details></td>
                   </tr>
