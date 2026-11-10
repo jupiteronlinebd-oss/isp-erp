@@ -19,7 +19,8 @@ const RETENTION_TABLES: Array<{ table: string; column: string }> = [
   { table: "network_ingest_events", column: "received_at" },
   { table: "network_traffic_samples", column: "source_timestamp" },
   { table: "network_router_telemetry", column: "received_at" },
-  { table: "network_router_ping_samples", column: "source_timestamp" },
+  // Ping samples are preserved indefinitely for Packet Loss History and PDF verification.
+  // Do not delete them as part of the five-year operational-log cleanup.
   { table: "network_router_link_events", column: "source_timestamp" },
   { table: "staff_login_activity", column: "created_at" },
   { table: "customer_audit_logs", column: "created_at" },
