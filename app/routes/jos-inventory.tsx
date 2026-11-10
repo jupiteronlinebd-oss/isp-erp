@@ -1,0 +1,58 @@
+import { useEffect, useState } from "react";
+import type { LoaderFunctionArgs } from "react-router";
+import { useLoaderData } from "react-router";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+
+type Branch = { id: number; name: string; code: string };
+type StockItem = { id: number; name: string; sku: string | null; category: string; unit: string; min_quantity: number; quantity: number; reserved_quantity: number };
+type StockResponse = { success: boolean; branches?: Branch[]; items?: StockItem[]; error?: string };
+
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const session = await getStaffSession(context.cloudflare.env as AuthEnv, request);
+  if (!session) throw new Response("Authentication required", { status: 401 });
+  const allowed = session.role === "admin" || session.role === "super_admin" || hasPermission(session, "inventory.view");
+  if (!allowed) throw new Response("Inventory view permission required", { status: 403 });
+  return { canView: true };
+}
+
+export default function JosInventory() {
+  useLoaderData<typeof loader>();
+  const [branch, setBranch] = useState("");
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [items, setItems] = useState<StockItem[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    fetch("/api/jos-inventory" + (branch ? "?branch_id=" + encodeURIComponent(branch) : ""), { credentials: "same-origin", signal: controller.signal })
+      .then(async response => {
+        const data = await response.json() as StockResponse;
+        if (!response.ok || !data.success) throw new Error(data.error || "Inventory unavailable");
+        setBranches(data.branches || []);
+        setItems(data.items || []);
+        setError("");
+      })
+      .catch(err => { if (!controller.signal.aborted) { setError(err instanceof Error ? err.message : "Inventory unavailable"); setItems([]); } })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [branch]);
+  return <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
+    <header><h1 className="text-2xl font-bold">JOS Inventory</h1><p className="text-sm text-slate-600">Branch-scoped stock overview. Stock updates remain disabled until transactional controls are verified.</p></header>
+    <section className="rounded-xl border bg-white p-4">
+      <label htmlFor="jos-branch" className="mb-2 block font-semibold">Branch / POP</label>
+      <select id="jos-branch" className="w-full rounded-lg border p-2 sm:max-w-sm" value={branch} onChange={e => setBranch(e.target.value)}>
+        <option value="">All authorized branches</option>
+        {branches.map(b => <option key={b.id} value={b.id}>{b.name} ({b.code})</option>)}
+      </select>
+    </section>
+    {loading ? <p role="status">Loading inventory…</p> : error ? <p role="alert" className="rounded-lg border p-4 text-red-700">{error}</p> :
+      <section className="overflow-x-auto rounded-xl border bg-white">
+        <table className="w-full min-w-[640px] text-left text-sm">
+          <thead className="bg-slate-100"><tr><th className="p-3">Product</th><th className="p-3">SKU</th><th className="p-3">Category</th><th className="p-3">On hand</th><th className="p-3">Reserved</th><th className="p-3">Available</th></tr></thead>
+          <tbody>{items.map(i => <tr key={i.id} className="border-t"><td className="p-3 font-medium">{i.name}</td><td className="p-3">{i.sku || "—"}</td><td className="p-3">{i.category}</td><td className="p-3">{i.quantity} {i.unit}</td><td className="p-3">{i.reserved_quantity}</td><td className="p-3">{i.quantity - i.reserved_quantity}</td></tr>)}</tbody>
+        </table>
+        {items.length === 0 && <p className="p-4 text-slate-600">No stock records for the selected branches.</p>}
+      </section>}
+  </main>;
+}
