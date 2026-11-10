@@ -271,7 +271,7 @@ const [data, setData] = useState<Payload | null>(null);
         `:local state${n} "offline"`,
         `:if ($received${n} > 0) do={ :set state${n} "online" }`,
         `:local loss${n} ((3 - $received${n}) * 100 / 3)`,
-        `:local pg${n} ("{\\\\\\\"event_id\\\\\\\":\\\\\\\"pg-${target.key}-" . $eventBase . "\\\\\\",\\\\\\\"event_type\\\\\\\":\\\\\\\"ping_sample\\\\\\\",\\\\\\\"timestamp\\\\\\\":\\\\\\\"\\" . $stamp . "\\\\\\",\\\\\\\"target_key\\\\\\\":\\\\\\\"${target.key}\\\\\\\",\\\\\\\"target_address\\\\\\\":\\\\\\\"\\" . $addr${n} . "\\\\\\",\\\\\\\"source_ip\\\\\\\":\\\\\\\"\\" . $sourceIp . "\\\\\\",\\\\\\\"destination_ip\\\\\\\":\\\\\\\"\\" . $addr${n} . "\\\\\\",\\\\\\\"wan_interface\\\\\\\":\\\\\\\"\\" . $wanIf . "\\\\\\",\\\\\\\"gateway_ip\\\\\\\":\\\\\\\"\\" . $gateway . "\\\\\\",\\\\\\\"status\\\\\\\":\\\\\\\"\\" . $state${n} . "\\\\\\",\\\\\\\"latency_ms\\\\\\\":" . $latency${n} . ",\\\\\\\"packet_loss\\\\\\\":" . $loss${n} . "}")`,
+        `:local pg${n} ("{\\\"event_id\\\":\\\"pg-${target.key}-" . $eventBase . "\\\",\\\"event_type\\\":\\\"ping_sample\\\",\\\"timestamp\\\":\\\"" . $stamp . "\\\",\\\"target_key\\\":\\\"${target.key}\\\",\\\"target_address\\\":\\\"" . $addr${n} . "\\\",\\\"source_ip\\\":\\\"" . $sourceIp . "\\\",\\\"destination_ip\\\":\\\"" . $addr${n} . "\\\",\\\"wan_interface\\\":\\\"" . $wanIf . "\\\",\\\"gateway_ip\\\":\\\"" . $gateway . "\\\",\\\"status\\\":\\\"" . $state${n} . "\\\",\\\"latency_ms\\\":" . $latency${n} . ",\\\"packet_loss\\\":" . $loss${n} . "}")`,
         `/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$pg${n} check-certificate=yes output=none`
       );
     });
@@ -295,7 +295,7 @@ const [data, setData] = useState<Payload | null>(null);
       ':local gwPingState "offline"',
       ':if ($gwReceived > 0) do={ :set gwPingState "online" }',
       ':local gwLoss ((3 - $gwReceived) * 100 / 3)',
-      ':local gwPing ("{\\\"event_id\\\":\\\"pg-gateway-" . $eventBase . "\\\",\\\"event_type\\\":\\\"ping_sample\\\",\\\"timestamp\\\":\\\"" . $stamp . "\\\",\\\"target_key\\\":\\\"gateway\\\",\\\"target_address\\\":\\\"" . $gateway . "\\\",\\\"status\\\":\\\"" . $gwPingState . "\\\",\\\"latency_ms\\\":" . $gwLatency . ",\\\"packet_loss\\\":" . $gwLoss . "}")',
+      ':local gwPing ("{\\\"event_id\\\":\\\"pg-gateway-" . $eventBase . "\\\",\\\"event_type\\\":\\\"ping_sample\\\",\\\"timestamp\\\":\\\"" . $stamp . "\\\",\\\"target_key\\\":\\\"gateway\\\",\\\"target_address\\\":\\\"" . $gateway . "\\\",\\\"source_ip\\\":\\\"" . $sourceIp . "\\\",\\\"destination_ip\\\":\\\"" . $gateway . "\\\",\\\"wan_interface\\\":\\\"" . $wanIf . "\\\",\\\"gateway_ip\\\":\\\"" . $gateway . "\\\",\\\"status\\\":\\\"" . $gwPingState . "\\\",\\\"latency_ms\\\":" . $gwLatency . ",\\\"packet_loss\\\":" . $gwLoss . "}")',
       '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$gwPing check-certificate=yes output=none',
       ':local gwEvent ("{\\"event_id\\":\\"gw-" . $eventBase . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"default-gateway\\",\\"link_type\\":\\"gateway\\",\\"status\\":\\"" . $gwState . "\\"}")',
       '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$gwEvent check-certificate=yes output=none'
