@@ -67,6 +67,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
       (discountType !== null && (!validNumericInput(input.discount_value) || !Number.isFinite(discountValue) || discountValue < 0))) {
     return Response.json({success:false,message:"Invalid discount value"},{status:400});
   }
+  if (!Number.isFinite(grossAmount) || grossAmount <= 0 || grossAmount > 100000000 ||
+      Math.abs(grossAmount * 100 - Math.round(grossAmount * 100)) > 0.000001) {
+    return Response.json({success:false,message:"Invoice amount must be positive and have at most two decimal places"},{status:400});
+  }
   let discountPaisa = 0;
   let amount = grossAmount;
   if (discountType !== null) {
