@@ -86,6 +86,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
     { to: "/network", label: "Network", icon: "⌘", children: [
       {to:"/network",label:"Network Diagram"},
       {to:"/network/traffic-analytics",label:"Network Traffic Analytics"},
+      {to:"/network/packet-loss",label:"Packet Loss History"},
       {to:"/network/ip-management",label:"IP Management"},
       {to:"/modules/olts",label:"OLT Management"},
       {to:"/modules/mikrotik",label:"Mikrotik Server"}
