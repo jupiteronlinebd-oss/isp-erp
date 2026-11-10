@@ -182,6 +182,19 @@ const { data, search, status, page, total, totalPages, stats } =
         .customers-page .customer-mobile-actions a { border-radius:999px; box-shadow:0 2px 5px #12344a12; }
         .customers-page .customer-mobile-grid > div { border:1px solid #dce7ee; }
         .customers-page .customer-mobile-item { border:1px solid #cbdde8; }
+        /* Fallback for Android desktop-site mode: physical device width, not CSS viewport. */
+        @media screen and (max-device-width:760px) {
+          .customers-page .customer-table-wrap { display:none !important; }
+          .customers-page .customer-mobile-list { display:block !important; }
+          .customers-page .customer-mobile-item { padding:16px; margin-top:12px; border-radius:14px; }
+          .customers-page .customer-mobile-name { font-size:19px !important; }
+          .customers-page .customer-mobile-code { font-size:16px !important; }
+          .customers-page .customer-mobile-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+          .customers-page .customer-mobile-grid strong { font-size:16px !important; }
+          .customers-page .customer-mobile-grid small { font-size:13px !important; }
+          .customers-page .customer-mobile-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+          .customers-page .customer-mobile-actions a { font-size:14px !important; min-height:46px; padding:10px; justify-content:center; }
+        }
         /* Mobile-first directory: readable cards even when a phone browser uses a wide CSS viewport. */
         @media(max-width:1024px) {
           .customers-page { width:100%; min-width:0; }
