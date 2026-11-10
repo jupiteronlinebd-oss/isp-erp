@@ -1,5 +1,9 @@
 name: JOS Inventory Phase 1 Controlled D1 Migration
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/jos-inventory-controlled-migration.yml'
   workflow_dispatch:
     inputs:
       confirmation:
@@ -13,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   inventory-migration:
-    if: inputs.confirmation == 'APPLY-JOS-INVENTORY'
+    if: github.event_name == 'push' || inputs.confirmation == 'APPLY-JOS-INVENTORY'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
