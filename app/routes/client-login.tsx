@@ -22,7 +22,7 @@ export default function ClientLoginPage() {
   }
   return <main style={{minHeight:"100vh",display:"grid",placeItems:"center",padding:20,background:"#f1f5f9"}}>
     <form onSubmit={submit} style={{width:"min(100%,420px)",background:"#fff",padding:28,borderRadius:12,boxShadow:"0 10px 35px #0f172a12"}}>
-      <button type="button" onClick={toggle} style={{float:"right",padding:8,borderRadius:8}}>{language==="bn"?"বাংলা | English":"English | বাংলা"}</button><h1 style={{fontSize:24,color:"#21465e",margin:"0 0 8px"}}>JupiterBD Customer Portal</h1>
+      <div role="group" aria-label="Select interface language" style={{float:"right",display:"inline-flex",border:"1px solid #d6dded",borderRadius:999,overflow:"hidden",background:"#fff",marginBottom:8}}><button type="button" aria-pressed={language==="en"} onClick={()=>language!=="en"&&toggle()} style={{border:0,background:language==="en"?"#6536bd":"transparent",color:language==="en"?"#fff":"#475569",padding:"8px 12px",fontWeight:800,cursor:"pointer"}}>EN</button><button type="button" aria-pressed={language==="bn"} onClick={()=>language!=="bn"&&toggle()} style={{border:0,background:language==="bn"?"#6536bd":"transparent",color:language==="bn"?"#fff":"#475569",padding:"8px 12px",fontWeight:800,cursor:"pointer"}}>বাংলা</button></div><h1 style={{fontSize:24,color:"#21465e",margin:"0 0 8px"}}>JupiterBD Customer Portal</h1>
       <p style={{fontSize:13,color:"#64748b",marginBottom:22}}>Customer Code ও password দিয়ে প্রবেশ করুন। Login-এর জন্য Location Permission প্রয়োজন।</p>
       {error&&<p role="alert" style={{color:"#b91c1c",fontSize:13}}>{error}</p>}
       <label style={{display:"block",fontSize:13,fontWeight:700,marginBottom:6}}>{t("Customer Code")}</label>
