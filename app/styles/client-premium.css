@@ -66,3 +66,28 @@
  .customer-profile .cp-content table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
  .customer-profile .cp-info>div{min-width:0}
 }
+
+
+/* Client photo prominence and readable mobile typography — presentation only. */
+.customer-profile .cp-cover{height:125px!important}
+.customer-profile .cp-avatar{width:128px!important;height:128px!important;margin:-62px auto 14px!important;font-size:44px!important;border-width:5px!important}
+.customer-profile .cp-name{font-size:24px!important;font-weight:800!important;line-height:1.35!important}
+.customer-profile .cp-summary div{font-size:14px!important;line-height:1.5!important;padding:11px 0!important}
+.customer-profile .cp-summary b{font-weight:800!important}
+.customer-profile .cp-actions a{font-size:14px!important;font-weight:800!important;min-height:44px!important;display:flex!important;align-items:center!important;justify-content:center!important}
+.customer-profile .cp-tabs a{font-size:14px!important;font-weight:750!important}
+.customer-profile .cp-info>div{font-size:14px!important;line-height:1.45!important}
+.customer-profile .cp-info small{font-size:13px!important;font-weight:650!important}
+.customer-profile .cp-info b{font-size:14px!important;font-weight:800!important}
+.customer-profile .cp-bar{font-size:16px!important;font-weight:800!important}
+@media(max-width:600px){
+ .customer-profile .cp-cover{height:135px!important}
+ .customer-profile .cp-avatar{width:142px!important;height:142px!important;margin-top:-70px!important;font-size:48px!important}
+ .customer-profile .cp-name{font-size:25px!important}
+ .customer-profile .cp-summary div{font-size:15px!important}
+ .customer-profile .cp-tabs a{font-size:14px!important;padding:12px 14px!important}
+ .customer-profile .cp-info{grid-template-columns:minmax(0,1fr)!important}
+ .customer-profile .cp-info>div{padding:12px!important}
+ .customer-profile .cp-info small{font-size:13px!important}
+ .customer-profile .cp-info b{font-size:15px!important}
+}
