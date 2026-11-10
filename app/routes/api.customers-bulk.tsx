@@ -2,8 +2,8 @@ import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 /**
- * Bulk customer operations are limited to status, Box, staff assignment and
- * expiry date. Each successful operation is written to an immutable audit row.
+ * Bulk customer operations update customer status, Box, staff assignment, expiry,
+ * district, upazila, client profile or VIP state. Every change is audited.
  * Financial records, invoices, payments, credentials and network settings are out of scope.
  * The route checks the customer update permission and same-origin writes.
  */
@@ -25,7 +25,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
   const input = body as Record<string, unknown>;
   const action = String(input.action);
-  if (!["set-status", "set-box", "assign-employee", "extend-expiry"].includes(action)) {
+  if (!["set-status", "set-box", "assign-employee", "extend-expiry", "set-vip", "set-profile", "set-location"].includes(action)) {
     return Response.json({ success: false, message: "Unsupported bulk action" }, { status: 400 });
   }
   if (!Array.isArray(input.ids) || input.ids.length < 1 || input.ids.length > 100) {
@@ -65,6 +65,25 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if (!staff) return Response.json({ success: false, message: "Employee not found or inactive" }, { status: 400 });
     update = db.prepare("UPDATE customers SET assigned_to=?, updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(staff.name, ...ids);
     summary = "Customers assigned to " + staff.name;
+  } else if (action === "set-location") {
+    const field = String(input.field || "");
+    const value = String(input.value || "").trim();
+    if (field !== "district" && field !== "upazila") return Response.json({ success: false, message: "Choose District or Upazila/Thana" }, { status: 400 });
+    if (!value || value.length > 120) return Response.json({ success: false, message: "Location value must be between 1 and 120 characters" }, { status: 400 });
+    update = field === "district"
+      ? db.prepare("UPDATE customers SET district=?, updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(value, ...ids)
+      : db.prepare("UPDATE customers SET upazila=?, updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(value, ...ids);
+    summary = field === "district" ? "Customer District changed to " + value : "Customer Upazila/Thana changed to " + value;
+  } else if (action === "set-vip") {
+    if (typeof input.vip !== "boolean") return Response.json({ success: false, message: "VIP value must be true or false" }, { status: 400 });
+    const vip = input.vip ? 1 : 0;
+    update = db.prepare("UPDATE customers SET is_vip=?, updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(vip, ...ids);
+    summary = vip ? "Marked customers as VIP" : "Removed VIP status from customers";
+  } else if (action === "set-profile") {
+    const profile = String(input.profile || "").trim();
+    if (!["Home", "Corporate", "SME", "Reseller"].includes(profile)) return Response.json({ success: false, message: "Select a valid client profile" }, { status: 400 });
+    update = db.prepare("UPDATE customers SET client_profile=?, updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(profile, ...ids);
+    summary = "Client profile changed to " + profile;
   } else {
     const days = Number(input.days);
     if (!Number.isSafeInteger(days) || days < 1 || days > 365) return Response.json({ success: false, message: "Extension must be between 1 and 365 days" }, { status: 400 });
