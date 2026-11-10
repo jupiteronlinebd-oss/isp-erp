@@ -1,4 +1,4 @@
-import { billingDate, dayBeforeBillingDate, isValidBillingDate } from "./billing-calendar";
+import { billingDate, isValidBillingDate } from "./billing-calendar";
 
 export type CustomerBillingPolicy = {
   billingDay: number;
@@ -16,9 +16,9 @@ export function calculateCustomerBillingCycle(
     throw new RangeError("Grace period must be 0–90 days");
   }
   const billingOn = billingDate(year, month, policy.billingDay);
-  const generateOn = policy.generateDayBefore
-    ? dayBeforeBillingDate(year, month, policy.billingDay)
-    : billingOn;
+  // Invoice creation must never precede the configured customer billing date.
+  // Keep generateDayBefore in the type for legacy stored settings compatibility.
+  const generateOn = billingOn;
   const expiresAt = new Date(Date.parse(`${billingOn}T00:00:00.000Z`) + policy.graceDays * 86_400_000)
     .toISOString().slice(0, 10);
   return { billingOn, generateOn, expiresAt, exemptFromExpiry: policy.vip };
