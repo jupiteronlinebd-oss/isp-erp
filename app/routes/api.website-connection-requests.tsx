@@ -4,6 +4,7 @@ const cors = { "Access-Control-Allow-Origin": ORIGIN, "Vary": "Origin", "Cache-C
 const reply = (body: unknown, status=200) => Response.json(body,{status,headers:cors});
 const clean=(v:unknown,n:number)=>typeof v==="string"?v.trim().slice(0,n):"";
 export async function action({request,context}:ActionFunctionArgs) {
+ if(request.method==="OPTIONS") return new Response(null,{status:204,headers:{...cors,"Access-Control-Allow-Methods":"POST, OPTIONS","Access-Control-Allow-Headers":"Content-Type","Access-Control-Max-Age":"86400"}});
  if(request.method!=="POST") return reply({success:false,error:"Method not allowed"},405);
  if(request.headers.get("Origin")!==ORIGIN) return reply({success:false,error:"Origin not allowed"},403);
  if(!request.headers.get("content-type")?.includes("application/json")) return reply({success:false,error:"JSON required"},415);
