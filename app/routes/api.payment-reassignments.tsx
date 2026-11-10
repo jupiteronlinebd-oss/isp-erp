@@ -14,10 +14,12 @@ export async function action({context,request}:ActionFunctionArgs){
  let b:any;try{b=await request.json()}catch{return Response.json({success:false,error:"Malformed JSON"},{status:400})}
  const paymentId=Number(b?.payment_id),targetInvoiceId=Number(b?.target_invoice_id),reason=typeof b?.reason==="string"?b.reason.trim().slice(0,500):"";
  if(!Number.isSafeInteger(paymentId)||paymentId<=0||!Number.isSafeInteger(targetInvoiceId)||targetInvoiceId<=0||reason.length<5)return Response.json({success:false,error:"Valid payment, target invoice and reason (at least 5 characters) are required"},{status:400});
- const p=await env.DB.prepare("SELECT id,invoice_id,customer_id,amount,payment_status FROM payments WHERE id=?").bind(paymentId).first<any>();
+ const p=await env.DB.prepare("SELECT id,invoice_id,customer_id,amount,discount_amount,payment_status FROM payments WHERE id=?").bind(paymentId).first<any>();
  if(!p||p.payment_status!=="completed")return Response.json({success:false,error:"Only completed payments can be reassigned"},{status:409});
  const target=await env.DB.prepare("SELECT id,customer_id,amount,status FROM invoices WHERE id=? AND archived_at IS NULL").bind(targetInvoiceId).first<any>();
  if(!target||Number(target.customer_id)===Number(p.customer_id)||target.status==="cancelled")return Response.json({success:false,error:"Select an active invoice belonging to a different customer"},{status:409});
+ const reserved=await env.DB.prepare("SELECT COALESCE(SUM(amount+discount_amount),0) AS total FROM payments WHERE invoice_id=? AND payment_status IN ('completed','pending')").bind(targetInvoiceId).first<any>();
+ if(Number(target.amount)-Number(reserved?.total||0)+0.00001<Number(p.amount)+Number(p.discount_amount||0))return Response.json({success:false,error:"Target invoice balance is insufficient for this payment and its discount"},{status:409});
  const requestNumber="PRA-"+crypto.randomUUID().slice(0,12).toUpperCase();
  try{
   await env.DB.batch([
