@@ -10,7 +10,7 @@ export function calculateDiscountPaisa(amountPaisa: number, rule: DiscountRule, 
   if (!Number.isSafeInteger(amountPaisa) || amountPaisa < 0) throw new RangeError("Invalid invoice amount");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate) || !Number.isFinite(Date.parse(invoiceDate)) ||
       new Date(invoiceDate).toISOString().slice(0,10) !== invoiceDate) throw new RangeError("Invalid invoice date");
-  const validDate = (date: string) => /^\\d{4}-\\d{2}-\\d{2}$/.test(date) &&
+  const validDate = (date: string) => /^\d{4}-\d{2}-\d{2}$/.test(date) &&
     Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0,10) === date;
   if ((rule.startsOn && !validDate(rule.startsOn)) || (rule.endsOn && !validDate(rule.endsOn)) ||
       (rule.startsOn && rule.endsOn && rule.endsOn < rule.startsOn)) throw new RangeError("Invalid discount validity dates");
