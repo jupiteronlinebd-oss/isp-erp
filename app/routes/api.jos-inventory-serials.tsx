@@ -1,0 +1,30 @@
+import type { LoaderFunctionArgs } from "react-router";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+
+// Read-only serial/ONU registry. Never expose client identity or device secrets.
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session) return Response.json({ success: false, error: "Authentication required" }, { status: 401 });
+  const elevated = session.role === "admin" || session.role === "super_admin";
+  if (!elevated && !hasPermission(session, "inventory.view")) return Response.json({ success: false, error: "Permission denied" }, { status: 403 });
+  const raw = new URL(request.url).searchParams.get("branch_id");
+  if (raw !== null && (!/^[1-9]\\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))) return Response.json({ success: false, error: "Invalid branch_id" }, { status: 400 });
+  const branchId = raw === null ? null : Number(raw);
+  try {
+    const scope = elevated
+      ? await env.DB.prepare("SELECT id FROM jos_inventory_branches WHERE active=1 LIMIT 500").all<{ id: number }>()
+      : await env.DB.prepare("SELECT b.id FROM jos_inventory_branches b JOIN jos_inventory_staff_branches sb ON sb.branch_id=b.id WHERE sb.staff_id=? AND b.active=1 LIMIT 500").bind(session.staffId).all<{ id: number }>();
+    const authorized = scope.results.map(x => x.id);
+    if (branchId !== null && !authorized.includes(branchId)) return Response.json({ success: false, error: "Branch access denied" }, { status: 403 });
+    const ids = branchId === null ? authorized : [branchId];
+    if (!ids.length) return Response.json({ success: true, units: [] }, { headers: { "Cache-Control": "no-store" } });
+    const rows = await env.DB.prepare(`SELECT u.id,u.inventory_item_id,i.name AS product_name,u.serial_number,u.mac_address,u.status,u.branch_id,u.warranty_expires_at
+      FROM jos_inventory_serial_units u JOIN inventory_items i ON i.id=u.inventory_item_id
+      WHERE u.branch_id IN (${ids.map(() => "?").join(",")})
+      ORDER BY u.id DESC LIMIT 500`).bind(...ids).all();
+    return Response.json({ success: true, units: rows.results }, { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    return Response.json({ success: false, error: "Serial inventory schema is not yet available" }, { status: 503 });
+  }
+}
