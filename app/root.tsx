@@ -74,8 +74,8 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/customers/change-requests", label: "Change Request" },
       { to: "/modules/client-portal-manage", label: "Portal Manage" }
     ] },
-    { to: "/billing", label: "Billing", icon: "৳", children: [
-      { to: "/billing", label: "Billing" },
+    { to: "/billing/list", label: "Billing", icon: "৳", children: [
+      { to: "/billing/list", label: "Billing" },
       { to: "/billing/collections", label: "Daily Bill Collection" },
     ] },
     { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧", children: [
