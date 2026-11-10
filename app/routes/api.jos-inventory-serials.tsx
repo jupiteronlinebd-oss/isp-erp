@@ -9,7 +9,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const elevated = session.role === "admin" || session.role === "super_admin";
   if (!elevated && !hasPermission(session, "inventory.view")) return Response.json({ success: false, error: "Permission denied" }, { status: 403 });
   const raw = new URL(request.url).searchParams.get("branch_id");
-  if (raw !== null && (!/^[1-9]\\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))) return Response.json({ success: false, error: "Invalid branch_id" }, { status: 400 });
+  if (raw !== null && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))) return Response.json({ success: false, error: "Invalid branch_id" }, { status: 400 });
   const branchId = raw === null ? null : Number(raw);
   try {
     const scope = elevated
