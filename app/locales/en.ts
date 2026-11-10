@@ -136,6 +136,8 @@ export const en = {
   "Generate Excel": "Generate Excel",
   "Generate PDF": "Generate PDF",
   "More Bulk Client Operations": "More Bulk Client Operations",
+  "Bulk Client Operations": "Bulk Client Operations",
+  "Clear Selection": "Clear Selection",
   "Monthly Bill Generation": "Monthly Bill Generation",
   "Bulk Zone / Box Change": "Bulk Zone / Box Change",
   "Select destination Box": "Select destination Box",
