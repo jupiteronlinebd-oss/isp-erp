@@ -15,5 +15,8 @@ describe("billing discounts",()=>{
     assert.throws(()=>calculateDiscountPaisa(100,{type:"fixed",value:-1},"2026-11-10"));
     assert.throws(()=>calculateDiscountPaisa(100,{type:"fixed",value:1.5},"2026-11-10"));
     assert.throws(()=>calculateDiscountPaisa(100,{type:"fixed",value:1},"2026-02-30"));
+    assert.throws(()=>calculateDiscountPaisa(100,{type:"fixed",value:1,startsOn:"2026-02-30"},"2026-01-01"));
+    assert.throws(()=>calculateDiscountPaisa(100,{type:"percent",value:150,startsOn:"2026-12-01"},"2026-01-01"));
+    assert.throws(()=>calculateDiscountPaisa(100,{type:"fixed",value:1,startsOn:"2026-12-01",endsOn:"2026-01-01"},"2026-01-01"));
   });
 });
