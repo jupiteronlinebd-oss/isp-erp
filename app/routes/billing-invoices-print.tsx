@@ -14,7 +14,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if (!ids.length) throw new Response("Select at least one customer.", { status: 400 });
 
   const placeholders = ids.map(() => "?").join(",");
-  const { results: invoices } = await env.DB.prepare(\`
+  const { results: invoices } = await env.DB.prepare(`
     SELECT i.id,i.invoice_number,i.amount,i.status,i.issue_date,i.due_date,i.billing_period,
       c.id customer_id,c.client_code,c.username,c.name customer_name,c.phone,c.mobile_number,c.address,
       p.name package_name,p.speed_mbps,
@@ -23,10 +23,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     FROM invoices i
     JOIN customers c ON c.id=i.customer_id
     LEFT JOIN packages p ON p.id=COALESCE(i.package_id,c.package_id)
-    WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND c.id IN (\${placeholders})
+    WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND c.id IN (${placeholders})
     ORDER BY c.name,i.created_at DESC,i.id DESC
     LIMIT 1000
-  \`).bind(...ids).all();
+  `).bind(...ids).all();
   return Response.json({ invoices }, { headers: { "Cache-Control": "no-store" } });
 }
 
@@ -38,7 +38,7 @@ export default function BillingInvoicePrintPage() {
   const data = useLoaderData<typeof loader>();
   const invoices = (data as any).invoices as any[];
   return <main className="invoice-print">
-    <style>{\`
+    <style>{`
       .invoice-print{font-family:Arial,sans-serif;color:#1e293b;background:#f1f5f9;padding:20px;min-height:100vh}
       .invoice-print-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;max-width:900px;margin:0 auto 14px}
       .invoice-print-head h1{font-size:21px;margin:0}
@@ -54,7 +54,7 @@ export default function BillingInvoicePrintPage() {
       .invoice-empty{max-width:900px;margin:auto;background:white;padding:22px;border-radius:9px}
       @media(max-width:600px){.invoice-print{padding:10px}.invoice-sheet{padding:17px}.invoice-top{display:block}.invoice-grid{grid-template-columns:1fr}}
       @media print{@page{size:A4;margin:12mm}body *{visibility:hidden!important}.invoice-print,.invoice-print *{visibility:visible!important}.invoice-print{position:absolute;inset:0;width:100%;padding:0;background:#fff}.invoice-print-head{display:none!important}.invoice-sheet{max-width:none;margin:0;border:0;border-radius:0;box-shadow:none;padding:0;page-break-after:always;break-after:page}.invoice-sheet:last-child{page-break-after:auto;break-after:auto}.no-print{display:none!important}}
-    \`}</style>
+    `}</style>
     <header className="invoice-print-head no-print"><h1>{t("Download Invoice")}</h1><button className="invoice-button" onClick={() => window.print()}>{t("Print / Save PDF")}</button></header>
     {invoices.length ? invoices.map((invoice:any) => {
       const received = Number(invoice.received || 0);
