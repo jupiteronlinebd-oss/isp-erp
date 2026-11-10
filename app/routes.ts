@@ -68,6 +68,8 @@ export default [
   route("api/invoices", "routes/api.invoices.tsx"),
   route("api/billing-runs", "routes/api.billing-runs.tsx"),
   route("api/monthly-billing-settings", "routes/api.monthly-billing-settings.tsx"),
+  route("api/billing-discount-request", "routes/api.billing-discount-request.tsx"),
+  route("api/billing-discount-approval", "routes/api.billing-discount-approval.tsx"),
   route("api/payments", "routes/api.payments.tsx"),
   route("api/unmatched-payments", "routes/api.unmatched-payments.tsx"),
   route("api/payment-reassignments", "routes/api.payment-reassignments.tsx"),
