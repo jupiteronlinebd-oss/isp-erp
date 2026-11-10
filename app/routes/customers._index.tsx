@@ -173,6 +173,15 @@ const { data, search, status, page, total, totalPages, stats } =
         .customers-page .customer-mobile-item{border-color:#dce6ed;border-radius:12px;box-shadow:0 3px 12px #12344a0a}
         .customers-page .customer-mobile-name{color:#087eae!important}
         .customers-page .customer-mobile-actions a{color:#087eae}
+        /* Legacy billing visual reference: pill actions, strong navy headings and clear cell boundaries. */
+        .customers-page .customer-table { border-collapse:collapse; }
+        .customers-page .customer-table th { background:#21445e; color:#fff; border:1px solid #426078; font-size:13px; font-weight:800; padding:13px 12px; }
+        .customers-page .customer-table td { border:1px solid #e3eaf0; padding:13px 12px; font-size:14px; line-height:1.45; }
+        .customers-page .customer-table td a { font-size:14px; }
+        .customers-page .customer-btn,.customers-page .customer-search button { border-radius:999px; background:#21445e; font-weight:800; min-height:43px; box-shadow:0 3px 7px #132d4220; }
+        .customers-page .customer-mobile-actions a { border-radius:999px; box-shadow:0 2px 5px #12344a12; }
+        .customers-page .customer-mobile-grid > div { border:1px solid #dce7ee; }
+        .customers-page .customer-mobile-item { border:1px solid #cbdde8; }
         /* Mobile-first directory: readable cards even when a phone browser uses a wide CSS viewport. */
         @media(max-width:1024px) {
           .customers-page { width:100%; min-width:0; }
