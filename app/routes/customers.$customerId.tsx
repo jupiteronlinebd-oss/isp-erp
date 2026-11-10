@@ -10,6 +10,12 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  if(!Number.isSafeInteger(id)||id<=0) throw new Response("Customer not found",{status:404});
  const env=context.cloudflare.env as Env & { NID_ENCRYPTION_KEY?: string };
  const db=env.DB;
+ const url=new URL(request.url);
+ const validDate=(value:string|null)=>value&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&!Number.isNaN(Date.parse(value))?value:null;
+ const from=validDate(url.searchParams.get("from"));
+ const to=validDate(url.searchParams.get("to"));
+ const rangeValid=!from||!to||from<=to;
+
  const customer=await db.prepare(`
  SELECT c.*,p.name AS package_name,p.speed_mbps,b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name
  FROM customers c LEFT JOIN packages p ON p.id=c.package_id
@@ -44,14 +50,14 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  safeRows("invoices",db.prepare("SELECT id,invoice_number,amount,status,issue_date,due_date,paid_date FROM invoices WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all()),
  safeRows("payments",db.prepare("SELECT id,invoice_id,amount,payment_method,transaction_id,payment_date FROM payments WHERE customer_id=? ORDER BY payment_date DESC,id DESC LIMIT 50").bind(id).all()),
  safeRows("tickets",db.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? ORDER BY id DESC LIMIT 50").bind(id).all()),
- safeRows("usage",db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? ORDER BY date DESC LIMIT 30").bind(id).all()),
- safeRows("sessions",db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? ORDER BY session_start DESC LIMIT 30").bind(id).all()),
+ safeRows("usage",db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) ORDER BY date DESC LIMIT 500").bind(id,from,from,to,to).all()),
+ safeRows("sessions",db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? AND (? IS NULL OR date(session_start)>=?) AND (? IS NULL OR date(session_start)<=?) ORDER BY session_start DESC LIMIT 500").bind(id,from,from,to,to).all()),
  safeRows("audit",db.prepare("SELECT a.id,a.action,a.changes_json,a.created_at,s.name AS created_by_name FROM customer_audit_logs a LEFT JOIN staff s ON s.id=CAST(json_extract(a.changes_json,'$.created_by_staff_id') AS INTEGER) WHERE a.customer_id=? ORDER BY a.created_at DESC,a.id DESC LIMIT 100").bind(id).all()),
  safeRows("messages",db.prepare("SELECT n.id,n.channel,n.recipient,n.status,n.detail,n.created_at,i.invoice_number FROM invoice_notifications n JOIN invoices i ON i.id=n.invoice_id WHERE i.customer_id=? ORDER BY n.created_at DESC,n.id DESC LIMIT 100").bind(id).all()),
  safeRows("devices",db.prepare("SELECT id,customer_id,device_type,ownership,mac_address,ip_address,hostname,brand,model,serial_number,firmware_version,pppoe_username,router_id,olt_name,pon_port,connection_source,status,last_seen_at,notes,created_at,updated_at FROM customer_network_devices WHERE customer_id=? AND status!='retired' ORDER BY CASE status WHEN 'online' THEN 0 WHEN 'offline' THEN 1 ELSE 2 END,last_seen_at DESC,id DESC").bind(id).all()),
  safeRows("deviceHistory",db.prepare("SELECT h.id,h.event_type,h.old_mac_address,h.new_mac_address,h.snapshot_json,h.source,h.created_at FROM customer_connected_device_history h WHERE h.customer_id=? ORDER BY h.created_at DESC,h.id DESC LIMIT 100").bind(id).all())
  ]);
- return {customer,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory};
+ return {customer,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory,from,to,rangeValid};
 }
 const money=(v:any)=>"৳"+Number(v||0).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
@@ -63,7 +69,7 @@ function Info({items}:any){return <div className="cp-info">{items.map(([k,v]:any
 function Table({headers,rows,empty}:any){return <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:600,borderCollapse:"collapse"}}><thead><tr>{headers.map((x:string)=><th key={x} style={th}>{x}</th>)}</tr></thead><tbody>{rows.length?rows.map((r:any)=><tr key={r.id}>{r.cells.map((v:any,i:number)=><td key={i} style={td}>{v??"—"}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",color:"#64748b"}}>{empty||"No records found."}</td></tr>}</tbody></table></div>}
 export default function CustomerProfile(){
    const { t } = useUiLanguage();
-const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory}=useLoaderData<typeof loader>();
+const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory,from,to,rangeValid}=useLoaderData<typeof loader>();
  const [params,setParams]=useSearchParams();
  const tabs=[["service","Service Information"],["network","Network & Product Information"],["devices","Connected Devices"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["remarks","Remarks History"],["messages","Message History"],["changelog","Customer Change Log"],["statuslog","Customer Enable/Disable Log"],["sales","Product & Service Sales Invoices"],["usage","Usage & Sessions"],["monitoring","Monitoring"]];
  const active=params.get("tab")||"service";
@@ -122,8 +128,24 @@ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,device
  {active==="invoices"&&section("Generated & Updated Bill / Invoices",<><div className="cp-invoice-filter"><label htmlFor="cp-invoice-status">Invoice status</label><select id="cp-invoice-status" value={invoiceStatusFilter} onChange={e=>{const next=new URLSearchParams(params);if(e.target.value==="all")next.delete("invoice_status");else next.set("invoice_status",e.target.value);setParams(next);}}><option value="all">All statuses</option>{Array.from(new Set(invoices.map((i:any)=>String(i.status||"unknown").toLowerCase()))).sort().map(status=><option key={status} value={status}>{status}</option>)}</select><form method="get" className="cp-invoice-search"><input type="hidden" name="tab" value="invoices"/>{invoiceStatusFilter!=="all"&&<input type="hidden" name="invoice_status" value={invoiceStatusFilter}/>}<input name="invoice_q" type="search" aria-label="Search invoice number" placeholder="Search invoice number" defaultValue={params.get("invoice_q")||""}/><button type="submit">Search</button>{invoiceSearch&&<Link to={`/customers/${c.id}?tab=invoices${invoiceStatusFilter!=="all"?`&invoice_status=${encodeURIComponent(invoiceStatusFilter)}`:""}`}>Clear</Link>}</form><span>{filteredInvoices.length} of {invoices.length} loaded invoices</span></div><Table headers={["Invoice","Amount","Status","Issue Date","Due Date","Paid Date"]} rows={invoiceRows}/></>)}
  {active==="payments"&&section("Received Bill History",<Table headers={["Date","Amount","Method","Transaction ID","Invoice ID"]} rows={paymentRows}/>)}
  {active==="tickets"&&section("Complain History",<Table headers={["Ticket","Subject","Priority","Status","Created","Updated"]} rows={ticketRows}/>)}
- {active==="usage"&&<>{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration (sec)","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
- {active==="monitoring"&&<>
+ {active==="usage"&&<>{<form method="get" style={{display:"flex",flexWrap:"wrap",alignItems:"end",gap:10,marginBottom:16}}>
+ <input type="hidden" name="tab" value={active}/>
+ <label>From <input type="date" name="from" defaultValue={from||""}/></label>
+ <label>To <input type="date" name="to" defaultValue={to||""}/></label>
+ <button type="submit">Filter Dates</button>
+ <Link to={`/customers/${c.id}?tab=${active}`}>Clear Dates</Link>
+ {!rangeValid&&<span role="alert">Start date must not be after end date.</span>}
+ <small>Showing up to 500 matching records; empty results mean no saved telemetry.</small>
+ </form>}{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration (sec)","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
+ {active==="monitoring"&&<><form method="get" style={{display:"flex",flexWrap:"wrap",alignItems:"end",gap:10,marginBottom:16}}>
+ <input type="hidden" name="tab" value={active}/>
+ <label>From <input type="date" name="from" defaultValue={from||""}/></label>
+ <label>To <input type="date" name="to" defaultValue={to||""}/></label>
+ <button type="submit">Filter Dates</button>
+ <Link to={`/customers/${c.id}?tab=${active}`}>Clear Dates</Link>
+ {!rangeValid&&<span role="alert">Start date must not be after end date.</span>}
+ <small>Showing up to 500 matching records; empty results mean no saved telemetry.</small>
+ </form>
   <div className="cp-premium-head"><div><h2>Network Monitoring</h2><p>Customer sessions, usage, connected devices and location from available records</p></div></div>
   {section("Monitoring Summary",info([["PPPoE Username",c.username],["Package",c.package_name],["Speed (Mbps)",c.speed_mbps],["Latest Session",sessions.length?date(sessions[0].session_start):"No session data"],["Latest Usage Date",usage.length?usage[0].date:"No usage data"],["Connected Devices Recorded",devices.length],["Latitude",c.latitude],["Longitude",c.longitude]]))}
   <p className="cp-muted">Live speed, session uptime and online/offline state require fresh verified MikroTik or RADIUS telemetry. Historical records below are not live measurements.</p>
