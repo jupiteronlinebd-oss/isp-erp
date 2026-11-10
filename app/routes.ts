@@ -22,6 +22,8 @@ export default [
   route("customers/scheduler", "routes/customer-scheduler.tsx"),
   route("customers/:customerId/edit", "routes/customers.$customerId.edit.tsx"),
   route("customers/:customerId", "routes/customers.$customerId.tsx"),
+  route("customers/:customerId/discounts", "routes/client-discounts.tsx"),
+  route("api/client-discounts", "routes/api.client-discounts.tsx"),
   route("network", "routes/network.tsx"),
   route("network/accounting", "routes/network-accounting.tsx"),
   route("btrc/settings", "routes/btrc-settings.tsx"),
