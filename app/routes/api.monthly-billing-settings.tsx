@@ -1,7 +1,8 @@
 import type { ActionFunctionArgs } from "react-router";
-import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 export async function action({ context, request }: ActionFunctionArgs) {
+  if (!isSameOrigin(request)) return Response.json({ success: false, error: "Same-origin request required" }, { status: 403 });
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed" }, { status: 405 });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
     return Response.json({ success: false, error: "JSON request body required" }, { status: 415 });
