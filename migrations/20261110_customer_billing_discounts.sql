@@ -32,3 +32,8 @@ CREATE TABLE IF NOT EXISTS billing_discount_audit_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_billing_discount_audit_logs_discount
   ON billing_discount_audit_logs(discount_id,created_at);
+
+-- Exactly one terminal decision audit entry per discount, including on retried requests.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_discount_single_terminal_decision
+ ON billing_discount_audit_logs(discount_id)
+ WHERE action IN ('approved','rejected');
