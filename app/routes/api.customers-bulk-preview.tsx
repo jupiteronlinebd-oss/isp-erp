@@ -1,16 +1,15 @@
 import type { ActionFunctionArgs } from "react-router";
-import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 /** Read-only bulk customer import preview. No database mutations or financial postings. */
 export async function action({ request, context }: ActionFunctionArgs) {
   if (request.method !== "POST") return Response.json({ error: "Method not allowed" }, { status: 405 });
   const env = context.cloudflare.env as Env;
   const staff = await getStaffSession(env as AuthEnv, request);
-  if (!staff || !hasPermission(staff, "customers.create")) {
+  if (!staff || !(hasPermission(staff, "customers.create") || hasPermission(staff, "customers.write"))) {
     return Response.json({ error: "Permission denied" }, { status: 403 });
   }
-  const origin = request.headers.get("Origin");
-  if (origin && origin !== new URL(request.url).origin) {
+  if (!isSameOrigin(request)) {
     return Response.json({ error: "Cross-origin request denied" }, { status: 403 });
   }
   if (!(request.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
