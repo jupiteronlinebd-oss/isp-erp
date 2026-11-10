@@ -450,6 +450,23 @@ const [data, setData] = useState<Payload | null>(null);
           <div style={{fontSize:10,color:"#94a3b8"}}>{p.source_router||"API-SSL Router"} · {p.address||"Address unavailable"}</div>
         </div>)}
       </div> : <p style={{fontSize:12,color:"#8792a6"}}>{monitorError||"API-SSL Live Ping data এখনো পাওয়া যায়নি। Router monitoring সংযোগ যাচাই করুন; পুরোনো HTTPS telemetry sample-কে Live Ping হিসেবে দেখানো হবে না।"}</p>}
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Packet Loss Events (1% or higher)</h3>
+      <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>Showing matching records from the latest telemetry batch only. This is not yet the lifetime report. Source IP, hop path and hop-specific loss require separately verified router measurements; missing values are not inferred. PDF verification is not yet available.</p>
+      {(ingestData?.pingHistory||[]).filter((p:any)=>Number.isFinite(Number(p.packet_loss))&&Number(p.packet_loss)>=1).length ? <div style={{overflowX:"auto",border:"1px solid #e5eaf2",borderRadius:9}}>
+        <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:900}}>
+          <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router","Target / Destination IP","Loss","Source IP","Next / Last Hop","Event Time","Received Time","Event ID"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2"}}>{h}</th>)}</tr></thead>
+          <tbody>{(ingestData?.pingHistory||[]).filter((p:any)=>Number.isFinite(Number(p.packet_loss))&&Number(p.packet_loss)>=1).map((p:any)=><tr key={"loss-"+p.router_id+"-"+p.event_id}>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.router_name||"—"}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.target_label||p.target_key||"—"}<div style={{color:"#64748b"}}>{p.target_address||"Unknown"}</div></td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700,color:Number(p.packet_loss)>=50?"#b91c1c":"#b45309"}}>{Number(p.packet_loss).toFixed(1)}%</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>Not captured</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>Not measured</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.source_timestamp||"—"}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.received_at||"—"}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontFamily:"monospace",wordBreak:"break-all"}}>{p.event_id||"—"}</td>
+          </tr>)}</tbody>
+        </table>
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>Latest loaded samples contain no packet loss events of 1% or higher.</p>}
       <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Ping Telemetry Sample History / Raw Data</h3>
       <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>প্রতিটি রেকর্ডের Router, Router source time, ERP received time এবং unique Event ID যাচাই করুন। LEGACY FIXED-IP চিহ্নিত রেকর্ড পুরোনো স্থির IP পরীক্ষার ফল; এগুলো সংরক্ষিত থাকবে, কিন্তু বর্তমান DNS-resolved live target-এর ফল হিসেবে ধরবেন না। Raw payload-এ Bearer token রাখা হয় না।</p>
       {(ingestData?.pingHistory||[]).length ? <div style={{overflowX:"auto",border:"1px solid #e5eaf2",borderRadius:9}}>
