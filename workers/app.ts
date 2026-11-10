@@ -362,6 +362,16 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
  return Response.json({success:true,rows:records.results||[],summary:stats.results||[],total:Number(total?.total||0),limit,offset},{headers:{"Cache-Control":"no-store"}});
 }
 
+async function handleRouterPingTargetPull(request:Request,env:Env,routerId:number):Promise<Response>{
+ if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed"},{status:405});
+ const match=(request.headers.get("Authorization")||"").match(/^Bearer ([0-9a-f]{64})$/i);
+ if(!match)return Response.json({success:false,error:"Unauthorized"},{status:401});
+ const credential=await env.DB.prepare("SELECT c.token_hash FROM network_ingest_credentials c JOIN network_ingest_routers r ON r.id=c.router_id WHERE c.router_id=? AND r.is_active=1").bind(routerId).first<{token_hash:string}>();
+ if(!credential||!ingestSafeEqual(await ingestTokenHash(match[1]),credential.token_hash))return Response.json({success:false,error:"Unauthorized"},{status:401});
+ const rows=await env.DB.prepare("SELECT target_key,name,address FROM network_ping_targets WHERE is_enabled=1 ORDER BY id ASC LIMIT 100").all<any>();
+ return Response.json({success:true,targets:rows.results||[]},{headers:{"Cache-Control":"no-store"}});
+}
+
 async function handleNetworkIngest(request:Request,env:Env,routerId:number):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405,headers:{"Cache-Control":"no-store"}});
   const authorization=request.headers.get("Authorization")||"";
@@ -897,8 +907,11 @@ export default {
     const publicPaths = new Set(["/login", "/api/login", "/api/bootstrap-admin", "/client/login", "/api/client/login"]);
     const isPublicInvoice = path.startsWith("/invoice/view/");
     const publicNetworkIngest = path.match(/^\/api\/network-ingest\/(\d+)$/);
+    const publicPingTargetPull = path.match(/^\/api\/network-ingest\/(\d+)\/ping-targets$/);
     const publicNetworkAccountingIngest = path.match(/^\/api\/network-accounting-ingest\/(\d+)$/);
     const isClientOnlyPath = path === "/client" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location";
+
+    if (publicPingTargetPull) return securityHeaders(await handleRouterPingTargetPull(request,env,Number(publicPingTargetPull[1])));
 
     if (publicNetworkIngest) {
       const id=Number(publicNetworkIngest[1]);
