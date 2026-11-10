@@ -195,6 +195,34 @@ export default function App() {
     };
   }, [location.pathname]);
   useEffect(() => {
+    // Collect only with previously granted permission and a visible signed-in ERP tab.
+    // This does not touch the idle session TTL.
+    if (!sessionRole || !navigator.geolocation || !navigator.permissions?.query) return;
+    let disposed = false;
+    let lastSentAt = 0;
+    const update = async () => {
+      if (disposed || document.visibilityState !== "visible" || Date.now()-lastSentAt < 5*60*1000) return;
+      try {
+        const permission = await navigator.permissions.query({name:"geolocation"});
+        if (disposed || permission.state !== "granted") return;
+        lastSentAt = Date.now();
+        navigator.geolocation.getCurrentPosition(position => {
+          if (disposed || document.visibilityState !== "visible") return;
+          void fetch("/api/session-location",{
+            method:"POST",credentials:"same-origin",
+            headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy})
+          }).catch(()=>{});
+        },()=>{},{enableHighAccuracy:false,maximumAge:60000,timeout:5000});
+      } catch { /* Permission API unavailable. */ }
+    };
+    void update();
+    const timer = window.setInterval(()=>{void update();},5*60*1000);
+    const onVisible=()=>{if(document.visibilityState==="visible")void update();};
+    document.addEventListener("visibilitychange",onVisible);
+    return()=>{disposed=true;window.clearInterval(timer);document.removeEventListener("visibilitychange",onVisible);};
+  },[sessionRole]);
+  useEffect(() => {
     const query = customerQuery.trim();
     if (query.length < 2) { setCustomerMatches([]); setCustomerSearchState("idle"); return; }
     const controller = new AbortController();
