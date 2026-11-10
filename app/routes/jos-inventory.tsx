@@ -6,6 +6,7 @@ import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server
 type Branch = { id: number; name: string; code: string };
 type StockItem = { id: number; name: string; sku: string | null; category: string; unit: string; min_quantity: number; quantity: number; reserved_quantity: number };
 type SerialUnit = { id: number; product_name: string; serial_number: string; mac_address: string | null; status: string; warranty_expires_at: string | null };
+type CategorySummary = { name: string; products: number; on_hand: number; reserved: number };
 type StockResponse = { success: boolean; branches?: Branch[]; items?: StockItem[]; error?: string };
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
@@ -26,6 +27,8 @@ export default function JosInventory() {
   useLoaderData<typeof loader>();
   const [branch, setBranch] = useState("");
   const [search, setSearch] = useState("");
+  const [categories, setCategories] = useState<CategorySummary[]>([]);
+  const [categoryError, setCategoryError] = useState("");
   const [serials, setSerials] = useState<SerialUnit[]>([]);
   const [serialError, setSerialError] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
@@ -46,6 +49,14 @@ export default function JosInventory() {
       })
       .catch(err => { if (!controller.signal.aborted) { setError(err instanceof Error ? err.message : "Inventory unavailable"); setItems([]); } })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    fetch("/api/jos-inventory/categories" + (branch ? "?branch_id=" + encodeURIComponent(branch) : ""), { credentials: "same-origin", signal: controller.signal })
+      .then(async response => {
+        const data = await response.json() as { success: boolean; categories?: CategorySummary[]; error?: string };
+        if (!response.ok || !data.success) throw new Error(data.error || "Category summary unavailable");
+        setCategories(data.categories || []);
+        setCategoryError("");
+      })
+      .catch(err => { if (!controller.signal.aborted) { setCategories([]); setCategoryError(err instanceof Error ? err.message : "Category summary unavailable"); } });
     fetch("/api/jos-inventory/serials" + (branch ? "?branch_id=" + encodeURIComponent(branch) : ""), { credentials: "same-origin", signal: controller.signal })
       .then(async response => { const data = await response.json() as { success: boolean; units?: SerialUnit[]; error?: string }; if (!response.ok || !data.success) throw new Error(data.error || "Serial registry unavailable"); setSerials(data.units || []); setSerialError(""); })
       .catch(err => { if (!controller.signal.aborted) { setSerials([]); setSerialError(err instanceof Error ? err.message : "Serial registry unavailable"); } });
@@ -90,6 +101,15 @@ export default function JosInventory() {
         </table>
         {visibleItems.length === 0 && <p className="p-4 text-slate-600">No stock records for the selected branches.</p>}
       </section>}
+    <section className="overflow-x-auto rounded-xl border bg-white">
+      <h2 className="p-4 text-lg font-bold">Category Summary</h2>
+      {categoryError ? <p role="alert" className="p-4 text-red-700">{categoryError}</p> :
+      <table className="w-full min-w-[520px] text-left text-sm">
+        <thead className="bg-slate-100"><tr><th className="p-3">Category</th><th className="p-3">Products</th><th className="p-3">On hand</th><th className="p-3">Reserved</th><th className="p-3">Available</th></tr></thead>
+        <tbody>{categories.filter(c => !search.trim() || c.name.toLowerCase().includes(search.trim().toLowerCase())).map(c => <tr key={c.name} className="border-t"><td className="p-3 font-medium">{c.name}</td><td className="p-3">{c.products}</td><td className="p-3">{c.on_hand}</td><td className="p-3">{c.reserved}</td><td className="p-3">{c.on_hand - c.reserved}</td></tr>)}</tbody>
+      </table>}
+      {!categoryError && !categories.length && <p className="p-4 text-slate-600">No categories recorded for the selected branches.</p>}
+    </section>
     <section className="overflow-x-auto rounded-xl border bg-white">
       <h2 className="p-4 text-lg font-bold">Serial / MAC Device Registry</h2>
       {serialError ? <p role="alert" className="p-4 text-red-700">{serialError}</p> :
