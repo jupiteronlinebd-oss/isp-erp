@@ -791,7 +791,7 @@ type InvoiceNoticeRow = {
 async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void> {
   const db=env.DB;
   const {results}=await db.prepare(`
-    SELECT q.id,q.invoice_id,q.channel,q.attempts,c.name customer_name,c.phone,c.email,
+    SELECT q.id,q.invoice_id,q.channel,q.attempts,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
       i.invoice_number,i.amount,i.due_date
     FROM invoice_notification_queue q
     JOIN invoices i ON i.id=q.invoice_id
