@@ -185,8 +185,10 @@ export async function action({context,request}:ActionFunctionArgs){
   const deviceId=validId(body.device_id),port=safeName(body.interface_name,128);
   if(!deviceId||!port)return respond({success:false,error:"Device and interface required"},400);
   if(!(await devices(env.DB,s,type)).some(x=>Number(x.id)===deviceId))return respond({success:false,error:"Device is not accessible"},403);
-  // Allow user-organized port labels when collectors are not yet available,
-  // but these labels never count as measured interface data.
+  // Only configured, enabled graphs can be saved into the user\u0027s folders.
+  // No manually typed phantom port may create a graph favorite.
+  const graph=await env.DB.prepare("SELECT id FROM network_graph_definitions WHERE device_type=? AND device_id=? AND interface_name=? AND enabled=1").bind(type,deviceId,port).first();
+  if(!graph)return respond({success:false,error:"Create and enable this interface graph before adding it to a folder"},409);
   const result=await env.DB.prepare("INSERT OR IGNORE INTO network_graph_favorites(folder_id,staff_id,device_type,device_id,interface_name) VALUES(?,?,?,?,?)").bind(folderId,s.staffId,type,deviceId,port).run();
   return respond({success:!!result.meta.changes,error:result.meta.changes?undefined:"Already in folder"},result.meta.changes?200:409);
  }
