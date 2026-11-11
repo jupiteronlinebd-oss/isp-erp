@@ -5,6 +5,7 @@ type DeviceType = "mikrotik" | "olt" | "switch";
 const types: DeviceType[] = ["mikrotik", "olt", "switch"];
 const permission = {mikrotik:"network.mikrotik.view",olt:"network.olt.view",switch:"network.switch.view"} as const;
 const respond = (data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
+const csvCell=(value:unknown)=>{const raw=String(value??"");const safe=/^\s*[=+@-]/.test(raw)?"'"+raw:raw;return '"'+safe.replaceAll('"','""')+'"';};
 const isAdmin = (s:StaffSession)=>s.role==="admin"||s.role==="super_admin";
 const canView=(s:StaffSession,t:DeviceType)=>isAdmin(s)||hasPermission(s,permission[t]);
 const getType=(v:unknown):DeviceType|null=>types.includes(v as DeviceType)?v as DeviceType:null;
@@ -68,7 +69,18 @@ export async function loader({context,request}:LoaderFunctionArgs){
  ]);
  const visibleIds=new Set(allDevices.map(d=>Number(d.id)));
  const data=deviceId!==null&&port?await samples(env.DB,type,deviceId,port,range):[];
- return respond({success:true,type,allowed,devices:allDevices,interfaces:ports,samples:data,
+ const canExport=isAdmin(s)||hasPermission(s,"network.graphs.export");
+ const canManageFolders=isAdmin(s)||hasPermission(s,"network.graphs.folders.manage");
+ if(url.searchParams.get("format")==="csv"){
+  if(!canExport)return respond({success:false,error:"Graph export permission required"},403);
+  if(!deviceId||!port)return respond({success:false,error:"Select a device and interface"},400);
+  if(!data.length)return respond({success:false,error:"No measured interface samples"},404);
+  const csv=[["Device type","Device","Interface","RX bps","TX bps","Sampled at (UTC)","Received at (UTC)"].map(csvCell).join(","),
+   ...data.map((row:any)=>[type,allDevices.find(d=>Number(d.id)===deviceId)?.name||"",port,row.rx_bps,row.tx_bps,row.source_timestamp,row.received_at].map(csvCell).join(","))].join("\r\n");
+  await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(s.staffId,"network.graphs.export","network",type,String(deviceId),JSON.stringify({interface:port,range,rows:data.length})).run();
+  return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-network-graph.csv"',"Cache-Control":"private, no-store"}});
+ }
+ return respond({success:true,type,allowed,devices:allDevices,interfaces:ports,samples:data,canExport,canManageFolders,
   folders:folderRows.results||[],favorites:(favoriteRows.results||[]).filter((row:any)=>visibleIds.has(Number(row.device_id))),
   collector:type==="switch"?"not_connected":type==="olt"?"requires_verified_olt_samples":"recorded_telemetry",
   note:type==="switch"?"Switch throughput collection is not connected. Showing no invented graph.":type==="olt"?"OLT graphs require real interface/PON RX/TX samples.":"Individual interfaces show a graph only if traffic samples were actually collected."});
@@ -82,6 +94,7 @@ export async function action({context,request}:ActionFunctionArgs){
  try{const input=await request.json();if(!input||typeof input!=="object"||Array.isArray(input))throw Error();body=input;}catch{return respond({success:false,error:"JSON object required"},400);}
  const type=getType(body.type),op=body.operation;
  if(!type||!canView(s,type))return respond({success:false,error:"Device category permission required"},403);
+ if(!isAdmin(s)&&!hasPermission(s,"network.graphs.folders.manage"))return respond({success:false,error:"Graph folder management permission required"},403);
  if(op==="create_folder"){
   const name=safeName(body.name);if(!name)return respond({success:false,error:"Folder name required (1-80 characters)"},400);
   const r=await env.DB.prepare("INSERT OR IGNORE INTO network_graph_folders(staff_id,device_type,name) VALUES(?,?,?)").bind(s.staffId,type,name).run();
