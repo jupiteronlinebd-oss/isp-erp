@@ -49,13 +49,13 @@ export default function NetworkTrafficGraphs(){
  useEffect(()=>{let active=true;
   async function load(){try{
     const p=new URLSearchParams({type,range});
-    if(deviceId)p.set("device_id",deviceId);if(port)p.set("interface",port);if(folderId)p.set("folder_id",folderId);
+    if(deviceId)p.set("device_id",deviceId);if(port||manualPort.trim())p.set("interface",port||manualPort.trim());if(folderId)p.set("folder_id",folderId);
     const r=await fetch("/api/network-traffic-graphs?"+p,{cache:"no-store",headers:{Accept:"application/json"}});
     const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Graph request failed");
     if(active){setData(j);setError("");setUpdated(new Date().toISOString());}
    }catch(e){if(active)setError(e instanceof Error?e.message:"Unable to load graph");}};
   void load();const timer=window.setInterval(load,30000);return()=>{active=false;window.clearInterval(timer)};
- },[type,deviceId,port,range,folderId,reload]);
+ },[type,deviceId,port,manualPort,range,folderId,reload]);
  const allowed=data?.allowed||(["mikrotik","olt","switch"] as DeviceType[]);
  const devices=data?.devices||[],ports=data?.interfaces||[],folders=data?.folders||[],favorites=data?.favorites||[];
  const selectedFolder=folders.find(f=>String(f.id)===folderId);
@@ -90,7 +90,7 @@ export default function NetworkTrafficGraphs(){
   </section>
   {error?<p role="alert" style={{...shell,borderColor:"#fca5a5",color:"#991b1b"}}>{error}</p>:null}
   <section style={shell}><h2 style={{fontSize:17,margin:"0 0 10px"}}>{selectedDevice?.name||labelFor[type]} {selectedPort?"— "+selectedPort:"— Select an interface"}</h2>
-   {selectedPort&&port?<Graph points={data?.samples||[]} unit={unit}/>:<p style={{fontSize:13,color:"#64748b"}}>Select a device and one of its discovered interfaces for measured traffic. Manual port names can be organized in folders, but are not plotted without matching stored samples.</p>}
+   {selectedPort?<Graph points={data?.samples||[]} unit={unit}/>:<p style={{fontSize:13,color:"#64748b"}}>Select a device and one of its discovered interfaces for measured traffic. Manual port names can be organized in folders, but are not plotted without matching stored samples.</p>}
    {updated?<p style={{fontSize:11,color:"#94a3b8",margin:"10px 0 0"}}>Last refreshed: {formatTime(updated)} (Bangladesh time)</p>:null}
    {data?.note?<p style={{fontSize:11,color:"#64748b"}}>{data.note}</p>:null}
   </section>
