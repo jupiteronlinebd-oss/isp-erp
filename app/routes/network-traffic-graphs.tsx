@@ -21,11 +21,12 @@ type ConfiguredGraph={id:number;device_type:DeviceType;device_id:number;interfac
 type Payload={success:boolean;error?:string;type:DeviceType;allowed:DeviceType[];selectedDeviceId:number|null;selectedInterface:string;devices:Device[];interfaces:string[];measuredInterfaces:MeasuredInterface[];configuredGraphs:ConfiguredGraph[];samples:Point[];range:string;seriesMode:"raw"|"hourly_avg"|"daily_avg"|"lifetime_avg";from?:string;to?:string;folders:Folder[];favorites:Favorite[];charts?:FolderChart[];collector:string;note:string;canExport?:boolean;canManageFolders?:boolean;canConfigure?:boolean;canShare?:boolean};
 
 const colors={rx:"#008fbe",tx:"#8a3bd0"};
-type TrafficUnit="Auto"|"bps"|"Kbps"|"Mbps"|"Gbps";
+type TrafficUnit="Auto"|"bps"|"Kbps"|"Mbps"|"Gbps"|"Tbps";
 type DisplayUnit=Exclude<TrafficUnit,"Auto">;
-const unitFactor:Record<DisplayUnit,number>={bps:1,Kbps:1e3,Mbps:1e6,Gbps:1e9};
+const unitFactor:Record<DisplayUnit,number>={bps:1,Kbps:1e3,Mbps:1e6,Gbps:1e9,Tbps:1e12};
 const resolveTrafficUnit=(requested:TrafficUnit,maxBps:number):DisplayUnit=>{
  if(requested!=="Auto")return requested;
+ if(maxBps>=1e12)return "Tbps";
  if(maxBps>=1e9)return "Gbps";
  if(maxBps>=1e6)return "Mbps";
  if(maxBps>=1e3)return "Kbps";
@@ -45,14 +46,14 @@ function Graph({points,unit,mode}: {points:Point[];unit:TrafficUnit;mode:"raw"|"
  const high=Math.max(1,...data.flatMap(p=>[Number(p.rx_bps),Number(p.tx_bps)]));
  const maxObserved=Math.max(high,...data.flatMap(p=>[Number(p.peak_rx_bps??p.rx_bps),Number(p.peak_tx_bps??p.tx_bps)]));
  const displayUnit=resolveTrafficUnit(unit,maxObserved),factor=unitFactor[displayUnit];
- const width=780,height=248,pad=40;
+ const width=780,height=248,pad=65;
  const x=(i:number)=>data.length<=1?width/2:pad+i*(width-2*pad)/(data.length-1);
  const y=(v:number)=>height-pad-v/high*(height-2*pad);
  const line=(field:"rx_bps"|"tx_bps")=>data.map((p,i)=>(i?"L":"M")+x(i).toFixed(2)+","+y(Number(p[field])).toFixed(2)).join(" ");
  if(!data.length)return <div style={{padding:"24px 10px",textAlign:"center",color:"#64748b",fontSize:13}}>No measured RX/TX traffic for this interface yet. No demo values are plotted.</div>;
  return <div style={{width:"100%",overflowX:"auto"}}>
   <svg viewBox={"0 0 "+width+" "+height} role="img" aria-label="Recorded RX and TX graph" style={{width:"100%",minWidth:290,height:"auto",display:"block"}}>
-   {[0,1,2,3,4].map(i=><g key={i}><line x1={pad} y1={pad+i*(height-2*pad)/4} x2={width-pad} y2={pad+i*(height-2*pad)/4} stroke="#e2e8f0"/><text x={2} y={pad+4+i*(height-2*pad)/4} fill="#64748b" fontSize={10}>{(high*(1-i/4)/factor).toFixed(2)}</text></g>)}
+   {[0,1,2,3,4].map(i=><g key={i}><line x1={pad} y1={pad+i*(height-2*pad)/4} x2={width-pad} y2={pad+i*(height-2*pad)/4} stroke="#e2e8f0"/><text x={2} y={pad+4+i*(height-2*pad)/4} fill="#64748b" fontSize={10}>{(high*(1-i/4)/factor).toFixed(displayUnit==="bps"?0:2)+" "+displayUnit}</text></g>)}
    <path d={line("rx_bps")} fill="none" stroke={colors.rx} strokeWidth={2.5} strokeLinejoin="round"/>
    <path d={line("tx_bps")} fill="none" stroke={colors.tx} strokeWidth={2.5} strokeLinejoin="round"/>
    {data.map((p,i)=>i===0||i===data.length-1||i%Math.max(1,Math.ceil(data.length/18))===0?<g key={p.id+"-"+i}>
@@ -122,7 +123,7 @@ export default function NetworkTrafficGraphs(){
    <label style={{fontSize:12,fontWeight:700}}>Step 1 · Select Device<select style={inputStyle} value={deviceId} onChange={e=>{setDeviceId(e.target.value);setPort("");setManualPort("");setSelectedForCreate([]);setFilterInterfaces("");}}><option value="">Select {labelFor[type]}</option>{devices.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
    <label style={{fontSize:12,fontWeight:700}}>View Interface Graph<select style={inputStyle} value={ports.includes(port)?port:""} onChange={e=>{setPort(e.target.value);setManualPort("");}} disabled={!hasDevice||!ports.length}><option value="">{ports.length?"Select interface":"No discovered interfaces"}</option>{ports.map(name=><option key={name} value={name}>{name}{measuredSet.has(name)?" · measured":" · no recent RX/TX"}</option>)}</select></label>
    <label style={{fontSize:12,fontWeight:700}}>Time Range<select style={inputStyle} value={range} onChange={e=>setRange(e.target.value)}><option value="hour">Last 1 hour</option><option value="six">Last 6 hours</option><option value="day">Last 24 hours</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option><option value="quarter">Last 3 months</option><option value="half">Last 6 months</option><option value="lifetime">Lifetime</option><option value="custom">Custom dates (max 1 year)</option></select></label>
-   <label style={{fontSize:12,fontWeight:700}}>Unit<select style={inputStyle} value={unit} onChange={e=>setUnit(e.target.value as TrafficUnit)}><option value="Auto">Auto (recommended)</option><option value="bps">bps</option><option value="Kbps">Kbps</option><option value="Mbps">Mbps</option><option value="Gbps">Gbps</option></select></label>
+   <label style={{fontSize:12,fontWeight:700}}>Unit<select style={inputStyle} value={unit} onChange={e=>setUnit(e.target.value as TrafficUnit)}><option value="Auto">Auto (recommended)</option><option value="bps">bps</option><option value="Kbps">Kbps</option><option value="Mbps">Mbps</option><option value="Gbps">Gbps</option><option value="Tbps">Tbps</option></select></label>
   </div>
   {range==="custom"?<div style={{display:"flex",gap:10,flexWrap:"wrap",marginTop:12}}>
     <label style={{fontSize:12,fontWeight:700}}>From (BDT)<input type="date" value={customFrom} onChange={e=>setCustomFrom(e.target.value)} style={{...inputStyle,maxWidth:180}}/></label>
