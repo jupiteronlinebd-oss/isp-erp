@@ -865,6 +865,9 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/staff-permissions") return "roles.manage";
   if (path === "/api/hrm/devices" || path === "/api/hrm/adapters") return method === "GET" || method === "HEAD" ? "hrm.devices.view" : "hrm.devices.manage";
   if (path === "/api/hrm/payroll") return method === "GET" || method === "HEAD" ? "hrm.payroll.view" : "hrm.payroll.generate";
+  if (path === "/api/hrm/payroll-payments") return method==="GET"||method==="HEAD" ? "hrm.payroll.payment.view" : "hrm.payroll.payment.record";
+  if (path === "/modules/hrm-payroll-payments") return "hrm.payroll.payment.view";
+  if (path === "/modules/hrm-my-payslips" || /^\/modules\/hrm-payslip\/\d+$/.test(path)) return "hrm.payroll.payslip.self";
   if (path === "/api/hrm/attendance" || path === "/modules/hrm-my-attendance") return "hrm.attendance.self";
   if (path === "/modules/events" || path === "/api/hrm/calendar") return method==="GET"||method==="HEAD" ? "hrm.calendar.view" : "hrm.calendar.manage";
   if (path === "/api/hrm/device-enrollment" || path === "/modules/hrm-device-enrollment") return "hrm.devices.enroll";
