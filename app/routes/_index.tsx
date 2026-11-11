@@ -1,5 +1,5 @@
 import {formatPingTimestamp} from "../lib/ping-timestamp";
-import { Link, useLoaderData } from "react-router";
+import { Link, redirect, useLoaderData } from "react-router";
 import { useEffect, useState } from "react";
 import { translateText } from "../locales";
 import type { LoaderFunctionArgs } from "react-router";
@@ -10,6 +10,21 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const db = env.DB;
   const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
+  // Never execute or serialize global dashboard queries for unauthenticated or POP-scoped staff.
+  // A login redirect alone is not an authorization boundary: direct GET / must be guarded.
+  if (!session) throw redirect("/login");
+  if (session.role !== "admin" && session.role !== "super_admin") {
+    const hasPopPermission = session.permissions.includes("*") ||
+      session.permissions.includes("branches.view") ||
+      session.permissions.includes("branches.manage");
+    if (hasPopPermission) {
+      const scope = await db.prepare(
+        "SELECT 1 FROM staff_branch_scopes sbs JOIN branches b ON b.id=sbs.branch_id WHERE sbs.staff_id=? AND b.status='active' LIMIT 1"
+      ).bind(session.staffId).first().catch(() => null);
+      if (scope) throw redirect("/pop/dashboard");
+    }
+    throw redirect("/access-pending");
+  }
   const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, billingCounts, statuses, network, operations] = await Promise.all([
     getDashboardStats(db),
     getTickets(db).catch(() => []),
