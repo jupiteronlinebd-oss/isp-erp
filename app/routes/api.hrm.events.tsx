@@ -4,7 +4,7 @@ const json=(d:unknown,status=200)=>Response.json(d,{status,headers:{"Cache-Contr
 const admin=(s:StaffSession)=>s.role==="admin"||s.role==="super_admin";
 const monthValid=(s:string)=>/^20\d{2}-(0[1-9]|1[0-2])$/.test(s);
 const csvCell=(v:unknown)=>{const s=String(v??"");return '"'+(/^[\s]*[=+@-]/.test(s)?"'"+s:s).replaceAll('"','""')+'"';};
-type EventRow={id:number;staff_id:number;staff_name:string;occurred_at:string;punch_type:string;source:string;processing_status:string;latitude:number|null;longitude:number|null;location_accuracy:number|null;device_name:string|null;device_uid:string|null;branch_name:string|null;location_name:string|null;raw_payload_json:string|null};
+type EventRow={id:number;staff_id:number;staff_name:string;occurred_at:string;punch_type:string;source:string;processing_status:string;latitude:number|null;longitude:number|null;location_accuracy:number|null;device_name:string|null;device_uid:string|null;branch_name:string|null;location_name:string|null;selfie_r2_key:string|null;raw_payload_json:string|null};
 export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
  if(!s)return json({success:false,error:"Authentication required"},401);
@@ -17,7 +17,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const sourceFilter=url.searchParams.get("source")||"all";
  if(!["all","Mobile GPS","ZKTeco","Hikvision"].includes(sourceFilter))return json({success:false,error:"Unknown attendance source"},400);
  const query=`SELECT e.id,e.staff_id,s.name AS staff_name,e.occurred_at,e.punch_type,e.source,e.processing_status,e.latitude,e.longitude,e.location_accuracy,
- d.device_name,d.device_uid,d.branch_name,d.location_name,e.raw_payload_json
+ d.device_name,d.device_uid,d.branch_name,d.location_name,e.selfie_r2_key,e.raw_payload_json
  FROM hrm_attendance_events e JOIN staff s ON s.id=e.staff_id
  LEFT JOIN hrm_attendance_devices d ON d.id=e.device_id
  WHERE substr(e.occurred_at,1,7)=? AND (?='all' OR e.source=?)
@@ -32,7 +32,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   return {id:r.id,staff_id:r.staff_id,staff_name:r.staff_name,occurred_at:r.occurred_at,punch_type:r.punch_type,source:r.source,processing_status:r.processing_status,
    latitude:r.latitude,longitude:r.longitude,accuracy_m:r.location_accuracy,device_name:r.device_name,device_uid:r.device_uid,branch_name:r.branch_name,location_name:r.location_name,
    attendance_site:typeof note?.attendance_location==="string"?note.attendance_location:null,
-   external_employee_id:typeof note?.external_employee_id==="string"?note.external_employee_id:null};
+   external_employee_id:typeof note?.external_employee_id==="string"?note.external_employee_id:null,selfie_url:r.selfie_r2_key?"/api/hrm/selfie/"+r.id:null};
  });
  const totals={mobile:0,device:0,pending:0,accepted:0,uniqueDays:new Set<string>(),uniqueEmployees:new Set<number>()};
  for(const r of records){if(r.source==="Mobile GPS")totals.mobile++;else totals.device++;

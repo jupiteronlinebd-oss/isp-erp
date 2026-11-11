@@ -76,6 +76,7 @@ export default [
   route("api/hrm/attendance", "routes/api.hrm.attendance.tsx"),
   route("api/hrm/device-enrollment", "routes/api.hrm.device-enrollment.tsx"),
   route("api/hrm/events", "routes/api.hrm.events.tsx"),
+  route("api/hrm/selfie/:eventId", "routes/api.hrm.selfie.$eventId.ts"),
   route("api/hrm/attendance-report", "routes/api.hrm.attendance-report.tsx"),
   route("api/hrm/payroll-rules", "routes/api.hrm.payroll-rules.tsx"),
   route("api/hrm/locations", "routes/api.hrm.locations.tsx"),
