@@ -264,13 +264,19 @@ const [data, setData] = useState<Payload | null>(null);
       ':if ($routeId != "") do={ :local preferred ""; :do { :set preferred [/ip route get $routeId pref-src] } on-error={}; :if ($preferred != "" && $preferred != "0.0.0.0") do={ :set sourceIp $preferred } }',
       ':if ($sourceIp = "" && $wanIf != "") do={ :local wanAddresses [/ip address print as-value where interface=$wanIf]; :foreach addressRow in=$wanAddresses do={ :if ($sourceIp = "") do={ :local rawAddress ($addressRow->"address"); :local slash [:find $rawAddress "/"]; :if ([:typeof $slash] != "nil") do={ :set sourceIp [:pick $rawAddress 0 $slash] } else={ :set sourceIp $rawAddress } } } }',
       '} on-error={ :log warning "JupiterBD: WAN route lookup failed; ping continues" }',
+      // RouterOS v7 resolves default route gateways in the read-only
+      // /routing route table as ip%interface. /ip route may omit this value.
+      // Match the existing gateway and main table; never infer an interface.
+      ...(ingestRosVersion === "7" ? [
+        ':if ($wanIf = "" && $gateway != "") do={ :do { :local resolvedRoutes [/routing route print as-value where dst-address="0.0.0.0/0" active=yes]; :foreach resolved in=$resolvedRoutes do={ :if ($wanIf = "") do={ :local rtTable [:tostr ($resolved->"routing-table")]; :local immediateText [:tostr ($resolved->"immediate-gw")]; :local pct [:find $immediateText "%"]; :if (($rtTable = "main" || $rtTable = "") && [:typeof $pct] != "nil") do={ :local actualGateway [:pick $immediateText 0 $pct]; :if ($actualGateway = $gateway) do={ :set wanIf [:pick $immediateText ($pct + 1) [:len $immediateText]] } } } } } on-error={ :log warning "JupiterBD: resolved WAN route unavailable; ping continues" } }'
+      ] : []),
       // RouterOS v7 may return an immediate gateway without "%interface".
       // An existing gateway ARP neighbor exposes the actual egress interface.
       // This is a read-only fallback: no routes, ARP entries, or IPs are changed.
       ':if ($wanIf = "" && $gateway != "") do={ :do { :local arpRows [/ip arp print as-value where address=$gateway]; :foreach arpRow in=$arpRows do={ :if ($wanIf = "") do={ :local arpIf ($arpRow->"interface"); :if ([:typeof $arpIf] = "str" && $arpIf != "") do={ :set wanIf $arpIf } } } } on-error={ :log warning "JupiterBD: WAN interface ARP discovery unavailable" } }',
       // The ping source is an observed IP assigned on that interface, never
       // guessed from a gateway subnet and never written to the router.
-      ':if ($sourceIp = "" && $wanIf != "") do={ :do { :local wanAddresses [/ip address print as-value where interface=$wanIf]; :foreach addressRow in=$wanAddresses do={ :if ($sourceIp = "") do={ :local rawAddress ($addressRow->"address"); :if ([:typeof $rawAddress] = "str" && $rawAddress != "") do={ :local slash [:find $rawAddress "/"]; :if ([:typeof $slash] != "nil") do={ :set sourceIp [:pick $rawAddress 0 $slash] } else={ :set sourceIp $rawAddress } } } } } on-error={ :log warning "JupiterBD: WAN source IP discovery unavailable" } }'
+      ':if ($sourceIp = "" && $wanIf != "") do={ :do { :local wanAddresses [/ip address print as-value where interface=$wanIf]; :foreach addressRow in=$wanAddresses do={ :if ($sourceIp = "") do={ :local rawAddress [:tostr ($addressRow->"address")]; :if ($rawAddress != "") do={ :local slash [:find $rawAddress "/"]; :if ([:typeof $slash] != "nil") do={ :set sourceIp [:pick $rawAddress 0 $slash] } else={ :set sourceIp $rawAddress } } } } } on-error={ :log warning "JupiterBD: WAN source IP discovery unavailable" } }'
     );
     // Resolve service hostnames on the MikroTik itself. Fixed anycast/CDN IPs
     // can route to a distant or non-ICMP-responsive edge; DNS resolution keeps
