@@ -101,7 +101,12 @@ export async function action({context,params,request}:ActionFunctionArgs){
    if(customer && Number(linked.customer_id)!==customer)return Response.json({error:"Invoice does not belong to the selected customer."},{status:400});
    if(!customer)return Response.json({error:"Select the invoice customer to prevent an unassigned payment."},{status:400});
   }
-  try{await db.prepare("INSERT INTO client_pgw_payments(pop_id,customer_id,invoice_id,gateway,transaction_ref,amount,payment_date,notes) VALUES(?,?,?,?,?,?,?,?)").bind(popId,customer,invoice,gateway,trx,amount,date,str("notes",500)||null).run();}catch{return Response.json({error:"Duplicate gateway transaction reference or invalid record."},{status:409});}
+  try{
+   await db.batch([
+    db.prepare("INSERT INTO client_pgw_payments(pop_id,customer_id,invoice_id,gateway,transaction_ref,amount,payment_date,notes) VALUES(?,?,?,?,?,?,?,?)").bind(popId,customer,invoice,gateway,trx,amount,date,str("notes",500)||null),
+    db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(actor.staffId,"pop.pgw_payment.create","branches","client_pgw_payment",trx,JSON.stringify({pop_id:popId,customer_id:customer,invoice_id:invoice,gateway,transaction_ref:trx,amount,payment_date:date}))
+   ]);
+  }catch{return Response.json({error:"Duplicate gateway transaction reference or invalid record."},{status:409});}
  }else if(section==="settlement"){
   const gateway=str("gateway",40),ref=str("settlement_ref",100),gross=Number(f.get("gross_amount")),fee=Number(f.get("fee_amount")||0),net=Number(f.get("net_amount")),date=str("settlement_date",10);
   if(!popId||!gateway||!ref||!Number.isFinite(gross)||gross<0||!Number.isFinite(fee)||fee<0||!Number.isFinite(net)||net<0||Math.abs(gross-fee-net)>0.01||!/^\d{4}-\d{2}-\d{2}$/.test(date))return Response.json({error:"Amounts must satisfy gross − fee = net and date must be valid."},{status:400});
