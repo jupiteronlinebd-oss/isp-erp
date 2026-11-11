@@ -29,7 +29,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const dateNow=new Date(Date.now()+6*3600000).toISOString().slice(0,10);
  const sevenDaysAgo=new Date(Date.now()-6*24*3600000+6*3600000).toISOString().slice(0,10);
  const from=url.searchParams.get("from")||sevenDaysAgo,to=url.searchParams.get("to")||dateNow;
- if(!safeDate(from)||!safeDate(to)||Date.parse(from)>Date.parse(to)||Date.parse(to)-Date.parse(from)>31*86400000)throw new Response("Select a valid date range of up to 31 days",{status:400});
+ if(!safeDate(from)||!safeDate(to)||Date.parse(from)>Date.parse(to)||Date.parse(to)-Date.parse(from)>365*86400000)throw new Response("Select a valid date range of up to one year",{status:400});
  let samples:Sample[]=[];
  if(routerId&&selectedInterface){
   const result=await env.DB.prepare(
@@ -38,7 +38,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
    "MIN(source_timestamp) AS first_sample,MAX(source_timestamp) AS last_sample "+
    "FROM network_traffic_samples WHERE router_id=? AND interface_name=? AND "+
    "datetime(source_timestamp)>=datetime(?,'-6 hours') AND datetime(source_timestamp)<datetime(?,'+1 day','-6 hours') "+
-   "GROUP BY period ORDER BY period LIMIT 32").bind(routerId,selectedInterface,from,to).all<Sample>();
+   "GROUP BY period ORDER BY period LIMIT 366").bind(routerId,selectedInterface,from,to).all<Sample>();
   samples=(result.results||[]).map(r=>({...r,samples:Number(r.samples),average_rx_bps:Number(r.average_rx_bps),average_tx_bps:Number(r.average_tx_bps),peak_rx_bps:Number(r.peak_rx_bps),peak_tx_bps:Number(r.peak_tx_bps)}));
  }
  const exportAllowed=hasPermission(session,"btrc.traffic_graph.export");
@@ -80,7 +80,7 @@ export default function BtrcTrafficGraph(){
    <label style={{fontSize:12,fontWeight:700}}>To<input name="to" type="date" defaultValue={d.to} style={{...input,width:"100%"}}/></label>
    <button style={{...input,background:"#174761",color:"#fff",cursor:"pointer",fontWeight:700}}>Show Recorded Traffic</button>
   </form>
-  <p style={{fontSize:11,color:"#64748b",marginBottom:0}}>Max 31-day query window. Only Admin-approved shared interface graphs appear here. Branch/POP access is enforced; exports require separate permission and create audit entries.</p></section>
+  <p style={{fontSize:11,color:"#64748b",marginBottom:0}}>Max 1-year date range. Only Admin-approved shared interface graphs appear here. Branch/POP access is enforced; exports require separate permission and create audit entries.</p></section>
   <section style={panel}><div style={{display:"flex",gap:12,justifyContent:"space-between",flexWrap:"wrap",alignItems:"center"}}><h2 style={{fontSize:17,margin:0}}>Daily Throughput Evidence</h2>{d.exportAllowed&&d.samples.length>0?<a style={{...input,fontWeight:700,color:"#0369a1"}} href={"/reports/btrc-traffic-graph?"+exportParams}>Export Evidence CSV</a>:null}</div><p style={{fontSize:12,color:"#64748b"}}>{d.samples.reduce((sum,r)=>sum+r.samples,0).toLocaleString()} actual sampled records · {d.samples.length} days with samples</p><BtrcTrafficChart rows={d.samples}/></section>
   <section style={panel}><h2 style={{fontSize:17,marginTop:0}}>Daily Evidence Table</h2>{d.samples.length?<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:660}}><thead><tr>{["Date (BDT)","Samples","Avg RX Mbps","Avg TX Mbps","Peak RX Mbps","Peak TX Mbps"].map(x=><th key={x} style={{padding:8,textAlign:"left",background:"#f1f5f9"}}>{x}</th>)}</tr></thead><tbody>{d.samples.map(r=><tr key={r.period}>{[r.period,r.samples,rate(r.average_rx_bps),rate(r.average_tx_bps),rate(r.peak_rx_bps),rate(r.peak_tx_bps)].map((x,i)=><td key={i} style={{padding:8,borderBottom:"1px solid #edf2f7"}}>{x}</td>)}</tr>)}</tbody></table></div>:<p style={{color:"#64748b",fontSize:12}}>No recorded rows.</p>}</section>
   <footer style={{fontSize:12,color:"#64748b"}}>Scope: observed router-interface traffic samples only. A daily average or peak is not a complete utilisation or customer consumption total. Missing samples are not zero usage. The BTRC Monthly DIS Report remains the separate regulatory submission source; verify the regulator's latest prescribed format before submission.</footer>
