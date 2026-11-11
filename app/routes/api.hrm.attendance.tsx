@@ -18,14 +18,22 @@ export async function loader({request,context}:LoaderFunctionArgs){
 }
 export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST"||!isSameOrigin(request))return Response.json({success:false,error:"Invalid request"},{status:403});
- const env=context.cloudflare.env as AuthEnv;const session=await getStaffSession(env,request);
+ const env=context.cloudflare.env as AuthEnv & {CUSTOMER_DOCUMENTS:R2Bucket};const session=await getStaffSession(env,request);
  if(!session)return Response.json({success:false,error:"Authentication required"},{status:401});
  if(!admin(session)&&!hasPermission(session,"hrm.attendance.self"))return Response.json({success:false,error:"Attendance permission required"},{status:403});
- let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON"},{status:400});}
- const punch=body?.punch_type;if(!["check_in","check_out","break_start","break_end"].includes(punch))return Response.json({success:false,error:"Choose Check-in, Lunch Out, Lunch In or Check-out."},{status:400});
- const lat=Number(body.latitude),lon=Number(body.longitude),accuracy=Number(body.accuracy);
+ if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("multipart/form-data"))return Response.json({success:false,error:"Live selfie and GPS multipart form required for every Mobile Attendance punch"},{status:415});
+ if(Number(request.headers.get("Content-Length")||0)>900000)return Response.json({success:false,error:"Attendance selfie upload is too large"},{status:413});
+ let form:FormData;try{form=await request.formData();}catch{return Response.json({success:false,error:"Invalid attendance upload"},{status:400});}
+ const selfie=form.get("selfie");
+ if(!(selfie instanceof Blob)||selfie.type!=="image/jpeg"||selfie.size<1024||selfie.size>524288)return Response.json({success:false,error:"Capture a new JPG selfie using your device camera (max 512 KiB). Gallery uploads are not supported."},{status:400});
+ const imageBytes=new Uint8Array(await selfie.arrayBuffer());
+ if(imageBytes[0]!==255||imageBytes[1]!==216||imageBytes[2]!==255||imageBytes[imageBytes.length-2]!==255||imageBytes[imageBytes.length-1]!==217)return Response.json({success:false,error:"Selfie must be a valid JPEG image"},{status:400});
+ const takenAt=Number(form.get("selfie_captured_at")),takenAge=Date.now()-takenAt;
+ if(!Number.isFinite(takenAge)||takenAge< -30000||takenAge>120000)return Response.json({success:false,error:"Take a new selfie within 2 minutes before submitting attendance"},{status:400});
+ const punch=form.get("punch_type");if(!["check_in","check_out","break_start","break_end"].includes(punch))return Response.json({success:false,error:"Choose Check-in, Lunch Out, Lunch In or Check-out."},{status:400});
+ const lat=Number(form.get("latitude")),lon=Number(form.get("longitude")),accuracy=Number(form.get("accuracy"));
  if(!Number.isFinite(lat)||lat < -90||lat>90||!Number.isFinite(lon)||lon < -180||lon>180||!Number.isFinite(accuracy)||accuracy<=0||accuracy>1000)return Response.json({success:false,error:"Fresh precise location is required for attendance."},{status:400});
- const fixTime=Number(body.position_timestamp);
+ const fixTime=Number(form.get("position_timestamp"));
  const ageMs=Date.now()-fixTime;
  if(!Number.isFinite(fixTime)||!Number.isFinite(ageMs)||ageMs < -30000||ageMs > 120000)
   return Response.json({success:false,error:"A fresh GPS fix from the past two minutes is required. Enable location and retry."},{status:400});
@@ -52,10 +60,28 @@ export async function action({request,context}:ActionFunctionArgs){
  const locked=await env.DB.prepare("SELECT id FROM payroll WHERE staff_id=? AND month=? AND status IN ('approved','paid') LIMIT 1").bind(session.staffId,date.slice(0,7)).first();
  const manualConflict=await env.DB.prepare("SELECT id FROM employee_attendance WHERE staff_id=? AND date=? AND lower(status) IN ('absent','leave','on_leave') LIMIT 1").bind(session.staffId,date).first();
  const status=locked||manualConflict?"pending":"processed";
- const metadata=JSON.stringify({attendance_location_id:matched.id,attendance_location:matched.name,gps_fix_age_ms:ageMs,origin:"browser_geolocation",client_user_agent:ua});
- const inserted=await env.DB.prepare("INSERT INTO hrm_attendance_events(device_id,staff_id,occurred_at,punch_type,source,latitude,longitude,location_accuracy,raw_payload_json,processing_status) SELECT NULL,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM hrm_attendance_events WHERE staff_id=? AND source='Mobile GPS' AND punch_type=? AND substr(occurred_at,1,10)=?)")
-  .bind(session.staffId,stamp,punch,"Mobile GPS",lat,lon,accuracy,metadata,status,session.staffId,punch,date).run();
- if(Number(inserted.meta?.changes||0)!==1)return Response.json({success:false,error:"আজকের Mobile GPS "+punch+" আগেই রেকর্ড হয়েছে। Device-এর Punch আলাদা History-তে থাকবে।"},{status:409});
+ const metadata=JSON.stringify({attendance_location_id:matched.id,attendance_location:matched.name,gps_fix_age_ms:ageMs,origin:"browser_geolocation",client_user_agent:ua,selfie_required:true,selfie_capture_age_ms:takenAge});
+ if(!env.CUSTOMER_DOCUMENTS)return Response.json({success:false,error:"Secure HR photo storage is not configured; attendance was not recorded"},{status:503});
+ const selfieKey="hrm/selfies/"+session.staffId+"/"+date+"/"+crypto.randomUUID()+".jpg";
+ try{await env.CUSTOMER_DOCUMENTS.put(selfieKey,imageBytes,{httpMetadata:{contentType:"image/jpeg"}});}
+ catch{return Response.json({success:false,error:"Secure selfie storage unavailable; attendance was not recorded"},{status:503});}
+ let eventId=0;
+ try{
+  const inserted=await env.DB.prepare("INSERT INTO hrm_attendance_events(device_id,staff_id,occurred_at,punch_type,source,latitude,longitude,location_accuracy,raw_payload_json,processing_status) SELECT NULL,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM hrm_attendance_events WHERE staff_id=? AND source='Mobile GPS' AND punch_type=? AND substr(occurred_at,1,10)=?)")
+   .bind(session.staffId,stamp,punch,"Mobile GPS",lat,lon,accuracy,metadata,status,session.staffId,punch,date).run();
+  if(Number(inserted.meta?.changes||0)!==1){
+   await env.CUSTOMER_DOCUMENTS.delete(selfieKey);
+   return Response.json({success:false,error:"আজকের একই ধরনের Mobile Punch আগেই নেওয়া হয়েছে; আবার Salary Day গণনা হবে না।"},{status:409});
+  }
+  eventId=Number(inserted.meta?.last_row_id);
+  if(!Number.isSafeInteger(eventId)||eventId<=0)throw new Error("Event identifier unavailable");
+  await env.DB.prepare("INSERT INTO hrm_attendance_selfies(event_id,staff_id,r2_key,mime_type,size_bytes) VALUES(?,?,?,'image/jpeg',?)")
+   .bind(eventId,session.staffId,selfieKey,imageBytes.byteLength).run();
+ }catch{
+  if(eventId)await env.DB.prepare("DELETE FROM hrm_attendance_events WHERE id=? AND staff_id=? AND source='Mobile GPS'").bind(eventId,session.staffId).run().catch(()=>null);
+  await env.CUSTOMER_DOCUMENTS.delete(selfieKey).catch(()=>null);
+  return Response.json({success:false,error:"Attendance selfie could not be recorded safely; please retry"},{status:500});
+ }
  const result=status==="processed"?await reconcileAttendanceDay(env.DB,session.staffId,date):{reconciled:false,needsReview:true};
  await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(session.staffId,punch,"hrm","employee_attendance",String(session.staffId)+":"+date,JSON.stringify({punch_type:punch,at:stamp,latitude:lat,longitude:lon,accuracy,attendance_location_id:matched.id,attendance_location:matched.name,gps_age_ms:ageMs,ip,user_agent:ua,source:"Mobile GPS",status,reconciled:result.reconciled})).run();
  return Response.json({success:true,message:status==="pending"?"GPS Punch saved for HR review; finalized payroll was unchanged.":punch==="check_in"?"GPS Check-in saved.":punch==="check_out"?"GPS Check-out saved.":punch==="break_start"?"Lunch Out saved. Break timer started.":"Lunch In saved. Break duration recorded.",at:stamp,location:matched.name,source:"Mobile GPS",reconciled:result.reconciled,requires_review:status==="pending"},{status:status==="pending"?202:200,headers:{"Cache-Control":"no-store"}});
