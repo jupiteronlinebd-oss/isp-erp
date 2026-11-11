@@ -20,6 +20,9 @@ type MeasuredInterface={name:string;last_source_timestamp:string;sample_count:nu
 type ConfiguredGraph={id:number;device_type:DeviceType;device_id:number;interface_name:string;graph_title:string;enabled:number;created_by:number;created_at:string;btrc_shared:number};
 type Payload={success:boolean;error?:string;type:DeviceType;allowed:DeviceType[];selectedDeviceId:number|null;selectedInterface:string;devices:Device[];interfaces:string[];measuredInterfaces:MeasuredInterface[];configuredGraphs:ConfiguredGraph[];samples:Point[];range:string;seriesMode:"raw"|"hourly_avg"|"daily_avg"|"lifetime_avg";from?:string;to?:string;folders:Folder[];favorites:Favorite[];charts?:FolderChart[];collector:string;note:string;canExport?:boolean;canManageFolders?:boolean;canConfigure?:boolean;canShare?:boolean};
 
+type RateUnit="Auto"|"bps"|"Kbps"|"Mbps"|"Gbps"|"Tbps";
+const automaticUnit=(value:number):Exclude<RateUnit,"Auto">=>value>=1e12?"Tbps":value>=1e9?"Gbps":value>=1e6?"Mbps":value>=1e3?"Kbps":"bps";
+const formatRate=(value:number,unit:RateUnit)=>{if(!Number.isFinite(value))return "—";const resolved=unit==="Auto"?automaticUnit(value):unit;const factors={bps:1,Kbps:1e3,Mbps:1e6,Gbps:1e9,Tbps:1e12};return (value/factors[resolved]).toFixed(resolved==="bps"?0:2)+" "+resolved;};
 const colors={rx:"#008fbe",tx:"#8a3bd0"};
 const bangladeshDate=(offsetDays=0)=>new Date(Date.now()+6*3600000+offsetDays*86400000).toISOString().slice(0,10);
 const parseStamp=(s:string)=>{const normalized=String(s||"").replace(" ","T");return Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(normalized)?normalized:normalized+"Z");};
@@ -30,35 +33,36 @@ const shell:React.CSSProperties={background:"#fff",border:"1px solid #dce5f0",bo
 const inputStyle:React.CSSProperties={width:"100%",padding:"10px 11px",minWidth:0,borderRadius:8,border:"1px solid #cbd5e1",background:"#fff",color:"#23344e"};
 const buttonStyle:React.CSSProperties={border:"1px solid #cbd5e1",borderRadius:8,padding:"9px 12px",background:"#fff",color:"#173047",cursor:"pointer",fontSize:12,fontWeight:700};
 
-function Graph({points,unit,mode}: {points:Point[];unit:"Mbps"|"Gbps";mode:"raw"|"hourly_avg"|"daily_avg"|"lifetime_avg"}){
+function Graph({points,unit,mode}: {points:Point[];unit:RateUnit;mode:"raw"|"hourly_avg"|"daily_avg"|"lifetime_avg"}){
  const data=useMemo(()=>validPoints(points),[points]);
- const factor=unit==="Gbps"?1e9:1e6,high=Math.max(1,...data.flatMap(p=>[Number(p.rx_bps),Number(p.tx_bps)]));
- const width=780,height=248,pad=40;
+ const high=Math.max(0,...data.flatMap(p=>[Number(p.rx_bps),Number(p.tx_bps)]));
+ const axisUnit=unit==="Auto"?automaticUnit(high):unit;
+ const width=780,height=248,pad=65;
  const x=(i:number)=>data.length<=1?width/2:pad+i*(width-2*pad)/(data.length-1);
  const y=(v:number)=>height-pad-v/high*(height-2*pad);
  const line=(field:"rx_bps"|"tx_bps")=>data.map((p,i)=>(i?"L":"M")+x(i).toFixed(2)+","+y(Number(p[field])).toFixed(2)).join(" ");
  if(!data.length)return <div style={{padding:"24px 10px",textAlign:"center",color:"#64748b",fontSize:13}}>No measured RX/TX traffic for this interface yet. No demo values are plotted.</div>;
  return <div style={{width:"100%",overflowX:"auto"}}>
   <svg viewBox={"0 0 "+width+" "+height} role="img" aria-label="Recorded RX and TX graph" style={{width:"100%",minWidth:290,height:"auto",display:"block"}}>
-   {[0,1,2,3,4].map(i=><g key={i}><line x1={pad} y1={pad+i*(height-2*pad)/4} x2={width-pad} y2={pad+i*(height-2*pad)/4} stroke="#e2e8f0"/><text x={2} y={pad+4+i*(height-2*pad)/4} fill="#64748b" fontSize={10}>{(high*(1-i/4)/factor).toFixed(2)}</text></g>)}
+   {[0,1,2,3,4].map(i=><g key={i}><line x1={pad} y1={pad+i*(height-2*pad)/4} x2={width-pad} y2={pad+i*(height-2*pad)/4} stroke="#e2e8f0"/><text x={2} y={pad+4+i*(height-2*pad)/4} fill="#64748b" fontSize={10}>{formatRate(high*(1-i/4),axisUnit)}</text></g>)}
    <path d={line("rx_bps")} fill="none" stroke={colors.rx} strokeWidth={2.5} strokeLinejoin="round"/>
    <path d={line("tx_bps")} fill="none" stroke={colors.tx} strokeWidth={2.5} strokeLinejoin="round"/>
    {data.map((p,i)=>i===0||i===data.length-1||i%Math.max(1,Math.ceil(data.length/18))===0?<g key={p.id+"-"+i}>
-    <circle cx={x(i)} cy={y(Number(p.rx_bps))} r={3} fill={colors.rx}><title>{"RX "+(Number(p.rx_bps)/factor).toFixed(2)+" "+unit+" at "+formatTime(p.source_timestamp)}</title></circle>
-    <circle cx={x(i)} cy={y(Number(p.tx_bps))} r={3} fill={colors.tx}><title>{"TX "+(Number(p.tx_bps)/factor).toFixed(2)+" "+unit+" at "+formatTime(p.source_timestamp)}</title></circle>
+    <circle cx={x(i)} cy={y(Number(p.rx_bps))} r={3} fill={colors.rx}><title>{"RX "+formatRate(Number(p.rx_bps),unit)+" at "+formatTime(p.source_timestamp)}</title></circle>
+    <circle cx={x(i)} cy={y(Number(p.tx_bps))} r={3} fill={colors.tx}><title>{"TX "+formatRate(Number(p.tx_bps),unit)+" at "+formatTime(p.source_timestamp)}</title></circle>
    </g>:null)}
    <text x={pad} y={height-7} fill="#64748b" fontSize={10}>{formatTime(data[0].source_timestamp)}</text>
    <text x={width-pad} y={height-7} textAnchor="end" fill="#64748b" fontSize={10}>{formatTime(data[data.length-1].last_source_timestamp||data[data.length-1].source_timestamp)}</text>
   </svg>
   {mode!=="raw"?<p style={{fontSize:12,color:"#64748b",margin:"8px 0"}}>Line values are measured {mode==="lifetime_avg"?"time-bucketed (minute/hour/day/month)":mode==="hourly_avg"?"hourly":"daily"} averages (bps); peaks are the highest recorded samples. Missing intervals are not filled or estimated.</p>:null}
-  <div style={{display:"flex",gap:16,alignItems:"center",flexWrap:"wrap",fontSize:12,color:"#64748b"}}><span style={{color:colors.rx,fontWeight:700}}>● RX</span><span style={{color:colors.tx,fontWeight:700}}>● TX</span><span>{data.reduce((sum,p)=>sum+Number(p.sample_count||1),0).toLocaleString()} actual samples · {data.length} points</span><span>Observed Peak RX {(Math.max(...data.map(x=>Number(x.peak_rx_bps??x.rx_bps)))/factor).toFixed(2)} {unit}</span><span>Observed Peak TX {(Math.max(...data.map(x=>Number(x.peak_tx_bps??x.tx_bps)))/factor).toFixed(2)} {unit}</span></div>
+  <div style={{display:"flex",gap:16,alignItems:"center",flexWrap:"wrap",fontSize:12,color:"#64748b"}}><span style={{color:colors.rx,fontWeight:700}}>● RX</span><span style={{color:colors.tx,fontWeight:700}}>● TX</span><span>{data.reduce((sum,p)=>sum+Number(p.sample_count||1),0).toLocaleString()} actual samples · {data.length} points</span><span>Observed Peak RX {formatRate(Math.max(...data.map(x=>Number(x.peak_rx_bps??x.rx_bps))),unit)}</span><span>Observed Peak TX {formatRate(Math.max(...data.map(x=>Number(x.peak_tx_bps??x.tx_bps))),unit)}</span></div>
  </div>;
 }
 
 export default function NetworkTrafficGraphs(){
  const {t}=useUiLanguage();
  const {defaultType}=useLoaderData<typeof loader>();
- const [type,setType]=useState<DeviceType>(defaultType),[deviceId,setDeviceId]=useState(""),[port,setPort]=useState(""),[range,setRange]=useState("day"),[customFrom,setCustomFrom]=useState(bangladeshDate(-30)),[customTo,setCustomTo]=useState(bangladeshDate()),[unit,setUnit]=useState<"Mbps"|"Gbps">("Mbps"),[folderId,setFolderId]=useState(""),[folderName,setFolderName]=useState(""),[manualPort,setManualPort]=useState("");
+ const [type,setType]=useState<DeviceType>(defaultType),[deviceId,setDeviceId]=useState(""),[port,setPort]=useState(""),[range,setRange]=useState("day"),[customFrom,setCustomFrom]=useState(bangladeshDate(-30)),[customTo,setCustomTo]=useState(bangladeshDate()),[unit,setUnit]=useState<RateUnit>("Auto"),[folderId,setFolderId]=useState(""),[folderName,setFolderName]=useState(""),[manualPort,setManualPort]=useState("");
  const [data,setData]=useState<Payload|null>(null),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState(""),[updated,setUpdated]=useState(""),[reload,setReload]=useState(0),[selectedForCreate,setSelectedForCreate]=useState<string[]>([]),[filterInterfaces,setFilterInterfaces]=useState(""),[shareCustomerCode,setShareCustomerCode]=useState(""),[shareClientEnabled,setShareClientEnabled]=useState(true),[shareStatus,setShareStatus]=useState("");
  useEffect(()=>{let active=true;
   async function load(){try{
@@ -110,7 +114,7 @@ export default function NetworkTrafficGraphs(){
    <label style={{fontSize:12,fontWeight:700}}>Step 1 · Select Device<select style={inputStyle} value={deviceId} onChange={e=>{setDeviceId(e.target.value);setPort("");setManualPort("");setSelectedForCreate([]);setFilterInterfaces("");}}><option value="">Select {labelFor[type]}</option>{devices.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
    <label style={{fontSize:12,fontWeight:700}}>View Interface Graph<select style={inputStyle} value={ports.includes(port)?port:""} onChange={e=>{setPort(e.target.value);setManualPort("");}} disabled={!hasDevice||!ports.length}><option value="">{ports.length?"Select interface":"No discovered interfaces"}</option>{ports.map(name=><option key={name} value={name}>{name}{measuredSet.has(name)?" · measured":" · no recent RX/TX"}</option>)}</select></label>
    <label style={{fontSize:12,fontWeight:700}}>Time Range<select style={inputStyle} value={range} onChange={e=>setRange(e.target.value)}><option value="hour">Last 1 hour</option><option value="six">Last 6 hours</option><option value="day">Last 24 hours</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option><option value="quarter">Last 3 months</option><option value="half">Last 6 months</option><option value="lifetime">Lifetime</option><option value="custom">Custom dates (max 1 year)</option></select></label>
-   <label style={{fontSize:12,fontWeight:700}}>Unit<select style={inputStyle} value={unit} onChange={e=>setUnit(e.target.value as "Mbps"|"Gbps")}><option>Mbps</option><option>Gbps</option></select></label>
+   <label style={{fontSize:12,fontWeight:700}}>Unit<select style={inputStyle} value={unit} onChange={e=>setUnit(e.target.value as RateUnit)}><option>Auto</option><option>bps</option><option>Kbps</option><option>Mbps</option><option>Gbps</option><option>Tbps</option></select></label>
   </div>
   {range==="custom"?<div style={{display:"flex",gap:10,flexWrap:"wrap",marginTop:12}}>
     <label style={{fontSize:12,fontWeight:700}}>From (BDT)<input type="date" value={customFrom} onChange={e=>setCustomFrom(e.target.value)} style={{...inputStyle,maxWidth:180}}/></label>
