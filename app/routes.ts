@@ -62,6 +62,8 @@ export default [
   route("modules/hrm-my-attendance", "routes/hrm-my-attendance.tsx"),
   route("modules/hrm-my-payslips", "routes/hrm-my-payslips.tsx"),
   route("modules/hrm-payroll-payments", "routes/hrm-payroll-payments.tsx"),
+  route("modules/hrm-final-settlements", "routes/hrm-final-settlements.tsx"),
+  route("api/hrm/final-settlements", "routes/api.hrm.final-settlements.tsx"),
   route("modules/hrm-payslip/:payrollId", "routes/hrm-payslip.tsx"),
   route("api/hrm/payroll-payments", "routes/api.hrm.payroll-payments.tsx"),
   route("modules/events", "routes/hrm-events.tsx"),
