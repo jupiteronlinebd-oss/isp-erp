@@ -4,6 +4,7 @@ import { runAutoCleanup } from "../app/lib/cleanup";
 import { runFiveYearRetentionCleanup } from "../app/lib/retention-cleanup";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../app/lib/auth.server";
+import { handleHrmDeviceIngest } from "../app/lib/hrm-device-ingest.server";
 import { getClientSession } from "../app/lib/client-auth.server";
 import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
 import { sendSms } from "../app/lib/sms";
@@ -865,6 +866,8 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/hrm/devices" || path === "/api/hrm/adapters") return method === "GET" || method === "HEAD" ? "hrm.devices.view" : "hrm.devices.manage";
   if (path === "/api/hrm/payroll") return method === "GET" || method === "HEAD" ? "hrm.payroll.view" : "hrm.payroll.generate";
   if (path === "/api/hrm/attendance") return "hrm.attendance.self";
+  if (path === "/api/hrm/device-enrollment") return "hrm.devices.enroll";
+  if (path === "/api/hrm/events" || path === "/modules/hrm-attendance-history") return "hrm.attendance.events.view";
   // Per-staff and Branch/POP controls are enforced inside HRM APIs.
   if (path === "/api/hrm/attendance-report" || path === "/api/hrm/payroll-rules" || path === "/api/hrm/locations" || path === "/modules/hrm-attendance-report" || path === "/modules/hrm-locations") return null;
   // Leave API supports self-service and HR manager review; handler checks ownership and role.
@@ -983,6 +986,8 @@ export default {
     const isClientOnlyPath = path === "/client" || path === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location";
 
     if (publicPingTargetPull) return securityHeaders(await handleRouterPingTargetPull(request,env,Number(publicPingTargetPull[1])));
+
+    if (path === "/api/hrm/device-ingest") return securityHeaders(await handleHrmDeviceIngest(request,env));
 
     if (publicNetworkIngest) {
       const id=Number(publicNetworkIngest[1]);
