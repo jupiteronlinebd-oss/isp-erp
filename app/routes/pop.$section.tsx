@@ -1,6 +1,12 @@
 import { useUiLanguage } from "../lib/use-ui-language";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
+const FINANCIAL_SECTIONS=new Set(["funding","payments","settlement"]);
+async function requirePopFinance(env:AuthEnv,request:Request,section:string){
+ const actor=await requirePopManager(env,request);
+ if(FINANCIAL_SECTIONS.has(section)&&actor.role!=="admin"&&actor.role!=="super_admin"&&!hasPermission(actor,"billing.manage")&&!hasPermission(actor,"payments.manage")) throw new Response("POP financial permission required",{status:403});
+ return actor;
+}
 async function requirePopManager(env:AuthEnv,request:Request){
  const session=await getStaffSession(env,request);
  if(!session||(!hasPermission(session,"branches.manage")&&session.role!=="admin"&&session.role!=="super_admin")) throw new Response("Branch management permission required",{status:403});
@@ -25,9 +31,9 @@ const td:React.CSSProperties={padding:11,borderBottom:"1px solid #e8edf5",textAl
 const th:React.CSSProperties={...td,background:"#f8fafc",fontWeight:700,color:"#475569"};
 
 export async function loader({context,params,request}:LoaderFunctionArgs){
- await requirePopManager(context.cloudflare.env as AuthEnv,request);
  const section=String(params.section||"list");
  if(!sections[section]) throw new Response("Not found",{status:404});
+ await requirePopFinance(context.cloudflare.env as AuthEnv,request,section);
  const db=(context.cloudflare.env as Env).DB;
  const [pops,packages,zones,subzones,boxes]=await Promise.all([
   db.prepare("SELECT p.*,z.name AS zone_name,sz.name AS sub_zone_name,b.name AS box_name FROM pops p LEFT JOIN config_options z ON z.id=p.zone_id LEFT JOIN config_options sz ON sz.id=p.sub_zone_id LEFT JOIN config_options b ON b.id=p.box_id ORDER BY p.name").all(),
@@ -47,9 +53,9 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
 
 export async function action({context,params,request}:ActionFunctionArgs){
  if(request.method!=="POST")return Response.json({error:"Method not allowed"},{status:405});
- const actor=await requirePopManager(context.cloudflare.env as AuthEnv,request);
- if(!isSameOrigin(request))return Response.json({error:"Invalid request origin"},{status:403});
  const section=String(params.section||"");if(!sections[section])return Response.json({error:"Invalid POP section"},{status:404});
+ const actor=await requirePopFinance(context.cloudflare.env as AuthEnv,request,section);
+ if(!isSameOrigin(request))return Response.json({error:"Invalid request origin"},{status:403});
  const db=(context.cloudflare.env as Env).DB;
  const audit=async(action:string,entityType:string,entityId:string,details:unknown)=>db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(actor.staffId,action,"pop",entityType,entityId,JSON.stringify(details)).run();
  const f=await request.formData();const intent=String(f.get("intent")||"create");
