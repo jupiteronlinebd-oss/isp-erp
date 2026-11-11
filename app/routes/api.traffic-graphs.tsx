@@ -47,6 +47,25 @@ async function measuredInterfaces(db:D1Database,type:DeviceType,id:number):Promi
  return [];
 }
 async function samples(db:D1Database,type:DeviceType,id:number,port:string,range:string){
+ // Lifetime spans all still-retained measurements, never a rolling one-year window.
+ // Downsample on the server so long histories do not send millions of points to the browser.
+ if(range==="lifetime"&&type!=="switch"){
+  const table=type==="mikrotik"?"network_traffic_samples":"olt_connector_samples";
+  const condition=type==="mikrotik"
+   ?"router_id=? AND interface_name=?"
+   :"device_id=? AND item_key=? AND sample_type IN ('pon','interface') AND rx_bps IS NOT NULL AND tx_bps IS NOT NULL";
+  const bounds=await db.prepare(`SELECT MIN(julianday(source_timestamp)) AS first_day, MAX(julianday(source_timestamp)) AS last_day FROM ${table} WHERE ${condition}`).bind(id,port).first<{first_day:number|null;last_day:number|null}>();
+  if(bounds?.first_day==null||bounds.last_day==null)return [];
+  const spanDays=Math.max(0,bounds.last_day-bounds.first_day);
+  // Bangladesh-local calendar buckets. Plotted values are averages of genuine recorded readings.
+  const bucket=spanDays<=1?"%Y-%m-%d %H:%M":spanDays<=45?"%Y-%m-%d %H":spanDays<=730?"%Y-%m-%d":"%Y-%m";
+  const result=await db.prepare(
+   `SELECT MIN(id) AS id, AVG(rx_bps) AS rx_bps, AVG(tx_bps) AS tx_bps, MIN(source_timestamp) AS source_timestamp, MAX(received_at) AS received_at `+
+   `FROM ${table} WHERE ${condition} GROUP BY strftime(?,source_timestamp,'+6 hours') `+
+   "ORDER BY MIN(julianday(source_timestamp)), MIN(id) LIMIT 2000"
+  ).bind(id,port,bucket).all();
+  return result.results;
+ }
  const period=range==="hour"?"-1 hours":range==="six"?"-6 hours":"-24 hours";
  if(type==="mikrotik"){
   const result=await db.prepare("SELECT id,rx_bps,tx_bps,source_timestamp,received_at FROM network_traffic_samples WHERE router_id=? AND interface_name=? AND julianday(source_timestamp)>=julianday('now',?) ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 3000").bind(id,port,period).all();
@@ -85,7 +104,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const port=url.searchParams.get("interface")||"";
  if(port.length>128)return respond({success:false,error:"Invalid interface"},400);
  const range=url.searchParams.get("range")||"hour";
- if(!["hour","six","day"].includes(range))return respond({success:false,error:"Invalid time range"},400);
+ if(!["hour","six","day","lifetime"].includes(range))return respond({success:false,error:"Invalid time range"},400);
  // Saved favorites are user-owned and must not leak now-inaccessible devices.
  const [folderRows,favoriteRows]=await Promise.all([
   env.DB.prepare("SELECT id,device_type,name FROM network_graph_folders WHERE staff_id=? AND device_type=? ORDER BY name,id").bind(s.staffId,type).all(),
@@ -101,7 +120,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   if(!canExport)return respond({success:false,error:"Graph export permission required"},403);
   if(!deviceId||!port)return respond({success:false,error:"Select a device and interface"},400);
   if(!data.length)return respond({success:false,error:"No measured interface samples"},404);
-  const csv=[["Device type","Device","Interface","RX bps","TX bps","Sampled at (UTC)","Received at (UTC)"].map(csvCell).join(","),
+  const csv=[["Device type","Device","Interface",range==="lifetime"?"Average RX bps":"RX bps",range==="lifetime"?"Average TX bps":"TX bps",range==="lifetime"?"First sample at (UTC)":"Sampled at (UTC)","Received at (UTC)"].map(csvCell).join(","),
    ...data.map((row:any)=>[type,allDevices.find(d=>Number(d.id)===deviceId)?.name||"",port,row.rx_bps,row.tx_bps,row.source_timestamp,row.received_at].map(csvCell).join(","))].join("\r\n");
   await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(s.staffId,"network.graphs.export","network",type,String(deviceId),JSON.stringify({interface:port,range,rows:data.length})).run();
   return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-network-graph.csv"',"Cache-Control":"private, no-store"}});
