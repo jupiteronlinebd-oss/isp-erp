@@ -35,7 +35,7 @@ const buttonStyle:React.CSSProperties={border:"1px solid #cbd5e1",borderRadius:8
 
 function Graph({points,unit,mode}: {points:Point[];unit:RateUnit;mode:"raw"|"hourly_avg"|"daily_avg"|"lifetime_avg"}){
  const data=useMemo(()=>validPoints(points),[points]);
- const high=Math.max(0,...data.flatMap(p=>[Number(p.rx_bps),Number(p.tx_bps)]));
+ const high=Math.max(1,...data.flatMap(p=>[Number(p.rx_bps),Number(p.tx_bps)]));
  const axisUnit=unit==="Auto"?automaticUnit(high):unit;
  const width=780,height=248,pad=65;
  const x=(i:number)=>data.length<=1?width/2:pad+i*(width-2*pad)/(data.length-1);
