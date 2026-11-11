@@ -865,6 +865,8 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/hrm/devices" || path === "/api/hrm/adapters") return method === "GET" || method === "HEAD" ? "hrm.devices.view" : "hrm.devices.manage";
   if (path === "/api/hrm/payroll") return method === "GET" || method === "HEAD" ? "hrm.payroll.view" : "hrm.payroll.generate";
   if (path === "/api/hrm/attendance") return "hrm.attendance.self";
+  // Per-staff and Branch/POP controls are enforced inside HRM APIs.
+  if (path === "/api/hrm/attendance-report" || path === "/api/hrm/payroll-rules" || path === "/api/hrm/locations" || path === "/modules/hrm-attendance-report" || path === "/modules/hrm-locations") return null;
   // Leave API supports self-service and HR manager review; handler checks ownership and role.
   if (path === "/api/hrm/leave" || path === "/modules/leave") return null;
   if (path === "/api/billing-runs" || path === "/api/monthly-billing-settings") return method === "GET" || method === "HEAD" ? "billing.view" : "billing.create_invoice";
