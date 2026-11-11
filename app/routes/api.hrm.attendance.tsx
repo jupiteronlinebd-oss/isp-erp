@@ -69,10 +69,10 @@ export async function action({request,context}:ActionFunctionArgs){
  if(punch==="check_in"&&prior?.check_in)return json({success:false,error:"Today's check-in is already recorded."},409);
  if(punch==="check_out"&&!prior?.check_in)return json({success:false,error:"Check in before checking out."},409);
  if(punch==="check_out"&&prior?.check_out)return json({success:false,error:"Today's check-out is already recorded."},409);
- let changes=0;
+ let write:D1PreparedStatement;
  if(punch==="check_in"){
-  const write=await env.DB.prepare("INSERT INTO employee_attendance(staff_id,date,check_in,status,notes) VALUES(?,?,?,'present','Approved mobile GPS punch') ON CONFLICT(staff_id,date) DO NOTHING").bind(s.staffId,date,at).run();
-  changes=Number(write.meta.changes||0);
+  // Plain INSERT makes a concurrent duplicate fail the entire D1 batch, not just the daily row.
+  write=env.DB.prepare("INSERT INTO employee_attendance(staff_id,date,check_in,status,notes) VALUES(?,?,?,'present','Approved mobile GPS punch')").bind(s.staffId,date,at);
  }else{
   const start=Date.parse(prior!.check_in!);
   if(!Number.isFinite(start)||start>now.getTime())return json({success:false,error:"Recorded check-in time needs HR review."},409);
@@ -80,19 +80,25 @@ export async function action({request,context}:ActionFunctionArgs){
   const rule=await env.DB.prepare("SELECT standard_work_hours FROM hrm_payroll_rules WHERE is_default=1 AND is_active=1 LIMIT 1").first<{standard_work_hours:number}>();
   const dailyHours=Number(rule?.standard_work_hours||8);
   const overtime=Math.max(0,hours-dailyHours);
-  const write=await env.DB.prepare("UPDATE employee_attendance SET check_out=?,work_hours=?,overtime_hours=? WHERE staff_id=? AND date=? AND check_out IS NULL AND check_in IS NOT NULL")
-   .bind(at,Number(hours.toFixed(2)),Number(overtime.toFixed(2)),s.staffId,date).run();
-  changes=Number(write.meta.changes||0);
+  write=env.DB.prepare("UPDATE employee_attendance SET check_out=?,work_hours=?,overtime_hours=? WHERE staff_id=? AND date=? AND check_out IS NULL AND check_in IS NOT NULL")
+   .bind(at,Number(hours.toFixed(2)),Number(overtime.toFixed(2)),s.staffId,date);
  }
- if(changes!==1)return json({success:false,error:"Attendance was already changed. Refresh and retry."},409);
- // Keep device/source evidence separate from the single daily payroll attendance row.
- await env.DB.batch([
-  env.DB.prepare("INSERT INTO hrm_attendance_events(device_id,staff_id,occurred_at,punch_type,source,latitude,longitude,location_accuracy,raw_payload_json,processing_status) VALUES(NULL,?,?,?,?,?,?,?,?,'processed')")
-   .bind(s.staffId,at,punch,"Mobile GPS",lat,lon,accuracy,JSON.stringify({location_id:accepted.site.id,location_name:accepted.site.name,distance_m:Math.round(accepted.distance),gps_age_ms:age})),
-  env.DB.prepare("INSERT INTO hrm_attendance_location_attempts(staff_id,punch_type,occurred_at,gps_timestamp,latitude,longitude,accuracy_meters,location_id,distance_meters,outcome,reason,ip,user_agent) VALUES(?,?,?,?,?,?,?,?,?,'accepted','within_approved_geofence',?,?)")
-   .bind(s.staffId,punch,at,new Date(fixTime).toISOString(),lat,lon,accuracy,accepted.site.id,Number(accepted.distance.toFixed(2)),ip,ua),
-  env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,'hrm','employee_attendance',?,?)")
-   .bind(s.staffId,"hrm.attendance."+punch,String(s.staffId)+":"+date,JSON.stringify({source:"Mobile GPS",location_id:accepted.site.id,location:accepted.site.name,accuracy_m:accuracy,gps_age_ms:age,ip}))
- ]);
+ const eventId="mobile:"+s.staffId+":"+date+":"+punch;
+ // The daily row, source event, accepted GPS audit and action log must commit together.
+ // The unique mobile event key rejects a concurrent replay inside the same transaction.
+ try{
+  const results=await env.DB.batch([
+   write,
+   env.DB.prepare("INSERT INTO hrm_attendance_events(device_id,external_event_id,staff_id,occurred_at,punch_type,source,latitude,longitude,location_accuracy,raw_payload_json,processing_status) VALUES(NULL,?,?,?,?,?,?,?,?,?,'processed')")
+    .bind(eventId,s.staffId,at,punch,"Mobile GPS",lat,lon,accuracy,JSON.stringify({location_id:accepted.site.id,location_name:accepted.site.name,distance_m:Math.round(accepted.distance),gps_age_ms:age})),
+   env.DB.prepare("INSERT INTO hrm_attendance_location_attempts(staff_id,punch_type,occurred_at,gps_timestamp,latitude,longitude,accuracy_meters,location_id,distance_meters,outcome,reason,ip,user_agent) VALUES(?,?,?,?,?,?,?,?,?,'accepted','within_approved_geofence',?,?)")
+    .bind(s.staffId,punch,at,new Date(fixTime).toISOString(),lat,lon,accuracy,accepted.site.id,Number(accepted.distance.toFixed(2)),ip,ua),
+   env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,'hrm','employee_attendance',?,?)")
+    .bind(s.staffId,"hrm.attendance."+punch,String(s.staffId)+":"+date,JSON.stringify({source:"Mobile GPS",location_id:accepted.site.id,location:accepted.site.name,accuracy_m:accuracy,gps_age_ms:age,ip}))
+  ]);
+  if(Number(results[0]?.meta.changes||0)!==1)return json({success:false,error:"Attendance was updated elsewhere. Contact HR for review."},409);
+ }catch{
+  return json({success:false,error:"Attendance could not be saved or duplicate punch detected. Refresh and retry."},409);
+ }
  return json({success:true,message:punch==="check_in"?"Check-in saved.":"Check-out saved.",at,location:accepted.site.name});
 }
