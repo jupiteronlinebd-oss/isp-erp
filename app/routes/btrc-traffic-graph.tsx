@@ -13,7 +13,7 @@ const rate=(value:number)=>(Number(value||0)/1e6).toFixed(2);
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,session=await getStaffSession(env,request);
  if(!session)throw new Response("Authentication required",{status:401});
- if(!hasPermission(session,"btrc.accounting.view"))throw new Response("BTRC accounting view permission required",{status:403});
+ if(!hasPermission(session,"btrc.traffic_graph.view"))throw new Response("BTRC accounting view permission required",{status:403});
  const isAdmin=session.role==="admin"||session.role==="super_admin";
  const url=new URL(request.url);
  const routers=await env.DB.prepare("SELECT r.id,r.name FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name LIMIT 300").bind(isAdmin?1:0,session.staffId).all<Router>();
@@ -40,7 +40,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
    "GROUP BY period ORDER BY period LIMIT 32").bind(routerId,selectedInterface,from,to).all<Sample>();
   samples=(result.results||[]).map(r=>({...r,samples:Number(r.samples),average_rx_bps:Number(r.average_rx_bps),average_tx_bps:Number(r.average_tx_bps),peak_rx_bps:Number(r.peak_rx_bps),peak_tx_bps:Number(r.peak_tx_bps)}));
  }
- const exportAllowed=hasPermission(session,"btrc.accounting.export");
+ const exportAllowed=hasPermission(session,"btrc.traffic_graph.export");
  if(url.searchParams.get("format")==="csv"){
   if(!exportAllowed)throw new Response("BTRC graph export permission required",{status:403});
   if(!routerId||!selectedInterface||!samples.length)throw new Response("No recorded traffic samples to export",{status:404});
