@@ -363,7 +363,7 @@ const [data, setData] = useState<Payload | null>(null);
     :local state "offline"
     :if ($got > 0) do={ :set state "online" }
     :local loss ((3 - $got) * 100 / 3)
-    :local event ("{\"event_id\":\"pg-" . $siteKey . "-" . $eventBase . "\",\"event_type\":\"ping_sample\",\"timestamp\":\"" . $stamp . "\",\"target_key\":\"" . $siteKey . "\",\"target_address\":\"" . $probeAddr . "\",\"source_ip\":\"" . $sourceIp . "\",\"destination_ip\":\"" . $probeAddr . "\",\"wan_interface\":\"" . $wanIf . "\",\"gateway_ip\":\"" . $gateway . "\",\"status\":\"" . $state . "\",\"latency_ms\":" . $latency . ",\"packet_loss\":" . $loss . "}")
+    :local event ("{\"event_id\":\"pg-" . $siteKey . "-" . $eventBase . "\",\"event_type\":\"ping_sample\",\"timestamp\":\"" . $stamp . "\",\"target_key\":\"" . $siteKey . "\",\"target_address\":\"" . $probeAddr . "\",\"configured_address\":\"" . $siteAddress . "\",\"source_ip\":\"" . $sourceIp . "\",\"destination_ip\":\"" . $probeAddr . "\",\"wan_interface\":\"" . $wanIf . "\",\"gateway_ip\":\"" . $gateway . "\",\"status\":\"" . $state . "\",\"latency_ms\":" . $latency . ",\"packet_loss\":" . $loss . "}")
     /tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$event check-certificate=yes output=none
    }
   }
@@ -470,7 +470,7 @@ const [data, setData] = useState<Payload | null>(null);
         <p style={{fontSize:11,color:"#64748b"}}>এই Script Router identity/model, RouterOS version, uptime, CPU/RAM, Google/Facebook/YouTube/WhatsApp/IMO/Cloudflare ICMP probe এবং interface UP/DOWN পাঠায়। RouterOS v7-এ Custom Ping Site একই Script থেকে Pull/Ping করে পাঠানোর কোড আছে; ERP Deploy করলে বর্তমানে চলা Router Script নিজে বদলায় না। Router clock Bangladesh local time (+06:00) ও NTP synchronized রাখুন। Token-সহ Script শুধু trusted RouterOS admin-কে দিন।</p>
         <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:320,overflowY:"auto",padding:10,background:"#0f172a",color:"#e2e8f0",borderRadius:8,fontSize:11}}>{ingestScript}</pre>
         <button onClick={()=>navigator.clipboard.writeText(ingestScript)} style={{padding:"8px 12px",border:"1px solid #cbd5e1",borderRadius:7,background:"#fff",fontWeight:650}}>Copy RouterOS Script</button>
-        <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>প্রথমে Terminal-এ একবার চালিয়ে telemetry যাচাই করুন। সফল হলে প্রতি ৫ মিনিটে Scheduler দিন (System → Scheduler)। Certificate validation বন্ধ করবেন না। Ping ফল ICMP reachability—অ্যাপ/সার্ভিস ১০০% সচল থাকার নিশ্চয়তা নয়।</p>
+        <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>চলমান Router-এর ৩০ সেকেন্ডের Scheduler অপরিবর্তিত রাখুন; দ্বিতীয় Scheduler তৈরি করবেন না। নতুন Site Sync ও Source/Gateway তথ্যের জন্য আগের একক Router Script-টি নিরাপদভাবে Update করে পরীক্ষা করতে হবে—শুধু ERP Deploy করলে Router Script পরিবর্তিত হয় না। Certificate validation বন্ধ করবেন না। Ping ফল ICMP reachability—অ্যাপ/সার্ভিস ১০০% সচল থাকার নিশ্চয়তা নয়।</p>
       </div> : null}
     </section>
 
