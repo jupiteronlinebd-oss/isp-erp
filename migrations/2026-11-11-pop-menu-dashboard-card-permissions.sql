@@ -1,0 +1,28 @@
+-- POP menu/dashboard/card permission catalog. Registration only; no grants to non-admin roles.
+-- Actual dashboard components and data queries must check these keys and staff_branch_scopes.
+INSERT OR IGNORE INTO permissions(permission_key,module,action,description) VALUES
+ ('pop.dashboard.view','pop_dashboard','view','View assigned POP dashboard'),
+ ('pop.dashboard.manager.view','pop_dashboard','manager_view','View POP manager dashboard'),
+ ('pop.dashboard.collector.view','pop_dashboard','collector_view','View POP collector dashboard'),
+ ('pop.dashboard.support.view','pop_dashboard','support_view','View POP support dashboard'),
+ ('pop.dashboard.accounts.view','pop_dashboard','accounts_view','View POP accounts dashboard'),
+ ('pop.menu.clients.view','pop_menu','clients_view','Show assigned POP clients menu'),
+ ('pop.menu.billing.view','pop_menu','billing_view','Show assigned POP billing menu'),
+ ('pop.menu.collection.view','pop_menu','collection_view','Show assigned POP collections menu'),
+ ('pop.menu.accounts.view','pop_menu','accounts_view','Show assigned POP accounts menu'),
+ ('pop.menu.inventory.view','pop_menu','inventory_view','Show assigned POP inventory menu'),
+ ('pop.menu.support.view','pop_menu','support_view','Show assigned POP support menu'),
+ ('pop.menu.staff.view','pop_menu','staff_view','Show assigned POP staff menu'),
+ ('pop.menu.reports.view','pop_menu','reports_view','Show assigned POP reports menu'),
+ ('pop.menu.notices.view','pop_menu','notices_view','Show assigned POP notices menu'),
+ ('pop.menu.settings.view','pop_menu','settings_view','Show POP settings menu'),
+ ('pop.cards.clients.view','pop_cards','clients_view','Show assigned POP total clients card'),
+ ('pop.cards.connection.view','pop_cards','connection_view','Show assigned POP online and offline clients card'),
+ ('pop.cards.collection_today.view','pop_cards','collection_today_view','Show assigned POP today collection card'),
+ ('pop.cards.due.view','pop_cards','due_view','Show assigned POP due card'),
+ ('pop.cards.pending_approvals.view','pop_cards','pending_approvals_view','Show assigned POP pending payment approvals card'),
+ ('pop.cards.balance.view','pop_cards','balance_view','Show assigned POP financial balance card'),
+ ('pop.cards.tickets.view','pop_cards','tickets_view','Show assigned POP support tickets card'),
+ ('pop.cards.stock.view','pop_cards','stock_view','Show assigned POP inventory stock card'),
+ ('pop.cards.collection_chart.view','pop_cards','collection_chart_view','Show assigned POP monthly collection chart'),
+ ('pop.cards.attendance.view','pop_cards','attendance_view','Show assigned POP staff attendance card');
