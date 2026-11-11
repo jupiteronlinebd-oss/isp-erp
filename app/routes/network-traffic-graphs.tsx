@@ -21,7 +21,7 @@ type Payload={success:boolean;error?:string;type:DeviceType;allowed:DeviceType[]
 
 const colors={rx:"#008fbe",tx:"#8a3bd0"};
 const parseStamp=(s:string)=>{const normalized=String(s||"").replace(" ","T");return Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(normalized)?normalized:normalized+"Z");};
-const validPoints=(a:Point[])=>a.filter(p=>Number.isFinite(Number(p.rx_bps))&&Number.isFinite(Number(p.tx_bps))&&Number(p.rx_bps)>=0&&Number(p.tx_bps)>=0&&Number.isFinite(parseStamp(p.source_timestamp))).sort((a,b)=>parseStamp(a.source_timestamp)-parseStamp(b.source_timestamp));
+const validPoints=(a:Point[])=>a.filter(p=>p.rx_bps!==null&&p.tx_bps!==null&&Number.isFinite(Number(p.rx_bps))&&Number.isFinite(Number(p.tx_bps))&&Number(p.rx_bps)>=0&&Number(p.tx_bps)>=0&&Number.isFinite(parseStamp(p.source_timestamp))).sort((a,b)=>parseStamp(a.source_timestamp)-parseStamp(b.source_timestamp));
 const formatTime=(s:string)=>{const ms=parseStamp(s);return Number.isFinite(ms)?new Date(ms).toLocaleString("en-GB",{timeZone:"Asia/Dhaka",hour12:false,day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",second:"2-digit"}):"Unknown"};
 const labelFor:Record<DeviceType,string>={mikrotik:"MikroTik",olt:"OLT",switch:"Switch"};
 const shell:React.CSSProperties={background:"#fff",border:"1px solid #dce5f0",borderRadius:14,padding:16,minWidth:0};
@@ -91,7 +91,7 @@ export default function NetworkTrafficGraphs(){
  const hasDevice=Boolean(selectedDevice);
  const selectedPort=port||manualPort.trim();
  const viewingCurrent=data?.type===type&&data?.selectedDeviceId===Number(deviceId)&&data?.selectedInterface===selectedPort;
- const currentSamples=viewingCurrent?data.samples:[];
+ const currentSamples=viewingCurrent&&data?data.samples:[];
  const measured=data?.type===type&&data?.selectedDeviceId===Number(deviceId)?data.measuredInterfaces:[];
  const measuredSet=new Set(measured.map(m=>m.name));
  const aggregate=measured.find(m=>m.name.toLowerCase()==="aggregate");
