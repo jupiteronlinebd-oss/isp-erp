@@ -31,6 +31,9 @@ jobs:
       - name: Install dependencies
         run: npm install --include=optional
 
+      - name: Test POP audit transaction semantics (isolated SQLite)
+        run: python3 scripts/test-pop-audit-transaction.py
+
       - name: Build application
         run: npm run build
 
