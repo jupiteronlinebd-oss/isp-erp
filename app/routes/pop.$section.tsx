@@ -61,6 +61,17 @@ export async function action({context,params,request}:ActionFunctionArgs){
  const f=await request.formData();const intent=String(f.get("intent")||"create");
  const num=(k:string)=>Number(f.get(k)||0);const str=(k:string,max=500)=>String(f.get(k)||"").trim().slice(0,max);
  const popId=num("pop_id");
+ // Reject writes to missing or unassigned POPs before touching financial registers.
+ if(FINANCIAL_SECTIONS.has(section)){
+  if(!Number.isSafeInteger(popId)||popId<=0)return Response.json({error:"Select a valid POP."},{status:400});
+  const pop=await db.prepare("SELECT id,branch_id FROM pops WHERE id=?").bind(popId).first<{id:number;branch_id:number|null}>();
+  if(!pop)return Response.json({error:"POP not found."},{status:404});
+  if(!pop.branch_id)return Response.json({error:"Assign the POP to a branch before financial entries."},{status:403});
+  if(actor.role!=="admin"&&actor.role!=="super_admin"){
+   const scope=await db.prepare("SELECT id FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id=?) LIMIT 1").bind(actor.staffId,pop.branch_id,popId).first();
+   if(!scope)return Response.json({error:"This POP is outside your assigned branch scope."},{status:403});
+  }
+ }
  if(section==="add"||section==="list"){
   const name=str("name",120),code=str("pop_code",40).toUpperCase(),status=str("status",20),zone=num("zone_id")||null,sub=num("sub_zone_id")||null,box=num("box_id")||null;
   if(intent==="status"){const id=num("id");if(!id||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Invalid POP status"},{status:400});const result=await db.prepare("UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id).run();if(!result.meta?.changes)return Response.json({error:"POP not found"},{status:404});await audit("pop.status","pop",String(id),{status});return Response.redirect(new URL("/pop/list",request.url),303);}
