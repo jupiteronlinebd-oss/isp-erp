@@ -23,9 +23,9 @@ export function CustomerStatusToggle({ id, status, allowed }: { id: number; stat
     } finally { setBusy(false); }
   };
   return <span style={{display:"inline-flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
-    <button type="button" disabled={busy} onClick={() => void toggle()} aria-label={active ? "Disable client" : "Enable client"}
+    <button type="button" disabled={busy} onClick={() => void toggle()} aria-label={active ? "Set customer profile inactive (stops future invoices)" : "Set customer profile active (resumes future billing)"}
       style={{border:"1px solid",borderColor:active?"#16a34a":"#dc2626",borderRadius:20,padding:"7px 12px",fontWeight:700,cursor:busy?"wait":"pointer",background:active?"#dcfce7":"#fee2e2",color:active?"#166534":"#991b1b"}}>
-      {busy ? "Saving…" : active ? "● ON" : "● OFF"}
+      {busy ? "Saving…" : active ? "Customer: Active" : "Customer: Inactive"}
     </button>
     {message && <small role="alert" style={{color:"#b91c1c"}}>{message}</small>}
   </span>;
