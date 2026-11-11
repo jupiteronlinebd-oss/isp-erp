@@ -858,6 +858,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/backup-preflight") return "backup.view";
   if (path === "/" || path === "/api/dashboard") return "dashboard.view";
   if (path === "/reports/btrc-dis") return "btrc.dis.view";
+  if (path === "/reports/btrc-traffic-graph") return "btrc.accounting.view";
   if (path === "/network/accounting" || path === "/api/network-accounting") return "btrc.accounting.view";
   if (path === "/btrc/settings" || path === "/api/btrc-accounting-settings") return "btrc.accounting.manage";
   if (path === "/staff-permissions") return "roles.manage";
@@ -975,7 +976,7 @@ export default {
     const publicNetworkIngest = path.match(/^\/api\/network-ingest\/(\d+)$/);
     const publicPingTargetPull = path.match(/^\/api\/network-ingest\/(\d+)\/ping-targets$/);
     const publicNetworkAccountingIngest = path.match(/^\/api\/network-accounting-ingest\/(\d+)$/);
-    const isClientOnlyPath = path === "/client" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location";
+    const isClientOnlyPath = path === "/client" || path === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location";
 
     if (publicPingTargetPull) return securityHeaders(await handleRouterPingTargetPull(request,env,Number(publicPingTargetPull[1])));
 
