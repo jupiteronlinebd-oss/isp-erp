@@ -256,11 +256,14 @@ const [data, setData] = useState<Payload | null>(null);
       ':local immediate ""',
       ':local wanIf ""',
       ':local sourceIp ""',
+      // WAN lookup failures must not interrupt the previously working built-in pings.
+      ':do {',
       ':local routeRows [/ip route print as-value where dst-address="0.0.0.0/0" active=yes]',
       ':foreach routeRow in=$routeRows do={ :local candidateImmediate ($routeRow->"immediate-gw"); :local candidateGateway ($routeRow->"gateway"); :if ($gateway = "" && $candidateImmediate != "" && $candidateGateway != "") do={ :set routeId ($routeRow->".id"); :set immediate $candidateImmediate; :set gateway $candidateGateway; :local pct [:find $candidateImmediate "%"]; :if ([:typeof $pct] != "nil") do={ :set gateway [:pick $candidateImmediate 0 $pct]; :set wanIf [:pick $candidateImmediate ($pct + 1) [:len $candidateImmediate]] } } }',
       ':if ($wanIf = "" && $routeId != "") do={ :local gwStatus ""; :do { :set gwStatus [/ip route get $routeId gateway-status] } on-error={}; :local viaPos [:find $gwStatus "via "]; :if ([:typeof $viaPos] != "nil") do={ :set wanIf [:pick $gwStatus ($viaPos + 4) [:len $gwStatus]] } }',
       ':if ($routeId != "") do={ :local preferred ""; :do { :set preferred [/ip route get $routeId pref-src] } on-error={}; :if ($preferred != "" && $preferred != "0.0.0.0") do={ :set sourceIp $preferred } }',
-      ':if ($sourceIp = "" && $wanIf != "") do={ :local wanAddresses [/ip address print as-value where interface=$wanIf]; :foreach addressRow in=$wanAddresses do={ :if ($sourceIp = "") do={ :local rawAddress ($addressRow->"address"); :local slash [:find $rawAddress "/"]; :if ([:typeof $slash] != "nil") do={ :set sourceIp [:pick $rawAddress 0 $slash] } else={ :set sourceIp $rawAddress } } } }'
+      ':if ($sourceIp = "" && $wanIf != "") do={ :local wanAddresses [/ip address print as-value where interface=$wanIf]; :foreach addressRow in=$wanAddresses do={ :if ($sourceIp = "") do={ :local rawAddress ($addressRow->"address"); :local slash [:find $rawAddress "/"]; :if ([:typeof $slash] != "nil") do={ :set sourceIp [:pick $rawAddress 0 $slash] } else={ :set sourceIp $rawAddress } } } }',
+      '} on-error={ :set gateway ""; :set wanIf ""; :set sourceIp ""; :log warning "JupiterBD: WAN route lookup failed; ping continues" }'
     );
     // Resolve service hostnames on the MikroTik itself. Fixed anycast/CDN IPs
     // can route to a distant or non-ICMP-responsive edge; DNS resolution keeps
@@ -279,7 +282,7 @@ const [data, setData] = useState<Payload | null>(null);
         `:local addr${n} "${target.address}"`,
         ...(target.resolve ? [`:do { :set addr${n} [:resolve "${target.address}"] } on-error={ :set addr${n} "" }`] : []),
         `:local pingResult${n} [:toarray ""]`,
-        `:if ($addr${n} != "") do={ :if ($sourceIp != "") do={ :set pingResult${n} [/ping address=$addr${n} count=3 as-value src-address=$sourceIp] } else={ :set pingResult${n} [/ping address=$addr${n} count=3 as-value] } }`,
+        `:if ($addr${n} != "") do={ :do { :if ($sourceIp != "") do={ :set pingResult${n} [/ping address=$addr${n} count=3 as-value src-address=$sourceIp] } else={ :set pingResult${n} [/ping address=$addr${n} count=3 as-value] } } on-error={ :set sourceIp ""; :do { :set pingResult${n} [/ping address=$addr${n} count=3 as-value] } on-error={ :set addr${n} ""; :log warning "JupiterBD: ${target.key} ping failed" } } }`,
         `:local received${n} 0`,
         `:local totalNs${n} 0`,
         `:foreach reply${n} in=$pingResult${n} do={ :if ([:typeof ($reply${n}->"time")] != "nothing") do={ :set received${n} ($received${n} + 1); :set totalNs${n} ($totalNs${n} + [:tonsec ($reply${n}->"time")]) } }`,
@@ -288,8 +291,11 @@ const [data, setData] = useState<Payload | null>(null);
         `:local state${n} "offline"`,
         `:if ($received${n} > 0) do={ :set state${n} "online" }`,
         `:local loss${n} ((3 - $received${n}) * 100 / 3)`,
+        // Unresolved hostnames must not be reported as 100% packet loss.
+        `:if ($addr${n} != "") do={`,
         `:local pg${n} ("{\\\"event_id\\\":\\\"pg-${target.key}-" . $eventBase . "\\\",\\\"event_type\\\":\\\"ping_sample\\\",\\\"timestamp\\\":\\\"" . $stamp . "\\\",\\\"target_key\\\":\\\"${target.key}\\\",\\\"target_address\\\":\\\"" . $addr${n} . "\\\",\\\"source_ip\\\":\\\"" . $sourceIp . "\\\",\\\"destination_ip\\\":\\\"" . $addr${n} . "\\\",\\\"wan_interface\\\":\\\"" . $wanIf . "\\\",\\\"gateway_ip\\\":\\\"" . $gateway . "\\\",\\\"status\\\":\\\"" . $state${n} . "\\\",\\\"latency_ms\\\":" . $latency${n} . ",\\\"packet_loss\\\":" . $loss${n} . "}")`,
         `/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$pg${n} check-certificate=yes output=none`
+        `}`,
       );
     });
     lines.push(
@@ -301,7 +307,8 @@ const [data, setData] = useState<Payload | null>(null);
       '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$wanEvent check-certificate=yes output=none',
       '}',
       ':local gwResult [:toarray ""]',
-      ':if ($gateway != "") do={ :if ($sourceIp != "") do={ :set gwResult [/ping address=$gateway count=3 as-value src-address=$sourceIp] } else={ :set gwResult [/ping address=$gateway count=3 as-value] } }',
+      ':local gwProbeOk true',
+      ':if ($gateway != "") do={ :do { :if ($sourceIp != "") do={ :set gwResult [/ping address=$gateway count=3 as-value src-address=$sourceIp] } else={ :set gwResult [/ping address=$gateway count=3 as-value] } } on-error={ :set sourceIp ""; :do { :set gwResult [/ping address=$gateway count=3 as-value] } on-error={ :set gwProbeOk false; :log warning "JupiterBD: gateway ping failed" } } } else={ :set gwProbeOk false }',
       ':local gwReceived 0',
       ':local gwTotalNs 0',
       ':foreach gwReply in=$gwResult do={ :if ([:typeof ($gwReply->"time")] != "nothing") do={ :set gwReceived ($gwReceived + 1); :set gwTotalNs ($gwTotalNs + [:tonsec ($gwReply->"time")]) } }',
@@ -312,10 +319,13 @@ const [data, setData] = useState<Payload | null>(null);
       ':local gwPingState "offline"',
       ':if ($gwReceived > 0) do={ :set gwPingState "online" }',
       ':local gwLoss ((3 - $gwReceived) * 100 / 3)',
+      // Never invent a gateway outage if no active gateway was identified or the probe failed.
+      ':if ($gwProbeOk) do={',
       ':local gwPing ("{\\\"event_id\\\":\\\"pg-gateway-" . $eventBase . "\\\",\\\"event_type\\\":\\\"ping_sample\\\",\\\"timestamp\\\":\\\"" . $stamp . "\\\",\\\"target_key\\\":\\\"gateway\\\",\\\"target_address\\\":\\\"" . $gateway . "\\\",\\\"source_ip\\\":\\\"" . $sourceIp . "\\\",\\\"destination_ip\\\":\\\"" . $gateway . "\\\",\\\"wan_interface\\\":\\\"" . $wanIf . "\\\",\\\"gateway_ip\\\":\\\"" . $gateway . "\\\",\\\"status\\\":\\\"" . $gwPingState . "\\\",\\\"latency_ms\\\":" . $gwLatency . ",\\\"packet_loss\\\":" . $gwLoss . "}")',
       '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$gwPing check-certificate=yes output=none',
       ':local gwEvent ("{\\"event_id\\":\\"gw-" . $eventBase . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"default-gateway\\",\\"link_type\\":\\"gateway\\",\\"status\\":\\"" . $gwState . "\\"}")',
-      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$gwEvent check-certificate=yes output=none'
+      '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$gwEvent check-certificate=yes output=none',
+      '}'
     );
     lines.push(
       ':local ifIndex 0',
