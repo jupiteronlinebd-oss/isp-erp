@@ -13,18 +13,19 @@ const rate=(value:number)=>(Number(value||0)/1e6).toFixed(2);
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,session=await getStaffSession(env,request);
  if(!session)throw new Response("Authentication required",{status:401});
- if(!hasPermission(session,"btrc.traffic_graph.view"))throw new Response("BTRC accounting view permission required",{status:403});
+ if(!hasPermission(session,"btrc.traffic_graph.view"))throw new Response("BTRC traffic graph view permission required",{status:403});
  const isAdmin=session.role==="admin"||session.role==="super_admin";
  const url=new URL(request.url);
- const routers=await env.DB.prepare("SELECT r.id,r.name FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name LIMIT 300").bind(isAdmin?1:0,session.staffId).all<Router>();
+ const routers=await env.DB.prepare("SELECT DISTINCT r.id,r.name FROM network_ingest_routers r JOIN network_graph_definitions g ON g.device_type='mikrotik' AND g.device_id=r.id AND g.enabled=1 JOIN network_graph_btrc_shares share ON share.graph_id=g.id LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name LIMIT 300").bind(isAdmin?1:0,session.staffId).all<Router>();
  const allRouters=routers.results||[];
  const requested=url.searchParams.get("router_id");
  const routerId=requested?Number(requested):Number(allRouters[0]?.id||0);
  if(requested&&(!Number.isSafeInteger(routerId)||routerId<=0))throw new Response("Invalid router",{status:400});
  if(routerId&&!allRouters.some(r=>Number(r.id)===routerId))throw new Response("Router not available to your assigned branch/POP",{status:403});
- const interfaces=routerId?(await env.DB.prepare("SELECT DISTINCT interface_name AS name FROM network_traffic_samples WHERE router_id=? ORDER BY name LIMIT 300").bind(routerId).all<{name:string}>()).results||[]:[];
+ const interfaces=routerId?(await env.DB.prepare("SELECT g.interface_name AS name FROM network_graph_definitions g JOIN network_graph_btrc_shares share ON share.graph_id=g.id WHERE g.device_type='mikrotik' AND g.device_id=? AND g.enabled=1 ORDER BY g.interface_name LIMIT 300").bind(routerId).all<{name:string}>()).results||[]:[];
  const requestedInterface=url.searchParams.get("interface")||"";
- const selectedInterface=interfaces.some(p=>p.name===requestedInterface)?requestedInterface:(interfaces.some(p=>p.name==="aggregate")?"aggregate":interfaces[0]?.name||"");
+ if(requestedInterface&&!interfaces.some(p=>p.name===requestedInterface))throw new Response("This interface graph was not approved for BTRC access",{status:403});
+ const selectedInterface=requestedInterface||interfaces[0]?.name||"";
  const dateNow=new Date(Date.now()+6*3600000).toISOString().slice(0,10);
  const sevenDaysAgo=new Date(Date.now()-6*24*3600000+6*3600000).toISOString().slice(0,10);
  const from=url.searchParams.get("from")||sevenDaysAgo,to=url.searchParams.get("to")||dateNow;
@@ -71,15 +72,15 @@ export default function BtrcTrafficGraph(){
  const d=useLoaderData<typeof loader>();
  const exportParams=new URLSearchParams({router_id:String(d.routerId),interface:d.selectedInterface,from:d.from,to:d.to,format:"csv"});
  return <main style={{maxWidth:1300,margin:"auto",padding:"20px 14px",display:"grid",gap:14,color:"#173047"}}>
-  <header><small>JupiterBD ERP / BTRC & Compliance</small><h1 style={{fontSize:24,margin:"7px 0"}}>BTRC Network Traffic Graph</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>Read-only observed bandwidth history; separate from the prescribed monthly DIS subscriber reporting format</p></header>
+  <header><small>JupiterBD ERP / BTRC & Compliance</small><h1 style={{fontSize:24,margin:"7px 0"}}>BTRC Network Traffic Graph</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>Only explicitly approved interface graphs · Read-only measured bandwidth evidence · Monthly DIS remains separate</p></header>
   <section style={panel}><form method="get" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10,alignItems:"end"}}>
-   <label style={{fontSize:12,fontWeight:700}}>Router<select name="router_id" defaultValue={String(d.routerId||"")} style={{...input,width:"100%"}}>{d.routers.length?d.routers.map(r=><option key={r.id} value={r.id}>{r.name}</option>):<option value="">No accessible routers</option>}</select></label>
-   <label style={{fontSize:12,fontWeight:700}}>Interface<select name="interface" defaultValue={d.selectedInterface} style={{...input,width:"100%"}}>{d.interfaces.length?d.interfaces.map(p=><option key={p.name} value={p.name}>{p.name}</option>):<option value="">No sample interfaces</option>}</select></label>
+   <label style={{fontSize:12,fontWeight:700}}>Router<select name="router_id" defaultValue={String(d.routerId||"")} onChange={e=>{const field=e.currentTarget.form?.elements.namedItem("interface");if(field&&"value" in field)(field as HTMLSelectElement).value="";}} style={{...input,width:"100%"}}>{d.routers.length?d.routers.map(r=><option key={r.id} value={r.id}>{r.name}</option>):<option value="">No accessible routers</option>}</select></label>
+   <label style={{fontSize:12,fontWeight:700}}>Interface<select name="interface" defaultValue={d.selectedInterface} style={{...input,width:"100%"}}>{d.interfaces.length?d.interfaces.map(p=><option key={p.name} value={p.name}>{p.name}</option>):<option value="">No shared interface graphs</option>}</select></label>
    <label style={{fontSize:12,fontWeight:700}}>From<input name="from" type="date" defaultValue={d.from} style={{...input,width:"100%"}}/></label>
    <label style={{fontSize:12,fontWeight:700}}>To<input name="to" type="date" defaultValue={d.to} style={{...input,width:"100%"}}/></label>
    <button style={{...input,background:"#174761",color:"#fff",cursor:"pointer",fontWeight:700}}>Show Recorded Traffic</button>
   </form>
-  <p style={{fontSize:11,color:"#64748b",marginBottom:0}}>Max 31-day query window. Access limited to assigned Branch/POP. Export requires the separate BTRC accounting export permission and creates an audit entry.</p></section>
+  <p style={{fontSize:11,color:"#64748b",marginBottom:0}}>Max 31-day query window. Only Admin-approved shared interface graphs appear here. Branch/POP access is enforced; exports require separate permission and create audit entries.</p></section>
   <section style={panel}><div style={{display:"flex",gap:12,justifyContent:"space-between",flexWrap:"wrap",alignItems:"center"}}><h2 style={{fontSize:17,margin:0}}>Daily Throughput Evidence</h2>{d.exportAllowed&&d.samples.length>0?<a style={{...input,fontWeight:700,color:"#0369a1"}} href={"/reports/btrc-traffic-graph?"+exportParams}>Export Evidence CSV</a>:null}</div><p style={{fontSize:12,color:"#64748b"}}>{d.samples.reduce((sum,r)=>sum+r.samples,0).toLocaleString()} actual sampled records · {d.samples.length} days with samples</p><BtrcTrafficChart rows={d.samples}/></section>
   <section style={panel}><h2 style={{fontSize:17,marginTop:0}}>Daily Evidence Table</h2>{d.samples.length?<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:660}}><thead><tr>{["Date (BDT)","Samples","Avg RX Mbps","Avg TX Mbps","Peak RX Mbps","Peak TX Mbps"].map(x=><th key={x} style={{padding:8,textAlign:"left",background:"#f1f5f9"}}>{x}</th>)}</tr></thead><tbody>{d.samples.map(r=><tr key={r.period}>{[r.period,r.samples,rate(r.average_rx_bps),rate(r.average_tx_bps),rate(r.peak_rx_bps),rate(r.peak_tx_bps)].map((x,i)=><td key={i} style={{padding:8,borderBottom:"1px solid #edf2f7"}}>{x}</td>)}</tr>)}</tbody></table></div>:<p style={{color:"#64748b",fontSize:12}}>No recorded rows.</p>}</section>
   <footer style={{fontSize:12,color:"#64748b"}}>Scope: observed router-interface traffic samples only. A daily average or peak is not a complete utilisation or customer consumption total. Missing samples are not zero usage. The BTRC Monthly DIS Report remains the separate regulatory submission source; verify the regulator's latest prescribed format before submission.</footer>
