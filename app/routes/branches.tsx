@@ -42,7 +42,9 @@ export async function action({context,request}:ActionFunctionArgs){
    if(!existing)return Response.json({error:"Branch not found."},{status:404});
    if(existing.status!==status)await env.DB.batch([
     env.DB.prepare("UPDATE branches SET status=?,updated_at=datetime('now') WHERE id=? AND status=?").bind(status,id,existing.status),
-    audit("branch.status.update","branch",String(id),{previous_status:existing.status,status})
+    // D1 batch runs statements in one transaction/connection; changes() is the UPDATE row count.
+    // Do not record an audit event when a concurrent writer already changed the status.
+    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,?,?,?,? WHERE changes() > 0").bind(actor.staffId,"branch.status.update","branches","branch",String(id),JSON.stringify({previous_status:existing.status,status}))
    ]);
   }else if(intent==="pop-assign"){
    const pop=n("pop_id"),branch=n("branch_id");
