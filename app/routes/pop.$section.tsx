@@ -16,7 +16,7 @@ async function requirePopAccess(env: AuthEnv, request: Request, section: string,
  const required = write && section === "list" ? "branches.manage" : popSectionPermissions[section];
  if (!required) throw new Response("Not found", { status: 404 });
  const allowed = session.role === "admin" || session.role === "super_admin"
-  || hasPermission(session, "branches.manage") || hasPermission(session, required);
+  || (["dashboard","package","add","list"].includes(section) && hasPermission(session, "branches.manage")) || hasPermission(session, required);
  if (!allowed) throw new Response("POP section permission required", { status: 403 });
  return session;
 }
