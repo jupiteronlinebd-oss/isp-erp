@@ -68,6 +68,17 @@ export default function PacketLossReport(){
   if(!existing||toReceiptMs(sample.received_at)>toReceiptMs(existing.received_at))recentByRouter.set(routerId,sample);
  }
  const latestRouterSamples=Array.from(recentByRouter.values()).sort((a,b)=>String(a.router_name||"").localeCompare(String(b.router_name||"")));
+ // Coverage of latest built-in samples, including successful 0%-loss pings.
+ const recentPingSamples=liveSamples.filter((sample:any)=>{
+  const received=toReceiptMs(sample.received_at);
+  return Number.isFinite(received)&&received<=Date.now()&&Date.now()-received<=180000;
+ });
+ const recentPingCoverage={
+  records:recentPingSamples.length,
+  source_ips:recentPingSamples.filter((sample:any)=>Boolean(String(sample.source_ip||"").trim())).length,
+  gateway_ips:recentPingSamples.filter((sample:any)=>Boolean(String(sample.gateway_ip||"").trim())).length,
+  wan_interfaces:recentPingSamples.filter((sample:any)=>Boolean(String(sample.wan_interface||"").trim())).length
+ };
  const pingMetadataState=(sample:any)=>{
   const receiptMs=toReceiptMs(sample.received_at);
   const fresh=Number.isFinite(receiptMs)&&receiptMs<=Date.now()&&Date.now()-receiptMs<=180000;
@@ -159,6 +170,12 @@ export default function PacketLossReport(){
     })}</tbody>
    </table>
   </div>:liveLoaded&&!liveError?<p style={{fontSize:12,color:"#a16207"}}>No built-in router ping samples found. This does not prove the RouterOS script was updated.</p>:null}
+  <h3 style={{fontSize:14,margin:"14px 0 6px"}}>Recent Ping Metadata Coverage (including 0% loss)</h3>
+  <p style={{fontSize:12,color:"#64748b",margin:"0 0 8px"}}>Most recent saved built-in target samples received in the past 3 minutes. Successful 0%-loss pings are included here, unlike the loss-only history below.</p>
+  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8}}>
+   {([["Source IP",recentPingCoverage.source_ips],["Gateway IP",recentPingCoverage.gateway_ips],["WAN Interface",recentPingCoverage.wan_interfaces]] as const).map(([label,count])=><div key={label} style={{padding:10,border:"1px solid #dce4ef",borderRadius:9,background:"#f8fafc"}}><strong style={{fontSize:12}}>{label}</strong><div style={{fontSize:18,fontWeight:800}}>{count} <span style={{color:"#64748b",fontSize:12}}>/ {recentPingCoverage.records} recent samples</span></div></div>)}
+  </div>
+  {!recentPingCoverage.records&&liveLoaded?<p style={{fontSize:12,color:"#a16207",marginTop:8}}>No new built-in samples received in the last 3 minutes; past loss history is not live evidence.</p>:null}
   <p style={{fontSize:11,color:"#64748b",margin:"10px 0 0"}}><strong>LEGACY PAYLOAD</strong> means the stored sender JSON has none of the metadata keys (likely old RouterOS Script). <strong>FIELDS EMPTY</strong> means metadata keys exist but the values are missing (check active route and WAN IP discovery). <strong>STALE</strong> means no recent matching built-in ping was received. Never rotate a working token or create another scheduler just to refresh this display. Historic loss records remain unchanged.</p>
  </section>
  {error?<p role="alert" style={{color:"#b91c1c"}}>{error}</p>:<><h2 style={{fontSize:18,marginTop:20}}>When is packet loss highest?</h2>
@@ -183,7 +200,8 @@ export default function PacketLossReport(){
    <p style={{fontSize:11,color:"#64748b",margin:"10px 0 0"}}>Each bar shows mean packet-loss percentage across the samples captured in that hour. No sample = “—”; it is not treated as 0%.</p>
   </div>
  </>:<p style={{padding:14,border:"1px solid #dce4ef",borderRadius:9,background:"#fff",color:"#64748b"}}>No ping samples are recorded for this site and time range yet. Hourly statistics will appear after the router reports data.</p>}
- <h2 style={{fontSize:18}}>Recorded Network Metadata</h2>
+ <h2 style={{fontSize:18}}>Historical Loss-Only Metadata</h2>
+ <p style={{fontSize:12,color:"#64748b",marginTop:0}}>Only records with packet loss of at least 1% are counted here. A new successful 0%-loss Gateway ping will not increase these historical counts. See the recent all-ping coverage above.</p>
  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(165px,1fr))",gap:10,marginBottom:20}}>
   {([["Source IP",metadata.source_ips],["Gateway IP",metadata.gateway_ips],["WAN Interface",metadata.wan_interfaces]] as const).map(([label,count])=><section key={label} style={{border:"1px solid #dce4ef",borderRadius:10,padding:12,background:"#fff"}}><strong style={{fontSize:13}}>{label}</strong><div style={{fontSize:19,fontWeight:800,marginTop:4}}>{count} <span style={{fontSize:12,color:"#64748b"}}>/ {metadata.records} loss records</span></div></section>)}
  </div>
