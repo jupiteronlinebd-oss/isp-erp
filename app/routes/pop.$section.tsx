@@ -79,7 +79,13 @@ export async function action({context,params,request}:ActionFunctionArgs){
   if(!name||!code||!/^[-A-Z0-9_]{2,40}$/.test(code))return Response.json({error:"Enter a POP name and valid unique code."},{status:400});
   if(box){const r=await db.prepare("SELECT b.id FROM config_options b JOIN config_options s ON s.id=b.parent_id WHERE b.id=? AND b.category='box' AND s.id=? AND s.category='sub-zone' AND s.parent_id=?").bind(box,sub,zone).first();if(!r)return Response.json({error:"Selected Zone, Sub Zone and Box hierarchy does not match."},{status:400});}
   else if(sub){const r=await db.prepare("SELECT id FROM config_options WHERE id=? AND category='sub-zone' AND parent_id=?").bind(sub,zone).first();if(!r)return Response.json({error:"Selected Sub Zone does not belong to this Zone."},{status:400});}
-  try{await db.prepare("INSERT INTO pops(pop_code,name,address,zone_id,sub_zone_id,box_id,contact_person,phone,status,notes) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(code,name,str("address",300)||null,zone,sub,box,str("contact_person",120)||null,str("phone",30)||null,["active","inactive","maintenance"].includes(status)?status:"active",str("notes",1000)||null).run();}catch{return Response.json({error:"Could not save POP. POP code must be unique."},{status:409});}
+  const popStatus=["active","inactive","maintenance"].includes(status)?status:"active";
+  try{
+   await db.batch([
+    db.prepare("INSERT INTO pops(pop_code,name,address,zone_id,sub_zone_id,box_id,contact_person,phone,status,notes) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(code,name,str("address",300)||null,zone,sub,box,str("contact_person",120)||null,str("phone",30)||null,popStatus,str("notes",1000)||null),
+    db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(actor.staffId,"pop.create","branches","pop",code,JSON.stringify({pop_code:code,name,zone_id:zone,sub_zone_id:sub,box_id:box,status:popStatus}))
+   ]);
+  }catch{return Response.json({error:"Could not save POP. POP code must be unique and audit must succeed."},{status:409});}
   return Response.redirect(new URL("/pop/list",request.url),303);
  }
  if(section==="tariff-config"){
