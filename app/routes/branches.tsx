@@ -56,8 +56,12 @@ export async function action({context,request}:ActionFunctionArgs){
    const staff=n("staff_id"),branch=n("branch_id"),pop=n("pop_id")||null;
    if(!staff||!branch||!await env.DB.prepare("SELECT id FROM staff WHERE id=? AND is_active=1").bind(staff).first()||!await env.DB.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branch).first())return Response.json({error:"Select an active staff member and branch."},{status:400});
    if(pop&&!await env.DB.prepare("SELECT id FROM pops WHERE id=? AND branch_id=?").bind(pop,branch).first())return Response.json({error:"Selected POP does not belong to this branch."},{status:400});
-   const result=await env.DB.prepare("INSERT OR IGNORE INTO staff_branch_scopes(staff_id,branch_id,pop_id,assigned_by) VALUES(?,?,?,?)").bind(staff,branch,pop,actor.staffId).run();
-   if(result.meta?.changes)await audit("staff.branch.scope.assign","staff_scope",String(result.meta?.last_row_id||""),{staff_id:staff,branch_id:branch,pop_id:pop}).run();
+   // Keep the permission grant and its audit event in one D1 transaction.
+   // changes() reflects the immediately preceding INSERT OR IGNORE.
+   await env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO staff_branch_scopes(staff_id,branch_id,pop_id,assigned_by) VALUES(?,?,?,?)").bind(staff,branch,pop,actor.staffId),
+    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,?,?,CAST(last_insert_rowid() AS TEXT),? WHERE changes() > 0").bind(actor.staffId,"staff.branch.scope.assign","branches","staff_scope",JSON.stringify({staff_id:staff,branch_id:branch,pop_id:pop}))
+   ]);
   }else if(intent==="scope-remove"){
    const id=n("scope_id");if(!id)return Response.json({error:"Invalid scope."},{status:400});
    const scope=await env.DB.prepare("SELECT staff_id,branch_id,pop_id FROM staff_branch_scopes WHERE id=?").bind(id).first<any>();
