@@ -48,11 +48,11 @@ async function measuredInterfaces(db:D1Database,type:DeviceType,id:number):Promi
 async function samples(db:D1Database,type:DeviceType,id:number,port:string,range:string){
  const period=range==="hour"?"-1 hours":range==="six"?"-6 hours":"-24 hours";
  if(type==="mikrotik"){
-  const result=await db.prepare("SELECT id,rx_bps,tx_bps,source_timestamp,received_at FROM network_traffic_samples WHERE router_id=? AND interface_name=? AND julianday(source_timestamp)>=julianday('now',?) ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 720").bind(id,port,period).all();
+  const result=await db.prepare("SELECT id,rx_bps,tx_bps,source_timestamp,received_at FROM network_traffic_samples WHERE router_id=? AND interface_name=? AND julianday(source_timestamp)>=julianday('now',?) ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 3000").bind(id,port,period).all();
   return result.results.reverse();
  }
  if(type==="olt"){
-  const result=await db.prepare("SELECT id,rx_bps,tx_bps,source_timestamp,received_at FROM olt_connector_samples WHERE device_id=? AND item_key=? AND sample_type IN ('pon','interface') AND rx_bps IS NOT NULL AND tx_bps IS NOT NULL AND julianday(source_timestamp)>=julianday('now',?) ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 720").bind(id,port,period).all();
+  const result=await db.prepare("SELECT id,rx_bps,tx_bps,source_timestamp,received_at FROM olt_connector_samples WHERE device_id=? AND item_key=? AND sample_type IN ('pon','interface') AND rx_bps IS NOT NULL AND tx_bps IS NOT NULL AND julianday(source_timestamp)>=julianday('now',?) ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 3000").bind(id,port,period).all();
   return result.results.reverse();
  }
  // No switch throughput collector exists in this ERP. Never fabricate RX/TX.
