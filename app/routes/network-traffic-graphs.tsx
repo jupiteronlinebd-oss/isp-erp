@@ -17,8 +17,8 @@ type Folder={id:number;device_type:DeviceType;name:string};
 type Favorite={id:number;folder_id:number;device_type:DeviceType;device_id:number;interface_name:string};
 type FolderChart={favorite:Favorite;device_name:string;samples:Point[]};
 type MeasuredInterface={name:string;last_source_timestamp:string;sample_count:number};
-type ConfiguredGraph={id:number;device_type:DeviceType;device_id:number;interface_name:string;graph_title:string;enabled:number;created_by:number;created_at:string};
-type Payload={success:boolean;error?:string;type:DeviceType;allowed:DeviceType[];selectedDeviceId:number|null;selectedInterface:string;devices:Device[];interfaces:string[];measuredInterfaces:MeasuredInterface[];configuredGraphs:ConfiguredGraph[];samples:Point[];folders:Folder[];favorites:Favorite[];charts?:FolderChart[];collector:string;note:string;canExport?:boolean;canManageFolders?:boolean;canConfigure?:boolean};
+type ConfiguredGraph={id:number;device_type:DeviceType;device_id:number;interface_name:string;graph_title:string;enabled:number;created_by:number;created_at:string;btrc_shared:number};
+type Payload={success:boolean;error?:string;type:DeviceType;allowed:DeviceType[];selectedDeviceId:number|null;selectedInterface:string;devices:Device[];interfaces:string[];measuredInterfaces:MeasuredInterface[];configuredGraphs:ConfiguredGraph[];samples:Point[];folders:Folder[];favorites:Favorite[];charts?:FolderChart[];collector:string;note:string;canExport?:boolean;canManageFolders?:boolean;canConfigure?:boolean;canShare?:boolean};
 
 const colors={rx:"#008fbe",tx:"#8a3bd0"};
 const parseStamp=(s:string)=>{const normalized=String(s||"").replace(" ","T");return Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(normalized)?normalized:normalized+"Z");};
@@ -57,7 +57,7 @@ export default function NetworkTrafficGraphs(){
  const {t}=useUiLanguage();
  const {defaultType}=useLoaderData<typeof loader>();
  const [type,setType]=useState<DeviceType>(defaultType),[deviceId,setDeviceId]=useState(""),[port,setPort]=useState(""),[range,setRange]=useState("day"),[unit,setUnit]=useState<"Mbps"|"Gbps">("Mbps"),[folderId,setFolderId]=useState(""),[folderName,setFolderName]=useState(""),[manualPort,setManualPort]=useState("");
- const [data,setData]=useState<Payload|null>(null),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState(""),[updated,setUpdated]=useState(""),[reload,setReload]=useState(0),[selectedForCreate,setSelectedForCreate]=useState<string[]>([]),[filterInterfaces,setFilterInterfaces]=useState("");
+ const [data,setData]=useState<Payload|null>(null),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState(""),[updated,setUpdated]=useState(""),[reload,setReload]=useState(0),[selectedForCreate,setSelectedForCreate]=useState<string[]>([]),[filterInterfaces,setFilterInterfaces]=useState(""),[shareCustomerCode,setShareCustomerCode]=useState(""),[shareClientEnabled,setShareClientEnabled]=useState(true),[shareStatus,setShareStatus]=useState("");
  useEffect(()=>{let active=true;
   async function load(){try{
     const p=new URLSearchParams({type,range});
@@ -87,8 +87,9 @@ export default function NetworkTrafficGraphs(){
  const aggregate=measured.find(m=>m.name.toLowerCase()==="aggregate");
  const changeType=(next:DeviceType)=>{setType(next);setDeviceId("");setPort("");setManualPort("");setFolderId("");setError("");setSelectedForCreate([]);setFilterInterfaces("");};
  const save=async(operation:string,fields:Record<string,unknown>={})=>{
+  setShareStatus("");
   setBusy(true);setError("");
-  try{const r=await fetch("/api/network-traffic-graphs",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation,type,...fields})});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Could not save");setReload(x=>x+1);return true;}catch(e){setError(e instanceof Error?e.message:"Could not save");return false;}finally{setBusy(false);}
+  try{const r=await fetch("/api/network-traffic-graphs",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation,type,...fields})});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Could not save");setShareStatus(j.message||"Saved successfully");setReload(x=>x+1);return true;}catch(e){setError(e instanceof Error?e.message:"Could not save");return false;}finally{setBusy(false);}
  };
  const addFolder=async()=>{if(!folderName.trim())return;const ok=await save("create_folder",{name:folderName.trim()});if(ok)setFolderName("");};
  const renameFolder=async()=>{if(!selectedFolder)return;const next=window.prompt("Folder name",selectedFolder.name);if(next&&next.trim()&&next.trim()!==selectedFolder.name)await save("rename_folder",{folder_id:selectedFolder.id,name:next.trim()});};
@@ -148,10 +149,21 @@ export default function NetworkTrafficGraphs(){
      <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
       {Number(graph.enabled)===1?<button style={buttonStyle} onClick={()=>{setPort(graph.interface_name);setManualPort("");}}>View Graph</button>:null}
       {data?.canConfigure&&Number(graph.enabled)===1?<button style={{...buttonStyle,color:"#a12626"}} disabled={busy} onClick={()=>save("disable_graph",{graph_id:graph.id})}>Disable</button>:null}
+      {data?.canShare&&type==="mikrotik"&&Number(graph.enabled)===1?<button style={{...buttonStyle,color:Number(graph.btrc_shared)===1?"#a12626":"#0369a1"}} disabled={busy} onClick={()=>save("share_btrc",{graph_id:graph.id,enabled:Number(graph.btrc_shared)!==1})}>{Number(graph.btrc_shared)===1?"Revoke BTRC":"Share with BTRC"}</button>:null}
      </div>
     </article>)}
    </div>}
   </section>
+  {data?.canShare?<section className="tg-panel" style={shell}>
+   <h2 style={{fontSize:17,margin:"0 0 8px"}}>Client Usage Graph Access</h2>
+   <p style={{fontSize:12,color:"#64748b",margin:"0 0 10px"}}>Control whether a client can see only their own PPPoE upload/download usage in the Customer Portal. Raw router-interface graphs are never assigned to clients.</p>
+   <div style={{display:"flex",gap:8,alignItems:"end",flexWrap:"wrap"}}>
+    <label style={{fontSize:12,fontWeight:700,flex:"1 1 175px",maxWidth:300}}>Customer Code<input style={inputStyle} value={shareCustomerCode} onChange={e=>setShareCustomerCode(e.target.value)} maxLength={80} placeholder="Exact Customer Code"/></label>
+    <label style={{fontSize:12,fontWeight:700}}>Access<select style={{...inputStyle,minWidth:145}} value={shareClientEnabled?"yes":"no"} onChange={e=>setShareClientEnabled(e.target.value==="yes")}><option value="yes">Enabled</option><option value="no">Disabled</option></select></label>
+    <button style={{...buttonStyle,background:"#123b59",color:"white"}} disabled={!shareCustomerCode.trim()||busy} onClick={async()=>{await save("set_client_usage_access",{customer_code:shareCustomerCode.trim(),enabled:shareClientEnabled});}}>Save Client Access</button>
+   </div>
+  </section>:null}
+  {shareStatus?<p role="status" style={{...shell,color:"#126b49",borderColor:"#afdfc5"}}>{shareStatus}</p>:null}
   {error?<p role="alert" style={{...shell,borderColor:"#fca5a5",color:"#991b1b"}}>{error}</p>:null}
   <section style={shell}><div style={{display:"flex",justifyContent:"space-between",gap:8,alignItems:"center",flexWrap:"wrap"}}><h2 style={{fontSize:17,margin:"0 0 10px"}}>{selectedDevice?.name||labelFor[type]} {selectedPort?"— "+selectedPort:"— Select an interface"}</h2>
   {data?.canExport&&hasDevice&&selectedGraph&&currentSamples.length>0?<a style={{...buttonStyle,display:"inline-block",color:"#0369a1"}} href={"/api/network-traffic-graphs?"+new URLSearchParams({type,device_id:deviceId,interface:selectedPort,range,format:"csv"})}>Export Scoped CSV</a>:null}</div>

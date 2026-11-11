@@ -21,6 +21,8 @@ export async function loader({context,request}:LoaderFunctionArgs) {
  const env=context.cloudflare.env as AuthEnv;
  const client=await getClientSession(env,request);
  if(!client)throw redirect("/client/login");
+ const access=await env.DB.prepare("SELECT is_enabled FROM customer_usage_graph_access WHERE customer_id=?").bind(client.customerId).first<{is_enabled:number}>();
+ if(access&&Number(access.is_enabled)===0)throw new Response("Your usage graph is not enabled for this account.",{status:403});
  const url=new URL(request.url);
  const {range,window,period}=rangeParams(url.searchParams.get("range")||"");
  // No customer_id, router_id, PPP username or raw network IP is accepted.
