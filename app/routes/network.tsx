@@ -476,7 +476,7 @@ const [data, setData] = useState<Payload | null>(null);
               <span style={{fontSize:10,fontWeight:700,color:fresh?"#15966b":"#b7791f"}}>{fresh?"HEARTBEAT OK":r.last_seen_at?"STALE":"WAITING"}</span>
             </div>
             <div style={{fontSize:11,color:"#78869d",marginTop:5}}>{r.last_seen_at ? "Last heartbeat: "+new Date(seen).toLocaleString() : "এখনো কোনো heartbeat পাওয়া যায়নি"}</div>
-             <button type="button" onClick={()=>selectIngestRouter(String(r.id))} style={{fontSize:11,marginTop:8,border:"1px solid #cbd5e1",borderRadius:6,padding:"6px 9px",background:"#fff",fontWeight:700,color:"#155e75"}}>{ingestRouter===String(r.id)?"Selected · Script below":"Select Router · View Script (No Token Rotation)"}</button>
+             <button type="button" disabled={ingestRouter===String(r.id)} onClick={()=>selectIngestRouter(String(r.id))} style={{fontSize:11,marginTop:8,border:"1px solid #cbd5e1",borderRadius:6,padding:"6px 9px",background:"#fff",fontWeight:700,color:"#155e75",opacity:ingestRouter===String(r.id)?0.7:1}}>{ingestRouter===String(r.id)?"Selected — Script below":"Select Router · View Script (No Token Rotation)"}</button>
           </div>;
         })}
       </div> : null}
