@@ -92,7 +92,7 @@ const [data, setData] = useState<Payload | null>(null);
       const r = await fetch("/api/network-ingest/routers", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ name: ingestRouterName.trim(), mikrotik_router_id: ingestExistingRouter ? Number(ingestExistingRouter) : null }) });
       const j = await r.json();
       if (!r.ok || !j.success) throw new Error(j.error || "Router যোগ করা যায়নি।");
-      setIngestRouterName(""); setIngestExistingRouter(""); setIngestRouter(String(j.router.id)); setIngestDevices([]);
+      setIngestRouterName(""); setIngestExistingRouter(""); setIngestRouter(String(j.router.id)); setIngestToken(""); setShowIngestToken(false); setIngestDevices([]);
       const refresh = await fetch("/api/network-ingest/status", { cache: "no-store" });
       const data = await refresh.json(); if (data.success) setIngestData(data);
       setIngestMessage("CGNAT-friendly telemetry router যোগ হয়েছে। এখন Token তৈরি করুন।");
@@ -115,6 +115,22 @@ const [data, setData] = useState<Payload | null>(null);
     finally { setIngestBusy(false); }
   };
 
+  // Existing telemetry routers do not need a new token to view the update template.
+  // Select the sole registered router automatically; preserve explicit selections otherwise.
+  const selectIngestRouter = (id: string) => {
+    setIngestRouter(id);
+    setIngestToken("");
+    setShowIngestToken(false);
+    setIngestDevices((ingestData?.mappings||[]).filter((m:any)=>String(m.router_id)===id).map((m:any)=>Number(m.device_id)));
+  };
+  useEffect(() => {
+    const activeRouters=(ingestData?.routers||[]).filter((r:any)=>Number(r.is_active)===1);
+    if(!ingestRouter&&activeRouters.length===1) {
+      const id=String(activeRouters[0].id);
+      setIngestRouter(id);
+      setIngestDevices((ingestData?.mappings||[]).filter((m:any)=>String(m.router_id)===id).map((m:any)=>Number(m.device_id)));
+    }
+  },[ingestData,ingestRouter]);
   useEffect(() => {
     const activeRouters=(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1);
     if(!interfaceRouter&&activeRouters.length) setInterfaceRouter(String(activeRouters[0].id));
@@ -441,7 +457,7 @@ const [data, setData] = useState<Payload | null>(null);
       </div>
       <p style={{fontSize:11,color:"#78869d",marginTop:-4}}>আগে MikroTik Servers-এ Router যোগ করা থাকলে সেটি নির্বাচন করুন—নতুন duplicate inventory record তৈরি হবে না।</p>
       <label style={{fontSize:12,fontWeight:650}}>MikroTik Router
-        <select value={ingestRouter} onChange={e=>{const id=e.target.value;setIngestRouter(id);setIngestDevices((ingestData?.mappings||[]).filter((m:any)=>String(m.router_id)===id).map((m:any)=>Number(m.device_id)));}} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
+        <select value={ingestRouter} onChange={e=>selectIngestRouter(e.target.value)} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
           <option value="">Router নির্বাচন করুন</option>
           {(ingestData?.routers||[]).filter((r:any)=>r.is_active).map((r:any)=><option key={r.id} value={r.id}>{r.name} · HTTPS</option>)}
         </select>
@@ -460,6 +476,7 @@ const [data, setData] = useState<Payload | null>(null);
               <span style={{fontSize:10,fontWeight:700,color:fresh?"#15966b":"#b7791f"}}>{fresh?"HEARTBEAT OK":r.last_seen_at?"STALE":"WAITING"}</span>
             </div>
             <div style={{fontSize:11,color:"#78869d",marginTop:5}}>{r.last_seen_at ? "Last heartbeat: "+new Date(seen).toLocaleString() : "এখনো কোনো heartbeat পাওয়া যায়নি"}</div>
+             <button type="button" onClick={()=>selectIngestRouter(String(r.id))} style={{fontSize:11,marginTop:8,border:"1px solid #cbd5e1",borderRadius:6,padding:"6px 9px",background:"#fff",fontWeight:700,color:"#155e75"}}>{ingestRouter===String(r.id)?"Selected · Script below":"Select Router · View Script (No Token Rotation)"}</button>
           </div>;
         })}
       </div> : null}
