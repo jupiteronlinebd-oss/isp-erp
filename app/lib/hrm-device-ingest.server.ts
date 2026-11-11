@@ -25,7 +25,7 @@ export async function handleHrmDeviceIngest(request:Request,env:HrmIngestEnv):Pr
  const eventId=typeof input.external_event_id==="string"?input.external_event_id.trim():"",
   externalId=typeof input.external_employee_id==="string"?input.external_employee_id.trim():"",
   punch=input.punch_type,at=input.occurred_at;
- if(!eventId||eventId.length>120||!externalId||externalId.length>80||!["check_in","check_out"].includes(String(punch))||typeof at!=="string"||!/T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(at))
+ if(!eventId||eventId.length>120||!externalId||externalId.length>80||!["check_in","check_out","break_start","break_end"].includes(String(punch))||typeof at!=="string"||!/T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(at))
   return json({success:false,error:"Required: external_event_id, external_employee_id, punch_type, ISO timestamp with timezone"},400);
  const time=Date.parse(at),now=Date.now(),day=bdDateFromInstant(at);
  if(!day||!Number.isFinite(time)||time>now+120000||time<now-31*86400000)
