@@ -17,7 +17,8 @@ type Folder={id:number;device_type:DeviceType;name:string};
 type Favorite={id:number;folder_id:number;device_type:DeviceType;device_id:number;interface_name:string};
 type FolderChart={favorite:Favorite;device_name:string;samples:Point[]};
 type MeasuredInterface={name:string;last_source_timestamp:string;sample_count:number};
-type Payload={success:boolean;error?:string;type:DeviceType;allowed:DeviceType[];selectedDeviceId:number|null;selectedInterface:string;devices:Device[];interfaces:string[];measuredInterfaces:MeasuredInterface[];samples:Point[];folders:Folder[];favorites:Favorite[];charts?:FolderChart[];collector:string;note:string;canExport?:boolean;canManageFolders?:boolean};
+type ConfiguredGraph={id:number;device_type:DeviceType;device_id:number;interface_name:string;graph_title:string;enabled:number;created_by:number;created_at:string};
+type Payload={success:boolean;error?:string;type:DeviceType;allowed:DeviceType[];selectedDeviceId:number|null;selectedInterface:string;devices:Device[];interfaces:string[];measuredInterfaces:MeasuredInterface[];configuredGraphs:ConfiguredGraph[];samples:Point[];folders:Folder[];favorites:Favorite[];charts?:FolderChart[];collector:string;note:string;canExport?:boolean;canManageFolders?:boolean;canConfigure?:boolean};
 
 const colors={rx:"#008fbe",tx:"#8a3bd0"};
 const parseStamp=(s:string)=>{const normalized=String(s||"").replace(" ","T");return Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(normalized)?normalized:normalized+"Z");};
@@ -56,7 +57,7 @@ export default function NetworkTrafficGraphs(){
  const {t}=useUiLanguage();
  const {defaultType}=useLoaderData<typeof loader>();
  const [type,setType]=useState<DeviceType>(defaultType),[deviceId,setDeviceId]=useState(""),[port,setPort]=useState(""),[range,setRange]=useState("day"),[unit,setUnit]=useState<"Mbps"|"Gbps">("Mbps"),[folderId,setFolderId]=useState(""),[folderName,setFolderName]=useState(""),[manualPort,setManualPort]=useState("");
- const [data,setData]=useState<Payload|null>(null),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState(""),[updated,setUpdated]=useState(""),[reload,setReload]=useState(0);
+ const [data,setData]=useState<Payload|null>(null),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState(""),[updated,setUpdated]=useState(""),[reload,setReload]=useState(0),[selectedForCreate,setSelectedForCreate]=useState<string[]>([]),[filterInterfaces,setFilterInterfaces]=useState("");
  useEffect(()=>{let active=true;
   async function load(){try{
     const p=new URLSearchParams({type,range});
@@ -67,22 +68,8 @@ export default function NetworkTrafficGraphs(){
    }catch(e){if(active){setError(e instanceof Error?e.message:"Unable to load graph");setData(null);setUpdated("");}}finally{if(active)setLoading(false);}};
   void load();const timer=window.setInterval(load,30000);return()=>{active=false;window.clearInterval(timer)};
  },[type,deviceId,port,manualPort,range,folderId,reload]);
- // Select the first authorized device, then prioritize interfaces with actual RX/TX samples.
- // Never override a user-selected interface; link-only interfaces may have no traffic data.
- useEffect(()=>{
-  if(!data||data.type!==type)return;
-  if(!deviceId){
-   const preferred=data.devices.find(d=>d.name==="JOS-R5")||data.devices[0];
-   if(preferred)setDeviceId(String(preferred.id));
-   return;
-  }
-  if(data.selectedDeviceId!==Number(deviceId))return;
-  if(!port&&!manualPort&&data.interfaces.length){
-   const preferred=data.measuredInterfaces.find(m=>m.name.toLowerCase()==="aggregate")
-     ||data.measuredInterfaces[0];
-   setPort(preferred?.name||data.interfaces[0]);
-  }
- },[data,type,deviceId,port,manualPort]);
+ // Device and graph selection are explicit (Cacti-style). Never auto-select aggregate.
+
  const allowed=data?.allowed||(["mikrotik","olt","switch"] as DeviceType[]);
  const devices=data?.devices||[],ports=data?.interfaces||[],folders=data?.folders||[],favorites=data?.favorites||[];
  const selectedFolder=folders.find(f=>String(f.id)===folderId);
@@ -90,12 +77,15 @@ export default function NetworkTrafficGraphs(){
  const selectedDevice=devices.find(d=>String(d.id)===deviceId);
  const hasDevice=Boolean(selectedDevice);
  const selectedPort=port||manualPort.trim();
+ const configured=data?.type===type&&data.selectedDeviceId===Number(deviceId)?data.configuredGraphs||[]:[];
+ const selectedGraph=configured.find(g=>g.interface_name===selectedPort&&Number(g.enabled)===1);
+ const toggleForCreate=(name:string)=>setSelectedForCreate(prev=>prev.includes(name)?prev.filter(v=>v!==name):prev.length<30?[...prev,name]:prev);
  const viewingCurrent=data?.type===type&&data?.selectedDeviceId===Number(deviceId)&&data?.selectedInterface===selectedPort;
  const currentSamples=viewingCurrent&&data?data.samples:[];
  const measured=data?.type===type&&data?.selectedDeviceId===Number(deviceId)?data.measuredInterfaces:[];
  const measuredSet=new Set(measured.map(m=>m.name));
  const aggregate=measured.find(m=>m.name.toLowerCase()==="aggregate");
- const changeType=(next:DeviceType)=>{setType(next);setDeviceId("");setPort("");setManualPort("");setFolderId("");setError("");};
+ const changeType=(next:DeviceType)=>{setType(next);setDeviceId("");setPort("");setManualPort("");setFolderId("");setError("");setSelectedForCreate([]);setFilterInterfaces("");};
  const save=async(operation:string,fields:Record<string,unknown>={})=>{
   setBusy(true);setError("");
   try{const r=await fetch("/api/network-traffic-graphs",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation,type,...fields})});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Could not save");setReload(x=>x+1);return true;}catch(e){setError(e instanceof Error?e.message:"Could not save");return false;}finally{setBusy(false);}
@@ -103,7 +93,7 @@ export default function NetworkTrafficGraphs(){
  const addFolder=async()=>{if(!folderName.trim())return;const ok=await save("create_folder",{name:folderName.trim()});if(ok)setFolderName("");};
  const renameFolder=async()=>{if(!selectedFolder)return;const next=window.prompt("Folder name",selectedFolder.name);if(next&&next.trim()&&next.trim()!==selectedFolder.name)await save("rename_folder",{folder_id:selectedFolder.id,name:next.trim()});};
  const deleteFolder=async()=>{if(!selectedFolder)return;if(window.confirm("Delete this folder and its saved graph links?")){const ok=await save("delete_folder",{folder_id:selectedFolder.id});if(ok)setFolderId("");}};
- const pin=async()=>{if(!selectedFolder||!hasDevice||!selectedPort)return;await save("pin",{folder_id:selectedFolder.id,device_id:Number(deviceId),interface_name:selectedPort});};
+ const pin=async()=>{if(!selectedFolder||!hasDevice||!selectedPort||!selectedGraph)return;await save("pin",{folder_id:selectedFolder.id,device_id:Number(deviceId),interface_name:selectedPort});};
  const openFavorite=(favorite:Favorite)=>{setDeviceId(String(favorite.device_id));setPort(favorite.interface_name);setManualPort("");};
  return <main style={{width:"100%",maxWidth:1360,margin:"auto",display:"grid",gap:14,color:"#173047"}}>
   <style>{`@media(max-width:760px){.tg-filters{grid-template-columns:repeat(2,minmax(0,1fr))!important}.tg-header h1{font-size:22px!important}.tg-panel{padding:14px!important}.tg-panel button,.tg-panel input,.tg-panel select{font-size:14px!important;min-height:40px!important}}@media(max-width:480px){.tg-filters{grid-template-columns:1fr!important}.tg-header p{font-size:12px!important}}`}</style>
@@ -112,13 +102,13 @@ export default function NetworkTrafficGraphs(){
    {(["mikrotik","switch","olt"] as DeviceType[]).map(item=><button key={item} disabled={data!==null&&!allowed.includes(item)} onClick={()=>changeType(item)} style={{...buttonStyle,background:type===item?"#123b59":"#fff",color:type===item?"#fff":"#173047",opacity:data!==null&&!allowed.includes(item)?0.4:1}}>{labelFor[item]}{data!==null&&!allowed.includes(item)?" · No permission":""}</button>)}
   </div></section>
   <section className="tg-panel" style={shell}><div className="tg-filters" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(165px,1fr))",gap:12}}>
-   <label style={{fontSize:12,fontWeight:700}}>Device<select style={inputStyle} value={deviceId} onChange={e=>{setDeviceId(e.target.value);setPort("");setManualPort("");}}><option value="">Select {labelFor[type]}</option>{devices.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
-   <label style={{fontSize:12,fontWeight:700}}>Interface / Port<select style={inputStyle} value={ports.includes(port)?port:""} onChange={e=>{setPort(e.target.value);setManualPort("");}} disabled={!hasDevice||!ports.length}><option value="">{ports.length?"Select interface":"No discovered interfaces"}</option>{ports.map(name=><option key={name} value={name}>{name}{measuredSet.has(name)?" · measured":" · no recent RX/TX"}</option>)}</select></label>
+   <label style={{fontSize:12,fontWeight:700}}>Step 1 · Select Device<select style={inputStyle} value={deviceId} onChange={e=>{setDeviceId(e.target.value);setPort("");setManualPort("");setSelectedForCreate([]);setFilterInterfaces("");}}><option value="">Select {labelFor[type]}</option>{devices.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
+   <label style={{fontSize:12,fontWeight:700}}>View Interface Graph<select style={inputStyle} value={ports.includes(port)?port:""} onChange={e=>{setPort(e.target.value);setManualPort("");}} disabled={!hasDevice||!ports.length}><option value="">{ports.length?"Select interface":"No discovered interfaces"}</option>{ports.map(name=><option key={name} value={name}>{name}{measuredSet.has(name)?" · measured":" · no recent RX/TX"}</option>)}</select></label>
    <label style={{fontSize:12,fontWeight:700}}>Time Range<select style={inputStyle} value={range} onChange={e=>setRange(e.target.value)}><option value="hour">Last 1 hour</option><option value="six">Last 6 hours</option><option value="day">Last 24 hours</option></select></label>
    <label style={{fontSize:12,fontWeight:700}}>Unit<select style={inputStyle} value={unit} onChange={e=>setUnit(e.target.value as "Mbps"|"Gbps")}><option>Mbps</option><option>Gbps</option></select></label>
   </div>
   {hasDevice&&!ports.length?<p style={{fontSize:12,color:"#92400e"}}>No interfaces discovered for this {labelFor[type]}. You may save a known port name to a folder below; its graph stays empty until verified traffic samples arrive.</p>:null}
-  {hasDevice?<div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",marginTop:12}}><label style={{fontSize:12,color:"#64748b"}}>Known port (optional if not discovered)<input style={{...inputStyle,width:220,display:"block"}} maxLength={128} placeholder="e.g. sfp-sfpplus1 / PON 1" value={manualPort} onChange={e=>{setManualPort(e.target.value);setPort("");}}/></label></div>:null}
+
   <p style={{fontSize:12,color:"#64748b",marginBottom:0}}>Auto-refresh: 30 sec · Showing recorded samples only · Branch/POP permission enforced on server</p>
   </section>
   {error?<p role="alert" style={{...shell,borderColor:"#fca5a5",color:"#991b1b"}}>{error}</p>:null}
@@ -137,10 +127,10 @@ export default function NetworkTrafficGraphs(){
    {updated?<p style={{fontSize:11,color:"#94a3b8",margin:"10px 0 0"}}>Last refreshed: {formatTime(updated)} (Bangladesh time)</p>:null}
    {data?.note?<p style={{fontSize:11,color:"#64748b"}}>{data.note}</p>:null}
   </section>
-  <section style={shell}><h2 style={{fontSize:17,margin:"0 0 10px"}}>My Graph Folders — {labelFor[type]}</h2><p style={{fontSize:12,color:"#64748b"}}>Folders are private to your staff account. Only authorized device categories and assigned Branch/POP devices are available.</p>
+  <section style={shell}><h2 style={{fontSize:17,margin:"0 0 10px"}}>Step 4 · My Graph Folders — {labelFor[type]}</h2><p style={{fontSize:12,color:"#64748b"}}>Folders are private to your staff account. Only authorized device categories and assigned Branch/POP devices are available.</p>
    {data?.canManageFolders?<div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:14}}><input style={{...inputStyle,flex:"1 1 175px",maxWidth:340}} placeholder="New folder name" maxLength={80} value={folderName} onChange={e=>setFolderName(e.target.value)}/><button style={buttonStyle} disabled={busy||!folderName.trim()} onClick={addFolder}>+ Create Folder</button></div>:<p style={{fontSize:12,color:"#64748b"}}>Read-only graph access. Managing personal folders requires the separate Graph Folder Manage permission.</p>}
    <div style={{display:"flex",gap:7,flexWrap:"wrap",marginBottom:14}}><button style={{...buttonStyle,background:!folderId?"#123b59":"#fff",color:!folderId?"#fff":"#173047"}} onClick={()=>setFolderId("")}>All Interfaces</button>{folders.map(folder=><button style={{...buttonStyle,background:folderId===String(folder.id)?"#123b59":"#fff",color:folderId===String(folder.id)?"#fff":"#173047"}} key={folder.id} onClick={()=>setFolderId(String(folder.id))}>▣ {folder.name}</button>)}</div>
-   {selectedFolder&&data?.canManageFolders?<div style={{display:"flex",flexWrap:"wrap",gap:8,alignItems:"center",marginBottom:12}}><button style={buttonStyle} disabled={busy} onClick={renameFolder}>Rename Folder</button><button style={{...buttonStyle,color:"#b91c1c"}} disabled={busy} onClick={deleteFolder}>Delete Folder</button><button style={{...buttonStyle,background:"#eef7ff"}} disabled={busy||!hasDevice||!selectedPort} onClick={pin}>+ Add selected interface Graph</button></div>:<p style={{fontSize:12,color:"#64748b"}}>Choose a folder to save interface graphs, or select an interface above to view it.</p>}
+   {selectedFolder&&data?.canManageFolders?<div style={{display:"flex",flexWrap:"wrap",gap:8,alignItems:"center",marginBottom:12}}><button style={buttonStyle} disabled={busy} onClick={renameFolder}>Rename Folder</button><button style={{...buttonStyle,color:"#b91c1c"}} disabled={busy} onClick={deleteFolder}>Delete Folder</button><button style={{...buttonStyle,background:"#eef7ff"}} disabled={busy||!hasDevice||!selectedGraph} onClick={pin}>+ Add selected interface Graph</button></div>:<p style={{fontSize:12,color:"#64748b"}}>Choose a folder to save interface graphs, or select an interface above to view it.</p>}
    {selectedFolder&&(!folderFavorites.length)?<p style={{fontSize:12,color:"#94a3b8"}}>No interface graphs saved here.</p>:null}
    {selectedFolder?<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:10}}>{folderFavorites.map(favorite=>{
     const device=devices.find(d=>Number(d.id)===Number(favorite.device_id));
