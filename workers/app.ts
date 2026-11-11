@@ -493,6 +493,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     const target=String(body?.target_key||"").toLowerCase();
     const labels:Record<string,string>={google:"Google",facebook:"Facebook",youtube:"YouTube",whatsapp:"WhatsApp",imo:"IMO",cloudflare:"Cloudflare",gateway:"Gateway"};
     const address=typeof body?.target_address==="string"?body.target_address.trim().slice(0,100):"";
+    const configuredAddress=typeof body?.configured_address==="string"?body.configured_address.trim().toLowerCase().slice(0,253):"";
     const pingStatus=String(body?.status||"").toLowerCase();
     const pingLatency=body?.latency_ms==null?null:Number(body.latency_ms);
     const pingLoss=body?.packet_loss==null?null:Number(body.packet_loss);
@@ -512,7 +513,10 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     if(pingLoss!==null&&(!Number.isFinite(pingLoss)||pingLoss<0||pingLoss>100))pingErrors.push("packet_loss");
     if(pingErrors.length)return Response.json({success:false,error:"Invalid ping_sample fields: "+pingErrors.join(", "),invalid_fields:pingErrors},{status:400,headers:{"Cache-Control":"no-store"}});
     inserted=await env.DB.prepare("INSERT OR IGNORE INTO "+(customTarget?"network_custom_ping_samples":"network_router_ping_samples")+" (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,raw_payload,source_ip,destination_ip,wan_interface,gateway_ip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,eventId,target,labels[target]||customTarget?.name,address||customTarget?.address||null,pingStatus,pingLatency,pingLoss,isoTimestamp,raw,sourceIp,destinationIp,wanInterface,gatewayIp).run();
-    if(customTarget&&Number(inserted?.meta?.changes||0)>0)await env.DB.prepare("UPDATE network_ping_targets SET sync_status='synced',updated_at=CURRENT_TIMESTAMP WHERE target_key=? AND sync_status!='synced'").bind(target).run();
+    // After site edits, stale router scripts can keep reporting the old destination.
+    // The current configuration is synced only after an authenticated sample echoes the saved address.
+    const matchesCurrentConfig=!!customTarget&&(configuredAddress===customTarget.address.toLowerCase()||(!configuredAddress&&address.toLowerCase()===customTarget.address.toLowerCase()));
+    if(matchesCurrentConfig&&Number(inserted?.meta?.changes||0)>0)await env.DB.prepare("UPDATE network_ping_targets SET sync_status='synced',updated_at=CURRENT_TIMESTAMP WHERE target_key=? AND sync_status!='synced'").bind(target).run();
   }else if(eventType==="link_status"){
     const interfaceName=typeof body?.interface_name==="string"?body.interface_name.trim().slice(0,64):"";
     const linkType=String(body?.link_type||"interface").toLowerCase();
