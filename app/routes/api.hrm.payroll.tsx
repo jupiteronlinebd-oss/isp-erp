@@ -8,11 +8,11 @@ export async function loader({request,context}:LoaderFunctionArgs){
  if(!allowed(session,"hrm.payroll.view"))return Response.json({success:false,error:"HRM payroll view permission required"},{status:403});
  const month=new URL(request.url).searchParams.get("month");
  if(!validMonth(month))return Response.json({success:false,error:"A valid payroll month (YYYY-MM) is required."},{status:400});
- const {results}=await env.DB.prepare("SELECT p.id,p.staff_id,s.name AS staff_name,p.month,p.basic_salary,p.overtime_pay,p.deductions,p.bonus,p.net_salary,p.status,p.present_days,p.absent_days,p.overtime_hours,p.generated_at,
+ const {results}=await env.DB.prepare(`SELECT p.id,p.staff_id,s.name AS staff_name,p.month,p.basic_salary,p.overtime_pay,p.deductions,p.bonus,p.net_salary,p.status,p.present_days,p.absent_days,p.overtime_hours,p.generated_at,
  (SELECT COUNT(DISTINCT substr(e.occurred_at,1,10)) FROM hrm_attendance_events e WHERE e.staff_id=p.staff_id AND substr(e.occurred_at,1,7)=p.month AND e.processing_status='processed' AND e.source='Mobile GPS') AS mobile_days,
  (SELECT COUNT(DISTINCT substr(e.occurred_at,1,10)) FROM hrm_attendance_events e WHERE e.staff_id=p.staff_id AND substr(e.occurred_at,1,7)=p.month AND e.processing_status='processed' AND e.source IN ('ZKTeco','Hikvision')) AS device_days,
  (SELECT COUNT(DISTINCT substr(m.occurred_at,1,10)) FROM hrm_attendance_events m WHERE m.staff_id=p.staff_id AND m.processing_status='processed' AND m.source='Mobile GPS' AND substr(m.occurred_at,1,7)=p.month AND EXISTS(SELECT 1 FROM hrm_attendance_events d WHERE d.staff_id=m.staff_id AND d.processing_status='processed' AND d.source IN ('ZKTeco','Hikvision') AND substr(d.occurred_at,1,10)=substr(m.occurred_at,1,10))) AS mixed_days
- FROM payroll p JOIN staff s ON s.id=p.staff_id WHERE p.month=? ORDER BY s.name").bind(month).all();
+ FROM payroll p JOIN staff s ON s.id=p.staff_id WHERE p.month=? ORDER BY s.name`).bind(month).all();
  return Response.json({success:true,payroll:results||[]},{headers:{"Cache-Control":"no-store"}});
 }
 export async function action({request,context}:ActionFunctionArgs){
