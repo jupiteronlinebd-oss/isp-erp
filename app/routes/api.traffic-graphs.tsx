@@ -34,7 +34,7 @@ async function interfaces(db:D1Database,type:DeviceType,id:number){
  return [] as string[];
 }
 type MeasuredInterface={name:string;last_source_timestamp:string;sample_count:number};
-type ConfiguredGraph={id:number;device_type:DeviceType;device_id:number;interface_name:string;graph_title:string;enabled:number;created_by:number;created_at:string};
+type ConfiguredGraph={id:number;device_type:DeviceType;device_id:number;interface_name:string;graph_title:string;enabled:number;created_by:number;created_at:string;btrc_shared:number};
 async function measuredInterfaces(db:D1Database,type:DeviceType,id:number):Promise<MeasuredInterface[]>{
  if(type==="mikrotik"){
   const r=await db.prepare("SELECT interface_name AS name,MAX(source_timestamp) AS last_source_timestamp,COUNT(*) AS sample_count FROM network_traffic_samples WHERE router_id=? AND julianday(source_timestamp)>=julianday('now','-24 hours') GROUP BY interface_name ORDER BY CASE WHEN lower(interface_name)='aggregate' THEN 0 ELSE 1 END,MAX(source_timestamp) DESC LIMIT 300").bind(id).all<MeasuredInterface>();
@@ -72,7 +72,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(deviceId!==null&&!allDevices.some(d=>Number(d.id)===deviceId))return respond({success:false,error:"Device unavailable or out of scope"},404);
  const [knownPorts,measured,configured]=deviceId===null?[[],[],[]] as [string[],MeasuredInterface[],ConfiguredGraph[]]:await Promise.all([
   interfaces(env.DB,type,deviceId),measuredInterfaces(env.DB,type,deviceId),
-  env.DB.prepare("SELECT id,device_type,device_id,interface_name,graph_title,enabled,created_by,created_at FROM network_graph_definitions WHERE device_type=? AND device_id=? ORDER BY enabled DESC,graph_title,id").bind(type,deviceId).all<ConfiguredGraph>().then(r=>r.results||[])
+  env.DB.prepare("SELECT g.id,g.device_type,g.device_id,g.interface_name,g.graph_title,g.enabled,g.created_by,g.created_at,CASE WHEN b.graph_id IS NOT NULL THEN 1 ELSE 0 END AS btrc_shared FROM network_graph_definitions g LEFT JOIN network_graph_btrc_shares b ON b.graph_id=g.id WHERE g.device_type=? AND g.device_id=? ORDER BY g.enabled DESC,g.graph_title,g.id").bind(type,deviceId).all<ConfiguredGraph>().then(r=>r.results||[])
  ]);
  const measuredNames=new Set(measured.map(m=>m.name));
  const ports=[...new Set([...measured.map(m=>m.name),...knownPorts,...configured.map(g=>g.interface_name)])].sort((a,b)=>{
@@ -96,6 +96,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const canExport=isAdmin(s)||hasPermission(s,"network.graphs.export");
  const canManageFolders=isAdmin(s)||hasPermission(s,"network.graphs.folders.manage");
  const canConfigure=isAdmin(s)||hasPermission(s,"network.graphs.configure");
+ const canShare=isAdmin(s)||hasPermission(s,"network.graphs.share");
  if(url.searchParams.get("format")==="csv"){
   if(!canExport)return respond({success:false,error:"Graph export permission required"},403);
   if(!deviceId||!port)return respond({success:false,error:"Select a device and interface"},400);
@@ -105,7 +106,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(s.staffId,"network.graphs.export","network",type,String(deviceId),JSON.stringify({interface:port,range,rows:data.length})).run();
   return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-network-graph.csv"',"Cache-Control":"private, no-store"}});
  }
- return respond({success:true,type,allowed,selectedDeviceId:deviceId,selectedInterface:port,devices:allDevices,interfaces:ports,measuredInterfaces:measured,configuredGraphs:configured,samples:data,canExport,canManageFolders,canConfigure,
+ return respond({success:true,type,allowed,selectedDeviceId:deviceId,selectedInterface:port,devices:allDevices,interfaces:ports,measuredInterfaces:measured,configuredGraphs:configured,samples:data,canExport,canManageFolders,canConfigure,canShare,
   folders:folderRows.results||[],favorites:(favoriteRows.results||[]).filter((row:any)=>visibleIds.has(Number(row.device_id))),
   collector:type==="switch"?"not_connected":type==="olt"?"requires_verified_olt_samples":"recorded_telemetry",
   note:type==="switch"?"Switch throughput collection is not connected. Showing no invented graph.":type==="olt"?"OLT graphs require real interface/PON RX/TX samples.":"Individual interfaces show a graph only if traffic samples were actually collected."});
@@ -118,7 +119,41 @@ export async function action({context,request}:ActionFunctionArgs){
  let body:Record<string,unknown>;
  try{const input=await request.json();if(!input||typeof input!=="object"||Array.isArray(input))throw Error();body=input;}catch{return respond({success:false,error:"JSON object required"},400);}
  const type=getType(body.type),op=body.operation;
+ if(op==="set_client_usage_access"){
+  // Customer usage is independently session-scoped. This action only enables/disables that own-usage page.
+  // Do not attach raw Router/OLT/Switch graph readings to a customer account.
+  if(!isAdmin(s)||!hasPermission(s,"network.graphs.share"))return respond({success:false,error:"Admin graph sharing permission required"},403);
+  const clientCode=safeName(body.customer_code,80);
+  if(!clientCode||typeof body.enabled!=="boolean")return respond({success:false,error:"Valid Customer Code and boolean access required"},400);
+  const customer=await env.DB.prepare("SELECT id,name,client_code FROM customers WHERE upper(client_code)=upper(?) LIMIT 1").bind(clientCode).first<{id:number;name:string;client_code:string}>();
+  if(!customer)return respond({success:false,error:"Customer Code not found"},404);
+  const enabled=body.enabled?1:0;
+  await env.DB.batch([
+   env.DB.prepare("INSERT INTO customer_usage_graph_access(customer_id,is_enabled,updated_by) VALUES(?,?,?) ON CONFLICT(customer_id) DO UPDATE SET is_enabled=excluded.is_enabled,updated_by=excluded.updated_by,updated_at=datetime('now')").bind(customer.id,enabled,s.staffId),
+   env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+    .bind(s.staffId,"network.graphs.client_usage_share","network","customer",String(customer.id),JSON.stringify({customer_code:customer.client_code,access_enabled:!!enabled}))
+  ]);
+  return respond({success:true,client_code:customer.client_code,customer_name:customer.name,enabled:!!enabled,message:"Client's own usage graph access updated. No router-interface data shared."});
+ }
  if(!type||!canView(s,type))return respond({success:false,error:"Device category permission required"},403);
+ if(op==="share_btrc"){
+  if(!isAdmin(s)&&!hasPermission(s,"network.graphs.share"))return respond({success:false,error:"Graph sharing permission required"},403);
+  if(type!=="mikrotik")return respond({success:false,error:"BTRC evidence sharing currently supports verified MikroTik interface graphs only"},400);
+  const graphId=validId(body.graph_id);
+  if(!graphId||typeof body.enabled!=="boolean")return respond({success:false,error:"Graph and enabled flag required"},400);
+  const graph=await env.DB.prepare("SELECT id,device_id,interface_name,enabled FROM network_graph_definitions WHERE id=? AND device_type='mikrotik'").bind(graphId).first<{id:number;device_id:number;interface_name:string;enabled:number}>();
+  if(!graph)return respond({success:false,error:"Graph not found"},404);
+  if(!(await devices(env.DB,s,"mikrotik")).some(d=>Number(d.id)===Number(graph.device_id)))return respond({success:false,error:"Graph outside assigned Branch/POP"},403);
+  if(body.enabled&&Number(graph.enabled)!==1)return respond({success:false,error:"Enable the graph before sharing it"},409);
+  await env.DB.batch([
+   body.enabled
+    ?env.DB.prepare("INSERT OR REPLACE INTO network_graph_btrc_shares(graph_id,granted_by,granted_at) VALUES(?,?,datetime('now'))").bind(graphId,s.staffId)
+    :env.DB.prepare("DELETE FROM network_graph_btrc_shares WHERE graph_id=?").bind(graphId),
+   env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+    .bind(s.staffId,"network.graphs.btrc_share","network","network_graph",String(graphId),JSON.stringify({device_id:graph.device_id,interface_name:graph.interface_name,shared:body.enabled}))
+  ]);
+  return respond({success:true,shared:body.enabled});
+ }
  if(op==="create_graphs"){
   if(!isAdmin(s)&&!hasPermission(s,"network.graphs.configure"))return respond({success:false,error:"Graph configuration permission required"},403);
   const deviceId=validId(body.device_id);
