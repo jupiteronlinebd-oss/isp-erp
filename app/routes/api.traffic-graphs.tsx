@@ -73,7 +73,7 @@ async function samples(db:D1Database,type:DeviceType,id:number,port:string,windo
  const timeFilter=isCustom
   ?" AND julianday(source_timestamp)>=julianday(?,'-6 hours') AND julianday(source_timestamp)<julianday(?,'+1 day','-6 hours')"
   :" AND julianday(source_timestamp)>=julianday('now',?)";
- const params:unknown[]=isCustom?[id,port,window.from,window.to]:[id,port,lookback[window.range as Exclude<GraphRange,"custom">]];
+ const params:Array<number|string>=isCustom?[id,port,window.from!,window.to!]:[id,port,lookback[window.range as Exclude<GraphRange,"custom">]];
  const where=selector+"=? AND "+interfaceCol+"=?"+typeFilter+timeFilter;
  if(window.group==="raw"){
   const query="SELECT id,rx_bps,tx_bps,source_timestamp,received_at,1 AS sample_count,rx_bps AS peak_rx_bps,tx_bps AS peak_tx_bps FROM "+table+
