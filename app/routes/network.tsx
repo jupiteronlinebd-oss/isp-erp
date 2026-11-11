@@ -396,6 +396,27 @@ const [data, setData] = useState<Payload | null>(null);
     </span>
   );
 
+  // This is observed ingestion evidence, not confirmation that a new script is installed.
+  // pingHistory is sorted by ERP receipt time, newest first, and limited to 100 rows.
+  const latestPingByRouter = new Map<number, any>();
+  for (const sample of (ingestData?.pingHistory || [])) {
+    const routerId = Number(sample.router_id);
+    if (!latestPingByRouter.has(routerId)) latestPingByRouter.set(routerId, sample);
+  }
+  const parseReceivedAtUtc = (value: unknown) => {
+    const raw = String(value || "").trim();
+    const normalized = /(?:Z|[+-]\\d{2}:\\d{2})$/i.test(raw) ? raw : raw.replace(" ", "T") + "Z";
+    const timestamp = Date.parse(normalized);
+    return Number.isFinite(timestamp) ? timestamp : null;
+  };
+  const latestRouterPingEvidence = Array.from(latestPingByRouter.values()).map((sample: any) => {
+    const receivedTime = parseReceivedAtUtc(sample.received_at);
+    const fresh = receivedTime !== null && Date.now() >= receivedTime && Date.now() - receivedTime <= 180000;
+    const sourceRecorded = Boolean(String(sample.source_ip || "").trim());
+    const gatewayRecorded = Boolean(String(sample.gateway_ip || "").trim());
+    return { sample, fresh, sourceRecorded, gatewayRecorded, verified: fresh && sourceRecorded && gatewayRecorded };
+  });
+
   return <div style={{ color: "#17233d" }}>
     <style>{`.nt-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}.nt-stat{background:#fff;border:1px solid #e5eaf2;border-radius:12px;padding:15px}.nt-flow{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;padding:20px 8px}.nt-node{min-width:130px;text-align:center;border:1px solid #dce5f1;border-radius:12px;padding:14px;background:#f8faff}.nt-arrow{font-size:22px;color:#8090a8}.nt-olt{border:1px solid #dce5f1;border-radius:13px;padding:15px;margin-top:14px;background:#fff}.nt-pon{background:#f7f9fd;border:1px solid #e5eaf2;border-radius:10px;padding:12px;margin-top:10px}.nt-splitter{background:#fff;border:1px dashed #cbd5e1;border-radius:9px;padding:10px;margin:10px 0 0 12px}.nt-customer{display:inline-flex;gap:6px;align-items:center;background:#fff;border:1px solid #e5eaf2;border-radius:20px;padding:6px 9px;margin:5px 5px 0 0;font-size:12px}.nt-dot{width:8px;height:8px;border-radius:50%;display:inline-block}@media(max-width:760px){.nt-grid{grid-template-columns:repeat(2,minmax(0,1fr)}}@media(max-width:600px){.nt-flow{gap:6px}.nt-node{min-width:100px;padding:10px;font-size:12px}.nt-arrow{font-size:16px}}`}</style>
 
@@ -500,7 +521,24 @@ const [data, setData] = useState<Payload | null>(null);
           <div style={{fontSize:10,color:"#94a3b8"}}>{p.source_router||"API-SSL Router"} · {p.address||"Address unavailable"}</div>
         </div>)}
       </div> : <p style={{fontSize:12,color:"#8792a6"}}>{monitorError||"API-SSL Live Ping data এখনো পাওয়া যায়নি। Router monitoring সংযোগ যাচাই করুন; পুরোনো HTTPS telemetry sample-কে Live Ping হিসেবে দেখানো হবে না।"}</p>}
-      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Packet Loss Events (1% or higher)</h3>
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Ping Source IP / Gateway Verification</h3>
+       <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>Read-only evidence from the most recently received ping sample for each router (latest 100 stored history records). VERIFIED means a sample received within 3 minutes contains actual Source IP and Gateway. ERP code deployment does not update an installed MikroTik script. Missing values are never guessed.</p>
+       {latestRouterPingEvidence.length ? <div style={{overflowX:"auto",border:"1px solid #e5eaf2",borderRadius:9}}>
+         <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:850}}>
+           <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router","Evidence","Source IP","Destination IP","WAN Interface","Gateway","ERP Received (UTC)","Event ID"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2"}}>{h}</th>)}</tr></thead>
+           <tbody>{latestRouterPingEvidence.map(({sample,fresh,sourceRecorded,gatewayRecorded,verified})=><tr key={"proof-"+sample.router_id}>
+             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.router_name||"Router #"+sample.router_id}</td>
+             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700,color:verified?"#15803d":"#b45309"}}>{verified?"VERIFIED":fresh?(sourceRecorded||gatewayRecorded?"PARTIAL METADATA":"METADATA MISSING"):"STALE SAMPLE"}</td>
+             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.source_ip||"Not recorded"}</td>
+             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.destination_ip||sample.target_address||"Not recorded"}</td>
+             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.wan_interface||"Not recorded"}</td>
+             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.gateway_ip||"Not recorded"}</td>
+             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.received_at||"—"}</td>
+             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontFamily:"monospace",wordBreak:"break-all"}}>{sample.event_id||"—"}</td>
+           </tr>)}</tbody>
+         </table>
+       </div> : <p style={{fontSize:12,color:"#8792a6"}}>No stored ping sample is visible. The installed MikroTik script and authenticated ingestion need verification; no router data is fabricated.</p>}
+       <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Packet Loss Events (1% or higher)</h3>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8,margin:"10px 0"}}>
         {Object.values((ingestData?.pingHistory||[]).filter((p:any)=>Number.isFinite(Number(p.packet_loss))&&Number(p.packet_loss)>=1).reduce((acc:any,p:any)=>{
           const key=String(p.target_label||p.target_key||"Unknown");
@@ -518,12 +556,14 @@ const [data, setData] = useState<Payload | null>(null);
       <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>Showing matching records from the latest telemetry batch only. This is not yet the lifetime report. Source IP, hop path and hop-specific loss require separately verified router measurements; missing values are not inferred. PDF verification is not yet available.</p>
       {(ingestData?.pingHistory||[]).filter((p:any)=>Number.isFinite(Number(p.packet_loss))&&Number(p.packet_loss)>=1).length ? <div style={{overflowX:"auto",border:"1px solid #e5eaf2",borderRadius:9}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:900}}>
-          <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router","Target / Destination IP","Loss","Source IP","Next / Last Hop","Event Time","Received Time","Event ID"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2"}}>{h}</th>)}</tr></thead>
+          <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router","Target / Destination IP","Loss","Source IP","Gateway IP","WAN Interface","Next / Last Hop","Event Time","Received Time","Event ID"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2"}}>{h}</th>)}</tr></thead>
           <tbody>{(ingestData?.pingHistory||[]).filter((p:any)=>Number.isFinite(Number(p.packet_loss))&&Number(p.packet_loss)>=1).map((p:any)=><tr key={"loss-"+p.router_id+"-"+p.event_id}>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.router_name||"—"}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.target_label||p.target_key||"—"}<div style={{color:"#64748b"}}>{p.target_address||"Unknown"}</div></td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700,color:Number(p.packet_loss)>=50?"#b91c1c":"#b45309"}}>{Number(p.packet_loss).toFixed(1)}%</td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>Not captured</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.source_ip||"Not recorded"}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.gateway_ip||"Not recorded"}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.wan_interface||"Not recorded"}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>Not measured</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.source_timestamp||"—"}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.received_at||"—"}</td>
