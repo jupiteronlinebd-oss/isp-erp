@@ -98,6 +98,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       ]},
       {to:"/network/ip-management",label:"IP Management"},
       {to:"/modules/olts",label:"OLT Management"},
+      {to:"/modules/switches",label:"Switch Management"},
       {to:"/modules/mikrotik",label:"Mikrotik Server"}
     ] },
     { to: "/branches", label: "Branch Management", icon: "▥", children: [
