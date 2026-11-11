@@ -79,6 +79,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/billing/collections", label: "Daily Bill Collection" },
     ] },
     { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧", children: [
+      { to: "/modules/hrm-my-attendance", label: "My Mobile Attendance" },
       { to: "/modules/leave", label: "Leave Management" },
       { to: "/modules/hrm-attendance-report", label: "Attendance Report" },
       { to: "/modules/hrm-staff", label: "Staff Directory" },
@@ -263,7 +264,7 @@ export default function App() {
                         : undefined}
                 >
                   <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-                  <div className="j-subnav">{item.children.map((child) => child.children ? (
+                  <div className="j-subnav">{item.children.filter((child) => child.to !== "/modules/hrm-my-attendance" || sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("hrm.attendance.self")).map((child) => child.children ? (
                     <details key={child.to} className="j-nav-parent" open={location.pathname === child.to || (child.to === "/network/traffic-analytics" && (location.pathname.startsWith("/network/packet-loss") || location.pathname.startsWith("/network/traffic-graphs"))) || location.pathname.startsWith("/configuration/")}>
                       <summary><span className="j-nav-icon">◦</span>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                       <div className="j-subnav">{child.children.map((nested) => <NavLink key={nested.to} to={nested.to}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
