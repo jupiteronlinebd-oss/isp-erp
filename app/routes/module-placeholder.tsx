@@ -13,7 +13,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const session=await getStaffSession(env,request);
  if(!session)throw new Response("Unauthorized",{status:401});
  const isAdmin=session.role==="admin"||session.role==="super_admin";
- if(params.module==="mikrotik"||params.module==="olts"){
+ if(params.module==="mikrotik"||params.module==="olts"||params.module==="switches"){
   const [branches,pops]=await Promise.all([
    db.prepare("SELECT id,name,branch_code FROM branches b WHERE status='active' AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=b.id)) ORDER BY name").bind(isAdmin?1:0,session.staffId).all(),
    db.prepare("SELECT id,name,branch_id FROM pops p WHERE status='active' AND branch_id IS NOT NULL AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id))) ORDER BY name").bind(isAdmin?1:0,session.staffId).all()
@@ -24,7 +24,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   }
   const result=await db.prepare("SELECT d.id,d.device_type,d.name,d.vendor,d.model,d.management_host,d.management_port,d.branch_id,d.pop_id,d.serial_number,d.status,b.name AS branch_name,p.name AS pop_name FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id))) ORDER BY d.device_type,d.name").bind(isAdmin?1:0,session.staffId).all<InventoryDevice>();
   const allowedTypes=["olt","switch"].filter(type=>isAdmin||hasPermission(session,type==="olt"?"network.olt.view":"network.switch.view"));
-  return {devices:(result.results||[]).filter(d=>allowedTypes.includes(d.device_type)),branches:branches.results||[],pops:pops.results||[],allowedTypes,manageTypes:["olt","switch"].filter(type=>isAdmin||hasPermission(session,type==="olt"?"network.olt.manage":"network.switch.manage"))};
+  return {devices:(result.results||[]).filter(d=>allowedTypes.includes(d.device_type) && (params.module==="switches"?d.device_type==="switch":d.device_type==="olt")),branches:branches.results||[],pops:pops.results||[],allowedTypes,manageTypes:["olt","switch"].filter(type=>(params.module==="switches"?type==="switch":type==="olt")&&(isAdmin||hasPermission(session,type==="olt"?"network.olt.manage":"network.switch.manage")))};
  }
  return {routers:[] as RouterRow[]};
 }
@@ -289,26 +289,29 @@ function StaffHrmPage(){
 }
 
 
-function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes}:{devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[]}){
+function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes,deviceType}:{devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[];deviceType:"olt"|"switch"}){
  const [rows,setRows]=useState(devices),[pending,setPending]=useState(false),[message,setMessage]=useState("");
+ const [branchSelection,setBranchSelection]=useState("");
+ const visiblePops=pops.filter((p:any)=>branchSelection&&String(p.branch_id)===branchSelection);
+ const readJson=async(r:Response)=>{const contentType=r.headers.get("content-type")||"";if(!contentType.includes("application/json"))throw new Error(r.status===401||r.status===403?"Session expired or permission denied. Please sign in again or contact admin.":`Device API returned an unexpected response (HTTP ${r.status}). Check deployment and API routing.`);return r.json();};
  const input:React.CSSProperties={width:"100%",minWidth:0,height:40,border:"1px solid #d5dee8",borderRadius:8,padding:"0 10px"};
- const reload=async()=>{const r=await fetch("/api/network/devices",{credentials:"same-origin"}),j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Could not reload inventory");setRows(j.data||[]);};
- const save=async(e:React.FormEvent<HTMLFormElement>)=>{e.preventDefault();const form=e.currentTarget;setPending(true);setMessage("");try{const r=await fetch("/api/network/devices",{method:"POST",body:new FormData(form),credentials:"same-origin"}),j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setMessage(j.message);form.reset();await reload();}catch(x){setMessage(x instanceof Error?x.message:"Save failed");}finally{setPending(false);}};
- const remove=async(id:number)=>{if(!window.confirm("Remove this inventory record?"))return;const f=new FormData();f.set("op","delete");f.set("id",String(id));setPending(true);try{const r=await fetch("/api/network/devices",{method:"POST",body:f,credentials:"same-origin"}),j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Delete failed");await reload();}catch(x){setMessage(x instanceof Error?x.message:"Delete failed");}finally{setPending(false);}};
+ const reload=async()=>{const r=await fetch("/api/network/devices",{credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Could not reload inventory");setRows(j.data||[]);};
+ const save=async(e:React.FormEvent<HTMLFormElement>)=>{e.preventDefault();const form=e.currentTarget;setPending(true);setMessage("");try{const r=await fetch("/api/network/devices",{method:"POST",body:new FormData(form),credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setMessage(j.message);form.reset();setBranchSelection("");await reload();}catch(x){setMessage(x instanceof Error?x.message:"Save failed");}finally{setPending(false);}};
+ const remove=async(id:number)=>{if(!window.confirm("Remove this inventory record?"))return;const f=new FormData();f.set("op","delete");f.set("id",String(id));setPending(true);try{const r=await fetch("/api/network/devices",{method:"POST",body:f,credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Delete failed");await reload();}catch(x){setMessage(x instanceof Error?x.message:"Delete failed");}finally{setPending(false);}};
  return <main style={{maxWidth:1100,display:"grid",gap:16}}>
- <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / Network</div><h1 style={{fontSize:25,color:"#18364d",margin:"6px 0"}}>OLT & Switch Inventory</h1><p style={{color:"#64748b",fontSize:13}}>Register physical devices and assign each device to its Branch and POP. Live monitoring is kept separate until a vendor connector is configured.</p></header>
- <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>Add Network Device</h2>
+ <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / Network</div><h1 style={{fontSize:25,color:"#18364d",margin:"6px 0"}}>{deviceType==="switch"?"Switch Management":"OLT Management"}</h1><p style={{color:"#64748b",fontSize:13}}>Register physical devices and assign each device to its Branch and POP. Live monitoring is kept separate until a vendor connector is configured.</p></header>
+ <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>{deviceType==="switch"?"Add Switch":"Add OLT"}</h2>
  {manageTypes.length>0&&<form onSubmit={save} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:10}}>
  <input type="hidden" name="op" value="save"/>
- <label style={{display:"grid",gap:5,fontSize:12}}>Device Type<select name="device_type" required style={input}>{manageTypes.map(type=><option key={type} value={type}>{type.toUpperCase()}</option>)}</select></label>
+ <input type="hidden" name="device_type" value={deviceType}/>
  <label style={{display:"grid",gap:5,fontSize:12}}>Device Name<input name="name" required maxLength={100} style={input} placeholder="e.g. Main POP OLT"/></label>
  <label style={{display:"grid",gap:5,fontSize:12}}>Vendor<input name="vendor" style={input} placeholder="ZTE / Huawei / VSOL / Cisco"/></label>
  <label style={{display:"grid",gap:5,fontSize:12}}>Model<input name="model" style={input}/></label>
  <label style={{display:"grid",gap:5,fontSize:12}}>Management IP / Host<input name="management_host" style={input}/></label>
  <label style={{display:"grid",gap:5,fontSize:12}}>Management Port<input name="management_port" type="number" min="1" max="65535" style={input}/></label>
  <label style={{display:"grid",gap:5,fontSize:12}}>Serial Number<input name="serial_number" style={input}/></label>
- <label style={{display:"grid",gap:5,fontSize:12}}>Branch<select name="branch_id" style={input}><option value="">Main / Unassigned</option>{branches.map((b:any)=><option key={b.id} value={b.id}>{b.branch_code} — {b.name}</option>)}</select></label>
- <label style={{display:"grid",gap:5,fontSize:12}}>POP<select name="pop_id" style={input}><option value="">Whole Branch / Unassigned</option>{pops.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+ <label style={{display:"grid",gap:5,fontSize:12}}>Branch<select name="branch_id" value={branchSelection} onChange={e=>setBranchSelection(e.currentTarget.value)} style={input}><option value="">Main / Unassigned</option>{branches.map((b:any)=><option key={b.id} value={b.id}>{b.branch_code} — {b.name}</option>)}</select>{branches.length===0&&<small>No active branches are available in your scope. Create or assign a Branch first.</small>}</label>
+ <label style={{display:"grid",gap:5,fontSize:12}}>POP<select key={branchSelection} name="pop_id" style={input} disabled={!branchSelection}><option value="">Whole Branch / Unassigned</option>{visiblePops.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
  <label style={{display:"grid",gap:5,fontSize:12}}>Notes<input name="notes" maxLength={500} style={input}/></label>
  <div style={{display:"flex",alignItems:"end",gap:10}}><button disabled={pending} style={{height:40,padding:"0 18px",border:0,borderRadius:8,background:"#1e415c",color:"#fff",fontWeight:700}}>{pending?"Saving…":"Save Device"}</button><span style={{fontSize:12,color:"#64748b"}}>{message}</span></div>
  </form>}{manageTypes.length===0&&<p style={{padding:18,color:"#64748b"}}>You have read-only access to the device categories assigned to your Branch/POP scope.</p>}</section>
@@ -322,7 +325,7 @@ export default function ModulePlaceholder() {
   if (module === "settings") return <AdminSecuritySettings/>;
   if (module === "staff" || module === "hr-payroll") return <StaffHrmPage/>;
   if (module === "mikrotik") { const moduleData = data as { routers: RouterRow[]; routerLoadError?: boolean; branches:any[]; pops:any[]; canManage:boolean }; return <MikroTikPage routers={moduleData.routers || []} routerLoadError={Boolean(moduleData.routerLoadError)} branches={moduleData.branches||[]} pops={moduleData.pops||[]} canManage={Boolean(moduleData.canManage)}/>; }
-  if (module === "olts") { const moduleData=data as {devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[]}; return <NetworkDeviceInventory devices={moduleData.devices||[]} branches={moduleData.branches||[]} pops={moduleData.pops||[]} allowedTypes={moduleData.allowedTypes||[]} manageTypes={moduleData.manageTypes||[]}/>; }
+  if (module === "olts" || module === "switches") { const moduleData=data as {devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[]}; return <NetworkDeviceInventory devices={moduleData.devices||[]} branches={moduleData.branches||[]} pops={moduleData.pops||[]} allowedTypes={moduleData.allowedTypes||[]} manageTypes={moduleData.manageTypes||[]} deviceType={module==="switches"?"switch":"olt"}/>; }
   const item = modules[module] || { title:"Module",description:"ERP module",status:"Not configured" };
   return <div style={{background:"#fff",border:"1px solid #e5eaf2",borderRadius:14,padding:24,maxWidth:760}}><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / Module</div><h1 style={{fontSize:25,margin:"8px 0"}}>{item.title}</h1><p style={{color:"#64748b"}}>{item.description}</p><div style={{padding:14,background:"#f6f8fc",borderRadius:10,color:"#475569",fontSize:13}}>{item.status}</div><p style={{fontSize:12,color:"#8792a6"}}>এই মেনুটি Navigation-এ রাখা হয়েছে; সংশ্লিষ্ট কার্যকরী পেজ ও API আলাদাভাবে audit ও implement না করা পর্যন্ত কোনো পরিবর্তন বা live action চালু করা হচ্ছে না।</p></div>;
 }
