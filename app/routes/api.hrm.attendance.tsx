@@ -14,7 +14,11 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const url=new URL(request.url);const month=url.searchParams.get("month")||new Date(Date.now()+6*3600000).toISOString().slice(0,7);
  if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month))return Response.json({success:false,error:"Invalid month"},{status:400});
  const {results}=await env.DB.prepare("SELECT id,staff_id,date,check_in,check_out,status,gross_hours,break_minutes,work_hours,overtime_hours FROM employee_attendance WHERE staff_id=? AND substr(date,1,7)=? ORDER BY date DESC LIMIT 40").bind(session.staffId,month).all();
- return Response.json({success:true,attendance:results||[]},{headers:{"Cache-Control":"no-store"}});
+ const events=await env.DB.prepare(`SELECT e.id,e.occurred_at,e.punch_type,e.source,e.processing_status,p.id AS selfie_id
+ FROM hrm_attendance_events e LEFT JOIN hrm_attendance_selfies p ON p.event_id=e.id
+ WHERE e.staff_id=? AND substr(e.occurred_at,1,7)=?
+ ORDER BY e.occurred_at DESC,e.id DESC LIMIT 150`).bind(session.staffId,month).all();
+ return Response.json({success:true,attendance:results||[],events:events.results||[]},{headers:{"Cache-Control":"no-store"}});
 }
 export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST"||!isSameOrigin(request))return Response.json({success:false,error:"Invalid request"},{status:403});
