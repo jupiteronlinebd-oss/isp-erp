@@ -72,7 +72,8 @@ export async function action({context,request}:ActionFunctionArgs){
   if(row.staff_id===s.staffId)return json({success:false,error:"You cannot approve or reject your own leave request"},403);
   if(decision==="approved"&&row.leave_type!=="unpaid"){
    const policy=await env.DB.prepare("SELECT annual_days FROM hrm_leave_policies WHERE leave_type=?").bind(row.leave_type).first<{annual_days:number|null}>();
-   if(policy?.annual_days!=null){
+   if(!policy||policy.annual_days===null)return json({success:false,error:"Configure annual leave allowance before approving paid leave"},409);
+   if(policy.annual_days!=null){
     const used=await env.DB.prepare("SELECT COALESCE(SUM(days),0) AS used FROM leave_requests WHERE staff_id=? AND status='approved' AND leave_type=? AND start_date>=? AND start_date<?").bind(row.staff_id,row.leave_type,row.start_date.slice(0,4)+"-01-01",(Number(row.start_date.slice(0,4))+1)+"-01-01").first<{used:number}>();
     if(Number(used?.used||0)+Number(row.days)>Number(policy.annual_days))return json({success:false,error:"Approval exceeds the configured annual leave allowance"},409);
    }
