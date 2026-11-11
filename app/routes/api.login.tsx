@@ -1,5 +1,6 @@
 import type { ActionFunctionArgs } from "react-router";
 import { createAdminSession,digestHex,isSameOrigin,sessionCookie,verifyPassword,type AuthEnv } from "../lib/auth.server";
+import { clientSessionCookie,createClientSession,verifyClientCredentials } from "../lib/client-auth.server";
 const LOGIN_WINDOW_SECONDS=900,MAX_EMAIL_IP_ATTEMPTS=8,MAX_IP_ATTEMPTS=40;
 export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed"},{status:405});
@@ -18,6 +19,18 @@ export async function action({request,context}:ActionFunctionArgs){
  if(attempts>=MAX_EMAIL_IP_ATTEMPTS||ipAttempts>=MAX_IP_ATTEMPTS)return Response.json({success:false,error:"Too many login attempts. Try again in 15 minutes."},{status:429,headers:{"Retry-After":String(LOGIN_WINDOW_SECONDS),"Cache-Control":"no-store"}});
  const staff=await env.DB.prepare("SELECT s.id,s.name,s.email,s.role,a.password_hash,a.password_salt,a.iterations FROM staff s JOIN staff_auth a ON a.staff_id=s.id WHERE lower(s.email)=? AND s.is_active=1 LIMIT 1").bind(email).first<any>();
  const valid=!!staff&&await verifyPassword(password,staff.password_hash,staff.password_salt,staff.iterations);
+ // A customer code may never silently resolve to a staff identity, even if both exist.
+ const customerCodeMatch=await env.DB.prepare("SELECT c.id FROM customers c JOIN customer_portal_auth a ON a.customer_id=c.id WHERE upper(c.client_code)=upper(?) AND c.status='active' AND a.is_enabled=1 LIMIT 1").bind(email).first<{id:number}>();
+ if(staff&&customerCodeMatch)return Response.json({success:false,error:"This identifier conflicts with another account. Contact an administrator."},{status:409,headers:{"Cache-Control":"no-store"}});
+ if(!staff&&customerCodeMatch){
+  const customerId=await verifyClientCredentials(env,email,password);
+  if(customerId){
+   await env.CACHE.delete(throttleKey);
+   const token=await createClientSession(env,customerId);
+   await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy,actor_type,actor_id,actor_identifier) VALUES(NULL,'login',?,?,?,?,?,'customer',?,?)").bind(ip,ua,lat,lon,accuracy,String(customerId),email).run();
+   return Response.json({success:true,redirectTo:"/client-portal"},{headers:{"Set-Cookie":clientSessionCookie(token),"Cache-Control":"no-store"}});
+  }
+ }
  if(!valid||!staff){
   await Promise.all([env.CACHE.put(throttleKey,String(attempts+1),{expirationTtl:LOGIN_WINDOW_SECONDS}),env.CACHE.put(ipThrottleKey,String(ipAttempts+1),{expirationTtl:LOGIN_WINDOW_SECONDS})]);
   await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy) VALUES(NULL,'login_failed',?,?,?,?,?)").bind(ip,ua,lat,lon,accuracy).run();
@@ -26,5 +39,5 @@ export async function action({request,context}:ActionFunctionArgs){
  await env.CACHE.delete(throttleKey);
  const token=await createAdminSession(env,Number(staff.id),rememberMe);
  await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy) VALUES(?,'login',?,?,?,?,?)").bind(Number(staff.id),ip,ua,lat,lon,accuracy).run();
- return Response.json({success:true,user:{name:staff.name,email:staff.email,role:staff.role}},{headers:{"Set-Cookie":sessionCookie(token,rememberMe),"Cache-Control":"no-store"}});
+ return Response.json({success:true,redirectTo:staff.role==="admin"||staff.role==="super_admin"?"/":"/pop/dashboard",user:{name:staff.name,email:staff.email,role:staff.role}},{headers:{"Set-Cookie":sessionCookie(token,rememberMe),"Cache-Control":"no-store"}});
 }
