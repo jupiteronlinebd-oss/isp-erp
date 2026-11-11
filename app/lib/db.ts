@@ -24,9 +24,25 @@ export async function getCustomers(db: D1Database, search?: string) {
   return results;
 }
 
-export async function getCustomersPaginated(db: D1Database, search = "", page = 1, pageSize = 20, status = "") {
+export type CustomerDirectoryFilters = {
+  server?: string; protocol?: string; profile?: string; zone?: string; subZone?: string;
+  box?: string; packageId?: string; clientType?: string; connectionType?: string;
+  billingStatus?: string; connectionStatus?: string; assignedTo?: string;
+  expireFrom?: string; expireTo?: string;
+};
+
+export async function getCustomersPaginated(
+  db: D1Database,
+  search = "",
+  page = 1,
+  pageSize = 20,
+  status = "",
+  filters: CustomerDirectoryFilters = {},
+  sortKey = "default",
+  sortDirection = "desc"
+) {
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
-  const safePageSize = Math.min(100, Math.max(1, Math.floor(Number(pageSize) || 20)));
+  const safePageSize = Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(Number(pageSize) || 20)));
   const term = search.trim().slice(0, 100);
   const allowedStatuses = new Set(["active", "inactive", "left", "blocked"]);
   const safeStatus = allowedStatuses.has(status) ? status : "";
@@ -39,7 +55,9 @@ export async function getCustomersPaginated(db: D1Database, search = "", page = 
       c.username LIKE ? OR c.mobile_number LIKE ? OR c.address LIKE ? OR
       c.present_address LIKE ? OR c.permanent_address LIKE ? OR c.district LIKE ? OR
       c.upazila LIKE ? OR c.fiber_code LIKE ? OR c.device_serial LIKE ? OR
-      c.registration_form_no LIKE ? OR c.nid_number LIKE ? OR
+      c.registration_form_no LIKE ? OR c.nid_number LIKE ? OR c.server_name LIKE ? OR
+      c.protocol_type LIKE ? OR c.connection_type LIKE ? OR c.client_type LIKE ? OR
+      c.client_profile LIKE ? OR c.mikrotik_profile LIKE ? OR c.reference_by LIKE ? OR c.assigned_to LIKE ? OR
       EXISTS (SELECT 1 FROM packages sp WHERE sp.id = c.package_id AND sp.name LIKE ?) OR
       EXISTS (
         SELECT 1 FROM config_options sb
@@ -48,27 +66,81 @@ export async function getCustomersPaginated(db: D1Database, search = "", page = 
         WHERE sb.id = c.box_id AND (sb.name LIKE ? OR ssz.name LIKE ? OR sz.name LIKE ?)
       )
     )`);
-    searchParams.push(...Array(19).fill(pattern));
+    searchParams.push(...Array(27).fill(pattern));
   }
   if (safeStatus) { conditions.push("c.status = ?"); searchParams.push(safeStatus); }
+
+  const exactTextFilters: Array<[keyof CustomerDirectoryFilters, string]> = [
+    ["server", "c.server_name"], ["protocol", "c.protocol_type"],
+    ["profile", "c.mikrotik_profile"], ["clientType", "c.client_type"],
+    ["connectionType", "c.connection_type"], ["billingStatus", "c.billing_status"],
+  ];
+  for (const [key, column] of exactTextFilters) {
+    const value = String(filters[key] || "").trim().slice(0, 100);
+    if (value) { conditions.push(`${column} = ?`); searchParams.push(value); }
+  }
+  const idFilters: Array<[keyof CustomerDirectoryFilters, string]> = [
+    ["zone", "z.id"], ["subZone", "sz.id"], ["box", "b.id"], ["packageId", "c.package_id"],
+  ];
+  for (const [key, column] of idFilters) {
+    const value = String(filters[key] || "");
+    if (/^\d+$/.test(value)) { conditions.push(`${column} = ?`); searchParams.push(Number(value)); }
+  }
+  const assignedTo = String(filters.assignedTo || "").trim().slice(0, 150);
+  if (assignedTo) {
+    conditions.push("instr(';' || replace(replace(COALESCE(c.assigned_to,''),'; ',';'),', ',';') || ';',';' || ? || ';') > 0");
+    searchParams.push(assignedTo);
+  }
+  for (const [key, operator] of [["expireFrom", ">="], ["expireTo", "<="]] as const) {
+    const value = String(filters[key] || "");
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) { conditions.push(`date(c.expire_date) ${operator} date(?)`); searchParams.push(value); }
+  }
+  if (["online", "offline", "unknown"].includes(filters.connectionStatus || "")) {
+    conditions.push("CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') THEN ccs.connection_status ELSE 'unknown' END = ?");
+    searchParams.push(filters.connectionStatus!);
+  }
   const where = conditions.length ? "WHERE " + conditions.join(" AND ") : "";
-  const count = await db.prepare(`SELECT COUNT(*) AS total FROM customers c ${where}`).bind(...searchParams).first<{ total: number }>();
+  const joins = `
+    FROM customers c
+    LEFT JOIN packages p ON p.id = c.package_id
+    LEFT JOIN config_options b ON b.id = c.box_id AND b.category = 'box'
+    LEFT JOIN config_options sz ON sz.id = b.parent_id AND sz.category = 'sub-zone'
+    LEFT JOIN config_options z ON z.id = sz.parent_id AND z.category = 'zone'
+    LEFT JOIN (
+      SELECT i.customer_id,
+        SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN
+          MAX(i.amount-COALESCE((SELECT SUM(py.amount+py.discount_amount) FROM payments py WHERE py.invoice_id=i.id AND lower(py.payment_status)='completed'),0),0)
+          ELSE 0 END) due
+      FROM invoices i WHERE i.archived_at IS NULL GROUP BY i.customer_id
+    ) inv ON inv.customer_id=c.id
+    LEFT JOIN (
+      SELECT customer_id,SUM(amount) received,MAX(payment_date) last_payment
+      FROM payments WHERE lower(payment_status)='completed' GROUP BY customer_id
+    ) pay ON pay.customer_id=c.id
+    LEFT JOIN customer_connection_state ccs ON ccs.customer_id=c.id`;
+  const count = await db.prepare(`SELECT COUNT(*) AS total ${joins} ${where}`).bind(...searchParams).first<{ total: number }>();
   const total = Number(count?.total || 0);
   const totalPages = Math.ceil(total / safePageSize);
   const currentPage = Math.min(safePage, Math.max(1, totalPages));
   const offset = (currentPage - 1) * safePageSize;
+  const sortColumns: Record<string, string> = {
+    code: "c.client_code", username: "c.username", zone: "z.name", expire: "c.expire_date", due: "COALESCE(inv.due,0)",
+  };
+  const orderColumn = sortColumns[sortKey] || "c.created_at";
+  const direction = sortDirection === "asc" ? "ASC" : "DESC";
+  const orderBy = sortColumns[sortKey] ? `${orderColumn} ${direction},c.created_at DESC,c.id DESC` : "c.created_at DESC,c.id DESC";
   const { results } = await db.prepare(`
-    SELECT c.id, c.name, c.phone, c.email, c.address, c.package_id,
-      c.status, c.monthly_bill, c.balance, c.connection_date, c.client_code, c.username,
-      c.created_at, c.updated_at, p.name AS package_name, p.speed_mbps,
-      b.name AS box_name, sz.name AS sub_zone_name, z.name AS zone_name
-    FROM customers c
-    LEFT JOIN packages p ON c.package_id = p.id
-    LEFT JOIN config_options b ON b.id = c.box_id AND b.category = 'box'
-    LEFT JOIN config_options sz ON sz.id = b.parent_id AND sz.category = 'sub-zone'
-    LEFT JOIN config_options z ON z.id = sz.parent_id AND z.category = 'zone'
+    SELECT c.id, c.name, c.phone, c.email, c.address, c.present_address, c.permanent_address,
+      c.package_id,c.status,c.billing_status,c.client_type,c.client_profile,c.mikrotik_profile,c.connection_type,
+      c.device_serial,c.monthly_bill,c.balance,c.connection_date,c.expire_date,c.client_code,c.username,c.server_name,
+      c.is_vip,c.created_at,c.updated_at,p.name AS package_name,p.speed_mbps,
+      b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,
+      COALESCE(inv.due,0) AS due,COALESCE(pay.received,0) AS received,pay.last_payment,
+      CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') THEN ccs.connection_status ELSE 'unknown' END AS connection_status,
+      ccs.last_online_at,ccs.last_checked_at
+    ${joins}
     ${where}
-    ORDER BY c.created_at DESC, c.id DESC LIMIT ? OFFSET ?
+    ORDER BY ${orderBy} LIMIT ? OFFSET ?
   `).bind(...searchParams, safePageSize, offset).all();
   return { data: results, pagination: { page: currentPage, pageSize: safePageSize, total, totalPages, hasNext: currentPage < totalPages, hasPrevious: currentPage > 1 } };
 }
@@ -130,9 +202,9 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     "name","phone","email","address","package_id","box_id","connection_date","status","monthly_bill","balance",
     "occupation","special_note","nid_number","nid_number_ciphertext","registration_form_no","gender","date_of_birth","father_name","mother_name",
     "latitude","longitude","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number",
-    "facebook_url","linkedin_url","twitter_url","server_name","protocol_type","connection_type","cable_requirement_m","fiber_code",
+      "facebook_url","linkedin_url","twitter_url","server_name","protocol_type","mikrotik_profile","connection_type","cable_requirement_m","fiber_code",
     "core_number","core_color","device_type","device_serial","vendor","purchase_date","client_code","client_profile","client_type","username","billing_status",
-    "billing_start_month","expire_date","reference_by","is_vip","connected_by","assigned_to","affiliate_id","pppoe_secret_ciphertext","customer_photo_key","nid_photo_key"
+    "billing_start_month","expire_date","reference_by","is_vip","connected_by","assigned_to","affiliate_id","pppoe_secret_ciphertext","customer_photo_key","nid_photo_key","registration_form_photo_key"
   ];
   const values = [
     name,phone,email||null,address||null,packageId,boxId,connectionDate||null,"active",monthlyBill,0,
@@ -140,11 +212,11 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     value("date_of_birth",10),value("father_name",150),value("mother_name",150),latitude,longitude,
     value("mobile_number",30),value("district",100),value("upazila",100),value("present_address",500),value("permanent_address",500),
     value("road_number",40),value("house_number",40),value("facebook_url",500),value("linkedin_url",500),value("twitter_url",500),
-    value("server_name",100),value("protocol_type",40),value("connection_type",60),cableMeters,value("fiber_code",80),
+    value("server_name",100),value("protocol_type",40),value("mikrotik_profile",100),value("connection_type",60),cableMeters,value("fiber_code",80),
     value("core_number",40),value("core_color",40),value("device_type",80),value("device_serial",120),value("vendor",100),
     value("purchase_date",10),clientCode,value("client_profile",60),value("client_type",60),pppoeUsername,value("billing_status",30)||"pending",
     value("billing_start_month",10),value("expire_date",10),value("reference_by",150),isVip,value("connected_by",150),
-    value("assigned_to",150),value("affiliate_id",60),encryptedSecret,value("customer_photo_key",500),value("nid_photo_key",500)
+    value("assigned_to",150),value("affiliate_id",60),encryptedSecret,value("customer_photo_key",500),value("nid_photo_key",500),value("registration_form_photo_key",500)
   ];
   const duplicate = await db.prepare(`
     SELECT id, client_code, username FROM customers

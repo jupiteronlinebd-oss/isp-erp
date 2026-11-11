@@ -2,9 +2,8 @@ import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 /**
- * Bulk customer operations update customer status, Box, staff assignment, expiry,
- * district, upazila, client profile or VIP state. Every change is audited.
- * Financial records, invoices, payments, credentials and network settings are out of scope.
+ * Bulk customer operations update profile, package/monthly rate, assignment, expiry,
+ * location or status. Invoice/payment records, credentials and network settings stay unchanged.
  * The route checks the customer update permission and same-origin writes.
  */
 export async function action({ context, request }: ActionFunctionArgs) {
@@ -25,7 +24,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
   const input = body as Record<string, unknown>;
   const action = String(input.action);
-  if (!["set-status", "set-box", "assign-employee", "extend-expiry", "set-vip", "set-profile", "set-location"].includes(action)) {
+  if (!["set-status", "set-box", "assign-employee", "extend-expiry", "set-vip", "set-profile", "set-location", "set-package"].includes(action)) {
     return Response.json({ success: false, message: "Unsupported bulk action" }, { status: 400 });
   }
   if (!Array.isArray(input.ids) || input.ids.length < 1 || input.ids.length > 100) {
@@ -84,6 +83,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if (!["Home", "Corporate", "SME", "Reseller"].includes(profile)) return Response.json({ success: false, message: "Select a valid client profile" }, { status: 400 });
     update = db.prepare("UPDATE customers SET client_profile=?, updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(profile, ...ids);
     summary = "Client profile changed to " + profile;
+  } else if (action === "set-package") {
+    const packageId = Number(input.packageId);
+    if (!Number.isSafeInteger(packageId) || packageId <= 0) return Response.json({ success: false, message: "Choose an active package" }, { status: 400 });
+    const pkg = await db.prepare("SELECT id,name,price FROM packages WHERE id=? AND is_active=1").bind(packageId).first<{id:number;name:string;price:number}>();
+    if (!pkg) return Response.json({ success: false, message: "Selected package is unavailable" }, { status: 400 });
+    update = db.prepare("UPDATE customers SET package_id=?,monthly_bill=?,updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(packageId,Number(pkg.price||0),...ids);
+    summary = "Customer package changed to " + pkg.name + " and monthly bill set to " + Number(pkg.price||0);
   } else {
     const days = Number(input.days);
     if (!Number.isSafeInteger(days) || days < 1 || days > 365) return Response.json({ success: false, message: "Extension must be between 1 and 365 days" }, { status: 400 });

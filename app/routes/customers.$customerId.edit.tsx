@@ -7,7 +7,9 @@ import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../l
 import { Form, Link, redirect, useActionData, useFetcher, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
-const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","reference_by","connected_by","assigned_to","affiliate_id"] as const;
+const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","server_name","protocol_type","mikrotik_profile","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","reference_by","connected_by","assigned_to","affiliate_id"] as const;
+
+const selectedStaffNames = (value: unknown) => String(value || "").split(/\s*(?:\|\||[;,])\s*/).map((name) => name.trim()).filter(Boolean);
 
 export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const id = Number(params.customerId);
@@ -32,7 +34,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
     } catch { existingPppoeSecret = ""; }
   }
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))) };
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))) };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -64,16 +66,30 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
   const input: Record<string,string> = {};
   for (const key of editable) input[key] = String(form.get(key) ?? "").trim();
-  // Staff/Admin profile edits must never change customer coordinates.
-  // Ignore any posted GPS/map values and preserve the last saved location while allowing other fields to save.
-  const latitude = current.latitude ?? null;
-  const longitude = current.longitude ?? null;
+  const connectedNames = [...new Set(form.getAll("connected_by").map((value) => String(value).trim()).filter(Boolean))];
+  const assignedNames = [...new Set(form.getAll("assigned_to").map((value) => String(value).trim()).filter(Boolean))];
+  if (connectedNames.length > 10 || assignedNames.length > 10) return { error: "Select no more than 10 staff members for each assignment." };
+  input.connected_by = connectedNames.join("; ");
+  input.assigned_to = assignedNames.join("; ");
+  if (input.connected_by.length > 150 || input.assigned_to.length > 150) return { error: "The combined employee assignments are too long. Select fewer staff members." };
+  if (form.get("same_as_present") === "1") input.permanent_address = input.present_address;
+  const rawLatitude = String(form.get("latitude") ?? "").trim();
+  const rawLongitude = String(form.get("longitude") ?? "").trim();
+  const latitude = rawLatitude ? Number(rawLatitude) : (current.latitude ?? null);
+  const longitude = rawLongitude ? Number(rawLongitude) : (current.longitude ?? null);
+  if ((rawLatitude && !rawLongitude) || (!rawLatitude && rawLongitude)) return { error: "Enter both map coordinates, or leave both unchanged." };
+  if (latitude !== null && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90)) return { error: "Latitude must be between -90 and 90." };
+  if (longitude !== null && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180)) return { error: "Longitude must be between -180 and 180." };
   if (!input.name || !input.phone || !input.client_code || !input.username || !input.package_id || !input.client_profile || !input.client_type || !input.billing_status || !input.connection_date || !input.expire_date || !input.assigned_to) return { error: "সব * চিহ্নিত ঘর পূরণ করুন। Customer Name, Phone, Customer Code, Username/IP, Package, Profile, Client Type, Billing Status, Joining Date, Expire Date এবং Assign To আবশ্যক।" };
   if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
-  const activeStaff = await db.prepare("SELECT name FROM staff WHERE is_active=1 AND name IN (?,?)").bind(input.connected_by,input.assigned_to).all<{name:string}>();
+  if (!assignedNames.length) return { error: "Select at least one active employee for Assign To." };
+  const staffNames = [...new Set([...connectedNames, ...assignedNames])];
+  const activeStaff = staffNames.length
+    ? await db.prepare(`SELECT name FROM staff WHERE is_active=1 AND name IN (${staffNames.map(() => "?").join(",")})`).bind(...staffNames).all<{name:string}>()
+    : { results: [] as {name:string}[] };
   const activeStaffNames = new Set(activeStaff.results.map((x:any)=>x.name));
-  if (input.connected_by && !activeStaffNames.has(input.connected_by)) return { error: "Select a valid active employee for Connected By." };
-  if (!activeStaffNames.has(input.assigned_to)) return { error: "Select a valid active employee for Assign To." };
+  if (connectedNames.some((name) => !activeStaffNames.has(name))) return { error: "Select only active employees for Connected By." };
+  if (assignedNames.some((name) => !activeStaffNames.has(name))) return { error: "Select only active employees for Assign To." };
   for (const key of ["connection_date","expire_date","date_of_birth","purchase_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replaceAll("_"," ") + "." };
   if (input.billing_start_month && !/^\d{4}-\d{2}$/.test(input.billing_start_month)) return { error: "Invalid billing start month." };
   if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
@@ -131,7 +147,8 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const bucket = env.CUSTOMER_DOCUMENTS;
   const documentUploads = [
     { field: "customer_photo", column: "customer_photo_key", kind: "photo" },
-    { field: "nid_photo", column: "nid_photo_key", kind: "nid" }
+    { field: "nid_photo", column: "nid_photo_key", kind: "nid" },
+    { field: "registration_form_photo", column: "registration_form_photo_key", kind: "registration" }
   ];
   const newDocumentKeys: string[] = [];
   const documentChanges: Record<string,string> = {};
@@ -172,11 +189,11 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const profileValues = profileColumns.map((key) => input[key] || null);
   const assignments = profileColumns.map((key) => `${key}=?`).join(",");
   await db.batch([
-    db.prepare(`UPDATE customers SET ${assignments},package_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
-      .bind(...profileValues,packageId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,nextVip,id),
+    db.prepare(`UPDATE customers SET ${assignments},package_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
+      .bind(...profileValues,packageId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
       .bind(id,JSON.stringify(changes)),
-    ...(current.status !== "left" && input.status === "left" ? [db.prepare("INSERT INTO customer_left_history(customer_id,left_at,assigned_staff_id) SELECT ?,datetime('now'),(SELECT id FROM staff WHERE name=? LIMIT 1) WHERE NOT EXISTS(SELECT 1 FROM customer_left_history h WHERE h.customer_id=? AND h.recovery_status='nonrecovered')").bind(id,input.assigned_to,id)] : []),
+    ...(current.status !== "left" && input.status === "left" ? [db.prepare("INSERT INTO customer_left_history(customer_id,left_at,assigned_staff_id) SELECT ?,datetime('now'),(SELECT id FROM staff WHERE name=? LIMIT 1) WHERE NOT EXISTS(SELECT 1 FROM customer_left_history h WHERE h.customer_id=? AND h.recovery_status='nonrecovered')").bind(id,assignedNames[0] || "",id)] : []),
     ...(current.status === "left" && input.status === "active" ? [db.prepare("UPDATE customer_left_history SET recovery_status='recovered',recovered_at=datetime('now'),recovered_by_staff_id=?,updated_at=datetime('now') WHERE customer_id=? AND recovery_status='nonrecovered'").bind(editorSession?.staffId ?? null,id)] : []),
     ...(encryptedSecret ? [db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?,?)").bind(id,current.pppoe_secret_ciphertext ? "secret_changed" : "secret_set")] : []),
     ...(encryptedNid ? [db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind((await getStaffSession(env, request))?.staffId ?? null,"customer.nid.updated","customers","customer",String(id),JSON.stringify({updated:true}))] : [])
@@ -221,16 +238,16 @@ function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
     return () => { cancelled=true; };
   },[initialLatitude,initialLongitude]);
   return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
-    <strong style={{fontSize:12,color:"#334155"}}>Customer Real Location Map · Read only</strong>
+    <strong style={{fontSize:12,color:"#334155"}}>Saved Customer Location Map</strong>
     <div ref={mapElement} style={{height:280,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",background:"#e2e8f0",display:"grid",placeItems:"center"}}>{initialLatitude == null || initialLongitude == null ? "এখনও কোনো সংরক্ষিত Customer Location নেই।" : "Saved customer location loading…"}</div>
-    <small style={{fontSize:12,color:"#64748b"}}>এই Staff/Admin Edit পেজ থেকে Customer Location পরিবর্তন করা যাবে না। Location পরিবর্তনের অনুমোদিত প্রক্রিয়া শুধু Customer Portal-এর authenticated live PPPoE verification। অন্য তথ্য Save করলে আগের Location অপরিবর্তিত থাকবে।</small>
+    <small style={{fontSize:12,color:"#64748b"}}>Map-এ বর্তমান সংরক্ষিত Location দেখা যায়। নিচের Latitude ও Longitude ঘর সম্পাদনা করে Save করলে নতুন স্থানটি audit history-সহ সংরক্ষিত হবে।</small>
   </div>;
 }
 function PppoeSecretField(){ return <label style={field}>PPPoE Secret / Password<input name="pppoe_secret" type="text" autoComplete="new-password" maxLength={256} placeholder="Enter new password; leave blank to keep current secret" style={control}/><small style={{color:"#64748b"}}>Password is visible while entering. Leave blank to retain the saved password.</small></label>; }
-function Input({label,name,value,type="text",required=false,placeholder="",multiline=false}:any) {
+function Input({label,name,value,type="text",required=false,placeholder="",multiline=false,step}:any) {
   return <label style={field}>{label}{multiline
     ? <textarea name={name} defaultValue={value??""} placeholder={placeholder} rows={3} style={{...control,borderRadius:10,resize:"vertical"}}/>
-    : <input style={control} name={name} type={type} defaultValue={value??""} required={required} placeholder={placeholder}/>}
+    : <input style={control} name={name} type={type} step={step} defaultValue={value??""} required={required} placeholder={placeholder}/>}
   </label>;
 }
 function Section({title,children,columns=3}:any) {
@@ -244,7 +261,7 @@ function SelectField({label,name,value,children}:any) {
 }
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
-  const {customer:c,packages,boxes,zones,subZones,staff,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canToggle}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,zones,subZones,staff,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canToggle}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
@@ -269,11 +286,14 @@ export default function EditCustomerPage() {
         <Input label="Date of Birth" name="date_of_birth" value={c.date_of_birth} type="date"/>
         <Input label="Father's Name" name="father_name" value={c.father_name}/>
         <Input label="Mother's Name" name="mother_name" value={c.mother_name}/>
-        <Input label={c.customer_photo_key ? "Replace Customer Photo (JPG/PNG/WebP, max 5 MB)" : "Customer Photo (JPG/PNG/WebP, max 5 MB)"} name="customer_photo" type="file"/>
-        <Input label={c.nid_photo_key ? "Replace NID Photo (JPG/PNG/WebP, max 5 MB)" : "NID Photo (JPG/PNG/WebP, max 5 MB)"} name="nid_photo" type="file"/>
+        <div style={field}><Input label={c.customer_photo_key ? "Replace Customer Photo (JPG/PNG/WebP, max 5 MB)" : "Customer Photo (JPG/PNG/WebP, max 5 MB)"} name="customer_photo" type="file"/>{c.customer_photo_key&&<a href={`/api/customer-documents/${c.id}/photo`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>View current customer photo</a>}</div>
+        <div style={field}><Input label={c.nid_photo_key ? "Replace NID Photo (JPG/PNG/WebP, max 5 MB)" : "NID Photo (JPG/PNG/WebP, max 5 MB)"} name="nid_photo" type="file"/>{c.nid_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/nid`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>View current NID document</a>:<small>Saved NID document · NID view permission required</small>)}</div>
+        <div style={field}><Input label={c.registration_form_photo_key ? "Replace Registration Form Picture (JPG/PNG/WebP, max 5 MB)" : "Registration Form Picture (JPG/PNG/WebP, max 5 MB)"} name="registration_form_photo" type="file"/>{c.registration_form_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/registration`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>View current registration form</a>:<small>Saved registration form · NID view permission required</small>)}</div>
       </Section>
       <Section title="Contact Information">
         <CustomerMapPicker initialLatitude={c.latitude} initialLongitude={c.longitude}/>
+        <Input label="Map Latitude" name="latitude" value={c.latitude} type="number" step="any" placeholder="e.g. 23.8103"/>
+        <Input label="Map Longitude" name="longitude" value={c.longitude} type="number" step="any" placeholder="e.g. 90.4125"/>
         <Input label="Mobile Number" name="mobile_number" value={c.mobile_number}/>
         <Input label="Phone Number" name="phone" value={c.phone} required/>
         <Input label="Email Address" name="email" value={c.email} type="email"/>
@@ -285,15 +305,19 @@ export default function EditCustomerPage() {
         <Input label="LinkedIn URL" name="linkedin_url" value={c.linkedin_url}/>
         <Input label="Twitter URL" name="twitter_url" value={c.twitter_url}/>
         <Input label="Present Address" name="present_address" value={c.present_address} multiline/>
+        <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="same_as_present" value="1"/> Same as Present Address (copy it when saved)</label>
         <Input label="Permanent Address" name="permanent_address" value={c.permanent_address} multiline/>
         <Input label="Address (legacy)" name="address" value={c.address} multiline/>
       </Section>
       <Section title="Network & Product Information">
+        <Input label="Server" name="server_name" value={c.server_name}/>
+        <SelectField label="Protocol Type" name="protocol_type" value={String(c.protocol_type||"").toLowerCase()}><option value="">Select Protocol</option>{c.protocol_type && !["pppoe","ipoe","static-ip","hotspot","dhcp"].includes(String(c.protocol_type).toLowerCase()) && <option value={String(c.protocol_type).toLowerCase()}>{c.protocol_type} (current)</option>}<option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></SelectField>
         <label style={field}>{t("Zone")}<select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={control}><option value="">Select Zone</option>{(zones as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
         <label style={field}>{t("Sub Zone")}<select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} style={control}><option value="">Select Sub Zone</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
         <label style={field}>Box<select name="box_id" defaultValue={c.box_id??""} style={control}><option value="">{t("Unassigned")}</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
-        <SelectField label="Connection Type" name="connection_type" value={c.connection_type}><option value="">Select</option><option>Fiber</option><option>Wireless</option><option>Ethernet</option><option>Other</option></SelectField>
+        <SelectField label="Connection Type" name="connection_type" value={c.connection_type}><option value="">Select</option>{c.connection_type && !["Optical Fiber","Fiber","UTP","Wireless","Ethernet","Other"].includes(String(c.connection_type)) && <option value={c.connection_type}>{c.connection_type} (current)</option>}<option>Optical Fiber</option><option>Fiber</option><option>UTP</option><option>Wireless</option><option>Ethernet</option><option>Other</option></SelectField>
         <Input label="Cable Requirement (Meter)" name="cable_requirement_m" value={c.cable_requirement_m} type="number"/>
+        <Input label="MikroTik / RADIUS Profile" name="mikrotik_profile" value={c.mikrotik_profile} placeholder="Router profile name"/>
         <Input label="Fiber Code" name="fiber_code" value={c.fiber_code}/>
         <Input label="Number of Core" name="core_number" value={c.core_number}/>
         <Input label="Core Color" name="core_color" value={c.core_color}/>
@@ -309,14 +333,14 @@ export default function EditCustomerPage() {
         <label style={field}>Package *<select name="package_id" defaultValue={c.package_id??""} required style={control} onChange={(event)=>{const selected=(packages as any[]).find((p:any)=>String(p.id)===event.target.value);if(selected)setMonthlyBill(String(selected.price??0));}}><option value="">No package</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></label>
         <label style={field}>Monthly Bill (৳)<input name="monthly_bill" type="number" min="0" max="10000000" step="0.01" value={monthlyBill} onChange={(event)=>setMonthlyBill(event.target.value)} style={control}/></label>
         <SelectField label="Profile *" name="client_profile" value={c.client_profile} required><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></SelectField>
-        <SelectField label="Client Type *" name="client_type" value={c.client_type} required><option value="">Select Type</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></SelectField>
+        <SelectField label="Client Type *" name="client_type" value={c.client_type} required><option value="">Select Type</option>{c.client_type && !["Regular","Home","Corporate","VIP","Free"].includes(String(c.client_type)) && <option value={c.client_type}>{c.client_type} (current)</option>}<option>Regular</option><option>Home</option><option>Corporate</option><option>VIP</option><option>Free</option></SelectField>
         <SelectField label="Customer Status" name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
         <SelectField label="Billing Status *" name="billing_status" value={c.billing_status} required><option value="pending">{t("Pending")}</option><option value="active">{t("Active")}</option><option value="waived">Waived</option><option value="suspended">Suspended</option></SelectField>
         <Input label="Joining Date *" name="connection_date" value={c.connection_date} type="date" required/>
         <Input label="Expire Date *" name="expire_date" value={c.expire_date} type="date" required/>
         <Input label="Reference By" name="reference_by" value={c.reference_by}/>
-        <SelectField label="Connected By" name="connected_by" value={c.connected_by}><option value="">Select Employee</option>{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</SelectField>
-        <SelectField label="Assign To *" name="assigned_to" value={c.assigned_to} required><option value="">Select Employee</option>{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</SelectField>
+        <label style={field}>Connected By (select up to 10)<select name="connected_by" multiple defaultValue={selectedStaffNames(c.connected_by)} size={Math.min(5,Math.max(3,(staff as any[]).length))} style={{...control,minHeight:105}}>{selectedStaffNames(c.connected_by).filter((name:string)=>!(staff as any[]).some((s:any)=>s.name===name)).map((name:string)=><option key={`old-connected-${name}`} value={name}>{name} (inactive)</option>)}{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</select><small>Select multiple employees with Ctrl or Cmd.</small></label>
+        <label style={field}>Assign To * (select up to 10)<select name="assigned_to" multiple required defaultValue={selectedStaffNames(c.assigned_to)} size={Math.min(5,Math.max(3,(staff as any[]).length))} style={{...control,minHeight:105}}>{selectedStaffNames(c.assigned_to).filter((name:string)=>!(staff as any[]).some((s:any)=>s.name===name)).map((name:string)=><option key={`old-assigned-${name}`} value={name}>{name} (inactive)</option>)}{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</select><small>Select multiple employees with Ctrl or Cmd.</small></label>
         <Input label="Affiliate ID" name="affiliate_id" value={c.affiliate_id}/>
         <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1" defaultChecked={!!c.is_vip}/> VIP Client</label>
       </Section>
