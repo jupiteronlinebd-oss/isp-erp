@@ -333,24 +333,47 @@ async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSe
 async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSession):Promise<Response>{
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"Network view permission required"},{status:403});
  if(request.method==="GET"){
-  const rows=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,created_at FROM network_ping_targets ORDER BY id DESC").all<any>();
+  const rows=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,created_at,updated_at FROM network_ping_targets ORDER BY id DESC").all<any>();
   return Response.json({success:true,targets:rows.results||[]},{headers:{"Cache-Control":"no-store"}});
  }
- if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed"},{status:405});
+ if(request.method!=="POST"&&request.method!=="PATCH")return Response.json({success:false,error:"Method not allowed"},{status:405});
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"Network management permission required"},{status:403});
  if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked"},{status:403});
  if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))return Response.json({success:false,error:"JSON required"},{status:415});
  let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON"},{status:400});}
  const address=String(body?.address||"").trim().toLowerCase();
  const name=String(body?.name||address).trim();
- const ipv4=/^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(address);
- const domain=/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(address);
+ const ipv4=/^(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)$/.test(address);
+ const domain=/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$/.test(address);
  if(!name||name.length>80||(!ipv4&&!domain))return Response.json({success:false,error:"Valid domain or IPv4 and name (max 80) required"},{status:400});
+ if(request.method==="PATCH"){
+  const id=Number(body?.id);
+  if(!Number.isSafeInteger(id)||id<=0)return Response.json({success:false,error:"Valid site ID required"},{status:400});
+  const before=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status FROM network_ping_targets WHERE id=?").bind(id).first<any>();
+  if(!before)return Response.json({success:false,error:"Saved site not found"},{status:404});
+  if(before.name!==name||before.address!==address){
+   const duplicate=await env.DB.prepare("SELECT id FROM network_ping_targets WHERE address=? AND id<>?").bind(address,id).first<any>();
+   if(duplicate)return Response.json({success:false,error:"Another site already uses that address"},{status:409});
+   // Keep target_key stable so earlier custom ping samples and their event IDs remain untouched.
+   // An edit requires a fresh router pull/ack; never claim the router already synced it.
+   await env.DB.batch([
+    env.DB.prepare("UPDATE network_ping_targets SET name=?,address=?,sync_status='pending',updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(name,address,id),
+    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,?,?,?,?,?,?)")
+     .bind(session.staffId,"network_ping_target_updated","network","ping_target",String(id),JSON.stringify(before),JSON.stringify({name,address,sync_status:"pending"}))
+   ]);
+  }
+  const target=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,created_at,updated_at FROM network_ping_targets WHERE id=?").bind(id).first<any>();
+  return Response.json({success:true,target},{headers:{"Cache-Control":"no-store"}});
+ }
  const existing=await env.DB.prepare("SELECT id FROM network_ping_targets WHERE address=?").bind(address).first<any>();
  if(existing)return Response.json({success:false,error:"Site already exists"},{status:409});
  const targetKey="custom_"+Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(address)))).slice(0,12).map(v=>v.toString(16).padStart(2,"0")).join("");
- await env.DB.prepare("INSERT INTO network_ping_targets(name,address,target_key,created_by) VALUES(?,?,?,?)").bind(name,address,targetKey,session.staffId).run();
- const target=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,created_at FROM network_ping_targets WHERE target_key=?").bind(targetKey).first<any>();
+ await env.DB.batch([
+  env.DB.prepare("INSERT INTO network_ping_targets(name,address,target_key,created_by) VALUES(?,?,?,?)").bind(name,address,targetKey,session.staffId),
+  env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+   .bind(session.staffId,"network_ping_target_created","network","ping_target",targetKey,JSON.stringify({name,address,target_key:targetKey,sync_status:"pending"}))
+ ]);
+ const target=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,created_at,updated_at FROM network_ping_targets WHERE target_key=?").bind(targetKey).first<any>();
  return Response.json({success:true,target},{status:201,headers:{"Cache-Control":"no-store"}});
 }
 
@@ -368,8 +391,15 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
  const where=["p.router_id IN ("+ids.map(()=>"?").join(",")+")","p.packet_loss>=1"],params:any[]=[...ids];
  if(routerFilter){if(!ids.includes(routerFilter))return Response.json({success:false,error:"Router not accessible"},{status:403});where.push("p.router_id=?");params.push(routerFilter);}
  if(target){where.push("p.target_key=?");params.push(target);}
- if(from){where.push("p.source_timestamp>=?");params.push(from+"T00:00:00");}
- if(to){where.push("p.source_timestamp<?");params.push(to+"T23:59:59.999");}
+ // Date controls refer to Bangladesh calendar days. The stored router event time
+ // can be UTC (Z) or explicitly offset; julianday normalizes both before comparison.
+ // Midnight BDT is 18:00 UTC on the preceding calendar day.
+ const bdtStart=(day:string)=>Date.parse(day+"T00:00:00+06:00");
+ const fromMs=from?bdtStart(from):null,toMs=to?bdtStart(to):null;
+ if((fromMs!==null&&!Number.isFinite(fromMs))||(toMs!==null&&!Number.isFinite(toMs)))return Response.json({success:false,error:"Invalid date"},{status:400});
+ if(fromMs!==null&&toMs!==null&&fromMs>toMs)return Response.json({success:false,error:"From date cannot be after To date"},{status:400});
+ if(fromMs!==null){where.push("julianday(p.source_timestamp)>=julianday(?)");params.push(new Date(fromMs).toISOString());}
+ if(toMs!==null){where.push("julianday(p.source_timestamp)<julianday(?)");params.push(new Date(toMs+86400000).toISOString());}
  const clause=where.join(" AND ");
  const [records,stats,total]=await Promise.all([
  env.DB.prepare("SELECT p.id,p.router_id,r.name AS router_name,p.target_key,p.target_label,p.target_address,p.source_ip,p.destination_ip,p.wan_interface,p.gateway_ip,p.packet_loss,p.latency_ms,p.source_timestamp,p.received_at,p.event_id FROM (SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_router_ping_samples UNION ALL SELECT id,router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp,received_at,source_ip,destination_ip,wan_interface,gateway_ip FROM network_custom_ping_samples) p JOIN network_ingest_routers r ON r.id=p.router_id WHERE "+clause+" ORDER BY p.source_timestamp DESC,p.id DESC LIMIT ? OFFSET ?").bind(...params,limit,offset).all<any>(),
