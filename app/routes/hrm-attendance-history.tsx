@@ -1,0 +1,44 @@
+import {useEffect,useState} from "react";
+type EventItem={id:number;staff_id:number;staff_name:string;occurred_at:string;punch_type:string;source:string;processing_status:string;latitude:number|null;longitude:number|null;accuracy_m:number|null;device_name:string|null;device_uid:string|null;branch_name:string|null;location_name:string|null;attendance_site:string|null;external_employee_id:string|null};
+type Payload={success:boolean;error?:string;scope:"self"|"team";canManage:boolean;canExport:boolean;records:EventItem[];summary:{totalEvents:number;mobileEvents:number;deviceEvents:number;processedEvents:number;pendingReview:number;uniqueStaffDays:number;uniqueStaff:number};note:string};
+const thisMonth=()=>new Date(Date.now()+6*3600000).toISOString().slice(0,7);
+const surface:React.CSSProperties={border:"1px solid #dbe5ed",borderRadius:12,background:"#fff",padding:16};
+const control:React.CSSProperties={border:"1px solid #cddbe6",borderRadius:8,padding:"9px 12px",background:"#fff",color:"#173047",fontSize:13};
+export default function HrmAttendanceHistory(){
+ const [month,setMonth]=useState(thisMonth),[scope,setScope]=useState("self"),[source,setSource]=useState("all");
+ const [data,setData]=useState<Payload|null>(null),[error,setError]=useState(""),[loading,setLoading]=useState(false);
+ const params=new URLSearchParams({month,scope,source});
+ useEffect(()=>{let active=true;setLoading(true);
+  fetch("/api/hrm/events?"+new URLSearchParams({month,scope,source}),{credentials:"same-origin",cache:"no-store"})
+   .then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Attendance history unavailable");return j as Payload;})
+   .then(j=>{if(active){setData(j);setError("");}}).catch(e=>{if(active){setData(null);setError(String(e.message||e));}})
+   .finally(()=>{if(active)setLoading(false);});return()=>{active=false;};
+ },[month,scope,source]);
+ const t=data?.summary;
+ return <main style={{maxWidth:1250,display:"grid",gap:16,color:"#18364d",margin:"0 auto"}}>
+  <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / HR &amp; Payroll</div><h1 style={{fontSize:25,margin:"7px 0"}}>Attendance Source History</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>Mobile GPS and biometric device punches stay separate in the audit history. Daily payroll attendance is deduplicated per employee and date.</p></header>
+  <section style={surface}><div style={{display:"flex",alignItems:"end",gap:10,flexWrap:"wrap"}}>
+   <label style={{fontSize:12,fontWeight:700,display:"grid",gap:5}}>Month (BDT)<input type="month" style={control} value={month} onChange={e=>setMonth(e.target.value)}/></label>
+   <label style={{fontSize:12,fontWeight:700,display:"grid",gap:5}}>Source<select value={source} style={control} onChange={e=>setSource(e.target.value)}><option value="all">All sources</option><option value="Mobile GPS">Mobile GPS</option><option value="ZKTeco">ZKTeco</option><option value="Hikvision">Hikvision</option></select></label>
+   {data?.canManage?<label style={{fontSize:12,fontWeight:700,display:"grid",gap:5}}>View<select style={control} value={scope} onChange={e=>setScope(e.target.value)}><option value="self">My attendance</option><option value="team">My authorized team</option></select></label>:null}
+   {data?.canExport?<a href={"/api/hrm/events?"+params+"&format=csv"} style={{background:"#123b59",padding:"10px 14px",borderRadius:8,fontSize:13,color:"white",fontWeight:700}}>Export CSV</a>:null}
+  </div></section>
+  {error?<p role="alert" style={{...surface,color:"#b42318"}}>{error}</p>:null}
+  {loading?<p style={{fontSize:13,color:"#64748b"}}>Loading verified attendance events…</p>:null}
+  {t?<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(135px,1fr))",gap:10}}>{[["Total Punches",t.totalEvents],["Mobile GPS",t.mobileEvents],["Device",t.deviceEvents],["Processed",t.processedEvents],["Review Pending",t.pendingReview],["Distinct Staff/Days",t.uniqueStaffDays]].map(([name,value])=><section key={String(name)} style={surface}><div style={{fontSize:12,color:"#64748b"}}>{name}</div><strong style={{fontSize:23}}>{value}</strong></section>)}</div>:null}
+  <section style={{...surface,overflowX:"auto"}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>Detailed source ledger</h2>
+   <table style={{borderCollapse:"collapse",width:"100%",minWidth:1050,fontSize:12}}><thead><tr style={{background:"#edf4f9",textAlign:"left"}}>{["Employee","Bangladesh Time","Punch","Source / Method","Location / Branch","Coordinates / Accuracy","Device ID","Review"].map(n=><th key={n} style={{padding:10}}>{n}</th>)}</tr></thead>
+   <tbody>{(data?.records||[]).map(e=><tr key={e.id} style={{borderBottom:"1px solid #e6edf3"}}>
+    <td style={{padding:10,fontWeight:700}}>{e.staff_name}<div style={{fontSize:11,color:"#64748b"}}>Staff #{e.staff_id}</div></td>
+    <td style={{padding:10}}>{e.occurred_at.replace("T"," ").replace("+06:00","")} <small>BDT</small></td>
+    <td style={{padding:10}}>{e.punch_type==="check_in"?"Check-in":e.punch_type==="check_out"?"Check-out":e.punch_type}</td>
+    <td style={{padding:10}}><strong>{e.source}</strong><div style={{fontSize:11}}>{e.source==="Mobile GPS"?"Phone GPS":e.device_name||"Physical device"}</div></td>
+    <td style={{padding:10}}>{[e.attendance_site||e.location_name,e.branch_name].filter(Boolean).join(" / ")||"Not reported"}</td>
+    <td style={{padding:10}}>{e.latitude!==null&&e.longitude!==null?<>{Number(e.latitude).toFixed(5)}, {Number(e.longitude).toFixed(5)}<div style={{fontSize:11,color:"#64748b"}}>±{e.accuracy_m}m</div></>:<span>Device registered location only</span>}</td>
+    <td style={{padding:10}}>{e.device_uid||"—"}<div style={{fontSize:11,color:"#64748b"}}>{e.external_employee_id?"Employee ID: "+e.external_employee_id:""}</div></td>
+    <td style={{padding:10,color:e.processing_status==="processed"?"#087443":"#ad6500",fontWeight:700}}>{e.processing_status}</td>
+   </tr>)}{!data?.records.length?<tr><td colSpan={8} style={{padding:17,color:"#64748b"}}>No recorded punches for this selection. No demo attendance is shown.</td></tr>:null}</tbody></table>
+   <p style={{fontSize:11,color:"#64748b",marginBottom:0}}>{data?.note}</p>
+  </section>
+ </main>;
+}

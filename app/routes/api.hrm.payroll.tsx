@@ -8,7 +8,15 @@ export async function loader({request,context}:LoaderFunctionArgs){
  if(!allowed(session,"hrm.payroll.view"))return Response.json({success:false,error:"HRM payroll view permission required"},{status:403});
  const month=new URL(request.url).searchParams.get("month");
  if(!validMonth(month))return Response.json({success:false,error:"A valid payroll month (YYYY-MM) is required."},{status:400});
- const {results}=await env.DB.prepare("SELECT p.id,p.staff_id,s.name AS staff_name,p.month,p.basic_salary,p.overtime_pay,p.deductions,p.bonus,p.net_salary,p.status,p.present_days,p.absent_days,p.overtime_hours,p.generated_at FROM payroll p JOIN staff s ON s.id=p.staff_id WHERE p.month=? ORDER BY s.name").bind(month).all();
+ const {results}=await env.DB.prepare(`SELECT p.id,p.staff_id,s.name AS staff_name,p.month,p.basic_salary,p.overtime_pay,p.deductions,p.bonus,p.net_salary,p.status,p.present_days,p.absent_days,p.overtime_hours,p.generated_at,
+ (SELECT COUNT(DISTINCT substr(e.occurred_at,1,10)) FROM hrm_attendance_events e WHERE e.staff_id=p.staff_id AND substr(e.occurred_at,1,7)=p.month AND e.processing_status='processed' AND e.source='Mobile GPS') AS mobile_days,
+ (SELECT COUNT(DISTINCT substr(e.occurred_at,1,10)) FROM hrm_attendance_events e WHERE e.staff_id=p.staff_id AND substr(e.occurred_at,1,7)=p.month AND e.processing_status='processed' AND e.source IN ('ZKTeco','Hikvision')) AS device_days,
+ (SELECT COUNT(DISTINCT substr(m.occurred_at,1,10)) FROM hrm_attendance_events m WHERE m.staff_id=p.staff_id AND m.processing_status='processed' AND m.source='Mobile GPS' AND substr(m.occurred_at,1,7)=p.month AND EXISTS(SELECT 1 FROM hrm_attendance_events d WHERE d.staff_id=m.staff_id AND d.processing_status='processed' AND d.source IN ('ZKTeco','Hikvision') AND substr(d.occurred_at,1,10)=substr(m.occurred_at,1,10))) AS mixed_days
+ FROM payroll p JOIN staff s ON s.id=p.staff_id WHERE p.month=? AND (?=1 OR EXISTS(
+ SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer
+ ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
+ WHERE member.staff_id=p.staff_id AND viewer.staff_id=?
+ )) ORDER BY s.name`).bind(month,session.role==="admin"||session.role==="super_admin"?1:0,session.staffId).all();
  return Response.json({success:true,payroll:results||[]},{headers:{"Cache-Control":"no-store"}});
 }
 export async function action({request,context}:ActionFunctionArgs){
@@ -21,7 +29,11 @@ export async function action({request,context}:ActionFunctionArgs){
  const [year,monthNumber]=month.split("-").map(Number);const periodStart=month+"-01";const periodEnd=new Date(Date.UTC(year,monthNumber,0)).toISOString().slice(0,10);
  const rule=await env.DB.prepare("SELECT monthly_working_days,standard_work_hours,overtime_multiplier,absent_deduction_enabled FROM hrm_payroll_rules WHERE is_default=1 AND is_active=1 LIMIT 1").first<any>();
  const workingDays=Math.max(1,Number(rule?.monthly_working_days||26));const workHours=Math.max(1,Number(rule?.standard_work_hours||8));const multiplier=Math.max(1,Number(rule?.overtime_multiplier||1.5));
- const {results}=await env.DB.prepare("SELECT s.id,s.salary,COALESCE(SUM(CASE WHEN lower(e.status) IN ('present','late','half_day') THEN 1 ELSE 0 END),0) AS present_days,COALESCE(SUM(CASE WHEN lower(e.status)='absent' THEN 1 ELSE 0 END),0) AS absent_days,COALESCE(SUM(e.overtime_hours),0) AS overtime_hours FROM staff s LEFT JOIN employee_attendance e ON e.staff_id=s.id AND substr(e.date,1,7)=? WHERE s.is_active=1 GROUP BY s.id,s.salary").bind(month).all<any>();
+ const {results}=await env.DB.prepare(`SELECT s.id,s.salary,COALESCE(SUM(CASE WHEN lower(e.status) IN ('present','late','half_day') THEN 1 ELSE 0 END),0) AS present_days,COALESCE(SUM(CASE WHEN lower(e.status)='absent' THEN 1 ELSE 0 END),0) AS absent_days,COALESCE(SUM(e.overtime_hours),0) AS overtime_hours FROM staff s LEFT JOIN employee_attendance e ON e.staff_id=s.id AND substr(e.date,1,7)=? WHERE s.is_active=1 AND (?=1 OR EXISTS(
+ SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer
+ ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
+ WHERE member.staff_id=s.id AND viewer.staff_id=?
+ )) GROUP BY s.id,s.salary`).bind(month,session.role==="admin"||session.role==="super_admin"?1:0,session.staffId).all<any>();
  let created=0,existing=0;
  for(const row of results||[]){
   const salary=Math.max(0,Number(row.salary||0));const present=Number(row.present_days||0),absent=Number(row.absent_days||0),overtime=Number(row.overtime_hours||0);
