@@ -66,7 +66,7 @@ export async function action({context,request}:ActionFunctionArgs){
    const id=n("scope_id");if(!id)return Response.json({error:"Invalid scope."},{status:400});
    const scope=await env.DB.prepare("SELECT staff_id,branch_id,pop_id FROM staff_branch_scopes WHERE id=?").bind(id).first<any>();
    if(!scope)return Response.json({error:"Scope not found."},{status:404});
-   await env.DB.batch([env.DB.prepare("DELETE FROM staff_branch_scopes WHERE id=?").bind(id),audit("staff.branch.scope.remove","staff_scope",String(id),scope)]);
+   await env.DB.batch([env.DB.prepare("DELETE FROM staff_branch_scopes WHERE id=?").bind(id),env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,?,?,?,? WHERE changes() > 0").bind(actor.staffId,"staff.branch.scope.remove","branches","staff_scope",String(id),JSON.stringify(scope))]);
   }else return Response.json({error:"Unknown action."},{status:400});
   return Response.redirect(new URL("/branches",request.url),303);
  }catch(e){return Response.json({error:"Could not save. Check unique codes, assigned POP ownership and database migration status."},{status:409});}
