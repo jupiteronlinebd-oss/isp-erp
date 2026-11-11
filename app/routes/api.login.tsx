@@ -42,6 +42,6 @@ export async function action({request,context}:ActionFunctionArgs){
  const isAdmin=staff.role==="admin"||staff.role==="super_admin";
  const popPermission=isAdmin?true:!!await env.DB.prepare("SELECT 1 FROM staff_role_assignments sra JOIN role_permissions rp ON rp.role_id=sra.role_id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1 AND p.permission_key IN ('branches.view','branches.manage') LIMIT 1").bind(staff.id).first();
  const popScope=isAdmin?true:!!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes sbs JOIN branches b ON b.id=sbs.branch_id WHERE sbs.staff_id=? AND b.status='active' LIMIT 1").bind(staff.id).first();
- const redirectTo=isAdmin?"/":popPermission&&popScope?"/pop/dashboard":"/";
+ const redirectTo=isAdmin?"/":popPermission&&popScope?"/pop/dashboard":"/access-pending";
  return Response.json({success:true,redirectTo,user:{name:staff.name,email:staff.email,role:staff.role}},{headers:{"Set-Cookie":sessionCookie(token,rememberMe),"Cache-Control":"no-store"}});
 }
