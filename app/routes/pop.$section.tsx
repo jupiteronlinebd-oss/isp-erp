@@ -57,6 +57,8 @@ export async function action({context,params,request}:ActionFunctionArgs){
  const db=(context.cloudflare.env as Env).DB;const f=await request.formData();const intent=String(f.get("intent")||"create");
  const num=(k:string)=>Number(f.get(k)||0);const str=(k:string,max=500)=>String(f.get(k)||"").trim().slice(0,max);
  const popId=num("pop_id");
+ if (!Number.isSafeInteger(popId) || popId < 0) return Response.json({error:"Invalid POP identifier"},{status:400});
+ if (["add","list"].includes(section) && !["create","status"].includes(intent)) return Response.json({error:"Unsupported POP action"},{status:400});
  // All POP-scoped mutations must reference a real POP, including financial registers.
  if (!["add","list"].includes(section) && (!popId || !await db.prepare("SELECT id FROM pops WHERE id=?").bind(popId).first())) {
   return Response.json({error:"POP not found"},{status:400});
