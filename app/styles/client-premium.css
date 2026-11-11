@@ -128,3 +128,36 @@
  .customer-profile .cp-info b{font-size:15px!important}
  .customer-profile .cp-actions a{min-height:46px!important;font-size:14px!important}
 }
+
+/* Screenshot QA 2026-11-11: mobile-only, visual changes; no billing/data/telemetry changes. */
+.customer-profile .cp-content table th,
+.customer-profile .cp-content table td{overflow-wrap:normal;word-break:normal}
+.customer-profile .cp-content table{border-collapse:collapse}
+@media(max-width:600px){
+ .customer-profile .cp-tabs{position:relative;scrollbar-width:thin;scrollbar-color:#8d6cce #eef0fa}
+ .customer-profile .cp-tabs a{min-height:48px!important;font-size:14px!important}
+ .customer-profile .cp-content form[method="get"]:not(.cp-invoice-search){
+  display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end!important;gap:10px!important;
+ }
+ .customer-profile .cp-content form[method="get"]:not(.cp-invoice-search)>label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:14px;font-weight:700}
+ .customer-profile .cp-content form[method="get"]:not(.cp-invoice-search) input[type="date"]{
+  display:block;width:100%;min-width:0;min-height:44px;padding:9px 8px;border:1px solid #c7d3e8;border-radius:7px;background:#fff;color:#172b54;font-size:16px;
+ }
+ .customer-profile .cp-content form[method="get"]:not(.cp-invoice-search)>button{
+  min-height:44px;padding:10px 12px;border:0;border-radius:7px;background:#173e89;color:#fff;font-size:14px;font-weight:750;
+ }
+ .customer-profile .cp-content form[method="get"]:not(.cp-invoice-search)>a{
+  min-height:44px;display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;
+ }
+ .customer-profile .cp-content form[method="get"]:not(.cp-invoice-search)>small,
+ .customer-profile .cp-content form[method="get"]:not(.cp-invoice-search)>[role="alert"]{grid-column:1/-1}
+ .customer-profile .cp-content table{display:block;max-width:100%;width:100%;overflow-x:auto!important;-webkit-overflow-scrolling:touch}
+ .customer-profile .cp-content table th,.customer-profile .cp-content table td{
+  white-space:normal!important;overflow-wrap:break-word!important;word-break:normal!important;
+  min-width:90px;padding:10px 12px!important;font-size:14px!important;vertical-align:top;
+ }
+ .customer-profile .cp-content table th:first-child,.customer-profile .cp-content table td:first-child{min-width:115px}
+ .customer-profile .cp-content table th:last-child,.customer-profile .cp-content table td:last-child{min-width:140px}
+ .customer-profile .cp-premium-actions a,.customer-profile .cp-premium-actions span{font-size:14px!important;line-height:1.4}
+ .customer-profile .cp-invoice-filter select,.customer-profile .cp-invoice-search input{min-height:44px;font-size:16px}
+}
