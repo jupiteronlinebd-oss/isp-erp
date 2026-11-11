@@ -858,7 +858,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/backup-preflight") return "backup.view";
   if (path === "/" || path === "/api/dashboard") return "dashboard.view";
   if (path === "/reports/btrc-dis") return "btrc.dis.view";
-  if (path === "/reports/btrc-traffic-graph") return "btrc.accounting.view";
+  if (path === "/reports/btrc-traffic-graph") return "btrc.traffic_graph.view";
   if (path === "/network/accounting" || path === "/api/network-accounting") return "btrc.accounting.view";
   if (path === "/btrc/settings" || path === "/api/btrc-accounting-settings") return "btrc.accounting.manage";
   if (path === "/staff-permissions") return "roles.manage";
