@@ -1,0 +1,119 @@
+import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../lib/auth.server";
+
+type DeviceType = "mikrotik" | "olt" | "switch";
+const types: DeviceType[] = ["mikrotik", "olt", "switch"];
+const permission = {mikrotik:"network.mikrotik.view",olt:"network.olt.view",switch:"network.switch.view"} as const;
+const respond = (data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
+const isAdmin = (s:StaffSession)=>s.role==="admin"||s.role==="super_admin";
+const canView=(s:StaffSession,t:DeviceType)=>isAdmin(s)||hasPermission(s,permission[t]);
+const getType=(v:unknown):DeviceType|null=>types.includes(v as DeviceType)?v as DeviceType:null;
+const safeName=(x:unknown,max=80)=>typeof x==="string"&&x.trim()&&x.trim().length<=max&&!/[\u0000-\u001f]/.test(x)?x.trim():"";
+const validId=(x:unknown)=>Number.isSafeInteger(Number(x))&&Number(x)>0?Number(x):null;
+
+async function devices(db:D1Database,s:StaffSession,type:DeviceType){
+ const admin=isAdmin(s)?1:0;
+ if(type==="mikrotik"){
+  const result=await db.prepare("SELECT r.id,r.name FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name LIMIT 500").bind(admin,s.staffId).all<{id:number;name:string}>();
+  return result.results;
+ }
+ const result=await db.prepare("SELECT d.id,d.name FROM network_devices d WHERE d.device_type=? AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id))) ORDER BY d.name LIMIT 500").bind(type,admin,s.staffId).all<{id:number;name:string}>();
+ return result.results;
+}
+async function interfaces(db:D1Database,type:DeviceType,id:number){
+ if(type==="mikrotik"){
+  const result=await db.prepare("SELECT interface_name AS name FROM network_router_link_state WHERE router_id=? AND link_type='interface' UNION SELECT interface_name AS name FROM network_traffic_samples WHERE router_id=? ORDER BY name LIMIT 300").bind(id,id).all<{name:string}>();
+  return result.results.map(r=>r.name).filter(Boolean);
+ }
+ if(type==="olt"){
+  const result=await db.prepare("SELECT DISTINCT item_key AS name FROM olt_connector_samples WHERE device_id=? AND sample_type IN ('interface','pon') ORDER BY name LIMIT 300").bind(id).all<{name:string}>();
+  return result.results.map(r=>r.name).filter(Boolean);
+ }
+ // Switch port telemetry is not collected yet; do not invent port labels.
+ return [] as string[];
+}
+async function samples(db:D1Database,type:DeviceType,id:number,port:string,range:string){
+ const period=range==="hour"?"-1 hours":range==="six"?"-6 hours":"-24 hours";
+ if(type==="mikrotik"){
+  const result=await db.prepare("SELECT id,rx_bps,tx_bps,source_timestamp,received_at FROM network_traffic_samples WHERE router_id=? AND interface_name=? AND julianday(source_timestamp)>=julianday('now',?) ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 720").bind(id,port,period).all();
+  return result.results.reverse();
+ }
+ if(type==="olt"){
+  const result=await db.prepare("SELECT id,rx_bps,tx_bps,source_timestamp,received_at FROM olt_connector_samples WHERE device_id=? AND item_key=? AND sample_type IN ('pon','interface') AND rx_bps IS NOT NULL AND tx_bps IS NOT NULL AND julianday(source_timestamp)>=julianday('now',?) ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 720").bind(id,port,period).all();
+  return result.results.reverse();
+ }
+ // No switch throughput collector exists in this ERP. Never fabricate RX/TX.
+ return [];
+}
+export async function loader({context,request}:LoaderFunctionArgs){
+ const env=context.cloudflare.env as AuthEnv;
+ const s=await getStaffSession(env,request);
+ if(!s)return respond({success:false,error:"Authentication required"},401);
+ const allowed=types.filter(t=>canView(s,t));
+ if(!allowed.length)return respond({success:false,error:"No network device graph permission"},403);
+ const url=new URL(request.url),type=getType(url.searchParams.get("type"))||allowed[0];
+ if(!canView(s,type))return respond({success:false,error:"Device category permission required"},403);
+ const allDevices=await devices(env.DB,s,type);
+ const deviceId=validId(url.searchParams.get("device_id"));
+ if(deviceId!==null&&!allDevices.some(d=>Number(d.id)===deviceId))return respond({success:false,error:"Device unavailable or out of scope"},404);
+ const ports=deviceId===null?[]:await interfaces(env.DB,type,deviceId);
+ const port=url.searchParams.get("interface")||"";
+ if(port.length>128)return respond({success:false,error:"Invalid interface"},400);
+ const range=url.searchParams.get("range")||"hour";
+ if(!["hour","six","day"].includes(range))return respond({success:false,error:"Invalid time range"},400);
+ // Saved favorites are user-owned and must not leak now-inaccessible devices.
+ const [folderRows,favoriteRows]=await Promise.all([
+  env.DB.prepare("SELECT id,device_type,name FROM network_graph_folders WHERE staff_id=? AND device_type=? ORDER BY name,id").bind(s.staffId,type).all(),
+  env.DB.prepare("SELECT id,folder_id,device_type,device_id,interface_name FROM network_graph_favorites WHERE staff_id=? AND device_type=? ORDER BY id").bind(s.staffId,type).all()
+ ]);
+ const visibleIds=new Set(allDevices.map(d=>Number(d.id)));
+ const data=deviceId!==null&&port?await samples(env.DB,type,deviceId,port,range):[];
+ return respond({success:true,type,allowed,devices:allDevices,interfaces:ports,samples:data,
+  folders:folderRows.results||[],favorites:(favoriteRows.results||[]).filter((row:any)=>visibleIds.has(Number(row.device_id))),
+  collector:type==="switch"?"not_connected":type==="olt"?"requires_verified_olt_samples":"recorded_telemetry",
+  note:type==="switch"?"Switch throughput collection is not connected. Showing no invented graph.":type==="olt"?"OLT graphs require real interface/PON RX/TX samples.":"Individual interfaces show a graph only if traffic samples were actually collected."});
+}
+export async function action({context,request}:ActionFunctionArgs){
+ const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
+ if(!s)return respond({success:false,error:"Authentication required"},401);
+ if(!isSameOrigin(request))return respond({success:false,error:"Cross-origin request blocked"},403);
+ if(request.method!=="POST")return respond({success:false,error:"Method not allowed"},405);
+ let body:Record<string,unknown>;
+ try{const input=await request.json();if(!input||typeof input!=="object"||Array.isArray(input))throw Error();body=input;}catch{return respond({success:false,error:"JSON object required"},400);}
+ const type=getType(body.type),op=body.operation;
+ if(!type||!canView(s,type))return respond({success:false,error:"Device category permission required"},403);
+ if(op==="create_folder"){
+  const name=safeName(body.name);if(!name)return respond({success:false,error:"Folder name required (1-80 characters)"},400);
+  const r=await env.DB.prepare("INSERT OR IGNORE INTO network_graph_folders(staff_id,device_type,name) VALUES(?,?,?)").bind(s.staffId,type,name).run();
+  return respond({success:!!r.meta.changes,error:r.meta.changes?undefined:"Folder already exists"},r.meta.changes?200:409);
+ }
+ const folderId=validId(body.folder_id);
+ if(!folderId)return respond({success:false,error:"Folder ID required"},400);
+ const folder=await env.DB.prepare("SELECT id FROM network_graph_folders WHERE id=? AND staff_id=? AND device_type=?").bind(folderId,s.staffId,type).first();
+ if(!folder)return respond({success:false,error:"Folder not found or inaccessible"},404);
+ if(op==="rename_folder"){
+  const name=safeName(body.name);if(!name)return respond({success:false,error:"Valid folder name required"},400);
+  const result=await env.DB.prepare("UPDATE OR IGNORE network_graph_folders SET name=?,updated_at=datetime('now') WHERE id=? AND staff_id=?").bind(name,folderId,s.staffId).run();
+  return respond({success:!!result.meta.changes,error:result.meta.changes?undefined:"Name already exists"},result.meta.changes?200:409);
+ }
+ if(op==="delete_folder"){
+  await env.DB.prepare("DELETE FROM network_graph_folders WHERE id=? AND staff_id=?").bind(folderId,s.staffId).run();
+  return respond({success:true});
+ }
+ if(op==="unpin"){
+  const favoriteId=validId(body.favorite_id);
+  if(!favoriteId)return respond({success:false,error:"Invalid favorite"},400);
+  await env.DB.prepare("DELETE FROM network_graph_favorites WHERE id=? AND folder_id=? AND staff_id=? AND device_type=?").bind(favoriteId,folderId,s.staffId,type).run();
+  return respond({success:true});
+ }
+ if(op==="pin"){
+  const deviceId=validId(body.device_id),port=safeName(body.interface_name,128);
+  if(!deviceId||!port)return respond({success:false,error:"Device and interface required"},400);
+  if(!(await devices(env.DB,s,type)).some(x=>Number(x.id)===deviceId))return respond({success:false,error:"Device is not accessible"},403);
+  // Allow user-organized port labels when collectors are not yet available,
+  // but these labels never count as measured interface data.
+  const result=await env.DB.prepare("INSERT OR IGNORE INTO network_graph_favorites(folder_id,staff_id,device_type,device_id,interface_name) VALUES(?,?,?,?,?)").bind(folderId,s.staffId,type,deviceId,port).run();
+  return respond({success:!!result.meta.changes,error:result.meta.changes?undefined:"Already in folder"},result.meta.changes?200:409);
+ }
+ return respond({success:false,error:"Unknown folder operation"},400);
+}
