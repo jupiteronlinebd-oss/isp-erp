@@ -1,4 +1,5 @@
 export const bn = {
+  "Traffic Graph": "ট্রাফিক গ্রাফ",
   "app.dashboard": "ড্যাশবোর্ড",
   "nav.main_menu": "প্রধান মেনু",
   "nav.clients_billing": "গ্রাহক ও বিলিং",
