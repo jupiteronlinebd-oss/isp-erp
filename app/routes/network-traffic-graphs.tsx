@@ -12,7 +12,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 
 type DeviceType="mikrotik"|"olt"|"switch";
 type Device={id:number;name:string};
-type Point={id:number;rx_bps:number|null;tx_bps:number|null;source_timestamp:string;received_at?:string};
+type Point={id:number;rx_bps:number|null;tx_bps:number|null;source_timestamp:string;last_source_timestamp?:string;sample_count?:number;received_at?:string};
 type Folder={id:number;device_type:DeviceType;name:string};
 type Favorite={id:number;folder_id:number;device_type:DeviceType;device_id:number;interface_name:string};
 type FolderChart={favorite:Favorite;device_name:string;samples:Point[]};
@@ -43,11 +43,11 @@ function Graph({points,unit,aggregated=false}: {points:Point[];unit:"Mbps"|"Gbps
    <path d={line("rx_bps")} fill="none" stroke={colors.rx} strokeWidth={2.5} strokeLinejoin="round"/>
    <path d={line("tx_bps")} fill="none" stroke={colors.tx} strokeWidth={2.5} strokeLinejoin="round"/>
    {data.map((p,i)=>i===0||i===data.length-1||i%Math.max(1,Math.ceil(data.length/18))===0?<g key={p.id+"-"+i}>
-    <circle cx={x(i)} cy={y(Number(p.rx_bps))} r={3} fill={colors.rx}><title>{"RX "+(Number(p.rx_bps)/factor).toFixed(2)+" "+unit+" at "+formatTime(p.source_timestamp)}</title></circle>
+    <circle cx={x(i)} cy={y(Number(p.rx_bps))} r={3} fill={colors.rx}><title>{"RX "+(Number(p.rx_bps)/factor).toFixed(2)+" "+unit+(aggregated?" from "+formatTime(p.source_timestamp)+" to "+formatTime(p.last_source_timestamp||p.source_timestamp):" at "+formatTime(p.source_timestamp))}</title></circle>
     <circle cx={x(i)} cy={y(Number(p.tx_bps))} r={3} fill={colors.tx}><title>{"TX "+(Number(p.tx_bps)/factor).toFixed(2)+" "+unit+" at "+formatTime(p.source_timestamp)}</title></circle>
    </g>:null)}
    <text x={pad} y={height-7} fill="#64748b" fontSize={10}>{formatTime(data[0].source_timestamp)}</text>
-   <text x={width-pad} y={height-7} textAnchor="end" fill="#64748b" fontSize={10}>{formatTime(data[data.length-1].source_timestamp)}</text>
+   <text x={width-pad} y={height-7} textAnchor="end" fill="#64748b" fontSize={10}>{formatTime(aggregated?(data[data.length-1].last_source_timestamp||data[data.length-1].source_timestamp):data[data.length-1].source_timestamp)}</text>
   </svg>
   <div style={{display:"flex",gap:16,alignItems:"center",flexWrap:"wrap",fontSize:12,color:"#64748b"}}><span style={{color:colors.rx,fontWeight:700}}>● RX</span><span style={{color:colors.tx,fontWeight:700}}>● TX</span><span>{data.length} {aggregated?"recorded interval averages":"real samples"}</span><span>{aggregated?"Highest average RX":"Peak RX"} {(Math.max(...data.map(x=>Number(x.rx_bps)))/factor).toFixed(2)} {unit}</span><span>{aggregated?"Highest average TX":"Peak TX"} {(Math.max(...data.map(x=>Number(x.tx_bps)))/factor).toFixed(2)} {unit}</span></div>
  </div>;
@@ -66,7 +66,7 @@ export default function NetworkTrafficGraphs(){
     const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Graph request failed");
     if(active){setData(j);setError("");setUpdated(new Date().toISOString());}
    }catch(e){if(active){setError(e instanceof Error?e.message:"Unable to load graph");setData(null);setUpdated("");}}finally{if(active)setLoading(false);}};
-  void load();const timer=window.setInterval(load,30000);return()=>{active=false;window.clearInterval(timer)};
+  void load();const timer=window.setInterval(load,range==="lifetime"?300000:30000);return()=>{active=false;window.clearInterval(timer)};
  },[type,deviceId,port,manualPort,range,folderId,reload]);
  // Device and graph selection are explicit (Cacti-style). Never auto-select aggregate.
 
@@ -110,7 +110,7 @@ export default function NetworkTrafficGraphs(){
   </div>
   {hasDevice&&!ports.length?<p style={{fontSize:12,color:"#92400e"}}>No interfaces discovered for this {labelFor[type]}. You may save a known port name to a folder below; its graph stays empty until verified traffic samples arrive.</p>:null}
 
-  <p style={{fontSize:12,color:"#64748b",marginBottom:0}}>Auto-refresh: 30 sec · Showing recorded samples only · Branch/POP permission enforced on server</p>
+  <p style={{fontSize:12,color:"#64748b",marginBottom:0}}>Auto-refresh: {range==="lifetime"?"5 min":"30 sec"} · Showing recorded samples only · Branch/POP permission enforced on server</p>
   {range==="lifetime"?<p style={{fontSize:12,color:"#64748b",marginBottom:0}}>Lifetime shows all currently retained traffic history. Long histories use averages of actual measurements grouped by Bangladesh-local time; no missing values are invented.</p>:null}
   </section>
   <section className="tg-panel" style={shell}>
