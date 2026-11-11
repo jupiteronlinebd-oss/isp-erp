@@ -865,7 +865,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/staff-permissions") return "roles.manage";
   if (path === "/api/hrm/devices" || path === "/api/hrm/adapters") return method === "GET" || method === "HEAD" ? "hrm.devices.view" : "hrm.devices.manage";
   if (path === "/api/hrm/payroll") return method === "GET" || method === "HEAD" ? "hrm.payroll.view" : "hrm.payroll.generate";
-  if (path === "/api/hrm/attendance") return "hrm.attendance.self";
+  if (path === "/api/hrm/attendance" || path === "/modules/hrm-my-attendance" || path.startsWith("/api/hrm/attendance-selfie/")) return "hrm.attendance.self";
   if (path === "/api/hrm/device-enrollment" || path === "/modules/hrm-device-enrollment") return "hrm.devices.enroll";
   if (path === "/api/hrm/events" || path === "/modules/hrm-attendance-history") return "hrm.view";
   if (path === "/api/hrm/staff" || path === "/modules/hrm-staff") return "hrm.view"; // HRM API checks Branch/POP and salary permissions
