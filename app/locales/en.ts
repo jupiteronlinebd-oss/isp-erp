@@ -1,4 +1,5 @@
 export const en = {
+  "BTRC Traffic Graph": "BTRC Traffic Graph",
   "Traffic Graph": "Traffic Graph",
   "app.dashboard": "Dashboard",
   "nav.main_menu": "MAIN MENU",
