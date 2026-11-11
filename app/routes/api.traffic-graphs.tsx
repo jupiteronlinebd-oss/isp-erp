@@ -46,15 +46,16 @@ async function measuredInterfaces(db:D1Database,type:DeviceType,id:number):Promi
  }
  return [];
 }
-type GraphRange="hour"|"six"|"day"|"week"|"month"|"quarter"|"half"|"year"|"custom";
-const lookback:Record<Exclude<GraphRange,"custom">,string>={
+type GraphRange="hour"|"six"|"day"|"week"|"month"|"quarter"|"half"|"lifetime"|"custom";
+const lookback:Record<Exclude<GraphRange,"custom"|"lifetime">,string>={
  hour:"-1 hours",six:"-6 hours",day:"-24 hours",week:"-7 days",
- month:"-30 days",quarter:"-90 days",half:"-180 days",year:"-365 days"
+ month:"-30 days",quarter:"-90 days",half:"-180 days"
 };
 const validCalendarDate=(s:string)=>/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
-type GraphWindow={range:GraphRange;from?:string;to?:string;group:"raw"|"hourly_avg"|"daily_avg"};
+type GraphWindow={range:GraphRange;from?:string;to?:string;group:"raw"|"hourly_avg"|"daily_avg"|"lifetime_avg"};
 function readWindow(url:URL):GraphWindow|null{
  const range=(url.searchParams.get("range")||"day") as GraphRange;
+ if(range==="lifetime")return {range,group:"lifetime_avg"};
  if(range!=="custom"&&!(range in lookback))return null;
  if(range!=="custom")return {range,group:["hour","six","day"].includes(range)?"raw":range==="week"?"hourly_avg":"daily_avg"};
  const from=url.searchParams.get("from")||"",to=url.searchParams.get("to")||"";
@@ -69,11 +70,27 @@ async function samples(db:D1Database,type:DeviceType,id:number,port:string,windo
  const table=isMikrotik?"network_traffic_samples":"olt_connector_samples";
  const selector=isMikrotik?"router_id":"device_id",interfaceCol=isMikrotik?"interface_name":"item_key";
  const typeFilter=isMikrotik?"":" AND sample_type IN ('interface','pon') AND rx_bps IS NOT NULL AND tx_bps IS NOT NULL";
+ if(window.range==="lifetime"){
+  // All samples currently retained in D1; do not restrict this view to the past year.
+  const baseWhere=selector+"=? AND "+interfaceCol+"=?"+typeFilter;
+  const bounds=await db.prepare("SELECT MIN(julianday(source_timestamp)) AS first_day,MAX(julianday(source_timestamp)) AS last_day FROM "+table+" WHERE "+baseWhere).bind(id,port).first<{first_day:number|null;last_day:number|null}>();
+  if(bounds?.first_day==null||bounds.last_day==null)return [];
+  const spanDays=Math.max(0,bounds.last_day-bounds.first_day);
+  const bucket=spanDays<=1?"%Y-%m-%dT%H:%M:00":spanDays<=45?"%Y-%m-%dT%H:00:00":spanDays<=730?"%Y-%m-%d":"%Y-%m";
+  // Bangladesh-local averages with actual observed peaks, bounded for multi-year history.
+  const sql="SELECT MIN(id) AS id,AVG(rx_bps) AS rx_bps,AVG(tx_bps) AS tx_bps,"+
+   "MAX(rx_bps) AS peak_rx_bps,MAX(tx_bps) AS peak_tx_bps,COUNT(*) AS sample_count,"+
+   "MIN(source_timestamp) AS source_timestamp,MAX(source_timestamp) AS last_source_timestamp,MAX(received_at) AS received_at,"+
+   "strftime(?,source_timestamp,'+6 hours') AS bucket FROM "+table+
+   " WHERE "+baseWhere+" GROUP BY bucket ORDER BY bucket ASC LIMIT 2000";
+  const result=await db.prepare(sql).bind(bucket,id,port).all();
+  return result.results;
+ }
  const isCustom=window.range==="custom";
  const timeFilter=isCustom
   ?" AND julianday(source_timestamp)>=julianday(?,'-6 hours') AND julianday(source_timestamp)<julianday(?,'+1 day','-6 hours')"
   :" AND julianday(source_timestamp)>=julianday('now',?)";
- const params:Array<number|string>=isCustom?[id,port,window.from!,window.to!]:[id,port,lookback[window.range as Exclude<GraphRange,"custom">]];
+ const params:Array<number|string>=isCustom?[id,port,window.from!,window.to!]:[id,port,lookback[window.range as Exclude<GraphRange,"custom"|"lifetime">]];
  const where=selector+"=? AND "+interfaceCol+"=?"+typeFilter+timeFilter;
  if(window.group==="raw"){
   const query="SELECT id,rx_bps,tx_bps,source_timestamp,received_at,1 AS sample_count,rx_bps AS peak_rx_bps,tx_bps AS peak_tx_bps FROM "+table+
@@ -119,7 +136,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const port=url.searchParams.get("interface")||"";
  if(port.length>128)return respond({success:false,error:"Invalid interface"},400);
  const graphWindow=readWindow(url);
- if(!graphWindow)return respond({success:false,error:"Select a valid 1h–1y range or a custom Bangladesh-date range of 366 days or less"},400);
+ if(!graphWindow)return respond({success:false,error:"Select a valid time range or a custom Bangladesh-date range of 366 days or less"},400);
  const range=graphWindow.range;
  // Saved favorites are user-owned and must not leak now-inaccessible devices.
  const [folderRows,favoriteRows]=await Promise.all([
