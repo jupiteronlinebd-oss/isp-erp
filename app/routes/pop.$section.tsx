@@ -18,11 +18,15 @@ async function requirePopAccess(env: AuthEnv, request: Request, section: string,
  const allowed = session.role === "admin" || session.role === "super_admin"
   || hasPermission(session, "branches.manage") || hasPermission(session, required);
  if (!allowed) throw new Response("POP section permission required", { status: 403 });
- // Until staff-to-POP assignments are enforced in every query, do not expose cross-POP records to section-only roles.
- if (!hasPermission(session, "branches.manage") && session.role !== "admin" && session.role !== "super_admin") {
-  throw new Response("POP assignment scope is not yet configured", { status: 403 });
- }
  return session;
+}
+
+function isPopAdmin(actor: {role:string;permissions:string[]}):boolean {
+ return actor.role === "admin" || actor.role === "super_admin" || hasPermission(actor as any,"branches.manage");
+}
+async function scopedPopIds(db:D1Database,staffId:number):Promise<Set<number>> {
+ const {results}=await db.prepare("SELECT DISTINCT p.id FROM pops p JOIN staff_branch_scopes s ON s.branch_id=p.branch_id AND (s.pop_id IS NULL OR s.pop_id=p.id) JOIN branches b ON b.id=p.branch_id WHERE s.staff_id=? AND b.status='active'").bind(staffId).all<{id:number}>();
+ return new Set(results.map(r=>Number(r.id)));
 }
 
 
@@ -43,7 +47,7 @@ const th:React.CSSProperties={...td,background:"#f8fafc",fontWeight:700,color:"#
 
 export async function loader({context,params,request}:LoaderFunctionArgs){
  const section=String(params.section||"list");
- await requirePopAccess(context.cloudflare.env as AuthEnv, request, section);
+ const actor=await requirePopAccess(context.cloudflare.env as AuthEnv, request, section);
  if(!sections[section]) throw new Response("Not found",{status:404});
  const db=(context.cloudflare.env as Env).DB;
  const [pops,packages,zones,subzones,boxes]=await Promise.all([
@@ -59,7 +63,10 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
  if(section==="payments") rows=(await db.prepare("SELECT x.*,p.name AS pop_name,c.name AS customer_name FROM client_pgw_payments x JOIN pops p ON p.id=x.pop_id LEFT JOIN customers c ON c.id=x.customer_id ORDER BY x.payment_date DESC,x.id DESC LIMIT 200").all()).results as any[];
  if(section==="settlement") rows=(await db.prepare("SELECT s.*,p.name AS pop_name FROM pgw_settlements s JOIN pops p ON p.id=s.pop_id ORDER BY s.settlement_date DESC,s.id DESC LIMIT 200").all()).results as any[];
  if(section==="notice") rows=(await db.prepare("SELECT n.*,p.name AS pop_name FROM pop_notices n JOIN pops p ON p.id=n.pop_id ORDER BY n.created_at DESC LIMIT 200").all()).results as any[];
- return {section,meta:sections[section],pops:pops.results,packages:packages.results,zones:zones.results,subzones:subzones.results,boxes:boxes.results,rows};
+ const allowedIds=isPopAdmin(actor)?null:await scopedPopIds(db,actor.staffId);
+ const visiblePops=allowedIds?(pops.results as any[]).filter(p=>allowedIds.has(Number(p.id))):pops.results;
+ const visibleRows=allowedIds?rows.filter(r=>allowedIds.has(Number(r.pop_id))):rows;
+ return {section,meta:sections[section],pops:visiblePops,packages:packages.results,zones:zones.results,subzones:subzones.results,boxes:boxes.results,rows:visibleRows};
 }
 
 export async function action({context,params,request}:ActionFunctionArgs){
@@ -72,6 +79,11 @@ export async function action({context,params,request}:ActionFunctionArgs){
  const db=(context.cloudflare.env as Env).DB;const f=await request.formData();const intent=String(f.get("intent")||"create");
  const num=(k:string)=>Number(f.get(k)||0);const str=(k:string,max=500)=>String(f.get(k)||"").trim().slice(0,max);
  const popId=num("pop_id");
+ if (!isPopAdmin(actor)) {
+  if (section === "add" || section === "list") return Response.json({error:"POP administration permission required"},{status:403});
+  const ids=await scopedPopIds(db,actor.staffId);
+  if (!ids.has(popId)) return Response.json({error:"POP is outside assigned scope"},{status:403});
+ }
  if (!Number.isSafeInteger(popId) || popId < 0) return Response.json({error:"Invalid POP identifier"},{status:400});
  if (["add","list"].includes(section) && !["create","status"].includes(intent)) return Response.json({error:"Unsupported POP action"},{status:400});
  // All POP-scoped mutations must reference a real POP, including financial registers.
