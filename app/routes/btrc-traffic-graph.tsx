@@ -1,0 +1,87 @@
+import type { LoaderFunctionArgs } from "react-router";
+import { useLoaderData } from "react-router";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+
+type Router={id:number;name:string};
+type Sample={period:string;samples:number;average_rx_bps:number;average_tx_bps:number;peak_rx_bps:number;peak_tx_bps:number;first_sample:string;last_sample:string};
+const panel:React.CSSProperties={background:"#fff",border:"1px solid #dce6ef",borderRadius:12,padding:15};
+const input:React.CSSProperties={padding:"9px 10px",border:"1px solid #cbd5e1",borderRadius:8,background:"#fff",maxWidth:"100%",minWidth:0};
+const dateRe=/^\d{4}-\d{2}-\d{2}$/;
+const safeDate=(s:string)=>dateRe.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
+const csvCell=(value:unknown)=>{const raw=String(value??"");const safe=/^\s*[=+@-]/.test(raw)?"'"+raw:raw;return '"'+safe.replaceAll('"','""')+'"';};
+const rate=(value:number)=>(Number(value||0)/1e6).toFixed(2);
+export async function loader({context,request}:LoaderFunctionArgs){
+ const env=context.cloudflare.env as AuthEnv,session=await getStaffSession(env,request);
+ if(!session)throw new Response("Authentication required",{status:401});
+ if(!hasPermission(session,"btrc.accounting.view"))throw new Response("BTRC accounting view permission required",{status:403});
+ const isAdmin=session.role==="admin"||session.role==="super_admin";
+ const url=new URL(request.url);
+ const routers=await env.DB.prepare("SELECT r.id,r.name FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name LIMIT 300").bind(isAdmin?1:0,session.staffId).all<Router>();
+ const allRouters=routers.results||[];
+ const requested=url.searchParams.get("router_id");
+ const routerId=requested?Number(requested):Number(allRouters[0]?.id||0);
+ if(requested&&(!Number.isSafeInteger(routerId)||routerId<=0))throw new Response("Invalid router",{status:400});
+ if(routerId&&!allRouters.some(r=>Number(r.id)===routerId))throw new Response("Router not available to your assigned branch/POP",{status:403});
+ const interfaces=routerId?(await env.DB.prepare("SELECT DISTINCT interface_name AS name FROM network_traffic_samples WHERE router_id=? ORDER BY name LIMIT 300").bind(routerId).all<{name:string}>()).results||[]:[];
+ const selectedInterface=url.searchParams.get("interface")|| (interfaces.some(p=>p.name==="aggregate")?"aggregate":interfaces[0]?.name||"");
+ if(selectedInterface&&!interfaces.some(p=>p.name===selectedInterface))throw new Response("Interface not available for this router",{status:400});
+ const dateNow=new Date(Date.now()+6*3600000).toISOString().slice(0,10);
+ const sevenDaysAgo=new Date(Date.now()-6*24*3600000+6*3600000).toISOString().slice(0,10);
+ const from=url.searchParams.get("from")||sevenDaysAgo,to=url.searchParams.get("to")||dateNow;
+ if(!safeDate(from)||!safeDate(to)||Date.parse(from)>Date.parse(to)||Date.parse(to)-Date.parse(from)>31*86400000)throw new Response("Select a valid date range of up to 31 days",{status:400});
+ let samples:Sample[]=[];
+ if(routerId&&selectedInterface){
+  const result=await env.DB.prepare(
+   "SELECT strftime('%Y-%m-%d',datetime(source_timestamp,'+6 hours')) AS period, COUNT(*) AS samples, "+
+   "AVG(rx_bps) AS average_rx_bps,AVG(tx_bps) AS average_tx_bps,MAX(rx_bps) AS peak_rx_bps,MAX(tx_bps) AS peak_tx_bps, "+
+   "MIN(source_timestamp) AS first_sample,MAX(source_timestamp) AS last_sample "+
+   "FROM network_traffic_samples WHERE router_id=? AND interface_name=? AND "+
+   "datetime(source_timestamp)>=datetime(?,'-6 hours') AND datetime(source_timestamp)<datetime(?,'+1 day','-6 hours') "+
+   "GROUP BY period ORDER BY period LIMIT 32").bind(routerId,selectedInterface,from,to).all<Sample>();
+  samples=(result.results||[]).map(r=>({...r,samples:Number(r.samples),average_rx_bps:Number(r.average_rx_bps),average_tx_bps:Number(r.average_tx_bps),peak_rx_bps:Number(r.peak_rx_bps),peak_tx_bps:Number(r.peak_tx_bps)}));
+ }
+ const exportAllowed=hasPermission(session,"btrc.accounting.export");
+ if(url.searchParams.get("format")==="csv"){
+  if(!exportAllowed)throw new Response("BTRC graph export permission required",{status:403});
+  if(!routerId||!selectedInterface||!samples.length)throw new Response("No recorded traffic samples to export",{status:404});
+  const header=["Period (Asia/Dhaka)","Router","Interface","Sample count","Average RX Mbps","Average TX Mbps","Peak RX Mbps","Peak TX Mbps","First Sample (UTC)","Last Sample (UTC)"];
+  const routerName=allRouters.find(r=>r.id===routerId)?.name||"";
+  const csv=[header.map(csvCell).join(","),...samples.map(r=>[r.period,routerName,selectedInterface,r.samples,rate(r.average_rx_bps),rate(r.average_tx_bps),rate(r.peak_rx_bps),rate(r.peak_tx_bps),r.first_sample,r.last_sample].map(csvCell).join(","))].join("\r\n");
+  await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(session.staffId,"btrc.traffic_graph.export","btrc","router",String(routerId),JSON.stringify({interface:selectedInterface,from,to,recorded_days:samples.length,source:"network_traffic_samples"})).run();
+  return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-traffic-'+from+'-'+to+'.csv"',"Cache-Control":"private, no-store"}});
+ }
+ return {routers:allRouters,routerId,interfaces,selectedInterface,from,to,samples,exportAllowed};
+}
+function BtrcTrafficChart({rows}:{rows:Sample[]}){
+ if(!rows.length)return <p style={{color:"#64748b",fontSize:13}}>No actual traffic samples for this router/interface and date range. Nothing is estimated or filled in.</p>;
+ const W=870,H=278,L=48,R=16,T=18,B=48,max=Math.max(1,...rows.flatMap(r=>[r.average_rx_bps,r.average_tx_bps]));
+ const x=(i:number)=>rows.length===1?W/2:L+i*(W-L-R)/(rows.length-1);
+ const y=(val:number)=>T+(1-val/max)*(H-T-B);
+ const path=(k:"average_rx_bps"|"average_tx_bps")=>rows.map((r,i)=>(i?"L":"M")+x(i).toFixed(1)+","+y(r[k]).toFixed(1)).join(" ");
+ return <div style={{width:"100%",overflowX:"auto"}}>
+  <svg viewBox={"0 0 "+W+" "+H} role="img" aria-label="Read-only average network throughput by day" style={{width:"100%",minWidth:330,height:"auto",display:"block"}}>
+   {[0,1,2,3,4].map(i=><g key={i}><line x1={L} x2={W-R} y1={T+i*(H-T-B)/4} y2={T+i*(H-T-B)/4} stroke="#e2e8f0"/><text x="0" y={T+4+i*(H-T-B)/4} fontSize={10} fill="#64748b">{rate(max*(1-i/4))}</text></g>)}
+   <path d={path("average_rx_bps")} stroke="#0284c7" strokeWidth={3} fill="none"/>
+   <path d={path("average_tx_bps")} stroke="#7c3aed" strokeWidth={3} fill="none"/>
+   {rows.map((r,i)=><g key={r.period}><circle cx={x(i)} cy={y(r.average_rx_bps)} r={3} fill="#0284c7"><title>{r.period+" RX avg "+rate(r.average_rx_bps)+" Mbps"}</title></circle><circle cx={x(i)} cy={y(r.average_tx_bps)} r={3} fill="#7c3aed"><title>{r.period+" TX avg "+rate(r.average_tx_bps)+" Mbps"}</title></circle><text x={x(i)} y={H-15} textAnchor="middle" fill="#64748b" fontSize={9}>{rows.length<11||i%Math.ceil(rows.length/8)===0?r.period.slice(5):""}</text></g>)}
+  </svg><p style={{fontSize:11,color:"#64748b"}}><span style={{color:"#0284c7"}}>● RX daily average</span>　<span style={{color:"#7c3aed"}}>● TX daily average</span> · Mbps (mean of recorded samples)</p>
+ </div>;
+}
+export default function BtrcTrafficGraph(){
+ const d=useLoaderData<typeof loader>();
+ const exportParams=new URLSearchParams({router_id:String(d.routerId),interface:d.selectedInterface,from:d.from,to:d.to,format:"csv"});
+ return <main style={{maxWidth:1300,margin:"auto",padding:"20px 14px",display:"grid",gap:14,color:"#173047"}}>
+  <header><small>JupiterBD ERP / BTRC & Compliance</small><h1 style={{fontSize:24,margin:"7px 0"}}>BTRC Network Traffic Graph</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>Read-only observed bandwidth history; separate from the prescribed monthly DIS subscriber reporting format</p></header>
+  <section style={panel}><form method="get" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10,alignItems:"end"}}>
+   <label style={{fontSize:12,fontWeight:700}}>Router<select name="router_id" defaultValue={String(d.routerId||"")} style={{...input,width:"100%"}}>{d.routers.length?d.routers.map(r=><option key={r.id} value={r.id}>{r.name}</option>):<option value="">No accessible routers</option>}</select></label>
+   <label style={{fontSize:12,fontWeight:700}}>Interface<select name="interface" defaultValue={d.selectedInterface} style={{...input,width:"100%"}}>{d.interfaces.length?d.interfaces.map(p=><option key={p.name} value={p.name}>{p.name}</option>):<option value="">No sample interfaces</option>}</select></label>
+   <label style={{fontSize:12,fontWeight:700}}>From<input name="from" type="date" defaultValue={d.from} style={{...input,width:"100%"}}/></label>
+   <label style={{fontSize:12,fontWeight:700}}>To<input name="to" type="date" defaultValue={d.to} style={{...input,width:"100%"}}/></label>
+   <button style={{...input,background:"#174761",color:"#fff",cursor:"pointer",fontWeight:700}}>Show Recorded Traffic</button>
+  </form>
+  <p style={{fontSize:11,color:"#64748b",marginBottom:0}}>Max 31-day query window. Access limited to assigned Branch/POP. Export requires the separate BTRC accounting export permission and creates an audit entry.</p></section>
+  <section style={panel}><div style={{display:"flex",gap:12,justifyContent:"space-between",flexWrap:"wrap",alignItems:"center"}}><h2 style={{fontSize:17,margin:0}}>Daily Throughput Evidence</h2>{d.exportAllowed&&d.samples.length>0?<a style={{...input,fontWeight:700,color:"#0369a1"}} href={"/reports/btrc-traffic-graph?"+exportParams}>Export Evidence CSV</a>:null}</div><p style={{fontSize:12,color:"#64748b"}}>{d.samples.reduce((sum,r)=>sum+r.samples,0).toLocaleString()} actual sampled records · {d.samples.length} days with samples</p><BtrcTrafficChart rows={d.samples}/></section>
+  <section style={panel}><h2 style={{fontSize:17,marginTop:0}}>Daily Evidence Table</h2>{d.samples.length?<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:660}}><thead><tr>{["Date (BDT)","Samples","Avg RX Mbps","Avg TX Mbps","Peak RX Mbps","Peak TX Mbps"].map(x=><th key={x} style={{padding:8,textAlign:"left",background:"#f1f5f9"}}>{x}</th>)}</tr></thead><tbody>{d.samples.map(r=><tr key={r.period}>{[r.period,r.samples,rate(r.average_rx_bps),rate(r.average_tx_bps),rate(r.peak_rx_bps),rate(r.peak_tx_bps)].map((x,i)=><td key={i} style={{padding:8,borderBottom:"1px solid #edf2f7"}}>{x}</td>)}</tr>)}</tbody></table></div>:<p style={{color:"#64748b",fontSize:12}}>No recorded rows.</p>}</section>
+  <footer style={{fontSize:12,color:"#64748b"}}>Scope: observed router-interface traffic samples only. A daily average or peak is not a complete utilisation or customer consumption total. Missing samples are not zero usage. The BTRC Monthly DIS Report remains the separate regulatory submission source; verify the regulator's latest prescribed format before submission.</footer>
+ </main>;
+}
