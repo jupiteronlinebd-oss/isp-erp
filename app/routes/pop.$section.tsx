@@ -3,12 +3,21 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { Form, Link, useLoaderData } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
-async function requirePopManager(env: AuthEnv, request: Request) {
+// Section permissions are enforced server-side, not merely by hiding navigation.
+const popSectionPermissions:Record<string,string> = {
+ package:"branches.view", "tariff-config":"branches.tariffs.manage",
+ add:"branches.manage", list:"branches.view", funding:"branches.funding.manage",
+ payments:"branches.payments.register", settlement:"branches.settlements.manage",
+ notice:"branches.notices.manage"
+};
+async function requirePopAccess(env: AuthEnv, request: Request, section: string, write = false) {
  const session = await getStaffSession(env, request);
  if (!session) throw new Response("Authentication required", { status: 401 });
- if (!hasPermission(session, "branches.manage") && session.role !== "admin" && session.role !== "super_admin") {
-  throw new Response("Branch management permission required", { status: 403 });
- }
+ const required = write && section === "list" ? "branches.manage" : popSectionPermissions[section];
+ if (!required) throw new Response("Not found", { status: 404 });
+ const allowed = session.role === "admin" || session.role === "super_admin"
+  || hasPermission(session, "branches.manage") || hasPermission(session, required);
+ if (!allowed) throw new Response("POP section permission required", { status: 403 });
  return session;
 }
 
@@ -29,8 +38,8 @@ const td:React.CSSProperties={padding:11,borderBottom:"1px solid #e8edf5",textAl
 const th:React.CSSProperties={...td,background:"#f8fafc",fontWeight:700,color:"#475569"};
 
 export async function loader({context,params,request}:LoaderFunctionArgs){
- await requirePopManager(context.cloudflare.env as AuthEnv, request);
  const section=String(params.section||"list");
+ await requirePopAccess(context.cloudflare.env as AuthEnv, request, section);
  if(!sections[section]) throw new Response("Not found",{status:404});
  const db=(context.cloudflare.env as Env).DB;
  const [pops,packages,zones,subzones,boxes]=await Promise.all([
@@ -51,9 +60,10 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
 
 export async function action({context,params,request}:ActionFunctionArgs){
  if (request.method !== "POST") return Response.json({error:"Method not allowed"},{status:405});
- const actor = await requirePopManager(context.cloudflare.env as AuthEnv, request);
+ const section=String(params.section||"");
+ const actor = await requirePopAccess(context.cloudflare.env as AuthEnv, request, section, true);
  if (!isSameOrigin(request)) return Response.json({error:"Invalid request origin"},{status:403});
- const section=String(params.section||"");if(!sections[section])return Response.json({error:"Invalid POP section"},{status:404});
+ if(!sections[section])return Response.json({error:"Invalid POP section"},{status:404});
  const db=(context.cloudflare.env as Env).DB;const f=await request.formData();const intent=String(f.get("intent")||"create");
  const num=(k:string)=>Number(f.get(k)||0);const str=(k:string,max=500)=>String(f.get(k)||"").trim().slice(0,max);
  const popId=num("pop_id");
