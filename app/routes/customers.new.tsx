@@ -23,7 +23,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const bucket = env.CUSTOMER_DOCUMENTS;
   const uploaded: string[] = [];
   try {
-    const files = [{ file: form.get("customer_photo"), kind: "photo", field: "customer_photo_key" }, { file: form.get("nid_photo"), kind: "nid", field: "nid_photo_key" }];
+    const files = [{ file: form.get("customer_photo"), kind: "photo", field: "customer_photo_key" }, { file: form.get("nid_photo"), kind: "nid", field: "nid_photo_key" }, { file: form.get("registration_form_photo"), kind: "registration", field: "registration_form_photo_key" }];
     if (files.some(x => x.file instanceof File && x.file.size > 0) && !bucket) throw new Error("Customer document storage is not configured. Please contact the system administrator.");
     for (const item of files) {
       if (!(item.file instanceof File) || item.file.size === 0) continue;
@@ -244,6 +244,7 @@ export default function NewCustomerPage() {
         <Field label="Mother's Name" name="mother_name"/>
         <Field label="Customer Photo (JPG/PNG/WebP, max 5 MB)" name="customer_photo" type="file"/>
         <Field label="NID Photo (JPG/PNG/WebP, max 5 MB)" name="nid_photo" type="file"/>
+        <Field label="Registration Form Picture (JPG/PNG/WebP, max 5 MB)" name="registration_form_photo" type="file"/>
       </Section>
       <Section title="Contact Information" subtitle="Phone, address and contact details">
         <CustomerMapPicker/>
@@ -266,6 +267,7 @@ export default function NewCustomerPage() {
         <Field label={t("Box")} name="box_id"><select name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
         <Field label={t("Connection Type")} name="connection_type"><select name="connection_type" style={inputStyle}><option value="">Select</option><option>Fiber</option><option>Wireless</option><option>Ethernet</option><option>Other</option></select></Field>
         <Field label="Cable Requirement (Meter)" name="cable_requirement_m" type="number"/>
+        <Field label="MikroTik / RADIUS Profile" name="mikrotik_profile" placeholder="Router profile name"/>
         <Field label="Fiber Code" name="fiber_code"/>
         <Field label="Number of Core" name="core_number"/>
         <Field label="Core Color" name="core_color"/>

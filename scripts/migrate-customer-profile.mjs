@@ -33,7 +33,8 @@ const columns = [
   ["billing_status", "TEXT NOT NULL DEFAULT 'pending'"], ["billing_start_month", "TEXT"],
   ["expire_date", "TEXT"], ["reference_by", "TEXT"],
   ["is_vip", "INTEGER NOT NULL DEFAULT 0"], ["connected_by", "TEXT"],
-  ["assigned_to", "TEXT"], ["affiliate_id", "TEXT"],
+  ["assigned_to", "TEXT"], ["affiliate_id", "TEXT"], ["registration_form_photo_key", "TEXT"],
+  ["mikrotik_profile", "TEXT"],
 ];
 
 const existing = new Set((await query("PRAGMA table_info(customers)")).map((column) => column.name));
