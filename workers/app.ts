@@ -522,6 +522,24 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     // The current configuration is synced only after an authenticated sample echoes the saved address.
     const matchesCurrentConfig=!!customTarget&&(configuredAddress===customTarget.address.toLowerCase()||(!configuredAddress&&address.toLowerCase()===customTarget.address.toLowerCase()));
     if(matchesCurrentConfig&&Number(inserted?.meta?.changes||0)>0)await env.DB.prepare("UPDATE network_ping_targets SET sync_status='synced',updated_at=CURRENT_TIMESTAMP WHERE target_key=? AND sync_status!='synced'").bind(target).run();
+    // #339: mirror ONLY a newly accepted, authenticated, configured custom ping
+    // to explicitly enabled switch targets for this router/address. This does
+    // not touch existing ping samples, fixed targets or the MikroTik scheduler.
+    if(customTarget&&matchesCurrentConfig&&Number(inserted?.meta?.changes||0)>0){
+      try{
+        await env.DB.prepare(`INSERT OR IGNORE INTO network_device_icmp_samples
+          (target_id,router_id,event_id,status,latency_ms,packet_loss,source_timestamp)
+          SELECT t.id,?,?,?,?,?,? FROM network_device_icmp_targets t
+          JOIN network_devices d ON d.id=t.device_id
+          WHERE t.router_id=? AND t.enabled=1 AND d.device_type='switch'
+          AND t.target_address=?`)
+          .bind(routerId,eventId,pingStatus,pingLatency,pingLoss,isoTimestamp,routerId,customTarget.address).run();
+      }catch(error){
+        // Feature migration may not yet exist. Never reject or roll back
+        // the already accepted legacy telemetry event.
+        console.error("Switch ICMP sample mirror unavailable",error);
+      }
+    }
   }else if(eventType==="link_status"){
     const interfaceName=typeof body?.interface_name==="string"?body.interface_name.trim().slice(0,64):"";
     const linkType=String(body?.link_type||"interface").toLowerCase();
