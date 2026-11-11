@@ -182,7 +182,8 @@ const [data, setData] = useState<Payload | null>(null);
   }, []);
 
   const [ingestRosVersion, setIngestRosVersion] = useState<"7"|"6">("7");
-  const ingestScript = ingestToken && ingestRouter ? (() => {
+  const currentRouterToken = ingestToken || "REUSE_EXISTING_TOKEN_FROM_ROUTER_SCRIPT";
+  const ingestScript = ingestRouter ? (() => {
     const endpoint = window.location.origin + "/api/network-ingest/" + ingestRouter;
     const dateBlock = ingestRosVersion === "7" ? [
       ':local d [/system clock get date]',
@@ -215,7 +216,7 @@ const [data, setData] = useState<Payload | null>(null);
     ].join("\n");
     const lines = [
       `:local endpoint "${endpoint}"`,
-      `:local token "${ingestToken}"`,
+      `:local token "${currentRouterToken}"`,
       dateBlock,
       ':local eventBase ($isoDate . "-" . $t)',
       ':local identity [:pick [/system identity get name] 0 64]',
@@ -482,17 +483,18 @@ const [data, setData] = useState<Payload | null>(null);
         <button onClick={()=>navigator.clipboard.writeText(ingestToken)} style={{marginTop:8,padding:"7px 10px",border:"1px solid #d6b96d",borderRadius:7,background:"#fff"}}>{t("Copy Token")}</button>
       </div> : null}
       <p style={{fontSize:11,color:"#8792a6",marginBottom:0}}>Token D1-তে plaintext হিসেবে রাখা হয় না। Token rotate করলে আগের token সঙ্গে সঙ্গে অকার্যকর হবে।</p>
-      {ingestToken ? <div style={{marginTop:14,padding:12,border:"1px solid #dce5ef",borderRadius:9,background:"#f8fafc"}}>
+      {ingestRouter ? <div style={{marginTop:14,padding:12,border:"1px solid #dce5ef",borderRadius:9,background:"#f8fafc"}}>
         <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",justifyContent:"space-between"}}>
-          <strong style={{fontSize:13}}>RouterOS HTTPS Push Script</strong>
+          <strong style={{fontSize:13}}>RouterOS HTTPS Push Script {ingestToken?"(New Token)":"(Reuse Existing Token — No Rotation)"}</strong>
           <select aria-label="RouterOS version" value={ingestRosVersion} onChange={e=>setIngestRosVersion(e.target.value as "6"|"7")} style={{padding:8,border:"1px solid #dce4ef",borderRadius:7,background:"#fff"}}>
             <option value="7">RouterOS v7</option><option value="6">RouterOS v6</option>
           </select>
         </div>
-        <p style={{fontSize:11,color:"#64748b"}}>এই Script Router identity/model, RouterOS version, uptime, CPU/RAM, Google/Facebook/YouTube/WhatsApp/IMO/Cloudflare ICMP probe এবং interface UP/DOWN পাঠায়। RouterOS v7-এ Custom Ping Site একই Script থেকে Pull/Ping করে পাঠানোর কোড আছে; ERP Deploy করলে বর্তমানে চলা Router Script নিজে বদলায় না। Router clock Bangladesh local time (+06:00) ও NTP synchronized রাখুন। Token-সহ Script শুধু trusted RouterOS admin-কে দিন।</p>
+        <p style={{fontSize:11,color:"#64748b"}}>এই Script Router identity/model, RouterOS version, uptime, CPU/RAM, Google/Facebook/YouTube/WhatsApp/IMO/Cloudflare ICMP probe এবং interface UP/DOWN পাঠায়। Source IP, Destination IP, WAN Interface এবং Gateway তথ্যও পাঠানোর কোড আছে। ERP Deploy করলে বর্তমানে চলা Router Script নিজে বদলায় না। Router clock Bangladesh local time (+06:00) ও NTP synchronized রাখুন। Token-সহ Script শুধু trusted RouterOS admin-কে দিন।</p>
+        {!ingestToken?<div role="note" style={{padding:10,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,fontSize:12,color:"#7c2d12",marginBottom:9}}><strong>Working Router — Token Rotate করবেন না।</strong> নিচের কোডে <code>REUSE_EXISTING_TOKEN_FROM_ROUTER_SCRIPT</code> placeholder রয়েছে। আপনার চলমান MikroTik Script-এর নিরাপদ backup নিন, তারপর Router-এ থাকা বর্তমান token-টি শুধু স্থানীয়ভাবে ওই placeholder-এ বসান। Token কোনো ChatGPT/Support chat-এ পাঠাবেন না। একই Script-এর source update করার আগে বর্তমান একক ৩০ সেকেন্ড Scheduler, Script name ও policy যাচাই করুন; নতুন Script/Scheduler যোগ করবেন না।</div>:null}
         <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:320,overflowY:"auto",padding:10,background:"#0f172a",color:"#e2e8f0",borderRadius:8,fontSize:11}}>{ingestScript}</pre>
-        <button onClick={()=>navigator.clipboard.writeText(ingestScript)} style={{padding:"8px 12px",border:"1px solid #cbd5e1",borderRadius:7,background:"#fff",fontWeight:650}}>Copy RouterOS Script</button>
-        <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>চলমান Router-এর ৩০ সেকেন্ডের Scheduler অপরিবর্তিত রাখুন; দ্বিতীয় Scheduler তৈরি করবেন না। নতুন Site Sync ও Source/Gateway তথ্যের জন্য আগের একক Router Script-টি নিরাপদভাবে Update করে পরীক্ষা করতে হবে—শুধু ERP Deploy করলে Router Script পরিবর্তিত হয় না। Certificate validation বন্ধ করবেন না। Ping ফল ICMP reachability—অ্যাপ/সার্ভিস ১০০% সচল থাকার নিশ্চয়তা নয়।</p>
+        <button onClick={()=>navigator.clipboard.writeText(ingestScript)} style={{padding:"8px 12px",border:"1px solid #cbd5e1",borderRadius:7,background:"#fff",fontWeight:650}}>{ingestToken?"Copy RouterOS Script":"Copy Script Template (Token Placeholder)"}</button>
+        <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>চলমান Router-এর ৩০ সেকেন্ডের Scheduler অপরিবর্তিত রাখুন; দ্বিতীয় Scheduler তৈরি করবেন না। RouterOS-এ নতুন কোড নিজে install হয় না। একমাত্র বিদ্যমান Script-এর backup রেখে token/endpoint অপরিবর্তিত অবস্থায় update ও manual test করতে হবে। Script run হওয়ার পর Packet Loss History-র Live Evidence-এ নতুন Source IP, WAN Interface ও Gateway দেখুন। Certificate validation বন্ধ করবেন না। Ping ফল ICMP reachability—অ্যাপ/সার্ভিস ১০০% সচল থাকার নিশ্চয়তা নয়।</p>
       </div> : null}
     </section>
 
