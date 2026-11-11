@@ -405,7 +405,8 @@ const [data, setData] = useState<Payload | null>(null);
   }
   const parseReceivedAtUtc = (value: unknown) => {
     const raw = String(value || "").trim();
-    const normalized = /(?:Z|[+-]\\d{2}:\\d{2})$/i.test(raw) ? raw : raw.replace(" ", "T") + "Z";
+    const iso = raw.replace(" ", "T");
+    const normalized = /(?:Z|[+-][0-9]{2}:[0-9]{2})$/i.test(iso) ? iso : iso + "Z";
     const timestamp = Date.parse(normalized);
     return Number.isFinite(timestamp) ? timestamp : null;
   };
