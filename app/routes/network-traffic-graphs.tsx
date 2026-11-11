@@ -16,11 +16,12 @@ type Point={id:number;rx_bps:number|null;tx_bps:number|null;source_timestamp:str
 type Folder={id:number;device_type:DeviceType;name:string};
 type Favorite={id:number;folder_id:number;device_type:DeviceType;device_id:number;interface_name:string};
 type FolderChart={favorite:Favorite;device_name:string;samples:Point[]};
-type Payload={success:boolean;error?:string;type:DeviceType;allowed:DeviceType[];devices:Device[];interfaces:string[];samples:Point[];folders:Folder[];favorites:Favorite[];charts?:FolderChart[];collector:string;note:string;canExport?:boolean;canManageFolders?:boolean};
+type MeasuredInterface={name:string;last_source_timestamp:string;sample_count:number};
+type Payload={success:boolean;error?:string;type:DeviceType;allowed:DeviceType[];selectedDeviceId:number|null;selectedInterface:string;devices:Device[];interfaces:string[];measuredInterfaces:MeasuredInterface[];samples:Point[];folders:Folder[];favorites:Favorite[];charts?:FolderChart[];collector:string;note:string;canExport?:boolean;canManageFolders?:boolean};
 
 const colors={rx:"#008fbe",tx:"#8a3bd0"};
 const parseStamp=(s:string)=>{const normalized=String(s||"").replace(" ","T");return Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(normalized)?normalized:normalized+"Z");};
-const validPoints=(a:Point[])=>a.filter(p=>Number.isFinite(Number(p.rx_bps))&&Number.isFinite(Number(p.tx_bps))&&Number(p.rx_bps)>=0&&Number(p.tx_bps)>=0&&Number.isFinite(parseStamp(p.source_timestamp))).sort((a,b)=>parseStamp(a.source_timestamp)-parseStamp(b.source_timestamp));
+const validPoints=(a:Point[])=>a.filter(p=>p.rx_bps!==null&&p.tx_bps!==null&&Number.isFinite(Number(p.rx_bps))&&Number.isFinite(Number(p.tx_bps))&&Number(p.rx_bps)>=0&&Number(p.tx_bps)>=0&&Number.isFinite(parseStamp(p.source_timestamp))).sort((a,b)=>parseStamp(a.source_timestamp)-parseStamp(b.source_timestamp));
 const formatTime=(s:string)=>{const ms=parseStamp(s);return Number.isFinite(ms)?new Date(ms).toLocaleString("en-GB",{timeZone:"Asia/Dhaka",hour12:false,day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",second:"2-digit"}):"Unknown"};
 const labelFor:Record<DeviceType,string>={mikrotik:"MikroTik",olt:"OLT",switch:"Switch"};
 const shell:React.CSSProperties={background:"#fff",border:"1px solid #dce5f0",borderRadius:14,padding:16,minWidth:0};
@@ -54,8 +55,8 @@ function Graph({points,unit}: {points:Point[];unit:"Mbps"|"Gbps"}){
 export default function NetworkTrafficGraphs(){
  const {t}=useUiLanguage();
  const {defaultType}=useLoaderData<typeof loader>();
- const [type,setType]=useState<DeviceType>(defaultType),[deviceId,setDeviceId]=useState(""),[port,setPort]=useState(""),[range,setRange]=useState("hour"),[unit,setUnit]=useState<"Mbps"|"Gbps">("Mbps"),[folderId,setFolderId]=useState(""),[folderName,setFolderName]=useState(""),[manualPort,setManualPort]=useState("");
- const [data,setData]=useState<Payload|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[updated,setUpdated]=useState(""),[reload,setReload]=useState(0);
+ const [type,setType]=useState<DeviceType>(defaultType),[deviceId,setDeviceId]=useState(""),[port,setPort]=useState(""),[range,setRange]=useState("day"),[unit,setUnit]=useState<"Mbps"|"Gbps">("Mbps"),[folderId,setFolderId]=useState(""),[folderName,setFolderName]=useState(""),[manualPort,setManualPort]=useState("");
+ const [data,setData]=useState<Payload|null>(null),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState(""),[updated,setUpdated]=useState(""),[reload,setReload]=useState(0);
  useEffect(()=>{let active=true;
   async function load(){try{
     const p=new URLSearchParams({type,range});
@@ -63,9 +64,25 @@ export default function NetworkTrafficGraphs(){
     const r=await fetch("/api/network-traffic-graphs?"+p,{cache:"no-store",headers:{Accept:"application/json"}});
     const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Graph request failed");
     if(active){setData(j);setError("");setUpdated(new Date().toISOString());}
-   }catch(e){if(active)setError(e instanceof Error?e.message:"Unable to load graph");}};
+   }catch(e){if(active){setError(e instanceof Error?e.message:"Unable to load graph");setData(null);setUpdated("");}}finally{if(active)setLoading(false);}};
   void load();const timer=window.setInterval(load,30000);return()=>{active=false;window.clearInterval(timer)};
  },[type,deviceId,port,manualPort,range,folderId,reload]);
+ // Select the first authorized device, then prioritize interfaces with actual RX/TX samples.
+ // Never override a user-selected interface; link-only interfaces may have no traffic data.
+ useEffect(()=>{
+  if(!data||data.type!==type)return;
+  if(!deviceId){
+   const preferred=data.devices.find(d=>d.name==="JOS-R5")||data.devices[0];
+   if(preferred)setDeviceId(String(preferred.id));
+   return;
+  }
+  if(data.selectedDeviceId!==Number(deviceId))return;
+  if(!port&&!manualPort&&data.interfaces.length){
+   const preferred=data.measuredInterfaces.find(m=>m.name.toLowerCase()==="aggregate")
+     ||data.measuredInterfaces[0];
+   setPort(preferred?.name||data.interfaces[0]);
+  }
+ },[data,type,deviceId,port,manualPort]);
  const allowed=data?.allowed||(["mikrotik","olt","switch"] as DeviceType[]);
  const devices=data?.devices||[],ports=data?.interfaces||[],folders=data?.folders||[],favorites=data?.favorites||[];
  const selectedFolder=folders.find(f=>String(f.id)===folderId);
@@ -73,6 +90,11 @@ export default function NetworkTrafficGraphs(){
  const selectedDevice=devices.find(d=>String(d.id)===deviceId);
  const hasDevice=Boolean(selectedDevice);
  const selectedPort=port||manualPort.trim();
+ const viewingCurrent=data?.type===type&&data?.selectedDeviceId===Number(deviceId)&&data?.selectedInterface===selectedPort;
+ const currentSamples=viewingCurrent&&data?data.samples:[];
+ const measured=data?.type===type&&data?.selectedDeviceId===Number(deviceId)?data.measuredInterfaces:[];
+ const measuredSet=new Set(measured.map(m=>m.name));
+ const aggregate=measured.find(m=>m.name.toLowerCase()==="aggregate");
  const changeType=(next:DeviceType)=>{setType(next);setDeviceId("");setPort("");setManualPort("");setFolderId("");setError("");};
  const save=async(operation:string,fields:Record<string,unknown>={})=>{
   setBusy(true);setError("");
@@ -84,24 +106,34 @@ export default function NetworkTrafficGraphs(){
  const pin=async()=>{if(!selectedFolder||!hasDevice||!selectedPort)return;await save("pin",{folder_id:selectedFolder.id,device_id:Number(deviceId),interface_name:selectedPort});};
  const openFavorite=(favorite:Favorite)=>{setDeviceId(String(favorite.device_id));setPort(favorite.interface_name);setManualPort("");};
  return <main style={{width:"100%",maxWidth:1360,margin:"auto",display:"grid",gap:14,color:"#173047"}}>
-  <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / {t("Network")} / Network Traffic Analytics</div><h1 style={{fontSize:24,margin:"5px 0"}}>{t("Traffic Graph")}</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>MikroTik · Switch · OLT | Interface/port graphs | Permission-scoped, private graph folders</p></header>
+  <style>{`@media(max-width:760px){.tg-filters{grid-template-columns:repeat(2,minmax(0,1fr))!important}.tg-header h1{font-size:22px!important}.tg-panel{padding:14px!important}.tg-panel button,.tg-panel input,.tg-panel select{font-size:14px!important;min-height:40px!important}}@media(max-width:480px){.tg-filters{grid-template-columns:1fr!important}.tg-header p{font-size:12px!important}}`}</style>
+  <header className="tg-header"><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / {t("Network")} / Network Traffic Analytics</div><h1 style={{fontSize:24,margin:"5px 0"}}>{t("Traffic Graph")}</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>MikroTik · Switch · OLT | Interface/port graphs | Permission-scoped, private graph folders</p></header>
   <section style={shell}><div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
    {(["mikrotik","switch","olt"] as DeviceType[]).map(item=><button key={item} disabled={data!==null&&!allowed.includes(item)} onClick={()=>changeType(item)} style={{...buttonStyle,background:type===item?"#123b59":"#fff",color:type===item?"#fff":"#173047",opacity:data!==null&&!allowed.includes(item)?0.4:1}}>{labelFor[item]}{data!==null&&!allowed.includes(item)?" · No permission":""}</button>)}
   </div></section>
-  <section style={shell}><div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(165px,1fr))",gap:12}}>
+  <section className="tg-panel" style={shell}><div className="tg-filters" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(165px,1fr))",gap:12}}>
    <label style={{fontSize:12,fontWeight:700}}>Device<select style={inputStyle} value={deviceId} onChange={e=>{setDeviceId(e.target.value);setPort("");setManualPort("");}}><option value="">Select {labelFor[type]}</option>{devices.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
-   <label style={{fontSize:12,fontWeight:700}}>Interface / Port<select style={inputStyle} value={ports.includes(port)?port:""} onChange={e=>{setPort(e.target.value);setManualPort("");}} disabled={!hasDevice||!ports.length}><option value="">{ports.length?"Select interface":"No discovered interfaces"}</option>{ports.map(name=><option key={name} value={name}>{name}</option>)}</select></label>
+   <label style={{fontSize:12,fontWeight:700}}>Interface / Port<select style={inputStyle} value={ports.includes(port)?port:""} onChange={e=>{setPort(e.target.value);setManualPort("");}} disabled={!hasDevice||!ports.length}><option value="">{ports.length?"Select interface":"No discovered interfaces"}</option>{ports.map(name=><option key={name} value={name}>{name}{measuredSet.has(name)?" · measured":" · no recent RX/TX"}</option>)}</select></label>
    <label style={{fontSize:12,fontWeight:700}}>Time Range<select style={inputStyle} value={range} onChange={e=>setRange(e.target.value)}><option value="hour">Last 1 hour</option><option value="six">Last 6 hours</option><option value="day">Last 24 hours</option></select></label>
    <label style={{fontSize:12,fontWeight:700}}>Unit<select style={inputStyle} value={unit} onChange={e=>setUnit(e.target.value as "Mbps"|"Gbps")}><option>Mbps</option><option>Gbps</option></select></label>
   </div>
   {hasDevice&&!ports.length?<p style={{fontSize:12,color:"#92400e"}}>No interfaces discovered for this {labelFor[type]}. You may save a known port name to a folder below; its graph stays empty until verified traffic samples arrive.</p>:null}
   {hasDevice?<div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",marginTop:12}}><label style={{fontSize:12,color:"#64748b"}}>Known port (optional if not discovered)<input style={{...inputStyle,width:220,display:"block"}} maxLength={128} placeholder="e.g. sfp-sfpplus1 / PON 1" value={manualPort} onChange={e=>{setManualPort(e.target.value);setPort("");}}/></label></div>:null}
-  <p style={{fontSize:11,color:"#64748b",marginBottom:0}}>Auto-refresh 30 seconds. Graphs use stored measurements, not a network query or assumed values. Branch/POP access is enforced server-side.</p>
+  <p style={{fontSize:12,color:"#64748b",marginBottom:0}}>Auto-refresh: 30 sec · Showing recorded samples only · Branch/POP permission enforced on server</p>
   </section>
   {error?<p role="alert" style={{...shell,borderColor:"#fca5a5",color:"#991b1b"}}>{error}</p>:null}
   <section style={shell}><div style={{display:"flex",justifyContent:"space-between",gap:8,alignItems:"center",flexWrap:"wrap"}}><h2 style={{fontSize:17,margin:"0 0 10px"}}>{selectedDevice?.name||labelFor[type]} {selectedPort?"— "+selectedPort:"— Select an interface"}</h2>
-  {data?.canExport&&hasDevice&&selectedPort&&data.samples.length>0?<a style={{...buttonStyle,display:"inline-block",color:"#0369a1"}} href={"/api/network-traffic-graphs?"+new URLSearchParams({type,device_id:deviceId,interface:selectedPort,range,format:"csv"})}>Export Scoped CSV</a>:null}</div>
-   {selectedPort?<Graph points={data?.samples||[]} unit={unit}/>:<p style={{fontSize:13,color:"#64748b"}}>Select a device and one of its discovered interfaces for measured traffic. Manual port names can be organized in folders, but are not plotted without matching stored samples.</p>}
+  {data?.canExport&&hasDevice&&selectedPort&&currentSamples.length>0?<a style={{...buttonStyle,display:"inline-block",color:"#0369a1"}} href={"/api/network-traffic-graphs?"+new URLSearchParams({type,device_id:deviceId,interface:selectedPort,range,format:"csv"})}>Export Scoped CSV</a>:null}</div>
+   {loading&&!data?<p role="status" style={{fontSize:13,color:"#64748b"}}>Loading actual traffic measurements…</p>:selectedPort?<Graph points={currentSamples} unit={unit}/>:<p style={{fontSize:13,color:"#64748b"}}>Select a device and an interface to view its recorded traffic. Newly added devices can have no collected data yet.</p>}
+   {hasDevice&&selectedPort&&viewingCurrent&&!currentSamples.length&&!loading?<div style={{border:"1px solid #f3e3ac",background:"#fffbeb",padding:11,borderRadius:9,fontSize:13,color:"#92400e",marginTop:10}}>
+     No recorded RX/TX samples for <strong>{selectedPort}</strong> in this time range. A visible interface or link-state record does not prove throughput is being collected.
+     {measuredSet.has(selectedPort)&&range!=="day"?<button onClick={()=>setRange("day")} style={{...buttonStyle,display:"block",marginTop:8}}>Check last 24 hours</button>:null}
+     {aggregate&&selectedPort!==aggregate.name?<button onClick={()=>{setPort(aggregate.name);setManualPort("");}} style={{...buttonStyle,display:"block",marginTop:8,background:"#edf7ff"}}>View measured Aggregate Graph</button>:null}
+   </div>:null}
+   {hasDevice&&measured.length>0?<div style={{marginTop:14,display:"flex",gap:7,alignItems:"center",flexWrap:"wrap"}}>
+    <span style={{fontSize:12,fontWeight:700}}>Recent measured interfaces:</span>
+    {measured.slice(0,12).map(m=><button key={m.name} style={{...buttonStyle,background:selectedPort===m.name?"#123b59":"#eff6ff",color:selectedPort===m.name?"#fff":"#1e4260"}} onClick={()=>{setPort(m.name);setManualPort("");}}>{m.name} ({Number(m.sample_count)} samples)</button>)}
+   </div>:null}
    {updated?<p style={{fontSize:11,color:"#94a3b8",margin:"10px 0 0"}}>Last refreshed: {formatTime(updated)} (Bangladesh time)</p>:null}
    {data?.note?<p style={{fontSize:11,color:"#64748b"}}>{data.note}</p>:null}
   </section>
