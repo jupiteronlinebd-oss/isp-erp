@@ -33,6 +33,18 @@ async function interfaces(db:D1Database,type:DeviceType,id:number){
  // Switch port telemetry is not collected yet; do not invent port labels.
  return [] as string[];
 }
+type MeasuredInterface={name:string;last_source_timestamp:string;sample_count:number};
+async function measuredInterfaces(db:D1Database,type:DeviceType,id:number):Promise<MeasuredInterface[]>{
+ if(type==="mikrotik"){
+  const r=await db.prepare("SELECT interface_name AS name,MAX(source_timestamp) AS last_source_timestamp,COUNT(*) AS sample_count FROM network_traffic_samples WHERE router_id=? AND julianday(source_timestamp)>=julianday('now','-24 hours') GROUP BY interface_name ORDER BY CASE WHEN lower(interface_name)='aggregate' THEN 0 ELSE 1 END,MAX(source_timestamp) DESC LIMIT 300").bind(id).all<MeasuredInterface>();
+  return r.results||[];
+ }
+ if(type==="olt"){
+  const r=await db.prepare("SELECT item_key AS name,MAX(source_timestamp) AS last_source_timestamp,COUNT(*) AS sample_count FROM olt_connector_samples WHERE device_id=? AND sample_type IN ('interface','pon') AND rx_bps IS NOT NULL AND tx_bps IS NOT NULL AND julianday(source_timestamp)>=julianday('now','-24 hours') GROUP BY item_key ORDER BY MAX(source_timestamp) DESC LIMIT 300").bind(id).all<MeasuredInterface>();
+  return r.results||[];
+ }
+ return [];
+}
 async function samples(db:D1Database,type:DeviceType,id:number,port:string,range:string){
  const period=range==="hour"?"-1 hours":range==="six"?"-6 hours":"-24 hours";
  if(type==="mikrotik"){
@@ -57,7 +69,15 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const allDevices=await devices(env.DB,s,type);
  const deviceId=validId(url.searchParams.get("device_id"));
  if(deviceId!==null&&!allDevices.some(d=>Number(d.id)===deviceId))return respond({success:false,error:"Device unavailable or out of scope"},404);
- const ports=deviceId===null?[]:await interfaces(env.DB,type,deviceId);
+ const [knownPorts,measured]=deviceId===null?[[],[]] as [string[],MeasuredInterface[]]:await Promise.all([interfaces(env.DB,type,deviceId),measuredInterfaces(env.DB,type,deviceId)]);
+ const measuredNames=new Set(measured.map(m=>m.name));
+ const ports=[...new Set([...measured.map(m=>m.name),...knownPorts])].sort((a,b)=>{
+  const activeDiff=Number(measuredNames.has(b))-Number(measuredNames.has(a));
+  if(activeDiff)return activeDiff;
+  if(a.toLowerCase()==="aggregate")return -1;
+  if(b.toLowerCase()==="aggregate")return 1;
+  return a.localeCompare(b);
+ });
  const port=url.searchParams.get("interface")||"";
  if(port.length>128)return respond({success:false,error:"Invalid interface"},400);
  const range=url.searchParams.get("range")||"hour";
@@ -80,7 +100,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(s.staffId,"network.graphs.export","network",type,String(deviceId),JSON.stringify({interface:port,range,rows:data.length})).run();
   return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-network-graph.csv"',"Cache-Control":"private, no-store"}});
  }
- return respond({success:true,type,allowed,devices:allDevices,interfaces:ports,samples:data,canExport,canManageFolders,
+ return respond({success:true,type,allowed,selectedDeviceId:deviceId,devices:allDevices,interfaces:ports,measuredInterfaces:measured,samples:data,canExport,canManageFolders,
   folders:folderRows.results||[],favorites:(favoriteRows.results||[]).filter((row:any)=>visibleIds.has(Number(row.device_id))),
   collector:type==="switch"?"not_connected":type==="olt"?"requires_verified_olt_samples":"recorded_telemetry",
   note:type==="switch"?"Switch throughput collection is not connected. Showing no invented graph.":type==="olt"?"OLT graphs require real interface/PON RX/TX samples.":"Individual interfaces show a graph only if traffic samples were actually collected."});
