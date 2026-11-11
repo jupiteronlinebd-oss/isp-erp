@@ -1,4 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
+import { redirect, type LoaderFunctionArgs } from "react-router";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+export async function loader({context,request}:LoaderFunctionArgs){
+ const session=await getStaffSession(context.cloudflare.env as AuthEnv,request);
+ if(!session)throw redirect("/login");
+ if(!["network.mikrotik.view","network.olt.view","network.switch.view"].some(p=>hasPermission(session,p)))throw new Response("Graph category view permission required",{status:403});
+ return null;
+}
 import { useUiLanguage } from "../lib/use-ui-language";
 
 type DeviceType="mikrotik"|"olt"|"switch";
@@ -7,7 +15,7 @@ type Point={id:number;rx_bps:number|null;tx_bps:number|null;source_timestamp:str
 type Folder={id:number;device_type:DeviceType;name:string};
 type Favorite={id:number;folder_id:number;device_type:DeviceType;device_id:number;interface_name:string};
 type FolderChart={favorite:Favorite;device_name:string;samples:Point[]};
-type Payload={success:boolean;error?:string;type:DeviceType;allowed:DeviceType[];devices:Device[];interfaces:string[];samples:Point[];folders:Folder[];favorites:Favorite[];charts?:FolderChart[];collector:string;note:string};
+type Payload={success:boolean;error?:string;type:DeviceType;allowed:DeviceType[];devices:Device[];interfaces:string[];samples:Point[];folders:Folder[];favorites:Favorite[];charts?:FolderChart[];collector:string;note:string;canExport?:boolean;canManageFolders?:boolean};
 
 const colors={rx:"#008fbe",tx:"#8a3bd0"};
 const parseStamp=(s:string)=>{const normalized=String(s||"").replace(" ","T");return Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(normalized)?normalized:normalized+"Z");};
@@ -89,22 +97,23 @@ export default function NetworkTrafficGraphs(){
   <p style={{fontSize:11,color:"#64748b",marginBottom:0}}>Auto-refresh 30 seconds. Graphs use stored measurements, not a network query or assumed values. Branch/POP access is enforced server-side.</p>
   </section>
   {error?<p role="alert" style={{...shell,borderColor:"#fca5a5",color:"#991b1b"}}>{error}</p>:null}
-  <section style={shell}><h2 style={{fontSize:17,margin:"0 0 10px"}}>{selectedDevice?.name||labelFor[type]} {selectedPort?"— "+selectedPort:"— Select an interface"}</h2>
+  <section style={shell}><div style={{display:"flex",justifyContent:"space-between",gap:8,alignItems:"center",flexWrap:"wrap"}}><h2 style={{fontSize:17,margin:"0 0 10px"}}>{selectedDevice?.name||labelFor[type]} {selectedPort?"— "+selectedPort:"— Select an interface"}</h2>
+  {data?.canExport&&hasDevice&&selectedPort&&data.samples.length>0?<a style={{...buttonStyle,display:"inline-block",color:"#0369a1"}} href={"/api/network-traffic-graphs?"+new URLSearchParams({type,device_id:deviceId,interface:selectedPort,range,format:"csv"})}>Export Scoped CSV</a>:null}</div>
    {selectedPort?<Graph points={data?.samples||[]} unit={unit}/>:<p style={{fontSize:13,color:"#64748b"}}>Select a device and one of its discovered interfaces for measured traffic. Manual port names can be organized in folders, but are not plotted without matching stored samples.</p>}
    {updated?<p style={{fontSize:11,color:"#94a3b8",margin:"10px 0 0"}}>Last refreshed: {formatTime(updated)} (Bangladesh time)</p>:null}
    {data?.note?<p style={{fontSize:11,color:"#64748b"}}>{data.note}</p>:null}
   </section>
   <section style={shell}><h2 style={{fontSize:17,margin:"0 0 10px"}}>My Graph Folders — {labelFor[type]}</h2><p style={{fontSize:12,color:"#64748b"}}>Folders are private to your staff account. Only authorized device categories and assigned Branch/POP devices are available.</p>
-   <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:14}}><input style={{...inputStyle,flex:"1 1 175px",maxWidth:340}} placeholder="New folder name" maxLength={80} value={folderName} onChange={e=>setFolderName(e.target.value)}/><button style={buttonStyle} disabled={busy||!folderName.trim()} onClick={addFolder}>+ Create Folder</button></div>
+   {data?.canManageFolders?<div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:14}}><input style={{...inputStyle,flex:"1 1 175px",maxWidth:340}} placeholder="New folder name" maxLength={80} value={folderName} onChange={e=>setFolderName(e.target.value)}/><button style={buttonStyle} disabled={busy||!folderName.trim()} onClick={addFolder}>+ Create Folder</button></div>:<p style={{fontSize:12,color:"#64748b"}}>Read-only graph access. Managing personal folders requires the separate Graph Folder Manage permission.</p>}
    <div style={{display:"flex",gap:7,flexWrap:"wrap",marginBottom:14}}><button style={{...buttonStyle,background:!folderId?"#123b59":"#fff",color:!folderId?"#fff":"#173047"}} onClick={()=>setFolderId("")}>All Interfaces</button>{folders.map(folder=><button style={{...buttonStyle,background:folderId===String(folder.id)?"#123b59":"#fff",color:folderId===String(folder.id)?"#fff":"#173047"}} key={folder.id} onClick={()=>setFolderId(String(folder.id))}>▣ {folder.name}</button>)}</div>
-   {selectedFolder?<div style={{display:"flex",flexWrap:"wrap",gap:8,alignItems:"center",marginBottom:12}}><button style={buttonStyle} disabled={busy} onClick={renameFolder}>Rename Folder</button><button style={{...buttonStyle,color:"#b91c1c"}} disabled={busy} onClick={deleteFolder}>Delete Folder</button><button style={{...buttonStyle,background:"#eef7ff"}} disabled={busy||!hasDevice||!selectedPort} onClick={pin}>+ Add selected interface Graph</button></div>:<p style={{fontSize:12,color:"#64748b"}}>Choose a folder to save interface graphs, or select an interface above to view it.</p>}
+   {selectedFolder&&data?.canManageFolders?<div style={{display:"flex",flexWrap:"wrap",gap:8,alignItems:"center",marginBottom:12}}><button style={buttonStyle} disabled={busy} onClick={renameFolder}>Rename Folder</button><button style={{...buttonStyle,color:"#b91c1c"}} disabled={busy} onClick={deleteFolder}>Delete Folder</button><button style={{...buttonStyle,background:"#eef7ff"}} disabled={busy||!hasDevice||!selectedPort} onClick={pin}>+ Add selected interface Graph</button></div>:<p style={{fontSize:12,color:"#64748b"}}>Choose a folder to save interface graphs, or select an interface above to view it.</p>}
    {selectedFolder&&(!folderFavorites.length)?<p style={{fontSize:12,color:"#94a3b8"}}>No interface graphs saved here.</p>:null}
    {selectedFolder?<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:10}}>{folderFavorites.map(favorite=>{
     const device=devices.find(d=>Number(d.id)===Number(favorite.device_id));
     return <article key={favorite.id} style={{border:"1px solid #dce5f0",borderRadius:9,padding:12,minWidth:0}}>
      <strong style={{display:"block",fontSize:13}}>{device?.name||"Device"} / {favorite.interface_name}</strong>
      <p style={{fontSize:11,color:"#64748b"}}>{type==="switch"?"Traffic collector not connected":"Open for measured RX/TX data"}</p>
-     <div style={{display:"flex",gap:7}}><button style={buttonStyle} onClick={()=>openFavorite(favorite)}>View Graph</button><button style={{...buttonStyle,color:"#b91c1c"}} disabled={busy} onClick={()=>save("unpin",{folder_id:favorite.folder_id,favorite_id:favorite.id})}>Remove</button></div>
+     <div style={{display:"flex",gap:7}}><button style={buttonStyle} onClick={()=>openFavorite(favorite)}>View Graph</button>{data?.canManageFolders?<button style={{...buttonStyle,color:"#b91c1c"}} disabled={busy} onClick={()=>save("unpin",{folder_id:favorite.folder_id,favorite_id:favorite.id})}>Remove</button>:null}</div>
     </article>;
    })}</div>:null}
   </section>
