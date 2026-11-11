@@ -111,6 +111,47 @@ export default function NetworkTrafficGraphs(){
 
   <p style={{fontSize:12,color:"#64748b",marginBottom:0}}>Auto-refresh: 30 sec · Showing recorded samples only · Branch/POP permission enforced on server</p>
   </section>
+  <section className="tg-panel" style={shell}>
+   <h2 style={{fontSize:18,margin:"0 0 8px"}}>Step 2 · Discover & Select Interfaces</h2>
+   <p style={{fontSize:12,color:"#64748b",margin:"0 0 10px"}}>Cacti-style: select one or more discovered interfaces. A graph is created only after you click Create Selected Graphs. Router-wide aggregate is optional, not automatically selected.</p>
+   {!hasDevice?<p style={{fontSize:13,color:"#64748b"}}>Select a device above to discover its available interfaces.</p>:<>
+    <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",marginBottom:10}}>
+     <input style={{...inputStyle,maxWidth:270,flex:"1 1 160px"}} placeholder="Search interface or port" value={filterInterfaces} onChange={e=>setFilterInterfaces(e.target.value)}/>
+     <button style={buttonStyle} disabled={!data?.canConfigure} onClick={()=>setSelectedForCreate(ports.filter(n=>n.toLowerCase().includes(filterInterfaces.trim().toLowerCase())).slice(0,30))}>Select visible (max 30)</button>
+     <button style={buttonStyle} disabled={!selectedForCreate.length} onClick={()=>setSelectedForCreate([])}>Clear</button>
+    </div>
+    {ports.length?<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(190px,1fr))",gap:8,maxHeight:320,overflowY:"auto",padding:2}}>
+     {ports.filter(n=>n.toLowerCase().includes(filterInterfaces.trim().toLowerCase())).map(name=>{
+      const already=configured.find(g=>g.interface_name===name&&Number(g.enabled)===1);
+      const isAggregate=name.toLowerCase()==="aggregate";
+      return <label key={name} style={{border:"1px solid #dce5f0",borderRadius:9,padding:"11px 10px",display:"flex",gap:9,alignItems:"flex-start",cursor:data?.canConfigure?"pointer":"default",background:selectedForCreate.includes(name)?"#eff6ff":"white"}}>
+       <input type="checkbox" style={{height:17,width:17,marginTop:1,flexShrink:0}} checked={selectedForCreate.includes(name)} disabled={!data?.canConfigure} onChange={()=>toggleForCreate(name)}/>
+       <span style={{minWidth:0}}><strong style={{display:"block",fontSize:13,overflowWrap:"anywhere"}}>{name}</strong>
+        <small style={{display:"block",marginTop:4,color:already?"#0b7951":measuredSet.has(name)?"#0369a1":"#92400e"}}>{already?"Graph configured":isAggregate?"Virtual total · select explicitly":measuredSet.has(name)?"RX/TX samples found":"No RX/TX samples yet"}</small>
+       </span>
+      </label>;
+     })}
+    </div>:<p style={{fontSize:12,color:"#92400e"}}>No interface records discovered yet for this device. Connect a verified interface inventory source; no artificial ports are shown.</p>}
+    <div style={{display:"flex",gap:9,alignItems:"center",flexWrap:"wrap",marginTop:13}}>
+     <span style={{fontSize:12,fontWeight:700}}>{selectedForCreate.length} interfaces selected</span>
+     {data?.canConfigure?<button style={{...buttonStyle,background:"#123b59",color:"#fff"}} disabled={busy||!selectedForCreate.length} onClick={async()=>{if(!deviceId)return;const ok=await save("create_graphs",{device_id:Number(deviceId),interfaces:selectedForCreate});if(ok)setSelectedForCreate([]);}}>{busy?"Saving…":"Step 3 · Create Selected Graphs"}</button>:<span style={{fontSize:12,color:"#92400e"}}>Read-only. Ask Admin for Graph Configure permission.</span>}
+    </div>
+   </>}
+  </section>
+  <section className="tg-panel" style={shell}>
+   <h2 style={{fontSize:18,margin:"0 0 8px"}}>Configured Interface Graphs</h2>
+   <p style={{fontSize:12,color:"#64748b"}}>Each configured graph belongs to its selected device/port. It is visible to authorized Branch/POP staff. Creating a graph does not automatically install or enable a device telemetry collector.</p>
+   {!configured.length?<p style={{fontSize:13,color:"#64748b"}}>No graphs configured for this device. Select interfaces above, then Create Selected Graphs.</p>:<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(210px,1fr))",gap:9}}>
+    {configured.map(graph=><article key={graph.id} style={{border:"1px solid #dce5f0",padding:12,borderRadius:10,background:Number(graph.enabled)===1?"#fff":"#f8fafc"}}>
+     <strong style={{display:"block",fontSize:13,overflowWrap:"anywhere"}}>{graph.graph_title}</strong>
+     <span style={{display:"block",fontSize:12,margin:"5px 0",color:Number(graph.enabled)!==1?"#64748b":measuredSet.has(graph.interface_name)?"#087443":"#a16207"}}>{Number(graph.enabled)!==1?"Disabled":measuredSet.has(graph.interface_name)?"Measured RX/TX available":"Configured · awaiting collector"}</span>
+     <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+      {Number(graph.enabled)===1?<button style={buttonStyle} onClick={()=>{setPort(graph.interface_name);setManualPort("");}}>View Graph</button>:null}
+      {data?.canConfigure&&Number(graph.enabled)===1?<button style={{...buttonStyle,color:"#a12626"}} disabled={busy} onClick={()=>save("disable_graph",{graph_id:graph.id})}>Disable</button>:null}
+     </div>
+    </article>)}
+   </div>}
+  </section>
   {error?<p role="alert" style={{...shell,borderColor:"#fca5a5",color:"#991b1b"}}>{error}</p>:null}
   <section style={shell}><div style={{display:"flex",justifyContent:"space-between",gap:8,alignItems:"center",flexWrap:"wrap"}}><h2 style={{fontSize:17,margin:"0 0 10px"}}>{selectedDevice?.name||labelFor[type]} {selectedPort?"— "+selectedPort:"— Select an interface"}</h2>
   {data?.canExport&&hasDevice&&selectedPort&&currentSamples.length>0?<a style={{...buttonStyle,display:"inline-block",color:"#0369a1"}} href={"/api/network-traffic-graphs?"+new URLSearchParams({type,device_id:deviceId,interface:selectedPort,range,format:"csv"})}>Export Scoped CSV</a>:null}</div>
