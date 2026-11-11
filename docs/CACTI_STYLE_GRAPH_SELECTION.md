@@ -19,3 +19,7 @@ Only administrators receive `network.graphs.configure` by default; authorized NO
 Never use the existing router aggregate sample as a real individual interface graph. For Switch, use a real verified port collector before showing traffic; for OLT, only verified PON/interface samples. This change leaves JOS-R5's single existing HTTPS telemetry script, tokens, scheduler, PPPoE operations, and previous records completely unchanged.
 
 Before claiming full Live Completion, verify Cloudflare main deploy and migration 0103 succeeded, graph definitions persist through reload, test unauthorized Branch/POP/role requests return 403, and verify actual port telemetry samples. Real per-interface monitoring still requires a separately reviewed and tested collector path.
+
+## Lifetime traffic graph range
+
+**Lifetime** is a display range, not a promise to restore deleted records. For an authorized, configured interface it queries all recorded samples still retained in D1, without a one-year cutoff. The API uses Bangladesh-local minute, hour, day, or month buckets according to the actual span; each long-range plotted value is the mean of recorded RX/TX samples in that bucket (not an instantaneous maximum). CSV export labels these averages, and access control and audit logging remain unchanged. The existing five-year operational retention of `network_traffic_samples` still applies. OLT plots require real OLT samples and Switch plots remain empty without a verified collector. No router scripts or existing telemetry are changed.
