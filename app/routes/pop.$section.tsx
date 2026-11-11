@@ -33,21 +33,24 @@ const th:React.CSSProperties={...td,background:"#f8fafc",fontWeight:700,color:"#
 export async function loader({context,params,request}:LoaderFunctionArgs){
  const section=String(params.section||"list");
  if(!sections[section]) throw new Response("Not found",{status:404});
- await requirePopFinance(context.cloudflare.env as AuthEnv,request,section);
+ const actor=await requirePopFinance(context.cloudflare.env as AuthEnv,request,section);
  const db=(context.cloudflare.env as Env).DB;
+ const unrestricted=actor.role==="admin"||actor.role==="super_admin";
+ const scope=" EXISTS (SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id))";
+ const read=async(sql:string)=>unrestricted?db.prepare(sql).all():db.prepare(sql.replace(" ORDER BY "," WHERE "+scope+" ORDER BY ")).bind(actor.staffId).all();
  const [pops,packages,zones,subzones,boxes]=await Promise.all([
-  db.prepare("SELECT p.*,z.name AS zone_name,sz.name AS sub_zone_name,b.name AS box_name FROM pops p LEFT JOIN config_options z ON z.id=p.zone_id LEFT JOIN config_options sz ON sz.id=p.sub_zone_id LEFT JOIN config_options b ON b.id=p.box_id ORDER BY p.name").all(),
+  read("SELECT p.*,z.name AS zone_name,sz.name AS sub_zone_name,b.name AS box_name FROM pops p LEFT JOIN config_options z ON z.id=p.zone_id LEFT JOIN config_options sz ON sz.id=p.sub_zone_id LEFT JOIN config_options b ON b.id=p.box_id ORDER BY p.name"),
   section==="package"?db.prepare("SELECT id,name,speed_mbps,price,duration_days,is_active FROM packages ORDER BY name").all():Promise.resolve({results:[]}),
   db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
   db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
   db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='box' AND status='active' ORDER BY name").all()
  ]);
  let rows:any[]=[];
- if(section==="tariff-config") rows=(await db.prepare("SELECT t.*,p.name AS pop_name FROM pop_tariffs t JOIN pops p ON p.id=t.pop_id ORDER BY t.created_at DESC LIMIT 200").all()).results as any[];
- if(section==="funding") rows=(await db.prepare("SELECT f.*,p.name AS pop_name FROM pop_funding f JOIN pops p ON p.id=f.pop_id ORDER BY f.entry_date DESC,f.id DESC LIMIT 200").all()).results as any[];
- if(section==="payments") rows=(await db.prepare("SELECT x.*,p.name AS pop_name,c.name AS customer_name FROM client_pgw_payments x JOIN pops p ON p.id=x.pop_id LEFT JOIN customers c ON c.id=x.customer_id ORDER BY x.payment_date DESC,x.id DESC LIMIT 200").all()).results as any[];
- if(section==="settlement") rows=(await db.prepare("SELECT s.*,p.name AS pop_name FROM pgw_settlements s JOIN pops p ON p.id=s.pop_id ORDER BY s.settlement_date DESC,s.id DESC LIMIT 200").all()).results as any[];
- if(section==="notice") rows=(await db.prepare("SELECT n.*,p.name AS pop_name FROM pop_notices n JOIN pops p ON p.id=n.pop_id ORDER BY n.created_at DESC LIMIT 200").all()).results as any[];
+ if(section==="tariff-config") rows=(await read("SELECT t.*,p.name AS pop_name FROM pop_tariffs t JOIN pops p ON p.id=t.pop_id ORDER BY t.created_at DESC LIMIT 200")).results as any[];
+ if(section==="funding") rows=(await read("SELECT f.*,p.name AS pop_name FROM pop_funding f JOIN pops p ON p.id=f.pop_id ORDER BY f.entry_date DESC,f.id DESC LIMIT 200")).results as any[];
+ if(section==="payments") rows=(await read("SELECT x.*,p.name AS pop_name,c.name AS customer_name FROM client_pgw_payments x JOIN pops p ON p.id=x.pop_id LEFT JOIN customers c ON c.id=x.customer_id ORDER BY x.payment_date DESC,x.id DESC LIMIT 200")).results as any[];
+ if(section==="settlement") rows=(await read("SELECT s.*,p.name AS pop_name FROM pgw_settlements s JOIN pops p ON p.id=s.pop_id ORDER BY s.settlement_date DESC,s.id DESC LIMIT 200")).results as any[];
+ if(section==="notice") rows=(await read("SELECT n.*,p.name AS pop_name FROM pop_notices n JOIN pops p ON p.id=n.pop_id ORDER BY n.created_at DESC LIMIT 200")).results as any[];
  return {section,meta:sections[section],pops:pops.results,packages:packages.results,zones:zones.results,subzones:subzones.results,boxes:boxes.results,rows};
 }
 
