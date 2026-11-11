@@ -64,8 +64,10 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
  if(section==="settlement") rows=(await db.prepare("SELECT s.*,p.name AS pop_name FROM pgw_settlements s JOIN pops p ON p.id=s.pop_id ORDER BY s.settlement_date DESC,s.id DESC LIMIT 200").all()).results as any[];
  if(section==="notice") rows=(await db.prepare("SELECT n.*,p.name AS pop_name FROM pop_notices n JOIN pops p ON p.id=n.pop_id ORDER BY n.created_at DESC LIMIT 200").all()).results as any[];
  const allowedIds=isPopAdmin(actor)?null:await scopedPopIds(db,actor.staffId);
- const visiblePops=allowedIds?(pops.results as any[]).filter(p=>allowedIds.has(Number(p.id))):pops.results;
- const visibleRows=allowedIds?rows.filter(r=>allowedIds.has(Number(r.pop_id))):rows;
+ const requestedPop=Number(new URL(request.url).searchParams.get("pop_id")||0);
+ const scopedPops=allowedIds?(pops.results as any[]).filter(p=>allowedIds.has(Number(p.id))):(pops.results as any[]);
+ const visiblePops=requestedPop>0?scopedPops.filter(p=>Number(p.id)===requestedPop):scopedPops;
+ const visibleRows=rows.filter(r=>(!allowedIds||allowedIds.has(Number(r.pop_id)))&&(!requestedPop||Number(r.pop_id)===requestedPop));
  return {section,meta:sections[section],pops:visiblePops,packages:packages.results,zones:zones.results,subzones:subzones.results,boxes:boxes.results,rows:visibleRows};
 }
 
