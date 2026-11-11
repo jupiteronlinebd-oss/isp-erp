@@ -18,6 +18,10 @@ async function requirePopAccess(env: AuthEnv, request: Request, section: string,
  const allowed = session.role === "admin" || session.role === "super_admin"
   || hasPermission(session, "branches.manage") || hasPermission(session, required);
  if (!allowed) throw new Response("POP section permission required", { status: 403 });
+ // Until staff-to-POP assignments are enforced in every query, do not expose cross-POP records to section-only roles.
+ if (!hasPermission(session, "branches.manage") && session.role !== "admin" && session.role !== "super_admin") {
+  throw new Response("POP assignment scope is not yet configured", { status: 403 });
+ }
  return session;
 }
 
@@ -62,6 +66,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
  if (request.method !== "POST") return Response.json({error:"Method not allowed"},{status:405});
  const section=String(params.section||"");
  const actor = await requirePopAccess(context.cloudflare.env as AuthEnv, request, section, true);
+ if (section === "package") return Response.json({error:"Packages are read-only in POP management"},{status:405});
  if (!isSameOrigin(request)) return Response.json({error:"Invalid request origin"},{status:403});
  if(!sections[section])return Response.json({error:"Invalid POP section"},{status:404});
  const db=(context.cloudflare.env as Env).DB;const f=await request.formData();const intent=String(f.get("intent")||"create");
