@@ -1,4 +1,5 @@
 export const en = {
+  "Traffic Graph": "Traffic Graph",
   "app.dashboard": "Dashboard",
   "nav.main_menu": "MAIN MENU",
   "nav.clients_billing": "Client & Billing",
