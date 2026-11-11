@@ -29,7 +29,7 @@ const shell:React.CSSProperties={background:"#fff",border:"1px solid #dce5f0",bo
 const inputStyle:React.CSSProperties={width:"100%",padding:"10px 11px",minWidth:0,borderRadius:8,border:"1px solid #cbd5e1",background:"#fff",color:"#23344e"};
 const buttonStyle:React.CSSProperties={border:"1px solid #cbd5e1",borderRadius:8,padding:"9px 12px",background:"#fff",color:"#173047",cursor:"pointer",fontSize:12,fontWeight:700};
 
-function Graph({points,unit}: {points:Point[];unit:"Mbps"|"Gbps"}){
+function Graph({points,unit,aggregated=false}: {points:Point[];unit:"Mbps"|"Gbps";aggregated?:boolean}){
  const data=useMemo(()=>validPoints(points),[points]);
  const factor=unit==="Gbps"?1e9:1e6,high=Math.max(1,...data.flatMap(p=>[Number(p.rx_bps),Number(p.tx_bps)]));
  const width=780,height=248,pad=40;
@@ -49,7 +49,7 @@ function Graph({points,unit}: {points:Point[];unit:"Mbps"|"Gbps"}){
    <text x={pad} y={height-7} fill="#64748b" fontSize={10}>{formatTime(data[0].source_timestamp)}</text>
    <text x={width-pad} y={height-7} textAnchor="end" fill="#64748b" fontSize={10}>{formatTime(data[data.length-1].source_timestamp)}</text>
   </svg>
-  <div style={{display:"flex",gap:16,alignItems:"center",flexWrap:"wrap",fontSize:12,color:"#64748b"}}><span style={{color:colors.rx,fontWeight:700}}>● RX</span><span style={{color:colors.tx,fontWeight:700}}>● TX</span><span>{data.length} real samples</span><span>Peak RX {(Math.max(...data.map(x=>Number(x.rx_bps)))/factor).toFixed(2)} {unit}</span><span>Peak TX {(Math.max(...data.map(x=>Number(x.tx_bps)))/factor).toFixed(2)} {unit}</span></div>
+  <div style={{display:"flex",gap:16,alignItems:"center",flexWrap:"wrap",fontSize:12,color:"#64748b"}}><span style={{color:colors.rx,fontWeight:700}}>● RX</span><span style={{color:colors.tx,fontWeight:700}}>● TX</span><span>{data.length} {aggregated?"recorded interval averages":"real samples"}</span><span>{aggregated?"Highest average RX":"Peak RX"} {(Math.max(...data.map(x=>Number(x.rx_bps)))/factor).toFixed(2)} {unit}</span><span>{aggregated?"Highest average TX":"Peak TX"} {(Math.max(...data.map(x=>Number(x.tx_bps)))/factor).toFixed(2)} {unit}</span></div>
  </div>;
 }
 
@@ -105,12 +105,13 @@ export default function NetworkTrafficGraphs(){
   <section className="tg-panel" style={shell}><div className="tg-filters" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(165px,1fr))",gap:12}}>
    <label style={{fontSize:12,fontWeight:700}}>Step 1 · Select Device<select style={inputStyle} value={deviceId} onChange={e=>{setDeviceId(e.target.value);setPort("");setManualPort("");setSelectedForCreate([]);setFilterInterfaces("");}}><option value="">Select {labelFor[type]}</option>{devices.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
    <label style={{fontSize:12,fontWeight:700}}>View Interface Graph<select style={inputStyle} value={ports.includes(port)?port:""} onChange={e=>{setPort(e.target.value);setManualPort("");}} disabled={!hasDevice||!ports.length}><option value="">{ports.length?"Select interface":"No discovered interfaces"}</option>{ports.map(name=><option key={name} value={name}>{name}{measuredSet.has(name)?" · measured":" · no recent RX/TX"}</option>)}</select></label>
-   <label style={{fontSize:12,fontWeight:700}}>Time Range<select style={inputStyle} value={range} onChange={e=>setRange(e.target.value)}><option value="hour">Last 1 hour</option><option value="six">Last 6 hours</option><option value="day">Last 24 hours</option></select></label>
+   <label style={{fontSize:12,fontWeight:700}}>Time Range<select style={inputStyle} value={range} onChange={e=>setRange(e.target.value)}><option value="hour">Last 1 hour</option><option value="six">Last 6 hours</option><option value="day">Last 24 hours</option><option value="lifetime">Lifetime</option></select></label>
    <label style={{fontSize:12,fontWeight:700}}>Unit<select style={inputStyle} value={unit} onChange={e=>setUnit(e.target.value as "Mbps"|"Gbps")}><option>Mbps</option><option>Gbps</option></select></label>
   </div>
   {hasDevice&&!ports.length?<p style={{fontSize:12,color:"#92400e"}}>No interfaces discovered for this {labelFor[type]}. You may save a known port name to a folder below; its graph stays empty until verified traffic samples arrive.</p>:null}
 
   <p style={{fontSize:12,color:"#64748b",marginBottom:0}}>Auto-refresh: 30 sec · Showing recorded samples only · Branch/POP permission enforced on server</p>
+  {range==="lifetime"?<p style={{fontSize:12,color:"#64748b",marginBottom:0}}>Lifetime shows all currently retained traffic history. Long histories use averages of actual measurements grouped by Bangladesh-local time; no missing values are invented.</p>:null}
   </section>
   <section className="tg-panel" style={shell}>
    <h2 style={{fontSize:18,margin:"0 0 8px"}}>Step 2 · Discover & Select Interfaces</h2>
@@ -167,7 +168,7 @@ export default function NetworkTrafficGraphs(){
   {error?<p role="alert" style={{...shell,borderColor:"#fca5a5",color:"#991b1b"}}>{error}</p>:null}
   <section style={shell}><div style={{display:"flex",justifyContent:"space-between",gap:8,alignItems:"center",flexWrap:"wrap"}}><h2 style={{fontSize:17,margin:"0 0 10px"}}>{selectedDevice?.name||labelFor[type]} {selectedPort?"— "+selectedPort:"— Select an interface"}</h2>
   {data?.canExport&&hasDevice&&selectedGraph&&currentSamples.length>0?<a style={{...buttonStyle,display:"inline-block",color:"#0369a1"}} href={"/api/network-traffic-graphs?"+new URLSearchParams({type,device_id:deviceId,interface:selectedPort,range,format:"csv"})}>Export Scoped CSV</a>:null}</div>
-   {loading&&!data?<p role="status" style={{fontSize:13,color:"#64748b"}}>Loading discovered devices and graphs…</p>:selectedPort&&selectedGraph?<Graph points={currentSamples} unit={unit}/>:<p style={{fontSize:13,color:"#64748b"}}>{selectedPort?"This interface does not have an active configured graph yet. Select its checkbox and click Create Selected Graphs above.":"Select a configured interface graph above to view its real RX/TX measurements."}</p>}
+   {loading&&!data?<p role="status" style={{fontSize:13,color:"#64748b"}}>Loading discovered devices and graphs…</p>:selectedPort&&selectedGraph?<Graph points={currentSamples} unit={unit} aggregated={range==="lifetime"}/>:<p style={{fontSize:13,color:"#64748b"}}>{selectedPort?"This interface does not have an active configured graph yet. Select its checkbox and click Create Selected Graphs above.":"Select a configured interface graph above to view its real RX/TX measurements."}</p>}
    {hasDevice&&selectedPort&&selectedGraph&&viewingCurrent&&!currentSamples.length&&!loading?<div style={{border:"1px solid #f3e3ac",background:"#fffbeb",padding:11,borderRadius:9,fontSize:13,color:"#92400e",marginTop:10}}>
      No recorded RX/TX samples for <strong>{selectedPort}</strong> in this time range. A visible interface or link-state record does not prove throughput is being collected.
      {measuredSet.has(selectedPort)&&range!=="day"?<button onClick={()=>setRange("day")} style={{...buttonStyle,display:"block",marginTop:8}}>Check last 24 hours</button>:null}
