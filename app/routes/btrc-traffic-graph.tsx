@@ -23,8 +23,8 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(requested&&(!Number.isSafeInteger(routerId)||routerId<=0))throw new Response("Invalid router",{status:400});
  if(routerId&&!allRouters.some(r=>Number(r.id)===routerId))throw new Response("Router not available to your assigned branch/POP",{status:403});
  const interfaces=routerId?(await env.DB.prepare("SELECT DISTINCT interface_name AS name FROM network_traffic_samples WHERE router_id=? ORDER BY name LIMIT 300").bind(routerId).all<{name:string}>()).results||[]:[];
- const selectedInterface=url.searchParams.get("interface")|| (interfaces.some(p=>p.name==="aggregate")?"aggregate":interfaces[0]?.name||"");
- if(selectedInterface&&!interfaces.some(p=>p.name===selectedInterface))throw new Response("Interface not available for this router",{status:400});
+ const requestedInterface=url.searchParams.get("interface")||"";
+ const selectedInterface=interfaces.some(p=>p.name===requestedInterface)?requestedInterface:(interfaces.some(p=>p.name==="aggregate")?"aggregate":interfaces[0]?.name||"");
  const dateNow=new Date(Date.now()+6*3600000).toISOString().slice(0,10);
  const sevenDaysAgo=new Date(Date.now()-6*24*3600000+6*3600000).toISOString().slice(0,10);
  const from=url.searchParams.get("from")||sevenDaysAgo,to=url.searchParams.get("to")||dateNow;
