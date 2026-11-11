@@ -59,6 +59,7 @@ export default [
   route("modules/leave", "routes/hrm-leave.tsx"),
   route("modules/hrm-attendance-report", "routes/hrm-attendance-report.tsx"),
   route("modules/hrm-attendance-history", "routes/hrm-attendance-history.tsx"),
+  route("modules/hrm-device-enrollment", "routes/hrm-device-enrollment.tsx"),
   route("modules/hrm-locations", "routes/hrm-attendance-locations.tsx"),
   route("modules/:module", "routes/module-placeholder.tsx"),
   route("login", "routes/login.tsx"),
