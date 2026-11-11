@@ -224,8 +224,8 @@ export default function DashboardPage() {
     ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "purple", "৳", "/billing/list?payment_status=due"]
   ];
   const financePreview = visibleFinanceCards.slice(0, 8);
-  // Network Summary uses saved inventory records only. Live MikroTik heartbeat
-  // is shown once in the dedicated MikroTik Live Status & Traffic panel.
+  // Router inventory and HTTPS telemetry are different registration systems.
+  // Show HTTPS identity counts explicitly without implying inventory synchronization.
   const offlineCount = Number(network.offline || 0);
   const onlineCount = Number(network.online || 0);
   const demoFinance = Number(finance?.billed || 0) === 0 && Number(finance?.collected || 0) === 0 &&
@@ -249,7 +249,19 @@ export default function DashboardPage() {
   const pingTargets=[["google","Google"],["facebook","Facebook"],["youtube","YouTube"],["whatsapp","WhatsApp"],["imo","IMO"],["cloudflare","Cloudflare"]] as const;
   const pingSamples=(liveTelemetry?.pingSamples||[]);
   const latestPings=pingTargets.map(([key,label])=>({key,label,sample:pingSamples.filter((p:any)=>String(p.target_key).toLowerCase()===key).sort((a:any,b:any)=>String(b.source_timestamp||"").localeCompare(String(a.source_timestamp||""))||Number(b.id||0)-Number(a.id||0))[0]||null}));
-  const pingIsStale=(sample:any)=>!sample?.source_timestamp||Date.now()-Date.parse(sample.source_timestamp)>180000;
+  // ERP receipt is the trustworthy indicator of recent telemetry, not router clock.
+  const pingIsStale=(sample:any)=>{
+    if(!sample?.received_at)return true;
+    const raw=String(sample.received_at).trim().replace(" ","T");
+    const received=Date.parse(/(?:Z|[+-][0-9]{2}:[0-9]{2})$/i.test(raw)?raw:raw+"Z");
+    return !Number.isFinite(received)||received>Date.now()||Date.now()-received>180000;
+  };
+  const telemetryIsAvailable=liveTelemetry!==null&&!telemetryError;
+  const hasTelemetryRouters=telemetryRouters.length>0;
+  const dashboardRouterCount=hasTelemetryRouters?telemetryRouters.length:Number(network.routers||0);
+  const dashboardRouterOnline=hasTelemetryRouters?liveOnlineRouters:Number(network.onlineRouters||0);
+  const dashboardRouterOffline=hasTelemetryRouters?liveOfflineRouters:Number(network.offlineRouters||0);
+  const stalePingCount=latestPings.filter(({sample})=>!sample||pingIsStale(sample)).length;
   const pingLatencyLabel=(value:any)=>value==null?"—":Number(value)===0?"<1 ms":Number(value)<1?Number(value).toFixed(2)+" ms":Number(value).toFixed(1)+" ms";
 
   const trafficMax=Math.max(1,...trafficSamples.map((sample:any)=>Math.max(Number(sample.rx_bps||0),Number(sample.tx_bps||0))));
@@ -320,14 +332,17 @@ export default function DashboardPage() {
     {showNetwork&&<section className="jbd-panel" style={{marginBottom:12}}>
       <div style={{borderTop:"1px solid #e6edf5",marginTop:14,paddingTop:12}}>
         <div className="jbd-panel-head"><h2>📡 Live Ping Monitor</h2><span className="jbd-pill">Router-originated · 30s refresh</span></div>
+        {telemetryError&&<p role="alert" style={{color:"#b91c1c",fontSize:12}}>Telemetry status unavailable: {telemetryError}. Last displayed samples may be old.</p>}
+        {telemetryIsAvailable&&stalePingCount>0&&<p role="status" style={{color:"#854d0e",fontSize:12,margin:"0 0 8px"}}>{stalePingCount} of 6 targets have no fresh ping in the past 3 minutes. Previous latency and packet loss are historical, not live readings. Check MikroTik script and scheduler; do not rotate the token to refresh this display.</p>}
         <div className="jbd-network-grid">
           {latestPings.map(({key,label,sample}:any)=><div className="jbd-network-item" key={key}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6}}>
               <strong className="jbd-network-title">{label}</strong>
               <span className={sample&&!pingIsStale(sample)&&sample.status==="online"?"jbd-network-meta":"jbd-network-meta offline"}>{!sample?"NO DATA":pingIsStale(sample)?"STALE":Number(sample.packet_loss)>=100?"NO ICMP":String(sample.status).toUpperCase()}</span>
             </div>
-            <div className="jbd-network-count" style={{fontSize:20}}>{pingLatencyLabel(sample?.latency_ms)}</div>
-            <div className="jbd-network-meta offline" style={{color:"#64748b"}}>Packet loss: {sample?.packet_loss!=null?Number(sample.packet_loss).toFixed(0)+"%":"—"}</div>
+            <div className="jbd-network-count" style={{fontSize:20}}>{sample&&!pingIsStale(sample)&&telemetryIsAvailable?pingLatencyLabel(sample.latency_ms):"—"}</div>
+            <div className="jbd-network-meta offline" style={{color:"#64748b"}}>Packet loss: {sample&&!pingIsStale(sample)&&telemetryIsAvailable&&sample.packet_loss!=null?Number(sample.packet_loss).toFixed(0)+"%":"—"}</div>
+            {sample&&(pingIsStale(sample)||!telemetryIsAvailable)&&<div style={{fontSize:10,color:"#92400e"}}>Last recorded (historical): {pingLatencyLabel(sample.latency_ms)} · loss {sample.packet_loss==null?"—":Number(sample.packet_loss).toFixed(0)+"%"}</div>}
             {sample?.target_address&&<div className="jbd-network-meta" style={{color:"#64748b",marginTop:3}}>{sample.target_address}</div>}
             {sample&&<div style={{fontSize:10,color:"#64748b",lineHeight:1.55,marginTop:6,borderTop:"1px solid #e6edf5",paddingTop:5}}>
               <div>Router: <b>{sample.router_name||"Unknown router"}</b></div>
@@ -343,11 +358,11 @@ export default function DashboardPage() {
     <div className="jbd-row">
       {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>♧ {tr("Network Summary")}</h2><Link className="jbd-pill" to="/network">{tr("View details")} →</Link></div>
         <div className="jbd-network-grid" style={{gridTemplateColumns:"repeat(3,minmax(0,1fr))"}}>
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">MikroTik Routers</div><div className="jbd-network-count">{Number(network.routers||0)}</div><div className="jbd-network-meta">● {Number(network.onlineRouters||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineRouters||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>Router list & traffic details →</div></Link>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">MikroTik Routers</div><div className="jbd-network-count">{dashboardRouterCount}</div><div className="jbd-network-meta">● {dashboardRouterOnline} {tr("Online")}</div><div className="jbd-network-meta offline">● {dashboardRouterOffline} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>{hasTelemetryRouters?"HTTPS telemetry registered · Inventory: "+Number(network.routers||0):"Inventory records only"} · View details →</div></Link>
           <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">OLT</div><div className="jbd-network-count">{Number(network.olts||0)}</div><div className="jbd-network-meta">● {Number(network.onlineOlts||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineOlts||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>OLT list & details →</div></Link>
           <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">Switch</div><div className="jbd-network-count">{Number(network.switches||0)}</div><div className="jbd-network-meta">● {Number(network.onlineSwitches||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineSwitches||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>Switch list & details →</div></Link>
         </div>
-        {!Number(network.total||0)&&<div className="jbd-empty">{tr("No network inventory records yet. Add OLTs and network devices from Network configuration.")}</div>}
+        {!Number(network.total||0)&&<div className="jbd-empty">{hasTelemetryRouters?"HTTPS Router is registered, but no matching Network Inventory record exists. Link the existing router in Network settings to avoid duplicate records.":tr("No network inventory records yet. Add OLTs and network devices from Network configuration.")}</div>}
       </section>}
       {showCustomers&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>👥 {tr("Monthly New Client")}</h2><span className="jbd-pill">{tr("Total")}: {monthly.reduce((n:number,m:any)=>n+Number(m.total||0),0)}</span></div>
         <div className="jbd-bars">{monthly.slice(-6).map((m:any)=><div className="jbd-bar-col" key={m.month}><span className="jbd-bar-value">{m.total}</span><div className="jbd-bar" style={{height:(Number(m.total)/Math.max(1,...monthly.map((x:any)=>Number(x.total)))*82)+"%"}}/><span className="jbd-bar-label">{fmtMonth(m.month)}</span></div>)}</div>
