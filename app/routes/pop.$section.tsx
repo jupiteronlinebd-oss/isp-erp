@@ -86,7 +86,11 @@ export async function action({context,params,request}:ActionFunctionArgs){
   const name=str("name",120),charge=Number(f.get("monthly_charge")),from=str("effective_from",10),to=str("effective_to",10);
   if(!popId||!name||!Number.isFinite(charge)||charge<0)return Response.json({error:"Select POP, tariff name and a valid charge."},{status:400});
   if(!await db.prepare("SELECT id FROM pops WHERE id=?").bind(popId).first())return Response.json({error:"POP not found"},{status:400});
-  await db.prepare("INSERT INTO pop_tariffs(pop_id,name,monthly_charge,effective_from,effective_to,status,notes) VALUES(?,?,?,?,?,?,?)").bind(popId,name,charge,from||null,to||null,str("status",20)==="inactive"?"inactive":"active",str("notes",500)||null).run();
+  const tariffStatus=str("status",20)==="inactive"?"inactive":"active";
+  await db.batch([
+   db.prepare("INSERT INTO pop_tariffs(pop_id,name,monthly_charge,effective_from,effective_to,status,notes) VALUES(?,?,?,?,?,?,?)").bind(popId,name,charge,from||null,to||null,tariffStatus,str("notes",500)||null),
+   db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(actor.staffId,"pop.tariff.create","branches","pop_tariff",String(popId),JSON.stringify({pop_id:popId,name,monthly_charge:charge,effective_from:from||null,effective_to:to||null,status:tariffStatus}))
+  ]);
  }else if(section==="funding"){
   const amount=Number(f.get("amount")),type=str("entry_type",20),date=str("entry_date",10),desc=str("description",300);
   if(!popId||!Number.isFinite(amount)||amount<=0||!["funding","expense"].includes(type)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!desc)return Response.json({error:"Enter valid POP, entry type, amount, date and description."},{status:400});
