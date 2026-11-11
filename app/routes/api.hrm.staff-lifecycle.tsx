@@ -68,7 +68,6 @@ export async function action({request,context}:ActionFunctionArgs){
   salaryAfter=value;
  }
  const initialDate=validDate(staff.hire_date)&&staff.hire_date<=day?staff.hire_date:day;
- const insertInitial=env.DB.prepare("INSERT OR IGNORE INTO hrm_employment_periods(staff_id,start_date,start_salary,started_by) VALUES(?,?,?,?)").bind(staffId,initialDate,Number(staff.salary||0),actor.staffId);
  const clauses=[env.DB.prepare("UPDATE staff SET is_active=?,salary=? WHERE id=? AND is_active=?").bind(newActive,salaryAfter,staffId,Number(staff.is_active))];
  // If an existing active employment episode has not been recorded yet, archive the original hire period first.
  if(oldStatus==="active"||oldStatus==="suspended")clauses.push(
