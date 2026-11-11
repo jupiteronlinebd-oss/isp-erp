@@ -232,7 +232,10 @@ export default function App() {
           {navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
               <div className="j-nav-label">{t(group.title)}</div>
-              {group.items.map((item) => item.label === "Report" ? (
+              {group.items.filter(item=>item.label!=="HR & Payroll"
+                      ||sessionRole==="admin"||sessionRole==="super_admin"
+                      ||sessionPermissions.includes("hrm.view")
+                      ||sessionPermissions.includes("hrm.attendance.self")).map((item) => item.label === "Report" ? (
                 <details key={item.to} className="j-nav-parent" open={location.pathname.startsWith("/modules/reports") || location.pathname.startsWith("/reports/btrc") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
                   <summary><span className="j-nav-icon">{item.icon}</span>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">
