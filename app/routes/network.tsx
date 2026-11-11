@@ -455,7 +455,9 @@ const [data, setData] = useState<Payload | null>(null);
     const fresh = receivedTime !== null && Date.now() >= receivedTime && Date.now() - receivedTime <= 180000;
     const sourceRecorded = Boolean(String(sample.source_ip || "").trim());
     const gatewayRecorded = Boolean(String(sample.gateway_ip || "").trim());
-    return { sample, fresh, sourceRecorded, gatewayRecorded, verified: fresh && sourceRecorded && gatewayRecorded };
+    const destAddress = String(sample.destination_ip || sample.target_address || "").trim();
+    const destinationRecorded = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(destAddress) && destAddress.split(".").every(part => Number(part) <= 255);
+    return { sample, fresh, sourceRecorded, gatewayRecorded, destinationRecorded, verified: fresh && sourceRecorded && gatewayRecorded && destinationRecorded };
   });
 
   return <div style={{ color: "#17233d" }}>
@@ -530,11 +532,11 @@ const [data, setData] = useState<Payload | null>(null);
             <option value="7">RouterOS v7</option><option value="6">RouterOS v6</option>
           </select>
         </div>
-        <p style={{fontSize:11,color:"#64748b"}}>এই Script Router identity/model, RouterOS version, uptime, CPU/RAM, Google/Facebook/YouTube/WhatsApp/IMO/Cloudflare ICMP probe এবং interface UP/DOWN পাঠায়। Source IP, Destination IP, WAN Interface এবং Gateway তথ্যও পাঠানোর কোড আছে। ERP Deploy করলে বর্তমানে চলা Router Script নিজে বদলায় না। Router clock Bangladesh local time (+06:00) ও NTP synchronized রাখুন। Token-সহ Script শুধু trusted RouterOS admin-কে দিন।</p>
+        <p style={{fontSize:11,color:"#64748b"}}>এই Script Router identity/model, RouterOS version, uptime, CPU/RAM, Google/Facebook/YouTube/WhatsApp/IMO/Cloudflare ICMP probe এবং interface UP/DOWN পাঠায়। Gateway IP, Source IP এবং Destination IP পাঠানোর কোডও আছে। ERP Deploy করলে বর্তমানে চলা Router Script নিজে বদলায় না। Router clock Bangladesh local time (+06:00) ও NTP synchronized রাখুন। Token-সহ Script শুধু trusted RouterOS admin-কে দিন।</p>
         {!ingestToken?<div role="note" style={{padding:10,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,fontSize:12,color:"#7c2d12",marginBottom:9}}><strong>Working Router — Token Rotate করবেন না।</strong> নিচের কোডে <code>REUSE_EXISTING_TOKEN_FROM_ROUTER_SCRIPT</code> placeholder রয়েছে। আপনার চলমান MikroTik Script-এর নিরাপদ backup নিন, তারপর Router-এ থাকা বর্তমান token-টি শুধু স্থানীয়ভাবে ওই placeholder-এ বসান। Token কোনো ChatGPT/Support chat-এ পাঠাবেন না। একই Script-এর source update করার আগে বর্তমান একক ৩০ সেকেন্ড Scheduler, Script name ও policy যাচাই করুন; নতুন Script/Scheduler যোগ করবেন না।</div>:null}
         <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:320,overflowY:"auto",padding:10,background:"#0f172a",color:"#e2e8f0",borderRadius:8,fontSize:11}}>{ingestScript}</pre>
         <button onClick={()=>navigator.clipboard.writeText(ingestScript)} style={{padding:"8px 12px",border:"1px solid #cbd5e1",borderRadius:7,background:"#fff",fontWeight:650}}>{ingestToken?"Copy RouterOS Script":"Copy Script Template (Token Placeholder)"}</button>
-        <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>চলমান Router-এর ৩০ সেকেন্ডের Scheduler অপরিবর্তিত রাখুন; দ্বিতীয় Scheduler তৈরি করবেন না। RouterOS-এ নতুন কোড নিজে install হয় না। একমাত্র বিদ্যমান Script-এর backup রেখে token/endpoint অপরিবর্তিত অবস্থায় update ও manual test করতে হবে। Script run হওয়ার পর Packet Loss History-র Live Evidence-এ নতুন Source IP, WAN Interface ও Gateway দেখুন। Certificate validation বন্ধ করবেন না। Ping ফল ICMP reachability—অ্যাপ/সার্ভিস ১০০% সচল থাকার নিশ্চয়তা নয়।</p>
+        <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>চলমান Router-এর ৩০ সেকেন্ডের Scheduler অপরিবর্তিত রাখুন; দ্বিতীয় Scheduler তৈরি করবেন না। RouterOS-এ নতুন কোড নিজে install হয় না। একমাত্র বিদ্যমান Script-এর backup রেখে token/endpoint অপরিবর্তিত অবস্থায় update ও manual test করতে হবে। Script run হওয়ার পর Packet Loss History-র Live Evidence-এ নতুন Gateway IP, Source IP এবং Destination IP দেখুন। Certificate validation বন্ধ করবেন না। Ping ফল ICMP reachability—অ্যাপ/সার্ভিস ১০০% সচল থাকার নিশ্চয়তা নয়।</p>
       </div> : null}
     </section>
 
@@ -565,16 +567,16 @@ const [data, setData] = useState<Payload | null>(null);
         </div>)}
       </div> : <p style={{fontSize:12,color:"#8792a6"}}>{monitorError||"API-SSL Live Ping data এখনো পাওয়া যায়নি। Router monitoring সংযোগ যাচাই করুন; পুরোনো HTTPS telemetry sample-কে Live Ping হিসেবে দেখানো হবে না।"}</p>}
       <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Ping Source IP / Gateway Verification</h3>
-       <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>Read-only evidence from the most recently received ping sample for each router (latest 100 stored history records). VERIFIED means a sample received within 3 minutes contains actual Source IP and Gateway. ERP code deployment does not update an installed MikroTik script. Missing values are never guessed.</p>
+       <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>Read-only evidence from the most recently received ping sample for each router (latest 100 stored history records). VERIFIED means a sample received within 3 minutes contains actual Gateway IP, Source IP and Destination IP. ERP code deployment does not update an installed MikroTik script. Missing values are never guessed.</p>
        {latestRouterPingEvidence.length ? <div style={{overflowX:"auto",border:"1px solid #e5eaf2",borderRadius:9}}>
          <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:850}}>
-           <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router","Evidence","Source IP","Destination IP","WAN Interface","Gateway","ERP Received (UTC)","Event ID"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2"}}>{h}</th>)}</tr></thead>
-           <tbody>{latestRouterPingEvidence.map(({sample,fresh,sourceRecorded,gatewayRecorded,verified})=><tr key={"proof-"+sample.router_id}>
+           <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router","Evidence","Source IP","Destination IP","Gateway","ERP Received (UTC)","Event ID"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2"}}>{h}</th>)}</tr></thead>
+           <tbody>{latestRouterPingEvidence.map(({sample,fresh,sourceRecorded,gatewayRecorded,destinationRecorded,verified})=><tr key={"proof-"+sample.router_id}>
              <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.router_name||"Router #"+sample.router_id}</td>
-             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700,color:verified?"#15803d":"#b45309"}}>{verified?"VERIFIED":fresh?(sourceRecorded||gatewayRecorded?"PARTIAL METADATA":"METADATA MISSING"):"STALE SAMPLE"}</td>
+             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700,color:verified?"#15803d":"#b45309"}}>{verified?"VERIFIED":fresh?(sourceRecorded||gatewayRecorded||destinationRecorded?"PARTIAL METADATA":"METADATA MISSING"):"STALE SAMPLE"}</td>
              <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.source_ip||"Not recorded"}</td>
              <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.destination_ip||sample.target_address||"Not recorded"}</td>
-             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.wan_interface||"Not recorded"}</td>
+             
              <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.gateway_ip||"Not recorded"}</td>
              <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.received_at||"—"}</td>
              <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontFamily:"monospace",wordBreak:"break-all"}}>{sample.event_id||"—"}</td>
@@ -599,15 +601,15 @@ const [data, setData] = useState<Payload | null>(null);
       <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>Showing matching records from the latest telemetry batch only. This is not yet the lifetime report. Source IP, hop path and hop-specific loss require separately verified router measurements; missing values are not inferred. PDF verification is not yet available.</p>
       {(ingestData?.pingHistory||[]).filter((p:any)=>Number.isFinite(Number(p.packet_loss))&&Number(p.packet_loss)>=1).length ? <div style={{overflowX:"auto",border:"1px solid #e5eaf2",borderRadius:9}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:900}}>
-          <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router","Target / Destination IP","Loss","Source IP","Gateway IP","WAN Interface","Next / Last Hop","Event Time","Received Time","Event ID"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2"}}>{h}</th>)}</tr></thead>
+          <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router","Target / Destination IP","Loss","Source IP","Gateway IP","Event Time","Received Time","Event ID"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2"}}>{h}</th>)}</tr></thead>
           <tbody>{(ingestData?.pingHistory||[]).filter((p:any)=>Number.isFinite(Number(p.packet_loss))&&Number(p.packet_loss)>=1).map((p:any)=><tr key={"loss-"+p.router_id+"-"+p.event_id}>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.router_name||"—"}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.target_label||p.target_key||"—"}<div style={{color:"#64748b"}}>{p.target_address||"Unknown"}</div></td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700,color:Number(p.packet_loss)>=50?"#b91c1c":"#b45309"}}>{Number(p.packet_loss).toFixed(1)}%</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.source_ip||"Not recorded"}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.gateway_ip||"Not recorded"}</td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.wan_interface||"Not recorded"}</td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>Not measured</td>
+            
+            
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.source_timestamp||"—"}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.received_at||"—"}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontFamily:"monospace",wordBreak:"break-all"}}>{p.event_id||"—"}</td>
