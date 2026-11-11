@@ -86,6 +86,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
     { to: "/network", label: "Network", icon: "⌘", children: [
       {to:"/network",label:"Network Diagram"},
       {to:"/network/traffic-analytics",label:"Network Traffic Analytics",children:[
+        {to:"/network/traffic-graphs",label:"Traffic Graph"},
         {to:"/network/packet-loss",label:"Packet Loss History"}
       ]},
       {to:"/network/ip-management",label:"IP Management"},
@@ -259,7 +260,7 @@ export default function App() {
                 >
                   <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.map((child) => child.children ? (
-                    <details key={child.to} className="j-nav-parent" open={location.pathname === child.to || (child.to === "/network/traffic-analytics" && location.pathname.startsWith("/network/packet-loss")) || location.pathname.startsWith("/configuration/")}>
+                    <details key={child.to} className="j-nav-parent" open={location.pathname === child.to || (child.to === "/network/traffic-analytics" && (location.pathname.startsWith("/network/packet-loss") || location.pathname.startsWith("/network/traffic-graphs"))) || location.pathname.startsWith("/configuration/")}>
                       <summary><span className="j-nav-icon">◦</span>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                       <div className="j-subnav">{child.children.map((nested) => <NavLink key={nested.to} to={nested.to}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
                     </details>
