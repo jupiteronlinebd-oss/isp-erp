@@ -79,6 +79,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/billing/collections", label: "Daily Bill Collection" },
     ] },
     { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧", children: [
+      { to: "/modules/hrm-my-attendance", label: "My Mobile Attendance" },
       { to: "/modules/leave", label: "Leave Management" },
       { to: "/modules/hrm-attendance-report", label: "Attendance Report" },
       { to: "/modules/hrm-staff", label: "Staff Directory" },
@@ -231,7 +232,10 @@ export default function App() {
           {navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
               <div className="j-nav-label">{t(group.title)}</div>
-              {group.items.map((item) => item.label === "Report" ? (
+              {group.items.filter(item=>item.label!=="HR & Payroll"
+                      ||sessionRole==="admin"||sessionRole==="super_admin"
+                      ||sessionPermissions.includes("hrm.view")
+                      ||sessionPermissions.includes("hrm.attendance.self")).map((item) => item.label === "Report" ? (
                 <details key={item.to} className="j-nav-parent" open={location.pathname.startsWith("/modules/reports") || location.pathname.startsWith("/reports/btrc") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
                   <summary><span className="j-nav-icon">{item.icon}</span>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">
@@ -263,7 +267,18 @@ export default function App() {
                         : undefined}
                 >
                   <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-                  <div className="j-subnav">{item.children.map((child) => child.children ? (
+                  <div className="j-subnav">{item.children.filter(child=>{
+                      if(item.label!=="HR & Payroll")return true;
+                      const isAdmin=sessionRole==="admin"||sessionRole==="super_admin";
+                      if(isAdmin)return true;
+                      const can=(p:string)=>sessionPermissions.includes(p)||sessionPermissions.includes("*");
+                      if(child.to==="/modules/hrm-my-attendance")return can("hrm.attendance.self");
+                      if(child.to==="/modules/leave")return can("hrm.leave.self")||can("hrm.leave.manage");
+                      if(child.to==="/modules/hrm-attendance-report")return can("hrm.attendance.report");
+                      if(child.to==="/modules/hrm-staff")return can("hrm.staff.view")||can("hrm.staff.manage");
+                      if(child.to==="/modules/hrm-locations")return can("hrm.attendance.locations.manage");
+                      return false;
+                    }).map((child) => child.children ? (
                     <details key={child.to} className="j-nav-parent" open={location.pathname === child.to || (child.to === "/network/traffic-analytics" && (location.pathname.startsWith("/network/packet-loss") || location.pathname.startsWith("/network/traffic-graphs"))) || location.pathname.startsWith("/configuration/")}>
                       <summary><span className="j-nav-icon">◦</span>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                       <div className="j-subnav">{child.children.map((nested) => <NavLink key={nested.to} to={nested.to}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
