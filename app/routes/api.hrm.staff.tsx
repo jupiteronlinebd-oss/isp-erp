@@ -11,7 +11,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  if(!permit(s,"hrm.staff.view"))return json({success:false,error:"HR staff view permission required"},403);
  const {results}=await env.DB.prepare("SELECT s.id,s.name,s.email,s.phone,s.role,s.department,s.salary,s.is_active,s.hire_date,COALESCE((SELECT e.new_status FROM hrm_staff_lifecycle_events e WHERE e.staff_id=s.id ORDER BY e.id DESC LIMIT 1), CASE WHEN s.is_active=1 THEN 'active' ELSE 'inactive' END) AS employment_status,COALESCE((SELECT GROUP_CONCAT(DISTINCT b.name) FROM staff_branch_scopes sc JOIN branches b ON b.id=sc.branch_id WHERE sc.staff_id=s.id),'Unassigned') AS branches FROM staff s WHERE (?=1 OR (s.role NOT IN ('admin','super_admin') AND "+staffInScope+")) ORDER BY s.is_active DESC,s.name,s.id LIMIT 1000").bind(admin(s)?1:0,s.staffId).all<any>();
  const canSalary=permit(s,"hrm.staff.salary.view");
- return json({success:true,staff:(results||[]).map(r=>({...r,salary:canSalary?Number(r.salary||0):null})),canManage:permit(s,"hrm.staff.manage"),canSalaryManage:permit(s,"hrm.staff.salary.manage"),canSalaryView:canSalary,ownStaffId:s.staffId});
+ return json({success:true,staff:(results||[]).map(r=>({...r,salary:canSalary?Number(r.salary||0):null})),canManage:permit(s,"hrm.staff.manage"),canSalaryManage:permit(s,"hrm.staff.salary.manage"),canSalaryView:canSalary,canLifecycleView:permit(s,"hrm.staff.lifecycle.view"),canLifecycleManage:permit(s,"hrm.staff.lifecycle.manage"),canRejoin:permit(s,"hrm.staff.lifecycle.rehire"),ownStaffId:s.staffId});
 }
 export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST"||!isSameOrigin(request))return json({success:false,error:"Invalid request"},403);
