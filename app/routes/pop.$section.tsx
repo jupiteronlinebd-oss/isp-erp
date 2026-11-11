@@ -99,6 +99,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
    const linked = await db.prepare("SELECT customer_id FROM invoices WHERE id=?").bind(invoice).first<{customer_id:number}>();
    if(!linked)return Response.json({error:"Invoice not found."},{status:400});
    if(customer && Number(linked.customer_id)!==customer)return Response.json({error:"Invoice does not belong to the selected customer."},{status:400});
+   if(!customer)return Response.json({error:"Select the invoice customer to prevent an unassigned payment."},{status:400});
   }
   try{await db.prepare("INSERT INTO client_pgw_payments(pop_id,customer_id,invoice_id,gateway,transaction_ref,amount,payment_date,notes) VALUES(?,?,?,?,?,?,?,?)").bind(popId,customer,invoice,gateway,trx,amount,date,str("notes",500)||null).run();}catch{return Response.json({error:"Duplicate gateway transaction reference or invalid record."},{status:409});}
  }else if(section==="settlement"){
