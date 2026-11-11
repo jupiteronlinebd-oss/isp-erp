@@ -315,6 +315,20 @@ export default function DashboardPage() {
       .jbd-bottom-nav{display:none}
       @media(max-width:850px){.jbd-bottom-nav{display:grid!important;position:fixed;z-index:1000;left:0;right:0;bottom:0;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;padding:7px 4px calc(7px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #d9e3ed;box-shadow:0 -4px 16px #16365a18}.jbd-bottom-nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#243b59;text-decoration:none;font-size:10px;font-weight:800;min-width:0}.jbd-bottom-nav a span:first-child{font-size:22px;line-height:1.1}.jbd-bottom-nav a.active{color:#0877d5}.jbd-dashboard{padding-bottom:90px}}
       @media(max-width:560px){.jbd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+      /* Approved JupiterBD reference: navy technology banner and white KPI cards. */
+      .jbd-hero{background:linear-gradient(105deg,#08295b 0%,#073d87 58%,#075ca3 100%);border-radius:15px;min-height:110px}
+      .jbd-hero:before{opacity:.65;background:radial-gradient(circle at 78% 35%,#2bc4ff88 0 3px,transparent 4px),repeating-radial-gradient(ellipse at 78% 115%,transparent 0 24px,#4bbaff44 25px 26px,transparent 27px 48px)}
+      .jbd-kpi,.jbd-kpi:nth-child(1),.jbd-kpi:nth-child(2),.jbd-kpi:nth-child(3),.jbd-kpi:nth-child(4),.jbd-kpi:nth-child(5),.jbd-kpi:nth-child(6){background:#fff;color:#112b4d;border:1px solid #dce5ef}
+      .jbd-kpi-label{color:#213750!important;font-size:14px}
+      .jbd-kpi-value{color:#10264a!important;font-size:clamp(22px,2.5vw,30px)}
+      .jbd-kpi-note{color:#46735f!important;font-size:11px}
+      .jbd-kpi-icon{background:linear-gradient(145deg,#1aaff4,#0869c8);color:#fff}
+      .jbd-kpi:nth-child(2) .jbd-kpi-icon{background:linear-gradient(145deg,#37c98b,#087f56)}
+      .jbd-kpi:nth-child(3) .jbd-kpi-icon{background:linear-gradient(145deg,#ff7373,#d63a4c)}
+      .jbd-kpi:nth-child(4) .jbd-kpi-icon{background:linear-gradient(145deg,#a15aee,#6722af)}
+      .jbd-panel{background:#fff}
+      @media(max-width:560px){.jbd-hero{min-height:90px}.jbd-kpi-label{font-size:12px}.jbd-kpi-value{font-size:21px}.jbd-kpi-note{font-size:10px}}
       /* Reference-inspired palette and spacing; preserve existing ERP shell/navigation. */
       @media(max-width:850px){
         .j-shell:has(.jbd-dashboard) .j-sidebar{display:none!important}
@@ -324,6 +338,11 @@ export default function DashboardPage() {
 
     `}</style>
     <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
+    <section className="jbd-hero" aria-label="JupiterBD dashboard banner">
+      <div className="jbd-hero-brand">
+        <div><h1>{tr("Dashboard")}</h1><p>JupiterBD ISP Management System</p></div>
+      </div>
+    </section>
     <section className="jbd-kpis">
       {primaryCards.map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" key={String(label)}>
         <span className="jbd-kpi-icon">{icon}</span><span><span className="jbd-kpi-label">{tr(String(label))}</span><span className="jbd-kpi-value">{typeof value==="number"?value.toLocaleString("en-BD"):value}</span><span className="jbd-kpi-note">{tr(String(note))}</span></span>
