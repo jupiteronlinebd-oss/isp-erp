@@ -35,8 +35,47 @@ export default function PacketLossReport(){
   }catch(e:any){setSiteMessage(e.message||"Save failed");}
   finally{setSaving(false);}
  };
+ // Recent built-in ping samples include 0% loss; historical coverage below does not.
+ const [liveSamples,setLiveSamples]=useState<any[]>([]);
+ const [liveError,setLiveError]=useState("");
+ const [liveLoaded,setLiveLoaded]=useState(false);
+ useEffect(()=>{
+  let active=true;
+  const refresh=async()=>{
+   try{
+    const response=await fetch("/api/network-ingest/status",{headers:{Accept:"application/json"},cache:"no-store"});
+    const data=await response.json();
+    if(!response.ok||!data.success)throw new Error(data.error||"Router ping evidence unavailable");
+    if(active){setLiveSamples(Array.isArray(data.pingSamples)?data.pingSamples:[]);setLiveError("");setLiveLoaded(true);}
+   }catch(e){if(active){setLiveError(e instanceof Error?e.message:"Unable to verify router samples");setLiveLoaded(true);}}
+  };
+  void refresh();
+  const timer=setInterval(refresh,30000);
+  return()=>{active=false;clearInterval(timer);};
+ },[]);
  const [rows,setRows]=useState<RecordRow[]>([]),[summary,setSummary]=useState<Summary[]>([]),[hourly,setHourly]=useState<HourSlot[]>([]),[hourlyPeriod,setHourlyPeriod]=useState("last_7_days"),[metadata,setMetadata]=useState<MetadataCoverage>({records:0,source_ips:0,gateway_ips:0,wan_interfaces:0}),[total,setTotal]=useState(0),[offset,setOffset]=useState(0),[target,setTarget]=useState(""),[from,setFrom]=useState(""),[to,setTo]=useState(""),[error,setError]=useState(""),[loading,setLoading]=useState(true);
  useEffect(()=>{let active=true;async function load(){try{const params=new URLSearchParams({limit:"100",offset:String(offset)});if(target)params.set("target",target);if(from)params.set("from",from);if(to)params.set("to",to);const response=await fetch("/api/network-ingest/packet-loss?"+params,{headers:{Accept:"application/json"},cache:"no-store"});const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||"Unable to load packet loss history");if(active){setRows(data.rows||[]);setSummary(data.summary||[]);setHourly(data.hourly||[]);setHourlyPeriod(data.hourlyPeriod||"last_7_days");setMetadata(data.metadata||{records:0,source_ips:0,gateway_ips:0,wan_interfaces:0});setTotal(data.total||0);setError("");}}catch(e:any){if(active)setError(e.message||"Unable to load history");}finally{if(active)setLoading(false);}}load();const timer=setInterval(load,30000);return()=>{active=false;clearInterval(timer)};},[offset,target,from,to]);
+ const toReceiptMs=(input:unknown)=>{
+  const raw=String(input||"").trim().replace(" ","T");
+  if(!raw)return NaN;
+  return Date.parse(/(?:Z|[+-][0-9]{2}:[0-9]{2})$/i.test(raw)?raw:raw+"Z");
+ };
+ const recentByRouter=new Map<number,any>();
+ for(const sample of liveSamples){
+  const routerId=Number(sample.router_id);
+  if(!Number.isSafeInteger(routerId)||routerId<1)continue;
+  const existing=recentByRouter.get(routerId);
+  if(!existing||toReceiptMs(sample.received_at)>toReceiptMs(existing.received_at))recentByRouter.set(routerId,sample);
+ }
+ const latestRouterSamples=Array.from(recentByRouter.values()).sort((a,b)=>String(a.router_name||"").localeCompare(String(b.router_name||"")));
+ const pingMetadataState=(sample:any)=>{
+  const receiptMs=toReceiptMs(sample.received_at);
+  const fresh=Number.isFinite(receiptMs)&&receiptMs<=Date.now()&&Date.now()-receiptMs<=180000;
+  const source=Boolean(String(sample.source_ip||"").trim());
+  const gateway=Boolean(String(sample.gateway_ip||"").trim());
+  const wan=Boolean(String(sample.wan_interface||"").trim());
+  return {fresh,source,gateway,wan,complete:fresh&&source&&gateway&&wan};
+ };
  const selectedSite=savedSites.find(site=>site.target_key===target);
  const hourlySorted=[...hourly].sort((a,b)=>a.hour-b.hour);
  const worstAverage=[...hourly].filter(slot=>Number(slot.samples)>0).sort((a,b)=>Number(b.average_loss)-Number(a.average_loss)||Number(b.samples)-Number(a.samples))[0];
@@ -89,6 +128,32 @@ export default function PacketLossReport(){
  {selectedSite?.sync_status==="pending"?<p role="status" style={{padding:12,border:"1px solid #f5d49c",borderRadius:9,background:"#fffaf0",fontSize:13}}>
   <strong>{selectedSite.name} — Pending Sync.</strong> The site is saved, but no acknowledged ping sample has arrived from the router for its current configuration. Until the router reports a sample, there is no Ping Timestamp, Source IP or Gateway to display. Existing sites continue monitoring normally.
  </p>:null}
+ <section style={{padding:14,background:"#fff",border:"1px solid #dce4ef",borderRadius:12,margin:"14px 0"}}>
+  <h2 style={{fontSize:18,margin:"0 0 6px"}}>Latest Router Ping Metadata — Live Evidence</h2>
+  <p style={{fontSize:12,color:"#64748b",margin:"0 0 12px"}}>Most recent stored built-in ping sample per router, including successful 0% loss pings. This check is separate from the loss-only history counts below. A sample is current only when ERP received it in the last 3 minutes. Source IP, Gateway and WAN must all be recorded for complete metadata.</p>
+  {liveError?<p role="alert" style={{color:"#b91c1c"}}>{liveError} — Historical loss report remains available.</p>:null}
+  {!liveLoaded?<p style={{fontSize:12}}>Checking latest router samples…</p>:null}
+  {latestRouterSamples.length?<div style={{overflowX:"auto"}}>
+   <table style={{width:"100%",borderCollapse:"collapse",minWidth:820,fontSize:12}}>
+    <thead><tr style={{background:"#f1f5f9",textAlign:"left"}}>{["Router","Evidence","Source IP","Gateway","WAN Interface","Destination / Target","Received by ERP","Event ID"].map(label=><th key={label} style={{padding:9}}>{label}</th>)}</tr></thead>
+    <tbody>{latestRouterSamples.map(sample=>{
+     const observed=pingMetadataState(sample);
+     const status=!observed.fresh?"STALE":observed.complete?"METADATA RECEIVED":(observed.source||observed.gateway||observed.wan)?"PARTIAL":"NO METADATA";
+     return <tr key={sample.router_id} style={{borderBottom:"1px solid #e2e8f0"}}>
+      <td style={{padding:9,fontWeight:700}}>{sample.router_name||"Router #"+sample.router_id}</td>
+      <td style={{padding:9,color:observed.complete?"#15803d":"#b45309",fontWeight:750}}>{status}</td>
+      <td style={{padding:9}}>{sample.source_ip||"Not recorded"}</td>
+      <td style={{padding:9}}>{sample.gateway_ip||"Not recorded"}</td>
+      <td style={{padding:9}}>{sample.wan_interface||"Not recorded"}</td>
+      <td style={{padding:9}}>{sample.destination_ip||sample.target_address||"Not recorded"}</td>
+      <td style={{padding:9,whiteSpace:"nowrap"}}>{formatPingTimestamp(sample.received_at)}</td>
+      <td style={{padding:9,overflowWrap:"anywhere",fontFamily:"monospace",fontSize:10}}>{sample.event_id||"Not recorded"}</td>
+     </tr>;
+    })}</tbody>
+   </table>
+  </div>:liveLoaded&&!liveError?<p style={{fontSize:12,color:"#a16207"}}>No built-in router ping samples found. This does not prove the RouterOS script was updated.</p>:null}
+  <p style={{fontSize:11,color:"#64748b",margin:"10px 0 0"}}>Missing fields usually mean the installed MikroTik sender still submits the earlier payload. Do not rotate the working token or add another scheduler merely to refresh this display. Past loss records remain unchanged.</p>
+ </section>
  {error?<p role="alert" style={{color:"#b91c1c"}}>{error}</p>:<><h2 style={{fontSize:18,marginTop:20}}>When is packet loss highest?</h2>
  <p style={{fontSize:12,color:"#64748b",marginTop:0}}>Hourly comparison in Bangladesh local time (24-hour clock). {hourlyPeriod==="last_7_days"?"Last 7 days. Select From/To to analyze another day or range.":"Selected date range."} Calculated from all stored ping samples, including successful 0%-loss samples—not only loss incidents.</p>
  {totalHourlySamples>0?<><div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:10,marginBottom:14}}>
