@@ -126,6 +126,11 @@ const {customer,audit}=useLoaderData<typeof loader>();
     </section>
     <section style={{marginTop:16,padding:20,border:"1px solid #dbe7ef",borderRadius:10}}><h2 style={{fontSize:16,marginTop:0}}>Jos AI সহায়তা</h2><p style={{fontSize:13,color:"#64748b"}}>বিল ও Customer Portal ব্যবহারের সাধারণ নিয়ম জানতে Jos AI-কে প্রশ্ন করুন।</p><a href="/client/jos-ai" style={{display:"inline-block",padding:"9px 14px",borderRadius:7,background:"#21465e",color:"#fff"}}>Jos AI খুলুন</a></section>
     <section style={{marginTop:16,padding:20,border:"1px solid #dbe7ef",borderRadius:10}}>
+      <h2 style={{fontSize:16,marginTop:0}}>My Internet Usage Graph</h2>
+      <p style={{fontSize:13,color:"#64748b"}}>নিজের Download ও Upload Usage History দেখুন। অন্য গ্রাহক বা Network Device-এর তথ্য এখানে দেখানো হবে না।</p>
+      <a href="/client/usage" style={{display:"inline-block",padding:"10px 15px",borderRadius:8,background:"#21465e",color:"#fff",fontSize:13,fontWeight:700}}>View My Usage Graph</a>
+    </section>
+    <section style={{marginTop:16,padding:20,border:"1px solid #dbe7ef",borderRadius:10}}>
       <h2 style={{fontSize:16,marginTop:0}}>আমার ইন্টারনেট সংযোগের Location</h2>
       <p style={{fontSize:13,color:"#64748b"}}>Location আপডেট করার সময় GPS permission দিতে হবে। নিরাপত্তার জন্য আপনার Customer Account-এর PPPoE Username live MikroTik Active Session-এ পাওয়া গেলেই Location সংরক্ষণ হবে।</p>
       <button type="button" onClick={updateMyLocation} disabled={locationBusy||busy} style={{padding:"10px 14px",border:0,borderRadius:7,background:"#21465e",color:"#fff"}}>{locationBusy?"যাচাই হচ্ছে…":"Verify & Update My Location"}</button>
