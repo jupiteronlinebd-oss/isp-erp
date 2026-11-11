@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { redirect, type LoaderFunctionArgs } from "react-router";
+import { redirect, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 export async function loader({context,request}:LoaderFunctionArgs){
  const session=await getStaffSession(context.cloudflare.env as AuthEnv,request);
  if(!session)throw redirect("/login");
- if(!["network.mikrotik.view","network.olt.view","network.switch.view"].some(p=>hasPermission(session,p)))throw new Response("Graph category view permission required",{status:403});
- return null;
+ const allowed=(["mikrotik","olt","switch"] as const).filter(type=>hasPermission(session,"network."+type+".view"));
+ if(!allowed.length)throw new Response("Graph category view permission required",{status:403});
+ return {defaultType:allowed[0]};
 }
 import { useUiLanguage } from "../lib/use-ui-language";
 
@@ -52,7 +53,8 @@ function Graph({points,unit}: {points:Point[];unit:"Mbps"|"Gbps"}){
 
 export default function NetworkTrafficGraphs(){
  const {t}=useUiLanguage();
- const [type,setType]=useState<DeviceType>("mikrotik"),[deviceId,setDeviceId]=useState(""),[port,setPort]=useState(""),[range,setRange]=useState("hour"),[unit,setUnit]=useState<"Mbps"|"Gbps">("Mbps"),[folderId,setFolderId]=useState(""),[folderName,setFolderName]=useState(""),[manualPort,setManualPort]=useState("");
+ const {defaultType}=useLoaderData<typeof loader>();
+ const [type,setType]=useState<DeviceType>(defaultType),[deviceId,setDeviceId]=useState(""),[port,setPort]=useState(""),[range,setRange]=useState("hour"),[unit,setUnit]=useState<"Mbps"|"Gbps">("Mbps"),[folderId,setFolderId]=useState(""),[folderName,setFolderName]=useState(""),[manualPort,setManualPort]=useState("");
  const [data,setData]=useState<Payload|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[updated,setUpdated]=useState(""),[reload,setReload]=useState(0);
  useEffect(()=>{let active=true;
   async function load(){try{
