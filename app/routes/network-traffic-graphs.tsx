@@ -51,7 +51,7 @@ function Graph({points,unit,mode}: {points:Point[];unit:"Mbps"|"Gbps";mode:"raw"
    <text x={width-pad} y={height-7} textAnchor="end" fill="#64748b" fontSize={10}>{formatTime(data[data.length-1].source_timestamp)}</text>
   </svg>
   {mode!=="raw"?<p style={{fontSize:12,color:"#64748b",margin:"8px 0"}}>Line values are measured {mode==="hourly_avg"?"hourly":"daily"} averages (bps); peaks are the highest recorded samples. Missing intervals are not filled or estimated.</p>:null}
-  <div style={{display:"flex",gap:16,alignItems:"center",flexWrap:"wrap",fontSize:12,color:"#64748b",flexWrap:"wrap"}}><span style={{color:colors.rx,fontWeight:700}}>● RX</span><span style={{color:colors.tx,fontWeight:700}}>● TX</span><span>{data.reduce((sum,p)=>sum+Number(p.sample_count||1),0).toLocaleString()} actual samples · {data.length} points</span><span>Observed Peak RX {(Math.max(...data.map(x=>Number(x.peak_rx_bps??x.rx_bps)))/factor).toFixed(2)} {unit}</span><span>Observed Peak TX {(Math.max(...data.map(x=>Number(x.peak_tx_bps??x.tx_bps)))/factor).toFixed(2)} {unit}</span></div>
+  <div style={{display:"flex",gap:16,alignItems:"center",flexWrap:"wrap",fontSize:12,color:"#64748b"}}><span style={{color:colors.rx,fontWeight:700}}>● RX</span><span style={{color:colors.tx,fontWeight:700}}>● TX</span><span>{data.reduce((sum,p)=>sum+Number(p.sample_count||1),0).toLocaleString()} actual samples · {data.length} points</span><span>Observed Peak RX {(Math.max(...data.map(x=>Number(x.peak_rx_bps??x.rx_bps)))/factor).toFixed(2)} {unit}</span><span>Observed Peak TX {(Math.max(...data.map(x=>Number(x.peak_tx_bps??x.tx_bps)))/factor).toFixed(2)} {unit}</span></div>
  </div>;
 }
 
