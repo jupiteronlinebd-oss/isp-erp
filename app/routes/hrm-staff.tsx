@@ -1,0 +1,33 @@
+import {useEffect,useMemo,useState} from "react";
+type Staff={id:number;name:string;email:string;phone:string|null;role:string;department:string|null;salary:number|null;hire_date:string|null;is_active:number;branches:string};
+type Data={success:boolean;staff:Staff[];canManage:boolean;canSalaryManage:boolean;canSalaryView:boolean;ownStaffId:number};
+const panel:React.CSSProperties={background:"#fff",border:"1px solid #e1e7ee",borderRadius:13,padding:16};
+const input:React.CSSProperties={width:"100%",minWidth:0,padding:"10px 11px",border:"1px solid #cbd5e1",borderRadius:8,fontSize:13};
+const label:React.CSSProperties={display:"grid",gap:5,fontSize:12,color:"#405d73",fontWeight:700};
+const btn:React.CSSProperties={border:0,background:"#123b59",color:"white",borderRadius:8,fontSize:13,fontWeight:700,padding:"10px 14px",cursor:"pointer"};
+export default function HrmStaffDirectory(){
+ const [data,setData]=useState<Data|null>(null),[search,setSearch]=useState(""),[edit,setEdit]=useState<Staff|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
+ async function load(){try{const r=await fetch("/api/hrm/staff",{credentials:"same-origin",cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Staff directory unavailable");setData(j);setError("");}catch(e){setError(e instanceof Error?e.message:"Unable to load staff");setData(null);}}
+ useEffect(()=>{void load();},[]);
+ const filtered=useMemo(()=>(data?.staff||[]).filter(x=>[x.name,x.email,x.department||"",x.branches||""].join(" ").toLowerCase().includes(search.toLowerCase())),[data,search]);
+ async function save(e:React.FormEvent<HTMLFormElement>){e.preventDefault();if(!edit)return;setBusy(true);setError("");setNotice("");
+  try{const payload:Record<string,unknown>={staff_id:edit.id,name:edit.name,phone:edit.phone||"",department:edit.department||"operations",hire_date:(edit.hire_date||"").slice(0,10)};
+   if(data?.canSalaryManage&&edit.salary!==null)payload.salary=edit.salary;
+   const r=await fetch("/api/hrm/staff",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Unable to save HR profile");setEdit(null);setNotice(j.message);await load();
+  }catch(e){setError(e instanceof Error?e.message:"Unable to save profile");}finally{setBusy(false);}
+ }
+ return <main style={{maxWidth:1230,margin:"0 auto",display:"grid",gap:15,color:"#173047"}}>
+ <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / HR &amp; Payroll</div><h1 style={{fontSize:25,margin:"5px 0"}}>Staff Directory &amp; HR Profiles</h1><p style={{fontSize:13,color:"#64748b"}}>Employee contact, department, hire date and authorized salary settings. Account roles are managed separately by Security administrators.</p></header>
+ {notice?<p role="status" style={{...panel,color:"#087443"}}>{notice}</p>:null}{error?<p role="alert" style={{...panel,borderColor:"#f1b6b6",color:"#a33b35"}}>{error}</p>:null}
+ <section style={panel}><div style={{display:"flex",gap:10,alignItems:"center",justifyContent:"space-between",flexWrap:"wrap"}}><strong style={{fontSize:17}}>Employees in your scope · {data?.staff.length||0}</strong><input style={{...input,maxWidth:310}} placeholder="Search name, email, department or branch" aria-label="Search staff" value={search} onChange={e=>setSearch(e.target.value)}/></div>
+ <div style={{overflowX:"auto",marginTop:12}}><table style={{width:"100%",minWidth:850,borderCollapse:"collapse",fontSize:12}}><thead><tr style={{background:"#f2f6fa",textAlign:"left"}}>{["Employee","Department","Branch / POP","Hire Date","Status",...(data?.canSalaryView?["Basic Salary"]:[]),"Action"].map(x=><th key={x} style={{padding:10}}>{x}</th>)}</tr></thead><tbody>{filtered.map(st=><tr key={st.id} style={{borderBottom:"1px solid #eaf0f6"}}><td style={{padding:10}}><strong>{st.name}</strong><div style={{fontSize:11,color:"#64748b"}}>{st.email} {st.phone?"· "+st.phone:""}</div></td><td style={{padding:10}}>{st.department||"—"}</td><td style={{padding:10}}>{st.branches||"Unassigned"}</td><td style={{padding:10}}>{(st.hire_date||"").slice(0,10)||"—"}</td><td style={{padding:10,color:st.is_active?"#087443":"#a33b35"}}>{st.is_active?"Active":"Inactive"}</td>{data?.canSalaryView?<td style={{padding:10}}>৳{Number(st.salary||0).toLocaleString("en-BD",{maximumFractionDigits:2})}</td>:null}<td style={{padding:10}}>{data?.canManage?<button disabled={busy} style={btn} onClick={()=>setEdit({...st})}>Edit Profile</button>:null}</td></tr>)}{!filtered.length?<tr><td colSpan={data?.canSalaryView?7:6} style={{padding:17,color:"#64748b"}}>No matching staff in permitted Branch/POP scope.</td></tr>:null}</tbody></table></div></section>
+ {edit&&data?.canManage?<section style={panel}><h2 style={{fontSize:17,margin:"0 0 12px"}}>Edit HR Profile · {edit.name}</h2><form onSubmit={save} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(190px,1fr))",gap:12}}>
+  <label style={label}>Employee name<input style={input} required maxLength={150} value={edit.name} onChange={e=>setEdit(v=>v?{...v,name:e.target.value}:v)}/></label>
+  <label style={label}>Phone<input style={input} maxLength={30} value={edit.phone||""} onChange={e=>setEdit(v=>v?{...v,phone:e.target.value}:v)}/></label>
+  <label style={label}>Department<input style={input} required maxLength={100} value={edit.department||""} onChange={e=>setEdit(v=>v?{...v,department:e.target.value}:v)}/></label>
+  <label style={label}>Hire date<input style={input} type="date" value={(edit.hire_date||"").slice(0,10)} onChange={e=>setEdit(v=>v?{...v,hire_date:e.target.value}:v)}/></label>
+  {data.canSalaryManage&&edit.salary!==null?<label style={label}>Monthly salary (BDT)<input style={input} type="number" step="0.01" min="0" max="1000000000" value={edit.salary} onChange={e=>setEdit(v=>v?{...v,salary:Number(e.target.value)}:v)}/><span style={{fontSize:11,fontWeight:400,color:"#64748b"}}>{edit.id===data.ownStaffId?"Own salary changes are blocked by the server.":"Salary changes are audited."}</span></label>:null}
+  <div style={{display:"flex",gap:8,alignItems:"end"}}><button disabled={busy} style={btn}>{busy?"Saving…":"Save Profile"}</button><button type="button" style={{...btn,background:"#eff3f7",color:"#173047"}} onClick={()=>setEdit(null)}>Close</button></div>
+ </form><p style={{fontSize:11,color:"#64748b"}}>Changing an HR profile does not reset credentials, activate a disabled account or change Security roles. Previous payroll rows are preserved.</p></section>:null}
+ </main>;
+}

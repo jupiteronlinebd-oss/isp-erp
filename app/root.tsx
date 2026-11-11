@@ -81,6 +81,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
     { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧", children: [
       { to: "/modules/leave", label: "Leave Management" },
       { to: "/modules/hrm-attendance-report", label: "Attendance Report" },
+      { to: "/modules/hrm-staff", label: "Staff Directory" },
       { to: "/modules/hrm-locations", label: "Attendance Locations" },
       { to: "/modules/events", label: "Events & Holidays" },
       { to: "/modules/affiliation", label: "Affiliation" }
