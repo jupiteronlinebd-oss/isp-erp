@@ -1,4 +1,11 @@
 import { useUiLanguage } from "../lib/use-ui-language";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+
+async function requirePopManager(env:AuthEnv,request:Request){
+ const session=await getStaffSession(env,request);
+ if(!session||(!hasPermission(session,"branches.manage")&&session.role!=="admin"&&session.role!=="super_admin")) throw new Response("Branch management permission required",{status:403});
+ return session;
+}
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { Form, Link, useLoaderData } from "react-router";
 
@@ -17,7 +24,8 @@ const btn:React.CSSProperties={padding:"10px 15px",border:0,borderRadius:8,backg
 const td:React.CSSProperties={padding:11,borderBottom:"1px solid #e8edf5",textAlign:"left",fontSize:13};
 const th:React.CSSProperties={...td,background:"#f8fafc",fontWeight:700,color:"#475569"};
 
-export async function loader({context,params}:LoaderFunctionArgs){
+export async function loader({context,params,request}:LoaderFunctionArgs){
+ await requirePopManager(context.cloudflare.env as AuthEnv,request);
  const section=String(params.section||"list");
  if(!sections[section]) throw new Response("Not found",{status:404});
  const db=(context.cloudflare.env as Env).DB;
@@ -38,6 +46,9 @@ export async function loader({context,params}:LoaderFunctionArgs){
 }
 
 export async function action({context,params,request}:ActionFunctionArgs){
+ if(request.method!=="POST")return Response.json({error:"Method not allowed"},{status:405});
+ await requirePopManager(context.cloudflare.env as AuthEnv,request);
+ if(!isSameOrigin(request))return Response.json({error:"Invalid request origin"},{status:403});
  const section=String(params.section||"");if(!sections[section])return Response.json({error:"Invalid POP section"},{status:404});
  const db=(context.cloudflare.env as Env).DB;const f=await request.formData();const intent=String(f.get("intent")||"create");
  const num=(k:string)=>Number(f.get(k)||0);const str=(k:string,max=500)=>String(f.get(k)||"").trim().slice(0,max);
