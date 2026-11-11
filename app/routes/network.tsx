@@ -278,6 +278,42 @@ const [data, setData] = useState<Payload | null>(null);
       // guessed from a gateway subnet and never written to the router.
       ':if ($sourceIp = "" && $wanIf != "") do={ :do { :local wanAddresses [/ip address print as-value where interface=$wanIf]; :foreach addressRow in=$wanAddresses do={ :if ($sourceIp = "") do={ :local rawAddress [:tostr ($addressRow->"address")]; :if ($rawAddress != "") do={ :local slash [:find $rawAddress "/"]; :if ([:typeof $slash] != "nil") do={ :set sourceIp [:pick $rawAddress 0 $slash] } else={ :set sourceIp $rawAddress } } } } } on-error={ :log warning "JupiterBD: WAN source IP discovery unavailable" } }'
     );
+    // RouterOS v7 read-only fallback when route/ARP did not expose an
+    // egress interface. Match a real configured IPv4 address against the
+    // observed gateway subnet. Do NOT guess an IP from the gateway.
+    // Ambiguous multiple subnet matches intentionally yield no source.
+    // No changes to ping targets, token, router configuration, or schedule.
+    if (ingestRosVersion === "7") {
+      lines.push(
+        ':if ($sourceIp = "" && $gateway != "") do={ :do {',
+        ':local gwIp [:toip $gateway]',
+        ':if ([:typeof $gwIp] = "ip") do={',
+        ':local matchedIp ""',
+        ':local matchedIf ""',
+        ':local matchCount 0',
+        ':foreach addressRow in=[/ip address print as-value] do={',
+        ':do {',
+        ':local cidr [:tostr ($addressRow->"address")]',
+        ':local slash [:find $cidr "/"]',
+        ':if ([:typeof $slash] != "nil") do={',
+        ':local hostText [:pick $cidr 0 $slash]',
+        ':local prefixNum [:tonum [:pick $cidr ($slash + 1) [:len $cidr]]]',
+        ':local hostIp [:toip $hostText]',
+        ':if ([:typeof $hostIp] = "ip" && [:typeof $prefixNum] = "num") do={',
+        ':if ($prefixNum >= 1 && $prefixNum <= 32) do={',
+        ':local shiftBits (32 - $prefixNum)',
+        ':if (($gwIp >> $shiftBits) = ($hostIp >> $shiftBits)) do={',
+        ':set matchCount ($matchCount + 1)',
+        ':set matchedIp $hostText',
+        ':set matchedIf [:tostr ($addressRow->"interface")]',
+        '} } } }',
+        '} on-error={}',
+        '}',
+        ':if ($matchCount = 1) do={ :set sourceIp $matchedIp; :if ($wanIf = "") do={ :set wanIf $matchedIf } }',
+        '}',
+        '} on-error={ :log warning "JupiterBD: source subnet lookup failed; ping continues" } }'
+      );
+    }
     // Resolve service hostnames on the MikroTik itself. Fixed anycast/CDN IPs
     // can route to a distant or non-ICMP-responsive edge; DNS resolution keeps
     // each probe aligned with the endpoint the router is actually using.
