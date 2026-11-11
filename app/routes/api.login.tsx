@@ -28,7 +28,7 @@ export async function action({request,context}:ActionFunctionArgs){
    await env.CACHE.delete(throttleKey);
    const token=await createClientSession(env,customerId);
    await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy,actor_type,actor_id,actor_identifier) VALUES(NULL,'login',?,?,?,?,?,'customer',?,?)").bind(ip,ua,lat,lon,accuracy,String(customerId),email).run();
-   return Response.json({success:true,redirectTo:"/client-portal"},{headers:{"Set-Cookie":clientSessionCookie(token),"Cache-Control":"no-store"}});
+   return Response.json({success:true,redirectTo:"/client"},{headers:{"Set-Cookie":clientSessionCookie(token),"Cache-Control":"no-store"}});
   }
  }
  if(!valid||!staff){
