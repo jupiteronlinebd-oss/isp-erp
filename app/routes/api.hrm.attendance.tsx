@@ -21,11 +21,23 @@ export async function action({request,context}:ActionFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;const session=await getStaffSession(env,request);
  if(!session)return Response.json({success:false,error:"Authentication required"},{status:401});
  if(!admin(session)&&!hasPermission(session,"hrm.attendance.self"))return Response.json({success:false,error:"Attendance permission required"},{status:403});
- let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON"},{status:400});}
- const punch=body?.punch_type;if(!["check_in","check_out"].includes(punch))return Response.json({success:false,error:"Choose check-in or check-out."},{status:400});
- const lat=Number(body.latitude),lon=Number(body.longitude),accuracy=Number(body.accuracy);
+ const envWithFiles=env as AuthEnv & {CUSTOMER_DOCUMENTS?:R2Bucket};
+ if(!envWithFiles.CUSTOMER_DOCUMENTS)return Response.json({success:false,error:"Private attendance selfie storage is unavailable. Contact HR."},{status:503});
+ if(!(request.headers.get("Content-Type")||"").toLowerCase().startsWith("multipart/form-data"))return Response.json({success:false,error:"A fresh camera selfie is required with each Mobile GPS punch."},{status:415});
+ const length=Number(request.headers.get("Content-Length")||0);
+ if(length>1024*1024)return Response.json({success:false,error:"Selfie request exceeds 1 MB"},{status:413});
+ let body:FormData;try{body=await request.formData();}catch{return Response.json({success:false,error:"Invalid attendance form"},{status:400});}
+ const get=(name:string)=>body.get(name);
+ const selfie=get("selfie");
+ if(!(selfie instanceof File)||selfie.type!=="image/jpeg"||selfie.size<3000||selfie.size>650000)return Response.json({success:false,error:"Take a fresh JPEG selfie, maximum 650 KB."},{status:400});
+ const photoBytes=new Uint8Array(await selfie.arrayBuffer());
+ if(photoBytes[0]!==0xff||photoBytes[1]!==0xd8||photoBytes[2]!==0xff||photoBytes[photoBytes.length-2]!==0xff||photoBytes[photoBytes.length-1]!==0xd9)return Response.json({success:false,error:"Selfie file is not a valid JPEG image"},{status:400});
+ const capturedAt=Number(get("selfie_captured_at"));
+ if(!Number.isFinite(capturedAt)||Date.now()-capturedAt>120000||capturedAt>Date.now()+30000)return Response.json({success:false,error:"Please take a new selfie within two minutes of attendance."},{status:400});
+ const punch=get("punch_type");if(!["check_in","check_out"].includes(punch))return Response.json({success:false,error:"Choose check-in or check-out."},{status:400});
+ const lat=Number(get("latitude")),lon=Number(get("longitude")),accuracy=Number(get("accuracy"));
  if(!Number.isFinite(lat)||lat < -90||lat>90||!Number.isFinite(lon)||lon < -180||lon>180||!Number.isFinite(accuracy)||accuracy<=0||accuracy>1000)return Response.json({success:false,error:"Fresh precise location is required for attendance."},{status:400});
- const fixTime=Number(body.position_timestamp);
+ const fixTime=Number(get("position_timestamp"));
  const ageMs=Date.now()-fixTime;
  if(!Number.isFinite(fixTime)||!Number.isFinite(ageMs)||ageMs < -30000||ageMs > 120000)
   return Response.json({success:false,error:"A fresh GPS fix from the past two minutes is required. Enable location and retry."},{status:400});
@@ -39,11 +51,26 @@ export async function action({request,context}:ActionFunctionArgs){
  const locked=await env.DB.prepare("SELECT id FROM payroll WHERE staff_id=? AND month=? AND status IN ('approved','paid') LIMIT 1").bind(session.staffId,date.slice(0,7)).first();
  const manualConflict=await env.DB.prepare("SELECT id FROM employee_attendance WHERE staff_id=? AND date=? AND lower(status) IN ('absent','leave','on_leave') LIMIT 1").bind(session.staffId,date).first();
  const status=locked||manualConflict?"pending":"processed";
- const metadata=JSON.stringify({attendance_location_id:matched.id,attendance_location:matched.name,gps_fix_age_ms:ageMs,origin:"browser_geolocation",client_user_agent:ua});
- const inserted=await env.DB.prepare("INSERT INTO hrm_attendance_events(device_id,staff_id,occurred_at,punch_type,source,latitude,longitude,location_accuracy,raw_payload_json,processing_status) SELECT NULL,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM hrm_attendance_events WHERE staff_id=? AND source='Mobile GPS' AND punch_type=? AND substr(occurred_at,1,10)=?)")
-  .bind(session.staffId,stamp,punch,"Mobile GPS",lat,lon,accuracy,metadata,status,session.staffId,punch,date).run();
- if(Number(inserted.meta?.changes||0)!==1)return Response.json({success:false,error:"আজকের Mobile GPS "+punch+" আগেই রেকর্ড হয়েছে। Device-এর Punch আলাদা History-তে থাকবে।"},{status:409});
+ const metadata=JSON.stringify({attendance_location_id:matched.id,attendance_location:matched.name,gps_fix_age_ms:ageMs,origin:"browser_geolocation",client_user_agent:ua,selfie_required:true});
+ const digestBytes=new Uint8Array(await crypto.subtle.digest("SHA-256",photoBytes));
+ const sha256=Array.from(digestBytes,b=>b.toString(16).padStart(2,"0")).join("");
+ const suffix=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
+ const selfieKey="hrm/selfies/"+session.staffId+"/"+date.slice(0,7)+"/"+suffix+".jpg";
+ try{await envWithFiles.CUSTOMER_DOCUMENTS.put(selfieKey,photoBytes,{httpMetadata:{contentType:"image/jpeg"},customMetadata:{source:"Mobile GPS",staff:String(session.staffId),sha256}});}
+ catch{return Response.json({success:false,error:"Could not save private selfie evidence. Attendance was not recorded."},{status:503});}
+ let inserted;
+ try{
+  inserted=await env.DB.prepare("INSERT INTO hrm_attendance_events(device_id,staff_id,occurred_at,punch_type,source,latitude,longitude,location_accuracy,raw_payload_json,processing_status,selfie_r2_key,selfie_sha256,selfie_captured_at) SELECT NULL,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM hrm_attendance_events WHERE staff_id=? AND source='Mobile GPS' AND punch_type=? AND substr(occurred_at,1,10)=?)")
+   .bind(session.staffId,stamp,punch,"Mobile GPS",lat,lon,accuracy,metadata,status,selfieKey,sha256,new Date(capturedAt).toISOString(),session.staffId,punch,date).run();
+ }catch{
+  await envWithFiles.CUSTOMER_DOCUMENTS.delete(selfieKey).catch(()=>{});
+  return Response.json({success:false,error:"Attendance could not be saved; the selfie upload was rolled back."},{status:500});
+ }
+ if(Number(inserted.meta?.changes||0)!==1){
+  await envWithFiles.CUSTOMER_DOCUMENTS.delete(selfieKey).catch(()=>{});
+  return Response.json({success:false,error:"আজকের Mobile GPS "+punch+" আগেই রেকর্ড হয়েছে। Device-এর Punch আলাদা History-তে থাকবে।"},{status:409});
+ }
  const result=status==="processed"?await reconcileAttendanceDay(env.DB,session.staffId,date):{reconciled:false,needsReview:true};
- await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(session.staffId,punch,"hrm","employee_attendance",String(session.staffId)+":"+date,JSON.stringify({punch_type:punch,at:stamp,latitude:lat,longitude:lon,accuracy,attendance_location_id:matched.id,attendance_location:matched.name,gps_age_ms:ageMs,ip,user_agent:ua,source:"Mobile GPS",status,reconciled:result.reconciled})).run();
- return Response.json({success:true,message:status==="pending"?"GPS Punch saved for HR review; finalized payroll and prior attendance were unchanged.":punch==="check_in"?"GPS Check-in saved.":"GPS Check-out saved.",at:stamp,location:matched.name,source:"Mobile GPS",reconciled:result.reconciled,requires_review:status==="pending"},{status:status==="pending"?202:200,headers:{"Cache-Control":"no-store"}});
+ await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(session.staffId,punch,"hrm","employee_attendance",String(session.staffId)+":"+date,JSON.stringify({punch_type:punch,at:stamp,latitude:lat,longitude:lon,accuracy,attendance_location_id:matched.id,attendance_location:matched.name,gps_age_ms:ageMs,ip,user_agent:ua,source:"Mobile GPS",status,reconciled:result.reconciled,selfie_sha256:sha256,selfie_stored:true})).run();
+ return Response.json({success:true,message:status==="pending"?"GPS Punch saved for HR review; finalized payroll and prior attendance were unchanged.":punch==="check_in"?"GPS Check-in saved.":"GPS Check-out saved.",at:stamp,location:matched.name,source:"Mobile GPS",reconciled:result.reconciled,selfie_saved:true,requires_review:status==="pending"},{status:status==="pending"?202:200,headers:{"Cache-Control":"no-store"}});
 }
