@@ -34,6 +34,7 @@ async function interfaces(db:D1Database,type:DeviceType,id:number){
  return [] as string[];
 }
 type MeasuredInterface={name:string;last_source_timestamp:string;sample_count:number};
+type ConfiguredGraph={id:number;device_type:DeviceType;device_id:number;interface_name:string;graph_title:string;enabled:number;created_by:number;created_at:string};
 async function measuredInterfaces(db:D1Database,type:DeviceType,id:number):Promise<MeasuredInterface[]>{
  if(type==="mikrotik"){
   const r=await db.prepare("SELECT interface_name AS name,MAX(source_timestamp) AS last_source_timestamp,COUNT(*) AS sample_count FROM network_traffic_samples WHERE router_id=? AND julianday(source_timestamp)>=julianday('now','-24 hours') GROUP BY interface_name ORDER BY CASE WHEN lower(interface_name)='aggregate' THEN 0 ELSE 1 END,MAX(source_timestamp) DESC LIMIT 300").bind(id).all<MeasuredInterface>();
@@ -69,9 +70,12 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const allDevices=await devices(env.DB,s,type);
  const deviceId=validId(url.searchParams.get("device_id"));
  if(deviceId!==null&&!allDevices.some(d=>Number(d.id)===deviceId))return respond({success:false,error:"Device unavailable or out of scope"},404);
- const [knownPorts,measured]=deviceId===null?[[],[]] as [string[],MeasuredInterface[]]:await Promise.all([interfaces(env.DB,type,deviceId),measuredInterfaces(env.DB,type,deviceId)]);
+ const [knownPorts,measured,configured]=deviceId===null?[[],[],[]] as [string[],MeasuredInterface[],ConfiguredGraph[]]:await Promise.all([
+  interfaces(env.DB,type,deviceId),measuredInterfaces(env.DB,type,deviceId),
+  env.DB.prepare("SELECT id,device_type,device_id,interface_name,graph_title,enabled,created_by,created_at FROM network_graph_definitions WHERE device_type=? AND device_id=? ORDER BY enabled DESC,graph_title,id").bind(type,deviceId).all<ConfiguredGraph>().then(r=>r.results||[])
+ ]);
  const measuredNames=new Set(measured.map(m=>m.name));
- const ports=[...new Set([...measured.map(m=>m.name),...knownPorts])].sort((a,b)=>{
+ const ports=[...new Set([...measured.map(m=>m.name),...knownPorts,...configured.map(g=>g.interface_name)])].sort((a,b)=>{
   const activeDiff=Number(measuredNames.has(b))-Number(measuredNames.has(a));
   if(activeDiff)return activeDiff;
   if(a.toLowerCase()==="aggregate")return -1;
@@ -91,6 +95,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const data=deviceId!==null&&port?await samples(env.DB,type,deviceId,port,range):[];
  const canExport=isAdmin(s)||hasPermission(s,"network.graphs.export");
  const canManageFolders=isAdmin(s)||hasPermission(s,"network.graphs.folders.manage");
+ const canConfigure=isAdmin(s)||hasPermission(s,"network.graphs.configure");
  if(url.searchParams.get("format")==="csv"){
   if(!canExport)return respond({success:false,error:"Graph export permission required"},403);
   if(!deviceId||!port)return respond({success:false,error:"Select a device and interface"},400);
@@ -100,7 +105,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(s.staffId,"network.graphs.export","network",type,String(deviceId),JSON.stringify({interface:port,range,rows:data.length})).run();
   return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-network-graph.csv"',"Cache-Control":"private, no-store"}});
  }
- return respond({success:true,type,allowed,selectedDeviceId:deviceId,selectedInterface:port,devices:allDevices,interfaces:ports,measuredInterfaces:measured,samples:data,canExport,canManageFolders,
+ return respond({success:true,type,allowed,selectedDeviceId:deviceId,selectedInterface:port,devices:allDevices,interfaces:ports,measuredInterfaces:measured,configuredGraphs:configured,samples:data,canExport,canManageFolders,canConfigure,
   folders:folderRows.results||[],favorites:(favoriteRows.results||[]).filter((row:any)=>visibleIds.has(Number(row.device_id))),
   collector:type==="switch"?"not_connected":type==="olt"?"requires_verified_olt_samples":"recorded_telemetry",
   note:type==="switch"?"Switch throughput collection is not connected. Showing no invented graph.":type==="olt"?"OLT graphs require real interface/PON RX/TX samples.":"Individual interfaces show a graph only if traffic samples were actually collected."});
@@ -114,6 +119,43 @@ export async function action({context,request}:ActionFunctionArgs){
  try{const input=await request.json();if(!input||typeof input!=="object"||Array.isArray(input))throw Error();body=input;}catch{return respond({success:false,error:"JSON object required"},400);}
  const type=getType(body.type),op=body.operation;
  if(!type||!canView(s,type))return respond({success:false,error:"Device category permission required"},403);
+ if(op==="create_graphs"){
+  if(!isAdmin(s)&&!hasPermission(s,"network.graphs.configure"))return respond({success:false,error:"Graph configuration permission required"},403);
+  const deviceId=validId(body.device_id);
+  const raw=body.interfaces;
+  if(!deviceId||!Array.isArray(raw)||raw.length<1||raw.length>30||raw.some(n=>!safeName(n,128)))return respond({success:false,error:"Choose 1 to 30 valid discovered interfaces"},400);
+  const selected=[...new Set(raw.map(n=>String(n).trim()))];
+  if(selected.length!==raw.length)return respond({success:false,error:"Duplicate interfaces are not allowed"},400);
+  const scoped=await devices(env.DB,s,type);
+  const device=scoped.find(d=>Number(d.id)===deviceId);
+  if(!device)return respond({success:false,error:"Device not accessible in your Branch/POP"},403);
+  const verified=new Set(await interfaces(env.DB,type,deviceId));
+  const measured=await measuredInterfaces(env.DB,type,deviceId);
+  for(const sample of measured)verified.add(sample.name);
+  if(selected.some(name=>!verified.has(name)))return respond({success:false,error:"Interface not discovered on this device. Refresh discovery; graph not created."},400);
+  const statements=selected.map(name=>env.DB.prepare(
+   "INSERT INTO network_graph_definitions(device_type,device_id,interface_name,graph_title,created_by) VALUES(?,?,?,?,?) "+
+   "ON CONFLICT(device_type,device_id,interface_name) DO UPDATE SET enabled=1,updated_at=datetime('now')"
+  ).bind(type,deviceId,name,(device.name+" / "+name).slice(0,200),s.staffId));
+  statements.push(env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+   .bind(s.staffId,"network.graphs.configure","network",type,String(deviceId),JSON.stringify({device_name:device.name,interfaces:selected,action:"create_or_enable"})));
+  await env.DB.batch(statements);
+  return respond({success:true,created:selected.length,message:"Selected interface graph configurations saved. Throughput requires matching real collector samples."});
+ }
+ if(op==="disable_graph"){
+  if(!isAdmin(s)&&!hasPermission(s,"network.graphs.configure"))return respond({success:false,error:"Graph configuration permission required"},403);
+  const graphId=validId(body.graph_id);
+  if(!graphId)return respond({success:false,error:"Graph ID required"},400);
+  const graph=await env.DB.prepare("SELECT id,device_id,interface_name FROM network_graph_definitions WHERE id=? AND device_type=?").bind(graphId,type).first<{id:number;device_id:number;interface_name:string}>();
+  if(!graph)return respond({success:false,error:"Graph not found"},404);
+  if(!(await devices(env.DB,s,type)).some(d=>Number(d.id)===graph.device_id))return respond({success:false,error:"Graph device outside your Branch/POP"},403);
+  await env.DB.batch([
+   env.DB.prepare("UPDATE network_graph_definitions SET enabled=0,updated_at=datetime('now') WHERE id=? AND device_type=?").bind(graphId,type),
+   env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+    .bind(s.staffId,"network.graphs.disable","network",type,String(graph.device_id),JSON.stringify({graph_id:graphId,interface_name:graph.interface_name}))
+  ]);
+  return respond({success:true});
+ }
  if(!isAdmin(s)&&!hasPermission(s,"network.graphs.folders.manage"))return respond({success:false,error:"Graph folder management permission required"},403);
  if(op==="create_folder"){
   const name=safeName(body.name);if(!name)return respond({success:false,error:"Folder name required (1-80 characters)"},400);
@@ -143,8 +185,10 @@ export async function action({context,request}:ActionFunctionArgs){
   const deviceId=validId(body.device_id),port=safeName(body.interface_name,128);
   if(!deviceId||!port)return respond({success:false,error:"Device and interface required"},400);
   if(!(await devices(env.DB,s,type)).some(x=>Number(x.id)===deviceId))return respond({success:false,error:"Device is not accessible"},403);
-  // Allow user-organized port labels when collectors are not yet available,
-  // but these labels never count as measured interface data.
+  // Only configured, enabled graphs can be saved into the user\u0027s folders.
+  // No manually typed phantom port may create a graph favorite.
+  const graph=await env.DB.prepare("SELECT id FROM network_graph_definitions WHERE device_type=? AND device_id=? AND interface_name=? AND enabled=1").bind(type,deviceId,port).first();
+  if(!graph)return respond({success:false,error:"Create and enable this interface graph before adding it to a folder"},409);
   const result=await env.DB.prepare("INSERT OR IGNORE INTO network_graph_favorites(folder_id,staff_id,device_type,device_id,interface_name) VALUES(?,?,?,?,?)").bind(folderId,s.staffId,type,deviceId,port).run();
   return respond({success:!!result.meta.changes,error:result.meta.changes?undefined:"Already in folder"},result.meta.changes?200:409);
  }
