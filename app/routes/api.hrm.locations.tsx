@@ -37,10 +37,10 @@ export async function loader({request,context}:LoaderFunctionArgs){
   "SELECT l.id,l.name,l.latitude,l.longitude,l.radius_m,l.max_accuracy_meters,l.branch_id,l.is_active,l.updated_at,b.name AS branch_name, " +
   "(SELECT COUNT(*) FROM hrm_attendance_location_staff a WHERE a.location_id=l.id) AS assigned_count " +
   "FROM hrm_attendance_locations l LEFT JOIN branches b ON b.id=l.branch_id " +
-  "WHERE (?=1 OR l.is_active=1) AND (?=1 OR l.branch_id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes scope WHERE scope.staff_id=? AND scope.branch_id=l.branch_id)) " +
+  "WHERE (?=1 OR l.is_active=1) AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes scope WHERE scope.staff_id=? AND scope.branch_id=l.branch_id) OR (?=1 AND l.branch_id IS NULL)) " +
   "AND (?=1 OR EXISTS(SELECT 1 FROM hrm_attendance_location_staff a WHERE a.location_id=l.id AND a.staff_id=?)) " +
   "ORDER BY l.is_active DESC,l.name,l.id LIMIT 300"
- ).bind(viewAll?1:0,isAdmin(s)?1:0,s.staffId,manage?1:0,s.staffId).all();
+ ).bind(viewAll?1:0,isAdmin(s)?1:0,s.staffId,manage?0:1,manage?1:0,s.staffId).all();
  const branches=manage?await env.DB.prepare(
   "SELECT b.id,b.name FROM branches b WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes scope WHERE scope.staff_id=? AND scope.branch_id=b.id)) ORDER BY b.name LIMIT 300"
  ).bind(isAdmin(s)?1:0,s.staffId).all():{results:[]};
