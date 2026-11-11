@@ -10,7 +10,7 @@ const haversineMeters=(aLat:number,aLon:number,bLat:number,bLon:number)=>{
 export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;const session=await getStaffSession(env,request);
  if(!session)return Response.json({success:false,error:"Authentication required"},{status:401});
- if(!admin(session)&&!hasPermission(session,"hrm.attendance.self"))return Response.json({success:false,error:"Attendance permission required"},{status:403});
+ if(!admin(session)&&!hasPermission(session,"hrm.attendance.self"))return Response.json({success:false,error:"Staff Attendance permission not granted. Ask Admin to allow hrm.attendance.self for your assigned role.",required_permission:"hrm.attendance.self"},{status:403});
  const url=new URL(request.url);const month=url.searchParams.get("month")||new Date(Date.now()+6*3600000).toISOString().slice(0,7);
  if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month))return Response.json({success:false,error:"Invalid month"},{status:400});
  const {results}=await env.DB.prepare("SELECT id,staff_id,date,check_in,check_out,status,gross_hours,break_minutes,work_hours,overtime_hours FROM employee_attendance WHERE staff_id=? AND substr(date,1,7)=? ORDER BY date DESC LIMIT 40").bind(session.staffId,month).all();
@@ -21,7 +21,7 @@ export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST"||!isSameOrigin(request))return Response.json({success:false,error:"Invalid request"},{status:403});
  const env=context.cloudflare.env as AuthEnv;const session=await getStaffSession(env,request);
  if(!session)return Response.json({success:false,error:"Authentication required"},{status:401});
- if(!admin(session)&&!hasPermission(session,"hrm.attendance.self"))return Response.json({success:false,error:"Attendance permission required"},{status:403});
+ if(!admin(session)&&!hasPermission(session,"hrm.attendance.self"))return Response.json({success:false,error:"Staff Attendance permission not granted. Ask Admin to allow hrm.attendance.self for your assigned role.",required_permission:"hrm.attendance.self"},{status:403});
  const envWithFiles=env as AuthEnv & {CUSTOMER_DOCUMENTS?:R2Bucket};
  if(!envWithFiles.CUSTOMER_DOCUMENTS)return Response.json({success:false,error:"Private attendance selfie storage is unavailable. Contact HR."},{status:503});
  if(!(request.headers.get("Content-Type")||"").toLowerCase().startsWith("multipart/form-data"))return Response.json({success:false,error:"A fresh camera selfie is required with each Mobile GPS punch."},{status:415});

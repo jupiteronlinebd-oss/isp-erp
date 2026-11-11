@@ -5,7 +5,7 @@ import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server
 export async function loader({context,request}:LoaderFunctionArgs){
  const s=await getStaffSession(context.cloudflare.env as AuthEnv,request);
  if(!s)throw new Response("Authentication required",{status:401});
- if(!hasPermission(s,"hrm.attendance.self"))throw new Response("Mobile Attendance permission required",{status:403});
+ if(!hasPermission(s,"hrm.attendance.self"))throw new Response("Ask your administrator to enable HRM → My Mobile Attendance permission for your Staff role.",{status:403});
  return {staffName:s.name,staffId:s.staffId};
 }
 type Attendance={id:number;date:string;check_in:string|null;check_out:string|null;status:string;gross_hours:number;break_minutes:number;work_hours:number;overtime_hours:number};
@@ -26,7 +26,7 @@ export default function MyMobileAttendance(){
   try{
    const r=await fetch("/api/hrm/attendance?month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"});
    const data=await r.json();
-   if(!r.ok||!data.success)throw Error(data.error||"Could not load attendance");
+   if(!r.ok||!data.success)throw Error(r.status===403?"HRM Attendance permission is not enabled for your Staff role. Ask Admin to grant hrm.attendance.self.":data.error||"Could not load attendance");
    setAttendance(data.attendance||[]);setPunches(data.punches||[]);
   }catch(e){setError(e instanceof Error?e.message:"Could not load attendance");setAttendance([]);}
   finally{setLoading(false);}
