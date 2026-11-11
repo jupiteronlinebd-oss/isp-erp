@@ -51,7 +51,7 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
 
 export async function action({context,params,request}:ActionFunctionArgs){
  if (request.method !== "POST") return Response.json({error:"Method not allowed"},{status:405});
- await requirePopManager(context.cloudflare.env as AuthEnv, request);
+ const actor = await requirePopManager(context.cloudflare.env as AuthEnv, request);
  if (!isSameOrigin(request)) return Response.json({error:"Invalid request origin"},{status:403});
  const section=String(params.section||"");if(!sections[section])return Response.json({error:"Invalid POP section"},{status:404});
  const db=(context.cloudflare.env as Env).DB;const f=await request.formData();const intent=String(f.get("intent")||"create");
@@ -63,7 +63,19 @@ export async function action({context,params,request}:ActionFunctionArgs){
  }
  if(section==="add"||section==="list"){
   const name=str("name",120),code=str("pop_code",40).toUpperCase(),status=str("status",20),zone=num("zone_id")||null,sub=num("sub_zone_id")||null,box=num("box_id")||null;
-  if(intent==="status"){const id=num("id");if(!id||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Invalid POP status"},{status:400});await db.prepare("UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id).run();return Response.redirect(new URL("/pop/list",request.url),303);}
+  if(intent==="status"){
+   const id=num("id");
+   if(!Number.isSafeInteger(id)||id<=0||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Invalid POP status"},{status:400});
+   const existing=await db.prepare("SELECT id,status FROM pops WHERE id=?").bind(id).first<{id:number;status:string}>();
+   if(!existing)return Response.json({error:"POP not found"},{status:404});
+   if(existing.status!==status){
+    await db.batch([
+     db.prepare("UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id),
+     db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(actor.staffId,"pop.status.update","branches","pop",String(id),JSON.stringify({previous_status:existing.status,status}))
+    ]);
+   }
+   return Response.redirect(new URL("/pop/list",request.url),303);
+  }
   if(!name||!code||!/^[-A-Z0-9_]{2,40}$/.test(code))return Response.json({error:"Enter a POP name and valid unique code."},{status:400});
   if(box){const r=await db.prepare("SELECT b.id FROM config_options b JOIN config_options s ON s.id=b.parent_id WHERE b.id=? AND b.category='box' AND s.id=? AND s.category='sub-zone' AND s.parent_id=?").bind(box,sub,zone).first();if(!r)return Response.json({error:"Selected Zone, Sub Zone and Box hierarchy does not match."},{status:400});}
   else if(sub){const r=await db.prepare("SELECT id FROM config_options WHERE id=? AND category='sub-zone' AND parent_id=?").bind(sub,zone).first();if(!r)return Response.json({error:"Selected Sub Zone does not belong to this Zone."},{status:400});}
