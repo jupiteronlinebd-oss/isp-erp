@@ -11,7 +11,7 @@ One visual graph engine backed only by measured timestamps and throughput or PPP
 | Super Admin/Admin | All registered MikroTik/OLT/Switch | Recorded per-interface RX/TX | `network.graphs.export` (admin bypass) | Personal graph folders; no device changes from graph UI |
 | Network Engineer | Role-granted device types, assigned Branch/POP | Recorded RX/TX (per interface when available) | Only `network.graphs.export` | Only `network.graphs.folders.manage`; personal folders |
 | Branch employee | Role-granted device types, assigned Branch/POP | Read-only scoped graph | Disabled unless explicitly permitted | Disabled unless explicitly permitted |
-| BTRC reporting staff | Read-only `btrc.accounting.view` with Branch/POP scope | Observed daily router/interface throughput, sample count, average and peak | `btrc.accounting.export`, audit on every download | None |
+| BTRC reporting staff | Read-only `btrc.traffic_graph.view` with Branch/POP scope | Observed daily router/interface throughput, sample count, average and peak | `btrc.traffic_graph.export`, audit on every download | None |
 | Customer portal user | Only authenticated `customerId`, never request-selected | Own recorded PPPoE upload/download byte deltas | Own CSV only | None |
 
 All graph API access checks must be done on the server; hiding a button is never the security boundary. Staff folders are private per `staff_id`; no cross-user folder viewing or direct sharing. Scoped devices remain hidden if staff branch access is revoked.
@@ -19,7 +19,7 @@ All graph API access checks must be done on the server; hiding a button is never
 ## Routes
 
 - `/network/traffic-graphs` — NOC-style MikroTik, OLT, Switch, port graph, personal folders; device category, branch/POP, export and folder permissions
-- `/reports/btrc-traffic-graph` — BTRC read-only network throughput evidence + separate CSV export permission + export audit trail
+- `/reports/btrc-traffic-graph` — BTRC read-only network throughput evidence; dedicated view/export permissions (NOT accounting log permission) + export audit trail
 - `/client/usage` — customer-session-owned PPPoE usage graph; **never** accepts a client ID or PPPoE name from the URL
 
 ## Accuracy and compliance
