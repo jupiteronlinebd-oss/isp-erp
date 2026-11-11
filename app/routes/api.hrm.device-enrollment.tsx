@@ -12,7 +12,8 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const device=await env.DB.prepare("SELECT id,device_name,vendor,device_uid,status,ingest_enabled,last_sync_at,CASE WHEN device_token_hash IS NOT NULL THEN 1 ELSE 0 END AS token_registered FROM hrm_attendance_devices WHERE id=?").bind(deviceId).first();
  if(!device)return json({success:false,error:"Unknown device"},404);
  const {results}=await env.DB.prepare("SELECT m.external_employee_id,m.staff_id,s.name AS staff_name FROM hrm_device_employee_mappings m JOIN staff s ON s.id=m.staff_id WHERE m.device_id=? ORDER BY s.name").bind(deviceId).all();
- return json({success:true,device,mappings:results||[],note:"Connector tokens are returned once on rotation; the stored value is SHA-256 only."});
+ const staff=await env.DB.prepare("SELECT s.id,s.name,s.department FROM staff s WHERE s.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes viewer JOIN staff_branch_scopes member ON viewer.branch_id=member.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id) WHERE viewer.staff_id=? AND member.staff_id=s.id)) ORDER BY s.name LIMIT 500").bind(admin(s)?1:0,s.staffId).all();
+ return json({success:true,device,mappings:results||[],staff:staff.results||[],note:"Connector tokens are returned once on rotation; the stored value is SHA-256 only."});
 }
 export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST")return json({success:false,error:"Method not allowed"},405);
