@@ -74,7 +74,13 @@ export default function PacketLossReport(){
   const source=Boolean(String(sample.source_ip||"").trim());
   const gateway=Boolean(String(sample.gateway_ip||"").trim());
   const wan=Boolean(String(sample.wan_interface||"").trim());
-  return {fresh,source,gateway,wan,complete:fresh&&source&&gateway&&wan};
+  // Inspect the authenticated stored sender payload, without inventing missing router metadata.
+  let metadataKeysPresent=false;
+  try{
+   const raw=JSON.parse(String(sample.raw_payload||""));
+   metadataKeysPresent=Boolean(raw&&typeof raw==="object"&&["source_ip","gateway_ip","wan_interface"].some(key=>Object.prototype.hasOwnProperty.call(raw,key)));
+  }catch{}
+  return {fresh,source,gateway,wan,metadataKeysPresent,complete:fresh&&source&&gateway&&wan};
  };
  const selectedSite=savedSites.find(site=>site.target_key===target);
  const hourlySorted=[...hourly].sort((a,b)=>a.hour-b.hour);
@@ -135,10 +141,10 @@ export default function PacketLossReport(){
   {!liveLoaded?<p style={{fontSize:12}}>Checking latest router samples…</p>:null}
   {latestRouterSamples.length?<div style={{overflowX:"auto"}}>
    <table style={{width:"100%",borderCollapse:"collapse",minWidth:820,fontSize:12}}>
-    <thead><tr style={{background:"#f1f5f9",textAlign:"left"}}>{["Router","Evidence","Source IP","Gateway","WAN Interface","Destination / Target","Received by ERP","Event ID"].map(label=><th key={label} style={{padding:9}}>{label}</th>)}</tr></thead>
+    <thead><tr style={{background:"#f1f5f9",textAlign:"left"}}>{["Router","Evidence","Source IP","Gateway","WAN Interface","Destination / Target","Received by ERP","Event ID","Raw Sample"].map(label=><th key={label} style={{padding:9}}>{label}</th>)}</tr></thead>
     <tbody>{latestRouterSamples.map(sample=>{
      const observed=pingMetadataState(sample);
-     const status=!observed.fresh?"STALE":observed.complete?"METADATA RECEIVED":(observed.source||observed.gateway||observed.wan)?"PARTIAL":"NO METADATA";
+     const status=!observed.fresh?"STALE":observed.complete?"METADATA RECEIVED":(observed.source||observed.gateway||observed.wan)?"PARTIAL":observed.metadataKeysPresent?"FIELDS EMPTY":"LEGACY PAYLOAD";
      return <tr key={sample.router_id} style={{borderBottom:"1px solid #e2e8f0"}}>
       <td style={{padding:9,fontWeight:700}}>{sample.router_name||"Router #"+sample.router_id}</td>
       <td style={{padding:9,color:observed.complete?"#15803d":"#b45309",fontWeight:750}}>{status}</td>
@@ -148,11 +154,12 @@ export default function PacketLossReport(){
       <td style={{padding:9}}>{sample.destination_ip||sample.target_address||"Not recorded"}</td>
       <td style={{padding:9,whiteSpace:"nowrap"}}>{formatPingTimestamp(sample.received_at)}</td>
       <td style={{padding:9,overflowWrap:"anywhere",fontFamily:"monospace",fontSize:10}}>{sample.event_id||"Not recorded"}</td>
+      <td style={{padding:9}}>{sample.raw_payload?<details><summary style={{cursor:"pointer",fontWeight:700,color:"#0369a1"}}>View JSON</summary><pre style={{whiteSpace:"pre-wrap",wordBreak:"break-word",fontSize:10,maxWidth:300}}>{sample.raw_payload}</pre></details>:"Not stored"}</td>
      </tr>;
     })}</tbody>
    </table>
   </div>:liveLoaded&&!liveError?<p style={{fontSize:12,color:"#a16207"}}>No built-in router ping samples found. This does not prove the RouterOS script was updated.</p>:null}
-  <p style={{fontSize:11,color:"#64748b",margin:"10px 0 0"}}>Missing fields usually mean the installed MikroTik sender still submits the earlier payload. Do not rotate the working token or add another scheduler merely to refresh this display. Past loss records remain unchanged.</p>
+  <p style={{fontSize:11,color:"#64748b",margin:"10px 0 0"}}><strong>LEGACY PAYLOAD</strong> means the stored sender JSON has none of the metadata keys (likely old RouterOS Script). <strong>FIELDS EMPTY</strong> means metadata keys exist but the values are missing (check active route and WAN IP discovery). <strong>STALE</strong> means no recent matching built-in ping was received. Never rotate a working token or create another scheduler just to refresh this display. Historic loss records remain unchanged.</p>
  </section>
  {error?<p role="alert" style={{color:"#b91c1c"}}>{error}</p>:<><h2 style={{fontSize:18,marginTop:20}}>When is packet loss highest?</h2>
  <p style={{fontSize:12,color:"#64748b",marginTop:0}}>Hourly comparison in Bangladesh local time (24-hour clock). {hourlyPeriod==="last_7_days"?"Last 7 days. Select From/To to analyze another day or range.":"Selected date range."} Calculated from all stored ping samples, including successful 0%-loss samples—not only loss incidents.</p>
