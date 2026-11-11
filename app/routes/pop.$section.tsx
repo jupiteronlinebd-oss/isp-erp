@@ -57,6 +57,10 @@ export async function action({context,params,request}:ActionFunctionArgs){
  const db=(context.cloudflare.env as Env).DB;const f=await request.formData();const intent=String(f.get("intent")||"create");
  const num=(k:string)=>Number(f.get(k)||0);const str=(k:string,max=500)=>String(f.get(k)||"").trim().slice(0,max);
  const popId=num("pop_id");
+ // All POP-scoped mutations must reference a real POP, including financial registers.
+ if (!["add","list"].includes(section) && (!popId || !await db.prepare("SELECT id FROM pops WHERE id=?").bind(popId).first())) {
+  return Response.json({error:"POP not found"},{status:400});
+ }
  if(section==="add"||section==="list"){
   const name=str("name",120),code=str("pop_code",40).toUpperCase(),status=str("status",20),zone=num("zone_id")||null,sub=num("sub_zone_id")||null,box=num("box_id")||null;
   if(intent==="status"){const id=num("id");if(!id||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Invalid POP status"},{status:400});await db.prepare("UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id).run();return Response.redirect(new URL("/pop/list",request.url),303);}
@@ -79,7 +83,11 @@ export async function action({context,params,request}:ActionFunctionArgs){
   const gateway=str("gateway",40),trx=str("transaction_ref",100),amount=Number(f.get("amount")),date=str("payment_date",10),customer=num("customer_id")||null,invoice=num("invoice_id")||null;
   if(!popId||!gateway||!trx||!Number.isFinite(amount)||amount<=0||!/^\d{4}-\d{2}-\d{2}$/.test(date))return Response.json({error:"Enter valid POP, gateway reference, amount and date."},{status:400});
   if(customer&&!await db.prepare("SELECT id FROM customers WHERE id=?").bind(customer).first())return Response.json({error:"Customer not found."},{status:400});
-  if(invoice&&!await db.prepare("SELECT id FROM invoices WHERE id=?").bind(invoice).first())return Response.json({error:"Invoice not found."},{status:400});
+  if(invoice){
+   const linked = await db.prepare("SELECT customer_id FROM invoices WHERE id=?").bind(invoice).first<{customer_id:number}>();
+   if(!linked)return Response.json({error:"Invoice not found."},{status:400});
+   if(customer && Number(linked.customer_id)!==customer)return Response.json({error:"Invoice does not belong to the selected customer."},{status:400});
+  }
   try{await db.prepare("INSERT INTO client_pgw_payments(pop_id,customer_id,invoice_id,gateway,transaction_ref,amount,payment_date,notes) VALUES(?,?,?,?,?,?,?,?)").bind(popId,customer,invoice,gateway,trx,amount,date,str("notes",500)||null).run();}catch{return Response.json({error:"Duplicate gateway transaction reference or invalid record."},{status:409});}
  }else if(section==="settlement"){
   const gateway=str("gateway",40),ref=str("settlement_ref",100),gross=Number(f.get("gross_amount")),fee=Number(f.get("fee_amount")||0),net=Number(f.get("net_amount")),date=str("settlement_date",10);
