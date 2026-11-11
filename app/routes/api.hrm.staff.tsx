@@ -29,7 +29,7 @@ export async function action({request,context}:ActionFunctionArgs){
  const salaryProvided=Object.prototype.hasOwnProperty.call(b,"salary");
  if(salaryProvided&&!permit(s,"hrm.staff.salary.manage"))return json({success:false,error:"Salary management permission required"},403);
  const salary=Number(b.salary);
- if(salaryProvided&&(!Number.isFinite(salary)||salary<0||salary>1e9||Math.round(salary*100)!==salary*100))return json({success:false,error:"Salary must be a non-negative BDT amount with up to 2 decimals"},400);
+ if(salaryProvided&&(!Number.isFinite(salary)||salary<0||salary>1e9||Math.abs(Math.round(salary*100)-salary*100)>1e-6))return json({success:false,error:"Salary must be a non-negative BDT amount with up to 2 decimals"},400);
  if(salaryProvided&&id===s.staffId&&salary!==Number(old.salary||0))return json({success:false,error:"Staff cannot change their own salary"},403);
  if(!admin(s)&&["admin","super_admin"].includes(String(old.role)))return json({success:false,error:"Administrator HR profile is restricted"},403);
  if(salaryProvided){
