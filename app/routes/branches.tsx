@@ -31,14 +31,19 @@ export async function action({context,request}:ActionFunctionArgs){
   if(intent==="branch"){
    const code=s("branch_code",30).toUpperCase(),name=s("name",120),address=s("address",300),contact=s("contact_person",120),phone=s("phone",30),status=s("status",20);
    if(!/^[A-Z0-9][A-Z0-9_-]{1,29}$/.test(code)||!name||!["active","inactive"].includes(status))return Response.json({error:"Enter a valid unique branch code, name and status."},{status:400});
-   const result=await env.DB.prepare("INSERT INTO branches(branch_code,name,address,contact_person,phone,status,created_by) VALUES(?,?,?,?,?,?,?)").bind(code,name,address||null,contact||null,phone||null,status,actor.staffId).run();
-   await audit("branch.create","branch",String(result.meta?.last_row_id||""),{branch_code:code,name,status}).run();
+   await env.DB.batch([
+    env.DB.prepare("INSERT INTO branches(branch_code,name,address,contact_person,phone,status,created_by) VALUES(?,?,?,?,?,?,?)").bind(code,name,address||null,contact||null,phone||null,status,actor.staffId),
+    audit("branch.create","branch",code,{branch_code:code,name,status})
+   ]);
   }else if(intent==="branch-status"){
    const id=n("branch_id"),status=s("status",20);
    if(!id||!["active","inactive"].includes(status))return Response.json({error:"Invalid branch status."},{status:400});
-   const result=await env.DB.prepare("UPDATE branches SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id).run();
-   if(!result.meta?.changes)return Response.json({error:"Branch not found."},{status:404});
-   await audit("branch.status.update","branch",String(id),{status}).run();
+   const existing=await env.DB.prepare("SELECT id,status FROM branches WHERE id=?").bind(id).first<{id:number;status:string}>();
+   if(!existing)return Response.json({error:"Branch not found."},{status:404});
+   if(existing.status!==status)await env.DB.batch([
+    env.DB.prepare("UPDATE branches SET status=?,updated_at=datetime('now') WHERE id=? AND status=?").bind(status,id,existing.status),
+    audit("branch.status.update","branch",String(id),{previous_status:existing.status,status})
+   ]);
   }else if(intent==="pop-assign"){
    const pop=n("pop_id"),branch=n("branch_id");
    if(!pop||!branch||!await env.DB.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branch).first())return Response.json({error:"Select an active branch and POP."},{status:400});
