@@ -122,7 +122,11 @@ export async function action({context,params,request}:ActionFunctionArgs){
  }else if(section==="notice"){
   const title=str("title",150),message=str("message",3000),status=str("status",20);
   if(!popId||!title||!message)return Response.json({error:"Select POP and enter notice title and message."},{status:400});
-  await db.prepare("INSERT INTO pop_notices(pop_id,title,message,starts_at,ends_at,status) VALUES(?,?,?,?,?,?)").bind(popId,title,message,str("starts_at",30)||null,str("ends_at",30)||null,["draft","published"].includes(status)?status:"draft").run();
+  const noticeStatus=["draft","published"].includes(status)?status:"draft";
+  await db.batch([
+   db.prepare("INSERT INTO pop_notices(pop_id,title,message,starts_at,ends_at,status) VALUES(?,?,?,?,?,?)").bind(popId,title,message,str("starts_at",30)||null,str("ends_at",30)||null,noticeStatus),
+   db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(actor.staffId,"pop.notice.create","branches","pop_notice",String(popId),JSON.stringify({pop_id:popId,title,status:noticeStatus,starts_at:str("starts_at",30)||null,ends_at:str("ends_at",30)||null}))
+  ]);
  }else{return Response.json({error:"This section is read-only."},{status:400});}
  return Response.redirect(new URL("/pop/"+section,request.url),303);
 }
