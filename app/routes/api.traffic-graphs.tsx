@@ -60,7 +60,7 @@ async function samples(db:D1Database,type:DeviceType,id:number,port:string,range
   // Bangladesh-local calendar buckets. Plotted values are averages of genuine recorded readings.
   const bucket=spanDays<=1?"%Y-%m-%d %H:%M":spanDays<=45?"%Y-%m-%d %H":spanDays<=730?"%Y-%m-%d":"%Y-%m";
   const result=await db.prepare(
-   `SELECT MIN(id) AS id, AVG(rx_bps) AS rx_bps, AVG(tx_bps) AS tx_bps, MIN(source_timestamp) AS source_timestamp, MAX(received_at) AS received_at `+
+   `SELECT MIN(id) AS id, AVG(rx_bps) AS rx_bps, AVG(tx_bps) AS tx_bps, MIN(source_timestamp) AS source_timestamp, MAX(source_timestamp) AS last_source_timestamp, COUNT(*) AS sample_count, MAX(received_at) AS received_at `+
    `FROM ${table} WHERE ${condition} GROUP BY strftime(?,source_timestamp,'+6 hours') `+
    "ORDER BY MIN(julianday(source_timestamp)), MIN(id) LIMIT 2000"
   ).bind(id,port,bucket).all();
