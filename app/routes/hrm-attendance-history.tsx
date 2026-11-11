@@ -1,5 +1,5 @@
 import {useEffect,useState} from "react";
-type EventItem={id:number;staff_id:number;staff_name:string;occurred_at:string;punch_type:string;source:string;processing_status:string;latitude:number|null;longitude:number|null;accuracy_m:number|null;device_name:string|null;device_uid:string|null;branch_name:string|null;location_name:string|null;attendance_site:string|null;external_employee_id:string|null};
+type EventItem={id:number;staff_id:number;staff_name:string;occurred_at:string;punch_type:string;source:string;processing_status:string;latitude:number|null;longitude:number|null;accuracy_m:number|null;device_name:string|null;device_uid:string|null;branch_name:string|null;location_name:string|null;attendance_site:string|null;external_employee_id:string|null;selfie_url:string|null};
 type Payload={success:boolean;error?:string;scope:"self"|"team";canManage:boolean;canExport:boolean;records:EventItem[];summary:{totalEvents:number;mobileEvents:number;deviceEvents:number;processedEvents:number;pendingReview:number;uniqueStaffDays:number;uniqueStaff:number};note:string};
 const thisMonth=()=>new Date(Date.now()+6*3600000).toISOString().slice(0,7);
 const surface:React.CSSProperties={border:"1px solid #dbe5ed",borderRadius:12,background:"#fff",padding:16};
@@ -27,7 +27,7 @@ export default function HrmAttendanceHistory(){
   {loading?<p style={{fontSize:13,color:"#64748b"}}>Loading verified attendance events…</p>:null}
   {t?<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(135px,1fr))",gap:10}}>{[["Total Punches",t.totalEvents],["Mobile GPS",t.mobileEvents],["Device",t.deviceEvents],["Processed",t.processedEvents],["Review Pending",t.pendingReview],["Distinct Staff/Days",t.uniqueStaffDays]].map(([name,value])=><section key={String(name)} style={surface}><div style={{fontSize:12,color:"#64748b"}}>{name}</div><strong style={{fontSize:23}}>{value}</strong></section>)}</div>:null}
   <section style={{...surface,overflowX:"auto"}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>Detailed source ledger</h2>
-   <table style={{borderCollapse:"collapse",width:"100%",minWidth:1050,fontSize:12}}><thead><tr style={{background:"#edf4f9",textAlign:"left"}}>{["Employee","Bangladesh Time","Punch","Source / Method","Location / Branch","Coordinates / Accuracy","Device ID","Review"].map(n=><th key={n} style={{padding:10}}>{n}</th>)}</tr></thead>
+   <table style={{borderCollapse:"collapse",width:"100%",minWidth:1050,fontSize:12}}><thead><tr style={{background:"#edf4f9",textAlign:"left"}}>{["Employee","Bangladesh Time","Punch","Source / Method","Location / Branch","Coordinates / Accuracy","Selfie Evidence","Device ID","Review"].map(n=><th key={n} style={{padding:10}}>{n}</th>)}</tr></thead>
    <tbody>{(data?.records||[]).map(e=><tr key={e.id} style={{borderBottom:"1px solid #e6edf3"}}>
     <td style={{padding:10,fontWeight:700}}>{e.staff_name}<div style={{fontSize:11,color:"#64748b"}}>Staff #{e.staff_id}</div></td>
     <td style={{padding:10}}>{e.occurred_at.replace("T"," ").replace("+06:00","")} <small>BDT</small></td>
@@ -35,9 +35,9 @@ export default function HrmAttendanceHistory(){
     <td style={{padding:10}}><strong>{e.source}</strong><div style={{fontSize:11}}>{e.source==="Mobile GPS"?"Phone GPS":e.device_name||"Physical device"}</div></td>
     <td style={{padding:10}}>{[e.attendance_site||e.location_name,e.branch_name].filter(Boolean).join(" / ")||"Not reported"}</td>
     <td style={{padding:10}}>{e.latitude!==null&&e.longitude!==null?<>{Number(e.latitude).toFixed(5)}, {Number(e.longitude).toFixed(5)}<div style={{fontSize:11,color:"#64748b"}}>±{e.accuracy_m}m</div></>:<span>Device registered location only</span>}</td>
-    <td style={{padding:10}}>{e.device_uid||"—"}<div style={{fontSize:11,color:"#64748b"}}>{e.external_employee_id?"Employee ID: "+e.external_employee_id:""}</div></td>
+    <td style={{padding:10}}>{e.selfie_url?<a href={e.selfie_url} target="_blank" rel="noopener noreferrer" style={{color:"#195c97",fontWeight:700}}>View Selfie</a>:e.source==="Mobile GPS"?"No legacy photo":"Not applicable"}</td><td style={{padding:10}}>{e.device_uid||"—"}<div style={{fontSize:11,color:"#64748b"}}>{e.external_employee_id?"Employee ID: "+e.external_employee_id:""}</div></td>
     <td style={{padding:10,color:e.processing_status==="processed"?"#087443":"#ad6500",fontWeight:700}}>{e.processing_status}</td>
-   </tr>)}{!data?.records.length?<tr><td colSpan={8} style={{padding:17,color:"#64748b"}}>No recorded punches for this selection. No demo attendance is shown.</td></tr>:null}</tbody></table>
+   </tr>)}{!data?.records.length?<tr><td colSpan={9} style={{padding:17,color:"#64748b"}}>No recorded punches for this selection. No demo attendance is shown.</td></tr>:null}</tbody></table>
    <p style={{fontSize:11,color:"#64748b",marginBottom:0}}>{data?.note}</p>
   </section>
  </main>;
