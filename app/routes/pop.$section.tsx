@@ -90,7 +90,10 @@ export async function action({context,params,request}:ActionFunctionArgs){
  }else if(section==="funding"){
   const amount=Number(f.get("amount")),type=str("entry_type",20),date=str("entry_date",10),desc=str("description",300);
   if(!popId||!Number.isFinite(amount)||amount<=0||!["funding","expense"].includes(type)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!desc)return Response.json({error:"Enter valid POP, entry type, amount, date and description."},{status:400});
-  await db.prepare("INSERT INTO pop_funding(pop_id,entry_type,amount,reference,description,entry_date) VALUES(?,?,?,?,?,?)").bind(popId,type,amount,str("reference",100)||null,desc,date).run();
+  await db.batch([
+   db.prepare("INSERT INTO pop_funding(pop_id,entry_type,amount,reference,description,entry_date) VALUES(?,?,?,?,?,?)").bind(popId,type,amount,str("reference",100)||null,desc,date),
+   db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(actor.staffId,"pop.funding.create","branches","pop_funding",String(popId),JSON.stringify({pop_id:popId,entry_type:type,amount,reference:str("reference",100)||null,description:desc,entry_date:date}))
+  ]);
  }else if(section==="payments"){
   const gateway=str("gateway",40),trx=str("transaction_ref",100),amount=Number(f.get("amount")),date=str("payment_date",10),customer=num("customer_id")||null,invoice=num("invoice_id")||null;
   if(!popId||!gateway||!trx||!Number.isFinite(amount)||amount<=0||!/^\d{4}-\d{2}-\d{2}$/.test(date))return Response.json({error:"Enter valid POP, gateway reference, amount and date."},{status:400});
