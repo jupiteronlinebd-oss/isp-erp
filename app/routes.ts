@@ -29,6 +29,8 @@ export default [
   route("network/accounting", "routes/network-accounting.tsx"),
   route("btrc/settings", "routes/btrc-settings.tsx"),
   route("network/traffic-analytics", "routes/traffic-analytics.tsx"),
+  route("network/traffic-graphs", "routes/network-traffic-graphs.tsx"),
+  route("api/network-traffic-graphs", "routes/api.traffic-graphs.tsx"),
   route("network/packet-loss", "routes/network.packet-loss.tsx"),
   route("network/packet-loss/targets", "routes/network.packet-loss.targets.tsx"),
   route("network/ip-management", "routes/ip-management.tsx"),
