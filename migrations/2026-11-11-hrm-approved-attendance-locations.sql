@@ -46,3 +46,8 @@ INSERT OR IGNORE INTO permissions(permission_key,module,action,description) VALU
 INSERT OR IGNORE INTO role_permissions(role_id,permission_id,allowed)
 SELECT r.id,p.id,1 FROM roles r JOIN permissions p ON p.permission_key='hrm.attendance.locations.manage'
 WHERE r.role_key IN ('admin','super_admin','hr_manager');
+
+-- One accepted mobile punch per staff / day / punch type; existing device records stay intact.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_hrm_mobile_punch_identity
+ON hrm_attendance_events(staff_id,source,external_event_id)
+WHERE source='Mobile GPS' AND external_event_id IS NOT NULL;
