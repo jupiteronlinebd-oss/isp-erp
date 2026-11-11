@@ -113,7 +113,12 @@ export async function action({context,params,request}:ActionFunctionArgs){
  }else if(section==="settlement"){
   const gateway=str("gateway",40),ref=str("settlement_ref",100),gross=Number(f.get("gross_amount")),fee=Number(f.get("fee_amount")||0),net=Number(f.get("net_amount")),date=str("settlement_date",10);
   if(!popId||!gateway||!ref||!Number.isFinite(gross)||gross<0||!Number.isFinite(fee)||fee<0||!Number.isFinite(net)||net<0||Math.abs(gross-fee-net)>0.01||!/^\d{4}-\d{2}-\d{2}$/.test(date))return Response.json({error:"Amounts must satisfy gross − fee = net and date must be valid."},{status:400});
-  try{await db.prepare("INSERT INTO pgw_settlements(pop_id,gateway,settlement_ref,gross_amount,fee_amount,net_amount,settlement_date,notes) VALUES(?,?,?,?,?,?,?,?)").bind(popId,gateway,ref,gross,fee,net,date,str("notes",500)||null).run();}catch{return Response.json({error:"Settlement reference must be unique."},{status:409});}
+  try{
+   await db.batch([
+    db.prepare("INSERT INTO pgw_settlements(pop_id,gateway,settlement_ref,gross_amount,fee_amount,net_amount,settlement_date,notes) VALUES(?,?,?,?,?,?,?,?)").bind(popId,gateway,ref,gross,fee,net,date,str("notes",500)||null),
+    db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(actor.staffId,"pop.settlement.create","branches","pgw_settlement",ref,JSON.stringify({pop_id:popId,gateway,settlement_ref:ref,gross_amount:gross,fee_amount:fee,net_amount:net,settlement_date:date}))
+   ]);
+  }catch{return Response.json({error:"Settlement reference must be unique or valid."},{status:409});}
  }else if(section==="notice"){
   const title=str("title",150),message=str("message",3000),status=str("status",20);
   if(!popId||!title||!message)return Response.json({error:"Select POP and enter notice title and message."},{status:400});
