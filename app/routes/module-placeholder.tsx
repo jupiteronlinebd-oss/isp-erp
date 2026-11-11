@@ -6,7 +6,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
 type RouterRow = { id: number; name: string; host: string; port: number; username: string; protocol_version: string; timeout_seconds: number; routeros_version: string | null; board_name: string | null; last_test_at: string | null; last_test_status: string; last_test_message: string | null; is_active: number; branch_id:number|null; pop_id:number|null; branch_name?:string|null; pop_name?:string|null };
 type DeviceScope={branches:{id:number;name:string;branch_code:string}[];pops:{id:number;name:string;branch_id:number}[]};
-type InventoryDevice={id:number;device_type:string;name:string;vendor:string|null;model:string|null;management_host:string|null;management_port:number|null;serial_number:string|null;branch_name:string|null;pop_name:string|null;status:string;branch_id:number|null;pop_id:number|null;notes?:string|null};
+type InventoryDevice={id:number;device_type:string;name:string;vendor:string|null;model:string|null;management_host:string|null;management_port:number|null;serial_number:string|null;branch_name:string|null;pop_name:string|null;status:string;branch_id:number|null;pop_id:number|null;notes?:string|null;icmp_status?:string;icmp_last_seen?:string|null;icmp_latency_ms?:number|null;icmp_packet_loss?:number|null;icmp_target?:string|null;icmp_router?:string|null;};
 
 export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const env=context.cloudflare.env as AuthEnv,db=env.DB;
@@ -24,7 +24,37 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   }
   const result=await db.prepare("SELECT d.id,d.device_type,d.name,d.vendor,d.model,d.management_host,d.management_port,d.branch_id,d.pop_id,d.serial_number,d.notes,d.status,b.name AS branch_name,p.name AS pop_name FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id))) ORDER BY d.device_type,d.name").bind(isAdmin?1:0,session.staffId).all<InventoryDevice>();
   const allowedTypes=["olt","switch"].filter(type=>isAdmin||hasPermission(session,type==="olt"?"network.olt.view":"network.switch.view"));
-  return {devices:(result.results||[]).filter(d=>allowedTypes.includes(d.device_type) && (params.module==="switches"?d.device_type==="switch":d.device_type==="olt")),branches:branches.results||[],pops:pops.results||[],allowedTypes,manageTypes:["olt","switch"].filter(type=>(params.module==="switches"?type==="switch":type==="olt")&&(isAdmin||hasPermission(session,type==="olt"?"network.olt.manage":"network.switch.manage")))};
+  // Read-only ICMP evidence. Never infer Online from the inventory status or a historical ping.
+  // A missing migration or unconfigured device is explicitly shown as Not configured.
+  const inventoryDevices=(result.results||[]).filter(d=>allowedTypes.includes(d.device_type) && (params.module==="switches"?d.device_type==="switch":d.device_type==="olt"));
+  if(params.module==="switches"&&inventoryDevices.length){
+   try{
+    const ids=inventoryDevices.map(d=>d.id);
+    const placeholders=ids.map(()=>"?").join(",");
+    const monitoring=await db.prepare(`SELECT t.device_id,t.target_address,r.name AS router_name,
+       s.status,s.latency_ms,s.packet_loss,s.received_at
+       FROM network_device_icmp_targets t
+       JOIN network_ingest_routers r ON r.id=t.router_id
+       LEFT JOIN network_device_icmp_samples s ON s.id=(
+        SELECT x.id FROM network_device_icmp_samples x WHERE x.target_id=t.id
+        ORDER BY x.received_at DESC,x.id DESC LIMIT 1)
+       WHERE t.enabled=1 AND t.device_id IN (${placeholders})`).bind(...ids).all<any>();
+    const byId=new Map((monitoring.results||[]).map((m:any)=>[Number(m.device_id),m]));
+    for(const device of inventoryDevices){
+     const m:any=byId.get(device.id);
+     if(!m)continue;
+     device.icmp_target=m.target_address;
+     device.icmp_router=m.router_name;
+     device.icmp_last_seen=m.received_at||null;
+     device.icmp_latency_ms=m.latency_ms;
+     device.icmp_packet_loss=m.packet_loss;
+     const received=m.received_at?Date.parse(String(m.received_at).replace(" ","T")+"Z"):NaN;
+     const fresh=Number.isFinite(received)&&received<=Date.now()+30000&&Date.now()-received<=120000;
+     device.icmp_status=!m.received_at?"Awaiting data":!fresh?"Stale":m.status==="online"?"Online":m.status==="offline"?"Offline":"Unknown";
+    }
+   }catch(error){console.error("Switch ICMP monitoring unavailable",error);}
+  }
+  return {devices:inventoryDevices,branches:branches.results||[],pops:pops.results||[],allowedTypes,manageTypes:["olt","switch"].filter(type=>(params.module==="switches"?type==="switch":type==="olt")&&(isAdmin||hasPermission(session,type==="olt"?"network.olt.manage":"network.switch.manage")))};
  }
  return {routers:[] as RouterRow[]};
 }
@@ -316,7 +346,7 @@ function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes,
  <label style={{display:"grid",gap:5,fontSize:12}}>Notes<input name="notes" defaultValue={editing?.notes??""} maxLength={500} style={input}/></label>
  <div style={{display:"flex",alignItems:"end",gap:10}}><button disabled={pending} style={{height:40,padding:"0 18px",border:0,borderRadius:8,background:"#1e415c",color:"#fff",fontWeight:700}}>{pending?"Saving…":editing?"Save Changes":"Save Device"}</button>{editing&&<button type="button" onClick={()=>{setEditing(null);setBranchSelection("");}} style={{height:40,padding:"0 12px"}}>Cancel Edit</button>}<span style={{fontSize:12,color:"#64748b"}}>{message}</span></div>
  </form>}{manageTypes.length===0&&<p style={{padding:18,color:"#64748b"}}>You have read-only access to the device categories assigned to your Branch/POP scope.</p>}</section>
- <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>Registered Devices ({rows.length})</h2><div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Type","Device","Vendor / Model","Management","Branch / POP","Monitoring","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{x}</th>)}</tr></thead><tbody>{rows.map(d=><tr key={d.id}><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.device_type.toUpperCase()}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><b>{d.name}</b><div style={{fontSize:11,color:"#64748b"}}>{d.serial_number||"No serial"}</div></td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{[d.vendor,d.model].filter(Boolean).join(" / ")||"—"}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.management_host||"—"}{d.management_port?":"+d.management_port:""}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.branch_name||"Main / Unassigned"}{d.pop_name?" · "+d.pop_name:""}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><strong style={{color:"#64748b"}}>Not configured</strong><div style={{fontSize:11,color:"#64748b"}}>Live connector required</div></td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{manageTypes.includes(d.device_type)?<><button type="button" disabled={pending} onClick={()=>{setEditing(d);setBranchSelection(d.branch_id?String(d.branch_id):"");window.scrollTo({top:0,behavior:"smooth"});}} style={{border:0,borderRadius:6,padding:"7px 10px",background:"#1e415c",color:"#fff",marginRight:6}}>Edit</button><button disabled={pending} onClick={()=>remove(d.id)} style={{border:0,borderRadius:6,padding:"7px 10px",background:"#b42318",color:"#fff"}}>Remove</button></>:<span style={{color:"#64748b"}}>View only</span>}</td></tr>)}{!rows.length&&<tr><td colSpan={7} style={{padding:16,color:"#64748b"}}>No {deviceType==="switch"?"Switch":"OLT"} registered yet.</td></tr>}</tbody></table></div></section></main>;
+ <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>Registered Devices ({rows.length})</h2><div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Type","Device","Vendor / Model","Management","Branch / POP","Monitoring","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{x}</th>)}</tr></thead><tbody>{rows.map(d=><tr key={d.id}><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.device_type.toUpperCase()}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><b>{d.name}</b><div style={{fontSize:11,color:"#64748b"}}>{d.serial_number||"No serial"}</div></td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{[d.vendor,d.model].filter(Boolean).join(" / ")||"—"}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.management_host||"—"}{d.management_port?":"+d.management_port:""}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.branch_name||"Main / Unassigned"}{d.pop_name?" · "+d.pop_name:""}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><strong style={{color:d.icmp_status==="Online"?"#16803c":d.icmp_status==="Offline"?"#b42318":"#64748b"}}>{d.icmp_status||"Not configured"}</strong><div style={{fontSize:11,color:"#64748b"}}>{d.icmp_target?`Ping ${d.icmp_target} · ${d.icmp_router||"Router"}`:"Live ICMP target not configured"}</div>{d.icmp_last_seen&&<div style={{fontSize:11,color:"#64748b"}}>Last received: {d.icmp_last_seen} UTC{d.icmp_latency_ms!=null?` · ${d.icmp_latency_ms} ms`:""}{d.icmp_packet_loss!=null?` · Loss ${d.icmp_packet_loss}%`:""}</div>}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{manageTypes.includes(d.device_type)?<><button type="button" disabled={pending} onClick={()=>{setEditing(d);setBranchSelection(d.branch_id?String(d.branch_id):"");window.scrollTo({top:0,behavior:"smooth"});}} style={{border:0,borderRadius:6,padding:"7px 10px",background:"#1e415c",color:"#fff",marginRight:6}}>Edit</button><button disabled={pending} onClick={()=>remove(d.id)} style={{border:0,borderRadius:6,padding:"7px 10px",background:"#b42318",color:"#fff"}}>Remove</button></>:<span style={{color:"#64748b"}}>View only</span>}</td></tr>)}{!rows.length&&<tr><td colSpan={7} style={{padding:16,color:"#64748b"}}>No {deviceType==="switch"?"Switch":"OLT"} registered yet.</td></tr>}</tbody></table></div></section></main>;
 }
 
 export default function ModulePlaceholder() {
