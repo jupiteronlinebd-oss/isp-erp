@@ -500,10 +500,14 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     const pingErrors:string[]=[];
     const customTarget=/^custom_[0-9a-f]{24}$/.test(target)?await env.DB.prepare("SELECT name,address FROM network_ping_targets WHERE target_key=? AND is_enabled=1").bind(target).first<{name:string;address:string}>():null;
     if(!labels[target]&&!customTarget)pingErrors.push("target_key");
-    const sourceIp=typeof body?.source_ip==="string"?body.source_ip.trim():null;
-    const destinationIp=typeof body?.destination_ip==="string"?body.destination_ip.trim():null;
-    const wanInterface=typeof body?.wan_interface==="string"?body.wan_interface.trim():null;
-    const gatewayIp=typeof body?.gateway_ip==="string"?body.gateway_ip.trim():null;
+    // Optional metadata must never invalidate an otherwise valid ICMP sample.
+    // If RouterOS cannot discover its WAN source or gateway, keep the ping and
+    // store unknown metadata as NULL instead of rejecting empty strings (400).
+    const pingMeta=(value:unknown)=>typeof value==="string"?(value.trim()||null):null;
+    const sourceIp=pingMeta(body?.source_ip);
+    const destinationIp=pingMeta(body?.destination_ip);
+    const wanInterface=pingMeta(body?.wan_interface);
+    const gatewayIp=pingMeta(body?.gateway_ip);
     for(const [field,value] of [["source_ip",sourceIp],["destination_ip",destinationIp],["wan_interface",wanInterface],["gateway_ip",gatewayIp]] as const){
       if(value!==null&&(value.length>100||!(/^[A-Za-z0-9_.:%/+-]+$/.test(value))))pingErrors.push(field);
     }
