@@ -82,6 +82,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/modules/hrm-my-attendance", label: "My Mobile Attendance" },
       { to: "/modules/hrm-my-payslips", label: "My Payslips" },
       { to: "/modules/hrm-payroll-payments", label: "Salary Payment Ledger" },
+      { to: "/modules/hrm-final-settlements", label: "Final Settlement" },
       { to: "/modules/leave", label: "Leave Management" },
       { to: "/modules/hrm-attendance-report", label: "Attendance Report" },
       { to: "/modules/hrm-staff", label: "Staff Directory" },
@@ -277,6 +278,7 @@ export default function App() {
                       if(child.to==="/modules/hrm-my-attendance")return can("hrm.attendance.self");
                       if(child.to==="/modules/hrm-my-payslips")return can("hrm.payroll.payslip.self");
                       if(child.to==="/modules/hrm-payroll-payments")return can("hrm.payroll.payment.view");
+                      if(child.to==="/modules/hrm-final-settlements")return can("hrm.settlement.view");
                       if(child.to==="/modules/leave")return can("hrm.leave.self")||can("hrm.leave.manage");
                       if(child.to==="/modules/hrm-attendance-report")return can("hrm.attendance.report");
                       if(child.to==="/modules/hrm-staff")return can("hrm.staff.view")||can("hrm.staff.manage");
