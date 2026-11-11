@@ -46,19 +46,53 @@ async function measuredInterfaces(db:D1Database,type:DeviceType,id:number):Promi
  }
  return [];
 }
-async function samples(db:D1Database,type:DeviceType,id:number,port:string,range:string){
- const period=range==="hour"?"-1 hours":range==="six"?"-6 hours":"-24 hours";
- if(type==="mikrotik"){
-  const result=await db.prepare("SELECT id,rx_bps,tx_bps,source_timestamp,received_at FROM network_traffic_samples WHERE router_id=? AND interface_name=? AND julianday(source_timestamp)>=julianday('now',?) ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 3000").bind(id,port,period).all();
-  return result.results.reverse();
- }
- if(type==="olt"){
-  const result=await db.prepare("SELECT id,rx_bps,tx_bps,source_timestamp,received_at FROM olt_connector_samples WHERE device_id=? AND item_key=? AND sample_type IN ('pon','interface') AND rx_bps IS NOT NULL AND tx_bps IS NOT NULL AND julianday(source_timestamp)>=julianday('now',?) ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 3000").bind(id,port,period).all();
-  return result.results.reverse();
- }
- // No switch throughput collector exists in this ERP. Never fabricate RX/TX.
- return [];
+type GraphRange="hour"|"six"|"day"|"week"|"month"|"quarter"|"half"|"year"|"custom";
+const lookback:Record<Exclude<GraphRange,"custom">,string>={
+ hour:"-1 hours",six:"-6 hours",day:"-24 hours",week:"-7 days",
+ month:"-30 days",quarter:"-90 days",half:"-180 days",year:"-365 days"
+};
+const validCalendarDate=(s:string)=>/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
+type GraphWindow={range:GraphRange;from?:string;to?:string;group:"raw"|"hourly_avg"|"daily_avg"};
+function readWindow(url:URL):GraphWindow|null{
+ const range=(url.searchParams.get("range")||"day") as GraphRange;
+ if(range!=="custom"&&!(range in lookback))return null;
+ if(range!=="custom")return {range,group:["hour","six","day"].includes(range)?"raw":range==="week"?"hourly_avg":"daily_avg"};
+ const from=url.searchParams.get("from")||"",to=url.searchParams.get("to")||"";
+ if(!validCalendarDate(from)||!validCalendarDate(to))return null;
+ const days=(Date.parse(to)-Date.parse(from))/86400000;
+ if(days<0||days>365)return null;
+ return {range,from,to,group:days<=7?"hourly_avg":"daily_avg"};
 }
+async function samples(db:D1Database,type:DeviceType,id:number,port:string,window:GraphWindow){
+ if(type==="switch")return [];
+ const isMikrotik=type==="mikrotik";
+ const table=isMikrotik?"network_traffic_samples":"olt_connector_samples";
+ const selector=isMikrotik?"router_id":"device_id",interfaceCol=isMikrotik?"interface_name":"item_key";
+ const typeFilter=isMikrotik?"":" AND sample_type IN ('interface','pon') AND rx_bps IS NOT NULL AND tx_bps IS NOT NULL";
+ const isCustom=window.range==="custom";
+ const timeFilter=isCustom
+  ?" AND julianday(source_timestamp)>=julianday(?,'-6 hours') AND julianday(source_timestamp)<julianday(?,'+1 day','-6 hours')"
+  :" AND julianday(source_timestamp)>=julianday('now',?)";
+ const params:unknown[]=isCustom?[id,port,window.from,window.to]:[id,port,lookback[window.range as Exclude<GraphRange,"custom">]];
+ const where=selector+"=? AND "+interfaceCol+"=?"+typeFilter+timeFilter;
+ if(window.group==="raw"){
+  const query="SELECT id,rx_bps,tx_bps,source_timestamp,received_at,1 AS sample_count,rx_bps AS peak_rx_bps,tx_bps AS peak_tx_bps FROM "+table+
+   " WHERE "+where+" ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 3000";
+  const result=await db.prepare(query).bind(...params).all();
+  return result.results.reverse();
+ }
+ // Older trends use server-side hourly/daily averages and maxima; no synthetic samples.
+ // At most 366 buckets reach the mobile browser, regardless of number of recorded samples.
+ const bucket=window.group==="hourly_avg"?"%Y-%m-%dT%H:00:00":"%Y-%m-%d";
+ const query="SELECT MIN(id) AS id,AVG(rx_bps) AS rx_bps,AVG(tx_bps) AS tx_bps,"+
+  "MAX(rx_bps) AS peak_rx_bps,MAX(tx_bps) AS peak_tx_bps,COUNT(*) AS sample_count,"+
+  "MIN(source_timestamp) AS source_timestamp,MAX(received_at) AS received_at,"+
+  "strftime('"+bucket+"',source_timestamp) AS bucket FROM "+table+
+  " WHERE "+where+" GROUP BY bucket ORDER BY bucket ASC LIMIT 500";
+ const result=await db.prepare(query).bind(...params).all();
+ return result.results;
+}
+
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;
  const s=await getStaffSession(env,request);
@@ -84,15 +118,16 @@ export async function loader({context,request}:LoaderFunctionArgs){
  });
  const port=url.searchParams.get("interface")||"";
  if(port.length>128)return respond({success:false,error:"Invalid interface"},400);
- const range=url.searchParams.get("range")||"hour";
- if(!["hour","six","day"].includes(range))return respond({success:false,error:"Invalid time range"},400);
+ const graphWindow=readWindow(url);
+ if(!graphWindow)return respond({success:false,error:"Select a valid 1h–1y range or a custom Bangladesh-date range of 366 days or less"},400);
+ const range=graphWindow.range;
  // Saved favorites are user-owned and must not leak now-inaccessible devices.
  const [folderRows,favoriteRows]=await Promise.all([
   env.DB.prepare("SELECT id,device_type,name FROM network_graph_folders WHERE staff_id=? AND device_type=? ORDER BY name,id").bind(s.staffId,type).all(),
   env.DB.prepare("SELECT id,folder_id,device_type,device_id,interface_name FROM network_graph_favorites WHERE staff_id=? AND device_type=? ORDER BY id").bind(s.staffId,type).all()
  ]);
  const visibleIds=new Set(allDevices.map(d=>Number(d.id)));
- const data=deviceId!==null&&port?await samples(env.DB,type,deviceId,port,range):[];
+ const data=deviceId!==null&&port?await samples(env.DB,type,deviceId,port,graphWindow):[];
  const canExport=isAdmin(s)||hasPermission(s,"network.graphs.export");
  const canManageFolders=isAdmin(s)||hasPermission(s,"network.graphs.folders.manage");
  const canConfigure=isAdmin(s)||hasPermission(s,"network.graphs.configure");
@@ -101,12 +136,12 @@ export async function loader({context,request}:LoaderFunctionArgs){
   if(!canExport)return respond({success:false,error:"Graph export permission required"},403);
   if(!deviceId||!port)return respond({success:false,error:"Select a device and interface"},400);
   if(!data.length)return respond({success:false,error:"No measured interface samples"},404);
-  const csv=[["Device type","Device","Interface","RX bps","TX bps","Sampled at (UTC)","Received at (UTC)"].map(csvCell).join(","),
-   ...data.map((row:any)=>[type,allDevices.find(d=>Number(d.id)===deviceId)?.name||"",port,row.rx_bps,row.tx_bps,row.source_timestamp,row.received_at].map(csvCell).join(","))].join("\r\n");
-  await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(s.staffId,"network.graphs.export","network",type,String(deviceId),JSON.stringify({interface:port,range,rows:data.length})).run();
+  const csv=[["Device type","Device","Interface","Series","Avg/Instant RX bps","Avg/Instant TX bps","Sample Count","Observed Peak RX bps","Observed Peak TX bps","Period First Sample (UTC)","Received (UTC)"].map(csvCell).join(","),
+   ...data.map((row:any)=>[type,allDevices.find(d=>Number(d.id)===deviceId)?.name||"",port,graphWindow.group,row.rx_bps,row.tx_bps,row.sample_count,row.peak_rx_bps,row.peak_tx_bps,row.source_timestamp,row.received_at].map(csvCell).join(","))].join("\r\n");
+  await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(s.staffId,"network.graphs.export","network",type,String(deviceId),JSON.stringify({interface:port,range,from:graphWindow.from,to:graphWindow.to,aggregation:graphWindow.group,rows:data.length})).run();
   return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-network-graph.csv"',"Cache-Control":"private, no-store"}});
  }
- return respond({success:true,type,allowed,selectedDeviceId:deviceId,selectedInterface:port,devices:allDevices,interfaces:ports,measuredInterfaces:measured,configuredGraphs:configured,samples:data,canExport,canManageFolders,canConfigure,canShare,
+ return respond({success:true,type,allowed,selectedDeviceId:deviceId,selectedInterface:port,devices:allDevices,interfaces:ports,measuredInterfaces:measured,configuredGraphs:configured,samples:data,seriesMode:graphWindow.group,from:graphWindow.from,to:graphWindow.to,canExport,canManageFolders,canConfigure,canShare,
   folders:folderRows.results||[],favorites:(favoriteRows.results||[]).filter((row:any)=>visibleIds.has(Number(row.device_id))),
   collector:type==="switch"?"not_connected":type==="olt"?"requires_verified_olt_samples":"recorded_telemetry",
   note:type==="switch"?"Switch throughput collection is not connected. Showing no invented graph.":type==="olt"?"OLT graphs require real interface/PON RX/TX samples.":"Individual interfaces show a graph only if traffic samples were actually collected."});
