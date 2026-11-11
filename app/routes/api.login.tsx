@@ -9,7 +9,7 @@ export async function action({request,context}:ActionFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid request body"},{status:400});}
  const email=typeof body?.email==="string"?body.email.trim().toLowerCase().slice(0,254):"",password=typeof body?.password==="string"?body.password:"",rememberMe=body?.rememberMe===true;
  const lat=Number(body?.latitude),lon=Number(body?.longitude),accuracy=Number(body?.accuracy);
- if(!email||!password||password.length>256)return Response.json({success:false,error:"Email and password are required"},{status:400});
+ if(!email||!password||password.length>256)return Response.json({success:false,error:"Login identifier and password are required"},{status:400});
  if(!Number.isFinite(lat)||lat < -90||lat>90||!Number.isFinite(lon)||lon < -180||lon>180||!Number.isFinite(accuracy)||accuracy<=0||accuracy>10000)return Response.json({success:false,error:"Location permission and a valid location fix are required to sign in."},{status:400,headers:{"Cache-Control":"no-store"}});
  const ip=request.headers.get("CF-Connecting-IP")||"unknown",ua=(request.headers.get("User-Agent")||"").slice(0,512);
  const [emailIpDigest,ipDigest]=await Promise.all([digestHex(ip+"|"+email),digestHex(ip)]);
@@ -21,7 +21,11 @@ export async function action({request,context}:ActionFunctionArgs){
  const valid=!!staff&&await verifyPassword(password,staff.password_hash,staff.password_salt,staff.iterations);
  // A customer code may never silently resolve to a staff identity, even if both exist.
  const customerCodeMatch=await env.DB.prepare("SELECT c.id FROM customers c JOIN customer_portal_auth a ON a.customer_id=c.id WHERE upper(c.client_code)=upper(?) AND c.status='active' AND a.is_enabled=1 LIMIT 1").bind(email).first<{id:number}>();
- if(staff&&customerCodeMatch)return Response.json({success:false,error:"This identifier conflicts with another account. Contact an administrator."},{status:409,headers:{"Cache-Control":"no-store"}});
+ if(staff&&customerCodeMatch){
+  // Collisions are denied, but still count toward both rate limits to prevent unlimited probing.
+  await Promise.all([env.CACHE.put(throttleKey,String(attempts+1),{expirationTtl:LOGIN_WINDOW_SECONDS}),env.CACHE.put(ipThrottleKey,String(ipAttempts+1),{expirationTtl:LOGIN_WINDOW_SECONDS})]);
+  return Response.json({success:false,error:"This login identifier cannot be used. Contact an administrator."},{status:409,headers:{"Cache-Control":"no-store"}});
+ }
  if(!staff&&customerCodeMatch){
   const customerId=await verifyClientCredentials(env,email,password);
   if(customerId){
