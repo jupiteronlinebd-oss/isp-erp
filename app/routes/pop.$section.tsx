@@ -64,7 +64,10 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
  if(section==="settlement") rows=(await db.prepare("SELECT s.*,p.name AS pop_name FROM pgw_settlements s JOIN pops p ON p.id=s.pop_id ORDER BY s.settlement_date DESC,s.id DESC LIMIT 200").all()).results as any[];
  if(section==="notice") rows=(await db.prepare("SELECT n.*,p.name AS pop_name FROM pop_notices n JOIN pops p ON p.id=n.pop_id ORDER BY n.created_at DESC LIMIT 200").all()).results as any[];
  const allowedIds=isPopAdmin(actor)?null:await scopedPopIds(db,actor.staffId);
- const requestedPop=Number(new URL(request.url).searchParams.get("pop_id")||0);
+ const popParam=new URL(request.url).searchParams.get("pop_id");
+ const requestedPop=popParam===null?0:Number(popParam);
+ if(popParam!==null&&(!/^[1-9]\d*$/.test(popParam)||!Number.isSafeInteger(requestedPop))) throw new Response("Invalid POP identifier",{status:400});
+ if(requestedPop>0&&allowedIds&&!allowedIds.has(requestedPop)) throw new Response("POP is outside assigned scope",{status:403});
  const scopedPops=allowedIds?(pops.results as any[]).filter(p=>allowedIds.has(Number(p.id))):(pops.results as any[]);
  const visiblePops=requestedPop>0?scopedPops.filter(p=>Number(p.id)===requestedPop):scopedPops;
  const visibleRows=rows.filter(r=>(!allowedIds||allowedIds.has(Number(r.pop_id)))&&(!requestedPop||Number(r.pop_id)===requestedPop));
