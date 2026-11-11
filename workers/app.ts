@@ -836,7 +836,7 @@ async function handleNetworkDevices(request:Request,env:Env,session:StaffSession
  if(branchId&&!await db.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branchId).first())return Response.json({success:false,error:"Select an active branch."},{status:400});
  if(popId&&!await db.prepare("SELECT id FROM pops WHERE id=? AND branch_id=?").bind(popId,branchId).first())return Response.json({success:false,error:"Selected POP must belong to the selected branch."},{status:400});
  if(id)await db.prepare("UPDATE network_devices SET device_type=?,name=?,vendor=?,model=?,management_host=?,management_port=?,branch_id=?,pop_id=?,serial_number=?,notes=?,updated_at=datetime('now') WHERE id=?").bind(type,name,vendor||null,model||null,host||null,port,branchId,popId,serial||null,notes||null,id).run();
- else await db.prepare("INSERT INTO network_devices(device_type,name,vendor,model,management_host,management_port,branch_id,pop_id,serial_number,notes) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(type,name,vendor||null,model||null,host||null,port,branchId,popId,serial||null,notes||null).run();
+ else await db.prepare("INSERT INTO network_devices(type,device_type,name,brand,vendor,model,ip_address,management_host,management_port,branch_id,pop_id,serial_number,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(type,type,name,vendor||null,vendor||null,model||null,host||null,host||null,port,branchId,popId,serial||null,notes||null).run();
  return Response.json({success:true,message:"Device inventory saved. Live polling requires a vendor-specific connector."});
 }
 const requestHandler = createRequestHandler(
