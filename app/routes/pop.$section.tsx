@@ -22,7 +22,8 @@ async function requirePopAccess(env: AuthEnv, request: Request, section: string,
 }
 
 function isPopAdmin(actor: {role:string;permissions:string[]}):boolean {
- return actor.role === "admin" || actor.role === "super_admin" || hasPermission(actor as any,"branches.manage");
+ // Branch management permission never grants global POP access.
+ return actor.role === "admin" || actor.role === "super_admin";
 }
 async function scopedPopIds(db:D1Database,staffId:number):Promise<Set<number>> {
  const {results}=await db.prepare("SELECT DISTINCT p.id FROM pops p JOIN staff_branch_scopes s ON s.branch_id=p.branch_id AND (s.pop_id IS NULL OR s.pop_id=p.id) JOIN branches b ON b.id=p.branch_id WHERE s.staff_id=? AND b.status='active'").bind(staffId).all<{id:number}>();
