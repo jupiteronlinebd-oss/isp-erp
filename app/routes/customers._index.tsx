@@ -1,4 +1,3 @@
-import { CustomerStatusToggle } from "../components/customer-status-toggle";
 import { useUiLanguage } from "../lib/use-ui-language";
 
 import { useState } from "react";
@@ -589,8 +588,6 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                 <th>{t("Server")}</th>
                 <th>{t("M.Status / Last Seen")}</th>
                 <th>{t("B.Status")}</th>
-                <th>{t("Customer Status")}</th>
-                <th>{t("Billing / On-Off")}</th>
                 <th>{t("Action")}</th>
               </tr>
             </thead>
@@ -626,8 +623,6 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                     <td>{customer.server_name || "—"}</td>
                     <td><span className={"customer-status "+(customer.connection_status==="online"?"active":"")}>{customer.connection_status || "unknown"}</span><div className="customer-muted">Last seen: {customer.last_online_at || "—"}</div><div className="customer-muted">Checked: {customer.last_checked_at || "never"}</div></td>
                     <td><span className="customer-status">{customer.billing_status || "pending"}</span></td>
-                    <td><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{customer.status || "Unknown"}</span> <CustomerStatusToggle id={Number(customer.id)} status={customer.status} allowed={canBulk}/></td>
-                    <td><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code || customer.username || customer.name || "")}`} style={{fontWeight:800,color:"#173d9c"}}>Billing / On-Off</Link></td>
                     <td><details><summary style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:130}}><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to={`/customers/${customer.id}/edit`}>{t("Edit")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoice Management")}</Link></div></details></td>
                   </tr>
                 ))
