@@ -31,3 +31,18 @@ CREATE TABLE IF NOT EXISTS customer_connection_control_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_customer_connection_audit_customer
  ON customer_connection_control_audit(customer_id,created_at);
+
+-- Write the actor/version/history atomically with successful desired-state mutations.
+CREATE TRIGGER IF NOT EXISTS trg_customer_connection_request_insert
+ AFTER INSERT ON customer_connection_control
+ BEGIN
+ INSERT INTO customer_connection_control_audit(customer_id,version,actor_staff_id,previous_desired_state,desired_state,action)
+ VALUES(NEW.customer_id,NEW.version,NEW.requested_by_staff_id,NULL,NEW.desired_state,'requested');
+ END;
+CREATE TRIGGER IF NOT EXISTS trg_customer_connection_request_update
+ AFTER UPDATE OF version ON customer_connection_control
+ WHEN NEW.version>OLD.version
+ BEGIN
+ INSERT INTO customer_connection_control_audit(customer_id,version,actor_staff_id,previous_desired_state,desired_state,action)
+ VALUES(NEW.customer_id,NEW.version,NEW.requested_by_staff_id,OLD.desired_state,NEW.desired_state,'requested');
+ END;
