@@ -1,4 +1,5 @@
 import {useEffect,useMemo,useState} from "react";
+import LegacyEmployeeImport from "../components/LegacyEmployeeImport";
 type Staff={id:number;name:string;email:string;phone:string|null;role:string;department:string|null;salary:number|null;hire_date:string|null;is_active:number;branches:string;employment_status:string};
 type Data={success:boolean;staff:Staff[];canManage:boolean;canSalaryManage:boolean;canSalaryView:boolean;canLifecycleView:boolean;canLifecycleManage:boolean;canRejoin:boolean;ownStaffId:number};
 type Lifecycle={success:boolean;staff:{id:number;name:string;current_status:string;original_hire_date:string|null};canManage:boolean;canRejoin:boolean;canChangeSalary:boolean;events:{id:number;action:string;effective_date:string;reason:string;previous_status:string;new_status:string;created_at:string}[];periods:{id:number;start_date:string;end_date:string|null;end_type:string|null;exit_reason:string|null}[]};
