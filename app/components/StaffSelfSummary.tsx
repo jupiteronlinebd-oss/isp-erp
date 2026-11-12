@@ -1,6 +1,7 @@
 import {useEffect,useState} from "react";
+import StaffDocumentsPanel from "./StaffDocumentsPanel";
 type SelfDay={date:string;status:string;check_in:string|null;check_out:string|null;work_hours:number;overtime_hours:number;break_minutes:number};
-type Overview={success:boolean;error?:string;month:string;staff_name:string;
+type Overview={success:boolean;error?:string;month:string;staff_id:number;staff_name:string;can_view_documents:boolean;
  summary:{present_days:number;absent_days:number;needs_roster_days:number;weekly_off_days:number|null;leave_days:number;work_hours:number;break_minutes:number;scheduled_working_days:number|null};
  can_view_weekly_off:boolean;can_view_salary:boolean;scheduled_weekly_off_dates:string[];days:SelfDay[];
  salary:{id:number;month:string;net_salary:number;status:string;paid_date:string|null}|null};
@@ -44,6 +45,6 @@ export default function StaffSelfSummary({month}:{month:string}){
      <td style={{padding:9}}>{stamp(d.check_out)}</td><td style={{padding:9}}>{d.work_hours.toFixed(2)}</td><td style={{padding:9}}>{d.break_minutes}</td>
     </tr>)}{!data.days.length?<tr><td colSpan={6} style={{padding:12,color:"#64748b"}}>No completed attendance records for this month.</td></tr>:null}</tbody>
    </table>
-  </div></>:null}
+  </div>{data.can_view_documents?<StaffDocumentsPanel staffId={data.staff_id} staffName={data.staff_name}/>:null}</>:null}
  </section>;
 }

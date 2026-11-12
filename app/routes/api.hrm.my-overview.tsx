@@ -38,7 +38,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   work_hours:Number(days.get(date)?.work_hours||0),overtime_hours:Number(days.get(date)?.overtime_hours||0),
   break_minutes:Number(days.get(date)?.break_minutes||0)
  })).sort((a,b)=>b.date.localeCompare(a.date));
- return json({success:true,month,staff_name:person.name,
+ return json({success:true,month,staff_id:staffId,staff_name:person.name,can_view_documents:isAdmin||hasPermission(s,"hrm.staff.documents.self.view"),
   summary:{
    recorded_days:(attendance.results||[]).length,
    present_days:(attendance.results||[]).filter(d=>["present","late","half_day"].includes(String(d.status).toLowerCase())||Boolean(d.check_in)).length,

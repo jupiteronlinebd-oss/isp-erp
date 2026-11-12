@@ -64,13 +64,21 @@ export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=
     return null;
    }
   }
-  const staff=await env.DB.prepare("SELECT id,name,email,role,is_active FROM staff WHERE id=?").bind(staffId).first<{id:number;name:string;email:string;role:string;is_active:number}>();
-  if(!staff||Number(staff.is_active)!==1){await env.CACHE.delete(key);return null;}
+  const staff=await env.DB.prepare("SELECT s.id,s.name,s.email,s.role,s.is_active,COALESCE(a.login_enabled,1) AS login_enabled,COALESCE(a.revoked_after_ms,0) AS revoked_after_ms FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id WHERE s.id=?").bind(staffId).first<{id:number;name:string;email:string;role:string;is_active:number;login_enabled:number;revoked_after_ms:number}>();
+  if(!staff||Number(staff.is_active)!==1||Number(staff.login_enabled)!==1||
+   !Number.isFinite(Number(parsed.createdAt))||Number(parsed.createdAt)<=Number(staff.revoked_after_ms)){
+   await env.CACHE.delete(key);return null;
+  }
   // Only the explicit activity heartbeat extends the idle TTL; background API traffic does not.
   if(touchActivity)await env.CACHE.put(key,JSON.stringify({...parsed,staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:SESSION_TTL_SECONDS});
   if(staff.role==="admin"||staff.role==="super_admin")return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:["*"]};
-  const {results}=await env.DB.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>();
-  return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:results.map(x=>x.permission_key)};
+  const [assigned,overrides]=await Promise.all([
+   env.DB.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>(),
+   env.DB.prepare("SELECT p.permission_key,o.allowed FROM hrm_staff_permission_overrides o JOIN permissions p ON p.id=o.permission_id WHERE o.staff_id=?").bind(staffId).all<{permission_key:string;allowed:number}>()
+  ]);
+  const effective=new Set((assigned.results||[]).map(p=>p.permission_key));
+  for(const rule of overrides.results||[]){if(Number(rule.allowed)===1)effective.add(rule.permission_key);else effective.delete(rule.permission_key);}
+  return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:[...effective]};
  }catch{return null;}
 }
 export async function getAdminSession(env:AuthEnv,request:Request):Promise<AdminSession|null>{return getStaffSession(env,request);}
