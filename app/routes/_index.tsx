@@ -361,7 +361,7 @@ export default function DashboardPage() {
 
     `}</style>
     <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
-    <section className="jbd-hero" aria-label="JupiterBD dashboard attendance cards" style={{padding:12}}>
+    <section aria-label="JupiterBD dashboard attendance cards" style={{padding:0,margin:0,background:"transparent",border:"none",boxShadow:"none",borderRadius:0}}>
       <div className="jbd-hero-brand">
         <div style={{width:"100%"}}><DashboardAttendanceCards/></div>
       </div>
