@@ -74,7 +74,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  const desired:State|null=control?.desired_state??null;
  const displayed:State|null=desired??(loaded?observed:null);
  // When live status is Unknown/offline, the original switch still accepts an Internet ON request.
- const switchable=Boolean(allowed&&!busy);
+ const switchable=Boolean(allowed&&!busy&&loaded);
  const stateDescription=control?.sync_state==="pending"
    ?`Requested ${desired?.toUpperCase()} · Pending Sync`
    :control?.sync_state==="failed"
@@ -89,7 +89,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    style={{minWidth:68,height:30,border:0,borderRadius:18,padding:"4px 12px",
     background:displayed==="on"?"#16a34a":displayed==="off"?"#dc2626":"#64748b",
     color:"#fff",fontSize:13,fontWeight:800,cursor:switchable?"pointer":"default"}}>
-   {displayed==="on"?"ON":"OFF"}
+   {!loaded?"…":displayed==="on"?"ON":"OFF"}
   </button>
   {busy&&<small aria-live="polite" style={{fontSize:11,color:"#92400e"}}>Saving…</small>}
   {!busy&&stateDescription&&<small aria-live="polite" style={{fontSize:11,color:control?.sync_state==="synced"?"#166534":"#92400e"}}>{stateDescription}{loaded&&!mapped?" · Router mapping needed":loaded&&!unique?" · PPPoE ID needed":""}</small>}
