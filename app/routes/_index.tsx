@@ -350,7 +350,7 @@ export default function DashboardPage() {
       .jbd-kpi:nth-child(2) .jbd-kpi-icon{background:linear-gradient(145deg,#37c98b,#087f56)}
       .jbd-kpi:nth-child(3) .jbd-kpi-icon{background:linear-gradient(145deg,#ff7373,#d63a4c)}
       .jbd-kpi:nth-child(4) .jbd-kpi-icon{background:linear-gradient(145deg,#a15aee,#6722af)}
-      .jbd-panel{background:#fff}
+      .jbd-panel{background:#fff}\n      .jbd-hero:has(.jbd-panel){min-height:0}\n      .jbd-hero:has(.jbd-panel) .jbd-hero-brand{width:100%;display:block}\n      .jbd-hero:has(.jbd-panel) .jbd-panel{margin:0!important;position:relative;z-index:1}
       @media(max-width:560px){.jbd-hero{min-height:90px}.jbd-kpi-label{font-size:12px}.jbd-kpi-value{font-size:21px}.jbd-kpi-note{font-size:10px}}
       /* Reference-inspired palette and spacing; preserve existing ERP shell/navigation. */
       @media(max-width:850px){
@@ -361,9 +361,9 @@ export default function DashboardPage() {
 
     `}</style>
     <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
-    <section className="jbd-hero" aria-label="JupiterBD dashboard banner">
+    <section className="jbd-hero" aria-label="JupiterBD dashboard attendance cards" style={{padding:12}}>
       <div className="jbd-hero-brand">
-        <div><h1>{tr("Dashboard")}</h1><p>JupiterBD ISP Management System</p></div>
+        <div style={{width:"100%"}}><DashboardAttendanceCards/></div>
       </div>
     </section>
     <section className="jbd-kpis">
@@ -438,7 +438,6 @@ export default function DashboardPage() {
         {recentTickets.length?recentTickets.map((ticket:any,i:number)=><div className="jbd-activity" key={ticket.id||i}><span className="jbd-activity-icon">{i===0?"＋":"◉"}</span><span className="jbd-activity-main"><span className="jbd-activity-title">{ticket.subject||ticket.title||tr("Support ticket")}</span><span className="jbd-activity-sub">{ticket.customer_name||ticket.customerName||""} · {tr(String(ticket.status||""))}</span></span></div>):<div className="jbd-empty">{tr("No recent activity records.")}</div>}
       </section>}
     </div>
-    <DashboardAttendanceCards/>
     <nav className="jbd-bottom-nav" aria-label="Mobile navigation">
       <Link className="active" to="/"><span>⌂</span><span>{tr("Dashboard")}</span></Link>
       <Link to="/customers"><span>♙</span><span>{tr("Customers")}</span></Link>
