@@ -35,6 +35,8 @@ jobs:
         run: npm run test:hrm-weekly-off
       - name: Verify geo-login policy, 60s session location schema and migration
         run: npm run test:hrm-login-geofence
+      - name: Verify scoped staff activity archive and ERP route audit
+        run: npm run test:hrm-staff-audit
       - name: Build application
         run: npm run build
 
