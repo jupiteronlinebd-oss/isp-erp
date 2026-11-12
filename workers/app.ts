@@ -878,7 +878,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/hrm/staff" || path === "/modules/hrm-staff") return "hrm.view";
   if (path === "/api/hrm/staff-lifecycle") return method==="GET"||method==="HEAD" ? "hrm.staff.lifecycle.view" : "hrm.staff.lifecycle.manage"; // HRM API checks Branch/POP and salary permissions
   // Per-staff and Branch/POP controls are enforced inside HRM APIs.
-  if (path === "/api/hrm/attendance-report" || path === "/modules/hrm-attendance-report") return "hrm.attendance.report";
+  if (path === "/api/hrm/attendance-report" || path === "/api/hrm/employee-tracking" || path === "/modules/hrm-attendance-report") return "hrm.attendance.report";
   if (path === "/api/hrm/payroll-rules") return method === "GET" || method === "HEAD" ? "hrm.payroll.view" : "hrm.payroll.rules.manage";
   if (path === "/api/hrm/weekly-offs") return null; // endpoint independently enforces HR scope and manage/view RBAC
   if (path === "/modules/hrm-weekly-offs") return "hrm.weekly_off.view";
