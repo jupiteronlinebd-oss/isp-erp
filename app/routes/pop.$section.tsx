@@ -106,6 +106,10 @@ export async function action({context,params,request}:ActionFunctionArgs){
  }else if(section==="notice"){
   const title=str("title",150),message=str("message",3000),status=str("status",20);
   if(!popId||!title||!message)return Response.json({error:"Select POP and enter notice title and message."},{status:400});
+  if(!Number.isSafeInteger(popId)||popId<=0)return Response.json({error:"Invalid POP"},{status:400});
+  const unrestricted=actor.role==="admin"||actor.role==="super_admin";
+  const allowed=unrestricted?await db.prepare("SELECT id FROM pops WHERE id=?").bind(popId).first():await db.prepare("SELECT p.id FROM pops p WHERE p.id=? AND EXISTS (SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id))").bind(popId,actor.staffId).first();
+  if(!allowed)return Response.json({error:"POP not found or outside assigned branch scope"},{status:unrestricted?404:403});
   const result=await db.prepare("INSERT INTO pop_notices(pop_id,title,message,starts_at,ends_at,status) VALUES(?,?,?,?,?,?)").bind(popId,title,message,str("starts_at",30)||null,str("ends_at",30)||null,["draft","published"].includes(status)?status:"draft").run();await audit("pop.notice.create","notice",String(result.meta?.last_row_id||""),{pop_id:popId});
  }else{return Response.json({error:"This section is read-only."},{status:400});}
  return Response.redirect(new URL("/pop/"+section,request.url),303);
