@@ -13,6 +13,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const url=new URL(request.url),today=new Date(Date.now()+21600000).toISOString().slice(0,10),month=url.searchParams.get("month")||today.slice(0,7);
  if(!validMonth(month))return json({success:false,error:"Invalid month (YYYY-MM)"},400);
  const staffId=s.staffId; // NEVER accept staff_id from client; this endpoint is self-only.
+ const canViewWeeklyOff=isAdmin||hasPermission(s,"hrm.weekly_off.self");
  const [person,attendance,roster,calendarMap,salary]=await Promise.all([
   env.DB.prepare("SELECT id,name,hire_date FROM staff WHERE id=? AND is_active=1 LIMIT 1").bind(staffId).first<{id:number;name:string;hire_date:string|null}>(),
   env.DB.prepare("SELECT date,status,check_in,check_out,work_hours,overtime_hours,break_minutes FROM employee_attendance WHERE staff_id=? AND substr(date,1,7)=? ORDER BY date DESC").bind(staffId,month).all<{date:string;status:string;check_in:string|null;check_out:string|null;work_hours:number; overtime_hours:number;break_minutes:number|null}>(),
@@ -30,7 +31,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  for(const date of calendar?.unconfiguredDates||[])types.set(date,"Needs Roster");
  for(const date of calendar?.leaveDates||[])types.set(date,"Approved Leave");
  for(const date of calendar?.holidayDates||[])types.set(date,"Holiday");
- for(const date of offDates)types.set(date,"Weekly Off");
+ if(canViewWeeklyOff)for(const date of offDates)types.set(date,"Weekly Off");
  for(const row of attendance.results||[])types.set(row.date,row.status);
  const dayList=[...types.entries()].map(([date,status])=>({
   date,status,check_in:days.get(date)?.check_in||null,check_out:days.get(date)?.check_out||null,
@@ -42,12 +43,13 @@ export async function loader({request,context}:LoaderFunctionArgs){
    recorded_days:(attendance.results||[]).length,
    present_days:(attendance.results||[]).filter(d=>["present","late","half_day"].includes(String(d.status).toLowerCase())||Boolean(d.check_in)).length,
    absent_days:calendar?.absentDates.length||0,needs_roster_days:calendar?.unconfiguredDates.length||0,
-   weekly_off_days:offDates.length,leave_days:calendar?.leaveDates.length||0,
+   weekly_off_days:canViewWeeklyOff?offDates.length:null,leave_days:calendar?.leaveDates.length||0,
    work_hours:Number((attendance.results||[]).reduce((v,d)=>v+Number(d.work_hours||0),0).toFixed(2)),
    break_minutes:(attendance.results||[]).reduce((v,d)=>v+Number(d.break_minutes||0),0),
-   scheduled_working_days:monthlyWorkingDays(month,history)
+   scheduled_working_days:canViewWeeklyOff?monthlyWorkingDays(month,history):null
   },
-  scheduled_weekly_off_dates:offDates,days:dayList,
+  can_view_weekly_off:canViewWeeklyOff,
+  scheduled_weekly_off_dates:canViewWeeklyOff?offDates:[],days:dayList,
   can_view_salary:isAdmin||hasPermission(s,"hrm.payroll.payslip.self"),
   salary:salary?{id:salary.id,month:salary.month,net_salary:salary.net_salary,status:salary.status,paid_date:salary.paid_date}:null,
   note:"Self-service: strictly the signed-in staff member's own date, attendance, weekly off and published salary. No other employees or unpublished payroll drafts are accessible."});
