@@ -15,25 +15,29 @@ CREATE INDEX IF NOT EXISTS idx_hrm_staff_profile_code ON hrm_staff_profiles(empl
 CREATE TABLE IF NOT EXISTS hrm_staff_documents (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  staff_id INTEGER NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
- category TEXT NOT NULL CHECK(category IN ('photo','cv','certificate','nid','contract','education','other')),
+ document_type TEXT NOT NULL CHECK(document_type IN ('photo','cv','certificate','national_id','appointment_letter','employment_contract','training','experience','educational','identity','other')),
  title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 150),
+ notes TEXT,
  original_filename TEXT NOT NULL,
- mime_type TEXT NOT NULL,
- file_size INTEGER NOT NULL CHECK(file_size BETWEEN 1 AND 10485760),
+ content_type TEXT NOT NULL,
+ byte_size INTEGER NOT NULL CHECK(byte_size BETWEEN 1 AND 8388608),
  sha256 TEXT NOT NULL,
- private_r2_key TEXT NOT NULL UNIQUE,
+ r2_key TEXT NOT NULL UNIQUE,
+ expires_on TEXT,
  uploaded_by INTEGER NOT NULL REFERENCES staff(id),
- uploaded_at TEXT NOT NULL DEFAULT (datetime('now')),
- is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1))
+ created_at TEXT NOT NULL DEFAULT(datetime('now'))
 );
-CREATE INDEX IF NOT EXISTS idx_hrm_documents_staff ON hrm_staff_documents(staff_id,is_active,category,uploaded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hrm_documents_staff ON hrm_staff_documents(staff_id,document_type,created_at DESC);
 INSERT OR IGNORE INTO permissions(permission_key,module,action,description) VALUES
  ('hrm.staff.create','hrm','staff_create','Create scoped inactive employee HR profiles without login'),
  ('hrm.staff.assign','hrm','staff_assign','Assign staff to authorized Branch/POP scope'),
  ('hrm.staff.documents.view','hrm','staff_documents_view','View scoped employee document metadata and previews'),
  ('hrm.staff.documents.upload','hrm','staff_documents_upload','Upload private scoped employee photo, CV or certificates'),
  ('hrm.staff.documents.download','hrm','staff_documents_download','Download private scoped employee documents'),
- ('hrm.staff.documents.self','hrm','staff_documents_self','View and download only own employee documents');
+ ('hrm.staff.documents.self.view','hrm','staff_documents_self_view','View own employee documents'),
+ ('hrm.staff.documents.self.download','hrm','staff_documents_self_download','Download own employee documents'),
+ ('hrm.staff.documents.identity.view','hrm','staff_documents_identity_view','View identity documents inside authorized HR scope'),
+ ('hrm.staff.documents.identity.self.view','hrm','staff_documents_identity_self_view','View own identity documents');
 INSERT OR IGNORE INTO role_permissions(role_id,permission_id,allowed)
 SELECT r.id,p.id,1 FROM roles r JOIN permissions p
  ON p.permission_key IN ('hrm.staff.create','hrm.staff.assign','hrm.staff.documents.view','hrm.staff.documents.upload','hrm.staff.documents.download')
