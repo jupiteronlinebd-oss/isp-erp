@@ -876,12 +876,8 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/hrm/device-enrollment" || path === "/modules/hrm-device-enrollment") return "hrm.devices.enroll";
   if (path === "/api/hrm/events" || path === "/modules/hrm-attendance-history" || /^\/api\/hrm\/selfie\/\d+$/.test(path)) return "hrm.view";
   if (path === "/api/hrm/staff" || path === "/modules/hrm-staff") return "hrm.view";
-  // Staff documents and individual account/access actions perform their own
-  // self-versus-team, sensitive identity and superadmin checks server-side.
-  if (path === "/api/hrm/staff-documents" || /^\/api\/hrm\/staff-document\/\d+$/.test(path) ||
-      path === "/api/hrm/staff-permissions" || path === "/api/hrm/staff-account" || path === "/api/hrm/staff-activity") return null;
   if (path === "/api/hrm/legacy-employee-imports") return method === "GET" || method === "HEAD" ? "hrm.staff.import.view" : "hrm.staff.import.manage";
-  if (path === "/api/hrm/staff-onboarding" || path === "/api/hrm/staff-documents" || path.startsWith("/api/hrm/staff-documents/") || path === "/api/hrm/staff-permissions" || path === "/api/hrm/staff-account" || path === "/api/hrm/staff-activity") return null; // Per-API RBAC and Branch/POP ownership enforced inside authenticated routes
+  if (path === "/api/hrm/staff-onboarding" || path === "/api/hrm/staff-documents" || /^\/api\/hrm\/staff-documents?\/\d+$/.test(path) || path === "/api/hrm/staff-permissions" || path === "/api/hrm/staff-account" || path === "/api/hrm/staff-activity") return null; // Per-API RBAC and Branch/POP ownership enforced inside authenticated routes
   if (path === "/api/hrm/staff-lifecycle") return method==="GET"||method==="HEAD" ? "hrm.staff.lifecycle.view" : "hrm.staff.lifecycle.manage"; // HRM API checks Branch/POP and salary permissions
   // Per-staff and Branch/POP controls are enforced inside HRM APIs.
   if (path === "/api/hrm/attendance-report" || path === "/api/hrm/employee-tracking" || path === "/modules/hrm-attendance-report") return "hrm.attendance.report";
