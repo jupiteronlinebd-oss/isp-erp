@@ -176,6 +176,12 @@ def verify_single_onoff_control():
     assert "if(!lazy){load();" in component, "Profile and edit must load desired state immediately"
     assert "if(entries.some(entry=>entry.isIntersecting)){load();" in component, "Lazy switch must load on visibility"
     assert "const displayed:State|null=desired??observed;" in component, "Saved requested state must override stale router telemetry"
+    for page in ("customers._index.tsx", "billing-list.tsx"):
+        source = (ROOT / "app" / "routes" / page).read_text(encoding="utf-8")
+        assert '"Online":"Offline"' not in source or 'Status unavailable' in source
+        assert '?"#15803d"' in source and '?"#dc2626"' in source, f"Missing online/offline colors in {page}"
+        assert 'Last seen:' not in source and 'Checked:' not in source, f"Legacy timestamps remain in {page}"
+
     assert 'const switchable=Boolean(allowed&&!busy);' in component, "Unknown router must still allow toggle"
     assert 'onClick={()=>void requestState(displayed==="on"?"off":"on")}' in component, "Unknown switch should request Internet ON"
     pages = {
