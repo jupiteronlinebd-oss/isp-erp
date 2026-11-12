@@ -58,6 +58,7 @@ export default [
   route("modules/inventory", "routes/jos-inventory.tsx"),
   route("modules/leave", "routes/hrm-leave.tsx"),
   route("modules/hrm-attendance-report", "routes/hrm-attendance-report.tsx"),
+  route("modules/hrm-weekly-offs", "routes/hrm-weekly-offs.tsx"),
   route("modules/hrm-attendance-history", "routes/hrm-attendance-history.tsx"),
   route("modules/hrm-my-attendance", "routes/hrm-my-attendance.tsx"),
   route("modules/hrm-my-payslips", "routes/hrm-my-payslips.tsx"),
