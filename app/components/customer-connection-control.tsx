@@ -71,7 +71,8 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  const observed:State|null=observedStatus==="online"?"on":observedStatus==="offline"?"off":null;
  const desired:State|null=control?.desired_state??null;
  const displayed:State|null=desired??observed;
- const switchable=Boolean(allowed&&!busy&&displayed);
+ // When live status is Unknown/offline, the original switch still accepts an Internet ON request.
+ const switchable=Boolean(allowed&&!busy);
  const stateDescription=control?.sync_state==="pending"
    ?`Requested ${desired?.toUpperCase()} · Pending Sync`
    :control?.sync_state==="failed"
@@ -90,8 +91,8 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
      :<span style={choiceStyle("off")}>OFF</span>}
    <button type="button" role="switch" aria-label="Toggle Internet connection request"
      aria-checked={displayed==="on"} disabled={!switchable}
-     title={displayed? `Request Internet ${displayed==="on"?"OFF":"ON"}`:"Choose OFF or ON using the labels"}
-     onClick={()=>{if(displayed)void requestState(displayed==="on"?"off":"on");}}
+     title={`Request Internet ${displayed==="on"?"OFF":"ON"}`}
+     onClick={()=>void requestState(displayed==="on"?"off":"on")}
      style={{width:46,height:24,border:0,borderRadius:16,
       background:displayed==="on"?"#16a34a":displayed==="off"?"#dc2626":"#94a3b8",
       display:"inline-flex",alignItems:"center",padding:3,boxSizing:"border-box",
