@@ -15,17 +15,17 @@ export async function loader({request,context}:LoaderFunctionArgs){
   const staffId=Number(requestedStaff);
   if(!Number.isSafeInteger(staffId)||staffId<=0)return json({success:false,error:"Invalid staff ID"},400);
   if(url.searchParams.has("format"))return json({success:false,error:"Detail export is unavailable"},400);
-  const authorized=await env.DB.prepare(`SELECT s.id,s.name,s.department FROM staff s WHERE s.id=? AND s.is_active=1
+  const authorized=await env.DB.prepare(`SELECT s.id,s.name,s.email AS staff_username,s.department FROM staff s WHERE s.id=? AND s.is_active=1
    AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer
     ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR member.pop_id=viewer.pop_id)
-    WHERE member.staff_id=s.id AND viewer.staff_id=?))`).bind(staffId,admin(s)?1:0,s.staffId).first<{id:number;name:string;department:string|null}>();
+    WHERE member.staff_id=s.id AND viewer.staff_id=?))`).bind(staffId,admin(s)?1:0,s.staffId).first<{id:number;name:string;staff_username:string;department:string|null}>();
   if(!authorized)return json({success:false,error:"Staff not found in your authorized scope"},404);
   const detail=await env.DB.prepare("SELECT date,status,check_in,check_out,work_hours,overtime_hours,notes FROM employee_attendance WHERE staff_id=? AND substr(date,1,7)=? ORDER BY date DESC LIMIT 31").bind(staffId,month).all();
   return json({success:true,month,staff:authorized,records:detail.results||[]});
  }
  const isAdmin=admin(s);
  // Non-admin HR can only review staff sharing their explicitly assigned Branch / POP scope.
- const query=`SELECT s.id AS staff_id,s.name AS staff_name,s.department,
+ const query=`SELECT s.id AS staff_id,s.name AS staff_name,s.email AS staff_username,s.department,
  COUNT(CASE WHEN lower(e.status) IN ('present','late','half_day') THEN 1 END) AS present_days,
  COUNT(CASE WHEN lower(e.status)='absent' THEN 1 END) AS absent_days,
  COUNT(CASE WHEN lower(e.status)='late' THEN 1 END) AS late_days,
@@ -36,7 +36,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer
  ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR member.pop_id=viewer.pop_id)
  WHERE member.staff_id=s.id AND viewer.staff_id=?))
- GROUP BY s.id,s.name,s.department ORDER BY s.name,s.id LIMIT 1000`;
+ GROUP BY s.id,s.name,s.email,s.department ORDER BY s.name,s.id LIMIT 1000`;
  const {results}=await env.DB.prepare(query).bind(month,isAdmin?1:0,s.staffId).all<any>();
  const summary=(results||[]).reduce((v:any,r:any)=>({staff:v.staff+1,present:v.present+Number(r.present_days||0),absent:v.absent+Number(r.absent_days||0),late:v.late+Number(r.late_days||0),hours:v.hours+Number(r.work_hours||0),overtime:v.overtime+Number(r.overtime_hours||0)}),{staff:0,present:0,absent:0,late:0,hours:0,overtime:0});
  if(url.searchParams.get("format")==="csv"){
