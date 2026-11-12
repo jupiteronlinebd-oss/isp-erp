@@ -20,10 +20,10 @@ export async function loader({request,context}:LoaderFunctionArgs){
     ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR member.pop_id=viewer.pop_id)
     WHERE member.staff_id=s.id AND viewer.staff_id=?))`).bind(staffId,admin(s)?1:0,s.staffId).first<{id:number;name:string;staff_username:string;department:string|null}>();
   if(!authorized)return json({success:false,error:"Staff not found in your authorized scope"},404);
-  const detail=await env.DB.prepare("SELECT a.date,a.status,a.check_in,a.check_out,a.work_hours,a.overtime_hours,a.notes,
+  const detail=await env.DB.prepare(`SELECT a.date,a.status,a.check_in,a.check_out,a.work_hours,a.overtime_hours,a.notes,
  (SELECT e.source FROM hrm_attendance_events e WHERE e.staff_id=a.staff_id AND substr(e.occurred_at,1,10)=a.date AND e.punch_type='check_in' AND e.processing_status='processed' ORDER BY e.occurred_at ASC,e.id ASC LIMIT 1) AS check_in_source,
  (SELECT e.source FROM hrm_attendance_events e WHERE e.staff_id=a.staff_id AND substr(e.occurred_at,1,10)=a.date AND e.punch_type='check_out' AND e.processing_status='processed' ORDER BY e.occurred_at DESC,e.id DESC LIMIT 1) AS check_out_source
- FROM employee_attendance a WHERE a.staff_id=? AND substr(a.date,1,7)=? ORDER BY a.date DESC LIMIT 31").bind(staffId,month).all();
+ FROM employee_attendance a WHERE a.staff_id=? AND substr(a.date,1,7)=? ORDER BY a.date DESC LIMIT 31`).bind(staffId,month).all();
   return json({success:true,month,staff:authorized,records:detail.results||[]});
  }
  const isAdmin=admin(s);
