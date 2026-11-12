@@ -6,7 +6,7 @@ import {useEffect} from "react";
  */
 export default function SessionLocationGuard(){
  useEffect(()=>{
-  let mounted=true,inFlight=false,required=true,expired=false,lastVerified=Date.now();
+  let mounted=true,inFlight=false,probing=false,required:boolean|null=null,expired=false,lastVerified=Date.now();
   const expire=()=>{
    if(expired||!mounted)return;
    expired=true;
@@ -14,8 +14,25 @@ export default function SessionLocationGuard(){
    void fetch("/api/logout?reason=geo_timeout",{method:"POST",credentials:"same-origin",keepalive:true}).catch(()=>{});
    window.location.assign("/login?reason=location_timeout");
   };
+  const probe=async()=>{
+   if(!mounted||expired||probing)return;
+   probing=true;
+   try{
+    const r=await fetch("/api/session-location",{method:"GET",credentials:"same-origin",cache:"no-store"});
+    const data=await r.json() as {success?:boolean;required?:boolean};
+    if(!mounted||expired)return;
+    if(r.status===401){expire();return;}
+    if(r.ok&&data.success){
+     required=data.required===true;
+     if(required)tick();
+    }
+   }catch{ /* retry status lookup on next cycle */ }
+   finally{probing=false;}
+  };
   const tick=()=>{
-   if(!mounted||expired||!required)return;
+   if(!mounted||expired)return;
+   if(required===null){void probe();return;}
+   if(required===false)return;
    if(Date.now()-lastVerified>=60_000){expire();return;}
    if(inFlight)return;
    if(!navigator.geolocation)return;
@@ -45,7 +62,7 @@ export default function SessionLocationGuard(){
   // A fresh fix and server acknowledgement must arrive within 60 seconds.
   tick();
   const retry=window.setInterval(tick,20_000);
-  const deadline=window.setInterval(()=>{if(required&&Date.now()-lastVerified>=60_000)void expire()},5000);
+  const deadline=window.setInterval(()=>{if(required===true&&Date.now()-lastVerified>=60_000)expire()},5000);
   const onVisible=()=>{if(document.visibilityState==="visible")tick()};
   document.addEventListener("visibilitychange",onVisible);
   return()=>{
