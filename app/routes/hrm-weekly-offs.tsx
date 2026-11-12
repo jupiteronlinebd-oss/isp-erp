@@ -4,7 +4,7 @@ type WeeklyRow={
  staff_id:number;staff_name:string;weekday:number|null;effective_from:string|null;
  off_dates:string[];worked_dates:string[];partial_dates:string[];pending_dates:string[];
  approved_dates:string[];earned:number;used:number;balance:number;
- absent_days:number;needs_roster_days:number;present_dates:number;full_month_roster:boolean;
+ absent_days:number;needs_roster_days:number;present_dates:number;full_month_roster:boolean;can_self_punch:boolean;
 };
 type Data={success:boolean;month:string;standardHours:number;canManage:boolean;rows:WeeklyRow[];needsReview:number;note:string;error?:string};
 const localDate=()=>new Date(Date.now()+6*3600000).toISOString().slice(0,10);
@@ -111,6 +111,10 @@ export default function HrmWeeklyOffs(){
      <div style={{fontSize:12,color:"#64748b"}}>
       Effective: {r.effective_from||"Not set"} · Scheduled off: {r.off_dates.join(", ")||"—"}
      </div>
+     <div style={{fontSize:12,color:r.can_self_punch?"#087443":"#a32626"}}>
+       Dashboard GPS attendance: <strong>{r.can_self_punch?"Permission enabled":"Permission not granted"}</strong>
+       {!r.can_self_punch?<span> · <a href="/staff-permissions">Staff &amp; Permissions</a></span>:null}
+     </div>
      {r.worked_dates.length>0?<div style={{fontSize:12}}>Worked on weekly off: <b>{r.worked_dates.length}</b></div>:null}
      {r.partial_dates.length>0?<div style={{fontSize:12,color:"#92400e"}}>Partial off-day shifts pending review: {r.partial_dates.length}</div>:null}
      <div style={{fontSize:12}}>Comp Off: Earned {r.earned} · Used {r.used} · Available <strong>{r.balance}</strong></div>
@@ -120,7 +124,7 @@ export default function HrmWeeklyOffs(){
    <div className="hrm-weekly-off-desktop" style={{overflowX:"auto"}}>
     <table style={{width:"100%",minWidth:980,borderCollapse:"collapse",fontSize:12}}>
      <thead><tr style={{textAlign:"left",background:"#eff4f8"}}>
-      {["Staff","Weekly off day","Effective / Scheduled off","Present","Absent","Needs Roster","Off Worked","Comp Off balance","Action"].map(t=><th key={t} style={{padding:10}}>{t}</th>)}
+      {["Staff","Weekly off day","Effective / Scheduled off","Present","Absent","Needs Roster","Dashboard Punch","Off Worked","Comp Off balance","Action"].map(t=><th key={t} style={{padding:10}}>{t}</th>)}
      </tr></thead>
      <tbody>{(data?.rows||[]).map(r=><tr key={r.staff_id} style={{borderBottom:"1px solid #e6edf4"}}>
       <td style={{padding:10,fontWeight:700}}>{r.staff_name}</td>
@@ -128,6 +132,7 @@ export default function HrmWeeklyOffs(){
       <td style={{padding:10}}>{r.effective_from||"Not set"}<div style={{fontSize:11,color:"#64748b"}}>{r.off_dates.join(", ")||"—"}</div></td>
       <td style={{padding:10}}>{r.present_dates}</td><td style={{padding:10}}>{r.absent_days}</td>
       <td style={{padding:10,color:r.needs_roster_days?"#92400e":"#087443",fontWeight:800}}>{r.needs_roster_days}</td>
+      <td style={{padding:10,color:r.can_self_punch?"#087443":"#a32626",fontWeight:700}}>{r.can_self_punch?"Enabled":<a href="/staff-permissions">Grant access</a>}</td>
       <td style={{padding:10}}>{r.worked_dates.length}</td><td style={{padding:10}}>{r.balance}</td>
       <td style={{padding:10,minWidth:135,display:"grid",gap:7}}>
        {data?.canManage?<button type="button" disabled={busy||!selected(r)} onClick={()=>saveRoster(r)} style={button}>Save Roster</button>:null}
