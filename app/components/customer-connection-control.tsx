@@ -30,7 +30,9 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  useEffect(()=>{
   let valid=true;
   setControl(null);setLoaded(false);setMapped(false);setUnique(false);setError("");
-  if(lazy||!allowed)return;
+  // Always hydrate persisted desired state on mount, including lazy table rows.
+  // A stale observed PPPoE status must never override a queued ON/OFF request.
+  if(!allowed)return;
   void fetch("/api/customer-connection-control?customer_id="+encodeURIComponent(customerId),{credentials:"same-origin",cache:"no-store"})
    .then(async response=>{const result=await response.json() as Read;if(!response.ok||!result.success)throw new Error(result.error||"Connection status unavailable");return result;})
    .then(result=>{if(valid){setControl(result.data);setMapped(result.router_mapped);setUnique(result.pppoe_unique);setLoaded(true);}})
@@ -70,7 +72,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  // A queued request is a desired state; it is not proof that the PPPoE session changed.
  const observed:State|null=observedStatus==="online"?"on":observedStatus==="offline"?"off":null;
  const desired:State|null=control?.desired_state??null;
- const displayed:State|null=desired??observed;
+ const displayed:State|null=desired??(loaded?observed:null);
  // When live status is Unknown/offline, the original switch still accepts an Internet ON request.
  const switchable=Boolean(allowed&&!busy);
  const stateDescription=control?.sync_state==="pending"
