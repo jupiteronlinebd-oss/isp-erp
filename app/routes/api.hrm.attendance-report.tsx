@@ -44,6 +44,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  COUNT(CASE WHEN lower(e.status)='absent' THEN 1 END) AS absent_days,
  COUNT(CASE WHEN lower(e.status)='late' THEN 1 END) AS late_days,
  COALESCE(SUM(e.work_hours),0) AS work_hours,COALESCE(SUM(e.overtime_hours),0) AS overtime_hours,
+ COALESCE(SUM(e.break_minutes),0) AS lunch_minutes,COUNT(CASE WHEN e.break_minutes>0 THEN 1 END) AS lunch_days,
  COUNT(e.id) AS recorded_days
  FROM staff s LEFT JOIN employee_attendance e ON e.staff_id=s.id AND substr(e.date,1,7)=?
  WHERE s.is_active=1 AND (?=1 OR EXISTS (
@@ -52,7 +53,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  WHERE member.staff_id=s.id AND viewer.staff_id=?))
  GROUP BY s.id,s.name,s.email,s.department ORDER BY s.name,s.id LIMIT 1000`;
  const {results}=await env.DB.prepare(query).bind(month,isAdmin?1:0,s.staffId).all<any>();
- const summary=(results||[]).reduce((v:any,r:any)=>({staff:v.staff+1,present:v.present+Number(r.present_days||0),absent:v.absent+Number(r.absent_days||0),late:v.late+Number(r.late_days||0),hours:v.hours+Number(r.work_hours||0),overtime:v.overtime+Number(r.overtime_hours||0)}),{staff:0,present:0,absent:0,late:0,hours:0,overtime:0});
+ const summary=(results||[]).reduce((v:any,r:any)=>({staff:v.staff+1,present:v.present+Number(r.present_days||0),absent:v.absent+Number(r.absent_days||0),late:v.late+Number(r.late_days||0),hours:v.hours+Number(r.work_hours||0),overtime:v.overtime+Number(r.overtime_hours||0),lunchMinutes:v.lunchMinutes+Number(r.lunch_minutes||0),lunchDays:v.lunchDays+Number(r.lunch_days||0)}),{staff:0,present:0,absent:0,late:0,hours:0,overtime:0,lunchMinutes:0,lunchDays:0});
  if(url.searchParams.get("format")==="csv"){
   if(!isAdmin&&!hasPermission(s,"hrm.attendance.export"))return json({success:false,error:"Attendance export permission required"},403);
   const fields=["Staff ID","Staff","Department","Recorded days","Present","Absent","Late","Work hours","Overtime hours"];
