@@ -29,7 +29,7 @@ export async function handleHrmDeviceIngest(request:Request,env:HrmIngestEnv):Pr
   if(typeof reachable!=="boolean"||typeof probeAt!=="string"||!["tcp_connect","api_handshake","device_protocol"].includes(String(method)))
    return json({success:false,error:"Heartbeat requires device_reachable boolean, probed_at ISO timestamp, and physical probe_method"},400);
   const parsedAt=Date.parse(probeAt),now=Date.now();
-  if(!/T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(Z|[+-]\\d{2}:\\d{2})$/.test(probeAt)||!Number.isFinite(parsedAt)||now-parsedAt>120000||parsedAt>now+30000)
+  if(!/T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,3})?(Z|[+-][0-9]{2}:[0-9]{2})$/.test(probeAt)||!Number.isFinite(parsedAt)||now-parsedAt>120000||parsedAt>now+30000)
    return json({success:false,error:"Device probe must be timestamped within the last two minutes"},400);
   const probeIso=new Date(parsedAt).toISOString(),online=reachable?1:0;
   const previous=await env.DB.prepare("SELECT last_probe_at,last_probe_online FROM hrm_attendance_devices WHERE id=?").bind(device.id).first<{last_probe_at:string|null;last_probe_online:number|null}>();
