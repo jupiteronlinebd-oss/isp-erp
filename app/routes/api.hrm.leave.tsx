@@ -28,9 +28,10 @@ export async function loader({context,request}:LoaderFunctionArgs){
    :env.DB.prepare("SELECT l.id,l.staff_id,s.name AS staff_name,l.leave_type,l.start_date,l.end_date,l.days,l.reason,l.status,l.created_at,l.approved_at FROM leave_requests l JOIN staff s ON s.id=l.staff_id WHERE l.staff_id=? AND l.start_date>=? AND l.start_date<? ORDER BY l.created_at DESC,l.id DESC LIMIT 300").bind(s.staffId,year+"-01-01",(year+1)+"-01-01")).all(),
   env.DB.prepare("SELECT leave_type,annual_days,is_paid FROM hrm_leave_policies ORDER BY CASE leave_type WHEN 'annual' THEN 1 WHEN 'casual' THEN 2 WHEN 'sick' THEN 3 WHEN 'unpaid' THEN 4 ELSE 5 END").all(),
   env.DB.prepare("SELECT leave_type,COALESCE(SUM(days),0) AS used FROM leave_requests WHERE staff_id=? AND status='approved' AND start_date>=? AND start_date<? GROUP BY leave_type").bind(s.staffId,year+"-01-01",(year+1)+"-01-01").all(),
-  manage?env.DB.prepare("SELECT COUNT(*) AS total FROM leave_requests l WHERE l.status='pending' AND (?=1 OR "+scopeSql+")").bind(isAdmin(s)?1:0,s.staffId).first():Promise.resolve(null)
+  manage?env.DB.prepare("SELECT COUNT(*) AS total FROM leave_requests l WHERE l.status='pending' AND (?=1 OR "+scopeSql+")").bind(isAdmin(s)?1:0,s.staffId).first():Promise.resolve(null),
+  env.DB.prepare("SELECT (SELECT COUNT(*) FROM hrm_comp_off_credits WHERE staff_id=? AND status='approved') AS earned,(SELECT COALESCE(SUM(days),0) FROM leave_requests WHERE staff_id=? AND leave_type='comp_off' AND status='approved') AS used,(SELECT COALESCE(SUM(days),0) FROM leave_requests WHERE staff_id=? AND leave_type='comp_off' AND status='pending') AS pending").bind(s.staffId,s.staffId,s.staffId).first()
  ]);
- return json({success:true,year,canManage:manage,scope:viewAll?"team":"self",ownStaffId:s.staffId,requests:data[0].results||[],policies:data[1].results||[],used:data[2].results||[],pendingCount:(data[3] as {total?:number}|null)?.total||0});
+ return json({success:true,year,canManage:manage,scope:viewAll?"team":"self",ownStaffId:s.staffId,requests:data[0].results||[],policies:data[1].results||[],used:data[2].results||[],pendingCount:(data[3] as {total?:number}|null)?.total||0,compOff:data[4]||{earned:0,used:0,pending:0}});
 }
 
 export async function action({context,request}:ActionFunctionArgs){
