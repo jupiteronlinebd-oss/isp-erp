@@ -114,7 +114,7 @@ export default function HrmAttendanceDevices(){
     {filtered.map(d=><article key={d.id} style={{border:"1px solid #dce6ef",borderRadius:10,padding:12,display:"grid",gap:9}}>
      <div style={{display:"flex",gap:8,justifyContent:"space-between",alignItems:"center",flexWrap:"wrap"}}>
       <strong style={{fontSize:15}}>{d.device_name}</strong>
-      <span style={{...badgeColors[d.connection_status]||badgeColors.pending,...{padding:"5px 10px",borderRadius:99,fontWeight:800,fontSize:12}}}>{d.status_label}</span>
+      <span style={{background:(badgeColors[d.connection_status]||badgeColors.pending).bg,color:(badgeColors[d.connection_status]||badgeColors.pending).fg,padding:"5px 10px",borderRadius:99,fontWeight:800,fontSize:12}}>{d.status_label}</span>
      </div>
      <div style={{fontSize:12}}>{d.vendor_label} · {d.model||"Unspecified model"} · {d.device_uid}</div>
      <div style={{display:"grid",gap:5,fontSize:12,color:"#526678"}}>
