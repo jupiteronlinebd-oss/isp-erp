@@ -1070,7 +1070,7 @@ export default {
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (event.cron === "0 2 * * *") {
       try {
-        const result=await runHrmSecurityArchive(env.DB,env.BACKUPS,new Date(event.scheduledTime));
+        const result=await runHrmSecurityArchive(env.DB,(env as Env & {BACKUPS?:R2Bucket}).BACKUPS,new Date(event.scheduledTime));
         if(!result.ok)console.error("HRM private security archive incomplete",result);
       }catch(error){console.error("HRM private security archive failed; existing D1 records remain intact",error);}
       await Promise.all([runAutoCleanup(env.DB), runAutoSuspend(env.DB), runFiveYearRetentionCleanup(env.DB)]);
