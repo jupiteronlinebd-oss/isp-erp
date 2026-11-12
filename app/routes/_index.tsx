@@ -143,6 +143,29 @@ const dashboardBn: Record<string,string> = {
 "Income":"আয়","Expense":"ব্যয়","Credited Amount":"জমাকৃত অর্থ","POP Fund":"POP ফান্ড","POP Bill":"POP বিল","Receivable Amount":"প্রাপ্য অর্থ",
 "Bandwidth Provider Bill":"ব্যান্ডউইথ প্রোভাইডার বিল","Bandwidth Provider Due":"ব্যান্ডউইথ প্রোভাইডারের বকেয়া","Bandwidth POP Bill":"ব্যান্ডউইথ POP বিল","Paid Salary":"পরিশোধিত বেতন","SMS Balance":"SMS ব্যালেন্স","Purchase Payable Due":"ক্রয় বাবদ বকেয়া","Purchase Paid Amount":"ক্রয়ের পরিশোধিত অর্থ","Cash On Hand":"হাতে নগদ","Active clients monthly billing":"সক্রিয় ক্লায়েন্টদের মাসিক বিল","Payments received this month":"এই মাসে প্রাপ্ত পেমেন্ট","Discount records":"ডিসকাউন্টের রেকর্ড","Outstanding invoices":"অনাদায়ী ইনভয়েস","Service sales":"সেবা বিক্রি","Product sales":"পণ্য বিক্রি","Income records":"আয়ের রেকর্ড","Expense records":"ব্যয়ের রেকর্ড","POP credit records":"POP জমার রেকর্ড","POP funds":"POP তহবিল","POP billing":"POP বিলিং","POP receivables":"POP প্রাপ্য","Provider billing":"প্রোভাইডার বিলিং","Provider due":"প্রোভাইডারের বকেয়া","POP bandwidth billing":"POP ব্যান্ডউইথ বিলিং","Payroll":"পেরোল","SMS service":"SMS সেবা","Purchase payables":"ক্রয় বাবদ বকেয়া","Purchase payments":"ক্রয়ের পেমেন্ট","Daily account":"দৈনিক হিসাব","Open":"খুলুন","UP":"চালু","DOWN":"বন্ধ"
 };
+function DashboardAttendanceCards(){
+ const [data,setData]=useState<{staff:number;present:number;absent:number;late:number;hours:number;overtime:number}|null>(null);
+ const [month]=useState(()=>new Date(Date.now()+6*3600000).toISOString().slice(0,7));
+ useEffect(()=>{let active=true;fetch("/api/hrm/attendance-report?month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"}).then(r=>r.ok?r.json():null).then(j=>{if(active&&j?.success)setData(j.summary);}).catch(()=>{});return()=>{active=false;};},[month]);
+ if(!data)return null;
+ const cards=[
+  {key:"staff",label:"Staff",value:data.staff,bg:"#e0f2fe",fg:"#075985"},
+  {key:"present",label:"Present",value:data.present,bg:"#dcfce7",fg:"#166534"},
+  {key:"absent",label:"Absent",value:data.absent,bg:"#fee2e2",fg:"#991b1b"},
+  {key:"late",label:"Late",value:data.late,bg:"#fef3c7",fg:"#92400e"},
+  {key:"hours",label:"Work Hours",value:data.hours,bg:"#ede9fe",fg:"#5b21b6"},
+  {key:"overtime",label:"Overtime Hours",value:data.overtime,bg:"#fce7f3",fg:"#9d174d"}
+ ];
+ return <section className="jbd-panel" aria-label="Monthly staff attendance" style={{marginBottom:14}}>
+  <div className="jbd-panel-head"><h2>Staff Attendance · {month}</h2><Link className="jbd-pill" to="/modules/hrm-attendance-report">View report</Link></div>
+  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:10}}>
+   {cards.map(c=><Link key={c.key} to={"/modules/hrm-attendance-report?metric="+c.key+"&month="+month} style={{display:"block",background:c.bg,color:c.fg,borderRadius:12,padding:14,textDecoration:"none",minHeight:84}}>
+    <span style={{display:"block",fontSize:13,fontWeight:700}}>{c.label}</span><strong style={{display:"block",fontSize:24,marginTop:6}}>{Number(c.value||0).toLocaleString("en-BD",{maximumFractionDigits:2})}</strong><span style={{fontSize:11}}>View details ›</span>
+   </Link>)}
+  </div>
+ </section>;
+}
+
 export default function DashboardPage() {
   const [lang, setLang] = useState<"bn"|"en">("bn");
   const { dashboardRole = "staff" } = useLoaderData<typeof loader>();
@@ -415,6 +438,7 @@ export default function DashboardPage() {
         {recentTickets.length?recentTickets.map((ticket:any,i:number)=><div className="jbd-activity" key={ticket.id||i}><span className="jbd-activity-icon">{i===0?"＋":"◉"}</span><span className="jbd-activity-main"><span className="jbd-activity-title">{ticket.subject||ticket.title||tr("Support ticket")}</span><span className="jbd-activity-sub">{ticket.customer_name||ticket.customerName||""} · {tr(String(ticket.status||""))}</span></span></div>):<div className="jbd-empty">{tr("No recent activity records.")}</div>}
       </section>}
     </div>
+    <DashboardAttendanceCards/>
     <nav className="jbd-bottom-nav" aria-label="Mobile navigation">
       <Link className="active" to="/"><span>⌂</span><span>{tr("Dashboard")}</span></Link>
       <Link to="/customers"><span>♙</span><span>{tr("Customers")}</span></Link>
