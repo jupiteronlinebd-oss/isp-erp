@@ -1,5 +1,5 @@
 export type HrmDayAttendance={check_in:string|null;check_out:string|null};
-export type HrmPunchEvent={punch_type:string;processing_status:string};
+export type HrmPunchEvent={punch_type:string;processing_status:string;occurred_at?:string|null};
 export type HrmPunchName="check_in"|"check_out"|"break_start"|"break_end";
 /** Four controls are always rendered. The backend is authoritative; this determines disabled state only. */
 export function allowedPunches(day:HrmDayAttendance|null|undefined,events:HrmPunchEvent[]){
@@ -35,4 +35,17 @@ export function punchButtonStatus(punch:HrmPunchName,day:HrmDayAttendance|null|u
  if(events.some(e=>e.processing_status==="pending"))return {label:"Awaiting Review",kind:"locked"} as const;
  if(punch==="check_out"&&done("break_start")&&!done("break_end"))return {label:"Lunch In First",kind:"locked"} as const;
  return {label:"Not Yet",kind:"locked"} as const;
+}
+
+/** Time-of-day in Bangladesh, derived from a verified event or reconciled daily record only. */
+export function verifiedPunchTime(punch:HrmPunchName,day:HrmDayAttendance|null|undefined,events:HrmPunchEvent[]):string|null{
+ const matching=events.filter(e=>e.punch_type===punch&&e.processing_status==="processed"&&e.occurred_at)
+  .map(e=>e.occurred_at as string).sort();
+ let stamp=matching.length?(punch==="check_out"||punch==="break_end"?matching[matching.length-1]:matching[0]):null;
+ if(!stamp&&punch==="check_in")stamp=day?.check_in||null;
+ if(!stamp&&punch==="check_out")stamp=day?.check_out||null;
+ if(!stamp)return null;
+ const parsed=Date.parse(stamp);
+ if(!Number.isFinite(parsed))return null;
+ return new Intl.DateTimeFormat("en-US",{timeZone:"Asia/Dhaka",hour:"2-digit",minute:"2-digit",hour12:true}).format(new Date(parsed));
 }
