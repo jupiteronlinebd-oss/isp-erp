@@ -3,6 +3,7 @@ import { index, route, type RouteConfig } from "@react-router/dev/routes";
 export default [
   index("routes/_index.tsx"),
   route("customers", "routes/customers._index.tsx"),
+  route("api/mikrotik-secret-intent", "routes/api.mikrotik-secret-intent.tsx"),
   route("billing", "routes/billing.tsx"),
   route("billing/run", "routes/billing-run.tsx"),
   route("billing/list", "routes/billing-list.tsx"),
