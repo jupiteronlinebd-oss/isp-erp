@@ -10,7 +10,7 @@ type Control = {
 type Read = {success:boolean; data:Control|null; router_mapped:boolean; pppoe_unique:boolean; error?:string};
 
 /** Internet control: never calls the customer Active/Inactive billing lifecycle API. */
-export function CustomerConnectionControl({customerId,lazy=false,allowed=true,observedStatus}:{customerId:number;lazy?:boolean;allowed?:boolean;observedStatus?:string|null}){
+export function CustomerConnectionControl({customerId,lazy=false,allowed=true,observedStatus,compact=false}:{customerId:number;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;compact?:boolean}){
  const [control,setControl]=useState<Control|null>(null);
  const [loaded,setLoaded]=useState(false);
  const [mapped,setMapped]=useState(false);
@@ -98,6 +98,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    {!loaded?"…":displayed==="on"?"ON":"OFF"}
   </button>
   {busy&&<small aria-live="polite" style={{fontSize:11,color:"#92400e"}}>Saving…</small>}
+  {!compact&&!busy&&stateDescription&&<small aria-live="polite" style={{fontSize:11,color:control?.sync_state==="synced"?"#166534":"#92400e"}}>{stateDescription}{loaded&&!mapped?" · Router mapping needed":loaded&&!unique?" · PPPoE ID needed":""}</small>}
   {error&&<small role="alert" style={{color:"#b91c1c",fontSize:11}}>{error}</small>}
  </div>;
 }
