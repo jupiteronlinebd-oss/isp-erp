@@ -1,0 +1,19 @@
+name: POP admin boundary regression
+on:
+  pull_request:
+    paths:
+      - 'app/routes/pop.$section.tsx'
+      - 'scripts/test-pop-admin-boundary.py'
+      - '.github/workflows/pop-admin-boundary.yml'
+  workflow_dispatch:
+jobs:
+  pop-admin-boundary:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 scripts/test-pop-admin-boundary.py
