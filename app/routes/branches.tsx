@@ -31,8 +31,11 @@ export async function action({context,request}:ActionFunctionArgs){
   if(intent==="branch"){
    const code=s("branch_code",30).toUpperCase(),name=s("name",120),address=s("address",300),contact=s("contact_person",120),phone=s("phone",30),status=s("status",20);
    if(!/^[A-Z0-9][A-Z0-9_-]{1,29}$/.test(code)||!name||!["active","inactive"].includes(status))return Response.json({error:"Enter a valid unique branch code, name and status."},{status:400});
-   const result=await env.DB.prepare("INSERT INTO branches(branch_code,name,address,contact_person,phone,status,created_by) VALUES(?,?,?,?,?,?,?)").bind(code,name,address||null,contact||null,phone||null,status,actor.staffId).run();
-   await audit("branch.create","branch",String(result.meta?.last_row_id||""),{branch_code:code,name,status}).run();
+   // Branch creation and its audit record must commit atomically.
+   await env.DB.batch([
+    env.DB.prepare("INSERT INTO branches(branch_code,name,address,contact_person,phone,status,created_by) VALUES(?,?,?,?,?,?,?)").bind(code,name,address||null,contact||null,phone||null,status,actor.staffId),
+    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'branch.create','branches','branch',CAST(last_insert_rowid() AS TEXT),?)").bind(actor.staffId,JSON.stringify({branch_code:code,name,status}))
+   ]);
   }else if(intent==="pop-create"){
    const code=s("pop_code",30).toUpperCase(),name=s("name",120),address=s("address",300),status=s("status",20),branch=n("branch_id")||null;
    if(!/^[A-Z0-9][A-Z0-9_-]{1,29}$/.test(code)||!name||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Enter a valid POP code, name and status."},{status:400});
