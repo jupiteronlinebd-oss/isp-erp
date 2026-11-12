@@ -10,6 +10,19 @@ export async function loader({request,context}:LoaderFunctionArgs){
  if(!admin(s)&&!hasPermission(s,"hrm.attendance.report"))return json({success:false,error:"HR attendance report permission required"},403);
  const url=new URL(request.url),month=url.searchParams.get("month")||new Date(Date.now()+6*3600000).toISOString().slice(0,7);
  if(!validMonth(month))return json({success:false,error:"Invalid report month"},400);
+ const requestedStaff=url.searchParams.get("staff_id");
+ if(requestedStaff!==null){
+  const staffId=Number(requestedStaff);
+  if(!Number.isSafeInteger(staffId)||staffId<=0)return json({success:false,error:"Invalid staff ID"},400);
+  if(url.searchParams.has("format"))return json({success:false,error:"Detail export is unavailable"},400);
+  const authorized=await env.DB.prepare(`SELECT s.id,s.name,s.department FROM staff s WHERE s.id=? AND s.is_active=1
+   AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer
+    ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR member.pop_id=viewer.pop_id)
+    WHERE member.staff_id=s.id AND viewer.staff_id=?))`).bind(staffId,admin(s)?1:0,s.staffId).first<{id:number;name:string;department:string|null}>();
+  if(!authorized)return json({success:false,error:"Staff not found in your authorized scope"},404);
+  const detail=await env.DB.prepare("SELECT date,status,check_in,check_out,work_hours,overtime_hours,notes FROM employee_attendance WHERE staff_id=? AND substr(date,1,7)=? ORDER BY date DESC LIMIT 31").bind(staffId,month).all();
+  return json({success:true,month,staff:authorized,records:detail.results||[]});
+ }
  const isAdmin=admin(s);
  // Non-admin HR can only review staff sharing their explicitly assigned Branch / POP scope.
  const query=`SELECT s.id AS staff_id,s.name AS staff_name,s.department,
