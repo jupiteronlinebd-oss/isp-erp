@@ -19,7 +19,10 @@ export const GEO_VERIFICATION_TTL_MS=60_000;
 export async function createAdminSession(env:AuthEnv,staffId:number,_rememberMe=false,geoEnforced=false):Promise<string>{
  const token=bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
  await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId,createdAt:Date.now(),geoEnforced}),{expirationTtl:SESSION_TTL_SECONDS});
- if(geoEnforced)await env.CACHE.put("auth:geolast:"+token,String(Date.now()),{expirationTtl:SESSION_TTL_SECONDS});
+ if(geoEnforced){
+  try{await env.DB.prepare("INSERT INTO staff_geo_active_sessions(session_digest,staff_id,last_verified_ms) VALUES(?,?,?)").bind(await digestHex(token),staffId,Date.now()).run();}
+  catch(error){await env.CACHE.delete("auth:session:"+token);throw error;}
+ }
  return token;
 }
 export async function isStaffGeoEnforced(env:AuthEnv,request:Request):Promise<boolean>{
@@ -32,16 +35,15 @@ export async function refreshStaffGeoVerification(env:AuthEnv,request:Request):P
  const key="auth:session:"+token,stored=await env.CACHE.get(key);if(!stored)return false;
  const parsed=JSON.parse(stored) as {geoEnforced?:boolean};
  if(!parsed.geoEnforced)return false;
- const last=Number(await env.CACHE.get("auth:geolast:"+token));
- if(!last||Date.now()-last>GEO_VERIFICATION_TTL_MS)return false;
- // This separate KV record never extends the ten-minute idle session TTL.
- await env.CACHE.put("auth:geolast:"+token,String(Date.now()),{expirationTtl:SESSION_TTL_SECONDS});
- return true;
+ const digest=await digestHex(token),last=await env.DB.prepare("SELECT last_verified_ms FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest).first<{last_verified_ms:number}>();
+ if(!last||Date.now()-Number(last.last_verified_ms)>GEO_VERIFICATION_TTL_MS)return false;
+ const updated=await env.DB.prepare("UPDATE staff_geo_active_sessions SET last_verified_ms=? WHERE session_digest=? AND last_verified_ms>=?").bind(Date.now(),digest,Date.now()-GEO_VERIFICATION_TTL_MS).run();
+ return Number(updated.meta?.changes||0)===1;
 }
 export const createStaffSession=createAdminSession;
 export async function destroyAdminSession(env:AuthEnv,request:Request):Promise<void>{
  const token=readSessionToken(request);
- if(token)await Promise.all([env.CACHE.delete("auth:session:"+token),env.CACHE.delete("auth:geolast:"+token)]);
+ if(token)await Promise.all([env.CACHE.delete("auth:session:"+token),env.DB.prepare("DELETE FROM staff_geo_active_sessions WHERE session_digest=?").bind(await digestHex(token)).run()]);
 }
 export const destroyStaffSession=destroyAdminSession;
 export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=false):Promise<StaffSession|null>{
@@ -51,12 +53,14 @@ export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=
   const parsed=JSON.parse(stored) as {staffId?:number;createdAt?:number;geoEnforced?:boolean;lastActivityAt?:number};const staffId=Number(parsed.staffId);
   if(!Number.isSafeInteger(staffId)||staffId<=0){await env.CACHE.delete(key);return null;}
   if(parsed.geoEnforced){
-   const last=Number(await env.CACHE.get("auth:geolast:"+token));
+   const digest=await digestHex(token);
+   const lastRecord=await env.DB.prepare("SELECT last_verified_ms FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest).first<{last_verified_ms:number}>();
+   const last=Number(lastRecord?.last_verified_ms||0);
    if(!last||Date.now()-last>GEO_VERIFICATION_TTL_MS){
     // This is a location-security expiry, not an attendance absence or payroll deduction.
     await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'security.geofence.location_timeout','security','staff',?,?)")
       .bind(staffId,String(staffId),JSON.stringify({seconds_without_verified_location:Math.max(60,Math.floor((Date.now()-last)/1000))})).run().catch(()=>{});
-    await Promise.all([env.CACHE.delete(key),env.CACHE.delete("auth:geolast:"+token)]);
+    await Promise.all([env.CACHE.delete(key),env.DB.prepare("DELETE FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest).run()]);
     return null;
    }
   }
