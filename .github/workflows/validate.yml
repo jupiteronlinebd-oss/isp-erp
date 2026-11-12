@@ -20,5 +20,7 @@ jobs:
           node-version: 22
       - name: Install dependencies
         run: npm install --include=optional
+      - name: Verify HRM weekly-off calendar and isolated migration
+        run: npm run test:hrm-weekly-off
       - name: Build application
         run: npm run build
