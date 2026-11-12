@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 type LeaveRequest={id:number;staff_id:number;staff_name:string;leave_type:string;start_date:string;end_date:string;days:number;reason:string|null;status:string;created_at:string;approved_at:string|null};
 type Policy={leave_type:string;annual_days:number|null;is_paid:number};
 type Usage={leave_type:string;used:number};
-type Data={success:boolean;error?:string;requests:LeaveRequest[];policies:Policy[];used:Usage[];canManage:boolean;ownStaffId:number;pendingCount:number};
+type Data={success:boolean;error?:string;requests:LeaveRequest[];policies:Policy[];used:Usage[];canManage:boolean;ownStaffId:number;pendingCount:number;compOff?:{earned:number;used:number;pending:number}};
 const input:React.CSSProperties={width:"100%",border:"1px solid #cfdae6",borderRadius:9,padding:"11px",background:"#fff",fontSize:13,color:"#173047",minWidth:0};
 const label:React.CSSProperties={display:"grid",gap:5,fontSize:12,fontWeight:750,color:"#365169"};
 const card:React.CSSProperties={background:"white",border:"1px solid #dfe7f0",borderRadius:13,padding:17,minWidth:0};
@@ -34,6 +34,11 @@ export default function LeaveManagement(){
   {notice?<p role="status" style={{...card,borderColor:"#9cd4bb",color:"#116b4b"}}>{notice}</p>:null}
   {error?<p role="alert" style={{...card,borderColor:"#f0b4b4",color:"#9e2727"}}>{error}</p>:null}
   <section style={card}><h2 style={{fontSize:17,margin:"0 0 12px"}}>Apply for leave</h2>
+   {data?.compOff?<div style={{display:"flex",gap:12,flexWrap:"wrap",fontSize:13,marginBottom:14,padding:12,background:"#ecfdf5",borderRadius:9}}>
+     <strong>Comp Off available: {Math.max(0,Number(data.compOff.earned||0)-Number(data.compOff.used||0)-Number(data.compOff.pending||0))} day(s)</strong>
+     <span>Earned: {data.compOff.earned}</span><span>Used: {data.compOff.used}</span><span>Pending leave requests: {data.compOff.pending}</span>
+     <a href="/modules/hrm-weekly-offs" style={{color:"#075985"}}>Weekly-off ledger</a>
+   </div>:null}
    <form onSubmit={async e=>{e.preventDefault();const ok=await change({operation:"create",...form});if(ok)setForm(v=>({...v,reason:""}));}} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10,alignItems:"end"}}>
     <label style={label}>Leave type<select style={input} value={form.leave_type} onChange={e=>setForm(v=>({...v,leave_type:e.target.value}))}>{types.map(x=><option key={x} value={x}>{x.charAt(0).toUpperCase()+x.slice(1)}</option>)}</select></label>
     <label style={label}>From<input required type="date" style={input} value={form.start_date} onChange={e=>setForm(v=>({...v,start_date:e.target.value}))}/></label>
