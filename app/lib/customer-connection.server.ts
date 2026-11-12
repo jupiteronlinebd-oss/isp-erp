@@ -100,12 +100,10 @@ export async function acknowledgeConnectionCommand(db:D1Database,routerId:number
  const detail=applied?null:(typeof body.error==="string"&&/^[a-z0-9_ -]{1,100}$/i.test(body.error)?body.error:"Router state not verified");
  const newState=applied?"synced":"failed";
  const write=db.prepare(
-  "UPDATE customer_connection_control SET sync_state=?,last_attempt_at=datetime('now'),last_error=?,last_synced_at=CASE WHEN ?=1 THEN datetime('now') ELSE last_synced_at END,last_synced_state=CASE WHEN ?=1 THEN desired_state ELSE last_synced_state END,retry_count=CASE WHEN ?=1 THEN 0 ELSE retry_count+1 END,next_retry_at=CASE WHEN ?=1 THEN NULL ELSE datetime('now','+60 seconds') END WHERE customer_id=? AND version=? AND desired_state=? AND sync_state IN ('pending','failed')"
- ).bind(newState,detail,applied?1:0,applied?1:0,applied?1:0,applied?1:0,customerId,current.version,current.desired_state);
- const audit=db.prepare(
-  "INSERT OR IGNORE INTO customer_connection_control_audit(customer_id,version,router_id,desired_state,action,detail) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM customer_connection_control WHERE customer_id=? AND version=? AND sync_state=?)"
- ).bind(customerId,current.version,routerId,current.desired_state,applied?"synced":"failed",detail,customerId,current.version,newState);
- const results=await db.batch([write,audit]);
- if(Number(results[0]?.meta?.changes)!==1)return json({success:false,error:"Concurrent command replaced"},409);
+  "UPDATE customer_connection_control SET sync_state=?,last_attempt_at=datetime('now'),last_attempt_router_id=?,last_error=?,last_synced_at=CASE WHEN ?=1 THEN datetime('now') ELSE last_synced_at END,last_synced_state=CASE WHEN ?=1 THEN desired_state ELSE last_synced_state END,retry_count=CASE WHEN ?=1 THEN 0 ELSE retry_count+1 END,next_retry_at=CASE WHEN ?=1 THEN NULL ELSE datetime('now','+60 seconds') END WHERE customer_id=? AND version=? AND desired_state=? AND sync_state IN ('pending','failed')"
+ ).bind(newState,routerId,detail,applied?1:0,applied?1:0,applied?1:0,applied?1:0,customerId,current.version,current.desired_state);
+ const result=await write.run();
+ if(Number(result.meta?.changes)!==1)return json({success:false,error:"Concurrent command replaced"},409);
+ // Sync/failure audit is transactionally inserted by the update trigger.
  return json({success:true,sync_state:newState,version:current.version});
 }
