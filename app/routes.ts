@@ -95,6 +95,7 @@ export default [
   route("api/hrm/weekly-offs", "routes/api.hrm.weekly-offs.tsx"),
   route("api/hrm/locations", "routes/api.hrm.locations.tsx"),
   route("api/hrm/staff", "routes/api.hrm.staff.tsx"),
+  route("api/hrm/legacy-employee-imports", "routes/api.hrm.legacy-employee-imports.tsx"),
   route("api/hrm/staff-lifecycle", "routes/api.hrm.staff-lifecycle.tsx"),
   route("api/hrm/leave", "routes/api.hrm.leave.tsx"),
   route("api/hrm/payroll/approve", "routes/api.hrm.payroll.approve.tsx"),
