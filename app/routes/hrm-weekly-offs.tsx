@@ -42,6 +42,7 @@ export default function HrmWeeklyOffs(){
     <td style={{padding:10}}>{data?.canManage?<select aria-label={"Weekly off day for "+row.staff_name} style={input} value={row.weekday===null?"":String(row.weekday)} disabled={busy} onChange={e=>{if(e.target.value!=="")void change({operation:"set_roster",staff_id:row.staff_id,weekday:Number(e.target.value),effective_from:effective});}}>
      <option value="">Not configured</option>{weekdays.map((w,i)=><option key={w} value={String(i)}>{w}</option>)}
     </select>:row.weekday===null?"Not configured":weekdays[row.weekday]}
+    {data?.canManage&&row.weekday!==null?<button type="button" disabled={busy} style={{...button,margin:"5px 0 0",padding:"5px 8px"}} onClick={()=>void change({operation:"set_roster",staff_id:row.staff_id,weekday:row.weekday,effective_from:effective})}>Apply selected effective date</button>:null}
     <div style={{fontSize:10,color:"#64748b"}}>{row.effective_from?"Effective "+row.effective_from:"Assign a weekday"}</div></td>
     <td style={{padding:10}}>{row.off_dates.join(", ")||"—"}</td>
     <td style={{padding:10}}><strong>{row.worked_dates.length}</strong>
