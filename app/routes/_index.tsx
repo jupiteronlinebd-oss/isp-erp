@@ -144,7 +144,7 @@ const dashboardBn: Record<string,string> = {
 "Bandwidth Provider Bill":"ব্যান্ডউইথ প্রোভাইডার বিল","Bandwidth Provider Due":"ব্যান্ডউইথ প্রোভাইডারের বকেয়া","Bandwidth POP Bill":"ব্যান্ডউইথ POP বিল","Paid Salary":"পরিশোধিত বেতন","SMS Balance":"SMS ব্যালেন্স","Purchase Payable Due":"ক্রয় বাবদ বকেয়া","Purchase Paid Amount":"ক্রয়ের পরিশোধিত অর্থ","Cash On Hand":"হাতে নগদ","Active clients monthly billing":"সক্রিয় ক্লায়েন্টদের মাসিক বিল","Payments received this month":"এই মাসে প্রাপ্ত পেমেন্ট","Discount records":"ডিসকাউন্টের রেকর্ড","Outstanding invoices":"অনাদায়ী ইনভয়েস","Service sales":"সেবা বিক্রি","Product sales":"পণ্য বিক্রি","Income records":"আয়ের রেকর্ড","Expense records":"ব্যয়ের রেকর্ড","POP credit records":"POP জমার রেকর্ড","POP funds":"POP তহবিল","POP billing":"POP বিলিং","POP receivables":"POP প্রাপ্য","Provider billing":"প্রোভাইডার বিলিং","Provider due":"প্রোভাইডারের বকেয়া","POP bandwidth billing":"POP ব্যান্ডউইথ বিলিং","Payroll":"পেরোল","SMS service":"SMS সেবা","Purchase payables":"ক্রয় বাবদ বকেয়া","Purchase payments":"ক্রয়ের পেমেন্ট","Daily account":"দৈনিক হিসাব","Open":"খুলুন","UP":"চালু","DOWN":"বন্ধ"
 };
 function DashboardAttendanceCards(){
- const [data,setData]=useState<{staff:number;present:number;absent:number;late:number;hours:number;overtime:number}|null>(null);
+ const [data,setData]=useState<{staff:number;present:number;absent:number;late:number;hours:number;overtime:number;lunchMinutes:number;lunchDays:number}|null>(null);
  const [month]=useState(()=>new Date(Date.now()+6*3600000).toISOString().slice(0,7));
  useEffect(()=>{let active=true;fetch("/api/hrm/attendance-report?scope=self&month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"}).then(r=>r.ok?r.json():null).then(j=>{if(active&&j?.success)setData(j.summary);}).catch(()=>{});return()=>{active=false;};},[month]);
  if(!data)return null;
@@ -154,13 +154,15 @@ function DashboardAttendanceCards(){
   {key:"absent",label:"Absent",value:data.absent,bg:"#fee2e2",fg:"#991b1b"},
   {key:"late",label:"Late",value:data.late,bg:"#fef3c7",fg:"#92400e"},
   {key:"hours",label:"Work Hours",value:data.hours,bg:"#ede9fe",fg:"#5b21b6"},
-  {key:"overtime",label:"Overtime Hours",value:data.overtime,bg:"#fce7f3",fg:"#9d174d"}
+  {key:"overtime",label:"Overtime Hours",value:data.overtime,bg:"#fce7f3",fg:"#9d174d"},
+  {key:"lunchDays",label:"Lunch Days",value:data.lunchDays,bg:"#ffedd5",fg:"#9a3412"},
+  {key:"lunchMinutes",label:"Lunch Break (min)",value:data.lunchMinutes,bg:"#ccfbf1",fg:"#115e59"}
  ];
  return <section aria-label="My monthly attendance" style={{marginBottom:14,background:"transparent",border:0,boxShadow:"none",padding:0}}>
   <div className="jbd-panel-head"><h2>My Attendance · {month}</h2><Link className="jbd-pill" to="/modules/hrm-attendance">My details</Link></div>
-  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:10}}>
-   {cards.map(c=><Link key={c.key} to={"/modules/hrm-attendance"} style={{display:"block",background:c.bg,color:c.fg,borderRadius:12,padding:14,textDecoration:"none",minHeight:84}}>
-    <span style={{display:"block",fontSize:13,fontWeight:700}}>{c.label}</span><strong style={{display:"block",fontSize:24,marginTop:6}}>{Number(c.value||0).toLocaleString("en-BD",{maximumFractionDigits:2})}</strong><span style={{fontSize:11}}>View details ›</span>
+  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(108px,1fr))",gap:7}}>
+   {cards.map(c=><Link key={c.key} to={"/modules/hrm-attendance"} style={{display:"block",background:c.bg,color:c.fg,borderRadius:10,padding:10,textDecoration:"none",minHeight:70}}>
+    <span style={{display:"block",fontSize:13,fontWeight:700}}>{c.label}</span><strong style={{display:"block",fontSize:20,marginTop:4}}>{Number(c.value||0).toLocaleString("en-BD",{maximumFractionDigits:2})}</strong><span style={{fontSize:11}}>View details ›</span>
    </Link>)}
   </div>
  </section>;
