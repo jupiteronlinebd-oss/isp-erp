@@ -169,7 +169,7 @@ export default function StaffEmployeeSecurityPanel({staffId,staffName}:{staffId:
     <table style={{minWidth:700,width:"100%",borderCollapse:"collapse",fontSize:12}}>
      <thead><tr style={{textAlign:"left",background:"#eff5fa"}}>{["Date","Action","Module","Actor","Reference"].map(n=><th key={n} style={{padding:9}}>{n}</th>)}</tr></thead>
      <tbody>{(activity?.activity||[]).map(e=><tr key={e.id} style={{borderBottom:"1px solid #edf2f7"}}>
-      <td style={{padding:9}}>{e.created_at}</td><td style={{padding:9}}>{e.action}</td><td style={{padding:9}}>{e.module}</td>
+      <td style={{padding:9}} >{bdTime(e.created_at)}</td><td style={{padding:9}}>{e.action}</td><td style={{padding:9}}>{e.module}</td>
       <td style={{padding:9}}>{e.actor_name||"System"}</td><td style={{padding:9}}>{e.entity_type} #{e.entity_id}</td>
      </tr>)}</tbody>
     </table>
