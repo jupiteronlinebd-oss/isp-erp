@@ -43,3 +43,13 @@ CREATE TABLE IF NOT EXISTS staff_geo_session_checkpoints (
  occurred_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_geo_session_checkpoints_staff_time ON staff_geo_session_checkpoints(staff_id,occurred_at);
+
+-- D1 is authoritative for 60-second GPS freshness. KV propagation delay is not
+-- reliable for hard timeouts. Store a digest, never the bearer session cookie.
+CREATE TABLE IF NOT EXISTS staff_geo_active_sessions (
+ session_digest TEXT PRIMARY KEY,
+ staff_id INTEGER NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+ last_verified_ms INTEGER NOT NULL,
+ created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_staff_geo_active_sessions_staff ON staff_geo_active_sessions(staff_id);
