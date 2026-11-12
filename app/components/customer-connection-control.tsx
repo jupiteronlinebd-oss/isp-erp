@@ -40,7 +40,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    .catch(e=>{if(valid)setError(e instanceof Error?e.message:"Status unavailable");});
   return ()=>{valid=false;};
  },[customerId,lazy,allowed]);
- // Refresh pending/failed commands every 5 seconds without reloading the page.
+ // Refresh pending/failed commands every 2 seconds without reloading the page.
  // Lazy table rows do not poll until an operator actually uses their control.
  useEffect(()=>{
   if(!allowed||!loaded||!control||control.sync_state==="synced")return;
@@ -50,7 +50,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
     .then(async res=>{const body=await res.json() as Read;if(!res.ok||!body.success)throw new Error(body.error||"Sync status unavailable");return body;})
     .then(body=>{if(active){setControl(body.data);setMapped(body.router_mapped);setUnique(body.pppoe_unique);}})
     .catch(()=>{/* Retain the last known desired state; never fabricate a router ACK. */});
-  },5000);
+  },2000);
   return()=>{active=false;window.clearInterval(timer);};
  },[allowed,loaded,control?.version,control?.sync_state,customerId]);
  async function requestState(desired:State){
