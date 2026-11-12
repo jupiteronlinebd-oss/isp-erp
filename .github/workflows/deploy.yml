@@ -33,6 +33,8 @@ jobs:
 
       - name: Verify HRM weekly-off calendar and isolated migration
         run: npm run test:hrm-weekly-off
+      - name: Verify geo-login policy, 60s session location schema and migration
+        run: npm run test:hrm-login-geofence
       - name: Build application
         run: npm run build
 

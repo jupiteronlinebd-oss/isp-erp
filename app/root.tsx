@@ -4,6 +4,7 @@ import { getDashboardStats } from "./lib/db";
 import { getStaffSession, type AuthEnv } from "./lib/auth.server";
 import { useEffect, useState } from "react";
 import { translateText } from "./locales";
+import SessionLocationGuard from "./components/SessionLocationGuard";
 
 // Sidebar navigation: Report > BTRC and Tutorials at bottom; UI-only change. Production build revalidation.
 export const meta: MetaFunction = () => [
@@ -153,7 +154,8 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       {to:"/modules/vas",label:"VAS"},
       {to:"/modules/sms",label:"SMS Service"},
       {to:"/staff-permissions",label:"Staff & Permissions"},
-      {to:"/security-activity",label:"Security Activity"}
+      {to:"/security-activity",label:"Security Activity"},
+      {to:"/security-geofence",label:"Employee Geo Security"}
     ] },
 
   ]},
@@ -230,6 +232,7 @@ export default function App() {
   if (location.pathname === "/login" || location.pathname === "/forgot-password" || location.pathname === "/client/login") return <Outlet context={{ stats }} />;
   return (
     <div className="j-shell">
+      {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
       <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
       <aside className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
         <a href="/" className="j-brand" aria-label="Jupiter Online Services dashboard">
