@@ -35,7 +35,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
     } catch { existingPppoeSecret = ""; }
   }
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))) };
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet: Boolean(session && hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage")) };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -262,7 +262,7 @@ function SelectField({label,name,value,children}:any) {
 }
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
-  const {customer:c,packages,boxes,zones,subZones,staff,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canToggle}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,zones,subZones,staff,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
@@ -273,7 +273,7 @@ export default function EditCustomerPage() {
   return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 30px",color:"#243448"}}>
     <style>{".edit-grid>*{min-width:0}@media(max-width:700px){.edit-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}@media(max-width:430px){.edit-grid{grid-template-columns:1fr!important}}"}</style>
     <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>← Back to Profile</Link>
-    <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/> <CustomerConnectionControl customerId={Number(c.id)}/>
+    <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/> {canInternet?<CustomerConnectionControl customerId={Number(c.id)}/>:null}
     <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>New Customer-এর মতো Personal, Contact, Network ও Service Information এখানে সম্পাদনা করা যাবে। Balance, payment history ও invoice amount এই ফর্মে পরিবর্তন করা যাবে না।</p>
     <Form method="post" encType="multipart/form-data" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:14,display:"grid",gap:12}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
