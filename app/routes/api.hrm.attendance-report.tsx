@@ -12,8 +12,8 @@ export async function loader({request,context}:LoaderFunctionArgs){
   if(!admin(s)&&!hasPermission(s,"hrm.attendance.self")&&!hasPermission(s,"hrm.attendance.report"))return json({success:false,error:"Attendance view permission required"},403);
   const monthSelf=new URL(request.url).searchParams.get("month")||new Date(Date.now()+6*3600000).toISOString().slice(0,7);
   if(!validMonth(monthSelf))return json({success:false,error:"Invalid report month"},400);
-  const {results}=await env.DB.prepare("SELECT status,work_hours,overtime_hours FROM employee_attendance WHERE staff_id=? AND substr(date,1,7)=?").bind(s.staffId,monthSelf).all<{status:string;work_hours:number;overtime_hours:number}>();
-  const summary=(results||[]).reduce((v,r)=>({staff:1,present:v.present+Number(["present","late","half_day"].includes(String(r.status).toLowerCase())),absent:v.absent+Number(String(r.status).toLowerCase()==="absent"),late:v.late+Number(String(r.status).toLowerCase()==="late"),hours:v.hours+Number(r.work_hours||0),overtime:v.overtime+Number(r.overtime_hours||0)}),{staff:1,present:0,absent:0,late:0,hours:0,overtime:0});
+  const {results}=await env.DB.prepare("SELECT status,work_hours,overtime_hours,break_minutes FROM employee_attendance WHERE staff_id=? AND substr(date,1,7)=?").bind(s.staffId,monthSelf).all<{status:string;work_hours:number;overtime_hours:number;break_minutes:number|null}>();
+  const summary=(results||[]).reduce((v,r)=>({staff:1,present:v.present+Number(["present","late","half_day"].includes(String(r.status).toLowerCase())),absent:v.absent+Number(String(r.status).toLowerCase()==="absent"),late:v.late+Number(String(r.status).toLowerCase()==="late"),hours:v.hours+Number(r.work_hours||0),overtime:v.overtime+Number(r.overtime_hours||0),lunchMinutes:v.lunchMinutes+Number(r.break_minutes||0),lunchDays:v.lunchDays+Number(Number(r.break_minutes||0)>0)}),{staff:1,present:0,absent:0,late:0,hours:0,overtime:0,lunchMinutes:0,lunchDays:0});
   return json({success:true,scope:"self",month:monthSelf,summary});
  }
  if(!admin(s)&&!hasPermission(s,"hrm.attendance.report"))return json({success:false,error:"HR attendance report permission required"},403);
