@@ -426,7 +426,7 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
  const response=(value:unknown,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
  const read=request.method==="GET";
  if(!read&&request.method!=="POST")return response({success:false,error:"Method not allowed"},405);
- const need=read?["customers.view","network.mikrotik.view"]:["customers.update","network.mikrotik.manage"];
+ const need=["customers.update","network.mikrotik.manage"]; // GET/POST match the only roles shown this control.
  if(!need.every(p=>hasPermission(session,p)))return response({success:false,error:"Customer and MikroTik permissions required"},403);
  let input:any;
  if(!read){
