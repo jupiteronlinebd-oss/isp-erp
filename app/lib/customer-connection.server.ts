@@ -53,11 +53,10 @@ export async function requestConnection(db:D1Database,customerId:number,desired:
    .bind(desired,next,requestedPppoe,actor,customerId,version)
   : db.prepare("INSERT OR IGNORE INTO customer_connection_control(customer_id,desired_state,sync_state,version,requested_pppoe_username,requested_by_staff_id) VALUES(? ,?,'pending',1,?,?)")
    .bind(customerId,desired,requestedPppoe,actor);
- const audit=db.prepare("INSERT INTO customer_connection_control_audit(customer_id,version,actor_staff_id,previous_desired_state,desired_state,action) SELECT ?,?,?,?,?, 'requested' WHERE EXISTS (SELECT 1 FROM customer_connection_control WHERE customer_id=? AND version=? AND desired_state=?)")
-  .bind(customerId,next,actor,previous?.desired_state||null,desired,customerId,next,desired);
- const results=await db.batch([command,audit]);
- if(Number(results[0]?.meta?.changes)!==1 || Number(results[1]?.meta?.changes)!==1)
+ const result=await command.run();
+ if(Number(result.meta?.changes)!==1)
   return json({success:false,error:"Concurrent request; refresh and retry"},409);
+ // The database trigger writes requested audit in the same SQLite transaction.
  return json({success:true,desired_state:desired,sync_state:"pending",version:next});
 }
 
