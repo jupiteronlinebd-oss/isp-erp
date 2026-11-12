@@ -11,6 +11,7 @@ import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
 import { sendSms } from "../app/lib/sms";
 import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
+import { linkedCustomerRouter, customerConnectionRead, requestConnection, pullConnectionCommands, acknowledgeConnectionCommand, validPositive, validState } from "../app/lib/customer-connection.server";
 
 
 function routerMasterKeyBytes(secret?: string): Uint8Array {
@@ -417,6 +418,53 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
   env.DB.prepare("SELECT CAST(strftime('%H',p.source_timestamp,'+6 hours') AS INTEGER) AS hour,COUNT(*) AS samples,SUM(CASE WHEN p.packet_loss>=1 THEN 1 ELSE 0 END) AS loss_events,ROUND(AVG(p.packet_loss),2) AS average_loss,ROUND(MAX(p.packet_loss),2) AS peak_loss FROM "+pingRows+" p WHERE "+hourlyClause+" GROUP BY hour ORDER BY hour").bind(...params).all<any>()
  ]);
  return Response.json({success:true,rows:records.results||[],summary:stats.results||[],total:Number(coverage?.records||0),limit,offset,hourly:hourly.results||[],hourlyPeriod:from||to?"selected_dates":"last_7_days",metadata:{records:Number(coverage?.records||0),source_ips:Number(coverage?.source_ips||0),gateway_ips:Number(coverage?.gateway_ips||0),destination_ips:Number(coverage?.destination_ips||0),wan_interfaces:Number(coverage?.wan_interfaces||0)}},{headers:{"Cache-Control":"no-store"}});
+}
+
+
+/** Staff API: desired state is independent of lifecycle status and invoices. */
+async function handleStaffConnectionControl(request:Request,env:Env,session:StaffSession):Promise<Response>{
+ const response=(value:unknown,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
+ const read=request.method==="GET";
+ if(!read&&request.method!=="POST")return response({success:false,error:"Method not allowed"},405);
+ const need=read?["customers.view","network.mikrotik.view"]:["customers.update","network.mikrotik.manage"];
+ if(!need.every(p=>hasPermission(session,p)))return response({success:false,error:"Customer and MikroTik permissions required"},403);
+ let input:any;
+ if(!read){
+  if(!isSameOrigin(request))return response({success:false,error:"Cross-origin request blocked"},403);
+  if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))return response({success:false,error:"JSON required"},415);
+  try{input=await request.json();}catch{return response({success:false,error:"Malformed JSON"},400);}
+ }
+ const customerId=read?Number(new URL(request.url).searchParams.get("customer_id")):input?.customer_id;
+ if(!validPositive(customerId))return response({success:false,error:"Valid numeric customer_id required"},400);
+ const customer=await env.DB.prepare("SELECT id FROM customers WHERE id=?").bind(customerId).first();
+ if(!customer)return response({success:false,error:"Customer not found"},404);
+ const mapping=await linkedCustomerRouter(env.DB,customerId);
+ const admin=session.role==="admin"||session.role==="super_admin";
+ if(!mapping&&!admin)return response({success:false,error:"Customer router mapping required for scoped access"},403);
+ if(mapping&&!await networkBranchPopAllowed(env.DB,session,mapping.branch_id,mapping.pop_id))
+  return response({success:false,error:"Router outside assigned Branch / POP"},403);
+ if(read)return response({success:true,...await customerConnectionRead(env.DB,customerId)});
+ if(!validState(input?.desired_state)||typeof input?.expected_version!=="number"||!Number.isSafeInteger(input.expected_version)||input.expected_version<0)
+  return response({success:false,error:"Valid desired_state and expected_version required"},400);
+ return requestConnection(env.DB,customerId,input.desired_state,session.staffId,input.expected_version);
+}
+/** The router authenticates with its existing hashed telemetry bearer credential. */
+async function handleRouterConnectionControl(request:Request,env:Env,routerId:number):Promise<Response>{
+ const response=(value:unknown,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
+ if(!validPositive(routerId))return response({success:false,error:"Invalid router"},400);
+ if(request.method!=="GET"&&request.method!=="POST")return response({success:false,error:"Method not allowed"},405);
+ const match=(request.headers.get("Authorization")||"").match(/^Bearer ([0-9a-f]{64})$/i);
+ if(!match)return response({success:false,error:"Unauthorized"},401);
+ const credential=await env.DB.prepare(
+  "SELECT c.token_hash FROM network_ingest_credentials c JOIN network_ingest_routers r ON r.id=c.router_id WHERE c.router_id=? AND r.is_active=1 AND r.mikrotik_router_id IS NOT NULL"
+ ).bind(routerId).first<{token_hash:string}>();
+ if(!credential||!ingestSafeEqual(await ingestTokenHash(match[1]),credential.token_hash))
+  return response({success:false,error:"Unauthorized"},401);
+ if(request.method==="GET")return pullConnectionCommands(env.DB,routerId);
+ if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))
+  return response({success:false,error:"JSON required"},415);
+ let body:any;try{body=await request.json();}catch{return response({success:false,error:"Malformed JSON"},400);}
+ return acknowledgeConnectionCommand(env.DB,routerId,body);
 }
 
 async function handleRouterPingTargetPull(request:Request,env:Env,routerId:number):Promise<Response>{
@@ -999,10 +1047,12 @@ export default {
     const isPublicInvoice = path.startsWith("/invoice/view/");
     const publicNetworkIngest = path.match(/^\/api\/network-ingest\/(\d+)$/);
     const publicPingTargetPull = path.match(/^\/api\/network-ingest\/(\d+)\/ping-targets$/);
+     const publicConnectionControl = path.match(/^\/api\/network-ingest\/(\d+)\/connection-commands$/);
     const publicNetworkAccountingIngest = path.match(/^\/api\/network-accounting-ingest\/(\d+)$/);
     const isClientOnlyPath = path === "/client" || path === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location";
 
     if (publicPingTargetPull) return securityHeaders(await handleRouterPingTargetPull(request,env,Number(publicPingTargetPull[1])));
+     if (publicConnectionControl) return securityHeaders(await handleRouterConnectionControl(request,env,Number(publicConnectionControl[1])));
 
     if (path === "/api/hrm/device-ingest") return securityHeaders(await handleHrmDeviceIngest(request,env));
 
@@ -1042,7 +1092,7 @@ export default {
       if (path === "/modules/reports" && !reportReader && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Report access permission required" }, { status: 403 }));
       }
-      if (!permission && path !== "/api/reports" && path !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && path !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && session.role !== "admin" && session.role !== "super_admin") {
+      if (!permission && path !== "/api/reports" && path !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && path !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
     }
@@ -1057,7 +1107,8 @@ export default {
       if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403}));
       return securityHeaders(await handleNetworkIngestCredentials(request,env,staffSession));
     }
-    if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
+    if (path === "/api/customer-connection-control") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handleStaffConnectionControl(request,env,staffSession)); }
+     if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
     if (path === "/api/mikrotik/sync-selected-clients") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikSelectedClientSync(request,env,staffSession)); }
     if (path === "/api/mikrotik/ppp-profiles") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikPppProfiles(request,env,staffSession)); }
     if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); try{return securityHeaders(await handleNetworkDevices(request,env,staffSession));}catch(error){console.error("Network device inventory API error",{method:request.method,category:"network_devices",message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Device inventory database operation failed. Check Worker logs and D1 migration status.",code:"NETWORK_DEVICE_STORAGE_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}}));} }
