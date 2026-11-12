@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS customer_connection_control (
  requested_by_staff_id INTEGER,
  requested_at TEXT NOT NULL DEFAULT (datetime('now')),
  last_attempt_at TEXT,
+ last_attempt_router_id INTEGER,
  last_synced_at TEXT,
  last_synced_state TEXT CHECK (last_synced_state IN ('on','off')),
  last_error TEXT,
@@ -45,4 +46,15 @@ CREATE TRIGGER IF NOT EXISTS trg_customer_connection_request_update
  BEGIN
  INSERT INTO customer_connection_control_audit(customer_id,version,actor_staff_id,previous_desired_state,desired_state,action)
  VALUES(NEW.customer_id,NEW.version,NEW.requested_by_staff_id,OLD.desired_state,NEW.desired_state,'requested');
+ END;
+
+-- Only an actual successful compare-and-swap retry/ACK writes a sync audit row.
+CREATE TRIGGER IF NOT EXISTS trg_customer_connection_ack_update
+ AFTER UPDATE OF sync_state,retry_count ON customer_connection_control
+ WHEN NEW.version=OLD.version
+   AND (NEW.sync_state<>OLD.sync_state OR NEW.retry_count<>OLD.retry_count)
+ BEGIN
+ INSERT INTO customer_connection_control_audit(customer_id,version,router_id,desired_state,action,detail)
+ VALUES(NEW.customer_id,NEW.version,NEW.last_attempt_router_id,NEW.desired_state,
+  CASE WHEN NEW.sync_state='synced' THEN 'synced' ELSE 'failed' END,NEW.last_error);
  END;
