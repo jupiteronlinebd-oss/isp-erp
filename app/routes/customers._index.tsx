@@ -98,10 +98,12 @@ function MikroTikSecretSwitch({customer,allowed}:{customer:any;allowed:boolean})
   const known=online||offline;
   const lastCheckedMs=customer.last_checked_at?Date.parse(String(customer.last_checked_at).replace(" ","T")+"Z"):NaN;
   const stale=!Number.isFinite(lastCheckedMs)||Date.now()-lastCheckedMs>30*1000;
-  const enabled=intent?intent.desired_enabled===1:online;
+  // Session presence does not establish the RouterOS PPP secret enabled state.
+  const enabled=intent?intent.desired_enabled===1:false;
+  const secretStateKnown=Boolean(intent);
   const pending=Boolean(intent&&intent.sync_state!=="applied");
   const requestToggle=async()=>{
-    if(busy||!allowed||(!intent&&!known))return;
+    if(busy||!allowed||!secretStateKnown)return;
     setBusy(true);setError("");
     try{
       const response=await fetch("/api/mikrotik-secret-intent",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({customer_id:Number(customer.id),enabled:!enabled})});
@@ -115,14 +117,14 @@ function MikroTikSecretSwitch({customer,allowed}:{customer:any;allowed:boolean})
   return <td>
     <span style={{display:"inline-flex",alignItems:"center",gap:8,fontSize:13,fontWeight:800}}>
       <span style={{color:!enabled?"#991b1b":"#94a3b8"}}>OFF</span>
-      <button type="button" onClick={()=>void requestToggle()} disabled={!allowed||busy||(!intent&&!known)}
-        title={!allowed?"Permission required":!known&&!intent?"Router state unknown":pending?"Pending router confirmation":"Request MikroTik PPPoE change"}
+      <button type="button" onClick={()=>void requestToggle()} disabled={!allowed||busy||!secretStateKnown}
+        title={!allowed?"Permission required":!secretStateKnown?"Secret state not confirmed":pending?"Pending router confirmation":"Request MikroTik PPPoE change"}
         aria-label={`Request MikroTik PPPoE ${enabled?"OFF":"ON"} for ${customer.username||customer.name}`}
-        style={{width:46,height:24,border:0,borderRadius:16,background:enabled?"#16a34a":offline?"#dc2626":"#94a3b8",display:"inline-flex",alignItems:"center",padding:3,boxSizing:"border-box",justifyContent:enabled?"flex-end":"flex-start",cursor:allowed&&known&&!busy?"pointer":"not-allowed",opacity:busy?.65:1}}>
+        style={{width:46,height:24,border:0,borderRadius:16,background:enabled?"#16a34a":offline?"#dc2626":"#94a3b8",display:"inline-flex",alignItems:"center",padding:3,boxSizing:"border-box",justifyContent:enabled?"flex-end":"flex-start",cursor:allowed&&secretStateKnown&&!busy?"pointer":"not-allowed",opacity:busy?.65:1}}>
         <span aria-hidden="true" style={{width:18,height:18,borderRadius:"50%",background:"#fff",boxShadow:"0 1px 3px #0003"}}/>
       </button>
       <span style={{color:enabled?"#166534":"#94a3b8"}}>ON</span>
-      {!known&&!intent?" · Unknown":""}
+      {!secretStateKnown?" · Secret state unknown":""}
     </span>
     <div className="customer-muted" role="status">Session: {known?(online?"Online":"Offline"):"Unknown"}{stale?" · Last known (not live)":""}</div>
     {pending&&<div className="customer-muted" role="status">Pending router confirmation</div>}
