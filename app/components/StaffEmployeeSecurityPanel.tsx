@@ -140,7 +140,7 @@ export default function StaffEmployeeSecurityPanel({staffId,staffName}:{staffId:
     {from&&to?<a style={{...btn,textDecoration:"none",background:"#136d74",display:"inline-block"}} href={"/api/hrm/staff-activity?"+new URLSearchParams({staff_id:String(staffId),from,to,format:"csv"})}>Export CSV</a>:null}
    </div>
    <p style={{fontSize:12,margin:0,color:"#64748b"}}>Date filters use UTC calendar days. Displayed times use Bangladesh time. Export is permission-controlled and limited to a 31-day interval; narrow the range for large reports.</p>
-   {activity?.truncated?<p style={{fontSize:12,color:"#a16207",margin:0}}>History is longer than the displayed result. Use a shorter date range to view earlier records.</p>:null>
+   {activity?.truncated?<p style={{fontSize:12,color:"#a16207",margin:0}}>History is longer than the displayed result. Use a shorter date range to view earlier records.</p>:null}
    <h3 style={{fontSize:15,margin:0}}>Login History / Device / GPS</h3>
    <div style={{maxWidth:"100%",overflowX:"auto"}}>
     <table style={{minWidth:780,width:"100%",borderCollapse:"collapse",fontSize:12}}>
