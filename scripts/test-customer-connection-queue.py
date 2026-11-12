@@ -174,8 +174,10 @@ def verify_single_onoff_control():
     assert "· Unknown" not in component, "Do not show adjacent Unknown label"
     assert "Pending Sync" in component and "Retry queued" in component and "Synced" in component
     assert 'observedStatus' in component, "Preserve original switch and live status"
-    assert 'const switchable=Boolean(allowed&&!busy);' in component, "Unknown router must still allow toggle"
+    assert 'const switchable=Boolean(allowed&&!busy&&loaded);' in component, "Wait for persisted state before toggling; unknown router must still allow toggle"
     assert 'onClick={()=>void requestState(displayed==="on"?"off":"on")}' in component, "Unknown switch should request Internet ON"
+    assert "if(!allowed)return;" in component and "if(lazy||!allowed)return;" not in component, "Hydrate saved ON/OFF even for lazy rows"
+    assert "desired??(loaded?observed:null)" in component, "Do not flash OFF before reading queued state"
     pages = {
         "customers._index.tsx": "observedStatus={customer.connection_status}",
         "billing-list.tsx": "observedStatus={r.connection_status}",
