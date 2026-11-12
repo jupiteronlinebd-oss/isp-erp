@@ -37,6 +37,9 @@ jobs:
         run: npm run test:hrm-login-geofence
       - name: Verify scoped staff activity archive and ERP route audit
         run: npm run test:hrm-staff-audit
+      - name: Verify customer offline queue migration and audit
+        run: python3 scripts/test-customer-connection-queue.py
+
       - name: Build application
         run: npm run build
 

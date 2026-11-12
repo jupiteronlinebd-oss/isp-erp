@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Offline-queue D1/SQLite migration, audit and concurrency regression tests."""
+import sqlite3
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MIGRATION = ROOT / "migrations" / "2026-11-13_customer_connection_queue.sql"
+
+def main():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+      PRAGMA foreign_keys=ON;
+      CREATE TABLE customers(id INTEGER PRIMARY KEY, username TEXT, archived_at TEXT);
+      CREATE TABLE packages(id INTEGER PRIMARY KEY, mikrotik_router_id INTEGER);
+      CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY, branch_id INTEGER, pop_id INTEGER, is_active INTEGER);
+      CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY, mikrotik_router_id INTEGER, is_active INTEGER);
+      CREATE TABLE customer_network_devices(customer_id INTEGER, router_id INTEGER, status TEXT);
+      CREATE TABLE invoices(id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL, status TEXT);
+      CREATE TABLE payments(id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL);
+      INSERT INTO customers VALUES(1,'pppoe-test',NULL);
+      INSERT INTO invoices VALUES(1,1,1500,'unpaid');
+      INSERT INTO payments VALUES(1,1,250);
+    """)
+    initial_financial = [tuple(r) for r in db.execute("SELECT * FROM invoices")] + [tuple(r) for r in db.execute("SELECT * FROM payments")]
+    db.executescript(MIGRATION.read_text(encoding="utf-8"))
+    # Applying the additive migration a second time must be safe.
+    db.executescript(MIGRATION.read_text(encoding="utf-8"))
+    db.execute("INSERT INTO customer_connection_control(customer_id,desired_state,version,requested_pppoe_username,requested_by_staff_id) VALUES (1,'off',1,'pppoe-test',7)")
+    assert db.execute("SELECT action,version,actor_staff_id FROM customer_connection_control_audit").fetchone()[:] == ("requested",1,7)
+    db.execute("UPDATE customer_connection_control SET desired_state='on',version=2,requested_pppoe_username='pppoe-test',requested_by_staff_id=8,sync_state='pending' WHERE customer_id=1 AND version=1")
+    assert db.execute("SELECT COUNT(*) FROM customer_connection_control_audit WHERE action='requested'").fetchone()[0] == 2
+    # A stale version cannot overwrite the latest operator instruction or add a fake audit.
+    stale = db.execute("UPDATE customer_connection_control SET desired_state='off',version=2 WHERE customer_id=1 AND version=1")
+    assert stale.rowcount == 0
+    assert db.execute("SELECT COUNT(*) FROM customer_connection_control_audit").fetchone()[0] == 2
+    # Router-reported failure remains retryable with an accurate router audit record.
+    db.execute("""UPDATE customer_connection_control
+         SET sync_state='failed',retry_count=retry_count+1,last_attempt_router_id=5,last_error='missing_secret'
+         WHERE customer_id=1 AND version=2 AND sync_state='pending'""")
+    failed = db.execute("SELECT action,router_id,detail FROM customer_connection_control_audit ORDER BY id DESC LIMIT 1").fetchone()
+    assert tuple(failed) == ("failed",5,"missing_secret")
+    # Successful verified ACK marks synced without any lifecycle or financial mutation.
+    db.execute("""UPDATE customer_connection_control SET sync_state='synced',
+         last_synced_state=desired_state,last_synced_at=datetime('now'),last_error=NULL,
+         last_attempt_router_id=5,retry_count=0 WHERE customer_id=1 AND version=2 AND sync_state='failed'""")
+    row = db.execute("SELECT desired_state,sync_state,last_synced_state FROM customer_connection_control WHERE customer_id=1").fetchone()
+    assert tuple(row) == ("on","synced","on")
+    assert db.execute("SELECT action,router_id FROM customer_connection_control_audit ORDER BY id DESC LIMIT 1").fetchone()[:] == ("synced",5)
+    assert [tuple(r) for r in db.execute("SELECT * FROM invoices")] + [tuple(r) for r in db.execute("SELECT * FROM payments")] == initial_financial
+    assert db.execute("SELECT username,archived_at FROM customers WHERE id=1").fetchone()[:] == ("pppoe-test",None)
+    print("PASS: additive queue migration, atomic audit, stale request, retry, ack, billing preservation")
+    extended_router_pull_tests()
+
+
+def extended_router_pull_tests():
+    """Run the *exact* SELECT SQL extracted from the TypeScript queue implementation."""
+    source = (ROOT / "app" / "lib" / "customer-connection.server.ts").read_text(encoding="utf-8")
+    found = re.search(r"const query=\x60(.*?)\x60;", source, re.S)
+    assert found, "Router pull query not found in actual TypeScript source"
+    pull = found.group(1)
+
+    updated = re.search(
+        r'const write=db\.prepare\(\s*"(UPDATE customer_connection_control SET .*?)"\s*\)\.bind',
+        source, re.S
+    )
+    assert updated, "ACK compare-and-swap query not found in actual TypeScript source"
+    ack_sql = updated.group(1)
+    assert ack_sql.count("?") == 10, "ACK SQL parameter count changed"
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        PRAGMA foreign_keys=ON;
+        CREATE TABLE customers(
+           id INTEGER PRIMARY KEY, username TEXT, package_id INTEGER,
+           archived_at TEXT, status TEXT DEFAULT 'active');
+        CREATE TABLE packages(id INTEGER PRIMARY KEY, mikrotik_router_id INTEGER);
+        CREATE TABLE erp_mikrotik_routers(
+           id INTEGER PRIMARY KEY, branch_id INTEGER, pop_id INTEGER, is_active INTEGER);
+        CREATE TABLE network_ingest_routers(
+           id INTEGER PRIMARY KEY, mikrotik_router_id INTEGER, is_active INTEGER);
+        CREATE TABLE customer_network_devices(customer_id INTEGER, router_id INTEGER, status TEXT);
+        CREATE TABLE invoices(id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL);
+        CREATE TABLE payments(id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL);
+        INSERT INTO erp_mikrotik_routers VALUES(7,1,1,1);
+        INSERT INTO erp_mikrotik_routers VALUES(8,2,1,1);
+        INSERT INTO network_ingest_routers VALUES(20,7,1);
+        INSERT INTO network_ingest_routers VALUES(21,8,1);
+        INSERT INTO packages VALUES(10,7);
+        INSERT INTO packages VALUES(11,8);
+        INSERT INTO customers VALUES(1,'test_ppp',10,NULL,'active');
+        INSERT INTO invoices VALUES(1,1,1000);
+        INSERT INTO payments VALUES(1,1,200);
+    """)
+    financial = (
+        [tuple(x) for x in db.execute("SELECT * FROM invoices")] +
+        [tuple(x) for x in db.execute("SELECT * FROM payments")]
+    )
+    db.executescript(MIGRATION.read_text(encoding="utf-8"))
+    # Disconnected router never fetches. ERP state remains pending (rather than falsely synced).
+    db.execute("""INSERT INTO customer_connection_control(
+        customer_id,desired_state,version,requested_pppoe_username,requested_by_staff_id
+        ) VALUES(1,'off',1,'test_ppp',5)""")
+    assert db.execute("SELECT sync_state FROM customer_connection_control WHERE customer_id=1").fetchone()[0] == "pending"
+
+    def commands(router_id):
+        return [dict(row) for row in db.execute(pull, (router_id,)).fetchall()]
+
+    assert [x["version"] for x in commands(20)] == [1]
+    assert commands(21) == [], "Command leaked to a different router"
+
+    # Offline operator updates: only newest version must be exposed on reconnect.
+    assert db.execute("""UPDATE customer_connection_control SET desired_state='on',version=2
+         WHERE customer_id=1 AND version=1""").rowcount == 1
+    assert db.execute("""UPDATE customer_connection_control SET desired_state='off',version=3
+         WHERE customer_id=1 AND version=2""").rowcount == 1
+    assert [x["version"] for x in commands(20)] == [3]
+    # Simulate stale ACK's exact TypeScript version predicate: it MUST NOT change current data.
+    stale = db.execute(ack_sql, ("synced",20,None,1,1,1,1,1,1,"off"))
+    assert stale.rowcount == 0
+    assert db.execute("SELECT sync_state FROM customer_connection_control WHERE customer_id=1").fetchone()[0] == "pending"
+
+    # ACK failure, then delayed retry; router reconnect and success.
+    failed = db.execute(ack_sql, ("failed",20,"router_action_failed",0,0,0,0,1,3,"off"))
+    assert failed.rowcount == 1
+    db.execute("UPDATE customer_connection_control SET next_retry_at=datetime('now','+60 seconds') WHERE customer_id=1")
+    assert commands(20) == [], "Failed commands retried too early"
+    db.execute("UPDATE customer_connection_control SET next_retry_at=datetime('now','-1 second') WHERE customer_id=1")
+    assert len(commands(20)) == 1
+    synced = db.execute(ack_sql, ("synced",20,None,1,1,1,1,1,3,"off"))
+    assert synced.rowcount == 1
+    assert commands(20) == []
+    actual = db.execute("SELECT desired_state,last_synced_state,sync_state,retry_count FROM customer_connection_control WHERE customer_id=1").fetchone()
+    assert tuple(actual) == ("off","off","synced",0)
+
+    # Duplicate PPPoE IDs must fail closed, even with an otherwise valid router map.
+    db.execute("UPDATE customer_connection_control SET desired_state='on',version=4,sync_state='pending' WHERE customer_id=1")
+    db.execute("INSERT INTO customers VALUES(2,'TEST_PPP',11,NULL,'active')")
+    assert commands(20) == [], "Duplicate PPPoE identity should block pull"
+    db.execute("UPDATE customers SET username='different_user' WHERE id=2")
+    assert len(commands(20)) == 1
+
+    # Explicit conflicting customer device router mapping must fail closed.
+    db.execute("INSERT INTO customer_network_devices VALUES(1,8,'online')")
+    assert commands(20) == [], "Conflicting router mapping should block pull"
+    db.execute("DELETE FROM customer_network_devices WHERE customer_id=1")
+
+    # Changed PPPoE name must block stale instruction, rather than acting on a new subscriber.
+    db.execute("UPDATE customers SET username='renamed_ppp' WHERE id=1")
+    assert commands(20) == []
+    db.execute("UPDATE customers SET username='test_ppp' WHERE id=1")
+
+    # Deactivated router, archived customer, and missing mapping each block pull.
+    db.execute("UPDATE network_ingest_routers SET is_active=0 WHERE id=20")
+    assert commands(20) == []
+    db.execute("UPDATE network_ingest_routers SET is_active=1 WHERE id=20")
+    db.execute("UPDATE customers SET archived_at=datetime('now') WHERE id=1")
+    assert commands(20) == []
+    db.execute("UPDATE customers SET archived_at=NULL,package_id=NULL WHERE id=1")
+    assert commands(20) == []
+    assert db.execute("SELECT status FROM customers WHERE id=1").fetchone()[0] == "active"
+    assert [tuple(x) for x in db.execute("SELECT * FROM invoices")] + [tuple(x) for x in db.execute("SELECT * FROM payments")] == financial
+    print("PASS: actual Router Pull SQL, offline/reconnect versions, stale ACK, retries, router scope, PPPoE uniqueness, billing")
+
+if __name__ == "__main__":
+    main()

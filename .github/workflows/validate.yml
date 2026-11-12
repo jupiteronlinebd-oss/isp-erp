@@ -22,5 +22,8 @@ jobs:
         run: npm install --include=optional
       - name: Verify HRM weekly-off calendar and isolated migration
         run: npm run test:hrm-weekly-off
+      - name: Verify customer offline queue migration and audit
+        run: python3 scripts/test-customer-connection-queue.py
+
       - name: Build application
         run: npm run build
