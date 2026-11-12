@@ -22,12 +22,12 @@ const RETENTION_TABLES: Array<{ table: string; column: string }> = [
   // Ping samples are preserved indefinitely for Packet Loss History and PDF verification.
   // Do not delete them as part of the five-year operational-log cleanup.
   { table: "network_router_link_events", column: "source_timestamp" },
-  { table: "staff_login_activity", column: "created_at" },
+  // Staff login and attendance records are retained for the private security archive.
   { table: "customer_audit_logs", column: "created_at" },
   { table: "customer_nid_staff_access_logs", column: "created_at" },
   { table: "customer_bulk_audit", column: "created_at" },
   { table: "jos_ai_audit_logs", column: "created_at" },
-  { table: "hrm_attendance_events", column: "occurred_at" },
+  // Never delete staff GPS events without verified archive and approved retention policy.
   { table: "network_pppoe_sessions", column: "started_at" },
   { table: "network_pppoe_usage_samples", column: "sampled_at" },
   { table: "network_flow_records", column: "last_seen_at" },
