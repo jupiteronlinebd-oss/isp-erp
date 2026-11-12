@@ -37,8 +37,12 @@ export async function action({context,request}:ActionFunctionArgs){
    const code=s("pop_code",30).toUpperCase(),name=s("name",120),address=s("address",300),status=s("status",20),branch=n("branch_id")||null;
    if(!/^[A-Z0-9][A-Z0-9_-]{1,29}$/.test(code)||!name||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Enter a valid POP code, name and status."},{status:400});
    if(branch&&!await env.DB.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branch).first())return Response.json({error:"Select an active branch."},{status:400});
-   const result=await env.DB.prepare("INSERT INTO pops(pop_code,name,address,status,branch_id) VALUES(?,?,?,?,?)").bind(code,name,address||null,status,branch).run();
-   await audit("pop.create","pop",String(result.meta?.last_row_id||""),{pop_code:code,name,status,branch_id:branch}).run();
+   // Both statements run in one D1 transaction; the audit resolves the inserted ID
+   // from the same SQLite connection using last_insert_rowid().
+   await env.DB.batch([
+    env.DB.prepare("INSERT INTO pops(pop_code,name,address,status,branch_id) VALUES(?,?,?,?,?)").bind(code,name,address||null,status,branch),
+    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'pop.create','branches','pop',CAST(last_insert_rowid() AS TEXT),?)").bind(actor.staffId,JSON.stringify({pop_code:code,name,status,branch_id:branch}))
+   ]);
   }else if(intent==="branch-status"){
    const id=n("branch_id"),status=s("status",20);
    if(!id||!["active","inactive"].includes(status))return Response.json({error:"Invalid branch status."},{status:400});
