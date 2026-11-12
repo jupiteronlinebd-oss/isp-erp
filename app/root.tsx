@@ -88,6 +88,9 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/modules/hrm-weekly-offs", label: "Weekly Off & Comp Off" },
       { to: "/modules/hrm-staff", label: "Staff Directory" },
       { to: "/modules/hrm-locations", label: "Attendance Locations" },
+      { to: "/modules/hrm-attendance-devices", label: "Attendance Devices" },
+      { to: "/modules/hrm-device-enrollment", label: "Biometric Device Enrollment" },
+      { to: "/modules/hrm-attendance-history", label: "Attendance Source History" },
       { to: "/modules/events", label: "Events & Holidays" },
       { to: "/modules/affiliation", label: "Affiliation" }
     ] },
