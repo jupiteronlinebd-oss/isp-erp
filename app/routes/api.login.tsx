@@ -40,7 +40,7 @@ export async function action({request,context}:ActionFunctionArgs){
  VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(Number(staff.id),mode,assessed.verdict,decision,lat,lon,accuracy,assessed.nearest_location_id,assessed.nearest_distance_m,ip).run();
  if(decision==="block")return Response.json({success:false,error:"Login restricted: your location is outside the approved duty area. Contact your administrator."},
   {status:403,headers:{"Cache-Control":"no-store"}});
- const token=await createAdminSession(env,Number(staff.id),rememberMe);
+ const token=await createAdminSession(env,Number(staff.id),rememberMe,mode!=="disabled"&&staff.role!=="admin"&&staff.role!=="super_admin");
  await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy) VALUES(?,'login',?,?,?,?,?)").bind(Number(staff.id),ip,ua,lat,lon,accuracy).run();
  return Response.json({success:true,user:{name:staff.name,email:staff.email,role:staff.role}},{headers:{"Set-Cookie":sessionCookie(token,rememberMe),"Cache-Control":"no-store"}});
 }
