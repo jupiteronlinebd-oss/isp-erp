@@ -13,10 +13,22 @@ export const validState = (s:unknown): s is DesiredConnection => s==="on" || s==
 
 /** Device binding must resolve to exactly one router; do not guess from a hostname. */
 export async function linkedCustomerRouter(db:D1Database,customerId:number):Promise<RouterLink|null>{
- const links=await db.prepare(
-  "SELECT DISTINCT d.router_id,r.branch_id,r.pop_id FROM customer_network_devices d JOIN erp_mikrotik_routers r ON r.id=d.router_id AND r.is_active=1 WHERE d.customer_id=? AND d.router_id IS NOT NULL AND d.status!='retired' LIMIT 2"
- ).bind(customerId).all<RouterLink>();
- return links.results?.length===1 ? links.results[0] : null;
+ const devices=await db.prepare(
+  "SELECT DISTINCT router_id FROM customer_network_devices WHERE customer_id=? AND router_id IS NOT NULL AND status!='retired' LIMIT 2"
+ ).bind(customerId).all<{router_id:number}>();
+ if((devices.results||[]).length>1)return null;
+ // Packages already hold the selected MikroTik router in this ERP.
+ // If device and package settings disagree, require an explicit mapping fix.
+ const customer=await db.prepare(
+  "SELECT p.mikrotik_router_id FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL"
+ ).bind(customerId).first<{mikrotik_router_id:number|null}>();
+ if(!customer)return null;
+ const deviceId=devices.results?.[0]?.router_id||null;
+ const packageId=customer.mikrotik_router_id||null;
+ if(deviceId&&packageId&&Number(deviceId)!==Number(packageId))return null;
+ const selected=deviceId||packageId;
+ if(!selected)return null;
+ return db.prepare("SELECT id AS router_id,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(selected).first<RouterLink>();
 }
 export async function customerConnectionRead(db:D1Database,customerId:number){
  const customer=await db.prepare("SELECT id,username FROM customers WHERE id=?").bind(customerId).first<{id:number;username:string|null}>();
@@ -51,13 +63,16 @@ export async function pullConnectionCommands(db:D1Database,routerId:number):Prom
  const query=`SELECT q.customer_id,q.desired_state,q.version,trim(c.username) AS pppoe_username
  FROM customer_connection_control q
  JOIN customers c ON c.id=q.customer_id
- JOIN (
-  SELECT customer_id,MIN(router_id) AS router_id,COUNT(DISTINCT router_id) AS router_count
+ LEFT JOIN packages p ON p.id=c.package_id
+ LEFT JOIN (
+  SELECT customer_id,MIN(router_id) AS device_router_id,COUNT(DISTINCT router_id) AS router_count
   FROM customer_network_devices WHERE router_id IS NOT NULL AND status!='retired' GROUP BY customer_id
- ) d ON d.customer_id=c.id AND d.router_count=1
- JOIN erp_mikrotik_routers mr ON mr.id=d.router_id AND mr.is_active=1
+ ) d ON d.customer_id=c.id
+ JOIN erp_mikrotik_routers mr ON mr.id=COALESCE(d.device_router_id,p.mikrotik_router_id)
+ AND mr.is_active=1 AND COALESCE(d.router_count,0)<=1
+ AND (d.device_router_id IS NULL OR p.mikrotik_router_id IS NULL OR d.device_router_id=p.mikrotik_router_id)
  JOIN network_ingest_routers ir ON ir.mikrotik_router_id=mr.id AND ir.id=? AND ir.is_active=1
- WHERE q.sync_state IN ('pending','failed')
+ WHERE c.archived_at IS NULL AND q.sync_state IN ('pending','failed')
    AND (q.next_retry_at IS NULL OR datetime(q.next_retry_at)<=datetime('now'))
    AND length(trim(COALESCE(c.username,'')))>0
    AND NOT EXISTS (SELECT 1 FROM customers other WHERE other.id!=c.id AND lower(trim(other.username))=lower(trim(c.username)))
