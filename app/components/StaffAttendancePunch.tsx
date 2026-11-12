@@ -85,12 +85,11 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
   {name:"break_end" as const,label:"Lunch In",color:"#216b86"}
  ];
  return <main style={{maxWidth:1050,width:"100%",margin:compact?"0":"0 auto",display:"grid",gap:compact?10:15,color:"#173047"}}>
-   {!compact?<header><div style={{fontSize:12,color:"#64748b"}}>JupiterBD ERP / HR &amp; Payroll / Staff Self Service</div><h1 style={{fontSize:25,margin:"5px 0"}}>My Mobile Attendance</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>GPS + live front-camera selfie · permission-based staff attendance · Bangladesh local time</p></header>:null}
+   {!compact?<header><div style={{fontSize:12,color:"#64748b"}}>JupiterBD ERP / HR &amp; Payroll / Staff Self Service</div><h1 style={{fontSize:25,margin:"5px 0"}}>My Mobile Attendance</h1></header>:null}
    {error?<p role="alert" style={{...pane,color:"#a12626",borderColor:"#edb7b7"}}>{error}</p>:null}
    {notice?<p role="status" style={{...pane,color:"#087443",borderColor:"#aedfca"}}>{notice}</p>:null}
    <section aria-label="My daily attendance punches" style={{...pane,padding:compact?12:18}}>
-    <h2 style={{fontSize:compact?16:18,margin:"0 0 8px"}}>{compact?"My Attendance · Check-in / Lunch / Check-out":"Check-in / Lunch Out / Lunch In / Check-out"}</h2>
-    <p style={{fontSize:12,color:"#516779",margin:"5px 0 10px"}}>বোতাম চাপলে নতুন Selfie ও GPS স্বয়ংক্রিয়ভাবে যাচাই হবে; প্রথমবার ফোন Camera/Location অনুমতি চাইতে পারে। নির্ধারিত অফিস লোকেশনের বাইরে Punch গ্রহণ হবে না।</p>
+    <h2 style={{fontSize:compact?16:18,margin:"0 0 10px"}}>My Attendance</h2>
     <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:9}}>
      {controls.map(control=>{
       const enabled=ready&&!loading&&!busy&&month===localMonth()&&availability[control.name];
