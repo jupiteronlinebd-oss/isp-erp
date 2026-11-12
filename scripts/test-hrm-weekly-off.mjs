@@ -19,7 +19,7 @@ assert.equal(m.rosterCoversMonth("2026-11",schedule(2,"2026-11-10")),false,"Mid-
 assert.equal(m.monthlyWorkingDays("2026-11",schedule(2,"2026-11-10")),26);
 assert.equal(m.offOnDate("2026-11-03",schedule(2,"2026-11-10")),false,"No retroactive weekly off");
 assert.equal(m.offOnDate("2026-11-10",schedule(2,"2026-11-10")),true,"Effective-day weekly off");
-const changed=[...schedule(2),...schedule(3,"2026-11-15")];
+const changed=[...schedule(2),...schedule(4,"2026-11-15")];
 assert.equal(m.offOnDate("2026-11-10",changed),true,"Older schedule retained for earlier date");
 assert.equal(m.offOnDate("2026-11-19",changed),true,"Newer schedule applies after effective date");
 console.log("HRM weekly-off calendar tests: PASS");
