@@ -67,8 +67,8 @@ export default function StaffProfileWorkspace({staff,onChanged,onClose}:{staff:S
     {(data.documents||[] as Doc[]).map((d:Doc)=><div key={d.id} style={{border:"1px solid #e3eaf2",borderRadius:8,padding:10,display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap",alignItems:"center"}}>
      <div><strong style={{fontSize:13}}>{d.title}</strong><div style={{fontSize:11,color:"#60778b"}}>{d.document_type.replaceAll("_"," ")} · {d.original_filename} · {(d.byte_size/1024).toFixed(1)} KB</div></div>
      <div style={{display:"flex",gap:8}}>
-      {data.canView?<a href={"/api/hrm/staff-documents/"+d.id+"?mode=view"} target="_blank" rel="noopener noreferrer" style={{...button,textDecoration:"none",background:"#e4f0f8",color:"#13517d"}}>View</a>:null}
-      {data.canDownload?<a href={"/api/hrm/staff-documents/"+d.id+"?mode=download"} style={{...button,textDecoration:"none"}}>Download</a>:null}
+      {data.canView?<a href={"/api/hrm/staff-document/"+d.id} target="_blank" rel="noopener noreferrer" style={{...button,textDecoration:"none",background:"#e4f0f8",color:"#13517d"}}>View</a>:null}
+      {data.canDownload?<a href={"/api/hrm/staff-document/"+d.id+"?download=1"} style={{...button,textDecoration:"none"}}>Download</a>:null}
      </div>
     </div>)}
     {!data.documents?.length?<p style={{color:"#64748b",fontSize:13}}>No employee documents uploaded yet.</p>:null}
