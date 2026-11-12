@@ -26,7 +26,7 @@ export default function HrmWeeklyOffs(){
  return <main style={{maxWidth:1240,margin:"0 auto",display:"grid",gap:14,color:"#173047"}}>
   <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / HR &amp; Payroll</div>
   <h1 style={{fontSize:24,margin:"5px 0"}}>Weekly Off &amp; Compensatory Leave</h1>
-  <p style={{fontSize:13,color:"#64748b"}}>ISP weekly rota: one scheduled off each week. Monthly payroll counts the actual scheduled off dates (four or five in some months); when an employee has no configured roster, payroll retains a four-off monthly fallback. No past approved payroll is modified.</p>
+  <p style={{fontSize:13,color:"#64748b"}}>ISP weekly rota: one scheduled off each week. Monthly payroll counts four scheduled off dates per month; when an employee has no configured roster, payroll retains the four-off monthly fallback. No past approved payroll is modified.</p>
   </header>
   {error?<div role="alert" style={{...section,color:"#a32626"}}>{error}</div>:null}
   {notice?<div role="status" style={{...section,color:"#087443"}}>{notice}</div>:null}
