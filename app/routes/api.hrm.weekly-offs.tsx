@@ -20,7 +20,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const month=new URL(request.url).searchParams.get("month")||todayDhaka().slice(0,7);
  if(!validMonth(month))return json({success:false,error:"Invalid month"},400);
  const [staff,rosters,attend,credits,used,evidence,rule]=await Promise.all([
-  env.DB.prepare("SELECT s.id,s.name,s.hire_date FROM staff s WHERE s.is_active=1 AND (?=1 OR "+scopeSql+") ORDER BY s.name LIMIT 1000").bind(admin(s)?1:0,s.staffId).all<{id:number;name:string;hire_date:string|null}>(),
+  env.DB.prepare("SELECT s.id,s.name,s.role,s.hire_date FROM staff s WHERE s.is_active=1 AND (?=1 OR "+scopeSql+") ORDER BY s.name LIMIT 1000").bind(admin(s)?1:0,s.staffId).all<{id:number;name:string;role:string;hire_date:string|null}>(),
   env.DB.prepare("SELECT r.staff_id,r.weekday,r.effective_from FROM hrm_weekly_off_roster r JOIN staff s ON s.id=r.staff_id WHERE r.effective_from<=? AND s.is_active=1 AND (?=1 OR "+scopeSql+") ORDER BY r.staff_id,r.effective_from DESC").bind(month+"-"+String(daysInMonth(month)).padStart(2,"0"),admin(s)?1:0,s.staffId).all<WeeklyRoster>(),
   env.DB.prepare("SELECT a.staff_id,a.date,a.status,a.work_hours,a.check_in,a.check_out FROM employee_attendance a JOIN staff s ON s.id=a.staff_id WHERE substr(a.date,1,7)=? AND s.is_active=1 AND (?=1 OR "+scopeSql+")").bind(month,admin(s)?1:0,s.staffId).all<{staff_id:number;date:string;status:string;work_hours:number;check_in:string|null;check_out:string|null}>(),
   env.DB.prepare("SELECT c.staff_id,c.work_date,c.status FROM hrm_comp_off_credits c JOIN staff s ON s.id=c.staff_id WHERE s.is_active=1 AND (?=1 OR "+scopeSql+")").bind(admin(s)?1:0,s.staffId).all<{staff_id:number;work_date:string;status:string}>(),
@@ -30,6 +30,11 @@ export async function loader({request,context}:LoaderFunctionArgs){
  ]);
  const standard=Math.max(1,Number(rule?.standard_work_hours||8));
  const calendars=await loadAbsenceCalendars(env.DB,month,todayDhaka(),(staff.results||[]).map(s=>({id:s.id,hire_date:s.hire_date})));
+ const staffIds=(staff.results||[]).map(s=>s.id);
+ const ownPunchPermissions=staffIds.length?
+  await env.DB.prepare("SELECT DISTINCT sr.staff_id FROM staff_role_assignments sr JOIN role_permissions rp ON rp.role_id=sr.role_id AND rp.allowed=1 JOIN permissions p ON p.id=rp.permission_id WHERE p.permission_key='hrm.attendance.self' AND sr.staff_id IN ("+staffIds.map(()=>"?").join(",")+")").bind(...staffIds).all<{staff_id:number}>()
+ :{results:[] as {staff_id:number}[]};
+ const canPunchIds=new Set((ownPunchPermissions.results||[]).map(p=>p.staff_id));
  const rows=(staff.results||[]).map(st=>{
   const history=(rosters.results||[]).filter(r=>r.staff_id===st.id);
   const days=scheduledOffDates(month,history);
@@ -47,6 +52,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
    absent_days:classified?.absentDates.length||0,
    needs_roster_days:classified?.unconfiguredDates.length||0,
    present_dates:classified?.presentDates.length||0,
+   can_self_punch:st.role==="admin"||st.role==="super_admin"||canPunchIds.has(st.id),
    full_month_roster:rosterCoversMonth(month,history)};
  });
  const needsReview=rows.reduce((sum,r)=>sum+r.needs_roster_days,0);
