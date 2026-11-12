@@ -48,6 +48,7 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!matched)return Response.json({success:false,error:"You are outside your approved attendance location, or GPS accuracy is too low. Move closer and retry."},{status:403});
  const now=new Date();const localBangladesh=new Date(now.getTime()+6*60*60*1000).toISOString();const date=localBangladesh.slice(0,10);const stamp=localBangladesh.replace("Z","+06:00");const ip=request.headers.get("CF-Connecting-IP")||"unknown";const ua=(request.headers.get("User-Agent")||"").slice(0,512);
  const prior=await env.DB.prepare("SELECT check_in FROM employee_attendance WHERE staff_id=? AND date=? LIMIT 1").bind(session.staffId,date).first<{check_in:string|null}>();
+ if(punch==="check_in"&&prior?.check_in)return Response.json({success:false,error:"আজ Check In আগেই রেকর্ড হয়েছে। আবার Check In করা যাবে না।"},{status:409});
  if(punch==="check_out"&&!prior?.check_in)return Response.json({success:false,error:"Check-out-এর আগে যেকোনো অনুমোদিত উৎস থেকে Check-in করতে হবে।"},{status:409});
  if(["break_start","break_end","check_out"].includes(String(punch))){
   if(!prior?.check_in)return Response.json({success:false,error:"Lunch ও Check-out-এর আগে Check-in থাকতে হবে।"},{status:409});
