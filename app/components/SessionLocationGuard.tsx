@@ -7,16 +7,16 @@ import {useEffect} from "react";
 export default function SessionLocationGuard(){
  useEffect(()=>{
   let mounted=true,inFlight=false,required=true,expired=false,lastVerified=Date.now();
-  const expire=async()=>{
+  const expire=()=>{
    if(expired||!mounted)return;
    expired=true;
-   try{await fetch("/api/logout?reason=geo_timeout",{method:"POST",credentials:"same-origin"});}
-   catch{ /* server-side geo expiry rejects the session on the next request */ }
-   if(mounted)window.location.assign("/login?reason=location_timeout");
+   // Navigation must not wait for a failing or offline network request.
+   void fetch("/api/logout?reason=geo_timeout",{method:"POST",credentials:"same-origin",keepalive:true}).catch(()=>{});
+   window.location.assign("/login?reason=location_timeout");
   };
   const tick=()=>{
    if(!mounted||expired||!required)return;
-   if(Date.now()-lastVerified>=60_000){void expire();return;}
+   if(Date.now()-lastVerified>=60_000){expire();return;}
    if(inFlight)return;
    if(!navigator.geolocation)return;
    inFlight=true;
@@ -33,7 +33,7 @@ export default function SessionLocationGuard(){
      });
      const data=await r.json() as {success?:boolean;required?:boolean;should_logout?:boolean};
      if(!mounted||expired)return;
-     if(data.should_logout||r.status===401||r.status===403){void expire();return;}
+     if(data.should_logout||r.status===401||r.status===403){expire();return;}
      if(r.ok&&data.success){
       if(data.required===false){required=false;return;}
       lastVerified=Date.now();
