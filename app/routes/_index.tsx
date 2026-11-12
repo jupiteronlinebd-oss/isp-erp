@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { translateText } from "../locales";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
-import MyMobileAttendance from "./hrm-my-attendance";
+import MyMobileAttendance from "../components/StaffAttendancePunch";
 import { getDashboardStats, getTickets } from "../lib/db";
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
