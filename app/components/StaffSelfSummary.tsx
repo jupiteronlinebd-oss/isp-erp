@@ -45,6 +45,6 @@ export default function StaffSelfSummary({month}:{month:string}){
      <td style={{padding:9}}>{stamp(d.check_out)}</td><td style={{padding:9}}>{d.work_hours.toFixed(2)}</td><td style={{padding:9}}>{d.break_minutes}</td>
     </tr>)}{!data.days.length?<tr><td colSpan={6} style={{padding:12,color:"#64748b"}}>No completed attendance records for this month.</td></tr>:null}</tbody>
    </table>
-  </div></>:null}
+  </div>{data.can_view_documents?<StaffDocumentsPanel staffId={data.staff_id} staffName={data.staff_name}/>:null}</>:null}
  </section>;
 }
