@@ -26,6 +26,15 @@ assert.deepEqual(r.absentDates,["2026-11-09","2026-11-10","2026-11-11"],"Pre-emp
 r=a.calculateAbsenceCalendar({...base,roster:[{staff_id:1,weekday:5,effective_from:"2026-11-12"}]});
 assert.equal(r.absentDates.length,0,"Past dates before roster are not silently penalized");
 assert.equal(r.unconfiguredDates.length,11,"Pre-roster missing dates need HR review");
+r=a.calculateAbsenceCalendar({...base,roster:[{staff_id:1,weekday:5,effective_from:"2026-11-12"}],attendance:[{date:"2026-11-03",status:"present",check_in:"2026-11-03T09:00"}]});
+assert.equal(r.unconfiguredDates.length,10,"A recorded present day must not be Needs Roster");
+assert.deepEqual(r.presentDates,["2026-11-03"],"Evidence of actual presence is honored without a rota");
+r=a.calculateAbsenceCalendar({...base,roster:[],approvedLeaves:[{start_date:"2026-11-02",end_date:"2026-11-02"}]});
+assert.equal(r.unconfiguredDates.length,10,"Approved leave before roster setup is not Needs Roster");
+assert.deepEqual(r.leaveDates,["2026-11-02"]);
+r=a.calculateAbsenceCalendar({...base,roster:[],holidays:[{start_date:"2026-11-01",end_date:"2026-11-01"}]});
+assert.equal(r.unconfiguredDates.length,10,"Holiday before roster setup is not Needs Roster");
+
 r=a.calculateAbsenceCalendar({...base,roster:[{staff_id:1,weekday:5,effective_from:"2026-11-01"}],employmentPeriods:[{start_date:"2026-11-01",end_date:"2026-11-04"},{start_date:"2026-11-10",end_date:null}]});
 assert.equal(r.absentDates.length,6,"Exit/rejoin employment gap excluded");
 r=a.calculateAbsenceCalendar({...base,roster:rota,attendance:[{date:"2026-11-03",status:"absent"}]});

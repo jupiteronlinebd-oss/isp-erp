@@ -1,6 +1,7 @@
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "../lib/auth.server";
-import {daysInMonth,isoDay,offOnDate,scheduledOffDates,type WeeklyRoster} from "../lib/hrm-weekly-off";
+import {daysInMonth,isoDay,offOnDate,scheduledOffDates,rosterCoversMonth,type WeeklyRoster} from "../lib/hrm-weekly-off";
+import {loadAbsenceCalendars} from "../lib/hrm-absence-calendar.server";
 const json=(d:unknown,status=200)=>Response.json(d,{status,headers:{"Cache-Control":"no-store"}});
 const admin=(s:StaffSession)=>s.role==="admin"||s.role==="super_admin";
 const permit=(s:StaffSession,p:string)=>admin(s)||hasPermission(s,p);
@@ -19,7 +20,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const month=new URL(request.url).searchParams.get("month")||todayDhaka().slice(0,7);
  if(!validMonth(month))return json({success:false,error:"Invalid month"},400);
  const [staff,rosters,attend,credits,used,evidence,rule]=await Promise.all([
-  env.DB.prepare("SELECT s.id,s.name FROM staff s WHERE s.is_active=1 AND (?=1 OR "+scopeSql+") ORDER BY s.name LIMIT 1000").bind(admin(s)?1:0,s.staffId).all<{id:number;name:string}>(),
+  env.DB.prepare("SELECT s.id,s.name,s.role,s.hire_date FROM staff s WHERE s.is_active=1 AND (?=1 OR "+scopeSql+") ORDER BY s.name LIMIT 1000").bind(admin(s)?1:0,s.staffId).all<{id:number;name:string;role:string;hire_date:string|null}>(),
   env.DB.prepare("SELECT r.staff_id,r.weekday,r.effective_from FROM hrm_weekly_off_roster r JOIN staff s ON s.id=r.staff_id WHERE r.effective_from<=? AND s.is_active=1 AND (?=1 OR "+scopeSql+") ORDER BY r.staff_id,r.effective_from DESC").bind(month+"-"+String(daysInMonth(month)).padStart(2,"0"),admin(s)?1:0,s.staffId).all<WeeklyRoster>(),
   env.DB.prepare("SELECT a.staff_id,a.date,a.status,a.work_hours,a.check_in,a.check_out FROM employee_attendance a JOIN staff s ON s.id=a.staff_id WHERE substr(a.date,1,7)=? AND s.is_active=1 AND (?=1 OR "+scopeSql+")").bind(month,admin(s)?1:0,s.staffId).all<{staff_id:number;date:string;status:string;work_hours:number;check_in:string|null;check_out:string|null}>(),
   env.DB.prepare("SELECT c.staff_id,c.work_date,c.status FROM hrm_comp_off_credits c JOIN staff s ON s.id=c.staff_id WHERE s.is_active=1 AND (?=1 OR "+scopeSql+")").bind(admin(s)?1:0,s.staffId).all<{staff_id:number;work_date:string;status:string}>(),
@@ -28,9 +29,16 @@ export async function loader({request,context}:LoaderFunctionArgs){
   env.DB.prepare("SELECT standard_work_hours FROM hrm_payroll_rules WHERE is_default=1 AND is_active=1 LIMIT 1").first<{standard_work_hours:number}>()
  ]);
  const standard=Math.max(1,Number(rule?.standard_work_hours||8));
+ const calendars=await loadAbsenceCalendars(env.DB,month,todayDhaka(),(staff.results||[]).map(s=>({id:s.id,hire_date:s.hire_date})));
+ const staffIds=(staff.results||[]).map(s=>s.id);
+ const ownPunchPermissions=staffIds.length?
+  await env.DB.prepare("SELECT DISTINCT sr.staff_id FROM staff_role_assignments sr JOIN role_permissions rp ON rp.role_id=sr.role_id AND rp.allowed=1 JOIN permissions p ON p.id=rp.permission_id WHERE p.permission_key='hrm.attendance.self' AND sr.staff_id IN ("+staffIds.map(()=>"?").join(",")+")").bind(...staffIds).all<{staff_id:number}>()
+ :{results:[] as {staff_id:number}[]};
+ const canPunchIds=new Set((ownPunchPermissions.results||[]).map(p=>p.staff_id));
  const rows=(staff.results||[]).map(st=>{
   const history=(rosters.results||[]).filter(r=>r.staff_id===st.id);
   const days=scheduledOffDates(month,history);
+  const classified=calendars.get(st.id);
   const shifts=(attend.results||[]).filter(a=>a.staff_id===st.id&&days.includes(a.date)&&["present","late"].includes(String(a.status).toLowerCase())&&!!a.check_in&&!!a.check_out);
   const worked=shifts.filter(a=>Number(a.work_hours)>=standard&&(evidence.results||[]).some(v=>v.staff_id===st.id&&v.day===a.date&&Number(v.punches)===2)).map(a=>a.date);
   const partial=shifts.filter(a=>Number(a.work_hours)<standard).map(a=>a.date);
@@ -40,10 +48,16 @@ export async function loader({request,context}:LoaderFunctionArgs){
   return {staff_id:st.id,staff_name:st.name,weekday:history[0]?.weekday??null,effective_from:history[0]?.effective_from??null,
    off_dates:days,worked_dates:worked,partial_dates:partial,
    pending_dates:worked.filter(d=>!approvedDates.includes(d)),approved_dates:approvedDates.filter(d=>d.slice(0,7)===month),
-   earned:total,used:consumed,balance:Math.max(0,total-consumed)};
+   earned:total,used:consumed,balance:Math.max(0,total-consumed),
+   absent_days:classified?.absentDates.length||0,
+   needs_roster_days:classified?.unconfiguredDates.length||0,
+   present_dates:classified?.presentDates.length||0,
+   can_self_punch:st.role==="admin"||st.role==="super_admin"||canPunchIds.has(st.id),
+   full_month_roster:rosterCoversMonth(month,history)};
  });
- return json({success:true,month,standardHours:standard,canManage:permit(s,"hrm.weekly_off.manage"),rows,
- note:"Only fully recorded and verified scheduled weekly-off shifts are eligible for HR compensatory-off approval. Unassigned rosters are not guessed. No automatic cash payout."});
+ const needsReview=rows.reduce((sum,r)=>sum+r.needs_roster_days,0);
+ return json({success:true,month,standardHours:standard,canManage:permit(s,"hrm.weekly_off.manage"),rows,needsReview,
+ note:"Needs Roster means attendance days needing an authorized rota, not confirmed absence. Only verified full-day weekly-off shifts are eligible for independent Comp Off approval; no automatic cash payout."});
 }
 
 export async function action({request,context}:ActionFunctionArgs){
