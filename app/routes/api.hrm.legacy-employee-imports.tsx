@@ -59,7 +59,8 @@ export async function action({request,context}:ActionFunctionArgs){
      .bind(same[0].id,r.employee_code).run();
     linked++;continue;
    }
-   if(matches.length){
+   const alreadyHasCode=await env.DB.prepare("SELECT staff_id FROM hrm_staff_profiles WHERE lower(employee_code)=lower(?) LIMIT 1").bind(r.employee_code).first();
+   if(matches.length||alreadyHasCode){
     await env.DB.prepare("UPDATE hrm_legacy_employee_imports SET review_status='possible_match' WHERE employee_code=?")
      .bind(r.employee_code).run();
     review++;continue;
@@ -69,8 +70,12 @@ export async function action({request,context}:ActionFunctionArgs){
     .bind(r.name,placeholder,r.mobile,r.department).run();
    const candidate=await env.DB.prepare("SELECT id FROM staff WHERE email=? AND is_active=0 LIMIT 1").bind(placeholder).first<{id:number}>();
    if(!candidate)throw Error("Unable to create an inactive profile for "+r.employee_code);
-   await env.DB.prepare("UPDATE hrm_legacy_employee_imports SET linked_staff_id=?,review_status='imported_inactive' WHERE employee_code=?")
-    .bind(candidate.id,r.employee_code).run();
+   await env.DB.batch([
+    env.DB.prepare("INSERT INTO hrm_staff_profiles(staff_id,employee_code,office_phone,designation,position_name,remarks,updated_by) VALUES(?,?,?,?,?,?,?)")
+     .bind(candidate.id,r.employee_code,r.office_phone||null,r.designation||null,r.position_name||null,r.comment||null,s.staffId),
+    env.DB.prepare("UPDATE hrm_legacy_employee_imports SET linked_staff_id=?,review_status='imported_inactive' WHERE employee_code=?")
+     .bind(candidate.id,r.employee_code)
+   ]);
    created++;
   }
   await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'hrm.staff.legacy_csv_import','hrm','staff_import_batch',?,?)")
