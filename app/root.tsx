@@ -90,7 +90,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/modules/hrm-locations", label: "Attendance Locations" },
       { to: "/modules/hrm-attendance-devices", label: "Attendance Devices" },
       { to: "/modules/hrm-device-enrollment", label: "Biometric Device Enrollment" },
-      { to: "/modules/hrm-attendance-history", label: "Attendance Source History" },
+
       { to: "/modules/events", label: "Events & Holidays" },
       { to: "/modules/affiliation", label: "Affiliation" }
     ] },
@@ -290,7 +290,7 @@ export default function App() {
                       if(child.to==="/modules/hrm-locations")return can("hrm.attendance.locations.manage");
                       if(child.to==="/modules/hrm-attendance-devices")return can("hrm.devices.view");
                       if(child.to==="/modules/hrm-device-enrollment")return can("hrm.devices.enroll");
-                      if(child.to==="/modules/hrm-attendance-history")return can("hrm.attendance.self")||can("hrm.attendance.events.view")||can("hrm.attendance.report")||can("hrm.view");
+
                       return false;
                     }).map((child) => child.children ? (
                     <details key={child.to} className="j-nav-parent" open={location.pathname === child.to || (child.to === "/network/traffic-analytics" && (location.pathname.startsWith("/network/packet-loss") || location.pathname.startsWith("/network/traffic-graphs"))) || location.pathname.startsWith("/configuration/")}>

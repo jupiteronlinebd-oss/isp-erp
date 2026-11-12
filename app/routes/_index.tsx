@@ -159,7 +159,7 @@ function DashboardAttendanceCards({isAdmin}:{isAdmin:boolean}){
   {key:"staff",label:"Staff",value:data.staff,bg:"#e0f2fe",fg:"#075985"},
   {key:"present",label:"Present",value:data.present,bg:"#dcfce7",fg:"#166534"},
   {key:"absent",label:"Absent",value:data.absent,bg:"#fee2e2",fg:"#991b1b"},
-  {key:"unconfigured",label:"Needs Roster",value:data.unconfigured||0,bg:"#fef2d0",fg:"#854d0e"},
+
   {key:"late",label:"Late",value:data.late,bg:"#fef3c7",fg:"#92400e"},
   {key:"hours",label:"Work Hours",value:data.hours,bg:"#ede9fe",fg:"#5b21b6"},
   {key:"overtime",label:"Overtime Hours",value:data.overtime,bg:"#fce7f3",fg:"#9d174d"},
@@ -173,10 +173,7 @@ function DashboardAttendanceCards({isAdmin}:{isAdmin:boolean}){
     <span style={{display:"block",fontSize:13,fontWeight:700}}>{c.label}</span><strong style={{display:"block",fontSize:20,marginTop:4}}>{Number(c.value||0).toLocaleString("en-BD",{maximumFractionDigits:2})}</strong><span style={{fontSize:11}}>View details ›</span>
    </Link>)}
   </div>
-  {Number(data.unconfigured||0)>0?<div role="status" style={{marginTop:8,padding:"9px 11px",borderRadius:8,background:"#fff7e8",color:"#854d0e",fontSize:12,lineHeight:1.55}}>
-   <strong>Absent count is provisional:</strong> {data.unconfigured} earlier date(s) still need the correct staff weekly-off roster. They are not confirmed absences or salary deductions.
-   {isAdmin?<Link to="/modules/hrm-weekly-offs" style={{fontWeight:800,color:"#7c4609",marginLeft:6}}>Set staff rosters →</Link>:" Please ask HR to verify your schedule."}
-  </div>:null}
+
  </section>;
 }
 

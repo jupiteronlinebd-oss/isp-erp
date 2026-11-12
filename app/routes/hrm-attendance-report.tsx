@@ -1,4 +1,5 @@
 import {useEffect,useState} from "react";
+import HrmAttendanceHistory from "./hrm-attendance-history";
 type ReportRow={staff_id:number;staff_name:string;staff_username:string;department:string;recorded_days:number;present_days:number;absent_days:number;late_days:number;work_hours:number;overtime_hours:number;weekly_off_days:number;weekly_off_worked:number;unconfigured_days:number};
 type Summary={staff:number;present:number;absent:number;unconfigured:number;late:number;hours:number;overtime:number};
 type Rule={id:number;rule_name:string;monthly_working_days:number;standard_work_hours:number;overtime_multiplier:number;absent_deduction_enabled:number;late_grace_minutes:number};
@@ -9,6 +10,7 @@ const button:React.CSSProperties={border:0,borderRadius:8,padding:"10px 14px",ba
 const monthNow=()=>new Date(Date.now()+6*3600000).toISOString().slice(0,7);
 export default function HrmAttendanceReport(){
  const [month,setMonth]=useState(monthNow()),[rows,setRows]=useState<ReportRow[]>([]),[summary,setSummary]=useState<Summary|null>(null),[canExport,setCanExport]=useState(false),[rule,setRule]=useState<Rule|null>(null);
+ const [reportTab,setReportTab]=useState<"summary"|"sources">(()=>typeof window!=="undefined"&&new URLSearchParams(window.location.search).get("tab")==="sources"?"sources":"summary");
  const [activeCard,setActiveCard]=useState<keyof Summary|null>(()=>{const metric=new URLSearchParams(typeof window==="undefined"?"":window.location.search).get("metric");return (["staff","present","absent","unconfigured","late","hours","overtime"] as string[]).includes(metric||"")?metric as keyof Summary:null;});
  const [canManage,setCanManage]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
  const [detailDate,setDetailDate]=useState(""),[selected,setSelected]=useState<{id:number;name:string;username:string}|null>(null),[details,setDetails]=useState<{date:string;status:string;check_in:string|null;check_out:string|null;check_in_source:string|null;check_out_source:string|null;work_hours:number;overtime_hours:number;break_minutes:number|null;lunch_out:string|null;lunch_in:string|null;notes:string|null}[]>([]),[detailBusy,setDetailBusy]=useState(false),[detailError,setDetailError]=useState("");
@@ -59,6 +61,14 @@ export default function HrmAttendanceReport(){
 }
    @media print { @page { size: A4 landscape; margin: 12mm; } body { background: white !important; } header, nav, aside, button, input, form, .attendance-card-details { display: none !important; } .attendance-summary-cards button { display: block !important; border: 1px solid #ddd !important; print-color-adjust: exact; -webkit-print-color-adjust: exact; } main { max-width: 100% !important; } section { break-inside: avoid; } table { min-width: 0 !important; font-size: 10px !important; } }`}</style>
   <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / HR &amp; Payroll</div><h1 style={{fontSize:25,margin:"6px 0"}}>Attendance Reports &amp; Payroll Rules</h1><p style={{fontSize:13,margin:"8px 0"}}><a href="/modules/hrm-weekly-offs" style={{color:"#075985",fontWeight:700}}>Manage Weekly Off &amp; Comp Off →</a></p><p style={{fontSize:13,color:"#64748b"}}>Real recorded staff attendance only. Scope is enforced by HR permissions and staff Branch/POP assignments.</p></header>
+  <nav aria-label="Attendance report sections" style={{display:"flex",flexWrap:"wrap",gap:8,margin:"0 0 2px"}}>
+   {([["summary","Attendance Report"],["sources","Source History · Selfie & GPS"]] as const).map(([key,title])=>
+    <button key={key} type="button" aria-current={reportTab===key?"page":undefined} onClick={()=>setReportTab(key)}
+     style={{...button,background:reportTab===key?"#12425f":"#eaf2f8",color:reportTab===key?"#fff":"#20516b",border:reportTab===key?"2px solid #12425f":"2px solid #d6e5f0",padding:"9px 12px",fontSize:13}}>
+     {title}
+    </button>)}
+  </nav>
+  {reportTab==="sources"?<HrmAttendanceHistory embedded reportMonth={month}/>:<>
   {message?<p role="status" style={{...panel,color:"#087443"}}>{message}</p>:null}
   {error?<p role="alert" style={{...panel,color:"#a33b35",borderColor:"#e5b5b5"}}>{error}</p>:null}
   <section style={{...panel,minWidth:0,boxSizing:"border-box"}}><div className="attendance-report-toolbar" style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap",minWidth:0}}><h2 style={{fontSize:17,margin:0}}>Monthly Attendance</h2><div className="attendance-report-controls" style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",minWidth:0,maxWidth:"100%"}}><input aria-label="Attendance month" type="month" style={{...input,width:155,minWidth:0,boxSizing:"border-box"}} value={month} onChange={e=>setMonth(e.target.value)}/>{canExport?<button type="button" aria-label="Export attendance report as PDF" onClick={()=>window.print()} style={{...button,whiteSpace:"nowrap",flexShrink:0}}>Export PDF</button>:null}</div></div>
@@ -97,5 +107,6 @@ export default function HrmAttendanceReport(){
     <label style={label}>Absent deduction<select style={input} value={String(rule.absent_deduction_enabled)} onChange={e=>setRule(v=>v?{...v,absent_deduction_enabled:Number(e.target.value)}:v)}><option value="1">Enabled</option><option value="0">Disabled</option></select></label>
     <button disabled={busy} style={{...button,alignSelf:"end"}}>{busy?"Saving…":"Save Payroll Rules"}</button>
    </form></section>:null}
+  </>}
  </main>;
 }

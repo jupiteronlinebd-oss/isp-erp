@@ -4,8 +4,9 @@ type Payload={success:boolean;error?:string;scope:"self"|"team";canManage:boolea
 const thisMonth=()=>new Date(Date.now()+6*3600000).toISOString().slice(0,7);
 const surface:React.CSSProperties={border:"1px solid #dbe5ed",borderRadius:12,background:"#fff",padding:16};
 const control:React.CSSProperties={border:"1px solid #cddbe6",borderRadius:8,padding:"9px 12px",background:"#fff",color:"#173047",fontSize:13};
-export default function HrmAttendanceHistory(){
- const [month,setMonth]=useState(thisMonth),[scope,setScope]=useState("self"),[source,setSource]=useState("all");
+export default function HrmAttendanceHistory({embedded=false,reportMonth}:{embedded?:boolean;reportMonth?:string}={}){
+ const [month,setMonth]=useState(()=>reportMonth||thisMonth()),[scope,setScope]=useState(embedded?"team":"self"),[source,setSource]=useState("all");
+ useEffect(()=>{if(reportMonth)setMonth(reportMonth);},[reportMonth]);
  const [data,setData]=useState<Payload|null>(null),[error,setError]=useState(""),[loading,setLoading]=useState(false);
  const params=new URLSearchParams({month,scope,source});
  useEffect(()=>{let active=true;setLoading(true);
@@ -17,9 +18,10 @@ export default function HrmAttendanceHistory(){
  const t=data?.summary;
  const mapLink=(e:EventItem)=>e.latitude===null||e.longitude===null?null:
   "https://www.google.com/maps?q="+encodeURIComponent(String(e.latitude)+","+String(e.longitude));
- return <main style={{maxWidth:1250,display:"grid",gap:16,color:"#18364d",margin:"0 auto"}}>
+ return <div style={{maxWidth:1250,width:"100%",minWidth:0,display:"grid",gap:embedded?12:16,color:"#18364d",margin:"0 auto"}}>
   <style>{`@media(max-width:720px){.hrm-history-desktop{display:none!important}.hrm-history-mobile{display:grid!important;gap:10px}}`}</style>
-  <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / HR &amp; Payroll</div><h1 style={{fontSize:25,margin:"7px 0"}}>Attendance Source History</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>Mobile GPS and biometric device punches stay separate in the audit history. Daily payroll attendance is deduplicated per employee and date.</p></header>
+  {!embedded?<header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / HR &amp; Payroll</div><h1 style={{fontSize:25,margin:"7px 0"}}>Attendance Source History</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>Mobile GPS and biometric device punches stay separate in the audit history. Daily payroll attendance is deduplicated per employee and date.</p></header>:null}
+
   <section style={surface}><div style={{display:"flex",alignItems:"end",gap:10,flexWrap:"wrap"}}>
    <label style={{fontSize:12,fontWeight:700,display:"grid",gap:5}}>Month (BDT)<input type="month" style={control} value={month} onChange={e=>setMonth(e.target.value)}/></label>
    <label style={{fontSize:12,fontWeight:700,display:"grid",gap:5}}>Source<select value={source} style={control} onChange={e=>setSource(e.target.value)}><option value="all">All sources</option><option value="Mobile GPS">Mobile GPS</option><option value="ZKTeco">ZKTeco</option><option value="Hikvision">Hikvision</option></select></label>
@@ -63,5 +65,5 @@ export default function HrmAttendanceHistory(){
    <p style={{fontSize:11,color:"#64748b",marginBottom:0}}>{data?.note}</p>
    </div>
   </section>
- </main>;
+ </div>;
 }
