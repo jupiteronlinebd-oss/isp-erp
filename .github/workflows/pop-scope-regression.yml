@@ -4,6 +4,7 @@ on:
     paths:
       - 'app/routes/pop.$section.tsx'
       - 'scripts/test-pop-status-scope.py'
+      - 'scripts/test-pop-insert-scope.py'
       - '.github/workflows/pop-scope-regression.yml'
   workflow_dispatch:
 jobs:
@@ -17,4 +18,6 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify scoped POP status update in isolated SQLite
-        run: python3 scripts/test-pop-status-scope.py
+        run: |
+          python3 scripts/test-pop-status-scope.py
+          python3 scripts/test-pop-insert-scope.py
