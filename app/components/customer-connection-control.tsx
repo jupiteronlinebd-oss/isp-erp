@@ -115,7 +115,6 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    </button>
    {allowed?<button type="button" aria-label="Request Internet ON" aria-pressed={desired==="on"} disabled={busy} onClick={()=>void requestState("on")} style={choiceStyle("on")}>ON</button>
      :<span style={choiceStyle("on")}>ON</span>}
-   {!observed&&<span aria-label="Router live connection status unknown" style={{color:"#64748b",fontSize:12}}>· Unknown</span>}
   </div>
   {busy&&<small aria-live="polite" style={{fontSize:11,color:"#92400e"}}>Saving…</small>}
   {!busy&&stateDescription&&<small aria-live="polite" style={{fontSize:11,color:control?.sync_state==="synced"?"#166534":"#92400e"}}>{stateDescription}{loaded&&!mapped?" · Router mapping needed":loaded&&!unique?" · PPPoE ID needed":""}</small>}
