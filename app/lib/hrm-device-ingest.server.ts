@@ -22,6 +22,29 @@ export async function handleHrmDeviceIngest(request:Request,env:HrmIngestEnv):Pr
  if(declared>8192)return json({success:false,error:"Payload exceeds 8 KiB"},413);
  const raw=await request.text();if(raw.length>8192)return json({success:false,error:"Payload exceeds 8 KiB"},413);
  let input:Record<string,unknown>;try{const parsed=JSON.parse(raw);if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw Error();input=parsed;}catch{return json({success:false,error:"Invalid event JSON"},400);}
+ // Dedicated authenticated connector heartbeat. A punch is not evidence of current hardware reachability.
+ // Only an on-premises connector which just probed the PHYSICAL terminal may use this event.
+ if(input.event_type==="heartbeat"){
+  const reachable=input.device_reachable,probeAt=input.probed_at,method=input.probe_method;
+  if(typeof reachable!=="boolean"||typeof probeAt!=="string"||!["tcp_connect","api_handshake","device_protocol"].includes(String(method)))
+   return json({success:false,error:"Heartbeat requires device_reachable boolean, probed_at ISO timestamp, and physical probe_method"},400);
+  const parsedAt=Date.parse(probeAt),now=Date.now();
+  if(!/T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,3})?(Z|[+-][0-9]{2}:[0-9]{2})$/.test(probeAt)||!Number.isFinite(parsedAt)||now-parsedAt>120000||parsedAt>now+30000)
+   return json({success:false,error:"Device probe must be timestamped within the last two minutes"},400);
+  const probeIso=new Date(parsedAt).toISOString(),online=reachable?1:0;
+  const previous=await env.DB.prepare("SELECT last_probe_at,last_probe_online FROM hrm_attendance_devices WHERE id=?").bind(device.id).first<{last_probe_at:string|null;last_probe_online:number|null}>();
+  if(previous?.last_probe_at&&previous.last_probe_at>probeIso)return json({success:false,error:"Out-of-order heartbeat probe rejected"},409);
+  const changed=previous?.last_probe_online===null||previous?.last_probe_online===undefined||Number(previous.last_probe_online)!==online;
+  const updated=await env.DB.prepare("UPDATE hrm_attendance_devices SET last_heartbeat_at=datetime('now'),last_probe_at=?,last_probe_online=?,status=?,last_state_change_at=CASE WHEN last_probe_online IS NULL OR last_probe_online<>? THEN datetime('now') ELSE last_state_change_at END,last_error=CASE WHEN ?=1 THEN NULL ELSE 'Physical device unreachable in connector probe' END,updated_at=datetime('now') WHERE id=? AND ingest_enabled=1 AND (last_probe_at IS NULL OR last_probe_at<=?)")
+   .bind(probeIso,online,reachable?"active":"offline",online,online,device.id,probeIso).run();
+  if(Number(updated.meta?.changes||0)!==1)return json({success:false,error:"Older heartbeat or disabled connector"},409);
+  if(changed){
+   await env.DB.prepare("INSERT OR IGNORE INTO hrm_device_status_events(device_id,reported_online,probed_at,reason) VALUES(?,?,?,?)")
+    .bind(device.id,online,probeIso,reachable?"verified_probe":"connector_probe_failed").run();
+  }
+  return json({success:true,event_type:"heartbeat",device_online:reachable,probe_method:method,received_at:new Date().toISOString(),recommended_interval_seconds:60});
+ }
+ if(input.event_type!==undefined&&input.event_type!=="attendance")return json({success:false,error:"Unsupported HRM device event_type"},400);
  const eventId=typeof input.external_event_id==="string"?input.external_event_id.trim():"",
   externalId=typeof input.external_employee_id==="string"?input.external_employee_id.trim():"",
   punch=input.punch_type,at=input.occurred_at;
@@ -49,7 +72,7 @@ export async function handleHrmDeviceIngest(request:Request,env:HrmIngestEnv):Pr
  }
  const reconciliation=status==="processed"?await reconcileAttendanceDay(env.DB,mapping.staff_id,day):{reconciled:false,needsReview:true};
  await env.DB.batch([
-  env.DB.prepare("UPDATE hrm_attendance_devices SET status='active',last_sync_at=datetime('now'),last_error=NULL,updated_at=datetime('now') WHERE id=? AND ingest_enabled=1").bind(device.id),
+  env.DB.prepare("UPDATE hrm_attendance_devices SET last_sync_at=datetime('now'),updated_at=datetime('now') WHERE id=? AND ingest_enabled=1").bind(device.id),
   env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'hrm.device.punch.ingest','hrm','attendance_event',?,?)").bind(String(result.meta.last_row_id||eventId),JSON.stringify({device_id:device.id,staff_id:mapping.staff_id,event_id:eventId,source:device.vendor,occurred_at:when,day,processing_status:status,reconciliation}))
  ]);
  return json({success:true,event_id:result.meta.last_row_id,processing_status:status,attendance_day:day,reconciled:reconciliation.reconciled,requires_review:status!=="processed"||Boolean("needsReview" in reconciliation && reconciliation.needsReview)},status==="pending"?202:201);

@@ -70,6 +70,7 @@ export default [
   route("modules/events", "routes/hrm-events.tsx"),
   route("api/hrm/calendar", "routes/api.hrm.calendar.tsx"),
   route("modules/hrm-device-enrollment", "routes/hrm-device-enrollment.tsx"),
+  route("modules/hrm-attendance-devices", "routes/hrm-attendance-devices.tsx"),
   route("modules/hrm-locations", "routes/hrm-attendance-locations.tsx"),
   route("modules/hrm-staff", "routes/hrm-staff.tsx"),
   route("modules/:module", "routes/module-placeholder.tsx"),
