@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type State = "on" | "off";
 type Control = {
@@ -12,6 +12,7 @@ type Read = {success:boolean; data:Control|null; router_mapped:boolean; pppoe_un
 /** Internet control: never calls the customer Active/Inactive billing lifecycle API. */
 export function CustomerConnectionControl({customerId,lazy=false,allowed=true,observedStatus}:{customerId:number;lazy?:boolean;allowed?:boolean;observedStatus?:string|null}){
  const [control,setControl]=useState<Control|null>(null);
+ const rootRef=useRef<HTMLDivElement|null>(null);
  const [loaded,setLoaded]=useState(false);
  const [mapped,setMapped]=useState(false);
  const [unique,setUnique]=useState(false);
@@ -30,12 +31,24 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  useEffect(()=>{
   let valid=true;
   setControl(null);setLoaded(false);setMapped(false);setUnique(false);setError("");
-  if(lazy||!allowed)return;
-  void fetch("/api/customer-connection-control?customer_id="+encodeURIComponent(customerId),{credentials:"same-origin",cache:"no-store"})
-   .then(async response=>{const result=await response.json() as Read;if(!response.ok||!result.success)throw new Error(result.error||"Connection status unavailable");return result;})
-   .then(result=>{if(valid){setControl(result.data);setMapped(result.router_mapped);setUnique(result.pppoe_unique);setLoaded(true);}})
-   .catch(e=>{if(valid)setError(e instanceof Error?e.message:"Status unavailable");});
-  return ()=>{valid=false;};
+  if(!allowed)return ()=>{valid=false;};
+  // Lazy list rows must load the saved desired state when visible, not only on click.
+  // Otherwise refresh incorrectly falls back to stale router telemetry and appears OFF.
+  let started=false;
+  const load=()=>{
+   if(started||!valid)return;
+   started=true;
+   void fetch("/api/customer-connection-control?customer_id="+encodeURIComponent(customerId),{credentials:"same-origin",cache:"no-store"})
+    .then(async response=>{const result=await response.json() as Read;if(!response.ok||!result.success)throw new Error(result.error||"Connection status unavailable");return result;})
+    .then(result=>{if(valid){setControl(result.data);setMapped(result.router_mapped);setUnique(result.pppoe_unique);setLoaded(true);}})
+    .catch(e=>{if(valid)setError(e instanceof Error?e.message:"Status unavailable");});
+  };
+  if(!lazy){load();return ()=>{valid=false;};}
+  const node=rootRef.current;
+  if(!node||typeof IntersectionObserver==="undefined"){load();return ()=>{valid=false;};}
+  const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting)){load();observer.disconnect();}},{rootMargin:"180px"});
+  observer.observe(node);
+  return ()=>{valid=false;observer.disconnect();};
  },[customerId,lazy,allowed]);
  // One lightweight 30-second refresh only for an active pending/failed control.
  // Lazy table rows do not poll until an operator actually uses their control.
@@ -85,7 +98,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
   color:displayed===side?(side==="on"?"#166534":"#991b1b"):"#94a3b8",
   cursor:allowed&&!busy?"pointer":"default",
  });
- return <div aria-label="Internet connection ON/OFF" style={{display:"inline-flex",flexDirection:"column",gap:4,maxWidth:235}}>
+ return <div ref={rootRef} aria-label="Internet connection ON/OFF" style={{display:"inline-flex",flexDirection:"column",gap:4,maxWidth:235}}>
   <div role="group" aria-label="Internet ON/OFF control" style={{display:"inline-flex",alignItems:"center",gap:8,fontSize:13,fontWeight:800}}>
    {allowed?<button type="button" aria-label="Request Internet OFF" aria-pressed={desired==="off"} disabled={busy} onClick={()=>void requestState("off")} style={choiceStyle("off")}>OFF</button>
      :<span style={choiceStyle("off")}>OFF</span>}
