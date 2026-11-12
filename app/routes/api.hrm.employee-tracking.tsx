@@ -9,7 +9,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
  if(!s)return json({success:false,error:"Authentication required"},401);
  const isAdmin=s.role==="admin"||s.role==="super_admin";
- if(!isAdmin&&!hasPermission(s,"hrm.attendance.report"))return json({success:false,error:"HR attendance report permission required"},403);
+ if(!isAdmin&&!hasPermission(s,"hrm.attendance.tracking.view"))return json({success:false,error:"Team employee tracking permission required"},403);
  const today=new Date(Date.now()+6*3600000).toISOString().slice(0,10);
  const url=new URL(request.url),date=url.searchParams.get("date")||today;
  if(!/^20[0-9]{2}-(0[1-9]|1[0-2])-([0-2][0-9]|3[01])$/.test(date)||Number.isNaN(Date.parse(date+"T00:00:00Z"))||new Date(date+"T00:00:00Z").toISOString().slice(0,10)!==date||date>today)
