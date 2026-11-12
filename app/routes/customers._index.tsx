@@ -88,6 +88,47 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   };
 }
 
+function MikroTikSecretSwitch({customer,allowed}:{customer:any;allowed:boolean}) {
+  const [intent,setIntent]=useState<{desired_enabled:number;sync_state:string}|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const revalidator=useRevalidator();
+  const online=customer.connection_status==="online";
+  const offline=customer.connection_status==="offline";
+  const known=online||offline;
+  const enabled=intent?intent.desired_enabled===1:online;
+  const pending=Boolean(intent&&intent.sync_state!=="applied");
+  const requestToggle=async()=>{
+    if(busy||!allowed||(!intent&&!known))return;
+    setBusy(true);setError("");
+    try{
+      const response=await fetch("/api/mikrotik-secret-intent",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({customer_id:Number(customer.id),enabled:!enabled})});
+      const data=await response.json() as {success?:boolean;error?:string;desired_enabled?:number;sync_state?:string};
+      if(!response.ok||!data.success)throw new Error(data.error||"Could not save MikroTik request");
+      setIntent({desired_enabled:Number(data.desired_enabled),sync_state:data.sync_state||"pending"});
+      revalidator.revalidate();
+    }catch(e){setError(e instanceof Error?e.message:"Request failed");}
+    finally{setBusy(false);}
+  };
+  return <td>
+    <span style={{display:"inline-flex",alignItems:"center",gap:8,fontSize:13,fontWeight:800}}>
+      <span style={{color:!enabled?"#991b1b":"#94a3b8"}}>OFF</span>
+      <button type="button" onClick={()=>void requestToggle()} disabled={!allowed||busy||(!intent&&!known)}
+        title={!allowed?"Permission required":!known&&!intent?"Router state unknown":pending?"Pending router confirmation":"Request MikroTik PPPoE change"}
+        aria-label={`Request MikroTik PPPoE ${enabled?"OFF":"ON"} for ${customer.username||customer.name}`}
+        style={{width:46,height:24,border:0,borderRadius:16,background:enabled?"#16a34a":offline?"#dc2626":"#94a3b8",display:"inline-flex",alignItems:"center",padding:3,boxSizing:"border-box",justifyContent:enabled?"flex-end":"flex-start",cursor:allowed&&known&&!busy?"pointer":"not-allowed",opacity:busy?.65:1}}>
+        <span aria-hidden="true" style={{width:18,height:18,borderRadius:"50%",background:"#fff",boxShadow:"0 1px 3px #0003"}}/>
+      </button>
+      <span style={{color:enabled?"#166534":"#94a3b8"}}>ON</span>
+      {!known&&!intent?" · Unknown":""}
+    </span>
+    {pending&&<div className="customer-muted" role="status">Pending router confirmation</div>}
+    {error&&<div role="alert" style={{color:"#b91c1c",fontSize:11}}>{error}</div>}
+    <div className="customer-muted">Last seen: {customer.last_online_at||"—"}</div>
+    <div className="customer-muted">Checked: {customer.last_checked_at||"never"}</div>
+  </td>;
+}
+
 export default function CustomersPage() {
     const { t } = useUiLanguage();
 const { data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canBillingView, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
@@ -621,7 +662,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                     <td title="Advance ledger is not configured">—</td>
                     <td>{customer.last_payment || "—"}</td>
                     <td>{customer.server_name || "—"}</td>
-                    <td><span role="status" aria-label={`MikroTik connection ${customer.connection_status || "unknown"}`} style={{display:"inline-flex",alignItems:"center",gap:8,fontSize:13,fontWeight:800}}><span style={{color:customer.connection_status==="offline"?"#991b1b":"#94a3b8"}}>OFF</span><span aria-hidden="true" style={{width:46,height:24,borderRadius:16,background:customer.connection_status==="online"?"#16a34a":customer.connection_status==="offline"?"#dc2626":"#94a3b8",display:"inline-flex",alignItems:"center",padding:3,boxSizing:"border-box",justifyContent:customer.connection_status==="online"?"flex-end":"flex-start"}}><span style={{width:18,height:18,borderRadius:"50%",background:"#fff",boxShadow:"0 1px 3px #0003"}}/></span><span style={{color:customer.connection_status==="online"?"#166534":"#94a3b8"}}>ON</span>{customer.connection_status!=="online"&&customer.connection_status!=="offline"?" · Unknown":""}</span><div className="customer-muted">Last seen: {customer.last_online_at || "—"}</div><div className="customer-muted">Checked: {customer.last_checked_at || "never"}</div></td>
+                    <MikroTikSecretSwitch customer={customer} allowed={canBulk}/>
                     <td><span className="customer-status">{customer.billing_status || "pending"}</span></td>
                     <td><details><summary style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:130}}><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to={`/customers/${customer.id}/edit`}>{t("Edit")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoice Management")}</Link></div></details></td>
                   </tr>
