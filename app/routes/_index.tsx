@@ -159,9 +159,9 @@ function DashboardAttendanceCards(){
   {key:"lunchMinutes",label:"Lunch Break (min)",value:data.lunchMinutes,bg:"#ccfbf1",fg:"#115e59"}
  ];
  return <section aria-label="My monthly attendance" style={{marginBottom:14,background:"transparent",border:0,boxShadow:"none",padding:0}}>
-  <div className="jbd-panel-head"><h2>My Attendance · {month}</h2><Link className="jbd-pill" to="/modules/hrm-attendance">My details</Link></div>
+  <div className="jbd-panel-head"><h2>My Attendance · {month}</h2><Link className="jbd-pill" to="/modules/hrm-my-attendance">My details</Link></div>
   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(108px,1fr))",gap:7}}>
-   {cards.map(c=><Link key={c.key} to={"/modules/hrm-attendance"} style={{display:"block",background:c.bg,color:c.fg,borderRadius:10,padding:10,textDecoration:"none",minHeight:70}}>
+   {cards.map(c=><Link key={c.key} to={"/modules/hrm-my-attendance"} style={{display:"block",background:c.bg,color:c.fg,borderRadius:10,padding:10,textDecoration:"none",minHeight:70}}>
     <span style={{display:"block",fontSize:13,fontWeight:700}}>{c.label}</span><strong style={{display:"block",fontSize:20,marginTop:4}}>{Number(c.value||0).toLocaleString("en-BD",{maximumFractionDigits:2})}</strong><span style={{fontSize:11}}>View details ›</span>
    </Link>)}
   </div>
