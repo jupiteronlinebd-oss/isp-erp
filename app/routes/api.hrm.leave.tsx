@@ -1,11 +1,12 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../lib/auth.server";
+import {offOnDate,type WeeklyRoster} from "../lib/hrm-weekly-off";
 
 const json=(value:unknown,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
 const isAdmin=(s:StaffSession)=>s.role==="admin"||s.role==="super_admin";
 const canManage=(s:StaffSession)=>isAdmin(s)||hasPermission(s,"hrm.leave.manage");
 const canSelf=(s:StaffSession)=>isAdmin(s)||hasPermission(s,"hrm.leave.self")||canManage(s);
-const leaveTypes=["annual","casual","sick","unpaid","other"] as const;
+const leaveTypes=["annual","casual","sick","unpaid","comp_off","other"] as const;
 type LeaveType=(typeof leaveTypes)[number];
 const dateOkay=(v:unknown):v is string=>typeof v==="string"&&/^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v)&&!Number.isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
 const requestId=(v:unknown)=>Number.isSafeInteger(Number(v))&&Number(v)>0?Number(v):null;
@@ -45,6 +46,14 @@ export async function action({context,request}:ActionFunctionArgs){
   if(!leaveTypes.includes(type)||!dateOkay(start)||!dateOkay(end)||start>end||start.slice(0,4)!==end.slice(0,4)||reason.length<5||reason.length>1000)return json({success:false,error:"Choose a leave type, dates in the same year and a reason of 5–1000 characters"},400);
   const days=(Date.parse(end)-Date.parse(start))/86400000+1;
   if(days<1||days>90)return json({success:false,error:"A leave request can cover 1–90 calendar days"},400);
+  if(type==="comp_off"){
+   if(days!==1)return json({success:false,error:"Compensatory off must be requested one working day at a time"},400);
+   const roster=await env.DB.prepare("SELECT staff_id,weekday,effective_from FROM hrm_weekly_off_roster WHERE staff_id=? AND effective_from<=? ORDER BY effective_from DESC").bind(s.staffId,start).all<WeeklyRoster>();
+   if(offOnDate(start,roster.results||[]))return json({success:false,error:"Compensatory leave must be taken on a normal working day, not another weekly off"},409);
+   const earned=await env.DB.prepare("SELECT COUNT(*) AS days FROM hrm_comp_off_credits WHERE staff_id=? AND status='approved'").bind(s.staffId).first<{days:number}>();
+   const reserved=await env.DB.prepare("SELECT COALESCE(SUM(days),0) AS days FROM leave_requests WHERE staff_id=? AND leave_type='comp_off' AND status IN ('pending','approved')").bind(s.staffId).first<{days:number}>();
+   if(Number(earned?.days||0)-Number(reserved?.days||0)<1)return json({success:false,error:"No unused approved compensatory-off credit available"},409);
+  }
   const overlapping=await env.DB.prepare("SELECT id FROM leave_requests WHERE staff_id=? AND status IN ('pending','approved') AND start_date<=? AND end_date>=? LIMIT 1").bind(s.staffId,end,start).first();
   if(overlapping)return json({success:false,error:"An existing pending/approved leave overlaps those dates"},409);
   const result=await env.DB.prepare("INSERT INTO leave_requests(staff_id,leave_type,start_date,end_date,days,reason,status) SELECT ?,?,?,?,?,?,'pending' WHERE NOT EXISTS(SELECT 1 FROM leave_requests WHERE staff_id=? AND status IN ('pending','approved') AND start_date<=? AND end_date>=?)").bind(s.staffId,type,start,end,days,reason,s.staffId,end,start).run();
@@ -75,7 +84,12 @@ export async function action({context,request}:ActionFunctionArgs){
    const inScope=await env.DB.prepare("SELECT 1 AS ok FROM staff_branch_scopes member JOIN staff_branch_scopes viewer ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id) WHERE member.staff_id=? AND viewer.staff_id=? LIMIT 1").bind(row.staff_id,s.staffId).first();
    if(!inScope)return json({success:false,error:"Employee is outside your authorized Branch/POP scope"},403);
   }
-  if(decision==="approved"&&row.leave_type!=="unpaid"){
+  if(decision==="approved"&&row.leave_type==="comp_off"){
+   const earned=await env.DB.prepare("SELECT COUNT(*) AS days FROM hrm_comp_off_credits WHERE staff_id=? AND status='approved'").bind(row.staff_id).first<{days:number}>();
+   const consumed=await env.DB.prepare("SELECT COALESCE(SUM(days),0) AS days FROM leave_requests WHERE staff_id=? AND leave_type='comp_off' AND status='approved'").bind(row.staff_id).first<{days:number}>();
+   if(Number(earned?.days||0)-Number(consumed?.days||0)<Number(row.days))return json({success:false,error:"Not enough earned compensatory-off credit"},409);
+  }
+  if(decision==="approved"&&row.leave_type!=="unpaid"&&row.leave_type!=="comp_off"){
    const policy=await env.DB.prepare("SELECT annual_days FROM hrm_leave_policies WHERE leave_type=?").bind(row.leave_type).first<{annual_days:number|null}>();
    if(!policy||policy.annual_days===null)return json({success:false,error:"Configure annual leave allowance before approving paid leave"},409);
    if(policy.annual_days!=null){
