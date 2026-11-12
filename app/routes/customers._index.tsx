@@ -96,6 +96,8 @@ function MikroTikSecretSwitch({customer,allowed}:{customer:any;allowed:boolean})
   const online=customer.connection_status==="online";
   const offline=customer.connection_status==="offline";
   const known=online||offline;
+  const lastCheckedMs=customer.last_checked_at?Date.parse(String(customer.last_checked_at).replace(" ","T")+"Z"):NaN;
+  const stale=!Number.isFinite(lastCheckedMs)||Date.now()-lastCheckedMs>5*60*1000;
   const enabled=intent?intent.desired_enabled===1:online;
   const pending=Boolean(intent&&intent.sync_state!=="applied");
   const requestToggle=async()=>{
@@ -122,6 +124,7 @@ function MikroTikSecretSwitch({customer,allowed}:{customer:any;allowed:boolean})
       <span style={{color:enabled?"#166534":"#94a3b8"}}>ON</span>
       {!known&&!intent?" · Unknown":""}
     </span>
+    <div className="customer-muted" role="status">Session: {known?(online?"Online":"Offline"):"Unknown"}{stale?" · Last known (not live)":""}</div>
     {pending&&<div className="customer-muted" role="status">Pending router confirmation</div>}
     {error&&<div role="alert" style={{color:"#b91c1c",fontSize:11}}>{error}</div>}
     <div className="customer-muted">Last seen: {customer.last_online_at||"—"}</div>
