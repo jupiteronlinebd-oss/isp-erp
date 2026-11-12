@@ -7,7 +7,7 @@ export const HRM_OFFLINE_AFTER_SECONDS=180;
 /** D1 sqlite datetime('now') is UTC with no offset; parse it as such, never in user's browser timezone. */
 export function hrmTimeMillis(value:string|null|undefined):number|null{
  if(!value||typeof value!=="string")return null;
- const normalized=/^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d$/.test(value)?value.replace(" ","T")+"Z":value;
+ const normalized=value.length===19&&value[10]===" "?value.replace(" ","T")+"Z":value;
  const t=Date.parse(normalized);
  return Number.isFinite(t)?t:null;
 }
