@@ -92,5 +92,5 @@ export async function loader({request,context}:LoaderFunctionArgs){
   await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'hrm.attendance.export','hrm','attendance_month',?,?)").bind(s.staffId,month,JSON.stringify({staff:rows.length})).run();
   return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-HRM-Attendance-'+month+'.csv"',"Cache-Control":"private, no-store"}});
  }
- return json({success:true,month,records:scopedRows,summary,canExport:isAdmin||hasPermission(s,"hrm.attendance.export"),note:"Past completed workdays without attendance count as Absent only after a staff weekly-off roster is active, excluding approved leave, holidays and employment gaps. Pre-roster dates are Needs Review, not silently Absent. The current day is never marked Absent."});
+ return json({success:true,month,records:scopedRows,summary,canTrack:isAdmin||hasPermission(s,"hrm.attendance.tracking.view"),canExport:isAdmin||hasPermission(s,"hrm.attendance.export"),note:"Past completed workdays without attendance count as Absent only after a staff weekly-off roster is active, excluding approved leave, holidays and employment gaps. Pre-roster dates are Needs Review, not silently Absent. The current day is never marked Absent."});
 }

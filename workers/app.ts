@@ -871,14 +871,14 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/modules/hrm-final-settlements" || path === "/api/hrm/final-settlements")
     return method==="GET"||method==="HEAD" ? "hrm.settlement.view" : "hrm.settlement.prepare";
   if (path === "/modules/hrm-my-payslips" || /^\/modules\/hrm-payslip\/\d+$/.test(path)) return "hrm.payroll.payslip.self";
-  if (path === "/api/hrm/attendance" || path === "/modules/hrm-my-attendance") return "hrm.attendance.self";
+  if (path === "/api/hrm/attendance" || path === "/api/hrm/my-overview" || path === "/modules/hrm-my-attendance") return "hrm.attendance.self";
   if (path === "/modules/events" || path === "/api/hrm/calendar") return method==="GET"||method==="HEAD" ? "hrm.calendar.view" : "hrm.calendar.manage";
   if (path === "/api/hrm/device-enrollment" || path === "/modules/hrm-device-enrollment") return "hrm.devices.enroll";
   if (path === "/api/hrm/events" || path === "/modules/hrm-attendance-history" || /^\/api\/hrm\/selfie\/\d+$/.test(path)) return "hrm.view";
   if (path === "/api/hrm/staff" || path === "/modules/hrm-staff") return "hrm.view";
   if (path === "/api/hrm/staff-lifecycle") return method==="GET"||method==="HEAD" ? "hrm.staff.lifecycle.view" : "hrm.staff.lifecycle.manage"; // HRM API checks Branch/POP and salary permissions
   // Per-staff and Branch/POP controls are enforced inside HRM APIs.
-  if (path === "/api/hrm/attendance-report" || path === "/modules/hrm-attendance-report") return "hrm.attendance.report";
+  if (path === "/api/hrm/attendance-report" || path === "/api/hrm/employee-tracking" || path === "/modules/hrm-attendance-report") return "hrm.attendance.report";
   if (path === "/api/hrm/payroll-rules") return method === "GET" || method === "HEAD" ? "hrm.payroll.view" : "hrm.payroll.rules.manage";
   if (path === "/api/hrm/weekly-offs") return null; // endpoint independently enforces HR scope and manage/view RBAC
   if (path === "/modules/hrm-weekly-offs") return "hrm.weekly_off.view";
