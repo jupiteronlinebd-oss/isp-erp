@@ -27,3 +27,19 @@ INSERT OR IGNORE INTO permissions(permission_key,module,action,description) VALU
 INSERT OR IGNORE INTO role_permissions(role_id,permission_id,allowed)
 SELECT r.id,p.id,1 FROM roles r JOIN permissions p ON p.permission_key IN ('security.geofence.view','security.geofence.manage')
 WHERE r.role_key IN ('admin','super_admin');
+
+-- Sampled session-location records: location is verified every 20 seconds while ERP is in use;
+-- store a checkpoint at most once per 5 minutes, plus meaningful geofence changes.
+CREATE TABLE IF NOT EXISTS staff_geo_session_checkpoints (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ staff_id INTEGER NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+ event_type TEXT NOT NULL DEFAULT 'location_verified' CHECK(event_type IN ('location_verified','geofence_alert','geofence_block')),
+ verdict TEXT NOT NULL CHECK(verdict IN ('inside','outside','boundary_uncertain','low_accuracy','no_sites','skipped')),
+ latitude REAL NOT NULL CHECK(latitude BETWEEN -90 AND 90),
+ longitude REAL NOT NULL CHECK(longitude BETWEEN -180 AND 180),
+ accuracy_m REAL NOT NULL CHECK(accuracy_m>0),
+ nearest_location_id INTEGER REFERENCES hrm_attendance_locations(id) ON DELETE SET NULL,
+ ip_address TEXT NOT NULL,
+ occurred_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_geo_session_checkpoints_staff_time ON staff_geo_session_checkpoints(staff_id,occurred_at);
