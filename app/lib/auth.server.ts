@@ -15,20 +15,47 @@ export async function verifyPassword(password:string,expectedHash:string,saltHex
 function readSessionToken(request:Request):string|null{const cookie=request.headers.get("Cookie")||"";const entry=cookie.split(";").map(p=>p.trim()).find(p=>p.startsWith("jupiter_session="));const token=entry?.slice("jupiter_session=".length);return token&&/^[0-9a-f]{64}$/i.test(token)?token:null;}
 export function sessionCookie(token:string,rememberMe=false):string{return "jupiter_session="+token+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+(rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS)+";"}
 export function expiredSessionCookie():string{return "jupiter_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0";}
-export async function createAdminSession(env:AuthEnv,staffId:number,_rememberMe=false):Promise<string>{const token=bytesToHex(crypto.getRandomValues(new Uint8Array(32)));await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId,createdAt:Date.now()}),{expirationTtl:SESSION_TTL_SECONDS});return token;}
+export const GEO_VERIFICATION_TTL_MS=60_000;
+export async function createAdminSession(env:AuthEnv,staffId:number,_rememberMe=false,geoEnforced=false):Promise<string>{
+ const token=bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+ await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId,createdAt:Date.now(),geoEnforced}),{expirationTtl:SESSION_TTL_SECONDS});
+ if(geoEnforced)await env.CACHE.put("auth:geolast:"+token,String(Date.now()),{expirationTtl:SESSION_TTL_SECONDS});
+ return token;
+}
+export async function refreshStaffGeoVerification(env:AuthEnv,request:Request):Promise<boolean>{
+ const token=readSessionToken(request);if(!token)return false;
+ const key="auth:session:"+token,stored=await env.CACHE.get(key);if(!stored)return false;
+ const parsed=JSON.parse(stored) as {geoEnforced?:boolean};
+ if(!parsed.geoEnforced)return false;
+ const last=Number(await env.CACHE.get("auth:geolast:"+token));
+ if(!last||Date.now()-last>GEO_VERIFICATION_TTL_MS)return false;
+ // This separate KV record never extends the ten-minute idle session TTL.
+ await env.CACHE.put("auth:geolast:"+token,String(Date.now()),{expirationTtl:SESSION_TTL_SECONDS});
+ return true;
+}
 export const createStaffSession=createAdminSession;
-export async function destroyAdminSession(env:AuthEnv,request:Request):Promise<void>{const token=readSessionToken(request);if(token)await env.CACHE.delete("auth:session:"+token);}
+export async function destroyAdminSession(env:AuthEnv,request:Request):Promise<void>{
+ const token=readSessionToken(request);
+ if(token)await Promise.all([env.CACHE.delete("auth:session:"+token),env.CACHE.delete("auth:geolast:"+token)]);
+}
 export const destroyStaffSession=destroyAdminSession;
 export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=false):Promise<StaffSession|null>{
  const token=readSessionToken(request);if(!token)return null;
  try{
   const key="auth:session:"+token;const stored=await env.CACHE.get(key);if(!stored)return null;
-  const parsed=JSON.parse(stored) as {staffId?:number};const staffId=Number(parsed.staffId);
+  const parsed=JSON.parse(stored) as {staffId?:number;createdAt?:number;geoEnforced?:boolean;lastActivityAt?:number};const staffId=Number(parsed.staffId);
   if(!Number.isSafeInteger(staffId)||staffId<=0){await env.CACHE.delete(key);return null;}
+  if(parsed.geoEnforced){
+   const last=Number(await env.CACHE.get("auth:geolast:"+token));
+   if(!last||Date.now()-last>GEO_VERIFICATION_TTL_MS){
+    await Promise.all([env.CACHE.delete(key),env.CACHE.delete("auth:geolast:"+token)]);
+    return null;
+   }
+  }
   const staff=await env.DB.prepare("SELECT id,name,email,role,is_active FROM staff WHERE id=?").bind(staffId).first<{id:number;name:string;email:string;role:string;is_active:number}>();
   if(!staff||Number(staff.is_active)!==1){await env.CACHE.delete(key);return null;}
   // Only the explicit activity heartbeat extends the idle TTL; background API traffic does not.
-  if(touchActivity)await env.CACHE.put(key,JSON.stringify({staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:SESSION_TTL_SECONDS});
+  if(touchActivity)await env.CACHE.put(key,JSON.stringify({...parsed,staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:SESSION_TTL_SECONDS});
   if(staff.role==="admin"||staff.role==="super_admin")return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:["*"]};
   const {results}=await env.DB.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>();
   return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:results.map(x=>x.permission_key)};
