@@ -18,7 +18,7 @@ export default function HrmAttendanceReport(){
    const response=await fetch("/api/hrm/attendance-report?"+new URLSearchParams({month,staff_id:String(id)}),{credentials:"same-origin",cache:"no-store"});
    const data=await response.json();
    if(!response.ok||!data.success)throw Error(data.error||"Attendance details unavailable");
-   setDetails(data.records||[]);if(data.unconfigured_dates?.length){setDetailError("Roster missing for "+data.unconfigured_dates.length+" past day(s). Assign a documented effective roster to classify them.");}
+   setDetails(data.records||[]);if(data.unconfigured_dates?.length){setMessage(data.unconfigured_dates.length+" past day(s) need a documented weekly-off roster before absence can be finalized.");}
   }catch(e){setDetailError(e instanceof Error?e.message:"Could not load attendance details");}
   finally{setDetailBusy(false);}
  }
