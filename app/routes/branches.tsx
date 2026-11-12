@@ -42,9 +42,14 @@ export async function action({context,request}:ActionFunctionArgs){
   }else if(intent==="branch-status"){
    const id=n("branch_id"),status=s("status",20);
    if(!id||!["active","inactive"].includes(status))return Response.json({error:"Invalid branch status."},{status:400});
-   const result=await env.DB.prepare("UPDATE branches SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id).run();
-   if(!result.meta?.changes)return Response.json({error:"Branch not found."},{status:404});
-   await audit("branch.status.update","branch",String(id),{status}).run();
+   // Validate the target before batching; the UPDATE and audit must commit together.
+   if(!await env.DB.prepare("SELECT id FROM branches WHERE id=?").bind(id).first())
+    return Response.json({error:"Branch not found."},{status:404});
+   const results=await env.DB.batch([
+    env.DB.prepare("UPDATE branches SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id),
+    audit("branch.status.update","branch",String(id),{status})
+   ]);
+   if(!results[0]?.meta?.changes)return Response.json({error:"Branch status was not changed."},{status:409});
   }else if(intent==="pop-assign"){
    const pop=n("pop_id"),branch=n("branch_id");
    if(!pop||!branch||!await env.DB.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branch).first())return Response.json({error:"Select an active branch and POP."},{status:400});
