@@ -10,7 +10,7 @@ type Control = {
 type Read = {success:boolean; data:Control|null; router_mapped:boolean; pppoe_unique:boolean; error?:string};
 
 /** Internet control: never calls the customer Active/Inactive billing lifecycle API. */
-export function CustomerConnectionControl({customerId,lazy=false}:{customerId:number;lazy?:boolean}){
+export function CustomerConnectionControl({customerId,lazy=false,allowed=true}:{customerId:number;lazy?:boolean;allowed?:boolean}){
  const [control,setControl]=useState<Control|null>(null);
  const [loaded,setLoaded]=useState(false);
  const [mapped,setMapped]=useState(false);
@@ -54,6 +54,7 @@ export function CustomerConnectionControl({customerId,lazy=false}:{customerId:nu
   finally{setBusy(false);}
  }
  const status=busy?"Saving…":!loaded?"Not checked":!control?"No instruction":control.sync_state==="synced"?"Synced":control.sync_state==="failed"?"Retry queued":"Pending Sync";
+ if(!allowed)return null;
  return <div aria-label="Internet connection ON/OFF" style={{display:"inline-flex",flexDirection:"column",gap:4,maxWidth:220}}>
   <div style={{display:"inline-flex",alignItems:"center",gap:5}}>
    <button type="button" aria-label="Request Internet ON" aria-pressed={control?.desired_state==="on"} disabled={busy}
