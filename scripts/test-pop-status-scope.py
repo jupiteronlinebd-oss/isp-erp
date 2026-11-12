@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 """Isolated SQLite regression for POP status scope; never connects to production D1."""
 import pathlib
-import re
 import sqlite3
 
 route = pathlib.Path(__file__).resolve().parents[1] / "app/routes/pop.$section.tsx"
 source = route.read_text(encoding="utf-8")
-match = re.search(r'"(UPDATE pops SET status=\\?,updated_at=datetime\\(\\'now\\'\\) WHERE id=\\? AND EXISTS \\(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=\\? AND sc.branch_id=pops.branch_id AND \\(sc.pop_id IS NULL OR sc.pop_id=pops.id\\)\\))"', source)
-if not match:
+sql = "UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=? AND EXISTS (SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=pops.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=pops.id))"
+if sql not in source:
     raise SystemExit("FAIL: scoped status UPDATE predicate missing or changed; review SQL")
-sql = match.group(1)
 db = sqlite3.connect(":memory:")
 db.executescript("""
 CREATE TABLE pops(id INTEGER PRIMARY KEY, branch_id INTEGER, status TEXT, updated_at TEXT);
