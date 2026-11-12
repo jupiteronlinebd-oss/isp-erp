@@ -75,5 +75,6 @@ export default function HrmStaffDirectory(){
   {data.canSalaryManage&&edit.salary!==null?<label style={label}>Monthly salary (BDT)<input style={input} type="number" step="0.01" min="0" max="1000000000" value={edit.salary} onChange={e=>setEdit(v=>v?{...v,salary:Number(e.target.value)}:v)}/><span style={{fontSize:11,fontWeight:400,color:"#64748b"}}>{edit.id===data.ownStaffId?"Own salary changes are blocked by the server.":"Salary changes are audited."}</span></label>:null}
   <div style={{display:"flex",gap:8,alignItems:"end"}}><button disabled={busy} style={btn}>{busy?"Saving…":"Save Profile"}</button><button type="button" style={{...btn,background:"#eff3f7",color:"#173047"}} onClick={()=>setEdit(null)}>Close</button></div>
  </form><p style={{fontSize:11,color:"#64748b"}}>Changing an HR profile does not reset credentials, activate a disabled account or change Security roles. Previous payroll rows are preserved.</p></section>:null}
+  <LegacyEmployeeImport/>
  </main>;
 }
