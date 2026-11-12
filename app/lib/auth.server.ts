@@ -22,6 +22,11 @@ export async function createAdminSession(env:AuthEnv,staffId:number,_rememberMe=
  if(geoEnforced)await env.CACHE.put("auth:geolast:"+token,String(Date.now()),{expirationTtl:SESSION_TTL_SECONDS});
  return token;
 }
+export async function isStaffGeoEnforced(env:AuthEnv,request:Request):Promise<boolean>{
+ const token=readSessionToken(request);if(!token)return false;
+ const data=await env.CACHE.get("auth:session:"+token);if(!data)return false;
+ try{return JSON.parse(data).geoEnforced===true}catch{return false}
+}
 export async function refreshStaffGeoVerification(env:AuthEnv,request:Request):Promise<boolean>{
  const token=readSessionToken(request);if(!token)return false;
  const key="auth:session:"+token,stored=await env.CACHE.get(key);if(!stored)return false;
@@ -48,6 +53,9 @@ export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=
   if(parsed.geoEnforced){
    const last=Number(await env.CACHE.get("auth:geolast:"+token));
    if(!last||Date.now()-last>GEO_VERIFICATION_TTL_MS){
+    // This is a location-security expiry, not an attendance absence or payroll deduction.
+    await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'security.geofence.location_timeout','security','staff',?,?)")
+      .bind(staffId,String(staffId),JSON.stringify({seconds_without_verified_location:Math.max(60,Math.floor((Date.now()-last)/1000))})).run().catch(()=>{});
     await Promise.all([env.CACHE.delete(key),env.CACHE.delete("auth:geolast:"+token)]);
     return null;
    }
