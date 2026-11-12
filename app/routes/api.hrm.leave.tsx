@@ -49,6 +49,7 @@ export async function action({context,request}:ActionFunctionArgs){
   if(type==="comp_off"){
    if(days!==1)return json({success:false,error:"Compensatory off must be requested one working day at a time"},400);
    const roster=await env.DB.prepare("SELECT staff_id,weekday,effective_from FROM hrm_weekly_off_roster WHERE staff_id=? AND effective_from<=? ORDER BY effective_from DESC").bind(s.staffId,start).all<WeeklyRoster>();
+   if(!(roster.results||[]).length)return json({success:false,error:"An active weekly-off roster must be configured before comp leave can be used"},409);
    if(offOnDate(start,roster.results||[]))return json({success:false,error:"Compensatory leave must be taken on a normal working day, not another weekly off"},409);
    const earned=await env.DB.prepare("SELECT COUNT(*) AS days FROM hrm_comp_off_credits WHERE staff_id=? AND status='approved'").bind(s.staffId).first<{days:number}>();
    const reserved=await env.DB.prepare("SELECT COALESCE(SUM(days),0) AS days FROM leave_requests WHERE staff_id=? AND leave_type='comp_off' AND status IN ('pending','approved')").bind(s.staffId).first<{days:number}>();
@@ -56,7 +57,7 @@ export async function action({context,request}:ActionFunctionArgs){
   }
   const overlapping=await env.DB.prepare("SELECT id FROM leave_requests WHERE staff_id=? AND status IN ('pending','approved') AND start_date<=? AND end_date>=? LIMIT 1").bind(s.staffId,end,start).first();
   if(overlapping)return json({success:false,error:"An existing pending/approved leave overlaps those dates"},409);
-  const result=await env.DB.prepare("INSERT INTO leave_requests(staff_id,leave_type,start_date,end_date,days,reason,status) SELECT ?,?,?,?,?,?,'pending' WHERE NOT EXISTS(SELECT 1 FROM leave_requests WHERE staff_id=? AND status IN ('pending','approved') AND start_date<=? AND end_date>=?)").bind(s.staffId,type,start,end,days,reason,s.staffId,end,start).run();
+  const result=await env.DB.prepare("INSERT INTO leave_requests(staff_id,leave_type,start_date,end_date,days,reason,status) SELECT ?,?,?,?,?,?,'pending' WHERE NOT EXISTS(SELECT 1 FROM leave_requests WHERE staff_id=? AND status IN ('pending','approved') AND start_date<=? AND end_date>=?) AND (?=0 OR ((SELECT COUNT(*) FROM hrm_comp_off_credits WHERE staff_id=? AND status='approved')-(SELECT COALESCE(SUM(days),0) FROM leave_requests WHERE staff_id=? AND leave_type='comp_off' AND status IN ('pending','approved')))>=?)").bind(s.staffId,type,start,end,days,reason,s.staffId,end,start,type==="comp_off"?1:0,s.staffId,s.staffId,days).run();
   if(Number(result.meta?.changes||0)!==1)return json({success:false,error:"Another request overlaps those dates. Refresh"},409);
   const row=await env.DB.prepare("SELECT id FROM leave_requests WHERE staff_id=? ORDER BY id DESC LIMIT 1").bind(s.staffId).first<{id:number}>();
   if(row)await audit(env.DB,s.staffId,"hrm.leave.create",String(row.id),null,{leave_type:type,start_date:start,end_date:end,days,status:"pending"}).run();
@@ -97,14 +98,14 @@ export async function action({context,request}:ActionFunctionArgs){
     if(Number(used?.used||0)+Number(row.days)>Number(policy.annual_days))return json({success:false,error:"Approval exceeds the configured annual leave allowance"},409);
    }
   }
-  const done=await env.DB.prepare("UPDATE leave_requests SET status=?,approved_by=?,approved_at=datetime('now') WHERE id=? AND status='pending' AND staff_id<>?").bind(decision,s.staffId,id,s.staffId).run();
+  const done=await env.DB.prepare("UPDATE leave_requests SET status=?,approved_by=?,approved_at=datetime('now') WHERE id=? AND status='pending' AND staff_id<>? AND (?=0 OR ((SELECT COUNT(*) FROM hrm_comp_off_credits WHERE staff_id=? AND status='approved')-(SELECT COALESCE(SUM(days),0) FROM leave_requests WHERE staff_id=? AND leave_type='comp_off' AND status='approved'))>=?)").bind(decision,s.staffId,id,s.staffId,decision==="approved"&&row.leave_type==="comp_off"?1:0,row.staff_id,row.staff_id,Number(row.days)).run();
   if(!done.meta.changes)return json({success:false,error:"Leave request status changed, refresh"},409);
   await audit(env.DB,s.staffId,"hrm.leave."+decision,String(id),{status:"pending"},{status:decision,staff_id:row.staff_id}).run();
   return json({success:true,message:"Leave "+decision});
  }
  if(op==="policy"){
   const type=body.leave_type as LeaveType,raw=body.annual_days;
-  if(!leaveTypes.includes(type))return json({success:false,error:"Unknown leave type"},400);
+  if(!leaveTypes.includes(type)||type==="comp_off")return json({success:false,error:"Comp Off is earned from verified weekly-off work, not an annual leave policy"},400);
   const days=raw===null||raw===""?null:Number(raw);
   if(days!==null&&(!Number.isFinite(days)||days<0||days>366||Math.round(days*2)!==days*2))return json({success:false,error:"Entitlement must be blank or 0–366 days in half-day increments"},400);
   await env.DB.prepare("UPDATE hrm_leave_policies SET annual_days=?,updated_by=?,updated_at=datetime('now') WHERE leave_type=?").bind(days,s.staffId,type).run();
