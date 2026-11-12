@@ -46,6 +46,8 @@ export async function action({request,context}:ActionFunctionArgs){
    return reply({success:false,error:"Login ID must be unique, start with a letter and have 4–32 letters/numbers/dots/underscores/hyphens"},400);
   const collision=await env.DB.prepare("SELECT id FROM staff WHERE lower(email)=? AND id<>?").bind(loginId,id).first();
   if(collision)return reply({success:false,error:"Login ID matches another account"},409);
+  const clientCollision=await env.DB.prepare("SELECT id FROM customers WHERE lower(trim(portal_username))=? LIMIT 1").bind(loginId).first();
+  if(clientCollision)return reply({success:false,error:"Login ID already belongs to a customer self-service account"},409);
   const used=await env.DB.prepare("SELECT staff_id FROM hrm_staff_account_controls WHERE lower(login_id)=? AND staff_id<>?").bind(loginId,id).first();
   if(used)return reply({success:false,error:"Login ID is already taken"},409);
   try{
