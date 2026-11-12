@@ -6,7 +6,9 @@ type Account={id:number;name:string;email:string;role:string;is_active:number;lo
 type AccountResponse={success:boolean;staff:Account;canManage:boolean;error?:string};
 type LoginEvent={id:number;event_type:string;ip_address:string|null;user_agent:string|null;latitude:number|null;longitude:number|null;location_accuracy:number|null;created_at:string};
 type AuditEvent={id:number;action:string;module:string;entity_type:string;entity_id:string;created_at:string;actor_name:string|null};
-type Activity={success:boolean;login_events:LoginEvent[];activity:AuditEvent[];error?:string};
+type GeoEvent={id:number;source:string;verdict:string;decision:string|null;latitude:number;longitude:number;accuracy_m:number;ip_address:string;created_at:string};
+type Activity={success:boolean;login_events:LoginEvent[];activity:AuditEvent[];geo_events?:GeoEvent[];truncated?:boolean;error?:string};
+const bdTime=(v:string)=>v?new Date(v.replace(" ","T")+"Z").toLocaleString("en-GB",{timeZone:"Asia/Dhaka",hour12:false}):"—";
 const panel:React.CSSProperties={background:"#fff",border:"1px solid #d8e4ec",padding:15,borderRadius:12,display:"grid",gap:12,minWidth:0};
 const btn:React.CSSProperties={background:"#15415f",color:"#fff",border:0,borderRadius:8,padding:"9px 12px",fontWeight:750,fontSize:13,cursor:"pointer"};
 const input:React.CSSProperties={padding:"10px 11px",fontSize:13,border:"1px solid #cbd8e5",borderRadius:8,background:"#fff",width:"100%",minWidth:0,boxSizing:"border-box"};
@@ -23,6 +25,7 @@ export default function StaffEmployeeSecurityPanel({staffId,staffName}:{staffId:
  const [perms,setPerms]=useState<Permissions|null>(null),[account,setAccount]=useState<Account|null>(null),[activity,setActivity]=useState<Activity|null>(null);
  const [search,setSearch]=useState(""),[role,setRole]=useState(""),[loginId,setLoginId]=useState("");
  const [notice,setNotice]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false),[secret,setSecret]=useState<string|null>(null);
+ const [from,setFrom]=useState(""),[to,setTo]=useState("");
  async function load(){
   const query="?staff_id="+staffId;
   try{
@@ -31,7 +34,7 @@ export default function StaffEmployeeSecurityPanel({staffId,staffName}:{staffId:
   }catch(e){setError(e instanceof Error?e.message:"Unable to load employee account");}
  }
  async function loadActivity(){
-  try{const r=await getJson<Activity>("/api/hrm/staff-activity?staff_id="+staffId);setActivity(r);setError("");}
+  try{const q=new URLSearchParams({staff_id:String(staffId),from,to});const r=await getJson<Activity>("/api/hrm/staff-activity?"+q);setActivity(r);setError("");}
   catch(e){setError(e instanceof Error?e.message:"Unable to load employee activity");}
  }
  useEffect(()=>{setPerms(null);setAccount(null);setActivity(null);setSecret(null);setError("");setNotice("");void load();},[staffId]);
@@ -130,15 +133,34 @@ export default function StaffEmployeeSecurityPanel({staffId,staffName}:{staffId:
    </div>:null}
   </>:null}
   {tab==="activity"?<section style={{display:"grid",gap:12}}>
-   <button type="button" disabled={busy} style={{...btn,justifySelf:"start"}} onClick={()=>void loadActivity()}>Refresh Employee Activity</button>
+   <div style={{display:"flex",alignItems:"end",gap:9,flexWrap:"wrap"}}>
+    <label style={{fontSize:12,fontWeight:700}}>From (UTC day)<input type="date" style={input} value={from} onChange={e=>setFrom(e.target.value)}/></label>
+    <label style={{fontSize:12,fontWeight:700}}>To (UTC day)<input type="date" style={input} value={to} onChange={e=>setTo(e.target.value)}/></label>
+    <button type="button" disabled={busy} style={btn} onClick={()=>void loadActivity()}>Search History</button>
+    {from&&to?<a style={{...btn,textDecoration:"none",background:"#136d74",display:"inline-block"}} href={"/api/hrm/staff-activity?"+new URLSearchParams({staff_id:String(staffId),from,to,format:"csv"})}>Export CSV</a>:null}
+   </div>
+   <p style={{fontSize:12,margin:0,color:"#64748b"}}>Date filters use UTC calendar days. Displayed times use Bangladesh time. Export is permission-controlled and limited to a 31-day interval; narrow the range for large reports.</p>
+   {activity?.truncated?<p style={{fontSize:12,color:"#a16207",margin:0}}>History is longer than the displayed result. Use a shorter date range to view earlier records.</p>:null}
    <h3 style={{fontSize:15,margin:0}}>Login History / Device / GPS</h3>
    <div style={{maxWidth:"100%",overflowX:"auto"}}>
     <table style={{minWidth:780,width:"100%",borderCollapse:"collapse",fontSize:12}}>
      <thead><tr style={{textAlign:"left",background:"#eff5fa"}}>{["Date","Event","IP","Browser / Device","Login GPS"].map(n=><th key={n} style={{padding:9}}>{n}</th>)}</tr></thead>
      <tbody>{(activity?.login_events||[]).map(e=><tr key={e.id} style={{borderBottom:"1px solid #edf2f7"}}>
-      <td style={{padding:9}}>{e.created_at}</td><td style={{padding:9}}>{e.event_type}</td><td style={{padding:9}}>{e.ip_address||"—"}</td>
+      <td style={{padding:9}}>{bdTime(e.created_at)}</td><td style={{padding:9}}>{e.event_type}</td><td style={{padding:9}}>{e.ip_address||"—"}</td>
       <td style={{padding:9,maxWidth:200,overflowWrap:"anywhere"}}>{e.user_agent||"—"}</td>
       <td style={{padding:9}}>{e.latitude!==null&&e.longitude!==null?<a href={"https://www.google.com/maps?q="+encodeURIComponent(e.latitude+","+e.longitude)} target="_blank" rel="noreferrer">View Map</a>:"—"}</td>
+     </tr>)}</tbody>
+    </table>
+   </div>
+   <h3 style={{fontSize:15,margin:0}}>ERP GPS / Location Timeline</h3>
+   <div style={{maxWidth:"100%",overflowX:"auto"}}>
+    <table style={{minWidth:780,width:"100%",borderCollapse:"collapse",fontSize:12}}>
+     <thead><tr style={{textAlign:"left",background:"#eff5fa"}}>{["Bangladesh Time","Source","Zone result","Decision","Accuracy","Location"].map(n=><th key={n} style={{padding:9}}>{n}</th>)}</tr></thead>
+     <tbody>{(activity?.geo_events||[]).map(e=><tr key={e.source+"-"+e.id} style={{borderBottom:"1px solid #edf2f7"}}>
+      <td style={{padding:9}}>{bdTime(e.created_at)}</td><td style={{padding:9}}>{e.source}</td>
+      <td style={{padding:9}}>{e.verdict}</td><td style={{padding:9}}>{e.decision||"—"}</td>
+      <td style={{padding:9}}>{Math.round(e.accuracy_m)} m</td>
+      <td style={{padding:9}}><a href={"https://www.google.com/maps?q="+encodeURIComponent(e.latitude+","+e.longitude)} target="_blank" rel="noreferrer">View Map</a></td>
      </tr>)}</tbody>
     </table>
    </div>
@@ -147,12 +169,12 @@ export default function StaffEmployeeSecurityPanel({staffId,staffName}:{staffId:
     <table style={{minWidth:700,width:"100%",borderCollapse:"collapse",fontSize:12}}>
      <thead><tr style={{textAlign:"left",background:"#eff5fa"}}>{["Date","Action","Module","Actor","Reference"].map(n=><th key={n} style={{padding:9}}>{n}</th>)}</tr></thead>
      <tbody>{(activity?.activity||[]).map(e=><tr key={e.id} style={{borderBottom:"1px solid #edf2f7"}}>
-      <td style={{padding:9}}>{e.created_at}</td><td style={{padding:9}}>{e.action}</td><td style={{padding:9}}>{e.module}</td>
+      <td style={{padding:9}} >{bdTime(e.created_at)}</td><td style={{padding:9}}>{e.action}</td><td style={{padding:9}}>{e.module}</td>
       <td style={{padding:9}}>{e.actor_name||"System"}</td><td style={{padding:9}}>{e.entity_type} #{e.entity_id}</td>
      </tr>)}</tbody>
     </table>
    </div>
-   {activity&&!activity.login_events.length&&!activity.activity.length?<p style={{fontSize:12,color:"#64748b"}}>No recorded login or ERP actions for this employee.</p>:null}
+   {activity&&!activity.login_events.length&&!activity.activity.length&&!(activity.geo_events||[]).length?<p style={{fontSize:12,color:"#64748b"}}>No recorded login or ERP actions for this employee.</p>:null}
   </section>:null}
  </section>;
 }
