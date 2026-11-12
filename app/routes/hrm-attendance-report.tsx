@@ -9,7 +9,7 @@ const button:React.CSSProperties={border:0,borderRadius:8,padding:"10px 14px",ba
 const monthNow=()=>new Date(Date.now()+6*3600000).toISOString().slice(0,7);
 export default function HrmAttendanceReport(){
  const [month,setMonth]=useState(monthNow()),[rows,setRows]=useState<ReportRow[]>([]),[summary,setSummary]=useState<Summary|null>(null),[canExport,setCanExport]=useState(false),[rule,setRule]=useState<Rule|null>(null);
- const [activeCard,setActiveCard]=useState<keyof Summary|null>(null);
+ const [activeCard,setActiveCard]=useState<keyof Summary|null>(()=>{const metric=new URLSearchParams(typeof window==="undefined"?"":window.location.search).get("metric");return (["staff","present","absent","late","hours","overtime"] as string[]).includes(metric||"")?metric as keyof Summary:null;});
  const [canManage,setCanManage]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
  const [selected,setSelected]=useState<{id:number;name:string}|null>(null),[details,setDetails]=useState<{date:string;status:string;check_in:string|null;check_out:string|null;work_hours:number;overtime_hours:number;notes:string|null}[]>([]),[detailBusy,setDetailBusy]=useState(false),[detailError,setDetailError]=useState("");
  async function openDetails(id:number,name:string){
@@ -32,7 +32,7 @@ export default function HrmAttendanceReport(){
    else{setRule(null);setCanManage(false);}
   }catch(e){setError(e instanceof Error?e.message:"Report unavailable");setRows([]);setSummary(null);}
  }
- useEffect(()=>{setSelected(null);setActiveCard(null);setDetails([]);void load();},[month]);
+ useEffect(()=>{setSelected(null);setDetails([]);void load();},[month]);
  async function saveRule(e:React.FormEvent<HTMLFormElement>){
   e.preventDefault();if(!rule)return;setBusy(true);setError("");setMessage("");
   try{const r=await fetch("/api/hrm/payroll-rules",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({...rule,absent_deduction_enabled:Boolean(Number(rule.absent_deduction_enabled))})});
