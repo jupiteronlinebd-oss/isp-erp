@@ -11,7 +11,7 @@ type Imported={id:number;employee_code:string;employee_name:string;mobile:string
 export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
  if(!s)return reply({success:false,error:"Authentication required"},401);
- if(!can(s,"hrm.staff.import.view"))return reply({success:false,error:"Legacy staff import permission required"},403);
+ if(!["admin","super_admin"].includes(s.role)||!can(s,"hrm.staff.import.view"))return reply({success:false,error:"Main Admin legacy employee import permission required"},403);
  const result=await env.DB.prepare("SELECT i.id,i.employee_code,i.employee_name,i.mobile,i.office_phone,i.comment,i.department,i.designation,i.position_name,i.original_profile_url,i.linked_staff_id,i.review_status,i.imported_at,s.name AS linked_name,s.is_active AS linked_active FROM hrm_legacy_employee_imports i LEFT JOIN staff s ON s.id=i.linked_staff_id ORDER BY i.employee_code DESC LIMIT 1000").all<Imported>();
  const rows=result.results||[];
  return reply({success:true,rows,summary:{
@@ -26,7 +26,7 @@ export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST"||!isSameOrigin(request))return reply({success:false,error:"Invalid origin or method"},403);
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
  if(!s)return reply({success:false,error:"Authentication required"},401);
- if(!can(s,"hrm.staff.import.manage"))return reply({success:false,error:"HR import permission required"},403);
+ if(!["admin","super_admin"].includes(s.role)||!can(s,"hrm.staff.import.manage"))return reply({success:false,error:"Main Admin legacy import management permission required"},403);
  if(!(request.headers.get("Content-Type")||"").toLowerCase().startsWith("multipart/form-data"))
   return reply({success:false,error:"Upload a private UTF-8 CSV file"},415);
  const length=Number(request.headers.get("Content-Length")||0);
