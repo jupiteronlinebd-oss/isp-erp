@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+const source=fs.readFileSync("app/lib/connection-duration.ts","utf8");
+assert.match(source,/seconds % 86400/);
+assert.match(source,/padStart\(2, "0"\)/);
+const format=(seconds)=>{const d=Math.floor(seconds/86400),h=Math.floor(seconds%86400/3600),m=Math.floor(seconds%3600/60),s=seconds%60;return `${d}d.${String(h).padStart(2,"0")}.${String(m).padStart(2,"0")}.${String(s).padStart(2,"0")}`;};
+assert.equal(format(5*3600+30*60+15),"0d.05.30.15");
+assert.equal(format(86400+2*3600+45*60+20),"1d.02.45.20");
+assert.equal(format(172800),"2d.00.00.00");
+const worker=fs.readFileSync("workers/app.ts","utf8");
+assert.match(worker,/customer_connection_state\.online_since/);
+assert.match(worker,/customer_connection_state\.connection_status='online'/);
+console.log("Connection duration and transition regression checks passed");

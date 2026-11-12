@@ -137,7 +137,7 @@ export async function getCustomersPaginated(
       b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,
       COALESCE(inv.due,0) AS due,COALESCE(pay.received,0) AS received,pay.last_payment,
       CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') THEN ccs.connection_status ELSE 'unknown' END AS connection_status,
-      ccs.last_online_at,ccs.last_checked_at
+      ccs.last_online_at,ccs.last_checked_at,ccs.offline_since,ccs.online_since
     ${joins}
     ${where}
     ORDER BY ${orderBy} LIMIT ? OFFSET ?

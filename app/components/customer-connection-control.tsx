@@ -79,31 +79,16 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    ?`Requested ${desired?.toUpperCase()} · Retry queued`
    :control?.sync_state==="synced"
    ?`Requested ${desired?.toUpperCase()} · Synced`:"";
- const choiceStyle=(side:State)=>({
-  border:0,background:"transparent",padding:"2px 0",minWidth:24,
-  fontSize:13,fontWeight:800 as const,
-  color:displayed===side?(side==="on"?"#166534":"#991b1b"):"#94a3b8",
-  cursor:allowed&&!busy?"pointer":"default",
- });
  return <div aria-label="Internet connection ON/OFF" style={{display:"inline-flex",flexDirection:"column",gap:4,maxWidth:235}}>
-  <div role="group" aria-label="Internet ON/OFF control" style={{display:"inline-flex",alignItems:"center",gap:8,fontSize:13,fontWeight:800}}>
-   {allowed?<button type="button" aria-label="Request Internet OFF" aria-pressed={desired==="off"} disabled={busy} onClick={()=>void requestState("off")} style={choiceStyle("off")}>OFF</button>
-     :<span style={choiceStyle("off")}>OFF</span>}
-   <button type="button" role="switch" aria-label="Toggle Internet connection request"
-     aria-checked={displayed==="on"} disabled={!switchable}
-     title={`Request Internet ${displayed==="on"?"OFF":"ON"}`}
-     onClick={()=>void requestState(displayed==="on"?"off":"on")}
-     style={{width:46,height:24,border:0,borderRadius:16,
-      background:displayed==="on"?"#16a34a":displayed==="off"?"#dc2626":"#94a3b8",
-      display:"inline-flex",alignItems:"center",padding:3,boxSizing:"border-box",
-      justifyContent:displayed==="on"?"flex-end":"flex-start",
-      cursor:switchable?"pointer":"default",opacity:1,flexShrink:0}}>
-     <span aria-hidden="true" style={{width:18,height:18,borderRadius:"50%",background:"#fff",boxShadow:"0 1px 3px #0003"}}/>
-   </button>
-   {allowed?<button type="button" aria-label="Request Internet ON" aria-pressed={desired==="on"} disabled={busy} onClick={()=>void requestState("on")} style={choiceStyle("on")}>ON</button>
-     :<span style={choiceStyle("on")}>ON</span>}
-   {!observed&&<span aria-label="Router live connection status unknown" style={{color:"#64748b",fontSize:12}}>· Unknown</span>}
-  </div>
+  <button type="button" role="switch" aria-label={`Internet ${displayed==="on"?"ON":"OFF"}; click to request ${displayed==="on"?"OFF":"ON"}`}
+   aria-checked={displayed==="on"} disabled={!switchable}
+   title={`Request Internet ${displayed==="on"?"OFF":"ON"}`}
+   onClick={()=>void requestState(displayed==="on"?"off":"on")}
+   style={{minWidth:68,height:30,border:0,borderRadius:18,padding:"4px 12px",
+    background:displayed==="on"?"#16a34a":displayed==="off"?"#dc2626":"#64748b",
+    color:"#fff",fontSize:13,fontWeight:800,cursor:switchable?"pointer":"default"}}>
+   {displayed==="on"?"ON":"OFF"}
+  </button>
   {busy&&<small aria-live="polite" style={{fontSize:11,color:"#92400e"}}>Saving…</small>}
   {!busy&&stateDescription&&<small aria-live="polite" style={{fontSize:11,color:control?.sync_state==="synced"?"#166534":"#92400e"}}>{stateDescription}{loaded&&!mapped?" · Router mapping needed":loaded&&!unique?" · PPPoE ID needed":""}</small>}
   {error&&<small role="alert" style={{color:"#b91c1c",fontSize:11}}>{error}</small>}

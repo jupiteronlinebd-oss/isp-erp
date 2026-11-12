@@ -169,7 +169,9 @@ def verify_single_onoff_control():
     """Guard against duplicate Internet controls in Client and Billing views."""
     component = (ROOT / "app" / "components" / "customer-connection-control.tsx").read_text(encoding="utf-8")
     assert 'role="switch"' in component
-    assert "Request Internet OFF" in component and "Request Internet ON" in component
+    assert component.count('role="switch"') == 1, "Exactly one Internet switch required"
+    assert '{displayed==="on"?"ON":"OFF"}' in component, "ON/OFF text must be inside button"
+    assert "· Unknown" not in component, "Do not show adjacent Unknown label"
     assert "Pending Sync" in component and "Retry queued" in component and "Synced" in component
     assert 'observedStatus' in component, "Preserve original switch and live status"
     assert 'const switchable=Boolean(allowed&&!busy);' in component, "Unknown router must still allow toggle"
@@ -186,7 +188,7 @@ def verify_single_onoff_control():
         assert source.count("<CustomerConnectionControl ") == 1, f"Duplicate controls in {filename}"
         assert expected in source, f"Missing live status binding in {filename}"
         assert 'aria-label={`MikroTik connection' not in source, f"Legacy duplicate slider found in {filename}"
-    print("PASS: one original-design Internet ON/OFF control, live status, queue indication, four pages")
+    print("PASS: single ON/OFF button with internal text, queue indication, four pages")
 
 if __name__ == "__main__":
     main()
