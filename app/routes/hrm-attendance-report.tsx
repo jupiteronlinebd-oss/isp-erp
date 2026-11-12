@@ -10,7 +10,7 @@ const label:React.CSSProperties={display:"grid",gap:6,fontSize:12,fontWeight:700
 const button:React.CSSProperties={border:0,borderRadius:8,padding:"10px 14px",background:"#12425f",color:"#fff",fontWeight:700,cursor:"pointer"};
 const monthNow=()=>new Date(Date.now()+6*3600000).toISOString().slice(0,7);
 export default function HrmAttendanceReport(){
- const [month,setMonth]=useState(monthNow()),[rows,setRows]=useState<ReportRow[]>([]),[summary,setSummary]=useState<Summary|null>(null),[canExport,setCanExport]=useState(false),[rule,setRule]=useState<Rule|null>(null);
+ const [month,setMonth]=useState(monthNow()),[rows,setRows]=useState<ReportRow[]>([]),[summary,setSummary]=useState<Summary|null>(null),[canExport,setCanExport]=useState(false),[canTrack,setCanTrack]=useState(false),[rule,setRule]=useState<Rule|null>(null);
  const [reportTab,setReportTab]=useState<"summary"|"sources"|"tracking">(()=>{
   if(typeof window==="undefined")return "summary";
   const tab=new URLSearchParams(window.location.search).get("tab");
@@ -34,10 +34,10 @@ export default function HrmAttendanceReport(){
   try{const [a,b]=await Promise.all([fetch("/api/hrm/attendance-report?month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"}),fetch("/api/hrm/payroll-rules",{credentials:"same-origin",cache:"no-store"})]);
    const ra=await a.json(),rb=await b.json();
    if(!a.ok||!ra.success)throw Error(ra.error||"HR attendance report unavailable");
-   setRows(ra.records||[]);setSummary(ra.summary);setCanExport(!!ra.canExport);setError("");
+   setRows(ra.records||[]);setSummary(ra.summary);setCanExport(!!ra.canExport);setCanTrack(!!ra.canTrack);setError("");
    if(b.ok&&rb.success){setRule(rb.rule||null);setCanManage(!!rb.canManage);}
    else{setRule(null);setCanManage(false);}
-  }catch(e){setError(e instanceof Error?e.message:"Report unavailable");setRows([]);setSummary(null);}
+  }catch(e){setError(e instanceof Error?e.message:"Report unavailable");setRows([]);setSummary(null);setCanTrack(false);}
  }
  useEffect(()=>{setSelected(null);setDetails([]);void load();},[month]);
  async function saveRule(e:React.FormEvent<HTMLFormElement>){
@@ -67,13 +67,13 @@ export default function HrmAttendanceReport(){
    @media print { @page { size: A4 landscape; margin: 12mm; } body { background: white !important; } header, nav, aside, button, input, form, .attendance-card-details { display: none !important; } .attendance-summary-cards button { display: block !important; border: 1px solid #ddd !important; print-color-adjust: exact; -webkit-print-color-adjust: exact; } main { max-width: 100% !important; } section { break-inside: avoid; } table { min-width: 0 !important; font-size: 10px !important; } }`}</style>
   <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / HR &amp; Payroll</div><h1 style={{fontSize:25,margin:"6px 0"}}>Attendance Reports &amp; Payroll Rules</h1><p style={{fontSize:13,margin:"8px 0"}}><a href="/modules/hrm-weekly-offs" style={{color:"#075985",fontWeight:700}}>Manage Weekly Off &amp; Comp Off →</a></p><p style={{fontSize:13,color:"#64748b"}}>Real recorded staff attendance only. Scope is enforced by HR permissions and staff Branch/POP assignments.</p></header>
   <nav aria-label="Attendance report sections" style={{display:"flex",flexWrap:"wrap",gap:8,margin:"0 0 2px"}}>
-   {([["summary","Attendance Report"],["sources","Source History · Selfie & GPS"],["tracking","Employee Tracking"]] as const).map(([key,title])=>
+   {([["summary","Attendance Report"],["sources","Source History · Selfie & GPS"],...(canTrack?[["tracking","Employee Tracking"]] as const:[])] as const).map(([key,title])=>
     <button key={key} type="button" aria-current={reportTab===key?"page":undefined} onClick={()=>setReportTab(key)}
      style={{...button,background:reportTab===key?"#12425f":"#eaf2f8",color:reportTab===key?"#fff":"#20516b",border:reportTab===key?"2px solid #12425f":"2px solid #d6e5f0",padding:"9px 12px",fontSize:13}}>
      {title}
     </button>)}
   </nav>
-  {reportTab==="sources"?<HrmAttendanceHistory embedded reportMonth={month}/>:reportTab==="tracking"?<EmployeeTracking/>:<>
+  {reportTab==="sources"?<HrmAttendanceHistory embedded reportMonth={month}/>:reportTab==="tracking"&&canTrack?<EmployeeTracking/>:<>
   {message?<p role="status" style={{...panel,color:"#087443"}}>{message}</p>:null}
   {error?<p role="alert" style={{...panel,color:"#a33b35",borderColor:"#e5b5b5"}}>{error}</p>:null}
   <section style={{...panel,minWidth:0,boxSizing:"border-box"}}><div className="attendance-report-toolbar" style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap",minWidth:0}}><h2 style={{fontSize:17,margin:0}}>Monthly Attendance</h2><div className="attendance-report-controls" style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",minWidth:0,maxWidth:"100%"}}><input aria-label="Attendance month" type="month" style={{...input,width:155,minWidth:0,boxSizing:"border-box"}} value={month} onChange={e=>setMonth(e.target.value)}/>{canExport?<button type="button" aria-label="Export attendance report as PDF" onClick={()=>window.print()} style={{...button,whiteSpace:"nowrap",flexShrink:0}}>Export PDF</button>:null}</div></div>
