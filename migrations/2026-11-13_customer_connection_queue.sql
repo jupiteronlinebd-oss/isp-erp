@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS customer_connection_control (
  desired_state TEXT NOT NULL CHECK (desired_state IN ('on','off')),
  sync_state TEXT NOT NULL DEFAULT 'pending' CHECK (sync_state IN ('pending','failed','synced')),
  version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+ requested_pppoe_username TEXT,
  requested_by_staff_id INTEGER,
  requested_at TEXT NOT NULL DEFAULT (datetime('now')),
  last_attempt_at TEXT,
@@ -26,8 +27,7 @@ CREATE TABLE IF NOT EXISTS customer_connection_control_audit (
  desired_state TEXT NOT NULL CHECK (desired_state IN ('on','off')),
  action TEXT NOT NULL CHECK (action IN ('requested','synced','failed')),
  detail TEXT,
- created_at TEXT NOT NULL DEFAULT (datetime('now')),
- UNIQUE(customer_id,version,action)
+ created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_customer_connection_audit_customer
  ON customer_connection_control_audit(customer_id,created_at);
