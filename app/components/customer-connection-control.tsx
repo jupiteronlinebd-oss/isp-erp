@@ -37,6 +37,19 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true}:{
    .catch(e=>{if(valid)setError(e instanceof Error?e.message:"Status unavailable");});
   return ()=>{valid=false;};
  },[customerId,lazy]);
+ // One lightweight 30-second refresh only for an active pending/failed control.
+ // Lazy table rows do not poll until an operator actually uses their control.
+ useEffect(()=>{
+  if(!allowed||!loaded||!control||control.sync_state==="synced")return;
+  let active=true;
+  const timer=window.setInterval(()=>{
+   void fetch("/api/customer-connection-control?customer_id="+encodeURIComponent(customerId),{credentials:"same-origin",cache:"no-store"})
+    .then(async res=>{const body=await res.json() as Read;if(!res.ok||!body.success)throw new Error(body.error||"Sync status unavailable");return body;})
+    .then(body=>{if(active){setControl(body.data);setMapped(body.router_mapped);setUnique(body.pppoe_unique);}})
+    .catch(()=>{/* Retain the last known desired state; never fabricate a router ACK. */});
+  },30000);
+  return()=>{active=false;window.clearInterval(timer);};
+ },[allowed,loaded,control?.version,control?.sync_state,customerId]);
  async function requestState(desired:State){
   if(busy)return;
   setBusy(true);setError("");
