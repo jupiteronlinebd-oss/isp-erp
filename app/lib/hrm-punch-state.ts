@@ -18,3 +18,21 @@ export function allowedPunches(day:HrmDayAttendance|null|undefined,events:HrmPun
   check_out:canContinue&&(!startedLunch||finishedLunch)
  } as const;
 }
+
+/** Short verified statuses displayed inside all four visible attendance buttons. */
+export function punchButtonStatus(punch:HrmPunchName,day:HrmDayAttendance|null|undefined,events:HrmPunchEvent[]){
+ const completed=events.filter(e=>e.processing_status==="processed");
+ const done=(p:HrmPunchName)=>completed.some(e=>e.punch_type===p);
+ const labels:Record<HrmPunchName,string>={check_in:"Check In",check_out:"Check Out",break_start:"Lunch Out",break_end:"Lunch In"};
+ const title=labels[punch];
+ const confirmed=punch==="check_in"?Boolean(day?.check_in)||done(punch)
+  :punch==="check_out"?Boolean(day?.check_out)||done(punch):done(punch);
+ if(confirmed)return {label:"Today "+title+" Done",kind:"done"} as const;
+ if(events.some(e=>e.punch_type===punch&&e.processing_status==="pending"))return {label:"Pending Review",kind:"pending"} as const;
+ const available=allowedPunches(day,events);
+ if(available[punch])return {label:"Ready",kind:"ready"} as const;
+ if(Boolean(day?.check_out)||done("check_out"))return {label:punch==="break_start"||punch==="break_end"?"Not Taken":"Shift Closed",kind:"locked"} as const;
+ if(events.some(e=>e.processing_status==="pending"))return {label:"Awaiting Review",kind:"locked"} as const;
+ if(punch==="check_out"&&done("break_start")&&!done("break_end"))return {label:"Lunch In First",kind:"locked"} as const;
+ return {label:"Not Yet",kind:"locked"} as const;
+}
