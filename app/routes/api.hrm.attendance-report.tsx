@@ -83,7 +83,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   const calendar=calendarMap.get(Number(r.staff_id));
   return {...r,absent_days:calendar?.absentDates.length||0,unconfigured_days:calendar?.unconfiguredDates.length||0,weekly_off_days:rosterCoversMonth(month,history)?offDates.length:4,weekly_off_worked:worked.length};
  });
- const summary=scopedRows.reduce((v:any,r:any)=>({staff:v.staff+1,present:v.present+Number(r.present_days||0),absent:v.absent+Number(r.absent_days||0),late:v.late+Number(r.late_days||0),hours:v.hours+Number(r.work_hours||0),overtime:v.overtime+Number(r.overtime_hours||0),lunchMinutes:v.lunchMinutes+Number(r.lunch_minutes||0),lunchDays:v.lunchDays+Number(r.lunch_days||0)}),{staff:0,present:0,absent:0,late:0,hours:0,overtime:0,lunchMinutes:0,lunchDays:0});
+ const summary=scopedRows.reduce((v:any,r:any)=>({staff:v.staff+1,present:v.present+Number(r.present_days||0),absent:v.absent+Number(r.absent_days||0),unconfigured:v.unconfigured+Number(r.unconfigured_days||0),late:v.late+Number(r.late_days||0),hours:v.hours+Number(r.work_hours||0),overtime:v.overtime+Number(r.overtime_hours||0),lunchMinutes:v.lunchMinutes+Number(r.lunch_minutes||0),lunchDays:v.lunchDays+Number(r.lunch_days||0)}),{staff:0,present:0,absent:0,unconfigured:0,late:0,hours:0,overtime:0,lunchMinutes:0,lunchDays:0});
  if(url.searchParams.get("format")==="csv"){
   if(!isAdmin&&!hasPermission(s,"hrm.attendance.export"))return json({success:false,error:"Attendance export permission required"},403);
   const fields=["Staff ID","Staff","Department","Recorded days","Present","Absent","Needs Roster Review","Late","Work hours","Overtime hours","Weekly off days","Weekly off worked"];
