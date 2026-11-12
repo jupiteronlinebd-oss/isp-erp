@@ -3,7 +3,8 @@ import { Link, useLoaderData } from "react-router";
 import { useEffect, useState } from "react";
 import { translateText } from "../locales";
 import type { LoaderFunctionArgs } from "react-router";
-import { getStaffSession, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import MyMobileAttendance from "./hrm-my-attendance";
 import { getDashboardStats, getTickets } from "../lib/db";
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
@@ -102,6 +103,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     network:readNetwork?network||{}:{},
     operations:scopedOperations,
     cardPermissions:permissions,
+    canPunchAttendance:!!session&&(session.role==="admin"||session.role==="super_admin"||hasPermission(session,"hrm.attendance.self")),
     dashboardRole:session?.role||"staff"
   };
 }
@@ -146,7 +148,12 @@ const dashboardBn: Record<string,string> = {
 function DashboardAttendanceCards({isAdmin}:{isAdmin:boolean}){
  const [data,setData]=useState<{staff:number;present:number;absent:number;late:number;hours:number;overtime:number;lunchMinutes:number;lunchDays:number}|null>(null);
  const [month]=useState(()=>new Date(Date.now()+6*3600000).toISOString().slice(0,7));
- useEffect(()=>{let active=true;fetch("/api/hrm/attendance-report?"+(isAdmin?"":"scope=self&")+"month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"}).then(r=>r.ok?r.json():null).then(j=>{if(active&&j?.success)setData(j.summary);}).catch(()=>{});return()=>{active=false;};},[month,isAdmin]);
+ useEffect(()=>{
+  let active=true;
+  const refresh=()=>{void fetch("/api/hrm/attendance-report?"+(isAdmin?"":"scope=self&")+"month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"}).then(r=>r.ok?r.json():null).then(j=>{if(active&&j?.success)setData(j.summary);}).catch(()=>{});};
+  refresh();window.addEventListener("jbd-attendance-updated",refresh);
+  return()=>{active=false;window.removeEventListener("jbd-attendance-updated",refresh);};
+ },[month,isAdmin]);
  if(!data)return null;
  const cards=[
   {key:"staff",label:"Staff",value:data.staff,bg:"#e0f2fe",fg:"#075985"},
@@ -170,7 +177,7 @@ function DashboardAttendanceCards({isAdmin}:{isAdmin:boolean}){
 
 export default function DashboardPage() {
   const [lang, setLang] = useState<"bn"|"en">("bn");
-  const { dashboardRole = "staff" } = useLoaderData<typeof loader>();
+  const { dashboardRole = "staff",canPunchAttendance=false } = useLoaderData<typeof loader>();
   const normalizedRole = String(dashboardRole).toLowerCase().replace(/[\\s-]+/g,"_");
   const dashboardRoleLabel = normalizedRole==="admin"||normalizedRole==="super_admin" ? "Admin Dashboard" : normalizedRole.includes("branch") ? "Branch Employee Dashboard" : normalizedRole.includes("client")||normalizedRole.includes("customer") ? "Client Dashboard" : "Staff Dashboard";
   const [liveTelemetry, setLiveTelemetry] = useState<any>(null);
@@ -368,6 +375,9 @@ export default function DashboardPage() {
         <div style={{width:"100%"}}><DashboardAttendanceCards isAdmin={normalizedRole==="admin"||normalizedRole==="super_admin"}/></div>
       </div>
     </section>
+    {canPunchAttendance?<div style={{margin:"0 0 12px",minWidth:0}}>
+      <MyMobileAttendance compact onRecorded={()=>window.dispatchEvent(new Event("jbd-attendance-updated"))}/>
+    </div>:null}
     <section className="jbd-kpis">
       {primaryCards.map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" key={String(label)}>
         <span className="jbd-kpi-icon">{icon}</span><span><span className="jbd-kpi-label">{tr(String(label))}</span><span className="jbd-kpi-value">{typeof value==="number"?value.toLocaleString("en-BD"):value}</span><span className="jbd-kpi-note">{tr(String(note))}</span></span>
