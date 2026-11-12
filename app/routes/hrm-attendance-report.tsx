@@ -43,12 +43,25 @@ export default function HrmAttendanceReport(){
  const timeFirst=(v:string|null)=>{if(!v)return "—";const match=v.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(.*)$/);return match?match[2]+" · "+match[1]+(match[3]?" "+match[3]:""):v;};
  const fmt=(v:unknown)=>Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
  return <main style={{maxWidth:1240,margin:"0 auto",display:"grid",gap:15,color:"#173047"}}>
-  <style>{`@media(max-width:700px){.attendance-desktop-table{display:none!important}.attendance-mobile-list{display:grid!important;grid-template-columns:1fr;gap:10px}.attendance-summary-cards{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+  <style>{`@media(max-width:700px){
+ .attendance-desktop-table{display:none!important}
+ .attendance-mobile-list{display:grid!important;grid-template-columns:1fr;gap:10px}
+ .attendance-summary-cards{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+ .attendance-report-toolbar{display:grid!important;grid-template-columns:minmax(0,1fr);width:100%}
+ .attendance-report-controls{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr);width:100%;gap:8px}
+ .attendance-report-controls input,.attendance-report-controls button{min-width:0!important;width:100%!important;box-sizing:border-box!important}
+ .attendance-report-controls button{white-space:nowrap!important;padding:10px 8px!important}
+}
+@media print{
+ .attendance-desktop-table{display:block!important}
+ .attendance-mobile-list{display:none!important}
+ .attendance-report-toolbar{display:block!important}
+}
    @media print { @page { size: A4 landscape; margin: 12mm; } body { background: white !important; } header, nav, aside, button, input, form, .attendance-card-details { display: none !important; } .attendance-summary-cards button { display: block !important; border: 1px solid #ddd !important; print-color-adjust: exact; -webkit-print-color-adjust: exact; } main { max-width: 100% !important; } section { break-inside: avoid; } table { min-width: 0 !important; font-size: 10px !important; } }`}</style>
   <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / HR &amp; Payroll</div><h1 style={{fontSize:25,margin:"6px 0"}}>Attendance Reports &amp; Payroll Rules</h1><p style={{fontSize:13,margin:"8px 0"}}><a href="/modules/hrm-weekly-offs" style={{color:"#075985",fontWeight:700}}>Manage Weekly Off &amp; Comp Off →</a></p><p style={{fontSize:13,color:"#64748b"}}>Real recorded staff attendance only. Scope is enforced by HR permissions and staff Branch/POP assignments.</p></header>
   {message?<p role="status" style={{...panel,color:"#087443"}}>{message}</p>:null}
   {error?<p role="alert" style={{...panel,color:"#a33b35",borderColor:"#e5b5b5"}}>{error}</p>:null}
-  <section style={panel}><div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:9,flexWrap:"wrap"}}><h2 style={{fontSize:17,margin:0}}>Monthly Attendance</h2><div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}><input aria-label="Attendance month" type="month" style={{...input,width:155}} value={month} onChange={e=>setMonth(e.target.value)}/>{canExport?<button type="button" onClick={()=>window.print()} style={button}>Export PDF</button>:null}</div></div>
+  <section style={{...panel,minWidth:0,boxSizing:"border-box"}}><div className="attendance-report-toolbar" style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap",minWidth:0}}><h2 style={{fontSize:17,margin:0}}>Monthly Attendance</h2><div className="attendance-report-controls" style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",minWidth:0,maxWidth:"100%"}}><input aria-label="Attendance month" type="month" style={{...input,width:155,minWidth:0,boxSizing:"border-box"}} value={month} onChange={e=>setMonth(e.target.value)}/>{canExport?<button type="button" aria-label="Export attendance report as PDF" onClick={()=>window.print()} style={{...button,whiteSpace:"nowrap",flexShrink:0}}>Export PDF</button>:null}</div></div>
   {summary?<div className="attendance-summary-cards" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:10,margin:"15px 0"}}>{([
    {key:"staff",title:"Staff",value:summary.staff,bg:"#e0f2fe",fg:"#075985"},
    {key:"present",title:"Present",value:summary.present,bg:"#dcfce7",fg:"#166534"},
