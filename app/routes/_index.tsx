@@ -146,7 +146,7 @@ const dashboardBn: Record<string,string> = {
 "Bandwidth Provider Bill":"ব্যান্ডউইথ প্রোভাইডার বিল","Bandwidth Provider Due":"ব্যান্ডউইথ প্রোভাইডারের বকেয়া","Bandwidth POP Bill":"ব্যান্ডউইথ POP বিল","Paid Salary":"পরিশোধিত বেতন","SMS Balance":"SMS ব্যালেন্স","Purchase Payable Due":"ক্রয় বাবদ বকেয়া","Purchase Paid Amount":"ক্রয়ের পরিশোধিত অর্থ","Cash On Hand":"হাতে নগদ","Active clients monthly billing":"সক্রিয় ক্লায়েন্টদের মাসিক বিল","Payments received this month":"এই মাসে প্রাপ্ত পেমেন্ট","Discount records":"ডিসকাউন্টের রেকর্ড","Outstanding invoices":"অনাদায়ী ইনভয়েস","Service sales":"সেবা বিক্রি","Product sales":"পণ্য বিক্রি","Income records":"আয়ের রেকর্ড","Expense records":"ব্যয়ের রেকর্ড","POP credit records":"POP জমার রেকর্ড","POP funds":"POP তহবিল","POP billing":"POP বিলিং","POP receivables":"POP প্রাপ্য","Provider billing":"প্রোভাইডার বিলিং","Provider due":"প্রোভাইডারের বকেয়া","POP bandwidth billing":"POP ব্যান্ডউইথ বিলিং","Payroll":"পেরোল","SMS service":"SMS সেবা","Purchase payables":"ক্রয় বাবদ বকেয়া","Purchase payments":"ক্রয়ের পেমেন্ট","Daily account":"দৈনিক হিসাব","Open":"খুলুন","UP":"চালু","DOWN":"বন্ধ"
 };
 function DashboardAttendanceCards({isAdmin}:{isAdmin:boolean}){
- const [data,setData]=useState<{staff:number;present:number;absent:number;late:number;hours:number;overtime:number;lunchMinutes:number;lunchDays:number}|null>(null);
+ const [data,setData]=useState<{staff:number;present:number;absent:number;unconfigured?:number;late:number;hours:number;overtime:number;lunchMinutes:number;lunchDays:number}|null>(null);
  const [month]=useState(()=>new Date(Date.now()+6*3600000).toISOString().slice(0,7));
  useEffect(()=>{
   let active=true;
@@ -159,6 +159,7 @@ function DashboardAttendanceCards({isAdmin}:{isAdmin:boolean}){
   {key:"staff",label:"Staff",value:data.staff,bg:"#e0f2fe",fg:"#075985"},
   {key:"present",label:"Present",value:data.present,bg:"#dcfce7",fg:"#166534"},
   {key:"absent",label:"Absent",value:data.absent,bg:"#fee2e2",fg:"#991b1b"},
+  {key:"unconfigured",label:"Needs Roster",value:data.unconfigured||0,bg:"#fef2d0",fg:"#854d0e"},
   {key:"late",label:"Late",value:data.late,bg:"#fef3c7",fg:"#92400e"},
   {key:"hours",label:"Work Hours",value:data.hours,bg:"#ede9fe",fg:"#5b21b6"},
   {key:"overtime",label:"Overtime Hours",value:data.overtime,bg:"#fce7f3",fg:"#9d174d"},
@@ -168,7 +169,7 @@ function DashboardAttendanceCards({isAdmin}:{isAdmin:boolean}){
  return <section aria-label={isAdmin?"All staff monthly attendance":"My monthly attendance"} style={{marginBottom:14,background:"transparent",border:0,boxShadow:"none",padding:0}}>
   <div className="jbd-panel-head"><h2>{isAdmin?"All Staff Attendance":"My Attendance"} · {month}</h2><Link className="jbd-pill" to={isAdmin?"/modules/hrm-attendance-report":"/modules/hrm-my-attendance"}>{isAdmin?"All staff details":"My details"}</Link></div>
   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(108px,1fr))",gap:7}}>
-   {cards.map(c=><Link key={c.key} to={isAdmin?"/modules/hrm-attendance-report?metric="+encodeURIComponent(c.key==="lunchDays"||c.key==="lunchMinutes"?"staff":c.key):"/modules/hrm-my-attendance"} style={{display:"block",background:c.bg,color:c.fg,borderRadius:10,padding:10,textDecoration:"none",minHeight:70}}>
+   {cards.map(c=><Link key={c.key} to={isAdmin?(c.key==="unconfigured"?"/modules/hrm-weekly-offs":"/modules/hrm-attendance-report?metric="+encodeURIComponent(c.key==="lunchDays"||c.key==="lunchMinutes"?"staff":c.key)):"/modules/hrm-my-attendance"} style={{display:"block",background:c.bg,color:c.fg,borderRadius:10,padding:10,textDecoration:"none",minHeight:70}}>
     <span style={{display:"block",fontSize:13,fontWeight:700}}>{c.label}</span><strong style={{display:"block",fontSize:20,marginTop:4}}>{Number(c.value||0).toLocaleString("en-BD",{maximumFractionDigits:2})}</strong><span style={{fontSize:11}}>View details ›</span>
    </Link>)}
   </div>
