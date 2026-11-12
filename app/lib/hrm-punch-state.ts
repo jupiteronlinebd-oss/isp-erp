@@ -49,3 +49,6 @@ export function verifiedPunchTime(punch:HrmPunchName,day:HrmDayAttendance|null|u
  if(!Number.isFinite(parsed))return null;
  return new Intl.DateTimeFormat("en-US",{timeZone:"Asia/Dhaka",hour:"2-digit",minute:"2-digit",hour12:true}).format(new Date(parsed));
 }
+
+/** Bangladesh business day boundary, independent of the browser device timezone. */
+export function bdWorkDate(instantMs:number):string{return new Date(instantMs+6*3600000).toISOString().slice(0,10);}
