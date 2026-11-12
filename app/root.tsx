@@ -5,6 +5,7 @@ import { getStaffSession, type AuthEnv } from "./lib/auth.server";
 import { useEffect, useState } from "react";
 import { translateText } from "./locales";
 import SessionLocationGuard from "./components/SessionLocationGuard";
+import StaffErpPageAudit from "./components/StaffErpPageAudit";
 
 // Sidebar navigation: Report > BTRC and Tutorials at bottom; UI-only change. Production build revalidation.
 export const meta: MetaFunction = () => [
@@ -233,6 +234,7 @@ export default function App() {
   return (
     <div className="j-shell">
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
+      {sessionRole && <StaffErpPageAudit />}
       <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
       <aside className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
         <a href="/" className="j-brand" aria-label="Jupiter Online Services dashboard">
