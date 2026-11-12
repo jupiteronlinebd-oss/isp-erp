@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {transpileModule,ModuleKind,ScriptTarget} from "typescript";
+const ts=readFileSync(new URL("../app/lib/hrm-punch-state.ts",import.meta.url),"utf8");
+const js=transpileModule(ts,{compilerOptions:{module:ModuleKind.ESNext,target:ScriptTarget.ES2022}}).outputText;
+const {allowedPunches}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
+const ev=(punch_type,processing_status="processed")=>({punch_type,processing_status});
+const dayIn={check_in:"2026-11-12T09:00:00+06:00",check_out:null};
+assert.deepEqual(allowedPunches(null,[]),{check_in:true,check_out:false,break_start:false,break_end:false});
+assert.deepEqual(allowedPunches(dayIn,[]),{check_in:false,check_out:true,break_start:true,break_end:false},"Check In is disabled, optional lunch and direct Check Out both available");
+assert.deepEqual(allowedPunches(dayIn,[ev("break_start")]),{check_in:false,check_out:false,break_start:false,break_end:true},"Lunch Out disables Out and enables only Lunch In");
+assert.deepEqual(allowedPunches(dayIn,[ev("break_start"),ev("break_end")]),{check_in:false,check_out:true,break_start:false,break_end:false},"Lunch In disables lunch, allows Check Out");
+assert.deepEqual(allowedPunches({...dayIn,check_out:"2026-11-12T18:00:00+06:00"},[ev("break_start"),ev("break_end")]),{check_in:false,check_out:false,break_start:false,break_end:false},"Finished shift leaves all four visible but disabled");
+assert.deepEqual(allowedPunches(null,[ev("check_in","pending")]),{check_in:false,check_out:false,break_start:false,break_end:false},"Pending review blocks follow-up punches");
+assert.deepEqual(allowedPunches(null,[ev("check_in","rejected")]),{check_in:true,check_out:false,break_start:false,break_end:false},"Rejected events allow retry");
+console.log("HRM sequential button disable-state tests: PASS");
