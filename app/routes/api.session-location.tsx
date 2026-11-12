@@ -2,6 +2,12 @@ import type {ActionFunctionArgs} from "react-router";
 import {getStaffSession,isSameOrigin,refreshStaffGeoVerification,destroyAdminSession,digestHex,isStaffGeoEnforced,type AuthEnv} from "../lib/auth.server";
 import {assessLoginLocation,geoLoginDecision,type GeoMode,type LoginSite} from "../lib/hrm-login-geofence";
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
+export async function loader({request,context}:import("react-router").LoaderFunctionArgs){
+ const env=context.cloudflare.env as AuthEnv;
+ const session=await getStaffSession(env,request);
+ if(!session)return json({success:false,error:"Session expired",should_logout:true},401);
+ return json({success:true,required:await isStaffGeoEnforced(env,request)});
+}
 export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST"||!isSameOrigin(request))return json({success:false,error:"Invalid method or origin"},403);
  if(!(request.headers.get("Content-Type")||"").includes("application/json"))return json({success:false,error:"JSON required"},415);
