@@ -792,13 +792,14 @@ async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:
  }));
  const online=updates.filter(row=>row.status==="online").length,offline=updates.length-online;
  const statements=updates.map(row=>env.DB.prepare(
-  "INSERT INTO customer_connection_state(customer_id,connection_status,status_source,offline_since,last_online_at,last_checked_at,last_session_id,updated_at) " +
-  "VALUES(?,?,'mikrotik',CASE WHEN ?='offline' THEN datetime('now') ELSE NULL END,CASE WHEN ?='online' THEN datetime('now') ELSE NULL END,datetime('now'),?,datetime('now')) " +
+  "INSERT INTO customer_connection_state(customer_id,connection_status,status_source,offline_since,last_online_at,last_checked_at,last_session_id,updated_at,online_since) " +
+  "VALUES(?,?,'mikrotik',CASE WHEN ?='offline' THEN datetime('now') ELSE NULL END,CASE WHEN ?='online' THEN datetime('now') ELSE NULL END,datetime('now'),?,datetime('now'),CASE WHEN ?='online' THEN datetime('now') ELSE NULL END) " +
   "ON CONFLICT(customer_id) DO UPDATE SET connection_status=excluded.connection_status,status_source='mikrotik'," +
   "offline_since=CASE WHEN excluded.connection_status='online' THEN NULL WHEN customer_connection_state.connection_status='offline' AND customer_connection_state.offline_since IS NOT NULL THEN customer_connection_state.offline_since ELSE datetime('now') END," +
   "last_online_at=CASE WHEN excluded.connection_status='online' THEN datetime('now') ELSE customer_connection_state.last_online_at END," +
+  "online_since=CASE WHEN excluded.connection_status='online' THEN CASE WHEN customer_connection_state.connection_status='online' THEN COALESCE(customer_connection_state.online_since,datetime('now')) ELSE datetime('now') END ELSE NULL END," +
   "last_checked_at=datetime('now'),last_session_id=excluded.last_session_id,updated_at=datetime('now')"
- ).bind(row.id,row.status,row.status,row.status,row.sessionId));
+ ).bind(row.id,row.status,row.status,row.status,row.sessionId,row.status));
  const syncedIds=updates.map(row=>row.id);
  const summary="MikroTik PPPoE status sync: "+updates.length+" updated ("+online+" online, "+offline+" offline), "+unmapped+" unmapped, "+errors.length+" router error(s).";
  statements.push(env.DB.prepare("INSERT INTO customer_bulk_audit (actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count) VALUES (?,?,?,?,?,?,?)").bind(session.staffId,session.name,session.email,"mikrotik-status-sync",summary,JSON.stringify(syncedIds.length?syncedIds:ids),updates.length));
