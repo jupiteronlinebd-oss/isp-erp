@@ -52,6 +52,7 @@ def main():
     assert db.execute("SELECT username,archived_at FROM customers WHERE id=1").fetchone()[:] == ("pppoe-test",None)
     print("PASS: additive queue migration, atomic audit, stale request, retry, ack, billing preservation")
     extended_router_pull_tests()
+    verify_single_onoff_control()
 
 
 def extended_router_pull_tests():
@@ -163,6 +164,27 @@ def extended_router_pull_tests():
     assert db.execute("SELECT status FROM customers WHERE id=1").fetchone()[0] == "active"
     assert [tuple(x) for x in db.execute("SELECT * FROM invoices")] + [tuple(x) for x in db.execute("SELECT * FROM payments")] == financial
     print("PASS: actual Router Pull SQL, offline/reconnect versions, stale ACK, retries, router scope, PPPoE uniqueness, billing")
+
+def verify_single_onoff_control():
+    """Guard against duplicate Internet controls in Client and Billing views."""
+    component = (ROOT / "app" / "components" / "customer-connection-control.tsx").read_text(encoding="utf-8")
+    assert 'role="switch"' in component
+    assert "Request Internet OFF" in component and "Request Internet ON" in component
+    assert "Pending Sync" in component and "Retry queued" in component and "Synced" in component
+    assert 'observedStatus' in component, "Preserve original switch and live status"
+    pages = {
+        "customers._index.tsx": "observedStatus={customer.connection_status}",
+        "billing-list.tsx": "observedStatus={r.connection_status}",
+        "customers.$customerId.tsx": "observedStatus={c.connection_status}",
+        "customers.$customerId.edit.tsx": "observedStatus={c.connection_status}",
+    }
+    for filename, expected in pages.items():
+        file = ROOT / "app" / "routes" / filename
+        source = file.read_text(encoding="utf-8")
+        assert source.count("<CustomerConnectionControl ") == 1, f"Duplicate controls in {filename}"
+        assert expected in source, f"Missing live status binding in {filename}"
+        assert 'aria-label={`MikroTik connection' not in source, f"Legacy duplicate slider found in {filename}"
+    print("PASS: one original-design Internet ON/OFF control, live status, queue indication, four pages")
 
 if __name__ == "__main__":
     main()
