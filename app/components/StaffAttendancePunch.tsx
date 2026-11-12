@@ -1,13 +1,14 @@
 import {useEffect,useState} from "react";
-import {allowedPunches,punchButtonStatus,type HrmPunchName} from "../lib/hrm-punch-state";
+import {allowedPunches,punchButtonStatus,verifiedPunchTime,bdWorkDate,type HrmPunchName} from "../lib/hrm-punch-state";
 import StaffSelfSummary from "./StaffSelfSummary";
 type Attendance={id:number;date:string;check_in:string|null;check_out:string|null;status:string;gross_hours:number;break_minutes:number;work_hours:number;overtime_hours:number};
 type Punch={id:number;occurred_at:string;punch_type:string;source:string;processing_status:string};
-const localMonth=()=>new Date(Date.now()+21600000).toISOString().slice(0,7);
+const todayDhaka=()=>bdWorkDate(Date.now());
+const localMonth=()=>todayDhaka().slice(0,7);
 const pane:React.CSSProperties={background:"white",border:"1px solid #dfe7ee",borderRadius:13,padding:18};
 const btn:React.CSSProperties={border:0,borderRadius:9,padding:"12px 16px",color:"white",fontWeight:750,cursor:"pointer",fontSize:14};
 export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:boolean;onRecorded?:()=>void}={}){
- const [month,setMonth]=useState(localMonth),[attendance,setAttendance]=useState<Attendance[]>([]),[punches,setPunches]=useState<Punch[]>([]);
+ const [month,setMonth]=useState(localMonth),[workDate,setWorkDate]=useState(todayDhaka),[attendance,setAttendance]=useState<Attendance[]>([]),[punches,setPunches]=useState<Punch[]>([]);
  const [busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[ready,setReady]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const [activePunch,setActivePunch]=useState<HrmPunchName|null>(null);
  async function reload(){
@@ -20,7 +21,25 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
   }catch(e){setError(e instanceof Error?e.message:"Could not load attendance");setAttendance([]);setPunches([]);setReady(false);}
   finally{setLoading(false);}
  }
- useEffect(()=>{void reload();},[month]);
+ useEffect(()=>{void reload();},[month,workDate]);
+ // Today is a Bangladesh calendar day, not a 24-hour disable timeout.
+ // On midnight (even across month boundaries) invalidate yesterday's button state,
+ // move the report month forward and re-fetch current-day punches.
+ useEffect(()=>{
+  const checkDay=()=>{
+   const next=todayDhaka();
+   if(next!==workDate){
+    setReady(false);setNotice("");
+    setWorkDate(next);
+    setMonth(next.slice(0,7));
+   }
+  };
+  const timer=window.setInterval(checkDay,15000);
+  const whenVisible=()=>{if(document.visibilityState==="visible")checkDay();};
+  window.addEventListener("focus",checkDay);
+  document.addEventListener("visibilitychange",whenVisible);
+  return()=>{window.clearInterval(timer);window.removeEventListener("focus",checkDay);document.removeEventListener("visibilitychange",whenVisible);};
+ },[workDate]);
  // A real user click initiates a fresh camera permission request and one frame capture.
  // No background camera, stored browser selfie or separate Open Camera / Capture buttons.
  async function captureFreshSelfie():Promise<{blob:Blob;capturedAt:number}>{
@@ -59,6 +78,8 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
  }
  async function submit(punch:HrmPunchName){
   if(busy)return;
+  // A tab left open overnight cannot submit with yesterday's stale enabled state.
+  if(todayDhaka()!==workDate){setReady(false);setWorkDate(todayDhaka());setMonth(localMonth());return;}
   setBusy(true);setActivePunch(punch);setError("");setNotice("");
   try{
    const {blob,capturedAt}=await captureFreshSelfie();
@@ -75,7 +96,7 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
   }catch(e){setError(e instanceof Error?e.message:"Camera/GPS verification failed. Allow access and retry.");}
   finally{setBusy(false);setActivePunch(null);}
  }
- const today=new Date(Date.now()+21600000).toISOString().slice(0,10);
+ const today=workDate;
  const todayRow=attendance.find(row=>row.date===today);
  const todaysEvents=punches.filter(p=>p.occurred_at.slice(0,10)===today);
  const availability=allowedPunches(todayRow,todaysEvents);
@@ -93,13 +114,15 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
     <h2 style={{fontSize:compact?16:18,margin:"0 0 10px"}}>My Attendance</h2>
     <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:9}}>
      {controls.map(control=>{
-      const enabled=ready&&!loading&&!busy&&month===localMonth()&&availability[control.name];
+      const enabled=ready&&!loading&&!busy&&workDate===todayDhaka()&&month===localMonth()&&availability[control.name];
       const status=ready?punchButtonStatus(control.name,todayRow,todaysEvents):{label:"Loading…",kind:"locked" as const};
+      const recordedTime=ready&&status.kind==="done"?verifiedPunchTime(control.name,todayRow,todaysEvents):null;
       return <button key={control.name} type="button" aria-label={control.label}
        disabled={!enabled} aria-disabled={!enabled} onClick={()=>void submit(control.name)}
-       style={{...btn,background:control.color,opacity:enabled?1:0.68,cursor:enabled?"pointer":"not-allowed",minHeight:66,padding:"10px 8px",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3,textAlign:"center"}}>
+       style={{...btn,background:control.color,opacity:enabled?1:0.68,cursor:enabled?"pointer":"not-allowed",minHeight:74,padding:"10px 8px",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3,textAlign:"center"}}>
        <span style={{fontSize:14,fontWeight:800,lineHeight:1.15}}>{busy&&activePunch===control.name?"Verifying…":control.label}</span>
        <span aria-live="polite" style={{fontSize:10.5,fontWeight:status.kind==="done"?800:600,letterSpacing:".01em",lineHeight:1.2,opacity:0.94}}>{busy&&activePunch===control.name?"Verifying GPS & Camera":status.label}</span>
+       {recordedTime?<span style={{fontSize:11,fontWeight:800,lineHeight:1.2,opacity:0.97}}>{recordedTime}</span>:null}
       </button>;
      })}
     </div>
