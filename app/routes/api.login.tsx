@@ -16,7 +16,7 @@ export async function action({request,context}:ActionFunctionArgs){
  const [a,b]=await Promise.all([env.CACHE.get(throttleKey),env.CACHE.get(ipThrottleKey)]);
  const attempts=Number(a||0),ipAttempts=Number(b||0);
  if(attempts>=MAX_EMAIL_IP_ATTEMPTS||ipAttempts>=MAX_IP_ATTEMPTS)return Response.json({success:false,error:"Too many login attempts. Try again in 15 minutes."},{status:429,headers:{"Retry-After":String(LOGIN_WINDOW_SECONDS),"Cache-Control":"no-store"}});
- const staff=await env.DB.prepare("SELECT s.id,s.name,s.email,s.role,a.password_hash,a.password_salt,a.iterations FROM staff s JOIN staff_auth a ON a.staff_id=s.id LEFT JOIN hrm_staff_account_controls c ON c.staff_id=s.id WHERE (lower(s.email)=? OR lower(c.login_id)=?) AND s.is_active=1 AND COALESCE(c.login_enabled,1)=1 LIMIT 1").bind(email,email).first<any>();
+ const staff=await env.DB.prepare("SELECT s.id,s.name,s.email,s.role,a.password_hash,a.password_salt,a.iterations FROM staff s JOIN staff_auth a ON a.staff_id=s.id LEFT JOIN hrm_staff_account_controls c ON c.staff_id=s.id WHERE lower(COALESCE(c.login_id,s.email))=? AND s.is_active=1 AND COALESCE(c.login_enabled,1)=1 LIMIT 1").bind(email).first<any>();
  const valid=!!staff&&await verifyPassword(password,staff.password_hash,staff.password_salt,staff.iterations);
  if(!valid||!staff){
   await Promise.all([env.CACHE.put(throttleKey,String(attempts+1),{expirationTtl:LOGIN_WINDOW_SECONDS}),env.CACHE.put(ipThrottleKey,String(ipAttempts+1),{expirationTtl:LOGIN_WINDOW_SECONDS})]);
