@@ -1,0 +1,20 @@
+name: POP scope regression
+on:
+  pull_request:
+    paths:
+      - 'app/routes/pop.$section.tsx'
+      - 'scripts/test-pop-status-scope.py'
+      - '.github/workflows/pop-scope-regression.yml'
+  workflow_dispatch:
+jobs:
+  pop-scope-regression:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify scoped POP status update in isolated SQLite
+        run: python3 scripts/test-pop-status-scope.py
