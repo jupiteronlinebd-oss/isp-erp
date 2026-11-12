@@ -102,7 +102,6 @@ export default [
   route("api/hrm/staff-activity", "routes/api.hrm.staff-activity.tsx"),
   route("api/hrm/legacy-employee-imports", "routes/api.hrm.legacy-employee-imports.tsx"),
   route("api/hrm/staff-onboarding", "routes/api.hrm.staff-onboarding.tsx"),
-  route("api/hrm/staff-documents/:documentId", "routes/api.hrm.staff-document.$documentId.tsx"),
   route("api/hrm/staff-lifecycle", "routes/api.hrm.staff-lifecycle.tsx"),
   route("api/hrm/leave", "routes/api.hrm.leave.tsx"),
   route("api/hrm/payroll/approve", "routes/api.hrm.payroll.approve.tsx"),
