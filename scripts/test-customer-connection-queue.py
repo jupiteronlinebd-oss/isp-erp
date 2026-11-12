@@ -172,6 +172,10 @@ def verify_single_onoff_control():
     assert "Request Internet OFF" in component and "Request Internet ON" in component
     assert "Pending Sync" in component and "Retry queued" in component and "Synced" in component
     assert 'observedStatus' in component, "Preserve original switch and live status"
+    assert "new IntersectionObserver" in component, "Visible list switches must hydrate saved desired state after refresh"
+    assert "if(!lazy){load();" in component, "Profile and edit must load desired state immediately"
+    assert "if(entries.some(entry=>entry.isIntersecting)){load();" in component, "Lazy switch must load on visibility"
+    assert "const displayed:State|null=desired??observed;" in component, "Saved requested state must override stale router telemetry"
     assert 'const switchable=Boolean(allowed&&!busy);' in component, "Unknown router must still allow toggle"
     assert 'onClick={()=>void requestState(displayed==="on"?"off":"on")}' in component, "Unknown switch should request Internet ON"
     pages = {
