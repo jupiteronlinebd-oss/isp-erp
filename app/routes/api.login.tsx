@@ -1,5 +1,6 @@
 import type { ActionFunctionArgs } from "react-router";
 import { createAdminSession,digestHex,isSameOrigin,sessionCookie,verifyPassword,type AuthEnv } from "../lib/auth.server";
+import {assessLoginLocation,geoLoginDecision,type GeoMode,type LoginSite} from "../lib/hrm-login-geofence";
 const LOGIN_WINDOW_SECONDS=900,MAX_EMAIL_IP_ATTEMPTS=8,MAX_IP_ATTEMPTS=40;
 export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed"},{status:405});
@@ -24,6 +25,21 @@ export async function action({request,context}:ActionFunctionArgs){
   return Response.json({success:false,error:"Email or password is incorrect"},{status:401,headers:{"Cache-Control":"no-store"}});
  }
  await env.CACHE.delete(throttleKey);
+ // Approved attendance sites double as employee ERP login zones. Default is alert only;
+ // blocking is per employee, explicitly enabled by an authorized administrator.
+ const policy=await env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(Number(staff.id)).first<{mode:GeoMode}>();
+ const mode:GeoMode=policy?.mode==="block"||policy?.mode==="disabled"?policy.mode:"alert";
+ const sites=mode==="disabled"?[]:(await env.DB.prepare(`SELECT l.id,l.name,l.latitude,l.longitude,l.radius_m
+ FROM hrm_attendance_locations l WHERE l.is_active=1 AND
+ (l.branch_id IS NULL OR EXISTS (SELECT 1 FROM staff_branch_scopes b WHERE b.staff_id=? AND b.branch_id=l.branch_id))
+ ORDER BY l.id LIMIT 300`).bind(Number(staff.id)).all<LoginSite>()).results;
+ const assessed=mode==="disabled"?{verdict:"skipped" as const,nearest_location_id:null,nearest_distance_m:null}:assessLoginLocation(lat,lon,accuracy,sites);
+ const decision=geoLoginDecision(mode,assessed.verdict,staff.role==="admin"||staff.role==="super_admin");
+ await env.DB.prepare(`INSERT INTO staff_geo_login_events
+ (staff_id,policy_mode,verdict,decision,latitude,longitude,accuracy_m,nearest_location_id,nearest_distance_m,ip_address)
+ VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(Number(staff.id),mode,assessed.verdict,decision,lat,lon,accuracy,assessed.nearest_location_id,assessed.nearest_distance_m,ip).run();
+ if(decision==="block")return Response.json({success:false,error:"Login restricted: your location is outside the approved duty area. Contact your administrator."},
+  {status:403,headers:{"Cache-Control":"no-store"}});
  const token=await createAdminSession(env,Number(staff.id),rememberMe);
  await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy) VALUES(?,'login',?,?,?,?,?)").bind(Number(staff.id),ip,ua,lat,lon,accuracy).run();
  return Response.json({success:true,user:{name:staff.name,email:staff.email,role:staff.role}},{headers:{"Set-Cookie":sessionCookie(token,rememberMe),"Cache-Control":"no-store"}});
