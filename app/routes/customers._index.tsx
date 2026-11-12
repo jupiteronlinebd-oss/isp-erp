@@ -128,7 +128,7 @@ function MikroTikSecretSwitch({customer,allowed}:{customer:any;allowed:boolean})
     {pending&&<div className="customer-muted" role="status">Pending router confirmation</div>}
     {error&&<div role="alert" style={{color:"#b91c1c",fontSize:11}}>{error}</div>}
     <div className="customer-muted">Last seen: {customer.last_online_at||"—"}</div>
-    <div className="customer-muted">Checked: {customer.last_checked_at||"never"}</div>
+
   </td>;
 }
 
@@ -603,7 +603,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
           {canBulk&&<><button type="button" disabled={!selected.length||bulkBusy} onClick={()=>void changeSelectedStatus("inactive")} className="customer-btn">Disable Selected Clients</button><button type="button" disabled={!selected.length||bulkBusy} onClick={()=>void changeSelectedStatus("active")} className="customer-btn">Enable Selected Clients</button></>}
           {canSelect&&selected.length>0&&<button type="button" onClick={()=>{setSelected([]);setBulkMessage("");}} className="customer-btn">Clear Selection</button>}
           {bulkMessage&&<span role="status" className="customer-muted">{bulkMessage}</span>}
-          <span className="customer-muted">MikroTik status is shown as unknown if its last check is older than 5 minutes.</span>
+          <span className="customer-muted">MikroTik status refresh is expected every 30 seconds; stale results are marked as last known (not live).</span>
         </div>
 
         <div className="customer-table-wrap">
