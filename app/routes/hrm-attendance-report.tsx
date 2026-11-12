@@ -1,5 +1,6 @@
 import {useEffect,useState} from "react";
 import HrmAttendanceHistory from "./hrm-attendance-history";
+import EmployeeTracking from "../components/EmployeeTracking";
 type ReportRow={staff_id:number;staff_name:string;staff_username:string;department:string;recorded_days:number;present_days:number;absent_days:number;late_days:number;work_hours:number;overtime_hours:number;weekly_off_days:number;weekly_off_worked:number;unconfigured_days:number};
 type Summary={staff:number;present:number;absent:number;unconfigured:number;late:number;hours:number;overtime:number};
 type Rule={id:number;rule_name:string;monthly_working_days:number;standard_work_hours:number;overtime_multiplier:number;absent_deduction_enabled:number;late_grace_minutes:number};
