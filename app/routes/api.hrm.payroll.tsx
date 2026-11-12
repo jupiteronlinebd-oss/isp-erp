@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
-import {monthlyWorkingDays,offOnDate,type WeeklyRoster} from "../lib/hrm-weekly-off";
+import {monthlyWorkingDays,type WeeklyRoster} from "../lib/hrm-weekly-off";
+import {loadAbsenceCalendars} from "../lib/hrm-absence-calendar.server";
 function allowed(session:any, permission:string){return session.role==="admin"||session.role==="super_admin"||hasPermission(session,permission);}
 function validMonth(value:unknown):value is string{return typeof value==="string"&&/^20\d{2}-(0[1-9]|1[0-2])$/.test(value);}
 export async function loader({request,context}:LoaderFunctionArgs){
@@ -30,22 +31,24 @@ export async function action({request,context}:ActionFunctionArgs){
  const [year,monthNumber]=month.split("-").map(Number);const periodStart=month+"-01";const periodEnd=new Date(Date.UTC(year,monthNumber,0)).toISOString().slice(0,10);
  const rule=await env.DB.prepare("SELECT monthly_working_days,standard_work_hours,overtime_multiplier,absent_deduction_enabled FROM hrm_payroll_rules WHERE is_default=1 AND is_active=1 LIMIT 1").first<any>();
  const workHours=Math.max(1,Number(rule?.standard_work_hours||8));const multiplier=Math.max(1,Number(rule?.overtime_multiplier||1.5));
- const {results}=await env.DB.prepare(`SELECT s.id,s.salary,COALESCE(SUM(CASE WHEN lower(e.status) IN ('present','late','half_day') THEN 1 ELSE 0 END),0) AS present_days,COALESCE(SUM(CASE WHEN lower(e.status)='absent' THEN 1 ELSE 0 END),0) AS absent_days,COALESCE(SUM(e.overtime_hours),0) AS overtime_hours FROM staff s LEFT JOIN employee_attendance e ON e.staff_id=s.id AND substr(e.date,1,7)=? WHERE s.is_active=1 AND (?=1 OR EXISTS(
+ const {results}=await env.DB.prepare(`SELECT s.id,s.salary,s.hire_date,COALESCE(SUM(CASE WHEN lower(e.status) IN ('present','late','half_day') THEN 1 ELSE 0 END),0) AS present_days,COALESCE(SUM(CASE WHEN lower(e.status)='absent' THEN 1 ELSE 0 END),0) AS absent_days,COALESCE(SUM(e.overtime_hours),0) AS overtime_hours FROM staff s LEFT JOIN employee_attendance e ON e.staff_id=s.id AND substr(e.date,1,7)=? WHERE s.is_active=1 AND (?=1 OR EXISTS(
  SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer
  ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
  WHERE member.staff_id=s.id AND viewer.staff_id=?
- )) GROUP BY s.id,s.salary`).bind(month,session.role==="admin"||session.role==="super_admin"?1:0,session.staffId).all<any>();
- const [rosterResult,absenceResult]=await Promise.all([
-  env.DB.prepare("SELECT r.staff_id,r.weekday,r.effective_from FROM hrm_weekly_off_roster r JOIN staff s ON s.id=r.staff_id WHERE r.effective_from<=? AND s.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id) WHERE member.staff_id=s.id AND viewer.staff_id=?))").bind(periodEnd,session.role==="admin"||session.role==="super_admin"?1:0,session.staffId).all<WeeklyRoster>(),
-  env.DB.prepare("SELECT staff_id,date FROM employee_attendance WHERE substr(date,1,7)=? AND lower(status)='absent'").bind(month).all<{staff_id:number;date:string}>()
+ )) GROUP BY s.id,s.salary,s.hire_date`).bind(month,session.role==="admin"||session.role==="super_admin"?1:0,session.staffId).all<any>();
+ const [rosterResult]=await Promise.all([
+  env.DB.prepare("SELECT r.staff_id,r.weekday,r.effective_from FROM hrm_weekly_off_roster r JOIN staff s ON s.id=r.staff_id WHERE r.effective_from<=? AND s.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id) WHERE member.staff_id=s.id AND viewer.staff_id=?))").bind(periodEnd,session.role==="admin"||session.role==="super_admin"?1:0,session.staffId).all<WeeklyRoster>()
  ]);
- let created=0,existing=0;
+ const calendars=await loadAbsenceCalendars(env.DB,month,new Date(Date.now()+6*3600000).toISOString().slice(0,10),(results||[]).map(r=>({id:Number(r.id),hire_date:r.hire_date||null})));
+ let created=0,existing=0,skippedNeedsRoster=0;
  for(const row of results||[]){
   const salary=Math.max(0,Number(row.salary||0));
   const history=(rosterResult.results||[]).filter(r=>r.staff_id===row.id);
   const workingDays=monthlyWorkingDays(month,history,4);
-  // A scheduled weekly off must never be treated as absence even if old imported data says absent.
-  const absent=(absenceResult.results||[]).filter(a=>a.staff_id===row.id&&!offOnDate(a.date,history)).length;
+  const attendanceCalendar=calendars.get(Number(row.id));
+  if((attendanceCalendar?.unconfiguredDates.length||0)>0){skippedNeedsRoster++;continue;}
+  // Verified past working days without a punch are absent. Weekly offs, leave and holidays are excluded.
+  const absent=attendanceCalendar?.absentDates.length||0;
   const present=Number(row.present_days||0),overtime=Number(row.overtime_hours||0);
   const deduction=Number(rule?.absent_deduction_enabled===0?0:(salary/workingDays)*absent);
   const overtimePay=salary/(workingDays*workHours)*overtime*multiplier;
@@ -53,5 +56,5 @@ export async function action({request,context}:ActionFunctionArgs){
   const result=await env.DB.prepare("INSERT OR IGNORE INTO payroll(staff_id,month,basic_salary,overtime_pay,deductions,bonus,net_salary,status,period_start,period_end,present_days,absent_days,overtime_hours,generated_at,generated_by) VALUES(?,?,?,?,?,0,?,'pending',?,?,?,?,?,datetime('now'),?)").bind(row.id,month,salary,overtimePay,deduction,net,periodStart,periodEnd,present,absent,overtime,session.staffId).run();
   if(Number(result.meta?.changes||0)>0)created++;else existing++;
  }
- return Response.json({success:true,message:"Payroll draft generated. Existing payroll rows were left unchanged. Working days use the staff weekly-off calendar (four off days when no roster is configured); approval and payment are separate authorized steps.",created,existing,month},{headers:{"Cache-Control":"no-store"}});
+ return Response.json({success:true,message:"Payroll draft generated. Existing payroll rows were left unchanged. Working days use the four-off calendar, and past missed workdays count as absent after the roster starts. Employees with missing roster dates are skipped pending HR review. Existing payroll records were not modified; approval and payment are separate.",created,existing,skippedNeedsRoster,month},{headers:{"Cache-Control":"no-store"}});
 }

@@ -26,13 +26,13 @@ export default function HrmWeeklyOffs(){
  return <main style={{maxWidth:1240,margin:"0 auto",display:"grid",gap:14,color:"#173047"}}>
   <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / HR &amp; Payroll</div>
   <h1 style={{fontSize:24,margin:"5px 0"}}>Weekly Off &amp; Compensatory Leave</h1>
-  <p style={{fontSize:13,color:"#64748b"}}>ISP weekly rota: one scheduled off each week. Monthly payroll counts four scheduled off dates per month; when an employee has no configured roster, payroll retains the four-off monthly fallback. No past approved payroll is modified.</p>
+  <p style={{fontSize:13,color:"#64748b"}}>ISP weekly rota: four weekly offs per calendar month. Monthly payroll counts four scheduled off dates per month; when an employee has no configured roster, payroll retains the four-off monthly fallback. No past approved payroll is modified.</p>
   </header>
   {error?<div role="alert" style={{...section,color:"#a32626"}}>{error}</div>:null}
   {notice?<div role="status" style={{...section,color:"#087443"}}>{notice}</div>:null}
   <section style={section}><div style={{display:"flex",alignItems:"end",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}>
    <label style={{display:"grid",gap:5,fontSize:12,fontWeight:700}}>Reporting month<input type="month" value={month} onChange={e=>setMonth(e.target.value)} style={input}/></label>
-   {data?.canManage?<label style={{display:"grid",gap:5,fontSize:12,fontWeight:700}}>New rota effective from<input type="date" min={dayNow()} value={effective} onChange={e=>setEffective(e.target.value)} style={input}/></label>:null}
+   {data?.canManage?<label style={{display:"grid",gap:5,fontSize:12,fontWeight:700}}>Rota effective from (this month may be backdated after HR review)<input type="date" min={month===dayNow().slice(0,7)?month+"-01":dayNow()} value={effective} onChange={e=>setEffective(e.target.value)} style={input}/></label>:null}
   </div>
   <p style={{fontSize:12,color:"#64748b"}}>Duty on a weekly off is counted as Present and flagged separately. A complete full-day shift may earn one compensatory leave day after HR approval. Partial shifts need review. No automatic extra cash is paid, and the same off day cannot earn duplicate credits.</p>
   <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:900,borderCollapse:"collapse",fontSize:12}}>
@@ -42,6 +42,7 @@ export default function HrmWeeklyOffs(){
     <td style={{padding:10}}>{data?.canManage?<select aria-label={"Weekly off day for "+row.staff_name} style={input} value={row.weekday===null?"":String(row.weekday)} disabled={busy} onChange={e=>{if(e.target.value!=="")void change({operation:"set_roster",staff_id:row.staff_id,weekday:Number(e.target.value),effective_from:effective});}}>
      <option value="">Not configured</option>{weekdays.map((w,i)=><option key={w} value={String(i)}>{w}</option>)}
     </select>:row.weekday===null?"Not configured":weekdays[row.weekday]}
+    {data?.canManage&&row.weekday!==null?<button type="button" disabled={busy} style={{...button,margin:"5px 0 0",padding:"5px 8px"}} onClick={()=>void change({operation:"set_roster",staff_id:row.staff_id,weekday:row.weekday,effective_from:effective})}>Apply selected effective date</button>:null}
     <div style={{fontSize:10,color:"#64748b"}}>{row.effective_from?"Effective "+row.effective_from:"Assign a weekday"}</div></td>
     <td style={{padding:10}}>{row.off_dates.join(", ")||"—"}</td>
     <td style={{padding:10}}><strong>{row.worked_dates.length}</strong>

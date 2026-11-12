@@ -59,7 +59,11 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!target)return json({success:false,error:"Staff not found in authorized scope"},404);
  if(b.operation==="set_roster"){
   const weekday=Number(b.weekday),effective=b.effective_from;
-  if(!Number.isInteger(weekday)||weekday<0||weekday>6||!validDate(effective)||effective<todayDhaka())return json({success:false,error:"Choose a weekday and effective date today or later"},400);
+  if(!Number.isInteger(weekday)||weekday<0||weekday>6||!validDate(effective)||effective<todayDhaka().slice(0,7)+"-01")return json({success:false,error:"Choose a valid weekday; backdating is restricted to the current calendar month"},400);
+  if(effective<todayDhaka()){
+   const locked=await env.DB.prepare("SELECT id FROM payroll WHERE staff_id=? AND month=? AND status IN ('pending','approved','paid') LIMIT 1").bind(staffId,effective.slice(0,7)).first();
+   if(locked)return json({success:false,error:"Cannot backdate roster after payroll was generated for this month; resolve under separate authorized correction"},409);
+  }
   const prior=await env.DB.prepare("SELECT weekday,effective_from FROM hrm_weekly_off_roster WHERE staff_id=? AND effective_from=?").bind(staffId,effective).first();
   await env.DB.prepare("INSERT INTO hrm_weekly_off_roster(staff_id,weekday,effective_from,created_by) VALUES(?,?,?,?) ON CONFLICT(staff_id,effective_from) DO UPDATE SET weekday=excluded.weekday,created_by=excluded.created_by,created_at=datetime('now')").bind(staffId,weekday,effective,s.staffId).run();
   await log(env.DB,s.staffId,"hrm.weekly_off.roster",String(staffId),prior,{weekday,effective_from:effective}).run();
