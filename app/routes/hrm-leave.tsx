@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 type LeaveRequest={id:number;staff_id:number;staff_name:string;leave_type:string;start_date:string;end_date:string;days:number;reason:string|null;status:string;created_at:string;approved_at:string|null};
 type Policy={leave_type:string;annual_days:number|null;is_paid:number};
 type Usage={leave_type:string;used:number};
-type Data={success:boolean;error?:string;requests:LeaveRequest[];policies:Policy[];used:Usage[];canManage:boolean;ownStaffId:number;pendingCount:number};
+type Data={success:boolean;error?:string;requests:LeaveRequest[];policies:Policy[];used:Usage[];canManage:boolean;ownStaffId:number;pendingCount:number;compOff?:{earned:number;used:number;pending:number}};
 const input:React.CSSProperties={width:"100%",border:"1px solid #cfdae6",borderRadius:9,padding:"11px",background:"#fff",fontSize:13,color:"#173047",minWidth:0};
 const label:React.CSSProperties={display:"grid",gap:5,fontSize:12,fontWeight:750,color:"#365169"};
 const card:React.CSSProperties={background:"white",border:"1px solid #dfe7f0",borderRadius:13,padding:17,minWidth:0};
 const button:React.CSSProperties={border:0,borderRadius:8,padding:"10px 14px",background:"#123b59",color:"white",fontWeight:700,cursor:"pointer"};
 const today=()=>new Date(Date.now()+6*3600000).toISOString().slice(0,10);
-const types=["annual","casual","sick","unpaid","other"];
+const types=["annual","casual","sick","unpaid","comp_off","other"];
 export default function LeaveManagement(){
  const [year,setYear]=useState(Number(today().slice(0,4))),[scope,setScope]=useState("self");
  const [data,setData]=useState<Data|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
@@ -34,13 +34,18 @@ export default function LeaveManagement(){
   {notice?<p role="status" style={{...card,borderColor:"#9cd4bb",color:"#116b4b"}}>{notice}</p>:null}
   {error?<p role="alert" style={{...card,borderColor:"#f0b4b4",color:"#9e2727"}}>{error}</p>:null}
   <section style={card}><h2 style={{fontSize:17,margin:"0 0 12px"}}>Apply for leave</h2>
+   {data?.compOff?<div style={{display:"flex",gap:12,flexWrap:"wrap",fontSize:13,marginBottom:14,padding:12,background:"#ecfdf5",borderRadius:9}}>
+     <strong>Comp Off available: {Math.max(0,Number(data.compOff.earned||0)-Number(data.compOff.used||0)-Number(data.compOff.pending||0))} day(s)</strong>
+     <span>Earned: {data.compOff.earned}</span><span>Used: {data.compOff.used}</span><span>Pending leave requests: {data.compOff.pending}</span>
+     <a href="/modules/hrm-weekly-offs" style={{color:"#075985"}}>Weekly-off ledger</a>
+   </div>:null}
    <form onSubmit={async e=>{e.preventDefault();const ok=await change({operation:"create",...form});if(ok)setForm(v=>({...v,reason:""}));}} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10,alignItems:"end"}}>
     <label style={label}>Leave type<select style={input} value={form.leave_type} onChange={e=>setForm(v=>({...v,leave_type:e.target.value}))}>{types.map(x=><option key={x} value={x}>{x.charAt(0).toUpperCase()+x.slice(1)}</option>)}</select></label>
     <label style={label}>From<input required type="date" style={input} value={form.start_date} onChange={e=>setForm(v=>({...v,start_date:e.target.value}))}/></label>
     <label style={label}>To<input required type="date" style={input} value={form.end_date} onChange={e=>setForm(v=>({...v,end_date:e.target.value}))}/></label>
     <label style={{...label,gridColumn:"1 / -1"}}>Reason<textarea required rows={2} minLength={5} maxLength={1000} style={input} value={form.reason} onChange={e=>setForm(v=>({...v,reason:e.target.value}))} placeholder="Explain the leave request"/></label>
     <button style={{...button,justifySelf:"start"}} disabled={busy}>{busy?"Saving…":"Submit Leave Request"}</button>
-   </form><p style={{fontSize:11,color:"#64748b",marginBottom:0}}>Leave days are counted as inclusive calendar days. Requests stay Pending until approved; applying does not automatically change attendance or payroll.</p>
+   </form><p style={{fontSize:11,color:"#64748b",marginBottom:0}}>Comp Off requires an unused HR-approved worked weekly-off credit and may be requested for one normal workday at a time. All leave requests stay Pending until approved and never automatically change attendance or payroll.</p>
   </section>
   <section style={card}><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:9,flexWrap:"wrap"}}><h2 style={{fontSize:17,margin:0}}>Leave balance · {year}</h2><input aria-label="Leave year" type="number" min="2020" max="2100" style={{...input,width:105}} value={year} onChange={e=>setYear(Number(e.target.value)||Number(today().slice(0,4)))}/></div>
   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:10,marginTop:12}}>{(data?.policies||[]).map(p=><article key={p.leave_type} style={{border:"1px solid #e2e8f0",borderRadius:10,padding:12}}><strong style={{textTransform:"capitalize"}}>{p.leave_type}</strong><div style={{fontSize:21,fontWeight:800,margin:"7px 0"}}>{usage.get(p.leave_type)||0} <span style={{fontSize:12,color:"#64748b"}}>used days</span></div><small style={{color:"#64748b"}}>{p.annual_days===null?"Entitlement not configured":p.annual_days+" days allowance · "+Math.max(0,p.annual_days-(usage.get(p.leave_type)||0))+" remaining"} · {p.is_paid?"Paid":"Unpaid"}</small></article>)}</div>

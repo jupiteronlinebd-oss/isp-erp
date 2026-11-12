@@ -85,6 +85,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/modules/hrm-final-settlements", label: "Final Settlement" },
       { to: "/modules/leave", label: "Leave Management" },
       { to: "/modules/hrm-attendance-report", label: "Attendance Report" },
+      { to: "/modules/hrm-weekly-offs", label: "Weekly Off & Comp Off" },
       { to: "/modules/hrm-staff", label: "Staff Directory" },
       { to: "/modules/hrm-locations", label: "Attendance Locations" },
       { to: "/modules/events", label: "Events & Holidays" },
