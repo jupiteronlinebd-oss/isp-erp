@@ -7,6 +7,15 @@ const cell=(v:unknown)=>{const x=String(v??"");return '"'+(/^[\s]*[=+@-]/.test(x
 export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
  if(!s)return json({success:false,error:"Authentication required"},401);
+ const dashboardSelf=new URL(request.url).searchParams.get("scope")==="self";
+ if(dashboardSelf){
+  if(!admin(s)&&!hasPermission(s,"hrm.attendance.self")&&!hasPermission(s,"hrm.attendance.report"))return json({success:false,error:"Attendance view permission required"},403);
+  const monthSelf=new URL(request.url).searchParams.get("month")||new Date(Date.now()+6*3600000).toISOString().slice(0,7);
+  if(!validMonth(monthSelf))return json({success:false,error:"Invalid report month"},400);
+  const {results}=await env.DB.prepare("SELECT status,work_hours,overtime_hours FROM employee_attendance WHERE staff_id=? AND substr(date,1,7)=?").bind(s.staffId,monthSelf).all<{status:string;work_hours:number;overtime_hours:number}>();
+  const summary=(results||[]).reduce((v,r)=>({staff:1,present:v.present+Number(["present","late","half_day"].includes(String(r.status).toLowerCase())),absent:v.absent+Number(String(r.status).toLowerCase()==="absent"),late:v.late+Number(String(r.status).toLowerCase()==="late"),hours:v.hours+Number(r.work_hours||0),overtime:v.overtime+Number(r.overtime_hours||0)}),{staff:1,present:0,absent:0,late:0,hours:0,overtime:0});
+  return json({success:true,scope:"self",month:monthSelf,summary});
+ }
  if(!admin(s)&&!hasPermission(s,"hrm.attendance.report"))return json({success:false,error:"HR attendance report permission required"},403);
  const url=new URL(request.url),month=url.searchParams.get("month")||new Date(Date.now()+6*3600000).toISOString().slice(0,7);
  if(!validMonth(month))return json({success:false,error:"Invalid report month"},400);
