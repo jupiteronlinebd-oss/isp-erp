@@ -1,4 +1,5 @@
 import {useEffect,useState} from "react";
+import StaffDocumentsPanel from "./StaffDocumentsPanel";
 type SelfDay={date:string;status:string;check_in:string|null;check_out:string|null;work_hours:number;overtime_hours:number;break_minutes:number};
 type Overview={success:boolean;error?:string;month:string;staff_name:string;
  summary:{present_days:number;absent_days:number;needs_roster_days:number;weekly_off_days:number|null;leave_days:number;work_hours:number;break_minutes:number;scheduled_working_days:number|null};
