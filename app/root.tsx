@@ -288,6 +288,9 @@ export default function App() {
                       if(child.to==="/modules/hrm-attendance-report")return can("hrm.attendance.report");
                       if(child.to==="/modules/hrm-staff")return can("hrm.staff.view")||can("hrm.staff.manage");
                       if(child.to==="/modules/hrm-locations")return can("hrm.attendance.locations.manage");
+                      if(child.to==="/modules/hrm-attendance-devices")return can("hrm.devices.view");
+                      if(child.to==="/modules/hrm-device-enrollment")return can("hrm.devices.enroll");
+                      if(child.to==="/modules/hrm-attendance-history")return can("hrm.attendance.self")||can("hrm.attendance.events.view")||can("hrm.attendance.report")||can("hrm.view");
                       return false;
                     }).map((child) => child.children ? (
                     <details key={child.to} className="j-nav-parent" open={location.pathname === child.to || (child.to === "/network/traffic-analytics" && (location.pathname.startsWith("/network/packet-loss") || location.pathname.startsWith("/network/traffic-graphs"))) || location.pathname.startsWith("/configuration/")}>
