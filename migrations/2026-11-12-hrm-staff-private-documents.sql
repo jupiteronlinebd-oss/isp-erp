@@ -27,7 +27,9 @@ INSERT OR IGNORE INTO permissions(permission_key,module,action,description) VALU
  ('hrm.staff.documents.upload','hrm','staff_documents_upload','Upload verified private HR documents for assigned employees'),
  ('hrm.staff.documents.download','hrm','staff_documents_download','Download private HR documents of assigned employees'),
  ('hrm.staff.documents.self.view','hrm','staff_documents_self_view','View only the authenticated employees own private HR documents'),
- ('hrm.staff.documents.self.download','hrm','staff_documents_self_download','Download only the authenticated employees own private HR documents');
+ ('hrm.staff.documents.self.download','hrm','staff_documents_self_download','Download only the authenticated employees own private HR documents'),
+ ('hrm.staff.documents.identity.view','hrm','staff_identity_document_view','View sensitive identity documents for authorized employees'),
+ ('hrm.staff.documents.identity.self.view','hrm','staff_identity_document_self_view','View the authenticated employee own identity documents only');
 -- Default sensitive-document access is reserved for administrators only.
 -- HR roles can be delegated individual privileges in Staff & Permissions.
 INSERT OR IGNORE INTO role_permissions(role_id,permission_id,allowed)
