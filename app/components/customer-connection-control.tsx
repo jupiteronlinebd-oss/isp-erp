@@ -16,6 +16,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  const [mapped,setMapped]=useState(false);
  const [unique,setUnique]=useState(false);
  const [busy,setBusy]=useState(false);
+ const [optimistic,setOptimistic]=useState<State|null>(null);
  const [error,setError]=useState("");
  async function read():Promise<Control|null>{
   const response=await fetch("/api/customer-connection-control?customer_id="+encodeURIComponent(customerId),{credentials:"same-origin",cache:"no-store"});
@@ -54,7 +55,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  },[allowed,loaded,control?.version,control?.sync_state,customerId]);
  async function requestState(desired:State){
   if(busy)return;
-  setBusy(true);setError("");
+  setOptimistic(desired);setBusy(true);setError("");
   try{
    const current=loaded?control:await read();
    if(current?.desired_state===desired&&current.sync_state==="synced")return;
@@ -66,13 +67,13 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    if(!response.ok||!result.success)throw new Error(result.error||"Could not save ON/OFF request");
    setControl({desired_state:desired,sync_state:result.sync_state||"pending",version:result.version??current?.version??1});
   }catch(e){setError(e instanceof Error?e.message:"Failed to save request");}
-  finally{setBusy(false);}
+  finally{setOptimistic(null);setBusy(false);}
  }
  // Keep the original OFF — slider — ON appearance from the live-status column.
  // A queued request is a desired state; it is not proof that the PPPoE session changed.
  const observed:State|null=observedStatus==="online"?"on":observedStatus==="offline"?"off":null;
  const desired:State|null=control?.desired_state??null;
- const displayed:State|null=desired??(loaded?observed:null);
+ const displayed:State|null=optimistic??desired??(loaded?observed:null);
  // When live status is Unknown/offline, the original switch still accepts an Internet ON request.
  const switchable=Boolean(allowed&&!busy&&loaded);
  const stateDescription=control?.sync_state==="pending"
