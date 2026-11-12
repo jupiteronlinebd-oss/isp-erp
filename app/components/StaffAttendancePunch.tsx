@@ -1,5 +1,5 @@
 import {useEffect,useState} from "react";
-import {allowedPunches,type HrmPunchName} from "../lib/hrm-punch-state";
+import {allowedPunches,punchButtonStatus,type HrmPunchName} from "../lib/hrm-punch-state";
 import StaffSelfSummary from "./StaffSelfSummary";
 type Attendance={id:number;date:string;check_in:string|null;check_out:string|null;status:string;gross_hours:number;break_minutes:number;work_hours:number;overtime_hours:number};
 type Punch={id:number;occurred_at:string;punch_type:string;source:string;processing_status:string};
@@ -94,27 +94,31 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
     <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:9}}>
      {controls.map(control=>{
       const enabled=ready&&!loading&&!busy&&month===localMonth()&&availability[control.name];
+      const status=ready?punchButtonStatus(control.name,todayRow,todaysEvents):{label:"Loading…",kind:"locked" as const};
       return <button key={control.name} type="button" aria-label={control.label}
        disabled={!enabled} aria-disabled={!enabled} onClick={()=>void submit(control.name)}
-       style={{...btn,background:control.color,opacity:enabled?1:0.36,cursor:enabled?"pointer":"not-allowed",minHeight:49,padding:"10px 8px"}}>
-       {busy&&activePunch===control.name?"Verifying…":control.label}
+       style={{...btn,background:control.color,opacity:enabled?1:0.68,cursor:enabled?"pointer":"not-allowed",minHeight:66,padding:"10px 8px",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3,textAlign:"center"}}>
+       <span style={{fontSize:14,fontWeight:800,lineHeight:1.15}}>{busy&&activePunch===control.name?"Verifying…":control.label}</span>
+       <span aria-live="polite" style={{fontSize:10.5,fontWeight:status.kind==="done"?800:600,letterSpacing:".01em",lineHeight:1.2,opacity:0.94}}>{busy&&activePunch===control.name?"Verifying GPS & Camera":status.label}</span>
       </button>;
      })}
     </div>
     {loading?<p role="status" style={{fontSize:12,color:"#64748b"}}>Loading today's attendance…</p>:null}
     {!loading&&month!==localMonth()?<p role="status" style={{fontSize:12,color:"#64748b"}}>আজকের Punch দিতে চলতি মাস নির্বাচন করুন। পুরোনো মাস দেখার সময় বোতাম Disabled থাকে।</p>:null}
     {!loading&&todayRow?.check_out?<p role="status" style={{fontSize:12,color:"#087443",margin:"8px 0 0"}}>আজকের Check Out সম্পন্ন হয়েছে। চারটি বোতামই এখন Disabled থাকবে।</p>:null}
-    {!loading&&!todayRow?.check_out&&todaysEvents.some(p=>p.processing_status==="pending")?<p role="status" style={{fontSize:12,color:"#a16207",margin:"8px 0 0"}}>আগের Punch HR Review-এ আছে। অনুমোদন না হওয়া পর্য   {!compact?<section style={{display:"grid",gap:11}}>
+    {!loading&&!todayRow?.check_out&&todaysEvents.some(p=>p.processing_status==="pending")?<p role="status" style={{fontSize:12,color:"#a16207",margin:"8px 0 0"}}>আগের Punch HR Review-এ আছে। অনুমোদন না হওয়া পর্যন্ত নতুন Punch বন্ধ থাকবে।</p>:null}
+   </section>
+   {!compact?<section style={{display:"grid",gap:11}}>
     <div style={{...pane,display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap"}}>
-      <h2 style={{fontSize:17,margin:0}}>My Daily &amp; Monthly Report</h2>
-      <input type="month" aria-label="My attendance report month" value={month} onChange={e=>setMonth(e.target.value)}
-       style={{padding:"9px 12px",borderRadius:8,border:"1px solid #cedbe5",minWidth:0}}/>
+     <h2 style={{fontSize:17,margin:0}}>My Daily &amp; Monthly Report</h2>
+     <input type="month" aria-label="My attendance report month" value={month} onChange={e=>setMonth(e.target.value)}
+      style={{padding:"9px 12px",borderRadius:8,border:"1px solid #cedbe5",minWidth:0}}/>
     </div>
     <StaffSelfSummary month={month}/>
     <div style={{display:"flex",gap:12,flexWrap:"wrap",fontSize:13}}>
-      <a href="/modules/hrm-attendance-history" style={{color:"#136892",fontWeight:700}}>My GPS / Selfie History</a>
-      <a href="/modules/leave" style={{color:"#136892",fontWeight:700}}>My Leave Requests</a>
+     <a href="/modules/hrm-attendance-history" style={{color:"#136892",fontWeight:700}}>My GPS / Selfie History</a>
+     <a href="/modules/leave" style={{color:"#136892",fontWeight:700}}>My Leave Requests</a>
     </div>
-   </section>:<div style={{fontSize:12,textAlign:"right"}}><a href="/modules/hrm-my-attendance" style={{color:"#0e6291",fontWeight:750}}>View my daily &amp; monthly report →</a></div>}}}>View my detailed attendance history →</a></div>}
+   </section>:<div style={{fontSize:12,textAlign:"right"}}><a href="/modules/hrm-my-attendance" style={{color:"#0e6291",fontWeight:750}}>View my daily &amp; monthly report →</a></div>}
   </main>;
 }
