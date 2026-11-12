@@ -146,7 +146,7 @@ const dashboardBn: Record<string,string> = {
 function DashboardAttendanceCards(){
  const [data,setData]=useState<{staff:number;present:number;absent:number;late:number;hours:number;overtime:number}|null>(null);
  const [month]=useState(()=>new Date(Date.now()+6*3600000).toISOString().slice(0,7));
- useEffect(()=>{let active=true;fetch("/api/hrm/attendance-report?month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"}).then(r=>r.ok?r.json():null).then(j=>{if(active&&j?.success)setData(j.summary);}).catch(()=>{});return()=>{active=false;};},[month]);
+ useEffect(()=>{let active=true;fetch("/api/hrm/attendance-report?scope=self&month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"}).then(r=>r.ok?r.json():null).then(j=>{if(active&&j?.success)setData(j.summary);}).catch(()=>{});return()=>{active=false;};},[month]);
  if(!data)return null;
  const cards=[
   {key:"staff",label:"Staff",value:data.staff,bg:"#e0f2fe",fg:"#075985"},
@@ -156,10 +156,10 @@ function DashboardAttendanceCards(){
   {key:"hours",label:"Work Hours",value:data.hours,bg:"#ede9fe",fg:"#5b21b6"},
   {key:"overtime",label:"Overtime Hours",value:data.overtime,bg:"#fce7f3",fg:"#9d174d"}
  ];
- return <section className="jbd-panel" aria-label="Monthly staff attendance" style={{marginBottom:14}}>
-  <div className="jbd-panel-head"><h2>Staff Attendance · {month}</h2><Link className="jbd-pill" to="/modules/hrm-attendance-report">View report</Link></div>
+ return <section aria-label="My monthly attendance" style={{marginBottom:14,background:"transparent",border:0,boxShadow:"none",padding:0}}>
+  <div className="jbd-panel-head"><h2>My Attendance · {month}</h2><Link className="jbd-pill" to="/modules/hrm-attendance">My details</Link></div>
   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:10}}>
-   {cards.map(c=><Link key={c.key} to={"/modules/hrm-attendance-report?metric="+c.key+"&month="+month} style={{display:"block",background:c.bg,color:c.fg,borderRadius:12,padding:14,textDecoration:"none",minHeight:84}}>
+   {cards.map(c=><Link key={c.key} to={"/modules/hrm-attendance"} style={{display:"block",background:c.bg,color:c.fg,borderRadius:12,padding:14,textDecoration:"none",minHeight:84}}>
     <span style={{display:"block",fontSize:13,fontWeight:700}}>{c.label}</span><strong style={{display:"block",fontSize:24,marginTop:6}}>{Number(c.value||0).toLocaleString("en-BD",{maximumFractionDigits:2})}</strong><span style={{fontSize:11}}>View details ›</span>
    </Link>)}
   </div>
