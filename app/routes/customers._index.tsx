@@ -622,7 +622,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                     <td title="Advance ledger is not configured">—</td>
                     <td>{customer.last_payment || "—"}</td>
                     <td>{customer.server_name || "—"}</td>
-                    <td><CustomerConnectionControl customerId={Number(customer.id)} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy/><div className="customer-muted">Last seen: {customer.last_online_at || "—"}</div><div className="customer-muted">Checked: {customer.last_checked_at || "never"}</div></td>
+                    <td><CustomerConnectionControl customerId={Number(customer.id)} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy/><div className="customer-muted" style={{color:customer.connection_status==="online"?"#15803d":customer.connection_status==="offline"?"#dc2626":"#64748b",fontWeight:700}}>{customer.connection_status==="online"?"Online":customer.connection_status==="offline"?"Offline":"Status unavailable"} · {customer.connection_status==="online"?(customer.last_checked_at||customer.last_online_at||"—"):customer.connection_status==="offline"?(customer.last_checked_at||"—"):"—"}</div></td>
                     <td><span className="customer-status">{customer.billing_status || "pending"}</span></td>
                     <td><details><summary style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:130}}><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to={`/customers/${customer.id}/edit`}>{t("Edit")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoice Management")}</Link></div></details></td>
                   </tr>
