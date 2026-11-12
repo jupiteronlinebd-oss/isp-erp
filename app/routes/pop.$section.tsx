@@ -75,6 +75,25 @@ export async function action({context,params,request}:ActionFunctionArgs){
    if(!scope)return Response.json({error:"This POP is outside your assigned branch scope."},{status:403});
   }
  }
+ // POP management changes must not cross an assigned branch/POP boundary.
+ // Creating a new POP has no existing scope to validate, so reserve it for administrators.
+ if(section==="add"||section==="list"){
+  const isAdmin=actor.role==="admin"||actor.role==="super_admin";
+  if(intent!=="status"&&!isAdmin)return Response.json({error:"Only administrators may create POPs."},{status:403});
+  if(intent==="status"&&!isAdmin){
+   const id=num("id");
+   if(!Number.isSafeInteger(id)||id<=0)return Response.json({error:"Invalid POP ID"},{status:400});
+   const allowed=await db.prepare("SELECT p.id FROM pops p JOIN staff_branch_scopes sc ON sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id) WHERE p.id=? AND sc.staff_id=? LIMIT 1").bind(id,actor.staffId).first();
+   if(!allowed)return Response.json({error:"POP outside assigned branch scope"},{status:403});
+  }
+ }
+ if(section==="tariff-config"||section==="notice"){
+  if(actor.role!=="admin"&&actor.role!=="super_admin"){
+   if(!Number.isSafeInteger(popId)||popId<=0)return Response.json({error:"Select a valid POP"},{status:400});
+   const allowed=await db.prepare("SELECT p.id FROM pops p JOIN staff_branch_scopes sc ON sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id) WHERE p.id=? AND sc.staff_id=? LIMIT 1").bind(popId,actor.staffId).first();
+   if(!allowed)return Response.json({error:"POP outside assigned branch scope"},{status:403});
+  }
+ }
  if(section==="add"||section==="list"){
   const name=str("name",120),code=str("pop_code",40).toUpperCase(),status=str("status",20),zone=num("zone_id")||null,sub=num("sub_zone_id")||null,box=num("box_id")||null;
   if(intent==="status"){const id=num("id");if(!id||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Invalid POP status"},{status:400});const result=await db.prepare("UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id).run();if(!result.meta?.changes)return Response.json({error:"POP not found"},{status:404});await audit("pop.status","pop",String(id),{status});return Response.redirect(new URL("/pop/list",request.url),303);}
