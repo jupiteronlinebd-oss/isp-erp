@@ -66,7 +66,12 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    const result=await response.json() as {success?:boolean;error?:string;version?:number;sync_state?:Control["sync_state"]};
    if(!response.ok||!result.success)throw new Error(result.error||"Could not save ON/OFF request");
    setControl({desired_state:desired,sync_state:result.sync_state||"pending",version:result.version??current?.version??1});
-  }catch(e){setError(e instanceof Error?e.message:"Failed to save request");}
+  }catch(e){
+   const message=e instanceof Error?e.message:"Failed to save request";
+   if(/Concurrent request; refresh and retry/i.test(message)){
+    try{await read();}catch{setError("Could not refresh connection state");}
+   }else setError(message);
+  }
   finally{setOptimistic(null);setBusy(false);}
  }
  // Keep the original OFF — slider — ON appearance from the live-status column.
@@ -93,7 +98,6 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    {!loaded?"…":displayed==="on"?"ON":"OFF"}
   </button>
   {busy&&<small aria-live="polite" style={{fontSize:11,color:"#92400e"}}>Saving…</small>}
-  {!busy&&stateDescription&&<small aria-live="polite" style={{fontSize:11,color:control?.sync_state==="synced"?"#166534":"#92400e"}}>{stateDescription}{loaded&&!mapped?" · Router mapping needed":loaded&&!unique?" · PPPoE ID needed":""}</small>}
   {error&&<small role="alert" style={{color:"#b91c1c",fontSize:11}}>{error}</small>}
  </div>;
 }
