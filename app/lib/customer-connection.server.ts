@@ -5,7 +5,7 @@
  * assignments and globally unique PPPoE names.
  */
 export type DesiredConnection = "on" | "off";
-type Row = { customer_id:number; desired_state:DesiredConnection; sync_state:string; version:number; requested_at:string; last_error:string|null };
+type Row = { customer_id:number; desired_state:DesiredConnection; sync_state:string; version:number; requested_at:string; last_error:string|null; requested_pppoe_username:string|null };
 type RouterLink = { router_id:number; branch_id:number|null; pop_id:number|null };
 const json = (value:unknown,status=200) => Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
 export const validPositive = (n:unknown): n is number => typeof n==="number" && Number.isSafeInteger(n) && n>0;
@@ -40,16 +40,19 @@ export async function customerConnectionRead(db:D1Database,customerId:number){
  return {data:state||null,router_mapped:Boolean(mapping),pppoe_unique:Boolean(user&&Number(count?.n)===1)};
 }
 export async function requestConnection(db:D1Database,customerId:number,desired:DesiredConnection,actor:number,expectedVersion:number){
- const previous=await db.prepare("SELECT desired_state,version,sync_state FROM customer_connection_control WHERE customer_id=?").bind(customerId).first<Row>();
+ const customer=await db.prepare("SELECT trim(COALESCE(username,'')) AS username FROM customers WHERE id=? AND archived_at IS NULL").bind(customerId).first<{username:string}>();
+ if(!customer)return json({success:false,error:"Customer unavailable"},404);
+ const requestedPppoe=customer.username;
+ const previous=await db.prepare("SELECT desired_state,version,sync_state,requested_pppoe_username FROM customer_connection_control WHERE customer_id=?").bind(customerId).first<Row>();
  const version=Number(previous?.version||0);
  if(version!==expectedVersion)return json({success:false,error:"Connection state changed; refresh before retrying"},409);
- if(previous?.desired_state===desired)return json({success:true,data:previous,version,sync_state:previous.sync_state});
+ if(previous?.desired_state===desired&&previous.requested_pppoe_username===requestedPppoe)return json({success:true,data:previous,version,sync_state:previous.sync_state});
  const next=version+1;
  const command=previous
-  ? db.prepare("UPDATE customer_connection_control SET desired_state=?,sync_state='pending',version=?,requested_by_staff_id=?,requested_at=datetime('now'),last_error=NULL,next_retry_at=NULL,retry_count=0 WHERE customer_id=? AND version=?")
-   .bind(desired,next,actor,customerId,version)
-  : db.prepare("INSERT OR IGNORE INTO customer_connection_control(customer_id,desired_state,sync_state,version,requested_by_staff_id) VALUES(? ,?,'pending',1,?)")
-   .bind(customerId,desired,actor);
+  ? db.prepare("UPDATE customer_connection_control SET desired_state=?,sync_state='pending',version=?,requested_pppoe_username=?,requested_by_staff_id=?,requested_at=datetime('now'),last_error=NULL,next_retry_at=NULL,retry_count=0 WHERE customer_id=? AND version=?")
+   .bind(desired,next,requestedPppoe,actor,customerId,version)
+  : db.prepare("INSERT OR IGNORE INTO customer_connection_control(customer_id,desired_state,sync_state,version,requested_pppoe_username,requested_by_staff_id) VALUES(? ,?,'pending',1,?,?)")
+   .bind(customerId,desired,requestedPppoe,actor);
  const audit=db.prepare("INSERT INTO customer_connection_control_audit(customer_id,version,actor_staff_id,previous_desired_state,desired_state,action) SELECT ?,?,?,?,?, 'requested' WHERE EXISTS (SELECT 1 FROM customer_connection_control WHERE customer_id=? AND version=? AND desired_state=?)")
   .bind(customerId,next,actor,previous?.desired_state||null,desired,customerId,next,desired);
  const results=await db.batch([command,audit]);
@@ -75,6 +78,7 @@ export async function pullConnectionCommands(db:D1Database,routerId:number):Prom
  WHERE c.archived_at IS NULL AND q.sync_state IN ('pending','failed')
    AND (q.next_retry_at IS NULL OR datetime(q.next_retry_at)<=datetime('now'))
    AND length(trim(COALESCE(c.username,'')))>0
+   AND q.requested_pppoe_username=trim(c.username)
    AND NOT EXISTS (SELECT 1 FROM customers other WHERE other.id!=c.id AND lower(trim(other.username))=lower(trim(c.username)))
  ORDER BY q.requested_at,q.customer_id LIMIT 20`;
  const rows=await db.prepare(query).bind(routerId).all<{customer_id:number;desired_state:DesiredConnection;version:number;pppoe_username:string}>();
@@ -89,8 +93,8 @@ export async function acknowledgeConnectionCommand(db:D1Database,routerId:number
  const router=await db.prepare("SELECT mikrotik_router_id FROM network_ingest_routers WHERE id=? AND is_active=1").bind(routerId).first<{mikrotik_router_id:number|null}>();
  if(!mapping||!router||Number(router.mikrotik_router_id)!==Number(mapping.router_id))
   return json({success:false,error:"Router mapping missing or ambiguous"},403);
- const current=await db.prepare("SELECT version,desired_state,sync_state FROM customer_connection_control WHERE customer_id=?").bind(customerId).first<Row>();
- if(!current||current.version!==body.version||current.desired_state!==body.desired_state)
+ const current=await db.prepare("SELECT q.version,q.desired_state,q.sync_state,q.requested_pppoe_username,trim(COALESCE(c.username,'')) AS current_pppoe_username FROM customer_connection_control q JOIN customers c ON c.id=q.customer_id WHERE q.customer_id=? AND c.archived_at IS NULL").bind(customerId).first<Row & {current_pppoe_username:string}>();
+ if(!current||current.version!==body.version||current.desired_state!==body.desired_state||current.requested_pppoe_username!==current.current_pppoe_username)
   return json({success:false,error:"Stale command; latest desired state wins"},409);
  if(current.sync_state==="synced")return json({success:true,sync_state:"synced",already_acknowledged:true});
  const applied=body.applied===true&&body.observed_state===current.desired_state;
