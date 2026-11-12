@@ -2,6 +2,8 @@
 CREATE TABLE IF NOT EXISTS hrm_staff_account_controls(
  staff_id INTEGER PRIMARY KEY REFERENCES staff(id) ON DELETE CASCADE,
  login_enabled INTEGER NOT NULL DEFAULT 1 CHECK(login_enabled IN (0,1)),
+ login_id TEXT UNIQUE COLLATE NOCASE,
+ revoked_after_ms INTEGER NOT NULL DEFAULT 0 CHECK(revoked_after_ms>=0),
  session_generation INTEGER NOT NULL DEFAULT 0 CHECK(session_generation>=0),
  changed_by INTEGER REFERENCES staff(id),
  changed_at TEXT NOT NULL DEFAULT(datetime('now'))
