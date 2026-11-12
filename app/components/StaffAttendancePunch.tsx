@@ -7,16 +7,16 @@ const pane:React.CSSProperties={background:"white",border:"1px solid #dfe7ee",bo
 const btn:React.CSSProperties={border:0,borderRadius:9,padding:"12px 16px",color:"white",fontWeight:750,cursor:"pointer",fontSize:14};
 export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:boolean;onRecorded?:()=>void}={}){
  const [month,setMonth]=useState(localMonth),[attendance,setAttendance]=useState<Attendance[]>([]),[punches,setPunches]=useState<Punch[]>([]);
- const [busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState(""),[notice,setNotice]=useState("");
+ const [busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[ready,setReady]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const [activePunch,setActivePunch]=useState<HrmPunchName|null>(null);
  async function reload(){
-  setLoading(true);
+  setLoading(true);setReady(false);
   try{
    const r=await fetch("/api/hrm/attendance?month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"});
    const data=await r.json();
    if(!r.ok||!data.success)throw Error(r.status===403?"HRM Attendance permission is not enabled for your Staff role. Ask Admin to grant hrm.attendance.self.":data.error||"Could not load attendance");
-   setAttendance(data.attendance||[]);setPunches(data.punches||[]);
-  }catch(e){setError(e instanceof Error?e.message:"Could not load attendance");setAttendance([]);}
+   setAttendance(data.attendance||[]);setPunches(data.punches||[]);setReady(true);
+  }catch(e){setError(e instanceof Error?e.message:"Could not load attendance");setAttendance([]);setPunches([]);setReady(false);}
   finally{setLoading(false);}
  }
  useEffect(()=>{void reload();},[month]);
@@ -93,7 +93,7 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
     <p style={{fontSize:12,color:"#516779",margin:"5px 0 10px"}}>বোতাম চাপলে নতুন Selfie ও GPS স্বয়ংক্রিয়ভাবে যাচাই হবে; প্রথমবার ফোন Camera/Location অনুমতি চাইতে পারে। নির্ধারিত অফিস লোকেশনের বাইরে Punch গ্রহণ হবে না।</p>
     <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:9}}>
      {controls.map(control=>{
-      const enabled=!loading&&!busy&&availability[control.name];
+      const enabled=ready&&!loading&&!busy&&month===localMonth()&&availability[control.name];
       return <button key={control.name} type="button" aria-label={control.label}
        disabled={!enabled} aria-disabled={!enabled} onClick={()=>void submit(control.name)}
        style={{...btn,background:control.color,opacity:enabled?1:0.36,cursor:enabled?"pointer":"not-allowed",minHeight:49,padding:"10px 8px"}}>
@@ -102,6 +102,7 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
      })}
     </div>
     {loading?<p role="status" style={{fontSize:12,color:"#64748b"}}>Loading today's attendance…</p>:null}
+    {!loading&&month!==localMonth()?<p role="status" style={{fontSize:12,color:"#64748b"}}>আজকের Punch দিতে চলতি মাস নির্বাচন করুন। পুরোনো মাস দেখার সময় বোতাম Disabled থাকে।</p>:null}
     {!loading&&todayRow?.check_out?<p role="status" style={{fontSize:12,color:"#087443",margin:"8px 0 0"}}>আজকের Check Out সম্পন্ন হয়েছে। চারটি বোতামই এখন Disabled থাকবে।</p>:null}
     {!loading&&!todayRow?.check_out&&todaysEvents.some(p=>p.processing_status==="pending")?<p role="status" style={{fontSize:12,color:"#a16207",margin:"8px 0 0"}}>আগের Punch HR Review-এ আছে। অনুমোদন না হওয়া পর্যন্ত নতুন Punch বন্ধ থাকবে।</p>:null}
    </section>
