@@ -15,7 +15,7 @@ export async function loadAbsenceCalendars(db:D1Database,month:string,today:stri
   db.prepare("SELECT staff_id,start_date,end_date,leave_type FROM leave_requests WHERE staff_id IN ("+q+") AND status='approved' AND end_date>=? AND start_date<=?").bind(...ids,start,end).all<ApprovedLeave&{staff_id:number}>(),
   db.prepare("SELECT branch_id,start_date,end_date FROM hrm_calendar_events WHERE event_type='holiday' AND is_active=1 AND end_date>=? AND start_date<=?").bind(start,end).all<CompanyHoliday&{branch_id:number|null}>(),
   db.prepare("SELECT staff_id,branch_id FROM staff_branch_scopes WHERE staff_id IN ("+q+")").bind(...ids).all<{staff_id:number;branch_id:number}>(),
-  db.prepare("SELECT staff_id,start_date,end_date FROM hrm_employment_periods WHERE staff_id IN ("+q+") AND start_date<=? AND (end_date IS NULL OR end_date>=?)").bind(...ids,end,start).all<EmploymentPeriod&{staff_id:number}>()
+  db.prepare("SELECT staff_id,start_date,end_date FROM hrm_employment_periods WHERE staff_id IN ("+q+")").bind(...ids).all<EmploymentPeriod&{staff_id:number}>()
  ]);
  for(const s of staff){
   const branches=new Set((assignments.results||[]).filter(r=>r.staff_id===s.id).map(r=>r.branch_id));
