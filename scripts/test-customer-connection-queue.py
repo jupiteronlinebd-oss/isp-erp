@@ -172,6 +172,8 @@ def verify_single_onoff_control():
     assert "Request Internet OFF" in component and "Request Internet ON" in component
     assert "Pending Sync" in component and "Retry queued" in component and "Synced" in component
     assert 'observedStatus' in component, "Preserve original switch and live status"
+    assert 'const switchable=Boolean(allowed&&!busy);' in component, "Unknown router must still allow toggle"
+    assert 'onClick={()=>void requestState(displayed==="on"?"off":"on")}' in component, "Unknown switch should request Internet ON"
     pages = {
         "customers._index.tsx": "observedStatus={customer.connection_status}",
         "billing-list.tsx": "observedStatus={r.connection_status}",
