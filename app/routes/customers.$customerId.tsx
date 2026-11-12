@@ -17,12 +17,19 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const to=validDate(url.searchParams.get("to"));
  const rangeValid=!from||!to||from<=to;
 
- const customer=await db.prepare(`
+ // Keep the core profile accessible even if optional package/location tables lag a migration.
+ let customer:any;
+ try {
+  customer=await db.prepare(`
  SELECT c.*,p.name AS package_name,p.speed_mbps,b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name
  FROM customers c LEFT JOIN packages p ON p.id=c.package_id
  LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box'
  LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone'
  LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE c.id=?`).bind(id).first<any>();
+ } catch (error) {
+  console.error("Customer profile enriched lookup failed; retrying core customer lookup",error);
+  customer=await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
+ }
  if(!customer) throw new Response("Customer not found",{status:404});
  const staff=await getStaffSession(env as AuthEnv,request);
  const canViewNid=Boolean(staff&&hasPermission(staff,"customers.nid.view"));
