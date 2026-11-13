@@ -1,4 +1,5 @@
 import { useUiLanguage } from "../lib/use-ui-language";
+import MikrotikPppoeAgentSetup from "../components/MikrotikPppoeAgentSetup";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { useEffect, useRef, useState } from "react";
 import { useLoaderData, useParams } from "react-router";
@@ -151,6 +152,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{canManage?<form method="post" action="/api/mikrotik/routers" onSubmit={removeRouter}><input type="hidden" name="op" value="delete"/><input type="hidden" name="id" value={router.id}/><button type="submit" style={{...button,background:"#b42318",padding:"7px 10px"}} disabled={pending}>{t("Remove")}</button></form>:<span style={{color:"#64748b"}}>View only</span>}</td>
       </tr>)}</tbody></table></div>}
     </section>
+    <MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage}/>
     <section style={{background:"#eff8ff",border:"1px solid #bae6fd",borderRadius:12,padding:18}}>
       <h2 style={{fontSize:17,margin:"0 0 5px",color:"#164e63"}}>{t("RADIUS usage accounting")}</h2>
       <p style={{fontSize:13,lineHeight:1.55,color:"#36546a",margin:0}}>No separate RADIUS server/database is needed if this router supports MikroTik User Manager. The planned setup keeps PPPoE authentication in the router's local secrets and uses RADIUS for accounting only. User Manager package/model support will be checked before enabling it.</p>
