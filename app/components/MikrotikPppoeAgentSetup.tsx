@@ -3,7 +3,7 @@ import {buildPppoeAgentTerminalInstaller,PPPOE_AGENT_SCHEDULER_HOOK} from "../li
 
 type Router={id:number;name:string;is_active:number};
 type Agent={router_id:number;router_name:string;is_active:number;webhook_name:string|null;rotated_at:string|null;last_seen_at:string|null;configured:number;telemetry_router_id:number;linked_inventory_router_id:number|null};
-type SetupResult={success?:boolean;agents?:Agent[];telemetry_routers?:{id:number;name:string;is_active:number;mikrotik_router_id:number|null;last_seen_at:string|null}[];unlinked_telemetry?:{id:number;name:string}[];can_link?:boolean;error?:string};
+type SetupResult={success?:boolean;agents?:Agent[];telemetry_routers?:{id:number;name:string;is_active:number;mikrotik_router_id:number|null;last_seen_at:string|null;telemetry_online:number}[];unlinked_telemetry?:{id:number;name:string}[];can_link?:boolean;error?:string};
 const shell:React.CSSProperties={padding:18,border:"1px solid #dbe5ef",borderRadius:12,background:"#fff"};
 const input:React.CSSProperties={width:"100%",padding:"10px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#fff",minWidth:0};
 const action:React.CSSProperties={padding:"10px 13px",borderRadius:8,border:"1px solid #b6c7d8",fontWeight:700,background:"#f6fafc",cursor:"pointer"};
@@ -16,6 +16,17 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
  const [inventoryId,setInventoryId]=useState("");
  const [addRouterName,setAddRouterName]=useState("");
  const [addInventoryRouterId,setAddInventoryRouterId]=useState("");
+ const [httpsTab,setHttpsTab]=useState<"active"|"archived">("active");
+ const [httpsEditId,setHttpsEditId]=useState<number|null>(null);
+ const [httpsEditName,setHttpsEditName]=useState("");
+ const formatBdTime=(value:string|null)=>{
+  if(!value)return "—";
+  const str=String(value).trim();
+  const normalized=/Z$|[+-]\d{2}:\d{2}$/.test(str)?str:str.replace(" ","T")+"Z";
+  const date=new Date(normalized);
+  if(Number.isNaN(date.getTime()))return str;
+  return new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Dhaka",day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).format(date);
+ };
  const [newKey,setNewKey]=useState("");
  const [keyRouter,setKeyRouter]=useState(0);
  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
@@ -24,7 +35,12 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
   setPayload(j);
   setSelected(prev=>prev||String((j.agents||[]).find(a=>a.is_active)?.router_id||""));
  },[]);
- useEffect(()=>{let live=true;void refresh().catch(e=>{if(live)setError(e instanceof Error?e.message:"Agent setup unavailable");});return()=>{live=false;};},[refresh]);
+ useEffect(()=>{
+  let live=true;
+  void refresh().catch(e=>{if(live)setError(e instanceof Error?e.message:"Agent setup unavailable");});
+  const timer=window.setInterval(()=>{void refresh().catch(()=>{});},30000);
+  return()=>{live=false;window.clearInterval(timer);};
+ },[refresh]);
  const agent=(payload?.agents||[]).find(a=>String(a.router_id)===selected);
  useEffect(()=>{setWebhookName(agent?.webhook_name||"JOS-ERP");setInventoryId("");setNewKey("");setKeyRouter(0);},[agent?.router_id]);
  const installer=useMemo(()=>{
@@ -61,6 +77,16 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
     ?"This HTTPS router already exists. Selected its saved registration; no credential or scheduler was changed."
     :"New HTTPS/CGNAT router registered. Select it above to configure the PPPoE Agent. No token, RouterOS script or scheduler was changed.");
   }catch(e){setError(e instanceof Error?e.message:"Could not register HTTPS router");}
+  finally{setBusy(false);}
+ };
+ const renameHttpsRouter=async(event:React.FormEvent<HTMLFormElement>)=>{
+  event.preventDefault();
+  if(!canManage||!payload?.can_link||httpsEditId===null||busy)return;
+  setBusy(true);setError("");setNotice("");
+  try{
+   const j=await read(await fetch("/api/network-ingest/routers",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({operation:"rename",router_id:httpsEditId,name:httpsEditName.trim()})}));
+   await refresh();setHttpsEditId(null);setNotice(String(j.message||"HTTPS Router name saved."));
+  }catch(e){setError(e instanceof Error?e.message:"HTTPS router edit failed");}
   finally{setBusy(false);}
  };
  const changeHttpsArchive=async(id:number,op:"archive"|"restore")=>{
@@ -124,10 +150,25 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
    {payload&&!payload.agents?.length?<p style={{fontSize:13,color:"#9a3412"}}>No active HTTPS/CGNAT router registered. Add a new one using the form above, or check for an existing registration before creating duplicates.</p>:null}
    {payload?.telemetry_routers?.length?<div style={{marginTop:10,padding:11,border:"1px solid #cbd5e1",borderRadius:8,background:"#f8fafc"}}>
      <strong style={{fontSize:13}}>Existing HTTPS / CGNAT Router Registrations</strong>
+     <div role="group" aria-label="HTTPS router status" style={{display:"flex",gap:8,margin:"10px 0",flexWrap:"wrap"}}>
+      <button type="button" style={{...action,background:httpsTab==="active"?"#1e415c":"#e5e7eb",color:httpsTab==="active"?"#fff":"#334155"}} onClick={()=>setHttpsTab("active")}>Active ({(payload.telemetry_routers||[]).filter(r=>r.is_active===1).length})</button>
+      <button type="button" style={{...action,background:httpsTab==="archived"?"#1e415c":"#e5e7eb",color:httpsTab==="archived"?"#fff":"#334155"}} onClick={()=>setHttpsTab("archived")}>Archived ({(payload.telemetry_routers||[]).filter(r=>r.is_active!==1).length})</button>
+     </div>
      <p style={{fontSize:12,margin:"5px 0 8px",color:"#475569"}}>These are previously registered telemetry routers. They are not the same as the public API-SSL inventory; no duplicate router is created here.</p>
-     <div style={{display:"grid",gap:7}}>{payload.telemetry_routers.map(t=><div key={t.id} style={{display:"flex",gap:10,flexWrap:"wrap",fontSize:12,borderTop:"1px solid #e2e8f0",paddingTop:7}}>
-       <strong>{t.name} (#{t.id})</strong><span>{t.is_active?"Active":"Archived"}</span><span>Inventory: {t.mikrotik_router_id?"Linked #"+t.mikrotik_router_id:"Not linked"}</span><span>Last received: {t.last_seen_at||"Never"}</span>{canManage&&payload?.can_link?<button type="button" title={t.is_active?"Archive unused HTTPS router. Linked, credentialed and previously active routers are protected.":"Restore archived HTTPS router"} disabled={busy} style={{...action,padding:"4px 8px",fontSize:11,color:t.is_active?"#9f1239":"#15803d"}} onClick={()=>void changeHttpsArchive(t.id,t.is_active?"archive":"restore")}>{t.is_active?"Remove (Archive)":"Restore"}</button>:null}
+     <div style={{display:"grid",gap:7}}>{payload.telemetry_routers.filter(t=>httpsTab==="active"?t.is_active===1:t.is_active!==1).map(t=><div key={t.id} style={{display:"flex",gap:10,flexWrap:"wrap",fontSize:12,borderTop:"1px solid #e2e8f0",paddingTop:7}}>
+       <strong>{t.name} (#{t.id})</strong>
+       <span style={{color:t.is_active===1?(t.telemetry_online?"#087443":"#b42318"):"#64748b",fontWeight:700}}>{t.is_active!==1?"Archived":t.last_seen_at?(t.telemetry_online?"Online":"Offline"):"No heartbeat"}</span>
+       <span>Inventory: {t.mikrotik_router_id?"Linked #"+t.mikrotik_router_id:"Not linked"}</span>
+       <span>Last HTTPS: {formatBdTime(t.last_seen_at)}</span>
+       {canManage&&payload?.can_link?<button type="button" style={{...action,padding:"4px 8px",fontSize:11,color:"#226a97"}} disabled={busy} onClick={()=>{setHttpsEditId(t.id);setHttpsEditName(t.name);}}>Edit</button>:null}
+       {canManage&&payload?.can_link?<button type="button" title={t.is_active?"Archive unused HTTPS router. Linked, credentialed and previously active routers are protected.":"Restore archived HTTPS router"} disabled={busy} style={{...action,padding:"4px 8px",fontSize:11,color:t.is_active?"#9f1239":"#15803d"}} onClick={()=>void changeHttpsArchive(t.id,t.is_active?"archive":"restore")}>{t.is_active?"Remove (Archive)":"Restore"}</button>:null}
      </div>)}</div>
+     {payload.telemetry_routers.filter(t=>httpsTab==="active"?t.is_active===1:t.is_active!==1).length===0?<p style={{fontSize:12,color:"#64748b"}}>No {httpsTab} HTTPS routers.</p>:null}
+     {httpsEditId!==null&&canManage?<form onSubmit={renameHttpsRouter} style={{display:"flex",alignItems:"end",gap:9,flexWrap:"wrap",marginTop:12,padding:10,border:"1px solid #cbd5e1",borderRadius:8}}>
+      <label style={{fontSize:13,fontWeight:700,display:"grid",gap:5}}>Edit HTTPS Router Name<input style={{...input,maxWidth:310}} value={httpsEditName} onChange={e=>setHttpsEditName(e.target.value)} required maxLength={80}/></label>
+      <button type="submit" style={action} disabled={busy}>Save Edit</button><button type="button" style={action} onClick={()=>setHttpsEditId(null)}>Cancel</button>
+      <p style={{margin:0,width:"100%",fontSize:12,color:"#475569"}}>Edits the saved display name only. Telemetry token, PPPoE Agent, RouterOS script, scheduler and customer mappings are preserved.</p>
+     </form>:null}
    </div>:null}
    {agent?<div style={{marginTop:14,display:"grid",gap:10}}>
     <div style={{display:"flex",flexWrap:"wrap",gap:12,fontSize:12,color:"#425466"}}>
