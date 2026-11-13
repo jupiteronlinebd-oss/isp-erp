@@ -230,6 +230,31 @@ function ingestSafeEqual(a: string,b: string): boolean {
 async function handleNetworkIngestCredentials(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
+
+  // Reversible removal only. Never deactivate a connected, mapped or credentialed HTTPS router.
+  if(body?.operation==="archive"||body?.operation==="restore"){
+    if(!networkIsAdmin(session)||!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"Administrator permission required to archive or restore HTTPS routers."},{status:403});
+    if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
+    const id=Number(body?.router_id),restore=body.operation==="restore";
+    if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Valid HTTPS router ID required."},{status:400});
+    const row=await env.DB.prepare("SELECT id,name,is_active,mikrotik_router_id,last_seen_at FROM network_ingest_routers WHERE id=?").bind(id).first<{id:number;name:string;is_active:number;mikrotik_router_id:number|null;last_seen_at:string|null}>();
+    if(!row)return Response.json({success:false,error:"HTTPS router not found."},{status:404});
+    if(Boolean(row.is_active)===restore)return Response.json({success:true,unchanged:true,message:restore?"Router is already active.":"Router is already archived."},{headers:{"Cache-Control":"no-store"}});
+    if(!restore){
+      const token=await env.DB.prepare("SELECT 1 FROM network_ingest_credentials WHERE router_id=? LIMIT 1").bind(id).first();
+      const agent=await env.DB.prepare("SELECT 1 FROM mikrotik_pppoe_agents WHERE router_id=? LIMIT 1").bind(id).first();
+      if(row.mikrotik_router_id!=null||row.last_seen_at||token||agent)return Response.json({success:false,error:"Protected connected router: HTTPS registration has a device link, telemetry history/credential, or PPPoE agent. Remove is blocked to preserve JOS-R5 and customer connectivity."},{status:409,headers:{"Cache-Control":"no-store"}});
+    }else{
+      const duplicate=await env.DB.prepare("SELECT id FROM network_ingest_routers WHERE id<>? AND is_active=1 AND lower(trim(name))=lower(?) LIMIT 1").bind(id,row.name).first();
+      if(duplicate)return Response.json({success:false,error:"Another active HTTPS router has the same name. Rename/reconcile the duplicate before restoring."},{status:409});
+    }
+    const changed=await env.DB.prepare("UPDATE network_ingest_routers SET is_active=?,updated_at=datetime('now') WHERE id=? AND is_active=?").bind(restore?1:0,id,restore?0:1).run();
+    if(Number(changed.meta?.changes)!==1)return Response.json({success:false,error:"Router state changed; refresh and retry."},{status:409});
+    await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,'network','network_ingest_router',?,?)")
+      .bind(session.staffId,restore?"mikrotik.https_router.restored":"mikrotik.https_router.archived",String(id),JSON.stringify({name:row.name,is_active:restore?1:0,permanent_delete:false})).run();
+    return Response.json({success:true,message:restore?"HTTPS router restored.":"Unused HTTPS router archived; no records or tokens deleted.",router_id:id,is_active:restore?1:0},{headers:{"Cache-Control":"no-store"}});
+  }
+
   const routerId=Number(body?.router_id);
   if(!Number.isSafeInteger(routerId)||routerId<=0)return Response.json({success:false,error:"Valid router_id is required."},{status:400});
   const router=await env.DB.prepare("SELECT r.id,r.name,r.mikrotik_router_id,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE r.id=? AND r.is_active=1").bind(routerId).first<{id:number;name:string;mikrotik_router_id:number|null;branch_id:number|null;pop_id:number|null}>();
@@ -864,7 +889,28 @@ async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:nu
  if(request.method==="GET"){const isAdmin=networkIsAdmin(session);const rows=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name").bind(isAdmin?1:0,session.staffId).all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
  const form=await request.formData(),op=String(form.get("op")||"");
- if(op==="delete"){const id=Number(form.get("id"));if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid router."},{status:400});const target=await db.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(id).first<any>();if(!target)return Response.json({success:false,error:"Router not found."},{status:404});if(!await networkBranchPopAllowed(db,session,target.branch_id==null?null:Number(target.branch_id),target.pop_id==null?null:Number(target.pop_id)))return Response.json({success:false,error:"Router is outside your assigned Branch/POP scope."},{status:403});await db.prepare("UPDATE packages SET mikrotik_router_id=NULL,mikrotik_profile_name=NULL WHERE mikrotik_router_id=?").bind(id).run();await db.prepare("DELETE FROM erp_mikrotik_routers WHERE id=?").bind(id).run();return Response.json({success:true,message:"Router removed. Package mappings were cleared safely."});}
+ if(op==="delete")return Response.json({success:false,error:"Permanent Router Delete is disabled to preserve customer mappings and network history. Use Remove (Archive) instead."},{status:409});
+ if(op==="archive"||op==="restore"){
+  if(!networkIsAdmin(session))return Response.json({success:false,error:"Only administrators may archive or restore routers."},{status:403});
+  if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
+  const id=Number(form.get("id")),restore=op==="restore";
+  if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid Router ID."},{status:400});
+  const target=await db.prepare("SELECT id,name,branch_id,pop_id,is_active FROM erp_mikrotik_routers WHERE id=?").bind(id).first<{id:number;name:string;branch_id:number|null;pop_id:number|null;is_active:number}>();
+  if(!target)return Response.json({success:false,error:"Router not found."},{status:404});
+  if(!await networkBranchPopAllowed(db,session,target.branch_id,target.pop_id))return Response.json({success:false,error:"Router outside your Branch/POP."},{status:403});
+  if(Boolean(target.is_active)===restore)return Response.json({success:true,unchanged:true,message:restore?"Already active.":"Already archived."});
+  if(!restore){
+   const packageLink=await db.prepare("SELECT 1 FROM packages WHERE mikrotik_router_id=? LIMIT 1").bind(id).first();
+   const deviceLink=await db.prepare("SELECT 1 FROM customer_network_devices WHERE router_id=? AND status!='retired' LIMIT 1").bind(id).first();
+   const telemetryLink=await db.prepare("SELECT 1 FROM network_ingest_routers WHERE mikrotik_router_id=? LIMIT 1").bind(id).first();
+   if(packageLink||deviceLink||telemetryLink)return Response.json({success:false,error:"Connected Router is protected: customer packages, network devices or HTTPS telemetry still reference it. No mappings were changed."},{status:409,headers:{"Cache-Control":"no-store"}});
+  }
+  const changed=await db.prepare("UPDATE erp_mikrotik_routers SET is_active=?,updated_at=datetime('now') WHERE id=? AND is_active=?").bind(restore?1:0,id,restore?0:1).run();
+  if(Number(changed.meta?.changes)!==1)return Response.json({success:false,error:"Router state changed; refresh before retrying."},{status:409});
+  await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,'network','mikrotik_router',?,?)")
+   .bind(session.staffId,restore?"mikrotik.router.restored":"mikrotik.router.archived",String(id),JSON.stringify({name:target.name,is_active:restore?1:0,permanent_delete:false})).run();
+  return Response.json({success:true,message:restore?"Router restored.":"Unused API-SSL Router archived. Package mappings and history remain intact.",router_id:id,is_active:restore?1:0},{headers:{"Cache-Control":"no-store"}});
+ }
  if(op!=="save-test")return Response.json({success:false,error:"Unsupported operation."},{status:400});
  const name=String(form.get("name")||"").trim().slice(0,80),rawHost=String(form.get("host")||""),username=String(form.get("username")||"").trim().slice(0,128),password=String(form.get("password")||""),port=Number(form.get("port")||8729),timeout=Math.max(5,Math.min(30,Number(form.get("timeoutSeconds")||10))),branchId=Number(form.get("branch_id")||0)||null,popId=Number(form.get("pop_id")||0)||null;
  if(!name||!username||!password||password.length>256||!Number.isInteger(port)||port<1||port>65535||!Number.isInteger(timeout))return Response.json({success:false,error:"Router name, public address, username, password, valid port and timeout are required."},{status:400});
