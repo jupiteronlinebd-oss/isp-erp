@@ -102,3 +102,23 @@ assert 'An active HTTPS router with this name already exists' in worker
 assert 'lower(trim(name))=lower(?)' in worker
 assert 'network_ingest_routers' in worker
 print("PASS: MikroTik Server Add HTTPS router UI, existing API, safe duplicate handling, no implicit token rotation")
+
+# Safe-router archive UI: never delete any router, customer package mapping or telemetry credential.
+page=(ROOT / "app" / "routes" / "module-placeholder.tsx").read_text(encoding="utf-8")
+assert 'Remove (Archive)' in page
+assert 'changeRouterArchive' in page
+assert 'value={router.is_active?"archive":"restore"}' in page
+assert 'value="delete"' not in page
+assert 'Remove (Archive)' in panel and 'Restore' in panel
+assert 'changeHttpsArchive' in panel
+assert 'operation:op,router_id:id' in panel
+assert 't.is_active?"archive":"restore"' in panel
+assert 'row.mikrotik_router_id!=null||row.last_seen_at||token||agent' in worker
+assert 'customer packages, network devices or HTTPS telemetry' in worker
+assert '"UPDATE packages SET mikrotik_router_id=NULL' not in worker
+assert '"DELETE FROM erp_mikrotik_routers WHERE id=?' not in worker
+assert 'if(op==="delete")return Response.json({success:false' in worker
+assert 'mikrotik.https_router.archived' in worker and 'mikrotik.https_router.restored' in worker
+assert 'mikrotik.router.archived' in worker and 'mikrotik.router.restored' in worker
+assert 'r.is_active' in agent and 'ORDER BY r.is_active DESC,r.name' in agent
+print("PASS: API-SSL and HTTPS router reversible Remove/Restore, connected-router guards, no destructive delete or token rotation")
