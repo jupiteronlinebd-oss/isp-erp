@@ -68,6 +68,25 @@ class PopWriteScopeTests(unittest.TestCase):
                 self.assertIn(mutation, block)
                 self.assertLess(block.index(guard), block.index(mutation))
 
+    def test_payment_invoice_customer_ownership_is_enforced(self):
+        """Cross-customer invoice links must be rejected by the POP action."""
+        src = self.source
+        block = src.split('}else if(section==="payments")', 1)[1].split(
+            '}else if(section==="settlement")', 1)[0]
+        self.assertIn('SELECT customer_id FROM invoices WHERE id=?', block)
+        self.assertIn('if(customer&&customer!==owner)', block)
+        self.assertIn('billedCustomerId=owner;', block)
+        self.assertIn('.bind(popId,billedCustomerId,invoice,', block)
+        self.assertLess(block.index('if(customer&&customer!==owner)'),
+                        block.index('INSERT INTO client_pgw_payments'))
+
+        self.db.execute("CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER)")
+        self.db.executemany("INSERT INTO invoices VALUES(?,?)", [(1,101),(2,102)])
+        self.assertEqual(self.db.execute(
+            "SELECT customer_id FROM invoices WHERE id=?", (1,)).fetchone()[0], 101)
+        self.assertNotEqual(self.db.execute(
+            "SELECT customer_id FROM invoices WHERE id=?", (2,)).fetchone()[0], 101)
+
     def test_permission_csrf_and_finance_guards_unchanged(self):
         src = self.source
         self.assertIn("getStaffSession(env,request)", src)
