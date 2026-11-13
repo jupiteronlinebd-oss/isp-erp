@@ -27,5 +27,8 @@ jobs:
       - name: Verify additive PPPoE agent migration and data preservation
         run: python3 scripts/test-mikrotik-pppoe-agent-migration.py
 
+      - name: Verify POP write branch-scope regressions
+        run: python3 scripts/test-pop-write-scopes.py
+
       - name: Build application
         run: npm run build
