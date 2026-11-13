@@ -7,7 +7,7 @@ export async function loader({request,context,params}:LoaderFunctionArgs){
  const env=context.cloudflare.env as StaffDocumentEnv,actor=await getStaffSession(env,request);
  if(!actor)return json("Login required",401);
  const id=asStaffId(params.documentId);if(!id)return json("Document not found",404);
- const record=await env.DB.prepare("SELECT id,staff_id,document_type,title,notes,original_filename,content_type,byte_size,sha256,r2_key,expires_on,uploaded_by,created_at FROM hrm_staff_documents WHERE id=?")
+ const record=await env.DB.prepare("SELECT id,staff_id,document_type,title,notes,original_filename,content_type,byte_size,sha256,r2_key,expires_on,uploaded_by,created_at FROM hrm_staff_documents WHERE id=? AND archived_at IS NULL AND purge_state='active'")
  .bind(id).first<StaffDocRow>();
  if(!record||!record.r2_key.startsWith("hrm/staff-private/"))return json("Document not found",404);
  const mode=new URL(request.url).searchParams.get("mode")==="download"?"download":"view";
