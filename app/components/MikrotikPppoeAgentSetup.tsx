@@ -14,6 +14,8 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
  const [selected,setSelected]=useState("");
  const [webhookName,setWebhookName]=useState("JOS-ERP");
  const [inventoryId,setInventoryId]=useState("");
+ const [addRouterName,setAddRouterName]=useState("");
+ const [addInventoryRouterId,setAddInventoryRouterId]=useState("");
  const [newKey,setNewKey]=useState("");
  const [keyRouter,setKeyRouter]=useState(0);
  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
@@ -41,6 +43,26 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
   }catch(e){setError(e instanceof Error?e.message:"Agent action failed");}
   finally{setBusy(false);}
  };
+ const addHttpsRouter=async()=>{
+  const name=addRouterName.trim();
+  if(!canManage||busy||(!name&&!addInventoryRouterId))return;
+  if(!addInventoryRouterId&&!payload?.can_link){setError("Only administrators can add a standalone HTTPS/CGNAT router. Select an existing inventory router.");return;}
+  setBusy(true);setError("");setNotice("");
+  try{
+   const j=await read(await fetch("/api/network-ingest/routers",{
+    method:"POST",credentials:"same-origin",
+    headers:{"Content-Type":"application/json",Accept:"application/json"},
+    body:JSON.stringify({name,mikrotik_router_id:addInventoryRouterId?Number(addInventoryRouterId):null})
+   }));
+   const id=Number(j.router?.id);
+   if(!Number.isSafeInteger(id)||id<=0)throw new Error("Router registration returned no valid ID");
+   await refresh();setSelected(String(id));setAddRouterName("");setAddInventoryRouterId("");
+   setNotice(j.already_registered
+    ?"This HTTPS router already exists. Selected its saved registration; no credential or scheduler was changed."
+    :"New HTTPS/CGNAT router registered. Select it above to configure the PPPoE Agent. No token, RouterOS script or scheduler was changed.");
+  }catch(e){setError(e instanceof Error?e.message:"Could not register HTTPS router");}
+  finally{setBusy(false);}
+ };
  const linkExisting=async()=>{
   if(!agent||!inventoryId||!payload?.can_link)return;
   setBusy(true);setError("");setNotice("");
@@ -58,6 +80,24 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
    </div>
    {error?<p role="alert" style={{padding:9,background:"#fff1f2",color:"#991b1b",borderRadius:7}}>{error}</p>:null}
    {notice?<p role="status" style={{padding:9,background:"#f1f5f9",color:"#164e63",borderRadius:7}}>{notice}</p>:null}
+   {canManage?<div style={{margin:"14px 0",padding:13,border:"1px solid #bdd8ef",background:"#f4f9fd",borderRadius:10}}>
+     <strong style={{fontSize:14}}>Add HTTPS / CGNAT Telemetry Router</strong>
+     <p style={{fontSize:12,color:"#475569",margin:"6px 0 10px"}}>Register a new private-IP MikroTik without public API-SSL. This does not issue or rotate a telemetry token, install a script, or affect saved routers. Check the existing list first to avoid duplicates.</p>
+     <form onSubmit={e=>{e.preventDefault();void addHttpsRouter();}} style={{display:"grid",gap:10,gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",alignItems:"end"}}>
+      <label style={{display:"grid",gap:5,fontSize:13,fontWeight:700}}>New HTTPS Router Name
+       <input style={input} value={addRouterName} onChange={e=>setAddRouterName(e.target.value)} placeholder="e.g. New-POP-MikroTik" maxLength={80} required={!addInventoryRouterId} disabled={busy}/>
+      </label>
+      <label style={{display:"grid",gap:5,fontSize:13,fontWeight:700}}>Link Existing Inventory Router (optional)
+       <select style={input} value={addInventoryRouterId} onChange={e=>setAddInventoryRouterId(e.target.value)} disabled={busy}>
+        <option value="">Standalone HTTPS / CGNAT Router</option>
+        {routers.filter(r=>r.is_active).map(r=><option key={r.id} value={r.id}>{r.name} (#{r.id})</option>)}
+       </select>
+      </label>
+      <button type="submit" style={{...action,background:"#1e415c",color:"white"}} disabled={busy||(!addRouterName.trim()&&!addInventoryRouterId)||(!addInventoryRouterId&&!payload?.can_link)}>{busy?"Working…":"Add HTTPS Router"}</button>
+     </form>
+     {!payload?.can_link?<p style={{fontSize:12,color:"#92400e",margin:"9px 0 0"}}>Standalone HTTPS router registration requires Administrator permission. Scoped users can select an existing inventory router.</p>:null}
+     <p style={{fontSize:12,color:"#475569",margin:"9px 0 0"}}>For a new telemetry sender token, use <a href="/network" style={{color:"#0369a1"}}>Network → HTTPS Telemetry Setup</a>. Existing tokens are never automatically rotated.</p>
+    </div>:null}
    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(230px,1fr))",gap:12}}>
     <label style={{display:"grid",gap:5,fontSize:13,fontWeight:700}}>Registered MikroTik
      <select style={input} value={selected} onChange={e=>{setSelected(e.target.value);setNewKey("");setKeyRouter(0);setError("");setNotice("");}}>
@@ -69,7 +109,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
     </label>
    </div>
    {!payload&&!error?<p style={{fontSize:12,color:"#64748b"}}>Checking saved router and agent settings...</p>:null}
-   {payload&&!payload.agents?.length?<p style={{fontSize:13,color:"#9a3412"}}>No saved MikroTik inventory router found. Use Test &amp; Save Router above; do not register a duplicate if one was already saved.</p>:null}
+   {payload&&!payload.agents?.length?<p style={{fontSize:13,color:"#9a3412"}}>No active HTTPS/CGNAT router registered. Add a new one using the form above, or check for an existing registration before creating duplicates.</p>:null}
    {payload?.telemetry_routers?.length?<div style={{marginTop:10,padding:11,border:"1px solid #cbd5e1",borderRadius:8,background:"#f8fafc"}}>
      <strong style={{fontSize:13}}>Existing HTTPS / CGNAT Router Registrations</strong>
      <p style={{fontSize:12,margin:"5px 0 8px",color:"#475569"}}>These are previously registered telemetry routers. They are not the same as the public API-SSL inventory; no duplicate router is created here.</p>
