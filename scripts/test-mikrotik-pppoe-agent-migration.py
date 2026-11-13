@@ -84,3 +84,21 @@ assert '/api/mikrotik/pppoe-agents' in worker
 assert 'handlePppoeAgentWebhook(request,env' in worker
 assert 'handlePppoeAgentSetup(request,env' in worker
 print("PPPoE Agent code guards: hashed separate key, CGNAT identity, mapping, TLS, no script overwrite or scheduler PASS")
+
+
+# Router-registration UI regressions: ensure HTTPS/CGNAT can be added from MikroTik Server.
+server_page = (ROOT / "app" / "routes" / "module-placeholder.tsx").read_text()
+assert '<MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage}/>' in server_page
+assert 'Add / Register MikroTik Router (API-SSL)' in server_page
+assert 'Add HTTPS / CGNAT Telemetry Router' in panel
+assert 'Add HTTPS Router' in panel
+assert '"/api/network-ingest/routers"' in panel, "Must reuse the existing registration API"
+assert 'method:"POST"' in panel and 'credentials:"same-origin"' in panel
+assert 'addInventoryRouterId?Number(addInventoryRouterId):null' in panel
+assert 'j.already_registered' in panel, "Selecting existing inventory router must never rotate keys"
+assert 'setSelected(String(id))' in panel, "New HTTPS router must be selected for PPPoE setup"
+assert "network-ingest/credentials" not in panel, "Adding a router must never create/rotate a telemetry credential"
+assert 'An active HTTPS router with this name already exists' in worker
+assert 'lower(trim(name))=lower(?)' in worker
+assert 'network_ingest_routers' in worker
+print("PASS: MikroTik Server Add HTTPS router UI, existing API, safe duplicate handling, no implicit token rotation")
