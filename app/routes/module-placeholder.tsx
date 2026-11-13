@@ -124,6 +124,9 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
       <h1 style={{fontSize:24,margin:"7px 0 6px",color:"#18364d"}}>{t("MikroTik Server")}</h1>
       <p style={{fontSize:14,color:"#64748b",margin:"0 0 16px"}}>{t("RouterOS API v3 over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save.")}</p>
       <h2 style={{fontSize:17,margin:"0 0 9px",color:"#18364d"}}>Add / Register MikroTik Router (API-SSL)</h2>
+      <div style={{background:"#f0f9ff",border:"1px solid #bae6fd",borderRadius:8,padding:"10px 12px",marginBottom:14,fontSize:13,color:"#164e63"}}>
+        <strong>Private IP / CGNAT MikroTik?</strong> This API-SSL registration requires a public endpoint. For a private router, use <a href="/network" style={{color:"#0369a1",fontWeight:700}}>Network → HTTPS / CGNAT Router Setup</a>. Previously registered HTTPS routers appear below. Never create a duplicate router or rotate its working telemetry token.
+      </div>
       {canManage&&<form method="post" action="/api/mikrotik/routers" onSubmit={saveRouter} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
         <input type="hidden" name="op" value="save-test"/>
         <label style={label}>{t("Server name")}<input style={input} name="name" placeholder="e.g. Main POP" required maxLength={80}/></label>
