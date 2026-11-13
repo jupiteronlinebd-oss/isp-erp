@@ -24,7 +24,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
  },[routers]);
  useEffect(()=>{let live=true;void refresh().catch(e=>{if(live)setError(e instanceof Error?e.message:"Agent setup unavailable");});return()=>{live=false;};},[refresh]);
  const agent=(payload?.agents||[]).find(a=>String(a.router_id)===selected);
- useEffect(()=>{setWebhookName(agent?.webhook_name||"JOS-ERP");setTelemetry("");setNewKey("");setKeyRouter(0);},[agent?.router_id,agent?.webhook_name]);
+ useEffect(()=>{setWebhookName(agent?.webhook_name||"JOS-ERP");setTelemetry("");setNewKey("");setKeyRouter(0);},[agent?.router_id]);
  const installer=useMemo(()=>{
   if(!newKey||Number(selected)!==keyRouter)return "";
   try{return buildPppoeAgentTerminalInstaller(Number(selected),newKey,webhookName);}
@@ -62,7 +62,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
     <label style={{display:"grid",gap:5,fontSize:13,fontWeight:700}}>Registered MikroTik
      <select style={input} value={selected} onChange={e=>{setSelected(e.target.value);setNewKey("");setKeyRouter(0);setError("");setNotice("");}}>
       <option value="">Select router</option>
-      {(payload?.agents||routers).map(r=><option key={r.id??r.router_id} value={r.id??r.router_id}>{r.name??r.router_name}</option>)}
+      {(payload?.agents||[]).map(r=><option key={r.router_id} value={r.router_id}>{r.router_name}</option>)}
      </select></label>
     <label style={{display:"grid",gap:5,fontSize:13,fontWeight:700}}>Webhook Name
       <input style={input} value={webhookName} maxLength={60} onChange={e=>setWebhookName(e.target.value)} placeholder="JOS-ERP" disabled={!agent||!canManage}/>
