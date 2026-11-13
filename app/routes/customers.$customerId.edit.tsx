@@ -199,12 +199,14 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     ...(current.status !== "left" && input.status === "left" ? [db.prepare("INSERT INTO customer_left_history(customer_id,left_at,assigned_staff_id) SELECT ?,datetime('now'),(SELECT id FROM staff WHERE name=? LIMIT 1) WHERE NOT EXISTS(SELECT 1 FROM customer_left_history h WHERE h.customer_id=? AND h.recovery_status='nonrecovered')").bind(id,assignedNames[0] || "",id)] : []),
     ...(current.status === "left" && input.status === "active" ? [db.prepare("UPDATE customer_left_history SET recovery_status='recovered',recovered_at=datetime('now'),recovered_by_staff_id=?,updated_at=datetime('now') WHERE customer_id=? AND recovery_status='nonrecovered'").bind(editorSession?.staffId ?? null,id)] : []),
     ...(encryptedSecret ? [db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?,?)").bind(id,current.pppoe_secret_ciphertext ? "secret_changed" : "secret_set")] : []),
-    ...(encryptedNid ? [db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind((await getStaffSession(env, request))?.staffId ?? null,"customer.nid.updated","customers","customer",String(id),JSON.stringify({updated:true}))] : [])
+    ...(encryptedNid ? [db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind((await getStaffSession(env, request))?.staffId ?? null,"customer.nid.updated","customers","customer",String(id),JSON.stringify({updated:true}))] : []),
+    // Preserve previous R2 files and their private references before switching current document.
+    ...documentUploads.filter(item=>documentChanges[item.column]&&current[item.column]).map(item=>
+      db.prepare("INSERT OR IGNORE INTO customer_document_history(customer_id,document_kind,object_key,replaced_by_staff_id) VALUES(?,?,?,?)")
+       .bind(id,item.kind,String(current[item.column]),editorSession?.staffId??null))
   ]);
-  if (bucket) {
-    const oldKeys = documentUploads.filter(item => documentChanges[item.column]).map(item => current[item.column]).filter(Boolean);
-    await Promise.all(oldKeys.map((key:any) => bucket.delete(String(key)).catch(() => undefined)));
-  }
+  // Never delete prior customer / KYC documents. Old objects stay privately in R2,
+  // with an append-only record in customer_document_history for auditable recovery.
   return redirect(`/customers/${id}?tab=logs`);
 }
 
