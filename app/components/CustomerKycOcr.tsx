@@ -1,0 +1,104 @@
+import {useRef,useState} from "react";
+import type {ChangeEvent, CSSProperties} from "react";
+import {parseKycText,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
+
+const box:CSSProperties={border:"1px solid #cbd5e1",borderRadius:12,padding:14,background:"#f8fafc",display:"grid",gap:10};
+const label:CSSProperties={display:"grid",gap:5,fontSize:13,color:"#334155",fontWeight:600};
+const input:CSSProperties={border:"1px solid #cbd5e1",borderRadius:8,padding:"10px 12px",background:"white",width:"100%",boxSizing:"border-box"};
+const types:{value:KycDocType;label:string}[]=[
+ {value:"nid_smart",label:"Smart National ID (স্মার্ট NID)"},
+ {value:"nid_old",label:"Old National ID (পুরোনো NID)"},
+ {value:"birth_certificate",label:"Birth Certificate (জন্মনিবন্ধন)"},
+ {value:"passport",label:"Passport (পাসপোর্ট)"},
+ {value:"driving_license",label:"Driving License (ড্রাইভিং লাইসেন্স)"}
+];
+async function compressWebP(original:File):Promise<File>{
+ if(!/^image\/(?:jpeg|png|webp)$/.test(original.type))throw new Error("Use a JPG, PNG or WebP photograph, not a PDF.");
+ if(original.size>10*1024*1024)throw new Error("Capture an image smaller than 10 MB.");
+ const bitmap=await createImageBitmap(original);
+ try{
+  let width=Math.min(bitmap.width,1500),height=Math.max(1,Math.round(bitmap.height*width/bitmap.width));
+  const canvas=document.createElement("canvas");
+  for(const scale of [1,.92,.84,.74,.64]){
+   canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+   const ctx=canvas.getContext("2d");if(!ctx)throw new Error("Browser image compression is unavailable.");
+   ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);
+   ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+   for(const quality of [.82,.72,.61,.5,.41]){
+    const blob=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,"image/webp",quality));
+    if(!blob||blob.type!=="image/webp")throw new Error("WebP compression is not supported by this browser.");
+    if(blob.size>0&&blob.size<=102400)
+      return new File([blob],"customer-kyc-"+Date.now()+".webp",{type:"image/webp",lastModified:Date.now()});
+   }
+  }
+  throw new Error("This document cannot be compressed below 100 KB without losing too much detail. Retake a sharp, well-lit photo cropped to the document.");
+ }finally{bitmap.close();}
+}
+export default function CustomerKycOcr({onBusyChange}:{onBusyChange?:(busy:boolean)=>void}){
+ const [kind,setKind]=useState<KycDocType>("nid_smart");
+ const [status,setStatus]=useState("Select a document or take a photo; review all extracted values before saving.");
+ const [busy,setBusy]=useState(false);
+ const [prepared,setPrepared]=useState(false);
+ const [number,setNumber]=useState("");
+ const [fields,setFields]=useState<KycFields>({});
+ const ref=useRef<HTMLInputElement>(null);
+ const changeFile=async(e:ChangeEvent<HTMLInputElement>)=>{
+  const original=e.target.files?.[0];if(!original)return;
+  setPrepared(false);setFields({});setStatus("Preparing locally in your browser…");
+  setBusy(true);onBusyChange?.(true);
+  try{
+   const compressed=await compressWebP(original);
+   if(!ref.current)throw new Error("File input unavailable");
+   const transfer=new DataTransfer();transfer.items.add(compressed);ref.current.files=transfer.files;
+   setPrepared(true);setStatus("Image compressed to "+Math.round(compressed.size/1024)+" KB. Reading Bangla and English locally…");
+   try{
+    const {createWorker}=await import("tesseract.js");
+    const worker=await createWorker("eng+ben",1,{
+     workerPath:"/ocr/worker.min.js",langPath:"/ocr",corePath:"/ocr",workerBlobURL:false
+    });
+    let ocrText="";
+    try{const result=await worker.recognize(original);ocrText=result.data.text||"";}
+    finally{await worker.terminate();}
+    const extracted=parseKycText(ocrText,kind);setFields(extracted);
+    if(extracted.kyc_document_number)setNumber(extracted.kyc_document_number);
+    // Fill only empty fields; an operator's earlier entries must never be overwritten.
+    const form=ref.current?.closest("form");
+    let count=0;
+    for(const [name,value] of Object.entries(extracted)){
+     if(!value)continue;
+     if(name==="kyc_document_number")continue;
+     const el=form?.elements.namedItem(name);
+     if((el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)&&!el.value.trim()){
+      el.value=value;el.dispatchEvent(new Event("input",{bubbles:true}));count++;
+     }
+    }
+    setStatus(count>0||Object.keys(extracted).length>0
+     ?"OCR ready. Review the populated fields and the ID number carefully before Save."
+     :"Image ready, but OCR could not reliably identify labeled fields. Enter details manually.");
+   }catch{
+    setStatus("Compressed image is ready, but OCR was unavailable. Please fill fields manually and verify document quality.");
+   }
+  }catch(error){
+   if(ref.current)ref.current.value="";
+   setPrepared(false);setStatus(error instanceof Error?error.message:"Could not prepare KYC document");
+  }finally{setBusy(false);onBusyChange?.(false);}
+ };
+ return <div className="full" style={box}>
+   <strong style={{fontSize:15,color:"#21465e"}}>Smart KYC Document Scan · বাংলা / English</strong>
+   <p style={{margin:0,fontSize:12,color:"#475569"}}>NID Smart / Old, Birth Certificate, Passport or Driving License. OCR runs on your device using same-origin language files. No external paid OCR API. Scanned text is not stored; only reviewed form values and the private compressed document are saved.</p>
+   <label style={label}>Document Type
+    <select name="kyc_document_type" style={input} value={kind} onChange={e=>{setKind(e.target.value as KycDocType);setFields({});setNumber("");setPrepared(false);if(ref.current)ref.current.value="";}}>
+     {types.map(t=><option key={t.value} value={t.value}>{t.label}</option>)}
+    </select>
+   </label>
+   <label style={label}>Camera / Upload Document Image
+    <input ref={ref} name="kyc_document_image" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" style={input} disabled={busy} onChange={e=>void changeFile(e)}/>
+   </label>
+   {kind!=="nid_smart"&&kind!=="nid_old"?<label style={label}>Document Number (check manually)
+    <input name="kyc_document_number" style={input} value={number} maxLength={40} onChange={e=>setNumber(e.target.value)} placeholder="Birth Certificate / Passport / License number"/>
+   </label>:null}
+   <p role="status" style={{margin:0,color:prepared?"#166534":"#475569",fontSize:12}}>{busy?"Processing…":status}</p>
+   {Object.keys(fields).length>0?<p style={{margin:0,fontSize:12,color:"#334155"}}>OCR candidates: {Object.keys(fields).map(x=>x.replaceAll("_"," ")).join(", ")}. Verify spelling, numbers, DOB and address; correction is allowed.</p>:null}
+   <p style={{margin:0,fontSize:11,color:"#64748b"}}>New document upload: WebP at most 100 KB. Previous images and original KYC history are preserved. Compression is rejected rather than silently saving unreadable photographs.</p>
+ </div>;
+}
