@@ -1,7 +1,6 @@
 import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
-import { runAutoCleanup } from "../app/lib/cleanup";
-import { runFiveYearRetentionCleanup } from "../app/lib/retention-cleanup";
+import { runStorageGovernanceReadOnly } from "../app/lib/storage-governance.server";
 import { runHrmSecurityArchive } from "../app/lib/hrm-security-archive.server";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../app/lib/auth.server";
@@ -1248,7 +1247,9 @@ export default {
         const result=await runHrmSecurityArchive(env.DB,(env as Env & {BACKUPS?:R2Bucket}).BACKUPS,new Date(event.scheduledTime));
         if(!result.ok)console.error("HRM private security archive incomplete",result);
       }catch(error){console.error("HRM private security archive failed; existing D1 records remain intact",error);}
-      await Promise.all([runAutoCleanup(env.DB), runAutoSuspend(env.DB), runFiveYearRetentionCleanup(env.DB)]);
+      // No automatic deletion of existing D1 records, logs, KYC documents or R2 objects.
+      await runStorageGovernanceReadOnly(env.DB);
+      await runAutoSuspend(env.DB);
       try {
         await runMonthlyBtrcDisSchedule(env.DB, new Date(event.scheduledTime));
       } catch (error) {
