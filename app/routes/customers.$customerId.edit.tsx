@@ -42,7 +42,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   let kycDocuments:{id:number;document_type:string;size_bytes:number;created_at:string;is_archived:number}[]=[];
   if(canViewKyc){
     try{
-      const rows=await db.prepare("SELECT id,document_type,size_bytes,created_at,is_archived FROM customer_kyc_documents WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 200").bind(id).all<{id:number;document_type:string;size_bytes:number;created_at:string;is_archived:number}>();
+      const rows=await db.prepare("SELECT id,document_type,size_bytes,created_at,is_archived FROM customer_kyc_documents WHERE customer_id=? AND (?=1 OR is_archived=0) ORDER BY created_at DESC,id DESC LIMIT 200").bind(id,canArchiveKyc?1:0).all<{id:number;document_type:string;size_bytes:number;created_at:string;is_archived:number}>();
       kycDocuments=rows.results||[];
     }catch(error){console.error("KYC document history unavailable; original client data unchanged",error);}
   }
