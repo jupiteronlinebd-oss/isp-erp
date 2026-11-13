@@ -37,8 +37,17 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
     } catch { existingPppoeSecret = ""; }
   }
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
+  const canArchiveKyc=Boolean(session && (session.role==="admin"||session.role==="super_admin"||hasPermission(session,"customers.kyc.delete")));
+  const canViewKyc=Boolean(session && (canArchiveKyc||hasPermission(session,"customers.nid.view")));
+  let kycDocuments:{id:number;document_type:string;size_bytes:number;created_at:string;is_archived:number}[]=[];
+  if(canViewKyc){
+    try{
+      const rows=await db.prepare("SELECT id,document_type,size_bytes,created_at,is_archived FROM customer_kyc_documents WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 200").bind(id).all<{id:number;document_type:string;size_bytes:number;created_at:string;is_archived:number}>();
+      kycDocuments=rows.results||[];
+    }catch(error){console.error("KYC document history unavailable; original client data unchanged",error);}
+  }
   try { const state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>(); if(state){customer.connection_status=state.last_checked_at && Date.now()-Date.parse(String(state.last_checked_at).replace(" ","T")+"Z")<300000?state.connection_status:"unknown";customer.online_since=state.online_since;customer.offline_since=state.offline_since;} } catch(error){ console.error("Optional connection duration lookup unavailable",error); }
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet: Boolean(session && hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage")) };
+  return { kycDocuments, canArchiveKyc, canViewKyc, customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet: Boolean(session && hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage")) };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -70,6 +79,30 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const editorSession=await getStaffSession(env,request);
   if (!editorSession || !(editorSession.role==="admin"||editorSession.role==="super_admin"||hasPermission(editorSession,"customers.update")))
     return { error: "Permission denied: customers.update is required to edit a customer." };
+  if(["archive-kyc-document","restore-kyc-document"].includes(String(form.get("intent")||""))){
+    if(!isSameOrigin(request))return {error:"Invalid request origin."};
+    const actor=await getStaffSession(env,request);
+    if(!actor)return {error:"Authentication required."};
+    if(!(actor.role==="admin"||actor.role==="super_admin"||hasPermission(actor,"customers.kyc.delete")))
+      return {error:"KYC document delete permission required."};
+    const documentId=Number(form.get("kyc_document_id"));
+    if(!Number.isSafeInteger(documentId)||documentId<=0)return {error:"Invalid KYC document."};
+    const row=await db.prepare("SELECT id,is_archived FROM customer_kyc_documents WHERE id=? AND customer_id=?").bind(documentId,id).first<{id:number;is_archived:number}>();
+    if(!row)return {error:"KYC document not found for this customer."};
+    const archive=String(form.get("intent"))==="archive-kyc-document";
+    const desired=archive?1:0;
+    if(row.is_archived===desired)return {error:archive?"KYC document is already archived.":"KYC document is already active."};
+    // Soft delete only: never call R2.delete and never remove the D1 history row.
+    await db.batch([
+      db.prepare("UPDATE customer_kyc_documents SET is_archived=? WHERE id=? AND customer_id=? AND is_archived=?")
+        .bind(desired,documentId,id,row.is_archived),
+      db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+        .bind(actor.staffId,archive?"customer.kyc.document.archived":"customer.kyc.document.restored","customers","customer",String(id),JSON.stringify({document_id:documentId,soft_delete:archive,object_retained:true})),
+      db.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES (?,?,?)")
+        .bind(id,archive?"kyc_document_archived":"kyc_document_restored",JSON.stringify({document_id:documentId,actor_staff_id:actor.staffId,stored_object_retained:true}))
+    ]);
+    return {success:true,kycDocumentId:documentId,archived:archive};
+  }
   const current = await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
   if (!current) throw new Response("Customer not found", { status: 404 });
 
@@ -309,9 +342,10 @@ function SelectField({label,name,value,children}:any) {
 }
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
-  const {customer:c,packages,boxes,zones,subZones,staff,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,zones,subZones,staff,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canToggle,canInternet,kycDocuments,canArchiveKyc}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
+  const kycArchiveFetcher=useFetcher<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
   const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
   const [monthlyBill,setMonthlyBill]=useState(String(c.monthly_bill??0));
@@ -396,5 +430,27 @@ export default function EditCustomerPage() {
       </Section>
       <div style={{display:"flex",justifyContent:"flex-end",gap:9,marginTop:8}}><Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:7}}>Cancel</Link><button type="submit" disabled={kycBusy} style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:7,fontWeight:700,opacity:kycBusy?.6:1}}>{kycBusy?"Processing KYC…":"Save Changes"}</button></div>
     </Form>
+    {(kycDocuments.length>0||canArchiveKyc)&&<section style={{border:"1px solid #cbd5e1",borderRadius:12,padding:16,marginTop:16,display:"grid",gap:12,background:"#fff"}}>
+      <h2 style={{margin:0,fontSize:18}}>KYC Document History</h2>
+      <p style={{margin:0,fontSize:13,color:"#475569"}}>Each saved scan stays in private storage. Admin or staff with customers.kyc.delete may Archive (soft-delete) or Restore a document; the original file and audit history are never erased by this action.</p>
+      {kycArchiveFetcher.data?.error&&<p role="alert" style={{color:"#b91c1c"}}>{kycArchiveFetcher.data.error}</p>}
+      {kycArchiveFetcher.data?.success&&<p role="status" style={{color:"#166534"}}>KYC document status updated. The original photo remains stored.</p>}
+      {kycDocuments.length===0?<p>No scanned KYC documents on record.</p>:kycDocuments.map(doc=>
+        <div key={doc.id} style={{display:"flex",gap:12,flexWrap:"wrap",alignItems:"center",justifyContent:"space-between",padding:"11px 0",borderBottom:"1px solid #e2e8f0"}}>
+          <div style={{display:"grid",gap:3,fontSize:13}}>
+            <strong>{doc.document_type.replaceAll("_"," ")} · {doc.is_archived?"Archived":"Active"}</strong>
+            <small>{doc.created_at} · {Math.round(doc.size_bytes/1024)} KB · Document #{doc.id}</small>
+          </div>
+          <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
+            <a href={`/api/customer-kyc-documents/${doc.id}`} target="_blank" rel="noreferrer" style={{color:"#21465e"}}>View Photo</a>
+            {canArchiveKyc&&<kycArchiveFetcher.Form method="post">
+              <input type="hidden" name="intent" value={doc.is_archived?"restore-kyc-document":"archive-kyc-document"}/>
+              <input type="hidden" name="kyc_document_id" value={doc.id}/>
+              <button type="submit" disabled={kycArchiveFetcher.state!=="idle"} style={{padding:"8px 12px",borderRadius:8,border:"1px solid #cbd5e1",background:"#fff",color:doc.is_archived?"#166534":"#92400e",fontWeight:650,cursor:"pointer"}}>{doc.is_archived?"Restore":"Archive / Delete"}</button>
+            </kycArchiveFetcher.Form>}
+          </div>
+        </div>
+      )}
+    </section>}
   </main>;
 }
