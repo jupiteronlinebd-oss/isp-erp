@@ -886,10 +886,30 @@ async function handleMikrotikInterfaceStatus(request:Request,env:Env,session:{st
 
 async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:number;role:string}):Promise<Response>{
  const db=env.DB;
- if(request.method==="GET"){const isAdmin=networkIsAdmin(session);const rows=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name").bind(isAdmin?1:0,session.staffId).all();return Response.json({success:true,data:rows.results||[]},{headers:{"Cache-Control":"no-store"}});}
+ if(request.method==="GET"){const isAdmin=networkIsAdmin(session);const rows=await db.prepare(
+  "SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name,ir.id AS telemetry_router_id,COALESCE(ic.last_seen_at,ir.last_seen_at) AS telemetry_last_seen_at,CASE WHEN COALESCE(ic.last_seen_at,ir.last_seen_at)>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS telemetry_online "+
+  "FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id "+
+  "LEFT JOIN network_ingest_routers ir ON ir.mikrotik_router_id=r.id AND ir.is_active=1 LEFT JOIN network_ingest_credentials ic ON ic.router_id=ir.id "+
+  "WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name"
+ ).bind(isAdmin?1:0,session.staffId).all();return Response.json({success:true,data:rows.results||[],telemetry_online_window_seconds:120},{headers:{"Cache-Control":"no-store"}});}
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
  const form=await request.formData(),op=String(form.get("op")||"");
  if(op==="delete")return Response.json({success:false,error:"Permanent Router Delete is disabled to preserve customer mappings and network history. Use Remove (Archive) instead."},{status:409});
+ if(op==="edit-metadata"){
+  if(!networkIsAdmin(session))return Response.json({success:false,error:"Only administrators may edit MikroTik router metadata."},{status:403});
+  if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
+  const id=Number(form.get("id")),name=String(form.get("name")||"").trim(),timeout=Number(form.get("timeoutSeconds")||10);
+  if(!Number.isSafeInteger(id)||id<1||!name||name.length>80||!Number.isInteger(timeout)||timeout<5||timeout>30)
+    return Response.json({success:false,error:"Valid Router ID, name (1-80 characters) and timeout (5-30 seconds) are required."},{status:400});
+  const row=await db.prepare("SELECT id,name,timeout_seconds,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(id).first<{id:number;name:string;timeout_seconds:number;branch_id:number|null;pop_id:number|null}>();
+  if(!row)return Response.json({success:false,error:"Router not found."},{status:404});
+  if(!await networkBranchPopAllowed(db,session,row.branch_id,row.pop_id))return Response.json({success:false,error:"Router outside your Branch/POP."},{status:403});
+  if(row.name===name&&row.timeout_seconds===timeout)return Response.json({success:true,unchanged:true,message:"Router information unchanged."},{headers:{"Cache-Control":"no-store"}});
+  await db.prepare("UPDATE erp_mikrotik_routers SET name=?,timeout_seconds=?,updated_at=datetime('now') WHERE id=?").bind(name,timeout,id).run();
+  await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,'mikrotik.router.metadata_edited','network','mikrotik_router',?,?,?)")
+   .bind(session.staffId,String(id),JSON.stringify({name:row.name,timeout_seconds:row.timeout_seconds}),JSON.stringify({name,timeout_seconds:timeout})).run();
+  return Response.json({success:true,message:"Router name and timeout updated; connection, agent credentials and customer mappings unchanged."},{headers:{"Cache-Control":"no-store"}});
+ }
  if(op==="archive"||op==="restore"){
   if(!networkIsAdmin(session))return Response.json({success:false,error:"Only administrators may archive or restore routers."},{status:403});
   if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
