@@ -30,7 +30,7 @@ export async function handlePppoeAgentSetup(request:Request,env:DbEnv,session:St
  if(!hasPermission(session,read?"network.mikrotik.view":"network.mikrotik.manage"))return json({success:false,error:"MikroTik permission required"},403);
  if(read){
   const rows=await db.prepare(
-   "SELECT r.id AS router_id,r.name AS router_name,r.is_active,a.webhook_name,a.rotated_at,a.last_seen_at,CASE WHEN a.token_hash IS NULL THEN 0 ELSE 1 END AS configured,r.id AS telemetry_router_id,r.mikrotik_router_id AS linked_inventory_router_id "+
+   "SELECT r.id AS router_id,r.name AS router_name,r.is_active,a.webhook_name,a.rotated_at,a.last_seen_at,CASE WHEN a.last_seen_at >= datetime('now','-120 seconds') THEN 1 ELSE 0 END AS agent_online,CASE WHEN a.token_hash IS NULL THEN 0 ELSE 1 END AS configured,r.id AS telemetry_router_id,r.mikrotik_router_id AS linked_inventory_router_id "+
    "FROM network_ingest_routers r LEFT JOIN mikrotik_pppoe_agents a ON a.router_id=r.id "+
    "LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id "+
    "WHERE r.is_active=1 AND (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name"
