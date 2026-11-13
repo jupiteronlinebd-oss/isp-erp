@@ -12,6 +12,10 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const id=Number(params.customerId);
  if(!Number.isSafeInteger(id)||id<=0) throw new Response("Customer not found",{status:404});
  const env=context.cloudflare.env as Env & { NID_ENCRYPTION_KEY?: string };
+ // Authenticate and authorize before loading a customer's private profile or history.
+ const staff=await getStaffSession(env as AuthEnv,request);
+ if(!staff)throw new Response("Authentication required",{status:401});
+ if(!hasPermission(staff,"customers.view"))throw new Response("Customer view permission required",{status:403});
  const db=env.DB;
  const url=new URL(request.url);
  const validDate=(value:string|null)=>value&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&!Number.isNaN(Date.parse(value))?value:null;
@@ -34,10 +38,16 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  }
  if(!customer) throw new Response("Customer not found",{status:404});
  try { const state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>(); if(state){customer.connection_status=state.last_checked_at && Date.now()-Date.parse(String(state.last_checked_at).replace(' ','T')+'Z')<300000?state.connection_status:'unknown';customer.online_since=state.online_since;customer.offline_since=state.offline_since;} } catch(error){ console.error('Optional connection duration lookup unavailable',error); }
- const staff=await getStaffSession(env as AuthEnv,request);
- const canViewNid=Boolean(staff&&hasPermission(staff,"customers.nid.view"));
+ // Fail closed for NID exposure, but do not crash the entire client profile
+ // when the optional access-log migration is missing or the audit write fails.
+ let canViewNid=hasPermission(staff,"customers.nid.view");
  if(canViewNid && (customer.nid_number_ciphertext || customer.nid_number)){
-  await db.prepare("INSERT INTO customer_nid_staff_access_logs(customer_id,staff_id,access_type) VALUES(?,?,'staff_view')").bind(id,staff!.staffId).run();
+  try {
+   await db.prepare("INSERT INTO customer_nid_staff_access_logs(customer_id,staff_id,access_type) VALUES(?,?,'staff_view')").bind(id,staff.staffId).run();
+  } catch(error) {
+   canViewNid=false;
+   console.error("Customer NID view audit unavailable; sensitive value masked",error);
+  }
  }
  if(customer.nid_number_ciphertext){
   try {
@@ -73,6 +83,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
 const money=(v:any)=>"৳"+Number(v||0).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
 const safeChanges=(value:any)=>{try{const parsed=JSON.parse(String(value||"{}"));return parsed&&typeof parsed==="object"&&!Array.isArray(parsed)?parsed:{}}catch{return {}};};
+const formatAuditDelta=(value:any)=>{if(value===null||typeof value!=="object"||Array.isArray(value))return String(value??"—");return String(value.from??"—")+" → "+String(value.to??"—");};
 const bytes=(v:any)=>{let n=Number(v||0);if(n<1024)return n+" B";const u=["KB","MB","GB","TB"];let i=0;n/=1024;while(n>=1024&&i<3){n/=1024;i++;}return n.toFixed(2)+" "+u[i];};
 const th:any={padding:10,background:"#24465e",color:"#fff",fontSize:11,textAlign:"left",whiteSpace:"nowrap"};
 const td:any={padding:10,borderBottom:"1px solid #edf1f5",fontSize:12,verticalAlign:"top"};
@@ -159,8 +170,8 @@ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,device
  </>}
  {active==="remarks"&&section("Remarks History",<>{info([["Current Customer Remark",c.special_note||"No remark recorded"]])}<p className="cp-muted">Historical remarks are not stored in a dedicated customer-remarks table yet. This view does not invent historical entries.</p></>)}
  {active==="messages"&&section("Message History",<Table headers={["Date","Channel","Recipient","Status","Invoice","Details"]} rows={messages.map((m:any)=>({id:m.id,cells:[date(m.created_at),m.channel,m.recipient,m.status,m.invoice_number,m.detail]}))} empty="No SMS or email delivery records found."/>) }
-  {active==="changelog"&&section("Customer Change Log",<Table headers={["Date","Action","Details"]} rows={(audit.some((a:any)=>a.action==="customer_created")?audit:[{id:"customer-created-fallback",action:"customer_created",created_at:c.created_at,changes_json:"{}"},...audit]).map((a:any)=>{const details=safeChanges(a.changes_json);const created=a.action==="customer_created";const description=created?`Created by: ${a.created_by_name||("Staff ID "+(details.created_by_staff_id??"—"))} (${details.created_by_role||"staff"})`:Object.entries(details).filter(([k])=>!["created_by_staff_id","created_by_role"].includes(k)).map(([k,v]:any)=>`${k}: ${v.from??"—"} → ${v.to??"—"}`).join("; ");return {id:a.id,cells:[date(a.created_at),created?"Customer Created":a.action,description||"—"]};})} empty="No customer creation or change records found."/>) }
- {active==="statuslog"&&section("Customer Enable/Disable Log",<Table headers={["Date","Status Change"]} rows={audit.filter((a:any)=>{const changes=safeChanges(a.changes_json);return Object.keys(changes).some(k=>["status","billing_status"].includes(k));}).map((a:any)=>({id:a.id,cells:[date(a.created_at),Object.entries(safeChanges(a.changes_json)).filter(([k])=>["status","billing_status"].includes(k)).map(([k,v]:any)=>`${k}: ${v.from??"—"} → ${v.to??"—"}`).join("; ")]}))} empty="No customer enable/disable changes recorded."/>) }
+  {active==="changelog"&&section("Customer Change Log",<Table headers={["Date","Action","Details"]} rows={(audit.some((a:any)=>a.action==="customer_created")?audit:[{id:"customer-created-fallback",action:"customer_created",created_at:c.created_at,changes_json:"{}"},...audit]).map((a:any)=>{const details=safeChanges(a.changes_json);const created=a.action==="customer_created";const description=created?`Created by: ${a.created_by_name||("Staff ID "+(details.created_by_staff_id??"—"))} (${details.created_by_role||"staff"})`:Object.entries(details).filter(([k])=>!["created_by_staff_id","created_by_role"].includes(k)).map(([k,v]:any)=>`${k}: ${formatAuditDelta(v)}`).join("; ");return {id:a.id,cells:[date(a.created_at),created?"Customer Created":a.action,description||"—"]};})} empty="No customer creation or change records found."/>) }
+ {active==="statuslog"&&section("Customer Enable/Disable Log",<Table headers={["Date","Status Change"]} rows={audit.filter((a:any)=>{const changes=safeChanges(a.changes_json);return Object.keys(changes).some(k=>["status","billing_status"].includes(k));}).map((a:any)=>({id:a.id,cells:[date(a.created_at),Object.entries(safeChanges(a.changes_json)).filter(([k])=>["status","billing_status"].includes(k)).map(([k,v]:any)=>`${k}: ${formatAuditDelta(v)}`).join("; ")]}))} empty="No customer enable/disable changes recorded."/>) }
  {active==="sales"&&section("Product & Service Sales Invoices",<p className="cp-muted">A separate product/service sales invoice source is not yet available in the database. Billing invoices are shown in the Generated & Updated Bill/Invoices tab and are not duplicated here.</p>)}
  </div></section></div></main>;
 }
