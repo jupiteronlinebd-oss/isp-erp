@@ -294,6 +294,12 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
     if(existing)return Response.json({success:true,already_registered:true,router:existing},{headers:{"Cache-Control":"no-store"}});
   }
   if(!name)return Response.json({success:false,error:"Router name or an existing MikroTik inventory router is required."},{status:400});
+  // Preserve existing HTTPS registrations and working telemetry tokens; do not create
+  // ambiguous duplicate active routers when the same display name is submitted.
+  const duplicate=await env.DB.prepare(
+    "SELECT id,name FROM network_ingest_routers WHERE lower(trim(name))=lower(?) AND is_active=1 LIMIT 1"
+  ).bind(name).first<{id:number;name:string}>();
+  if(duplicate)return Response.json({success:false,error:"An active HTTPS router with this name already exists. Select its saved registration rather than creating a duplicate.",existing_router_id:duplicate.id},{status:409,headers:{"Cache-Control":"no-store"}});
   const result=await env.DB.prepare("INSERT INTO network_ingest_routers (name,mikrotik_router_id,created_by) VALUES (?,?,?)").bind(name,mikrotikRouterId,session.staffId).run();
   return Response.json({success:true,router:{id:result.meta.last_row_id,name,is_active:1,last_seen_at:null,mikrotik_router_id:mikrotikRouterId}},{headers:{"Cache-Control":"no-store"}});
 }
