@@ -3,7 +3,7 @@ import {buildPppoeAgentTerminalInstaller,PPPOE_AGENT_SCHEDULER_HOOK} from "../li
 
 type Router={id:number;name:string;is_active:number};
 type Agent={router_id:number;router_name:string;is_active:number;webhook_name:string|null;rotated_at:string|null;last_seen_at:string|null;configured:number;telemetry_router_id:number|null};
-type SetupResult={success?:boolean;agents?:Agent[];unlinked_telemetry?:{id:number;name:string}[];can_link?:boolean;error?:string};
+type SetupResult={success?:boolean;agents?:Agent[];telemetry_routers?:{id:number;name:string;mikrotik_router_id:number|null;last_seen_at:string|null}[];unlinked_telemetry?:{id:number;name:string}[];can_link?:boolean;error?:string};
 const shell:React.CSSProperties={padding:18,border:"1px solid #dbe5ef",borderRadius:12,background:"#fff"};
 const input:React.CSSProperties={width:"100%",padding:"10px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#fff",minWidth:0};
 const action:React.CSSProperties={padding:"10px 13px",borderRadius:8,border:"1px solid #b6c7d8",fontWeight:700,background:"#f6fafc",cursor:"pointer"};
@@ -70,6 +70,13 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
    </div>
    {!payload&&!error?<p style={{fontSize:12,color:"#64748b"}}>Checking saved router and agent settings...</p>:null}
    {payload&&!payload.agents?.length?<p style={{fontSize:13,color:"#9a3412"}}>No saved MikroTik inventory router found. Use Test &amp; Save Router above; do not register a duplicate if one was already saved.</p>:null}
+   {payload?.telemetry_routers?.length?<div style={{marginTop:10,padding:11,border:"1px solid #cbd5e1",borderRadius:8,background:"#f8fafc"}}>
+     <strong style={{fontSize:13}}>Existing HTTPS / CGNAT Router Registrations</strong>
+     <p style={{fontSize:12,margin:"5px 0 8px",color:"#475569"}}>These are previously registered telemetry routers. They are not the same as the public API-SSL inventory; no duplicate router is created here.</p>
+     <div style={{display:"grid",gap:7}}>{payload.telemetry_routers.map(t=><div key={t.id} style={{display:"flex",gap:10,flexWrap:"wrap",fontSize:12,borderTop:"1px solid #e2e8f0",paddingTop:7}}>
+       <strong>{t.name} (#{t.id})</strong><span>Inventory: {t.mikrotik_router_id?"Linked #"+t.mikrotik_router_id:"Not linked"}</span><span>Last received: {t.last_seen_at||"Never"}</span>
+     </div>)}</div>
+   </div>:null}
    {agent?<div style={{marginTop:14,display:"grid",gap:10}}>
     <div style={{display:"flex",flexWrap:"wrap",gap:12,fontSize:12,color:"#425466"}}>
       <span><b>Agent key:</b> {agent.configured?"Configured (hidden)":"Not created"}</span>
