@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Read-only schema and source regression checks for non-destructive KYC/storage changes."""
+from pathlib import Path
+import sqlite3
+ROOT=Path(__file__).resolve().parents[1]
+def read(p): return (ROOT / p).read_text(encoding="utf-8")
+migration=read("migrations/0122_customer_kyc_documents.sql")
+history=read("migrations/0123_customer_document_history.sql")
+assert "DROP " not in (migration+history).upper()
+assert "DELETE FROM" not in (migration+history).upper()
+db=sqlite3.connect(":memory:")
+db.executescript("""PRAGMA foreign_keys=ON;
+CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT NOT NULL);
+CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT NOT NULL);
+INSERT INTO customers(id,name) VALUES(1,'Original client');
+INSERT INTO staff(id,name) VALUES(1,'Original staff');""")
+before=db.execute("SELECT * FROM customers").fetchall()
+db.executescript(migration)
+db.executescript(history)
+db.executescript(migration)
+db.executescript(history)
+db.execute("INSERT INTO customer_kyc_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(1,'nid_smart','customers/kyc/example.webp','image/webp',99221,'v1.redacted',1)")
+db.execute("INSERT INTO customer_document_history(customer_id,document_kind,object_key,replaced_by_staff_id) VALUES(1,'nid','customers/old-photo',1)")
+assert db.execute("SELECT * FROM customers").fetchall()==before
+assert db.execute("SELECT count(*) FROM customer_kyc_documents").fetchone()[0]==1
+assert db.execute("SELECT count(*) FROM customer_document_history").fetchone()[0]==1
+worker=read("workers/app.ts")
+assert "await runStorageGovernanceReadOnly(env.DB)" in worker
+assert "runAutoCleanup(" not in worker
+assert "runFiveYearRetentionCleanup(" not in worker
+edit=read("app/routes/customers.$customerId.edit.tsx")
+assert "customer_document_history" in edit
+assert "bucket.delete(String(key))" not in edit
+new=read("app/routes/customers.new.tsx")
+assert "CustomerKycOcr" in new
+assert "102400" in new
+assert "encryptNid" in new
+component=read("app/components/CustomerKycOcr.tsx")
+for type_ in ("nid_smart","nid_old","birth_certificate","passport","driving_license"):
+    assert type_ in component
+assert 'createWorker("eng+ben"' in component
+assert "compressWebP" in component
+assert 'import("tesseract.js")' in component
+copy=read("scripts/copy-ocr-assets.mjs")
+assert "worker.min.js" in copy and "ben" in copy and "eng" in copy
+assert "https://" not in copy
+assert "DELETE FROM" not in read("app/lib/storage-governance.server.ts")
+print("PASS: KYC additive migration, preserved old R2 document history, no automatic old-data deletion, local OCR assets.")
