@@ -44,3 +44,43 @@ assert "network_ingest_credentials" not in migration
 assert "REFERENCES network_ingest_routers(id)" in migration
 assert "DROP TABLE" not in migration.upper()
 print("PPPoE Agent migration isolation, FK, token-hash length and preservation PASS")
+
+
+# Review-time invariants for the actual server, installer, UI and routing source.
+agent = (ROOT / "app" / "lib" / "pppoe-agent.server.ts").read_text()
+installer = (ROOT / "app" / "lib" / "mikrotik-pppoe-agent-template.ts").read_text()
+panel = (ROOT / "app" / "components" / "MikrotikPppoeAgentSetup.tsx").read_text()
+worker = (ROOT / "workers" / "app.ts").read_text()
+for marker in (
+    'JOIN network_ingest_routers ir ON ir.id=a.router_id AND ir.is_active=1',
+    'SELECT ir.id,ir.is_active,ir.mikrotik_router_id',
+    'const token=newKey(),tokenHash=await hash(token)',
+    'await hash(match[1])',
+    'if(!row||!safeEqual(',
+    'if(!isSameOrigin(request))',
+    'mapping_required:true,read_only:true',
+    'if(row.linked_inventory_router_id==null)',
+    'pullConnectionCommands(env.DB,Number(row.telemetry_router_id))',
+    'acknowledgeConnectionCommand(env.DB,Number(row.telemetry_router_id),body)',
+    '"network.mikrotik.manage"',
+):
+    assert marker in agent, f"Missing agent authorization/mapping guard: {marker}"
+assert 'UPDATE network_ingest_credentials' not in agent
+assert 'INSERT INTO network_ingest_credentials' not in agent
+for marker in (
+    'name="JOS-ERP"', 'const agentScriptName = "jupiterbd-erp-pppoe-agent"',
+    'Existing JOS-ERP / JupiterBD PPPoE agent detected: NOT overwritten',
+    'check-certificate=yes',
+):
+    assert marker in installer, f"Missing installer safety check: {marker}"
+assert '/system scheduler add' not in installer, "Agent installer must not add a scheduler"
+assert '/system script set' not in installer, "Agent installer must not overwrite script"
+assert 'PPPOE_AGENT_SCHEDULER_HOOK' in panel
+assert 'Generate Agent Key' in panel and 'Rotate Agent Key' in panel
+assert 'Copy Terminal Installer' in panel
+assert 'existing_ingest_router_id:agent.router_id' in panel
+assert 'mikrotik_router_id:Number(inventoryId)' in panel
+assert '/api/mikrotik/pppoe-agents' in worker
+assert 'handlePppoeAgentWebhook(request,env' in worker
+assert 'handlePppoeAgentSetup(request,env' in worker
+print("PPPoE Agent code guards: hashed separate key, CGNAT identity, mapping, TLS, no script overwrite or scheduler PASS")
