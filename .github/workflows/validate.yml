@@ -27,5 +27,8 @@ jobs:
       - name: Verify additive PPPoE agent migration and data preservation
         run: python3 scripts/test-mikrotik-pppoe-agent-migration.py
 
+      - name: Test permanent-delete D1 guards on isolated SQLite data
+        run: python3 scripts/test-admin-permanent-delete-migration.py
+
       - name: Build application
         run: npm run build
