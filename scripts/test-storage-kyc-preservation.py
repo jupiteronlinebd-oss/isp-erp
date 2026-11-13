@@ -7,6 +7,9 @@ def read(p): return (ROOT / p).read_text(encoding="utf-8")
 migration=read("migrations/0122_customer_kyc_documents.sql")
 history=read("migrations/0123_customer_document_history.sql")
 retention=read("migrations/0124_kyc_document_retention_guards.sql")
+archive_permission=read("migrations/0125_customer_kyc_archive_permission.sql")
+assert "customers.kyc.delete" in archive_permission
+assert "INSERT OR IGNORE INTO permissions" in archive_permission
 assert "DROP " not in (migration+history+retention).upper()
 assert "DELETE FROM" not in (migration+history+retention).upper()
 db=sqlite3.connect(":memory:")
