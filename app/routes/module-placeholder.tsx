@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLoaderData, useParams } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
-type RouterRow = { id: number; name: string; host: string; port: number; username: string; protocol_version: string; timeout_seconds: number; routeros_version: string | null; board_name: string | null; last_test_at: string | null; last_test_status: string; last_test_message: string | null; telemetry_router_id:number|null; telemetry_last_seen_at:string|null; telemetry_online:number; is_active: number; branch_id:number|null; pop_id:number|null; branch_name?:string|null; pop_name?:string|null };
+type RouterRow = { id: number; name: string; host: string; port: number; username: string; protocol_version: string; timeout_seconds: number; routeros_version: string | null; board_name: string | null; last_test_at: string | null; last_test_status: string; last_test_message: string | null; telemetry_router_id:number|null; telemetry_last_seen_at:string|null; telemetry_online:number; ui_hidden?:number; is_active: number; branch_id:number|null; pop_id:number|null; branch_name?:string|null; pop_name?:string|null };
 type DeviceScope={branches:{id:number;name:string;branch_code:string}[];pops:{id:number;name:string;branch_id:number}[]};
 type InventoryDevice={id:number;device_type:string;name:string;vendor:string|null;model:string|null;management_host:string|null;management_port:number|null;serial_number:string|null;branch_name:string|null;pop_name:string|null;status:string;branch_id:number|null;pop_id:number|null;notes?:string|null};
 
@@ -72,7 +72,7 @@ const modules:Record<string,{title:string;description:string;status:string}>={
 function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: { routers: RouterRow[]; routerLoadError: boolean; branches:any[]; pops:any[]; canManage:boolean }) {
   const { t } = useUiLanguage();
   const [savedRouters, setSavedRouters] = useState(routers);
-  const [routerView,setRouterView]=useState<"active"|"archived">("active");
+  const [routerView,setRouterView]=useState<"active"|"archived"|"hidden">("active");
   const [editRouterId,setEditRouterId]=useState<number|null>(null);
   const [editName,setEditName]=useState("");
   const [editTimeout,setEditTimeout]=useState("10");
@@ -145,6 +145,21 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
       setPending(false);
     }
   };
+
+  const changeRouterVisibility=async(event:React.FormEvent<HTMLFormElement>)=>{
+    event.preventDefault();
+    if(!canManage||pending)return;
+    const data=new FormData(event.currentTarget);
+    setPending(true);setResult(undefined);
+    try{
+      const response=await fetch("/api/mikrotik/routers",{method:"POST",body:data,credentials:"same-origin",headers:{Accept:"application/json"}});
+      const payload=await response.json().catch(()=>({})) as {success?:boolean;message?:string;error?:string};
+      if(!response.ok||!payload.success)throw new Error(payload.error||"Router visibility update failed.");
+      await reloadRouters();setResult({success:true,message:payload.message||"Router visibility updated."});
+    }catch(e){setResult({error:e instanceof Error?e.message:"Router visibility update failed."});}
+    finally{setPending(false);}
+  };
+  const inCurrentTab=(r:RouterRow)=>routerView==="archived"?r.is_active!==1:routerView==="hidden"?(r.is_active===1&&r.ui_hidden===1):(r.is_active===1&&r.ui_hidden!==1);
   const input: React.CSSProperties = { width:"100%",height:42,border:"1px solid #d8e0e8",borderRadius:8,padding:"0 11px",fontSize:14 };
   const label: React.CSSProperties = { display:"grid",gap:6,fontSize:13,fontWeight:600,color:"#34465a" };
   const button: React.CSSProperties = { border:0,borderRadius:8,padding:"11px 16px",background:"#1e415c",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer" };
@@ -177,12 +192,13 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20}}>
       <h2 style={{fontSize:18,margin:"0 0 6px",color:"#18364d"}}>{t("Saved Routers")}</h2>
       <div role="group" aria-label="Router registration status" style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"}}>
-        <button type="button" onClick={()=>setRouterView("active")} style={{...button,padding:"7px 12px",background:routerView==="active"?"#1e415c":"#e5e7eb",color:routerView==="active"?"#fff":"#334155"}}>Active Routers ({savedRouters.filter(r=>r.is_active===1).length})</button>
+        <button type="button" onClick={()=>setRouterView("active")} style={{...button,padding:"7px 12px",background:routerView==="active"?"#1e415c":"#e5e7eb",color:routerView==="active"?"#fff":"#334155"}}>Active Routers ({savedRouters.filter(r=>r.is_active===1&&r.ui_hidden!==1).length})</button>
         <button type="button" onClick={()=>setRouterView("archived")} style={{...button,padding:"7px 12px",background:routerView==="archived"?"#1e415c":"#e5e7eb",color:routerView==="archived"?"#fff":"#334155"}}>Archived Routers ({savedRouters.filter(r=>r.is_active!==1).length})</button>
+        <button type="button" onClick={()=>setRouterView("hidden")} style={{...button,padding:"7px 12px",background:routerView==="hidden"?"#1e415c":"#e5e7eb",color:routerView==="hidden"?"#fff":"#334155"}}>Hidden (Still Active) ({savedRouters.filter(r=>r.is_active===1&&r.ui_hidden===1).length})</button>
       </div>
       <p style={{fontSize:13,color:"#64748b",margin:"0 0 12px"}}>RouterOS API-SSL must be reachable from ERP through a public address with a trusted TLS certificate. Private LAN addresses are blocked.</p>
       {routerLoadError && <div role="alert" style={{padding:12,marginBottom:12,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,color:"#9a3412",fontSize:13}}>Saved router details could not be loaded. The setup form is still available; refresh this page and retry if saving reports an error.</div>}
-      {savedRouters.filter(r=>routerView==="active"?r.is_active===1:r.is_active!==1).length===0?<div style={{padding:16,background:"#f6f8fc",borderRadius:8,color:"#64748b",fontSize:14}}>{routerView==="archived"?"No archived routers.":"No active API-SSL routers registered."}</div>:<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Server","API endpoint","RouterOS","Live HTTPS Status","Last API Test","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{x}</th>)}</tr></thead><tbody>{savedRouters.filter(r=>routerView==="active"?r.is_active===1:r.is_active!==1).map(router=><tr key={router.id}>
+      {savedRouters.filter(inCurrentTab).length===0?<div style={{padding:16,background:"#f6f8fc",borderRadius:8,color:"#64748b",fontSize:14}}>{routerView==="archived"?"No archived routers.":routerView==="hidden"?"No routers hidden from the API-SSL list.":"No visible active API-SSL routers registered."}</div>:<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Server","API endpoint","RouterOS","Live HTTPS Status","Last API Test","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{x}</th>)}</tr></thead><tbody>{savedRouters.filter(inCurrentTab).map(router=><tr key={router.id}>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><strong>{router.name}</strong><div style={{fontSize:11,color:"#6b7786"}}>User: {router.username} · {router.branch_name||"Main / Unassigned"}{router.pop_name?" · "+router.pop_name:""}</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.host}:{router.port}<div style={{fontSize:11,color:"#6b7786"}}>API {router.protocol_version} · timeout {router.timeout_seconds}s</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.routeros_version||"—"}<div style={{fontSize:11,color:"#6b7786"}}>{router.board_name||""}</div></td>
@@ -190,7 +206,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
         <td style={{padding:10,borderBottom:"1px solid #e9edf1",color:router.last_test_status==="connected"?"#087443":"#9a6700"}}>{router.last_test_status==="connected"?"Last test passed":router.last_test_status||"Not tested"}<div style={{fontSize:11,color:"#6b7786"}}>{formatBdTimestamp(router.last_test_at)}</div><div style={{fontSize:11,color:"#64748b"}}>Historical API test — not live status</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{canManage?<div style={{display:"flex",flexWrap:"wrap",gap:6}}>
           <button type="button" disabled={pending} onClick={()=>{setEditRouterId(router.id);setEditName(router.name);setEditTimeout(String(router.timeout_seconds));}} style={{...button,padding:"7px 10px",background:"#226a97"}}>Edit</button>
-          <form method="post" action="/api/mikrotik/routers" onSubmit={changeRouterArchive}><input type="hidden" name="op" value={router.is_active?"archive":"restore"}/><input type="hidden" name="id" value={router.id}/><button title={router.is_active?"Reversible archive only; active linked routers are protected":"Restore the archived router"} type="submit" style={{...button,background:router.is_active?"#b42318":"#087443",padding:"7px 10px"}} disabled={pending}>{router.is_active?"Remove (Archive)":"Restore"}</button></form></div>:<span style={{color:"#64748b"}}>View only</span>}</td>
+          <form method="post" action="/api/mikrotik/routers" onSubmit={changeRouterArchive}><input type="hidden" name="op" value={router.is_active?"archive":"restore"}/><input type="hidden" name="id" value={router.id}/><button title={router.is_active?"Reversible archive only; active linked routers are protected":"Restore the archived router"} type="submit" style={{...button,background:router.is_active?"#b42318":"#087443",padding:"7px 10px"}} disabled={pending}>{router.is_active?"Remove (Archive)":"Restore"}</button></form>{router.is_active===1?<form onSubmit={changeRouterVisibility}><input type="hidden" name="op" value={router.ui_hidden===1?"show-list":"hide-list"}/><input type="hidden" name="id" value={router.id}/><button type="submit" title="UI-only visibility: keeps router active for HTTPS Telemetry, PPPoE and customers" disabled={pending} style={{...button,padding:"7px 10px",background:router.ui_hidden===1?"#087443":"#475569"}}>{router.ui_hidden===1?"Show Again":"Hide from API-SSL List"}</button></form>:null}</div>:<span style={{color:"#64748b"}}>View only</span>}</td>
       </tr>)}</tbody></table></div>}
       {canManage&&editRouterId!==null?<form onSubmit={saveMetadata} style={{display:"grid",gap:10,marginTop:15,border:"1px solid #cbd5e1",background:"#f8fafc",padding:14,borderRadius:10,gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",alignItems:"end"}}>
         <input type="hidden" name="op" value="edit-metadata"/><input type="hidden" name="id" value={editRouterId}/>
