@@ -27,17 +27,12 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   ]);
   if (!customer) throw new Response("Customer not found", { status: 404 });
   const session = await getStaffSession(context.cloudflare.env as AuthEnv, request);
-  let existingPppoeSecret = "";
-  if (session && customer.pppoe_secret_ciphertext) {
-    try {
-      existingPppoeSecret = await decryptPppoeSecret(customer.pppoe_secret_ciphertext, (context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string }).PPPOE_ENCRYPTION_KEY);
-      await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
-        .bind(session.staffId, "customer.secret.view", "customers", "customer", String(id), JSON.stringify({ access: "edit_form_load", role: session.role })).run();
-    } catch { existingPppoeSecret = ""; }
-  }
+  // Never decrypt a PPPoE secret just to render the edit page.
+  // Only a separately authorised, audited reveal action may return plaintext.
+  const canRevealPppoeSecret = Boolean(session && (session.role === "admin" || session.role === "super_admin"));
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
   try { const state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>(); if(state){customer.connection_status=state.last_checked_at && Date.now()-Date.parse(String(state.last_checked_at).replace(" ","T")+"Z")<300000?state.connection_status:"unknown";customer.online_since=state.online_since;customer.offline_since=state.offline_since;} } catch(error){ console.error("Optional connection duration lookup unavailable",error); }
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet: Boolean(session && hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage")) };
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", canRevealPppoeSecret, hasPppoeSecret: Boolean(customer.pppoe_secret_ciphertext), canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet: Boolean(session && hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage")) };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -51,6 +46,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     if (!isSameOrigin(request)) return { error: "Invalid request origin." };
     const session = await getStaffSession(env, request);
     if (!session) return { error: "Please sign in to view this customer secret." };
+    if (session.role !== "admin" && session.role !== "super_admin") return { error: "Only an authorised administrator may reveal a PPPoE secret." };
     const row = await db.prepare("SELECT pppoe_secret_ciphertext FROM customers WHERE id=?").bind(id).first<{pppoe_secret_ciphertext:string|null}>();
     if (!row) throw new Response("Customer not found", { status: 404 });
     if (!row.pppoe_secret_ciphertext) return { error: "No PPPoE Secret is saved for this customer." };
@@ -266,11 +262,12 @@ function SelectField({label,name,value,children}:any) {
 }
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
-  const {customer:c,packages,boxes,zones,subZones,staff,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,zones,subZones,staff,selectedZoneId,selectedSubZoneId,canRevealPppoeSecret,hasPppoeSecret,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
   const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
+  const [boxId,setBoxId]=useState(String(c.box_id??""));
   const [monthlyBill,setMonthlyBill]=useState(String(c.monthly_bill??0));
   const filteredSubZones=(subZones as any[]).filter((x:any)=>String(x.parent_id)===zoneId);
   const filteredBoxes=(boxes as any[]).filter((x:any)=>String(x.sub_zone_id)===subZoneId);
@@ -317,9 +314,9 @@ export default function EditCustomerPage() {
       <Section title="Network & Product Information">
         <Input label="Server" name="server_name" value={c.server_name}/>
         <SelectField label="Protocol Type" name="protocol_type" value={String(c.protocol_type||"").toLowerCase()}><option value="">Select Protocol</option>{c.protocol_type && !["pppoe","ipoe","static-ip","hotspot","dhcp"].includes(String(c.protocol_type).toLowerCase()) && <option value={String(c.protocol_type).toLowerCase()}>{c.protocol_type} (current)</option>}<option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></SelectField>
-        <label style={field}>{t("Zone")}<select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={control}><option value="">Select Zone</option>{(zones as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-        <label style={field}>{t("Sub Zone")}<select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} style={control}><option value="">Select Sub Zone</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-        <label style={field}>Box<select name="box_id" defaultValue={c.box_id??""} style={control}><option value="">{t("Unassigned")}</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
+        <label style={field}>{t("Zone")}<select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");setBoxId("");}} style={control}><option value="">Select Zone</option>{(zones as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+        <label style={field}>{t("Sub Zone")}<select value={subZoneId} onChange={e=>{setSubZoneId(e.target.value);setBoxId("");}} style={control}><option value="">Select Sub Zone</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+        <label style={field}>Box<select name="box_id" value={boxId} onChange={e=>setBoxId(e.target.value)} style={control}><option value="">{t("Unassigned")}</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
         <SelectField label="Connection Type" name="connection_type" value={c.connection_type}><option value="">Select</option>{c.connection_type && !["Optical Fiber","Fiber","UTP","Wireless","Ethernet","Other"].includes(String(c.connection_type)) && <option value={c.connection_type}>{c.connection_type} (current)</option>}<option>Optical Fiber</option><option>Fiber</option><option>UTP</option><option>Wireless</option><option>Ethernet</option><option>Other</option></SelectField>
         <Input label="Cable Requirement (Meter)" name="cable_requirement_m" value={c.cable_requirement_m} type="number"/>
         <Input label="MikroTik / RADIUS Profile" name="mikrotik_profile" value={c.mikrotik_profile} placeholder="Router profile name"/>
@@ -334,7 +331,7 @@ export default function EditCustomerPage() {
       <Section title="Service Information" columns={5}>
         <Input label="Customer Code *" name="client_code" value={c.client_code} required/>
         <Input label="Username / IP *" name="username" value={c.username} required/>
-        <label style={field}>PPPoE Password *<input name="pppoe_secret" type="text" required={!existingPppoeSecret} autoComplete="off" maxLength={256} defaultValue={existingPppoeSecret} placeholder="PPPoE password" style={control}/></label>
+        <div style={field}><label htmlFor="customer-pppoe-secret">PPPoE Password (optional replacement)</label><input id="customer-pppoe-secret" name="pppoe_secret" type="password" autoComplete="new-password" maxLength={256} placeholder={hasPppoeSecret?"Leave blank to keep existing password":"Set a password if needed"} style={control}/><small>Leave blank to retain the existing encrypted value. Viewing the saved password requires a separate audited action.</small>{canRevealPppoeSecret&&hasPppoeSecret?<secretFetcher.Form method="post"><input type="hidden" name="intent" value="reveal-secret"/><button type="submit" disabled={secretFetcher.state!=="idle"} style={{...control,width:"auto",cursor:"pointer"}}>Reveal saved password (audited)</button></secretFetcher.Form>:null}{secretFetcher.data&&"revealedSecret" in secretFetcher.data&&secretFetcher.data.revealedSecret?<code style={{overflowWrap:"anywhere"}}>{secretFetcher.data.revealedSecret}</code>:null}{secretFetcher.data&&"error" in secretFetcher.data&&secretFetcher.data.error?<small role="alert">{secretFetcher.data.error}</small>:null}</div>
         <label style={field}>Package *<select name="package_id" defaultValue={c.package_id??""} required style={control} onChange={(event)=>{const selected=(packages as any[]).find((p:any)=>String(p.id)===event.target.value);if(selected)setMonthlyBill(String(selected.price??0));}}><option value="">No package</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></label>
         <label style={field}>Monthly Bill (৳)<input name="monthly_bill" type="number" min="0" max="10000000" step="0.01" value={monthlyBill} onChange={(event)=>setMonthlyBill(event.target.value)} style={control}/></label>
         <SelectField label="Profile *" name="client_profile" value={c.client_profile} required><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></SelectField>
