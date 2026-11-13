@@ -40,6 +40,22 @@ for type_ in ("nid_smart","nid_old","birth_certificate","passport","driving_lice
     assert type_ in component
 assert 'createWorker("eng+ben"' in component
 assert "compressWebP" in component
+# Camera capture and gallery/files must have independent click targets.
+assert 'ref={cameraRef}' in component and 'capture="environment"' in component
+assert 'ref={uploadRef}' in component
+assert 'Upload from Gallery / Files' in component and 'Take Photo' in component
+assert component.count('name="kyc_document_image"') == 1
+# Both pickers feed the same OCR/compression pipeline and one named form upload.
+assert 'onChange={e=>void changeFile(e)}' in component
+assert 'ref.current.files=transfer.files' in component
+# Document NID/Passport/Birth Certificate/License generic address belongs in permanent_address.
+parser=read("app/lib/kyc-ocr.client.ts")
+assert "permanent_address?:string" in parser
+assert "if(permanentAddress)out.permanent_address=permanentAddress;" in parser
+assert "if(presentAddress)out.present_address=presentAddress;" in parser
+assert '(?:address|ঠিকানা)' in parser
+assert 'name="permanent_address"' in new
+assert 'name="present_address"' in new
 assert 'import("tesseract.js")' in component
 copy=read("scripts/copy-ocr-assets.mjs")
 assert "worker.min.js" in copy and "ben" in copy and "eng" in copy
