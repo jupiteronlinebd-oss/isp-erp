@@ -122,3 +122,53 @@ assert 'mikrotik.https_router.archived' in worker and 'mikrotik.https_router.res
 assert 'mikrotik.router.archived' in worker and 'mikrotik.router.restored' in worker
 assert 'r.is_active' in agent and 'ORDER BY r.is_active DESC,r.name' in agent
 print("PASS: API-SSL and HTTPS router reversible Remove/Restore, connected-router guards, no destructive delete or token rotation")
+
+
+# UI-only hidden router list migration and live status/edit regression checks.
+visibility_sql=(ROOT / "migrations" / "0121_mikrotik_router_list_visibility.sql").read_text()
+before_routers=db.execute("SELECT * FROM erp_mikrotik_routers ORDER BY id").fetchall()
+before_credentials=db.execute("SELECT * FROM network_ingest_credentials ORDER BY router_id").fetchall()
+db.executescript(visibility_sql)
+db.executescript(visibility_sql)
+db.execute("INSERT INTO erp_mikrotik_router_visibility(router_id,is_hidden,updated_by_staff_id) VALUES(7,1,1)")
+assert db.execute("SELECT is_hidden FROM erp_mikrotik_router_visibility WHERE router_id=7").fetchone()==(1,)
+assert db.execute("SELECT * FROM erp_mikrotik_routers ORDER BY id").fetchall()==before_routers
+assert db.execute("SELECT * FROM network_ingest_credentials ORDER BY router_id").fetchall()==before_credentials
+assert "UPDATE erp_mikrotik_routers" not in visibility_sql
+assert "DROP TABLE" not in visibility_sql.upper()
+
+# Server-side registration status must use fresh HTTPS heartbeat, not the stale API test.
+handler=worker.split("async function handleMikrotikRouters(",1)[1].split("async function handleNetworkDevices(",1)[0]
+assert "telemetry_online_window_seconds:120" in handler
+assert "telemetry_last_seen_at" in handler
+assert "ir.mikrotik_router_id=r.id AND ir.is_active=1" in handler
+assert "datetime('now','-120 seconds')" in handler
+assert 'if(op==="edit-metadata")' in handler
+assert 'if(op==="hide-list"||op==="show-list")' in handler
+assert "erp_mikrotik_router_visibility" in handler
+assert "mikrotik.router.metadata_edited" in handler
+assert "mikrotik.router.hidden_from_list" in handler
+assert 'UPDATE erp_mikrotik_routers SET is_active=?' in handler  # Used for actual archive only.
+assert "Connected Router is protected" in handler
+assert "DELETE FROM erp_mikrotik_routers" not in handler
+assert 'Hidden (Still Active)' in page
+assert 'Archived Routers (' in page and 'Active Routers (' in page
+assert 'Live HTTPS Status' in page and 'Last API Test' in page
+assert 'Last test passed' in page and 'Historical API test — not live status' in page
+assert 'Last HTTPS:' in page and 'Heartbeat-based' in page
+assert 'onSubmit={saveMetadata}' in page
+assert 'Hide from API-SSL List' in page and 'Show Again' in page
+assert 'useEffect' in page and '30000' in page
+assert 'CASE WHEN COALESCE(c.last_seen_at,r.last_seen_at)' in agent
+assert 'telemetry_online' in panel and 'Last HTTPS:' in panel
+assert 'onSubmit={renameHttpsRouter}' in panel and 'Archived (' in panel
+
+# HTTPS archive was accidentally placed in the credential issuance endpoint earlier;
+# only the routers endpoint may archive/rename registrations.
+credentials_section=worker.split("async function handleNetworkIngestCredentials(",1)[1].split("async function handleNetworkIngestRouters(",1)[0]
+ingest_router_section=worker.split("async function handleNetworkIngestRouters(",1)[1].split("async function handleNetworkIngestStatus(",1)[0]
+assert 'mikrotik.https_router.archived' not in credentials_section
+assert 'mikrotik.https_router.archived' in ingest_router_section
+assert 'mikrotik.https_router.renamed' in ingest_router_section
+assert 'UPDATE network_ingest_credentials' not in ingest_router_section
+print("PASS: Router live HTTPS freshness, archived/hidden/edit tabs, reversible operations and no token/billing changes")
