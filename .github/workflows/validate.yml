@@ -27,5 +27,8 @@ jobs:
       - name: Verify additive PPPoE agent migration and data preservation
         run: python3 scripts/test-mikrotik-pppoe-agent-migration.py
 
+      - name: Verify customer profile availability and private NID audit fallback
+        run: node scripts/test-customer-profile-availability.mjs
+
       - name: Build application
         run: npm run build
