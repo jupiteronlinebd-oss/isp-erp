@@ -98,16 +98,17 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
       setPending(false);
     }
   };
-  const removeRouter = async (event: React.FormEvent<HTMLFormElement>) => {
+  const changeRouterArchive = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!window.confirm("Remove this router from ERP? Router settings on the device will not be changed.")) return;
+    const op=String(new FormData(event.currentTarget).get("op")||"");
+    if(op==="archive"&&!window.confirm("Remove (Archive) this UNUSED API-SSL router? Connected routers are protected; existing data and mappings will be kept and the router can be restored."))return;
     setPending(true);
     setResult(undefined);
     try {
       const response = await fetch("/api/mikrotik/routers", { method: "POST", body: new FormData(event.currentTarget), credentials: "same-origin", headers: { Accept: "application/json" } });
       const payload = await response.json().catch(() => ({})) as { success?: boolean; message?: string; error?: string };
-      if (!response.ok || !payload.success) throw new Error(payload.error || "Router removal failed.");
-      setResult({ success: true, message: payload.message || "Router removed." });
+      if (!response.ok || !payload.success) throw new Error(payload.error || "Router archive action failed.");
+      setResult({ success: true, message: payload.message || "Router archive status updated." });
       await reloadRouters();
     } catch (error) {
       setResult({ error: error instanceof Error ? error.message : "Router removal failed." });
@@ -153,7 +154,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.host}:{router.port}<div style={{fontSize:11,color:"#6b7786"}}>API {router.protocol_version} · timeout {router.timeout_seconds}s</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.routeros_version||"—"}<div style={{fontSize:11,color:"#6b7786"}}>{router.board_name||""}</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1",color:router.last_test_status==="connected"?"#087443":"#9a6700"}}>{router.last_test_status==="connected"?"Connected":router.last_test_status}<div style={{fontSize:11,color:"#6b7786"}}>{router.last_test_at||""}</div></td>
-        <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{canManage?<form method="post" action="/api/mikrotik/routers" onSubmit={removeRouter}><input type="hidden" name="op" value="delete"/><input type="hidden" name="id" value={router.id}/><button type="submit" style={{...button,background:"#b42318",padding:"7px 10px"}} disabled={pending}>{t("Remove")}</button></form>:<span style={{color:"#64748b"}}>View only</span>}</td>
+        <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{canManage?<form method="post" action="/api/mikrotik/routers" onSubmit={changeRouterArchive}><input type="hidden" name="op" value={router.is_active?"archive":"restore"}/><input type="hidden" name="id" value={router.id}/><button title={router.is_active?"Reversible archive only; active linked routers are protected":"Restore the archived router"} type="submit" style={{...button,background:router.is_active?"#b42318":"#087443",padding:"7px 10px"}} disabled={pending}>{router.is_active?"Remove (Archive)":"Restore"}</button></form>:<span style={{color:"#64748b"}}>View only</span>}</td>
       </tr>)}</tbody></table></div>}
     </section>
     <MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage}/>
