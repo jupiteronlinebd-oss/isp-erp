@@ -45,6 +45,9 @@ jobs:
       - name: Verify local KYC OCR and non-destructive Cloudflare retention migrations
         run: python3 scripts/test-storage-kyc-preservation.py
 
+      - name: Test permanent-delete D1 guards on isolated SQLite data
+        run: python3 scripts/test-admin-permanent-delete-migration.py
+
       - name: Build application
         run: npm run build
 
