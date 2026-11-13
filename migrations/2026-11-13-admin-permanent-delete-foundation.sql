@@ -34,7 +34,8 @@ WHERE r.role_key IN ('admin','super_admin');
 -- Block any direct SQL delete of employee documents outside the four-stage, reauthenticated flow.
 CREATE TRIGGER IF NOT EXISTS trg_hrm_doc_no_unguarded_purge
 BEFORE DELETE ON hrm_staff_documents
-WHEN OLD.archived_at IS NULL OR OLD.purge_state <> 'purging'
+WHEN OLD.document_type NOT IN ('photo','cv')
+ OR OLD.archived_at IS NULL OR OLD.purge_state <> 'purging'
  OR OLD.purge_challenge_id IS NULL
  OR NOT EXISTS (
    SELECT 1 FROM erp_permanent_delete_challenges c
