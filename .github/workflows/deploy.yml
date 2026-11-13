@@ -45,6 +45,9 @@ jobs:
       - name: Verify local KYC OCR and non-destructive Cloudflare retention migrations
         run: python3 scripts/test-storage-kyc-preservation.py
 
+      - name: Verify manual-invoice inactive lifecycle and audit transaction
+        run: python3 scripts/test-manual-invoice-inactive.py
+
       - name: Build application
         run: npm run build
 
