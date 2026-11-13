@@ -56,6 +56,17 @@ assert "if(presentAddress)out.present_address=presentAddress;" in parser
 assert '(?:address|ঠিকানা)' in parser
 assert 'name="permanent_address"' in new
 assert 'name="present_address"' in new
+# Existing-client KYC editing: explicit review before overwriting populated fields.
+assert "allowUpdatingExisting" in component
+assert "Apply Scanned Details to Existing Profile" in component
+assert "applyScannedFields(fields,true)" in component
+assert "applyScannedFields(extracted,false)" in component
+assert "CustomerKycOcr onBusyChange={setKycBusy} allowUpdatingExisting" in edit
+assert "SELECT id FROM customer_kyc_documents LIMIT 1" in edit
+assert "INSERT INTO customer_kyc_documents" in edit
+assert "customer.kyc.document.added" in edit
+assert 'hasPermission(editorSession,"customers.update")' in edit
+assert "existing client" not in edit.lower() or "CustomerKycOcr" in edit
 assert 'import("tesseract.js")' in component
 copy=read("scripts/copy-ocr-assets.mjs")
 assert "worker.min.js" in copy and "ben" in copy and "eng" in copy
