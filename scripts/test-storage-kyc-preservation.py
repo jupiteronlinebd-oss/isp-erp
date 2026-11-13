@@ -88,6 +88,28 @@ assert "newDocumentKeys.push(kycObjectKey)" in edit
 assert "customer.kyc.document.added" in edit
 assert 'hasPermission(editorSession,"customers.update")' in edit
 assert "existing client" not in edit.lower() or "CustomerKycOcr" in edit
+# Explicit permission-backed Archive/Delete means soft delete only; never remove R2.
+assert '"archive-kyc-document"' in edit and '"restore-kyc-document"' in edit
+assert 'hasPermission(actor,"customers.kyc.delete")' in edit
+assert 'hasPermission(session,"customers.kyc.delete")' in edit
+assert "UPDATE customer_kyc_documents SET is_archived=?" in edit
+assert "KYC Document History" in edit and "Archive / Delete" in edit and "Restore" in edit
+assert '"customer.kyc.document.archived"' in edit
+assert '"customer.kyc.document.restored"' in edit
+assert "isSameOrigin(request)" in edit
+assert "bucket.delete(String(current" not in edit
+assert 'DELETE FROM customer_kyc_documents' not in edit
+assert 'env.CUSTOMER_DOCUMENTS.delete(' not in edit
+viewer=read("app/routes/api.customer-kyc-document.$documentId.ts")
+assert 'getStaffSession(env,request)' in viewer
+assert 'hasPermission(actor,"customers.nid.view")' in viewer
+assert 'hasPermission(actor,"customers.kyc.delete")' in viewer
+assert '"Cache-Control":"private, no-store"' in viewer
+assert '"customer.kyc.document.view"' in viewer
+assert "CUSTOMER_DOCUMENTS.get(doc.object_key)" in viewer
+assert "CUSTOMER_DOCUMENTS.delete(" not in viewer
+route_table=read("app/routes.ts")
+assert 'route("api/customer-kyc-documents/:documentId", "routes/api.customer-kyc-document.$documentId.ts")' in route_table
 assert 'import("tesseract.js")' in component
 copy=read("scripts/copy-ocr-assets.mjs")
 assert "worker.min.js" in copy and "ben" in copy and "eng" in copy
