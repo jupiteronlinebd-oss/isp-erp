@@ -92,14 +92,29 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (d.purge_state !== "active") return json({ success: false, error: "Document is being purged; it cannot be restored" }, 409);
   const archive = operation === "archive";
   if (archive === Boolean(d.archived_at)) return json({ success: false, error: "Archive state already matches the request" }, 409);
-  const result = await env.DB.prepare(
-   archive
-    ? "UPDATE hrm_staff_documents SET archived_at=datetime('now') WHERE id=? AND archived_at IS NULL AND purge_state='active'"
-    : "UPDATE hrm_staff_documents SET archived_at=NULL WHERE id=? AND archived_at IS NOT NULL AND purge_state='active'"
-  ).bind(id).run();
-  if (Number(result.meta.changes || 0) !== 1) return json({ success: false, error: "Document changed; refresh before proceeding" }, 409);
-  await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,'hrm','staff_document',?,?)")
-   .bind(s.staffId, archive ? "record.archive" : "record.restore", String(id), JSON.stringify({document_type: d.document_type})).run();
+  // D1 batch is a single rollback-capable transaction. The audit must never
+  // be written separately from the archive state change: a failed audit must
+  // leave the document unchanged, and a stale/no-op request must not be logged.
+  let changed = false;
+  try {
+   const rs = await env.DB.batch([
+    env.DB.prepare(
+     archive
+      ? "UPDATE hrm_staff_documents SET archived_at=datetime('now') WHERE id=? AND archived_at IS NULL AND purge_state='active' AND r2_key=? AND sha256=?"
+      : "UPDATE hrm_staff_documents SET archived_at=NULL WHERE id=? AND archived_at IS NOT NULL AND purge_state='active' AND r2_key=? AND sha256=?"
+    ).bind(id, d.r2_key, d.sha256),
+    // changes() reads the immediately preceding UPDATE on the same SQLite
+    // connection, so a concurrent/stale no-op cannot create a phantom audit.
+    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,'hrm','staff_document',?,? WHERE changes()=1")
+     .bind(s.staffId, archive ? "record.archive" : "record.restore", String(id),
+      JSON.stringify({document_type: d.document_type}))
+   ]);
+   changed = Number(rs[0]?.meta?.changes || 0) === 1 &&
+    Number(rs[1]?.meta?.changes || 0) === 1;
+  } catch {
+   return json({ success: false, error: "Archive and audit transaction failed; no document status change was committed" }, 503);
+  }
+  if (!changed) return json({ success: false, error: "Document changed; refresh before proceeding" }, 409);
   return json({ success: true, message: archive ? "Document archived (recoverable)" : "Document restored" });
  }
  if (operation === "begin") {
