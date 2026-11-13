@@ -81,7 +81,12 @@ export async function handlePppoeAgentWebhook(request:Request,env:DbEnv,id:numbe
  const row=await env.DB.prepare("SELECT a.token_hash,ir.id AS telemetry_router_id,ir.mikrotik_router_id AS linked_inventory_router_id FROM mikrotik_pppoe_agents a JOIN network_ingest_routers ir ON ir.id=a.router_id AND ir.is_active=1 WHERE a.router_id=?").bind(id).first<{token_hash:string;telemetry_router_id:number;linked_inventory_router_id:number|null}>();
  if(!row||!safeEqual(await hash(match[1]),row.token_hash))return json({success:false,error:"Unauthorized"},401);
  await env.DB.prepare("UPDATE mikrotik_pppoe_agents SET last_seen_at=datetime('now') WHERE router_id=?").bind(id).run();
- // A CGNAT-only router can check in with its new agent key before ERP has an exact\n // customer-to-router link. Return an empty safe queue instead of generating\n // repeated RouterOS errors; never report a real PPPoE command as applied.\n if(row.linked_inventory_router_id==null){\n  if(request.method==="GET")return json({success:true,commands:[],mapping_required:true,read_only:true});\n  return json({success:false,error:"Router/customer mapping is required before acknowledging PPPoE changes."},409);\n }
+ // A CGNAT-only router can check in before exact customer-to-router mapping.
+ // Return an empty queue rather than generating RouterOS retries or applying changes.
+ if(row.linked_inventory_router_id==null){
+  if(request.method==="GET")return json({success:true,commands:[],mapping_required:true,read_only:true});
+  return json({success:false,error:"Router/customer mapping is required before acknowledging PPPoE changes."},409);
+ }
  if(request.method==="GET")return pullConnectionCommands(env.DB,Number(row.telemetry_router_id));
  if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))return json({success:false,error:"JSON required"},415);
  const raw=await request.text();
