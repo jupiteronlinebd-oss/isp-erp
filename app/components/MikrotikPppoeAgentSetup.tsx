@@ -7,6 +7,7 @@ type SetupResult={success?:boolean;agents?:Agent[];telemetry_routers?:{id:number
 const shell:React.CSSProperties={padding:18,border:"1px solid #dbe5ef",borderRadius:12,background:"#fff"};
 const input:React.CSSProperties={width:"100%",padding:"10px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#fff",minWidth:0};
 const action:React.CSSProperties={padding:"10px 13px",borderRadius:8,border:"1px solid #b6c7d8",fontWeight:700,background:"#f6fafc",cursor:"pointer"};
+const PPPoE_READ_ONLY_TERMINAL_CHECKS=":put (\"JupiterBD agent count: \" . [/system script print count-only where name=\"jupiterbd-erp-pppoe-agent\"])\n:put (\"Legacy JOS-ERP count: \" . [/system script print count-only where name=\"JOS-ERP\"])\n:put (\"Total schedulers: \" . [/system scheduler print count-only])";
 const read=async(r:Response)=>{const j=await r.json().catch(()=>({})) as Record<string,any>;if(!r.ok||!j.success)throw new Error(String(j.error||"Request failed (HTTP "+r.status+")"));return j;};
 
 export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Router[];canManage:boolean}){
@@ -51,6 +52,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
  },[newKey,keyRouter,selected,webhookName]);
  const perform=async(operation:"create"|"rotate"|"rename")=>{
   if(!agent||!canManage)return;
+  if(operation==="rotate"&&!window.confirm("Rotate ONLY this PPPoE Agent key? The old agent key immediately stops working. Do not proceed until you confirm the old Agent script will not be disrupted. Existing HTTPS telemetry token remains unchanged."))return;
   setBusy(true);setError("");setNotice("");
   try{
    const j=await read(await fetch("/api/mikrotik/pppoe-agents",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({router_id:agent.router_id,webhook_name:webhookName.trim(),operation})}));
@@ -194,6 +196,21 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
        <button type="button" style={{...action,fontSize:11,padding:"5px 9px"}} onClick={()=>void copy("/system script print count-only where name=\"jupiterbd-erp-pppoe-agent\"")}>Copy read-only RouterOS script check</button>
       </div>
       <p style={{margin:0,color:"#64748b"}}>This check counts the script without exposing its token. Do not rotate a working key, overwrite an existing script, or add a second scheduler to resolve a missing check-in.</p>
+    </div>
+    <div style={{display:"grid",gap:9,padding:12,border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",fontSize:12}}>
+      <strong style={{fontSize:14}}>ERP-side PPPoE Agent Preflight</strong>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+        <span style={{fontWeight:600,color:agentTelemetry?.telemetry_online===1?"#087443":"#9a6700"}}>HTTPS telemetry: {agentTelemetry?.telemetry_online===1?"Online":"Not confirmed"}</span>
+        <span style={{fontWeight:600,color:agent.linked_inventory_router_id?"#087443":"#9a6700"}}>Router mapping: {agent.linked_inventory_router_id?"Linked #"+agent.linked_inventory_router_id:"Needs exact link"}</span>
+        <span style={{fontWeight:600,color:agent.configured?"#087443":"#9a6700"}}>PPPoE key: {agent.configured?"Hashed in ERP":"Missing"}</span>
+        <span style={{fontWeight:600,color:agent.agent_online===1?"#087443":"#9a6700"}}>Agent check-in: {agent.agent_online===1?"Recent":"Not verified"}</span>
+      </div>
+      {agent.configured&&agent.last_seen_at===null?<p style={{margin:0,color:"#92400e"}}>ERP-side registration exists but RouterOS PPPoE Agent has never authenticated. The key cannot be recovered from its secure hash. Do not press Rotate until you have first checked existing RouterOS scripts.</p>:null}
+      <p style={{margin:0}}>Do this once in the JOS-R5 RouterOS Terminal. These commands only count scripts/schedulers and do not reveal credentials, disable PPPoE users or change connectivity.</p>
+      <button type="button" style={{...action,justifySelf:"start",padding:"7px 10px"}} onClick={()=>void copy(PPPoE_READ_ONLY_TERMINAL_CHECKS)}>Copy 3 read-only RouterOS checks</button>
+      <code style={{display:"block",whiteSpace:"pre-wrap",fontSize:11,padding:9,borderRadius:7,background:"#f1f5f9",overflowWrap:"anywhere"}}>{PPPoE_READ_ONLY_TERMINAL_CHECKS}</code>
+      <p style={{margin:0,color:"#475569"}}><strong>If either script count is nonzero:</strong> do not install/overwrite or rotate any key. Verify the existing scheduler hook without sharing its token. <strong>If both counts are zero:</strong> the PPPoE Agent is not installed under either known name; a new one-time installer requires an explicitly approved PPPoE-only key rotation. Never add a second 30-second scheduler.</p>
+      <p style={{margin:0,color:"#475569"}}>After an authenticated check-in, verify ONE disposable test PPPoE account's actual router-applied ON/OFF ACK before enabling automatic sync for existing customers.</p>
     </div>
     {canManage?<div style={{display:"flex",gap:9,flexWrap:"wrap"}}>
       <button type="button" style={action} disabled={busy||!agent.configured||webhookName===agent.webhook_name} onClick={()=>void perform("rename")}>Save Webhook Name</button>

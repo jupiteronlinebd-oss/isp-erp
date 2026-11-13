@@ -199,3 +199,18 @@ assert "Rotating invalidates" in panel
 assert "UPDATE network_ingest_credentials" not in agent
 assert "/system scheduler add" not in installer
 print("PASS: legacy API-SSL placeholder and PPPoE Agent status independently diagnosed without secret rotation")
+
+
+# Router-side diagnosis must be read-only and must not consume/reveal the hashed Agent token.
+assert 'ERP-side PPPoE Agent Preflight' in panel
+assert 'PPPoE_READ_ONLY_TERMINAL_CHECKS' in panel
+assert 'Copy 3 read-only RouterOS checks' in panel
+assert 'system script print count-only' in panel
+assert 'system scheduler print count-only' in panel
+assert 'Legacy JOS-ERP count:' in panel
+assert 'if(operation==="rotate"&&!window.confirm' in panel
+assert 'the PPPoE Agent is not installed under either known name' in panel
+assert 'do not install/overwrite or rotate any key' in panel
+assert "UPDATE network_ingest_credentials" not in agent
+assert "/system scheduler add" not in installer
+print("PASS: PPPoE Agent preflight is read-only and rotations require explicit approval")
