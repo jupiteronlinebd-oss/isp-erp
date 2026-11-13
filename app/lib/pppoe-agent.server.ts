@@ -51,6 +51,7 @@ export async function handlePppoeAgentSetup(request:Request,env:DbEnv,session:St
  if(operation==="rename"){
   await db.prepare("UPDATE mikrotik_pppoe_agents SET webhook_name=? WHERE router_id=?").bind(name,id).run();
   await db.prepare("INSERT INTO system_logs(level,category,message,entity_type,entity_id,staff_id) VALUES('info','security','PPPoE agent webhook renamed','mikrotik_router',?,?)").bind(id,session.staffId).run();
+  await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'mikrotik.pppoe_agent.webhook_renamed','network','mikrotik_router',?,?)").bind(session.staffId,String(id),JSON.stringify({webhook_name:name})).run();
   return json({success:true,webhook_name:name,router_id:id});
  }
  // Explicit create/rotate never modifies the working telemetry credential.
@@ -63,6 +64,7 @@ export async function handlePppoeAgentSetup(request:Request,env:DbEnv,session:St
   if(Number(result.meta?.changes)!==1)return json({success:false,error:"Agent key changed concurrently; reload before retrying"},409);
  }
  await db.prepare("INSERT INTO system_logs(level,category,message,entity_type,entity_id,staff_id) VALUES('warning','security',?,'mikrotik_router',?,?)").bind(operation==="create"?"PPPoE agent key created":"PPPoE agent key rotated",id,session.staffId).run();
+ await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,'network','mikrotik_router',?,?)").bind(session.staffId,operation==="create"?"mikrotik.pppoe_agent.key_created":"mikrotik.pppoe_agent.key_rotated",String(id),JSON.stringify({webhook_name:name,token_stored_as_hash:true})).run();
  return json({success:true,router_id:id,webhook_name:name,token,warning:"Copy this one-time agent key now. Rotating an existing agent stops its old key until the router script is updated."});
 }
 
