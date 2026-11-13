@@ -8,7 +8,7 @@ export async function loader({request,context,params}:LoaderFunctionArgs){
  if(!s)return error("Authentication required",401);
  const id=asStaffId(params.id);
  if(!id)return error("Document not found",404);
- const doc=await env.DB.prepare("SELECT id,staff_id,document_type,title,notes,original_filename,content_type,byte_size,sha256,r2_key,expires_on,uploaded_by,created_at FROM hrm_staff_documents WHERE id=? LIMIT 1").bind(id).first<StaffDocRow>();
+ const doc=await env.DB.prepare("SELECT id,staff_id,document_type,title,notes,original_filename,content_type,byte_size,sha256,r2_key,expires_on,uploaded_by,created_at FROM hrm_staff_documents WHERE id=? AND archived_at IS NULL AND purge_state='active' LIMIT 1").bind(id).first<StaffDocRow>();
  if(!doc)return error("Private staff document not found",404);
  const download=new URL(request.url).searchParams.get("download")==="1";
  const capability=download?"download":"view";
