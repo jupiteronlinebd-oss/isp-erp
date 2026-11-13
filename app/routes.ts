@@ -134,6 +134,7 @@ export default [
   route("api/finance-ledger", "routes/api.finance-ledger.tsx"),
   route("api/record-deletion-requests", "routes/api.record-deletion-requests.tsx"),
   route("api/record-deletion-approvals", "routes/api.record-deletion-approvals.tsx"),
+  route("api/admin/permanent-delete", "routes/api.admin-permanent-delete.tsx"),
   route("api/staff/roles", "routes/api.staff-roles.tsx"),
   route("api/admin-users", "routes/api.admin-users.tsx"),
   route("api/roles/permissions", "routes/api.role-permissions.tsx"),
