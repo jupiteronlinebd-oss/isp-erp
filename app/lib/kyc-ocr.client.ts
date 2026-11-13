@@ -1,5 +1,5 @@
 export type KycDocType="nid_smart"|"nid_old"|"birth_certificate"|"passport"|"driving_license";
-export type KycFields={name?:string;nid_number?:string;kyc_document_number?:string;date_of_birth?:string;father_name?:string;mother_name?:string;present_address?:string};
+export type KycFields={name?:string;nid_number?:string;kyc_document_number?:string;date_of_birth?:string;father_name?:string;mother_name?:string;present_address?:string;permanent_address?:string};
 const digits:Record<string,string>={"০":"0","১":"1","২":"2","৩":"3","৪":"4","৫":"5","৬":"6","৭":"7","৮":"8","৯":"9"};
 export const latinDigits=(s:string)=>s.replace(/[০-৯]/g,c=>digits[c]||c);
 export function parseKycText(raw:string,type:KycDocType):KycFields{
@@ -19,7 +19,13 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
  const name=matchLine([/^(?:name(?: in english)?|full name|নাম(?: \(ইংরেজি\))?|নাম)\s*[:：-]\s*(.+)$/i,/^given names?\s*[:：-]\s*(.+)$/i]);
  const father=matchLine([/^(?:father'?s? name|father|পিতার নাম|পিতা)\s*[:：-]\s*(.+)$/i]);
  const mother=matchLine([/^(?:mother'?s? name|mother|মাতার নাম|মাতা)\s*[:：-]\s*(.+)$/i]);
- const address=matchLine([/^(?:present address|address|ঠিকানা|বর্তমান ঠিকানা|স্থায়ী ঠিকানা)\s*[:：-]\s*(.+)$/i],500);
+ // Explicit present/current address is distinct. The generic address printed on
+ // identity documents (e.g. NID "ঠিকানা") belongs in Permanent Address.
+ const presentAddress=matchLine([/^(?:present address|current address|বর্তমান ঠিকানা)\s*[:：ঃ-]\s*(.+)$/i],500);
+ const permanentAddress=matchLine([
+  /^(?:permanent address|স্থায়ী ঠিকানা|স্থায়ী ঠিকানা)\s*[:：ঃ-]\s*(.+)$/i,
+  /^(?:address|ঠিকানা)\s*[:：ঃ-]\s*(.+)$/i
+ ],500);
  const num=matchLine(type==="passport"?
   [/^(?:passport(?: no\.?| number)?|পাসপোর্ট নম্বর|document no\.?)\s*[:：-]\s*([a-z0-9 -]{5,35})$/i]:
   type==="birth_certificate"?
@@ -42,7 +48,8 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
  if(name)out.name=name;
  if(father)out.father_name=father;
  if(mother)out.mother_name=mother;
- if(address)out.present_address=address;
+ if(presentAddress)out.present_address=presentAddress;
+ if(permanentAddress)out.permanent_address=permanentAddress;
  if(dob)out.date_of_birth=dob;
  if(num){
   if(type==="nid_smart"||type==="nid_old")out.nid_number=num;

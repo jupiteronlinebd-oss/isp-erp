@@ -5,6 +5,7 @@ import {parseKycText,type KycDocType,type KycFields} from "../lib/kyc-ocr.client
 const box:CSSProperties={border:"1px solid #cbd5e1",borderRadius:12,padding:14,background:"#f8fafc",display:"grid",gap:10};
 const label:CSSProperties={display:"grid",gap:5,fontSize:13,color:"#334155",fontWeight:600};
 const input:CSSProperties={border:"1px solid #cbd5e1",borderRadius:8,padding:"10px 12px",background:"white",width:"100%",boxSizing:"border-box"};
+const pickerButton:CSSProperties={border:"1px solid #21465e",borderRadius:9,padding:"11px 14px",background:"#21465e",color:"#fff",fontWeight:700,cursor:"pointer",fontSize:13};
 const types:{value:KycDocType;label:string}[]=[
  {value:"nid_smart",label:"Smart National ID (স্মার্ট NID)"},
  {value:"nid_old",label:"Old National ID (পুরোনো NID)"},
@@ -36,14 +37,18 @@ async function compressWebP(original:File):Promise<File>{
 }
 export default function CustomerKycOcr({onBusyChange}:{onBusyChange?:(busy:boolean)=>void}){
  const [kind,setKind]=useState<KycDocType>("nid_smart");
- const [status,setStatus]=useState("Select a document or take a photo; review all extracted values before saving.");
+ const [status,setStatus]=useState("Choose Take Photo or Upload from Gallery / Files, then review extracted details before saving.");
  const [busy,setBusy]=useState(false);
  const [prepared,setPrepared]=useState(false);
  const [number,setNumber]=useState("");
  const [fields,setFields]=useState<KycFields>({});
- const ref=useRef<HTMLInputElement>(null);
+ const ref=useRef<HTMLInputElement>(null); // The sole named file input submitted with the form.
+ const cameraRef=useRef<HTMLInputElement>(null);
+ const uploadRef=useRef<HTMLInputElement>(null);
  const changeFile=async(e:ChangeEvent<HTMLInputElement>)=>{
   const original=e.target.files?.[0];if(!original)return;
+  e.target.value=""; // Selecting the same image again must still trigger processing.
+  if(ref.current)ref.current.value=""; // Never submit an older image after a failed replacement.
   setPrepared(false);setFields({});setStatus("Preparing locally in your browser…");
   setBusy(true);onBusyChange?.(true);
   try{
@@ -91,9 +96,16 @@ export default function CustomerKycOcr({onBusyChange}:{onBusyChange?:(busy:boole
      {types.map(t=><option key={t.value} value={t.value}>{t.label}</option>)}
     </select>
    </label>
-   <label style={label}>Camera / Upload Document Image
-    <input ref={ref} name="kyc_document_image" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" style={input} disabled={busy} onChange={e=>void changeFile(e)}/>
-   </label>
+   <div style={label}>
+    <span>Document Image</span>
+    <div style={{display:"flex",flexWrap:"wrap",gap:10}}>
+     <button type="button" disabled={busy} onClick={()=>cameraRef.current?.click()} style={{...pickerButton,opacity:busy?.6:1}}>📷 Take Photo</button>
+     <button type="button" disabled={busy} onClick={()=>uploadRef.current?.click()} style={{...pickerButton,background:"#fff",color:"#21465e",opacity:busy?.6:1}}>🖼 Upload from Gallery / Files</button>
+    </div>
+    <input ref={cameraRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" style={{display:"none"}} disabled={busy} onChange={e=>void changeFile(e)} aria-label="Take KYC document photo"/>
+    <input ref={uploadRef} type="file" accept="image/jpeg,image/png,image/webp" style={{display:"none"}} disabled={busy} onChange={e=>void changeFile(e)} aria-label="Upload KYC document from gallery or files"/>
+    <input ref={ref} name="kyc_document_image" type="file" accept="image/jpeg,image/png,image/webp" style={{display:"none"}} tabIndex={-1} aria-hidden="true"/>
+   </div>
    {kind!=="nid_smart"&&kind!=="nid_old"?<label style={label}>Document Number (check manually)
     <input name="kyc_document_number" style={input} value={number} maxLength={40} onChange={e=>setNumber(e.target.value)} placeholder="Birth Certificate / Passport / License number"/>
    </label>:null}
