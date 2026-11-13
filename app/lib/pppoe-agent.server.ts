@@ -31,8 +31,9 @@ export async function handlePppoeAgentSetup(request:Request,env:DbEnv,session:St
    "LEFT JOIN network_ingest_routers ir ON ir.mikrotik_router_id=r.id AND ir.is_active=1 "+
    "WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name"
   ).bind(admin(session)?1:0,session.staffId).all();
-  const unlinked=admin(session)?await db.prepare("SELECT id,name FROM network_ingest_routers WHERE is_active=1 AND mikrotik_router_id IS NULL ORDER BY name").all<{id:number;name:string}>():null;
-  return json({success:true,agents:rows.results||[],unlinked_telemetry:unlinked?.results||[],can_link:admin(session)});
+  const telemetry=admin(session)?await db.prepare("SELECT r.id,r.name,r.mikrotik_router_id,COALESCE(c.last_seen_at,r.last_seen_at) AS last_seen_at FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id WHERE r.is_active=1 ORDER BY r.name").all<{id:number;name:string;mikrotik_router_id:number|null;last_seen_at:string|null}>():null;
+  const telemetryRows=telemetry?.results||[];
+  return json({success:true,agents:rows.results||[],telemetry_routers:telemetryRows,unlinked_telemetry:telemetryRows.filter(r=>r.mikrotik_router_id==null).map(r=>({id:r.id,name:r.name})),can_link:admin(session)});
  }
  if(!isSameOrigin(request))return json({success:false,error:"Invalid request origin"},403);
  let body:any;
