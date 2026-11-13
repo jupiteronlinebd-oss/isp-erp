@@ -6,8 +6,9 @@ ROOT=Path(__file__).resolve().parents[1]
 def read(p): return (ROOT / p).read_text(encoding="utf-8")
 migration=read("migrations/0122_customer_kyc_documents.sql")
 history=read("migrations/0123_customer_document_history.sql")
-assert "DROP " not in (migration+history).upper()
-assert "DELETE FROM" not in (migration+history).upper()
+retention=read("migrations/0124_kyc_document_retention_guards.sql")
+assert "DROP " not in (migration+history+retention).upper()
+assert "DELETE FROM" not in (migration+history+retention).upper()
 db=sqlite3.connect(":memory:")
 db.executescript("""PRAGMA foreign_keys=ON;
 CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT NOT NULL);
@@ -19,10 +20,28 @@ db.executescript(migration)
 db.executescript(history)
 db.executescript(migration)
 db.executescript(history)
+db.executescript(retention)
+db.executescript(retention)
 db.execute("INSERT INTO customer_kyc_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(1,'nid_smart','customers/kyc/example.webp','image/webp',99221,'v1.redacted',1)")
 db.execute("INSERT INTO customer_document_history(customer_id,document_kind,object_key,replaced_by_staff_id) VALUES(1,'nid','customers/old-photo',1)")
 assert db.execute("SELECT * FROM customers").fetchall()==before
 assert db.execute("SELECT count(*) FROM customer_kyc_documents").fetchone()[0]==1
+assert db.execute("SELECT count(*) FROM customer_document_history").fetchone()[0]==1
+# Already saved photos and scanned KYC records are immutable and cannot be hard-deleted.
+for statement in (
+    "DELETE FROM customer_kyc_documents WHERE customer_id=1",
+    "DELETE FROM customer_document_history WHERE customer_id=1",
+    "UPDATE customer_kyc_documents SET object_key='customers/kyc/changed.webp' WHERE customer_id=1",
+    "UPDATE customer_document_history SET object_key='customers/changed' WHERE customer_id=1"
+):
+    try:
+        db.execute(statement)
+        raise AssertionError("Retention guard allowed destructive operation: " + statement)
+    except sqlite3.IntegrityError:
+        pass
+# Archiving must not erase images or history.
+db.execute("UPDATE customer_kyc_documents SET is_archived=1 WHERE customer_id=1")
+assert db.execute("SELECT count(*) FROM customer_kyc_documents WHERE is_archived=1").fetchone()[0]==1
 assert db.execute("SELECT count(*) FROM customer_document_history").fetchone()[0]==1
 worker=read("workers/app.ts")
 assert "await runStorageGovernanceReadOnly(env.DB)" in worker
@@ -31,6 +50,7 @@ assert "runFiveYearRetentionCleanup(" not in worker
 edit=read("app/routes/customers.$customerId.edit.tsx")
 assert "customer_document_history" in edit
 assert "bucket.delete(String(key))" not in edit
+assert "bucket.delete(String(current" not in edit
 new=read("app/routes/customers.new.tsx")
 assert "CustomerKycOcr" in new
 assert "102400" in new
@@ -64,6 +84,7 @@ assert "applyScannedFields(extracted,false)" in component
 assert "CustomerKycOcr onBusyChange={setKycBusy} allowUpdatingExisting" in edit
 assert "SELECT id FROM customer_kyc_documents LIMIT 1" in edit
 assert "INSERT INTO customer_kyc_documents" in edit
+assert "newDocumentKeys.push(kycObjectKey)" in edit
 assert "customer.kyc.document.added" in edit
 assert 'hasPermission(editorSession,"customers.update")' in edit
 assert "existing client" not in edit.lower() or "CustomerKycOcr" in edit
