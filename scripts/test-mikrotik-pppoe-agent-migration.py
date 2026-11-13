@@ -172,3 +172,30 @@ assert 'mikrotik.https_router.archived' in ingest_router_section
 assert 'mikrotik.https_router.renamed' in ingest_router_section
 assert 'UPDATE network_ingest_credentials' not in ingest_router_section
 print("PASS: Router live HTTPS freshness, archived/hidden/edit tabs, reversible operations and no token/billing changes")
+
+
+# Live HTTPS success must never imply public API-SSL connectivity.
+# A legacy .invalid:0 inventory placeholder is deliberately not a real API endpoint.
+assert "api_ssl_configured" in handler
+assert "lower(r.host) NOT LIKE '%.invalid'" in handler
+assert "r.port BETWEEN 1 AND 65535" in handler
+assert "API-SSL not configured" in page
+assert "HTTPS-only inventory record" in page
+assert "Previous test metadata is not evidence of API-SSL connectivity." in page
+sql="SELECT CASE WHEN ? BETWEEN 1 AND 65535 AND length(trim(?))>0 AND lower(?) NOT LIKE '%.invalid' THEN 1 ELSE 0 END"
+assert db.execute(sql,(0,"router-agent-123.invalid","router-agent-123.invalid")).fetchone()[0]==0
+assert db.execute(sql,(8729,"router-agent-123.invalid","router-agent-123.invalid")).fetchone()[0]==0
+assert db.execute(sql,(8729,"router.example.com","router.example.com")).fetchone()[0]==1
+
+# PPPoE health must come only from a real authenticated Agent request, never from telemetry.
+assert "CASE WHEN a.last_seen_at >= datetime('now','-120 seconds')" in agent
+assert "agent_online" in panel
+assert "Never checked in" in panel and "Offline / last check-in stale" in panel
+assert "Authenticated heartbeat online" in panel and "Last authenticated agent check-in" in panel
+assert "HTTPS Telemetry:" in panel and "Pending customer ON/OFF" in panel
+assert "Copy read-only RouterOS script check" in panel
+assert "system script print count-only" in panel
+assert "Rotating invalidates" in panel
+assert "UPDATE network_ingest_credentials" not in agent
+assert "/system scheduler add" not in installer
+print("PASS: legacy API-SSL placeholder and PPPoE Agent status independently diagnosed without secret rotation")

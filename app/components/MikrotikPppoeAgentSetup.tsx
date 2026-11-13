@@ -2,7 +2,7 @@ import {useCallback,useEffect,useMemo,useState} from "react";
 import {buildPppoeAgentTerminalInstaller,PPPOE_AGENT_SCHEDULER_HOOK} from "../lib/mikrotik-pppoe-agent-template";
 
 type Router={id:number;name:string;is_active:number};
-type Agent={router_id:number;router_name:string;is_active:number;webhook_name:string|null;rotated_at:string|null;last_seen_at:string|null;configured:number;telemetry_router_id:number;linked_inventory_router_id:number|null};
+type Agent={router_id:number;router_name:string;is_active:number;webhook_name:string|null;rotated_at:string|null;last_seen_at:string|null;agent_online:number;configured:number;telemetry_router_id:number;linked_inventory_router_id:number|null};
 type SetupResult={success?:boolean;agents?:Agent[];telemetry_routers?:{id:number;name:string;is_active:number;mikrotik_router_id:number|null;last_seen_at:string|null;telemetry_online:number}[];unlinked_telemetry?:{id:number;name:string}[];can_link?:boolean;error?:string};
 const shell:React.CSSProperties={padding:18,border:"1px solid #dbe5ef",borderRadius:12,background:"#fff"};
 const input:React.CSSProperties={width:"100%",padding:"10px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#fff",minWidth:0};
@@ -42,6 +42,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
   return()=>{live=false;window.clearInterval(timer);};
  },[refresh]);
  const agent=(payload?.agents||[]).find(a=>String(a.router_id)===selected);
+ const agentTelemetry=(payload?.telemetry_routers||[]).find(r=>r.id===agent?.router_id);
  useEffect(()=>{setWebhookName(agent?.webhook_name||"JOS-ERP");setInventoryId("");setNewKey("");setKeyRouter(0);},[agent?.router_id]);
  const installer=useMemo(()=>{
   if(!newKey||Number(selected)!==keyRouter)return "";
@@ -172,9 +173,27 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
    </div>:null}
    {agent?<div style={{marginTop:14,display:"grid",gap:10}}>
     <div style={{display:"flex",flexWrap:"wrap",gap:12,fontSize:12,color:"#425466"}}>
-      <span><b>Agent key:</b> {agent.configured?"Configured (hidden)":"Not created"}</span>
+      <span><b>Agent key:</b> {agent.configured?"Stored as hash; not proof of connection":"Not provisioned"}</span>
       <span><b>HTTPS router:</b> #{agent.telemetry_router_id}</span><span><b>PPPoE inventory mapping:</b> {agent.linked_inventory_router_id?"Linked #"+agent.linked_inventory_router_id:"Not linked"}</span>
-      <span><b>Last agent check-in:</b> {agent.last_seen_at||"Never verified"}</span>
+      <span><b>Last authenticated agent check-in:</b> {formatBdTime(agent.last_seen_at)}</span>
+    </div>
+    <div style={{display:"grid",gap:7,padding:12,border:"1px solid #cbd5e1",borderRadius:9,background:"#f8fafc",fontSize:12}}>
+      <div style={{display:"flex",gap:14,flexWrap:"wrap",alignItems:"center"}}>
+       <strong style={{color:agent.configured?(agent.agent_online===1?"#087443":"#b42318"):"#64748b"}}>
+        PPPoE Agent: {!agent.configured?"Not provisioned":agent.agent_online===1?"Authenticated heartbeat online":agent.last_seen_at?"Offline / last check-in stale":"Never checked in"}
+       </strong>
+       <span><b>HTTPS Telemetry:</b> {agentTelemetry?.telemetry_online===1?"Online (independent)":agentTelemetry?"Offline / stale":"Status unavailable"}</span>
+      </div>
+      {agent.configured&&agent.agent_online!==1?<p style={{margin:0,color:"#92400e"}}>
+       An agent key exists in ERP, but no recent authenticated RouterOS PPPoE Agent request was received. HTTPS Telemetry may still be online. Possible causes: PPPoE script was never installed or scheduled, HTTPS fetch failed, or its saved key does not match. ERP cannot infer which without inspecting the router. Pending customer ON/OFF is not proof of successful sync.
+      </p>:agent.agent_online===1?<p style={{margin:0,color:"#475569"}}>
+       The PPPoE Agent checked in recently. This confirms authentication only; individual customer ON/OFF commands still require a successful RouterOS ACK.
+      </p>:<p style={{margin:0,color:"#475569"}}>Create an agent key only when preparing a reviewed RouterOS installation. No router script is installed automatically.</p>}
+      <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
+       <span><b>Agent endpoint:</b> <code>/api/mikrotik/pppoe-agents/{agent.router_id}/commands</code></span>
+       <button type="button" style={{...action,fontSize:11,padding:"5px 9px"}} onClick={()=>void copy("/system script print count-only where name=\"jupiterbd-erp-pppoe-agent\"")}>Copy read-only RouterOS script check</button>
+      </div>
+      <p style={{margin:0,color:"#64748b"}}>This check counts the script without exposing its token. Do not rotate a working key, overwrite an existing script, or add a second scheduler to resolve a missing check-in.</p>
     </div>
     {canManage?<div style={{display:"flex",gap:9,flexWrap:"wrap"}}>
       <button type="button" style={action} disabled={busy||!agent.configured||webhookName===agent.webhook_name} onClick={()=>void perform("rename")}>Save Webhook Name</button>
