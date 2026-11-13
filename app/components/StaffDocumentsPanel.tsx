@@ -110,8 +110,8 @@ export default function StaffDocumentsPanel({staffId,staffName}:{staffId:number;
      {!d.archived_at&&data?.canDownload?<a href={"/api/hrm/staff-document/"+d.id+"?download=1"} style={{...btn,textDecoration:"none",padding:"8px 12px"}}>Download</a>:null}
      {data?.canPermanentDelete&&d.purge_state==="active"?<button type="button" disabled={busy} onClick={()=>void changeArchive(d,d.archived_at?"restore":"archive")}
       style={{...btn,background:d.archived_at?"#147d64":"#776d32",padding:"8px 12px"}}>{d.archived_at?"Restore":"Archive"}</button>:null}
-     {data?.canPermanentDelete&&d.archived_at&&d.purge_state==="active"&&["photo","cv"].includes(d.document_type)?
-      <button type="button" disabled={busy} onClick={()=>void openPurge(d)} style={{...btn,background:"#9b2533",padding:"8px 12px"}}>Permanent Delete…</button>:null}
+     {data?.canPermanentDelete&&d.archived_at&&["photo","cv"].includes(d.document_type)?
+      <button type="button" disabled={busy} onClick={()=>void openPurge(d)} style={{...btn,background:"#9b2533",padding:"8px 12px"}}>{d.purge_state==="purging"?"Retry Purge (after challenge expiry)…":"Permanent Delete…"}</button>:null}
      {data?.canPermanentDelete&&d.archived_at&&!["photo","cv"].includes(d.document_type)?
       <span style={{fontSize:11,color:"#a16c11"}}>Retention-locked: no permanent delete adapter</span>:null}
     </div>
