@@ -45,6 +45,9 @@ jobs:
       - name: Verify local KYC OCR and non-destructive Cloudflare retention migrations
         run: python3 scripts/test-storage-kyc-preservation.py
 
+      - name: Verify POP write branch-scope regressions
+        run: python3 scripts/test-pop-write-scopes.py
+
       - name: Build application
         run: npm run build
 
