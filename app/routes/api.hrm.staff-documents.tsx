@@ -3,10 +3,11 @@ import {getStaffSession,isSameOrigin} from "../lib/auth.server";
 import {asStaffId,scopeDocumentStaff,permittedIdentityDocument,permittedStaffDocumentAction,type StaffDocumentEnv,type StaffDocRow} from "../lib/hrm-staff-document-access.server";
 import {staffDocumentTypes,staffDocumentFormats,privateDocMime,validateDocMagic,cleanDocFileName,validDocumentDate,isIdentityDoc,STAFF_DOCUMENT_MAX_BYTES} from "../lib/hrm-staff-document-utils";
 const reply=(value:unknown,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
-const publicRow=(d:StaffDocRow)=>({
+const publicRow=(d:StaffDocRow & {archived_at:string|null;purge_state:string})=>({
  id:d.id,staff_id:d.staff_id,document_type:d.document_type,title:d.title,notes:d.notes,
  original_filename:d.original_filename,content_type:d.content_type,byte_size:d.byte_size,
- expires_on:d.expires_on,created_at:d.created_at,uploaded_by:d.uploaded_by
+ expires_on:d.expires_on,created_at:d.created_at,uploaded_by:d.uploaded_by,
+ archived_at:d.archived_at,purge_state:d.purge_state
 });
 export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as StaffDocumentEnv,s=await getStaffSession(env,request);
