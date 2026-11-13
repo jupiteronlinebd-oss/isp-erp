@@ -45,6 +45,9 @@ jobs:
       - name: Verify local KYC OCR and non-destructive Cloudflare retention migrations
         run: python3 scripts/test-storage-kyc-preservation.py
 
+      - name: Verify customer profile availability and private NID audit fallback
+        run: node scripts/test-customer-profile-availability.mjs
+
       - name: Build application
         run: npm run build
 
