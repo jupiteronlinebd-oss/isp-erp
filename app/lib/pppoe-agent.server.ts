@@ -35,7 +35,7 @@ export async function handlePppoeAgentSetup(request:Request,env:DbEnv,session:St
    "LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id "+
    "WHERE r.is_active=1 AND (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name"
   ).bind(admin(session)?1:0,session.staffId).all();
-  const telemetry=admin(session)?await db.prepare("SELECT r.id,r.name,r.is_active,r.mikrotik_router_id,COALESCE(c.last_seen_at,r.last_seen_at) AS last_seen_at FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.is_active DESC,r.name").all<{id:number;name:string;is_active:number;mikrotik_router_id:number|null;last_seen_at:string|null}>():null;
+  const telemetry=admin(session)?await db.prepare("SELECT r.id,r.name,r.is_active,r.mikrotik_router_id,COALESCE(c.last_seen_at,r.last_seen_at) AS last_seen_at,CASE WHEN COALESCE(c.last_seen_at,r.last_seen_at)>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS telemetry_online FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.is_active DESC,r.name").all<{id:number;name:string;is_active:number;mikrotik_router_id:number|null;last_seen_at:string|null;telemetry_online:number}>():null;
   const telemetryRows=telemetry?.results||[];
   return json({success:true,agents:rows.results||[],telemetry_routers:telemetryRows,unlinked_telemetry:telemetryRows.filter(r=>r.is_active===1&&r.mikrotik_router_id==null).map(r=>({id:r.id,name:r.name})),can_link:admin(session)});
  }
