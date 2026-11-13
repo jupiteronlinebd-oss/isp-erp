@@ -16,13 +16,14 @@ export async function loader({request,context}:LoaderFunctionArgs){
  if(!permittedStaffDocumentAction(s,staffId,"view"))return reply({success:false,error:"Private employee documents permission required"},403);
  const staff=await scopeDocumentStaff(env,s,staffId);
  if(!staff)return reply({success:false,error:"Staff not found in your authorized scope"},404);
- const rs=await env.DB.prepare("SELECT id,staff_id,document_type,title,notes,original_filename,content_type,byte_size,sha256,r2_key,expires_on,uploaded_by,created_at FROM hrm_staff_documents WHERE staff_id=? ORDER BY CASE WHEN document_type='photo' THEN 0 ELSE 1 END,created_at DESC,id DESC LIMIT 200").bind(staffId).all<StaffDocRow>();
+ const canPermanentDelete=s.role==="admin"||s.role==="super_admin";
+ const rs=await env.DB.prepare("SELECT id,staff_id,document_type,title,notes,original_filename,content_type,byte_size,sha256,r2_key,expires_on,uploaded_by,created_at,archived_at,purge_state FROM hrm_staff_documents WHERE staff_id=? AND (archived_at IS NULL OR ?=1) ORDER BY CASE WHEN document_type='photo' THEN 0 ELSE 1 END,created_at DESC,id DESC LIMIT 200").bind(staffId,canPermanentDelete?1:0).all<StaffDocRow & {archived_at:string|null;purge_state:string}>();
  const canSeeIdentity=permittedIdentityDocument(s,staffId);
  const docs=(rs.results||[]).filter(r=>!isIdentityDoc(r.document_type)||canSeeIdentity);
  return reply({success:true,staff:{id:staff.id,name:staff.name},documents:docs.map(publicRow),
   canUpload:permittedStaffDocumentAction(s,staffId,"upload"),canView:true,
   canDownload:permittedStaffDocumentAction(s,staffId,"download"),
-  canIdentity:canSeeIdentity,maxFileBytes:STAFF_DOCUMENT_MAX_BYTES,
+  canIdentity:canSeeIdentity,canPermanentDelete,maxFileBytes:STAFF_DOCUMENT_MAX_BYTES,
   acceptedTypes:["JPEG","PNG","WebP","PDF","DOCX"],
   note:"Private staff documents live in R2, accessed only through authenticated and audited permission-checked routes. Identity files require a separate permission."});
 }
