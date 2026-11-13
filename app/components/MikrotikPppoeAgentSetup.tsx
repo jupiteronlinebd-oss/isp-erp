@@ -3,7 +3,7 @@ import {buildPppoeAgentTerminalInstaller,PPPOE_AGENT_SCHEDULER_HOOK} from "../li
 
 type Router={id:number;name:string;is_active:number};
 type Agent={router_id:number;router_name:string;is_active:number;webhook_name:string|null;rotated_at:string|null;last_seen_at:string|null;configured:number;telemetry_router_id:number;linked_inventory_router_id:number|null};
-type SetupResult={success?:boolean;agents?:Agent[];telemetry_routers?:{id:number;name:string;mikrotik_router_id:number|null;last_seen_at:string|null}[];unlinked_telemetry?:{id:number;name:string}[];can_link?:boolean;error?:string};
+type SetupResult={success?:boolean;agents?:Agent[];telemetry_routers?:{id:number;name:string;is_active:number;mikrotik_router_id:number|null;last_seen_at:string|null}[];unlinked_telemetry?:{id:number;name:string}[];can_link?:boolean;error?:string};
 const shell:React.CSSProperties={padding:18,border:"1px solid #dbe5ef",borderRadius:12,background:"#fff"};
 const input:React.CSSProperties={width:"100%",padding:"10px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#fff",minWidth:0};
 const action:React.CSSProperties={padding:"10px 13px",borderRadius:8,border:"1px solid #b6c7d8",fontWeight:700,background:"#f6fafc",cursor:"pointer"};
@@ -63,6 +63,18 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
   }catch(e){setError(e instanceof Error?e.message:"Could not register HTTPS router");}
   finally{setBusy(false);}
  };
+ const changeHttpsArchive=async(id:number,op:"archive"|"restore")=>{
+  if(!canManage||!payload?.can_link||busy)return;
+  if(op==="archive"&&!window.confirm("Remove (Archive) this UNUSED HTTPS router? Connected routers, telemetry credentials and JOS-ERP agents are protected. Archive is reversible; no token, history or scheduler will be deleted."))return;
+  setBusy(true);setError("");setNotice("");
+  try{
+   const j=await read(await fetch("/api/network-ingest/routers",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({operation:op,router_id:id})}));
+   if(op==="archive"&&selected===String(id))setSelected("");
+   await refresh();
+   setNotice(String(j.message||"Router status updated; no data deleted."));
+  }catch(e){setError(e instanceof Error?e.message:"Could not update HTTPS router archive status");}
+  finally{setBusy(false);}
+ };
  const linkExisting=async()=>{
   if(!agent||!inventoryId||!payload?.can_link)return;
   setBusy(true);setError("");setNotice("");
@@ -114,7 +126,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
      <strong style={{fontSize:13}}>Existing HTTPS / CGNAT Router Registrations</strong>
      <p style={{fontSize:12,margin:"5px 0 8px",color:"#475569"}}>These are previously registered telemetry routers. They are not the same as the public API-SSL inventory; no duplicate router is created here.</p>
      <div style={{display:"grid",gap:7}}>{payload.telemetry_routers.map(t=><div key={t.id} style={{display:"flex",gap:10,flexWrap:"wrap",fontSize:12,borderTop:"1px solid #e2e8f0",paddingTop:7}}>
-       <strong>{t.name} (#{t.id})</strong><span>Inventory: {t.mikrotik_router_id?"Linked #"+t.mikrotik_router_id:"Not linked"}</span><span>Last received: {t.last_seen_at||"Never"}</span>
+       <strong>{t.name} (#{t.id})</strong><span>{t.is_active?"Active":"Archived"}</span><span>Inventory: {t.mikrotik_router_id?"Linked #"+t.mikrotik_router_id:"Not linked"}</span><span>Last received: {t.last_seen_at||"Never"}</span>{canManage&&payload?.can_link?<button type="button" title={t.is_active?"Archive unused HTTPS router. Linked, credentialed and previously active routers are protected.":"Restore archived HTTPS router"} disabled={busy} style={{...action,padding:"4px 8px",fontSize:11,color:t.is_active?"#9f1239":"#15803d"}} onClick={()=>void changeHttpsArchive(t.id,t.is_active?"archive":"restore")}>{t.is_active?"Remove (Archive)":"Restore"}</button>:null}
      </div>)}</div>
    </div>:null}
    {agent?<div style={{marginTop:14,display:"grid",gap:10}}>
