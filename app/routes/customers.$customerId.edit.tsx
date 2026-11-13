@@ -79,30 +79,6 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const editorSession=await getStaffSession(env,request);
   if (!editorSession || !(editorSession.role==="admin"||editorSession.role==="super_admin"||hasPermission(editorSession,"customers.update")))
     return { error: "Permission denied: customers.update is required to edit a customer." };
-  if(["archive-kyc-document","restore-kyc-document"].includes(String(form.get("intent")||""))){
-    if(!isSameOrigin(request))return {error:"Invalid request origin."};
-    const actor=await getStaffSession(env,request);
-    if(!actor)return {error:"Authentication required."};
-    if(!(actor.role==="admin"||actor.role==="super_admin"||hasPermission(actor,"customers.kyc.delete")))
-      return {error:"KYC document delete permission required."};
-    const documentId=Number(form.get("kyc_document_id"));
-    if(!Number.isSafeInteger(documentId)||documentId<=0)return {error:"Invalid KYC document."};
-    const row=await db.prepare("SELECT id,is_archived FROM customer_kyc_documents WHERE id=? AND customer_id=?").bind(documentId,id).first<{id:number;is_archived:number}>();
-    if(!row)return {error:"KYC document not found for this customer."};
-    const archive=String(form.get("intent"))==="archive-kyc-document";
-    const desired=archive?1:0;
-    if(row.is_archived===desired)return {error:archive?"KYC document is already archived.":"KYC document is already active."};
-    // Soft delete only: never call R2.delete and never remove the D1 history row.
-    await db.batch([
-      db.prepare("UPDATE customer_kyc_documents SET is_archived=? WHERE id=? AND customer_id=? AND is_archived=?")
-        .bind(desired,documentId,id,row.is_archived),
-      db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
-        .bind(actor.staffId,archive?"customer.kyc.document.archived":"customer.kyc.document.restored","customers","customer",String(id),JSON.stringify({document_id:documentId,soft_delete:archive,object_retained:true})),
-      db.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES (?,?,?)")
-        .bind(id,archive?"kyc_document_archived":"kyc_document_restored",JSON.stringify({document_id:documentId,actor_staff_id:actor.staffId,stored_object_retained:true}))
-    ]);
-    return {success:true,kycDocumentId:documentId,archived:archive};
-  }
   const current = await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
   if (!current) throw new Response("Customer not found", { status: 404 });
 
@@ -345,7 +321,7 @@ export default function EditCustomerPage() {
   const {customer:c,packages,boxes,zones,subZones,staff,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canToggle,canInternet,kycDocuments,canArchiveKyc}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
-  const kycArchiveFetcher=useFetcher<typeof action>();
+  const kycArchiveFetcher=useFetcher();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
   const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
   const [monthlyBill,setMonthlyBill]=useState(String(c.monthly_bill??0));
@@ -433,8 +409,8 @@ export default function EditCustomerPage() {
     {(kycDocuments.length>0||canArchiveKyc)&&<section style={{border:"1px solid #cbd5e1",borderRadius:12,padding:16,marginTop:16,display:"grid",gap:12,background:"#fff"}}>
       <h2 style={{margin:0,fontSize:18}}>KYC Document History</h2>
       <p style={{margin:0,fontSize:13,color:"#475569"}}>Each saved scan stays in private storage. Admin or staff with customers.kyc.delete may Archive (soft-delete) or Restore a document; the original file and audit history are never erased by this action.</p>
-      {kycArchiveFetcher.data?.error&&<p role="alert" style={{color:"#b91c1c"}}>{kycArchiveFetcher.data.error}</p>}
-      {kycArchiveFetcher.data?.success&&<p role="status" style={{color:"#166534"}}>KYC document status updated. The original photo remains stored.</p>}
+      {kycArchiveFetcher.data && "error" in kycArchiveFetcher.data&&<p role="alert" style={{color:"#b91c1c"}}>{String(kycArchiveFetcher.data.error)}</p>}
+      {kycArchiveFetcher.data && "success" in kycArchiveFetcher.data&&kycArchiveFetcher.data.success&&<p role="status" style={{color:"#166534"}}>KYC document status updated. The original photo remains stored.</p>}
       {kycDocuments.length===0?<p>No scanned KYC documents on record.</p>:kycDocuments.map(doc=>
         <div key={doc.id} style={{display:"flex",gap:12,flexWrap:"wrap",alignItems:"center",justifyContent:"space-between",padding:"11px 0",borderBottom:"1px solid #e2e8f0"}}>
           <div style={{display:"grid",gap:3,fontSize:13}}>
@@ -443,9 +419,10 @@ export default function EditCustomerPage() {
           </div>
           <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
             <a href={`/api/customer-kyc-documents/${doc.id}`} target="_blank" rel="noreferrer" style={{color:"#21465e"}}>View Photo</a>
-            {canArchiveKyc&&<kycArchiveFetcher.Form method="post">
+            {canArchiveKyc&&<kycArchiveFetcher.Form action="/api/customer-kyc-documents" method="post">
               <input type="hidden" name="intent" value={doc.is_archived?"restore-kyc-document":"archive-kyc-document"}/>
               <input type="hidden" name="kyc_document_id" value={doc.id}/>
+              <input type="hidden" name="customer_id" value={c.id}/>
               <button type="submit" disabled={kycArchiveFetcher.state!=="idle"} style={{padding:"8px 12px",borderRadius:8,border:"1px solid #cbd5e1",background:"#fff",color:doc.is_archived?"#166534":"#92400e",fontWeight:650,cursor:"pointer"}}>{doc.is_archived?"Restore":"Archive / Delete"}</button>
             </kycArchiveFetcher.Form>}
           </div>
