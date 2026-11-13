@@ -2,7 +2,7 @@ import {useCallback,useEffect,useMemo,useState} from "react";
 import {buildPppoeAgentTerminalInstaller,PPPOE_AGENT_SCHEDULER_HOOK} from "../lib/mikrotik-pppoe-agent-template";
 
 type Router={id:number;name:string;is_active:number};
-type Agent={router_id:number;router_name:string;is_active:number;webhook_name:string|null;rotated_at:string|null;last_seen_at:string|null;configured:number;telemetry_router_id:number|null};
+type Agent={router_id:number;router_name:string;is_active:number;webhook_name:string|null;rotated_at:string|null;last_seen_at:string|null;configured:number;telemetry_router_id:number;linked_inventory_router_id:number|null};
 type SetupResult={success?:boolean;agents?:Agent[];telemetry_routers?:{id:number;name:string;mikrotik_router_id:number|null;last_seen_at:string|null}[];unlinked_telemetry?:{id:number;name:string}[];can_link?:boolean;error?:string};
 const shell:React.CSSProperties={padding:18,border:"1px solid #dbe5ef",borderRadius:12,background:"#fff"};
 const input:React.CSSProperties={width:"100%",padding:"10px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#fff",minWidth:0};
@@ -13,18 +13,18 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
  const [payload,setPayload]=useState<SetupResult|null>(null);
  const [selected,setSelected]=useState("");
  const [webhookName,setWebhookName]=useState("JOS-ERP");
- const [telemetry,setTelemetry]=useState("");
+ const [inventoryId,setInventoryId]=useState("");
  const [newKey,setNewKey]=useState("");
  const [keyRouter,setKeyRouter]=useState(0);
  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const refresh=useCallback(async()=>{
   const j=await read(await fetch("/api/mikrotik/pppoe-agents",{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}})) as SetupResult;
   setPayload(j);
-  setSelected(prev=>prev||String((j.agents||[]).find(a=>a.is_active)?.router_id||routers.find(r=>r.is_active)?.id||""));
- },[routers]);
+  setSelected(prev=>prev||String((j.agents||[]).find(a=>a.is_active)?.router_id||""));
+ },[]);
  useEffect(()=>{let live=true;void refresh().catch(e=>{if(live)setError(e instanceof Error?e.message:"Agent setup unavailable");});return()=>{live=false;};},[refresh]);
  const agent=(payload?.agents||[]).find(a=>String(a.router_id)===selected);
- useEffect(()=>{setWebhookName(agent?.webhook_name||"JOS-ERP");setTelemetry("");setNewKey("");setKeyRouter(0);},[agent?.router_id]);
+ useEffect(()=>{setWebhookName(agent?.webhook_name||"JOS-ERP");setInventoryId("");setNewKey("");setKeyRouter(0);},[agent?.router_id]);
  const installer=useMemo(()=>{
   if(!newKey||Number(selected)!==keyRouter)return "";
   try{return buildPppoeAgentTerminalInstaller(Number(selected),newKey,webhookName);}
@@ -42,10 +42,10 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
   finally{setBusy(false);}
  };
  const linkExisting=async()=>{
-  if(!agent||!telemetry||!payload?.can_link)return;
+  if(!agent||!inventoryId||!payload?.can_link)return;
   setBusy(true);setError("");setNotice("");
   try{
-   await read(await fetch("/api/network-ingest/routers",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({existing_ingest_router_id:Number(telemetry),mikrotik_router_id:agent.router_id})}));
+   await read(await fetch("/api/network-ingest/routers",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({existing_ingest_router_id:agent.router_id,mikrotik_router_id:Number(inventoryId)})}));
    await refresh();setNotice("Existing telemetry registration linked. The working token and script were not changed.");
   }catch(e){setError(e instanceof Error?e.message:"Could not link existing telemetry router");}
   finally{setBusy(false);}
@@ -80,7 +80,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
    {agent?<div style={{marginTop:14,display:"grid",gap:10}}>
     <div style={{display:"flex",flexWrap:"wrap",gap:12,fontSize:12,color:"#425466"}}>
       <span><b>Agent key:</b> {agent.configured?"Configured (hidden)":"Not created"}</span>
-      <span><b>Telemetry mapping:</b> {agent.telemetry_router_id?"Linked #"+agent.telemetry_router_id:"Not linked"}</span>
+      <span><b>HTTPS router:</b> #{agent.telemetry_router_id}</span><span><b>PPPoE inventory mapping:</b> {agent.linked_inventory_router_id?"Linked #"+agent.linked_inventory_router_id:"Not linked"}</span>
       <span><b>Last agent check-in:</b> {agent.last_seen_at||"Never verified"}</span>
     </div>
     {canManage?<div style={{display:"flex",gap:9,flexWrap:"wrap"}}>
@@ -89,13 +89,13 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
       <button type="button" style={{...action,borderColor:"#d97706",color:"#92400e"}} disabled={busy||!agent.configured} onClick={()=>void perform("rotate")}>Rotate Agent Key</button>
     </div>:<p style={{fontSize:12,color:"#64748b"}}>Read-only mode. MikroTik management permission is required to issue or rotate an agent key.</p>}
     {agent.configured?<p style={{fontSize:12,color:"#92400e",margin:0}}>Existing key cannot be displayed again. Rotating invalidates the old PPPoE agent key immediately; it does not rotate the telemetry key. Run the new agent only after validating a test PPPoE account.</p>:null}
-    {!agent.telemetry_router_id?<div style={{border:"1px solid #fcd34d",borderRadius:9,padding:12,background:"#fffdf3"}}>
-      <strong style={{fontSize:13}}>Existing router link required</strong>
-      <p style={{fontSize:12,margin:"5px 0 8px"}}>The PPPoE command queue needs the correct existing telemetry registration. Link it here without changing a token or adding a new router.</p>
+    {!agent.linked_inventory_router_id?<div style={{border:"1px solid #fcd34d",borderRadius:9,padding:12,background:"#fffdf3"}}>
+      <strong style={{fontSize:13}}>PPPoE customer mapping still required for automatic ON/OFF</strong>
+      <p style={{fontSize:12,margin:"5px 0 8px"}}>Agent Key and Installer work with this existing HTTPS router. PPPoE commands remain Pending until the router has an explicit matching inventory/Customer mapping. Link only the real corresponding inventory record; do not guess or create a duplicate.</p>
       {payload?.can_link?<div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-       <select aria-label="Unlinked telemetry router" style={{...input,maxWidth:320}} value={telemetry} onChange={e=>setTelemetry(e.target.value)}><option value="">Choose existing unlinked telemetry router</option>{(payload.unlinked_telemetry||[]).map(t=><option key={t.id} value={t.id}>{t.name} (#{t.id})</option>)}</select>
-       <button type="button" style={action} disabled={busy||!telemetry} onClick={()=>void linkExisting()}>Link Existing Router</button>
-      </div>:<p style={{fontSize:12}}>An administrator must link this router to its existing telemetry registration.</p>}
+       <select aria-label="Existing API-SSL inventory router" style={{...input,maxWidth:320}} value={inventoryId} onChange={e=>setInventoryId(e.target.value)}><option value="">Choose exact existing inventory router</option>{routers.filter(r=>r.is_active).map(r=><option key={r.id} value={r.id}>{r.name} (#{r.id})</option>)}</select>
+       <button type="button" style={action} disabled={busy||!inventoryId} onClick={()=>void linkExisting()}>Link Exact Router</button>
+      </div>:<p style={{fontSize:12}}>An administrator must link the HTTPS router to the correct existing inventory record.</p>}
     </div>:null}
     {installer?<div style={{background:"#f8fafc",border:"1px solid #dbe5ef",padding:13,borderRadius:9,display:"grid",gap:9}}>
       <div style={{display:"flex",flexWrap:"wrap",gap:8,justifyContent:"space-between",alignItems:"center"}}><strong style={{fontSize:13}}>One-time Terminal Installer (RouterOS 7.24+)</strong><button style={action} type="button" onClick={()=>void copy(installer)}>Copy Terminal Installer</button></div>
