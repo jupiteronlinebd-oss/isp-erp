@@ -12,9 +12,13 @@ const safeEqual=(a:string,b:string)=>{if(a.length!==b.length)return false;let x=
 const newKey=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
 const agentName=(v:unknown)=>typeof v==="string"&&/^[a-zA-Z0-9_-]{1,60}$/.test(v.trim())?v.trim():null;
 async function hasRouterScope(db:D1Database,s:StaffSession,id:number){
- const r=await db.prepare("SELECT id,branch_id,pop_id,is_active FROM erp_mikrotik_routers WHERE id=?").bind(id).first<{id:number;branch_id:number|null;pop_id:number|null;is_active:number}>();
+ const r=await db.prepare(
+  "SELECT ir.id,ir.is_active,ir.mikrotik_router_id,m.branch_id,m.pop_id FROM network_ingest_routers ir LEFT JOIN erp_mikrotik_routers m ON m.id=ir.mikrotik_router_id WHERE ir.id=?"
+ ).bind(id).first<{id:number;is_active:number;mikrotik_router_id:number|null;branch_id:number|null;pop_id:number|null}>();
  if(!r||r.is_active!==1)return false;
+ // Existing unlinked CGNAT routers may be managed by administrators, not by branch-scoped staff.
  if(admin(s))return true;
+ if(!r.mikrotik_router_id||r.branch_id==null)return false;
  const scoped=await db.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id=?) LIMIT 1").bind(s.staffId,r.branch_id,r.pop_id).first();
  return Boolean(scoped);
 }
@@ -26,10 +30,10 @@ export async function handlePppoeAgentSetup(request:Request,env:DbEnv,session:St
  if(!hasPermission(session,read?"network.mikrotik.view":"network.mikrotik.manage"))return json({success:false,error:"MikroTik permission required"},403);
  if(read){
   const rows=await db.prepare(
-   "SELECT r.id AS router_id,r.name AS router_name,r.is_active,a.webhook_name,a.rotated_at,a.last_seen_at,CASE WHEN a.token_hash IS NULL THEN 0 ELSE 1 END AS configured,ir.id AS telemetry_router_id "+
-   "FROM erp_mikrotik_routers r LEFT JOIN mikrotik_pppoe_agents a ON a.router_id=r.id "+
-   "LEFT JOIN network_ingest_routers ir ON ir.mikrotik_router_id=r.id AND ir.is_active=1 "+
-   "WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name"
+   "SELECT r.id AS router_id,r.name AS router_name,r.is_active,a.webhook_name,a.rotated_at,a.last_seen_at,CASE WHEN a.token_hash IS NULL THEN 0 ELSE 1 END AS configured,r.id AS telemetry_router_id,r.mikrotik_router_id AS linked_inventory_router_id "+
+   "FROM network_ingest_routers r LEFT JOIN mikrotik_pppoe_agents a ON a.router_id=r.id "+
+   "LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id "+
+   "WHERE r.is_active=1 AND (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name"
   ).bind(admin(session)?1:0,session.staffId).all();
   const telemetry=admin(session)?await db.prepare("SELECT r.id,r.name,r.mikrotik_router_id,COALESCE(c.last_seen_at,r.last_seen_at) AS last_seen_at FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id WHERE r.is_active=1 ORDER BY r.name").all<{id:number;name:string;mikrotik_router_id:number|null;last_seen_at:string|null}>():null;
   const telemetryRows=telemetry?.results||[];
@@ -74,10 +78,10 @@ export async function handlePppoeAgentWebhook(request:Request,env:DbEnv,id:numbe
  if(request.method!=="GET"&&request.method!=="POST")return json({success:false,error:"Method not allowed"},405);
  const match=(request.headers.get("Authorization")||"").match(/^Bearer ([0-9a-f]{64})$/i);
  if(!match)return json({success:false,error:"Unauthorized"},401);
- const row=await env.DB.prepare("SELECT a.token_hash,ir.id AS telemetry_router_id FROM mikrotik_pppoe_agents a JOIN erp_mikrotik_routers r ON r.id=a.router_id AND r.is_active=1 LEFT JOIN network_ingest_routers ir ON ir.mikrotik_router_id=r.id AND ir.is_active=1 WHERE a.router_id=?").bind(id).first<{token_hash:string;telemetry_router_id:number|null}>();
+ const row=await env.DB.prepare("SELECT a.token_hash,ir.id AS telemetry_router_id,ir.mikrotik_router_id AS linked_inventory_router_id FROM mikrotik_pppoe_agents a JOIN network_ingest_routers ir ON ir.id=a.router_id AND ir.is_active=1 WHERE a.router_id=?").bind(id).first<{token_hash:string;telemetry_router_id:number;linked_inventory_router_id:number|null}>();
  if(!row||!safeEqual(await hash(match[1]),row.token_hash))return json({success:false,error:"Unauthorized"},401);
  await env.DB.prepare("UPDATE mikrotik_pppoe_agents SET last_seen_at=datetime('now') WHERE router_id=?").bind(id).run();
- if(row.telemetry_router_id==null)return json({success:false,error:"Link the existing telemetry router to this inventory router first; no commands executed."},409);
+ if(row.linked_inventory_router_id==null)return json({success:false,error:"Agent connected, but PPPoE commands are disabled until this telemetry router is explicitly linked to the correct inventory router/customer mappings."},409);
  if(request.method==="GET")return pullConnectionCommands(env.DB,Number(row.telemetry_router_id));
  if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))return json({success:false,error:"JSON required"},415);
  const raw=await request.text();
