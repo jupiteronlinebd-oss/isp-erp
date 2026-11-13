@@ -15,6 +15,7 @@ CREATE TABLE invoices (id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEG
 CREATE TABLE network_ingest_credentials (router_id INTEGER PRIMARY KEY, token_hash TEXT);
 INSERT INTO staff VALUES(1,'admin');
 INSERT INTO erp_mikrotik_routers VALUES(7,'JOS-R5');
+INSERT INTO erp_mikrotik_routers VALUES(8,'Second');
 INSERT INTO customers VALUES(13,'test.pppoe');
 INSERT INTO invoices VALUES(3,13,700);
 INSERT INTO network_ingest_credentials VALUES(21,'telemetry-hash-that-must-not-change');
@@ -30,7 +31,7 @@ keyhash = "a" * 64
 db.execute("INSERT INTO mikrotik_pppoe_agents(router_id,webhook_name,token_hash,created_by_staff_id) VALUES(?,?,?,?)",
            (7, "JOS-ERP", keyhash, 1))
 assert db.execute("SELECT webhook_name,token_hash FROM mikrotik_pppoe_agents WHERE router_id=7").fetchone() == ("JOS-ERP", keyhash)
-for args in [(7,"duplicate",keyhash,1),(999,"missing",keyhash,1),(7,"invalid","short",1)]:
+for args in [(7,"duplicate",keyhash,1),(999,"missing",keyhash,1),(8,"invalid","short",1)]:
     try:
         db.execute("INSERT INTO mikrotik_pppoe_agents(router_id,webhook_name,token_hash,created_by_staff_id) VALUES(?,?,?,?)", args)
     except sqlite3.IntegrityError:
