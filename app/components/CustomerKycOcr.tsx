@@ -35,7 +35,7 @@ async function compressWebP(original:File):Promise<File>{
   throw new Error("This document cannot be compressed below 100 KB without losing too much detail. Retake a sharp, well-lit photo cropped to the document.");
  }finally{bitmap.close();}
 }
-export default function CustomerKycOcr({onBusyChange}:{onBusyChange?:(busy:boolean)=>void}){
+export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false}:{onBusyChange?:(busy:boolean)=>void;allowUpdatingExisting?:boolean}){
  const [kind,setKind]=useState<KycDocType>("nid_smart");
  const [status,setStatus]=useState("Choose Take Photo or Upload from Gallery / Files, then review extracted details before saving.");
  const [busy,setBusy]=useState(false);
@@ -45,6 +45,21 @@ export default function CustomerKycOcr({onBusyChange}:{onBusyChange?:(busy:boole
  const ref=useRef<HTMLInputElement>(null); // The sole named file input submitted with the form.
  const cameraRef=useRef<HTMLInputElement>(null);
  const uploadRef=useRef<HTMLInputElement>(null);
+ const applyScannedFields=(extracted:KycFields,replaceExisting:boolean)=>{
+  const form=ref.current?.closest("form");
+  let count=0;
+  for(const [name,value] of Object.entries(extracted)){
+   if(!value||name==="kyc_document_number")continue;
+   const el=form?.elements.namedItem(name);
+   if((el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)
+     &&(!el.value.trim()||replaceExisting)&&el.value!==value){
+    el.value=value;
+    el.dispatchEvent(new Event("input",{bubbles:true}));
+    count++;
+   }
+  }
+  return count;
+ };
  const changeFile=async(e:ChangeEvent<HTMLInputElement>)=>{
   const original=e.target.files?.[0];if(!original)return;
   e.target.value=""; // Selecting the same image again must still trigger processing.
@@ -66,17 +81,9 @@ export default function CustomerKycOcr({onBusyChange}:{onBusyChange?:(busy:boole
     finally{await worker.terminate();}
     const extracted=parseKycText(ocrText,kind);setFields(extracted);
     if(extracted.kyc_document_number)setNumber(extracted.kyc_document_number);
-    // Fill only empty fields; an operator's earlier entries must never be overwritten.
-    const form=ref.current?.closest("form");
-    let count=0;
-    for(const [name,value] of Object.entries(extracted)){
-     if(!value)continue;
-     if(name==="kyc_document_number")continue;
-     const el=form?.elements.namedItem(name);
-     if((el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)&&!el.value.trim()){
-      el.value=value;el.dispatchEvent(new Event("input",{bubbles:true}));count++;
-     }
-    }
+    // By default, only fill empty fields. Existing profile values can be
+    // changed by an explicit operator action after reviewing OCR candidates.
+    const count=applyScannedFields(extracted,false);
     setStatus(count>0||Object.keys(extracted).length>0
      ?"OCR ready. Review the populated fields and the ID number carefully before Save."
      :"Image ready, but OCR could not reliably identify labeled fields. Enter details manually.");
@@ -110,7 +117,13 @@ export default function CustomerKycOcr({onBusyChange}:{onBusyChange?:(busy:boole
     <input name="kyc_document_number" style={input} value={number} maxLength={40} onChange={e=>setNumber(e.target.value)} placeholder="Birth Certificate / Passport / License number"/>
    </label>:null}
    <p role="status" style={{margin:0,color:prepared?"#166534":"#475569",fontSize:12}}>{busy?"Processing…":status}</p>
-   {Object.keys(fields).length>0?<p style={{margin:0,fontSize:12,color:"#334155"}}>OCR candidates: {Object.keys(fields).map(x=>x.replaceAll("_"," ")).join(", ")}. Verify spelling, numbers, DOB and address; correction is allowed.</p>:null}
+   {Object.keys(fields).length>0?<div style={{display:"grid",gap:9}}>
+    <p style={{margin:0,fontSize:12,color:"#334155"}}>OCR candidates: {Object.entries(fields).map(([k,v])=>k.replaceAll("_"," ")+": "+v).join(" · ")}. Verify spelling, numbers, DOB and addresses carefully.</p>
+    {allowUpdatingExisting?<button type="button" disabled={busy} style={{...pickerButton,background:"#fff",color:"#21465e",justifySelf:"start"}} onClick={()=>{
+      const count=applyScannedFields(fields,true);
+      setStatus(count>0?"Scanned details applied to existing profile fields. Review each changed value before Save Changes.":"No profile fields changed; review the scanned values manually.");
+    }}>Apply Scanned Details to Existing Profile</button>:null}
+   </div>:null}
    <p style={{margin:0,fontSize:11,color:"#64748b"}}>New document upload: WebP at most 100 KB. Previous images and original KYC history are preserved. Compression is rejected rather than silently saving unreadable photographs.</p>
  </div>;
 }
