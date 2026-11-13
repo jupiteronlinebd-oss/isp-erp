@@ -909,10 +909,38 @@ async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:nu
   "FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id "+
   "LEFT JOIN network_ingest_routers ir ON ir.mikrotik_router_id=r.id AND ir.is_active=1 LEFT JOIN network_ingest_credentials ic ON ic.router_id=ir.id "+
   "WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name"
- ).bind(isAdmin?1:0,session.staffId).all();return Response.json({success:true,data:rows.results||[],telemetry_online_window_seconds:120},{headers:{"Cache-Control":"no-store"}});}
+ ).bind(isAdmin?1:0,session.staffId).all();
+  let hiddenIds=new Set<number>();
+  try{
+    const visibility=await db.prepare("SELECT router_id FROM erp_mikrotik_router_visibility WHERE is_hidden=1").all<{router_id:number}>();
+    hiddenIds=new Set((visibility.results||[]).map(v=>Number(v.router_id)));
+  }catch{ /* Read-only fallback before additive migration is applied; do not hide any router. */ }
+  const data=(rows.results||[]).map((r:any)=>({...r,ui_hidden:hiddenIds.has(Number(r.id))?1:0}));
+  return Response.json({success:true,data,telemetry_online_window_seconds:120},{headers:{"Cache-Control":"no-store"}});
+ }
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
  const form=await request.formData(),op=String(form.get("op")||"");
  if(op==="delete")return Response.json({success:false,error:"Permanent Router Delete is disabled to preserve customer mappings and network history. Use Remove (Archive) instead."},{status:409});
+
+ if(op==="hide-list"||op==="show-list"){
+  if(!networkIsAdmin(session))return Response.json({success:false,error:"Only administrators can change router list visibility."},{status:403});
+  if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
+  const id=Number(form.get("id")),hide=op==="hide-list";
+  if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid Router ID."},{status:400});
+  const router=await db.prepare("SELECT id,name,is_active,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(id).first<{id:number;name:string;is_active:number;branch_id:number|null;pop_id:number|null}>();
+  if(!router)return Response.json({success:false,error:"Router not found."},{status:404});
+  if(!await networkBranchPopAllowed(db,session,router.branch_id,router.pop_id))return Response.json({success:false,error:"Router outside your Branch/POP."},{status:403});
+  if(router.is_active!==1)return Response.json({success:false,error:"Archived routers are already in the Archived tab; restore first."},{status:409});
+  try{
+   await db.prepare("INSERT INTO erp_mikrotik_router_visibility(router_id,is_hidden,updated_by_staff_id) VALUES(?,?,?) ON CONFLICT(router_id) DO UPDATE SET is_hidden=excluded.is_hidden,updated_at=datetime('now'),updated_by_staff_id=excluded.updated_by_staff_id").bind(id,hide?1:0,session.staffId).run();
+  }catch{
+   return Response.json({success:false,error:"Router visibility migration is not ready. No Router status or mapping was changed."},{status:503});
+  }
+  await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,'network','mikrotik_router',?,?)")
+   .bind(session.staffId,hide?"mikrotik.router.hidden_from_list":"mikrotik.router.shown_in_list",String(id),JSON.stringify({ui_hidden:hide?1:0,active_unchanged:true})).run();
+  return Response.json({success:true,message:hide?"Router hidden from API-SSL list. It is still active for Customer/HTTPS/PPPoE.":"Router restored to visible API-SSL list.",router_id:id,ui_hidden:hide?1:0},{headers:{"Cache-Control":"no-store"}});
+ }
+
  if(op==="edit-metadata"){
   if(!networkIsAdmin(session))return Response.json({success:false,error:"Only administrators may edit MikroTik router metadata."},{status:403});
   if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
