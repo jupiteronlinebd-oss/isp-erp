@@ -231,30 +231,6 @@ async function handleNetworkIngestCredentials(request:Request,env:Env,session:St
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
 
-  // Reversible removal only. Never deactivate a connected, mapped or credentialed HTTPS router.
-  if(body?.operation==="archive"||body?.operation==="restore"){
-    if(!networkIsAdmin(session)||!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"Administrator permission required to archive or restore HTTPS routers."},{status:403});
-    if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
-    const id=Number(body?.router_id),restore=body.operation==="restore";
-    if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Valid HTTPS router ID required."},{status:400});
-    const row=await env.DB.prepare("SELECT id,name,is_active,mikrotik_router_id,last_seen_at FROM network_ingest_routers WHERE id=?").bind(id).first<{id:number;name:string;is_active:number;mikrotik_router_id:number|null;last_seen_at:string|null}>();
-    if(!row)return Response.json({success:false,error:"HTTPS router not found."},{status:404});
-    if(Boolean(row.is_active)===restore)return Response.json({success:true,unchanged:true,message:restore?"Router is already active.":"Router is already archived."},{headers:{"Cache-Control":"no-store"}});
-    if(!restore){
-      const token=await env.DB.prepare("SELECT 1 FROM network_ingest_credentials WHERE router_id=? LIMIT 1").bind(id).first();
-      const agent=await env.DB.prepare("SELECT 1 FROM mikrotik_pppoe_agents WHERE router_id=? LIMIT 1").bind(id).first();
-      if(row.mikrotik_router_id!=null||row.last_seen_at||token||agent)return Response.json({success:false,error:"Protected connected router: HTTPS registration has a device link, telemetry history/credential, or PPPoE agent. Remove is blocked to preserve JOS-R5 and customer connectivity."},{status:409,headers:{"Cache-Control":"no-store"}});
-    }else{
-      const duplicate=await env.DB.prepare("SELECT id FROM network_ingest_routers WHERE id<>? AND is_active=1 AND lower(trim(name))=lower(?) LIMIT 1").bind(id,row.name).first();
-      if(duplicate)return Response.json({success:false,error:"Another active HTTPS router has the same name. Rename/reconcile the duplicate before restoring."},{status:409});
-    }
-    const changed=await env.DB.prepare("UPDATE network_ingest_routers SET is_active=?,updated_at=datetime('now') WHERE id=? AND is_active=?").bind(restore?1:0,id,restore?0:1).run();
-    if(Number(changed.meta?.changes)!==1)return Response.json({success:false,error:"Router state changed; refresh and retry."},{status:409});
-    await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,'network','network_ingest_router',?,?)")
-      .bind(session.staffId,restore?"mikrotik.https_router.restored":"mikrotik.https_router.archived",String(id),JSON.stringify({name:row.name,is_active:restore?1:0,permanent_delete:false})).run();
-    return Response.json({success:true,message:restore?"HTTPS router restored.":"Unused HTTPS router archived; no records or tokens deleted.",router_id:id,is_active:restore?1:0},{headers:{"Cache-Control":"no-store"}});
-  }
-
   const routerId=Number(body?.router_id);
   if(!Number.isSafeInteger(routerId)||routerId<=0)return Response.json({success:false,error:"Valid router_id is required."},{status:400});
   const router=await env.DB.prepare("SELECT r.id,r.name,r.mikrotik_router_id,m.branch_id,m.pop_id FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers m ON m.id=r.mikrotik_router_id WHERE r.id=? AND r.is_active=1").bind(routerId).first<{id:number;name:string;mikrotik_router_id:number|null;branch_id:number|null;pop_id:number|null}>();
@@ -289,6 +265,48 @@ async function handleNetworkIngestCredentials(request:Request,env:Env,session:St
 async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
+  // Reversible removal only. Never deactivate a connected, mapped or credentialed HTTPS router.
+  if(body?.operation==="archive"||body?.operation==="restore"){
+    if(!networkIsAdmin(session)||!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"Administrator permission required to archive or restore HTTPS routers."},{status:403});
+    if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
+    const id=Number(body?.router_id),restore=body.operation==="restore";
+    if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Valid HTTPS router ID required."},{status:400});
+    const row=await env.DB.prepare("SELECT id,name,is_active,mikrotik_router_id,last_seen_at FROM network_ingest_routers WHERE id=?").bind(id).first<{id:number;name:string;is_active:number;mikrotik_router_id:number|null;last_seen_at:string|null}>();
+    if(!row)return Response.json({success:false,error:"HTTPS router not found."},{status:404});
+    if(Boolean(row.is_active)===restore)return Response.json({success:true,unchanged:true,message:restore?"Router is already active.":"Router is already archived."},{headers:{"Cache-Control":"no-store"}});
+    if(!restore){
+      const token=await env.DB.prepare("SELECT 1 FROM network_ingest_credentials WHERE router_id=? LIMIT 1").bind(id).first();
+      const agent=await env.DB.prepare("SELECT 1 FROM mikrotik_pppoe_agents WHERE router_id=? LIMIT 1").bind(id).first();
+      if(row.mikrotik_router_id!=null||row.last_seen_at||token||agent)return Response.json({success:false,error:"Protected connected router: HTTPS registration has a device link, telemetry history/credential, or PPPoE agent. Remove is blocked to preserve JOS-R5 and customer connectivity."},{status:409,headers:{"Cache-Control":"no-store"}});
+    }else{
+      const duplicate=await env.DB.prepare("SELECT id FROM network_ingest_routers WHERE id<>? AND is_active=1 AND lower(trim(name))=lower(?) LIMIT 1").bind(id,row.name).first();
+      if(duplicate)return Response.json({success:false,error:"Another active HTTPS router has the same name. Rename/reconcile the duplicate before restoring."},{status:409});
+    }
+    const changed=await env.DB.prepare("UPDATE network_ingest_routers SET is_active=?,updated_at=datetime('now') WHERE id=? AND is_active=?").bind(restore?1:0,id,restore?0:1).run();
+    if(Number(changed.meta?.changes)!==1)return Response.json({success:false,error:"Router state changed; refresh and retry."},{status:409});
+    await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,'network','network_ingest_router',?,?)")
+      .bind(session.staffId,restore?"mikrotik.https_router.restored":"mikrotik.https_router.archived",String(id),JSON.stringify({name:row.name,is_active:restore?1:0,permanent_delete:false})).run();
+    return Response.json({success:true,message:restore?"HTTPS router restored.":"Unused HTTPS router archived; no records or tokens deleted.",router_id:id,is_active:restore?1:0},{headers:{"Cache-Control":"no-store"}});
+  }
+
+
+  // Metadata-only rename; no token/key rotation, RouterOS scheduler edit or mapping change.
+  if(body?.operation==="rename"){
+    if(!networkIsAdmin(session)||!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"Only administrators may edit HTTPS router names."},{status:403});
+    if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
+    const id=Number(body?.router_id),name=typeof body?.name==="string"?body.name.trim():"";
+    if(!Number.isSafeInteger(id)||id<1||name.length<1||name.length>80)return Response.json({success:false,error:"Valid router ID and name (1-80 characters) required."},{status:400});
+    const before=await env.DB.prepare("SELECT id,name,is_active FROM network_ingest_routers WHERE id=?").bind(id).first<{id:number;name:string;is_active:number}>();
+    if(!before)return Response.json({success:false,error:"HTTPS router not found."},{status:404});
+    if(before.name===name)return Response.json({success:true,message:"Router name unchanged.",router_id:id},{headers:{"Cache-Control":"no-store"}});
+    const duplicate=await env.DB.prepare("SELECT id FROM network_ingest_routers WHERE id<>? AND is_active=1 AND lower(trim(name))=lower(?) LIMIT 1").bind(id,name).first();
+    if(duplicate)return Response.json({success:false,error:"Another active HTTPS router already uses that name."},{status:409});
+    await env.DB.prepare("UPDATE network_ingest_routers SET name=?,updated_at=datetime('now') WHERE id=?").bind(name,id).run();
+    await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,'mikrotik.https_router.renamed','network','network_ingest_router',?,?,?)")
+      .bind(session.staffId,String(id),JSON.stringify({name:before.name}),JSON.stringify({name})).run();
+    return Response.json({success:true,message:"HTTPS Router display name updated. Existing telemetry, agent and mapping unchanged.",router_id:id},{headers:{"Cache-Control":"no-store"}});
+  }
+
   // Link an existing HTTPS telemetry registration without rotating its token or touching RouterOS.
   if(body?.existing_ingest_router_id!==undefined){
     if(!networkIsAdmin(session)||!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"Administrator MikroTik management permission required."},{status:403});
