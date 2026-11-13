@@ -149,14 +149,17 @@ export async function action({ context, request }: ActionFunctionArgs) {
   return json({ success: false, error: "Type DELETE DOCUMENT " + id + " to confirm the fourth warning" }, 400);
  const password = typeof body.password === "string" ? body.password : "";
  if (!password || password.length > 256) return json({ success: false, error: "Administrator password required" }, 400);
+ // Reserve each password attempt atomically BEFORE computing PBKDF2. The challenge
+ // can handle at most 3 attempts even when many final requests arrive concurrently.
+ const reservation = await env.DB.prepare(
+  "UPDATE erp_permanent_delete_challenges SET failed_password_attempts=failed_password_attempts+1 WHERE id=? AND actor_staff_id=? AND entity_id=? AND stage=3 AND consumed_at IS NULL AND expires_at>datetime('now') AND failed_password_attempts<3"
+ ).bind(ch.id, s.staffId, id).run();
+ if (Number(reservation.meta.changes || 0) !== 1)
+  return json({ success: false, error: "Deletion confirmation expired or password attempt limit reached" }, 429);
  const credentials = await env.DB.prepare("SELECT password_hash,password_salt,iterations FROM staff_auth WHERE staff_id=?")
   .bind(s.staffId).first<{password_hash:string;password_salt:string;iterations:number}>();
  const verified = !!credentials && await verifyPassword(password, credentials.password_hash, credentials.password_salt, credentials.iterations);
- if (!verified) {
-  await env.DB.prepare("UPDATE erp_permanent_delete_challenges SET failed_password_attempts=failed_password_attempts+1 WHERE id=? AND failed_password_attempts<3")
-   .bind(ch.id).run();
-  return json({ success: false, error: "Password verification failed" }, 403);
- }
+ if (!verified) return json({ success: false, error: "Password verification failed" }, 403);
  if (!env.CUSTOMER_DOCUMENTS) return json({ success: false, error: "Private R2 bucket unavailable" }, 503);
  const current = await docById(env.DB, id);
  if (!current || ch.snapshot_hash !== await docSnapshot(current))
