@@ -117,6 +117,7 @@ export default [
   route("api/change-password", "routes/api.change-password.tsx"),
   route("api/customers", "routes/api.customers.tsx"),
   route("api/customer-documents/:customerId/:kind", "routes/api.customer-documents.$customerId.$kind.ts"),
+  route("api/customer-kyc-documents", "routes/api.customer-kyc-documents.ts"),
   route("api/customer-kyc-documents/:documentId", "routes/api.customer-kyc-document.$documentId.ts"),
   route("api/customers/bulk", "routes/api.customers-bulk.tsx"),
   route("api/billing-notifications", "routes/api.billing-notifications.tsx"),
