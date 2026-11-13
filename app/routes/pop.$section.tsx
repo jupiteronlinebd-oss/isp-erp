@@ -1,5 +1,5 @@
 import { useUiLanguage } from "../lib/use-ui-language";
-import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../lib/auth.server";
 
 const FINANCIAL_SECTIONS=new Set(["funding","payments","settlement"]);
 async function requirePopFinance(env:AuthEnv,request:Request,section:string){
@@ -11,6 +11,20 @@ async function requirePopManager(env:AuthEnv,request:Request){
  const session=await getStaffSession(env,request);
  if(!session||(!hasPermission(session,"branches.manage")&&session.role!=="admin"&&session.role!=="super_admin")) throw new Response("Branch management permission required",{status:403});
  return session;
+}
+/**
+ * Enforce the staff's branch/POP scope for non-financial POP mutations.
+ * Non-admins may edit only a POP in an assigned branch, optionally limited to
+ * one assigned POP. Unassigned and other-branch POPs are always denied.
+ * Keeping this check in the action prevents forged form/URL identifiers.
+ */
+async function canModifyPop(db:D1Database,actor:StaffSession,popId:number):Promise<boolean>{
+ if(!Number.isSafeInteger(popId)||popId<=0)return false;
+ if(actor.role==="admin"||actor.role==="super_admin")
+  return !!await db.prepare("SELECT id FROM pops WHERE id=?").bind(popId).first();
+ const scoped=await db.prepare("SELECT p.id FROM pops p JOIN staff_branch_scopes sc ON sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id) WHERE p.id=? AND sc.staff_id=? LIMIT 1")
+  .bind(popId,actor.staffId).first();
+ return Boolean(scoped);
 }
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { Form, Link, useLoaderData } from "react-router";
@@ -77,7 +91,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
  }
  if(section==="add"||section==="list"){
   const name=str("name",120),code=str("pop_code",40).toUpperCase(),status=str("status",20),zone=num("zone_id")||null,sub=num("sub_zone_id")||null,box=num("box_id")||null;
-  if(intent==="status"){const id=num("id");if(!id||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Invalid POP status"},{status:400});const result=await db.prepare("UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id).run();if(!result.meta?.changes)return Response.json({error:"POP not found"},{status:404});await audit("pop.status","pop",String(id),{status});return Response.redirect(new URL("/pop/list",request.url),303);}
+  if(intent==="status"){const id=num("id");if(!Number.isSafeInteger(id)||id<=0||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Invalid POP status"},{status:400});if(!await canModifyPop(db,actor,id))return Response.json({error:"POP outside assigned branch scope or not found"},{status:403});const result=await db.prepare("UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id).run();if(!result.meta?.changes)return Response.json({error:"POP not found"},{status:404});await audit("pop.status","pop",String(id),{status});return Response.redirect(new URL("/pop/list",request.url),303);}
   if(!name||!code||!/^[-A-Z0-9_]{2,40}$/.test(code))return Response.json({error:"Enter a POP name and valid unique code."},{status:400});
   if(box){const r=await db.prepare("SELECT b.id FROM config_options b JOIN config_options s ON s.id=b.parent_id WHERE b.id=? AND b.category='box' AND s.id=? AND s.category='sub-zone' AND s.parent_id=?").bind(box,sub,zone).first();if(!r)return Response.json({error:"Selected Zone, Sub Zone and Box hierarchy does not match."},{status:400});}
   else if(sub){const r=await db.prepare("SELECT id FROM config_options WHERE id=? AND category='sub-zone' AND parent_id=?").bind(sub,zone).first();if(!r)return Response.json({error:"Selected Sub Zone does not belong to this Zone."},{status:400});}
@@ -87,7 +101,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
  if(section==="tariff-config"){
   const name=str("name",120),charge=Number(f.get("monthly_charge")),from=str("effective_from",10),to=str("effective_to",10);
   if(!popId||!name||!Number.isFinite(charge)||charge<0)return Response.json({error:"Select POP, tariff name and a valid charge."},{status:400});
-  if(!await db.prepare("SELECT id FROM pops WHERE id=?").bind(popId).first())return Response.json({error:"POP not found"},{status:400});
+  if(!await canModifyPop(db,actor,popId))return Response.json({error:"POP outside assigned branch scope or not found"},{status:403});
   const result=await db.prepare("INSERT INTO pop_tariffs(pop_id,name,monthly_charge,effective_from,effective_to,status,notes) VALUES(?,?,?,?,?,?,?)").bind(popId,name,charge,from||null,to||null,str("status",20)==="inactive"?"inactive":"active",str("notes",500)||null).run();await audit("pop.tariff.create","tariff",String(result.meta?.last_row_id||""),{pop_id:popId});
  }else if(section==="funding"){
   const amount=Number(f.get("amount")),type=str("entry_type",20),date=str("entry_date",10),desc=str("description",300);
@@ -105,7 +119,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
   try{const result=await db.prepare("INSERT INTO pgw_settlements(pop_id,gateway,settlement_ref,gross_amount,fee_amount,net_amount,settlement_date,notes) VALUES(?,?,?,?,?,?,?,?)").bind(popId,gateway,ref,gross,fee,net,date,str("notes",500)||null).run();await audit("pop.settlement.create","settlement",String(result.meta?.last_row_id||""),{pop_id:popId});}catch{return Response.json({error:"Settlement reference must be unique."},{status:409});}
  }else if(section==="notice"){
   const title=str("title",150),message=str("message",3000),status=str("status",20);
-  if(!popId||!title||!message)return Response.json({error:"Select POP and enter notice title and message."},{status:400});
+  if(!popId||!title||!message)return Response.json({error:"Select POP and enter notice title and message."},{status:400});if(!await canModifyPop(db,actor,popId))return Response.json({error:"POP outside assigned branch scope or not found"},{status:403});
   const result=await db.prepare("INSERT INTO pop_notices(pop_id,title,message,starts_at,ends_at,status) VALUES(?,?,?,?,?,?)").bind(popId,title,message,str("starts_at",30)||null,str("ends_at",30)||null,["draft","published"].includes(status)?status:"draft").run();await audit("pop.notice.create","notice",String(result.meta?.last_row_id||""),{pop_id:popId});
  }else{return Response.json({error:"This section is read-only."},{status:400});}
  return Response.redirect(new URL("/pop/"+section,request.url),303);
