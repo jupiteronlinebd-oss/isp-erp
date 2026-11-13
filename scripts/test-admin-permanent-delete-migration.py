@@ -86,6 +86,52 @@ class PermanentDeleteMigrationTests(unittest.TestCase):
         self.db.execute("UPDATE erp_permanent_delete_challenges SET consumed_at=NULL, expires_at=datetime('now','-1 minute') WHERE id=?", (token,))
         self.delete_blocked(10)
 
+    def archive_with_audit(self, archive=True):
+        """Mirror the D1 batch: atomic update plus conditional audit insert."""
+        update_sql = (
+            "UPDATE hrm_staff_documents SET archived_at=datetime('now') "
+            "WHERE id=? AND archived_at IS NULL AND purge_state='active' AND r2_key=? AND sha256=?"
+            if archive else
+            "UPDATE hrm_staff_documents SET archived_at=NULL "
+            "WHERE id=? AND archived_at IS NOT NULL AND purge_state='active' AND r2_key=? AND sha256=?"
+        )
+        with self.db:
+            result = self.db.execute(update_sql, (10, "hrm/staff-private/1/a.jpg", "a"))
+            audited = self.db.execute(
+                "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) "
+                "SELECT ?,?,'hrm','staff_document',?,? WHERE changes()=1",
+                (1, "record.archive" if archive else "record.restore", "10", '{"document_type":"photo"}')
+            )
+        return result.rowcount, audited.rowcount
+
+    def test_archive_restore_audit_is_atomic_and_noop_is_not_logged(self):
+        source = (ROOT / "app/routes/api.admin-permanent-delete.tsx").read_text(encoding="utf-8")
+        self.assertIn("env.DB.batch([", source)
+        self.assertIn("WHERE changes()=1", source)
+        self.assertEqual(self.archive_with_audit(True), (1, 1))
+        self.assertEqual(self.archive_with_audit(True), (0, 0))
+        self.assertEqual(self.archive_with_audit(False), (1, 1))
+        self.assertEqual(self.archive_with_audit(False), (0, 0))
+        actions = [r[0] for r in self.db.execute(
+            "SELECT action FROM erp_audit_logs ORDER BY id")]
+        self.assertEqual(actions, ["record.archive", "record.restore"])
+        self.assertIsNone(self.db.execute(
+            "SELECT archived_at FROM hrm_staff_documents WHERE id=10").fetchone()[0])
+
+    def test_archive_audit_failure_rolls_back_document_status(self):
+        self.db.execute("""
+          CREATE TRIGGER reject_archive_audit BEFORE INSERT ON erp_audit_logs
+          WHEN NEW.action='record.archive'
+          BEGIN SELECT RAISE(ABORT,'simulated audit outage'); END;
+        """)
+        self.db.commit()
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "simulated audit outage"):
+            self.archive_with_audit(True)
+        self.assertIsNone(self.db.execute(
+            "SELECT archived_at FROM hrm_staff_documents WHERE id=10").fetchone()[0])
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM erp_audit_logs WHERE action='record.archive'").fetchone()[0], 0)
+
     def test_only_admin_roles_seeded_and_no_production_mutation(self):
         roles = self.db.execute("""
           SELECT DISTINCT r.role_key FROM role_permissions rp
