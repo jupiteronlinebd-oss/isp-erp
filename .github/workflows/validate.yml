@@ -24,6 +24,8 @@ jobs:
         run: npm run test:hrm-weekly-off
       - name: Verify customer offline queue migration and audit
         run: python3 scripts/test-customer-connection-queue.py
+      - name: Verify additive PPPoE agent migration and data preservation
+        run: python3 scripts/test-mikrotik-pppoe-agent-migration.py
 
       - name: Build application
         run: npm run build

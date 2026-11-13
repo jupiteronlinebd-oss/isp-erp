@@ -1,4 +1,5 @@
 import { useUiLanguage } from "../lib/use-ui-language";
+import MikrotikPppoeAgentSetup from "../components/MikrotikPppoeAgentSetup";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { useEffect, useRef, useState } from "react";
 import { useLoaderData, useParams } from "react-router";
@@ -122,6 +123,10 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
       <div style={{fontSize:12,color:"#718096"}}>{t("MikroTik Server / RouterOS API")}</div>
       <h1 style={{fontSize:24,margin:"7px 0 6px",color:"#18364d"}}>{t("MikroTik Server")}</h1>
       <p style={{fontSize:14,color:"#64748b",margin:"0 0 16px"}}>{t("RouterOS API v3 over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save.")}</p>
+      <h2 style={{fontSize:17,margin:"0 0 9px",color:"#18364d"}}>Add / Register MikroTik Router (API-SSL)</h2>
+      <div style={{background:"#f0f9ff",border:"1px solid #bae6fd",borderRadius:8,padding:"10px 12px",marginBottom:14,fontSize:13,color:"#164e63"}}>
+        <strong>Private IP / CGNAT MikroTik?</strong> This API-SSL registration requires a public endpoint. For a private router, use <a href="/network" style={{color:"#0369a1",fontWeight:700}}>Network → HTTPS / CGNAT Router Setup</a>. Previously registered HTTPS routers appear below. Never create a duplicate router or rotate its working telemetry token.
+      </div>
       {canManage&&<form method="post" action="/api/mikrotik/routers" onSubmit={saveRouter} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
         <input type="hidden" name="op" value="save-test"/>
         <label style={label}>{t("Server name")}<input style={input} name="name" placeholder="e.g. Main POP" required maxLength={80}/></label>
@@ -133,7 +138,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
         <label style={label}>{t("API password")}<input style={input} name="password" type="password" autoComplete="new-password" required maxLength={256}/></label>
         <label style={label}>{t("Timeout (seconds)")}<input style={input} name="timeoutSeconds" type="number" defaultValue={10} min={5} max={30} required/></label>
         <div style={{gridColumn:"1/-1",display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
-          <button style={button} type="submit" disabled={pending}>{pending?"Testing…":"Test & Save Router"}</button>
+          <button style={button} type="submit" disabled={pending}>{pending?"Testing…":"Add / Update Router · Test & Save"}</button>
           <span style={{fontSize:13,color:result?.success?"#087443":result?.error?"#a33b35":"#68778a"}}>{result?.success?result.message:result?.error||"Saving runs a read-only /system/resource/print check first."}</span>
         </div>
       </form>}
@@ -151,6 +156,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{canManage?<form method="post" action="/api/mikrotik/routers" onSubmit={removeRouter}><input type="hidden" name="op" value="delete"/><input type="hidden" name="id" value={router.id}/><button type="submit" style={{...button,background:"#b42318",padding:"7px 10px"}} disabled={pending}>{t("Remove")}</button></form>:<span style={{color:"#64748b"}}>View only</span>}</td>
       </tr>)}</tbody></table></div>}
     </section>
+    <MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage}/>
     <section style={{background:"#eff8ff",border:"1px solid #bae6fd",borderRadius:12,padding:18}}>
       <h2 style={{fontSize:17,margin:"0 0 5px",color:"#164e63"}}>{t("RADIUS usage accounting")}</h2>
       <p style={{fontSize:13,lineHeight:1.55,color:"#36546a",margin:0}}>No separate RADIUS server/database is needed if this router supports MikroTik User Manager. The planned setup keeps PPPoE authentication in the router's local secrets and uses RADIUS for accounting only. User Manager package/model support will be checked before enabling it.</p>
