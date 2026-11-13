@@ -31,7 +31,8 @@ export async function handlePppoeAgentSetup(request:Request,env:DbEnv,session:St
    "LEFT JOIN network_ingest_routers ir ON ir.mikrotik_router_id=r.id AND ir.is_active=1 "+
    "WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name"
   ).bind(admin(session)?1:0,session.staffId).all();
-  return json({success:true,agents:rows.results||[]});
+  const unlinked=admin(session)?await db.prepare("SELECT id,name FROM network_ingest_routers WHERE is_active=1 AND mikrotik_router_id IS NULL ORDER BY name").all<{id:number;name:string}>():null;
+  return json({success:true,agents:rows.results||[],unlinked_telemetry:unlinked?.results||[],can_link:admin(session)});
  }
  if(!isSameOrigin(request))return json({success:false,error:"Invalid request origin"},403);
  let body:any;
