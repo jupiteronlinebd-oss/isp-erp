@@ -1,6 +1,8 @@
 import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, redirect, useLoaderData, useActionData } from "react-router";
 import { useEffect, useRef, useState } from "react";
+import CustomerKycOcr from "../components/CustomerKycOcr";
+import { encryptNid } from "../lib/nid-encryption.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer } from "../lib/db";
 import { getStaffSession, type AuthEnv } from "../lib/auth.server";
@@ -22,7 +24,22 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const env = context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
   const bucket = env.CUSTOMER_DOCUMENTS;
   const uploaded: string[] = [];
+  const docTypes = new Set(["nid_smart","nid_old","birth_certificate","passport","driving_license"]);
+  const kycFile=form.get("kyc_document_image");
+  const kycKind=String(form.get("kyc_document_type")||"");
+  const hasKycImage=kycFile instanceof File&&kycFile.size>0;
+  // Check the additive table BEFORE creating a new customer to avoid half-created KYC.
+  if(hasKycImage){
+    if(!docTypes.has(kycKind))return {error:"Please select a valid KYC document type."};
+    if(!bucket)return {error:"Private KYC document storage is unavailable."};
+    if(kycFile.size>102400||kycFile.type!=="image/webp")return {error:"KYC document must be a WebP image no larger than 100 KB."};
+    try{await env.DB.prepare("SELECT id FROM customer_kyc_documents LIMIT 1").all();}
+    catch{return {error:"KYC storage migration is not installed yet; existing client data remains unchanged."};}
+  }
   try {
+    // Auth check before accepting any sensitive customer file.
+    const session = await getStaffSession(env as AuthEnv, request);
+    if (!session) throw new Error("Please sign in before creating a customer.");
     const files = [{ file: form.get("customer_photo"), kind: "photo", field: "customer_photo_key" }, { file: form.get("nid_photo"), kind: "nid", field: "nid_photo_key" }, { file: form.get("registration_form_photo"), kind: "registration", field: "registration_form_photo_key" }];
     if (files.some(x => x.file instanceof File && x.file.size > 0) && !bucket) throw new Error("Customer document storage is not configured. Please contact the system administrator.");
     for (const item of files) {
@@ -33,10 +50,27 @@ export async function action({ context, request }: ActionFunctionArgs) {
       await bucket!.put(key, item.file.stream(), { httpMetadata: { contentType: item.file.type, cacheControl: "private, no-store" } });
       uploaded.push(key); input[item.field] = key;
     }
-    const session = await getStaffSession(env as AuthEnv, request);
-    if (!session) throw new Error("Please sign in before creating a customer.");
+    let kycObjectKey:string|null=null;
+    let kycNumberCiphertext:string|null=null;
+    if(hasKycImage&&kycFile instanceof File){
+      const rawNumber=kycKind.startsWith("nid_")?String(form.get("nid_number")||""):String(form.get("kyc_document_number")||"");
+      if(rawNumber.trim()){
+        if(rawNumber.trim().length>40)throw new Error("Document number must be 40 characters or fewer.");
+        kycNumberCiphertext=await encryptNid(rawNumber,env.NID_ENCRYPTION_KEY);
+      }
+      kycObjectKey="customers/kyc/"+crypto.randomUUID()+"-"+kycKind+".webp";
+      await bucket!.put(kycObjectKey,kycFile.stream(),{
+       httpMetadata:{contentType:"image/webp",cacheControl:"private, no-store"}
+      });
+      uploaded.push(kycObjectKey);
+    }
     const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY);
     const customerId = Number(created.meta?.last_row_id || 0);
+    if(customerId>0&&kycObjectKey&&hasKycImage&&kycFile instanceof File){
+      // Append-only KYC image record; no previous document or object is changed.
+      await env.DB.prepare("INSERT INTO customer_kyc_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(?,?,?,?,?,?,?)")
+       .bind(customerId,kycKind,kycObjectKey,"image/webp",kycFile.size,kycNumberCiphertext,session.staffId).run();
+    }
     if (customerId > 0) {
       await env.DB.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?, 'customer_created', ?)")
         .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role })).run();
@@ -216,6 +250,7 @@ export default function NewCustomerPage() {
   const [subZoneId,setSubZoneId] = useState("");
   const [sameAddress,setSameAddress] = useState(false);
   const [showPppoeSecret,setShowPppoeSecret] = useState(false);
+  const [kycBusy,setKycBusy] = useState(false);
   const filteredSubZones = subZones.filter((item:any)=>String(item.parent_id)===zoneId);
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
   return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 22px",color:"#243448"}}>
@@ -230,7 +265,7 @@ export default function NewCustomerPage() {
       <div><Link to="/customers" style={{color:"#941b81",fontSize:12}}>← Client List</Link><h1 style={{fontSize:22,fontWeight:700,margin:"7px 0 3px",color:"#21465e"}}>{t("Add New Client")}</h1><div style={{fontSize:12,color:"#748196"}}>{t("Customer profile, network location and service information")}</div></div>
       <span style={{fontSize:11,color:"#64748b"}}>* Required fields</span>
     </div>
-    <Form method="post" encType="multipart/form-data" style={{background:"#f1f2f3",borderRadius:18,padding:0}}>
+    <Form method="post" encType="multipart/form-data" onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"#f1f2f3",borderRadius:18,padding:0}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <Section title="Personal Information" subtitle="Fill in customer identity details">
         <Field label="Customer Name" name="name" required/>
@@ -244,6 +279,7 @@ export default function NewCustomerPage() {
         <Field label="Mother's Name" name="mother_name"/>
         <Field label="Customer Photo (JPG/PNG/WebP, max 5 MB)" name="customer_photo" type="file"/>
         <Field label="NID Photo (JPG/PNG/WebP, max 5 MB)" name="nid_photo" type="file"/>
+        <CustomerKycOcr onBusyChange={setKycBusy}/>
         <Field label="Registration Form Picture (JPG/PNG/WebP, max 5 MB)" name="registration_form_photo" type="file"/>
       </Section>
       <Section title="Contact Information" subtitle="Phone, address and contact details">
@@ -295,7 +331,7 @@ export default function NewCustomerPage() {
       </Section>
       <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",padding:"8px 12px 24px"}}>
         <Link to="/customers" style={{padding:"11px 18px",border:"1px solid #cbd5e1",borderRadius:9,color:"#475569",fontSize:13}}>{t("Go To List")}</Link>
-        <button type="submit" style={{padding:"11px 22px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontWeight:700,fontSize:13}}>{t("Save Client")}</button>
+        <button type="submit" disabled={kycBusy} style={{padding:"11px 22px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":t("Save Client")}</button>
       </div>
     </Form>
   </main>;

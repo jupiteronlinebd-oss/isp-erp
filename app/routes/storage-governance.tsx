@@ -1,0 +1,45 @@
+import {Link,redirect,useLoaderData} from "react-router";
+import type {LoaderFunctionArgs} from "react-router";
+import {getStaffSession,hasPermission,type AuthEnv} from "../lib/auth.server";
+import {readStorageGovernance} from "../lib/storage-governance.server";
+
+export async function loader({context,request}:LoaderFunctionArgs){
+ const env=context.cloudflare.env as Env & {CACHE?:KVNamespace;CUSTOMER_DOCUMENTS?:R2Bucket;BACKUPS?:R2Bucket};
+ const session=await getStaffSession(env as AuthEnv,request);
+ if(!session)throw redirect("/login");
+ if(!(session.role==="admin"||session.role==="super_admin"||hasPermission(session,"backup.view")))
+  throw new Response("Storage governance access denied",{status:403});
+ const report=await readStorageGovernance(env.DB);
+ return {report,bindings:{d1:Boolean(env.DB),kv:Boolean(env.CACHE),r2_documents:Boolean(env.CUSTOMER_DOCUMENTS),r2_backups:Boolean(env.BACKUPS)}};
+}
+
+export default function StorageGovernance(){
+ const {report,bindings}=useLoaderData<typeof loader>();
+ const line:React.CSSProperties={padding:"12px 0",borderBottom:"1px solid #e2e8f0",display:"flex",flexWrap:"wrap",justifyContent:"space-between",gap:12};
+ const friendly=(v:number|null)=>v===null?"Not reported":new Intl.NumberFormat("en-US").format(v)+" bytes";
+ return <main style={{maxWidth:960,margin:"0 auto",padding:"16px 12px",display:"grid",gap:16}}>
+  <header><Link to="/backup-settings" style={{fontSize:13,color:"#1e5c86"}}>← Backup & Recovery</Link>
+   <h1 style={{fontSize:24,margin:"10px 0 5px"}}>Cloudflare Storage Governance</h1>
+   <p style={{fontSize:13,color:"#475569",margin:0}}>Read-only capacity and data-preservation status. No old records, photos, invoices or logs are auto-deleted.</p>
+  </header>
+  <section style={{background:"#fff",border:"1px solid #cbd5e1",borderRadius:12,padding:17}}>
+   <h2 style={{fontSize:17,margin:"0 0 12px"}}>Storage bindings</h2>
+   {Object.entries({D1:bindings.d1,"KV cache":bindings.kv,"Private R2 customer documents":bindings.r2_documents,"Private R2 backups":bindings.r2_backups}).map(([name,ready])=><div key={name} style={line}>
+    <strong>{name}</strong><span style={{color:ready?"#166534":"#b45309"}}>{ready?"Configured":"Missing"}</span>
+   </div>)}
+  </section>
+  <section style={{background:"#fff",border:"1px solid #cbd5e1",borderRadius:12,padding:17}}>
+   <h2 style={{fontSize:17,margin:"0 0 12px"}}>D1 capacity</h2>
+   <div style={line}><strong>Observed usage</strong><span>{friendly(report.d1_bytes)}</span></div>
+   <div style={line}><strong>Verified quota</strong><span>{friendly(report.d1_quota_bytes)}</span></div>
+   <div style={line}><strong>80% warning threshold</strong><span style={{fontWeight:700,color:report.status==="warning"?"#b42318":"#475569"}}>{report.d1_usage_percent===null?"Unknown — verified Cloudflare account metrics not connected":report.d1_usage_percent+"% used — "+(report.status==="warning"?"Capacity review required":"Below alert threshold")}</span></div>
+   <p style={{fontSize:12,color:"#475569",margin:"14px 0 0"}}>Capacity percentage is never estimated from row counts, account defaults or a guessed plan. Until verified Cloudflare usage and quota metrics are available this remains Unknown. At 80%, only an alert is generated; no data is erased.</p>
+  </section>
+  <section style={{background:"#fff",border:"1px solid #cbd5e1",borderRadius:12,padding:17}}>
+   <h2 style={{fontSize:17,margin:"0 0 12px"}}>Preservation controls</h2>
+   <p style={{margin:0,color:"#166534",fontWeight:700}}>All previous financial, KYC, customer, login, network and BTRC records remain retained. Automatic historical D1 deletion is disabled by the ERP cron.</p>
+   <p style={{fontSize:12,color:"#475569",margin:"12px 0 0"}}>New temporary KV values may use TTL when explicitly added for caching. Source code and public UI assets stay in private GitHub plus Cloudflare; original customer documents and previous versions remain in private R2.</p>
+   <p style={{fontSize:12,color:"#64748b",margin:"12px 0 0"}}>Checked: {new Date(report.checked_at).toLocaleString("en-GB",{timeZone:"Asia/Dhaka"})}</p>
+  </section>
+ </main>;
+}

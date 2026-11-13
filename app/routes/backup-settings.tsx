@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { LoaderFunctionArgs } from "react-router";
-import { useLoaderData } from "react-router";
+import { Link, useLoaderData } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 export async function loader({context,request}:LoaderFunctionArgs){
@@ -31,7 +31,7 @@ export default function BackupSettings(){
  const field=(label:string,key:string,min:number,max:number)=> <label style={{display:"grid",gap:5,fontSize:13,color:"#334155"}}>{label}<input type="number" min={min} max={max} value={form[key]} onChange={e=>update(key,Number(e.target.value))} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8,width:"100%"}}/></label>;
  const toggle=(label:string,key:string)=><label style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,padding:"13px 0",borderBottom:"1px solid #e2e8f0"}}><span>{label}</span><input type="checkbox" checked={form[key]} onChange={e=>update(key,e.target.checked)} disabled={true}/></label>;
  return <main style={{maxWidth:1100,margin:"0 auto",display:"grid",gap:18}}>
-  <header><h1 style={{margin:"0 0 5px",fontSize:24}}>ERP Backup & Recovery</h1><p style={{margin:0,color:"#64748b"}}>Configure notification and retention preferences. Automatic schedules remain locked until restore certification.</p></header>
+  <header><h1 style={{margin:"0 0 5px",fontSize:24}}>ERP Backup & Recovery</h1><p style={{margin:0,color:"#64748b"}}>Configure notification and retention preferences. Automatic schedules remain locked until restore certification.</p><p><Link to="/storage-governance" style={{color:"#1e5c86",fontWeight:700}}>Cloudflare Storage Governance · Preserve All Data</Link></p></header>
   <section style={{background:"white",border:"1px solid #e2e8f0",borderRadius:14,padding:20}}>
    <h2 style={{marginTop:0,fontSize:18}}>Infrastructure preflight</h2>
    <p style={{fontSize:13,color:"#64748b"}}>Read-only checks. This does not start a backup or change stored objects.</p>

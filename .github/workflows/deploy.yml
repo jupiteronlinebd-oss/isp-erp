@@ -42,6 +42,9 @@ jobs:
       - name: Verify additive PPPoE agent migration and data preservation
         run: python3 scripts/test-mikrotik-pppoe-agent-migration.py
 
+      - name: Verify local KYC OCR and non-destructive Cloudflare retention migrations
+        run: python3 scripts/test-storage-kyc-preservation.py
+
       - name: Build application
         run: npm run build
 
