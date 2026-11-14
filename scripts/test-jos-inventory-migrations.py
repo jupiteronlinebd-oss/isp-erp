@@ -14,9 +14,9 @@ migrations = [
     "migrations/2026-11-10-jos-inventory-branch-rbac.sql",
 ]
 for migration in migrations:
-    db.executescript(Path(migration).read_text())
+    db.executescript(Path(migration).read_text(encoding="utf-8"))
 for migration in migrations:
-    db.executescript(Path(migration).read_text())
+    db.executescript(Path(migration).read_text(encoding="utf-8"))
 
 expected = {
     "jos_inventory_categories",
