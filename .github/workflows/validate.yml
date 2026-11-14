@@ -41,17 +41,16 @@ jobs:
             "%RUNNER_TEMP%\python-3.13.17-amd64.exe" /quiet InstallAllUsers=0 TargetDir="%PYTHON_DIR%" Include_launcher=0 Include_test=0 Include_pip=0 Include_tcltk=0 Include_tools=0 AssociateFiles=0 Shortcuts=0 PrependPath=0
             if errorlevel 1 exit /b 1
           )
-          echo %PYTHON_DIR%>>"%GITHUB_PATH%"
           if not exist "%PYTHON_DIR%\python.exe" exit /b 1
-          python --version
+          "%PYTHON_DIR%\python.exe" --version
       - name: Install dependencies
         run: npm install --include=optional
       - name: Verify HRM weekly-off calendar and isolated migration
         run: npm run test:hrm-weekly-off
       - name: Verify customer offline queue migration and audit
-        run: python scripts/test-customer-connection-queue.py
+        run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-customer-connection-queue.py'
       - name: Verify additive PPPoE agent migration and data preservation
-        run: python scripts/test-mikrotik-pppoe-agent-migration.py
+        run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-mikrotik-pppoe-agent-migration.py'
 
       - name: Build application
         run: npm run build
