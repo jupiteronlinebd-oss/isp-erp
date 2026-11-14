@@ -1,0 +1,674 @@
+import { decryptPppoeSecret } from "../../app/lib/pppoe-secret.server";
+
+type AgentIdentity = {
+  routerId: number;
+  name: string;
+  isActive: number;
+  connectionMode: string;
+  tokenIsActive: number;
+  profilesSyncedAt: string | null;
+  pendingTokenHash?: string | null;
+};
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function isGlobalIpv6Address(value: unknown): boolean {
+  const address = String(value || "").trim().toLowerCase();
+  if (!address || address.includes("/") || address.includes("%") || !address.includes(":")) return false;
+  const halves = address.split("::");
+  if (halves.length > 2) return false;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const groups = [...left, ...right];
+  if (!groups.length || groups.some(group => !/^[0-9a-f]{1,4}$/.test(group))) return false;
+  if (halves.length === 1 ? groups.length !== 8 : groups.length >= 8) return false;
+  const first = Number.parseInt(groups[0], 16);
+  return first >= 0x2000 && first <= 0x3fff;
+}
+
+export function createMikrotikAgentToken(): string {
+  return "josmt_" + toHex(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+export async function hashMikrotikToken(token: string): Promise<string> {
+  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))));
+}
+
+export function dhakaDateString(): string {
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "Asia/Dhaka", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function isExpired(expiry: unknown, today = dhakaDateString()): boolean {
+  const value = String(expiry || "").slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && value < today;
+}
+
+function routerOsDurationToMilliseconds(value: unknown): number | null {
+  const text = String(value ?? "").trim();
+  if (!text) return null;
+  const clock = text.match(/^(?:(\d+):)?(\d{1,2}):(\d{2})(?:\.(\d+))?$/);
+  if (clock) {
+    const hours = Number(clock[1] || 0), minutes = Number(clock[2]), seconds = Number(clock[3]);
+    const fraction = clock[4] ? Number(`0.${clock[4]}`) : 0;
+    const milliseconds = ((hours * 60 + minutes) * 60 + seconds + fraction) * 1000;
+    return Number.isFinite(milliseconds) && milliseconds >= 0 && milliseconds <= 60000 ? Math.round(milliseconds * 10) / 10 : null;
+  }
+  const unit = text.match(/^(\d+(?:\.\d+)?)(us|µs|μs|ms|s)$/i);
+  if (!unit) return null;
+  const amount = Number(unit[1]), suffix = unit[2].toLowerCase();
+  const milliseconds = suffix === "s" ? amount * 1000 : suffix === "ms" ? amount : amount / 1000;
+  return Number.isFinite(milliseconds) && milliseconds >= 0 && milliseconds <= 60000 ? Math.round(milliseconds * 10) / 10 : null;
+}
+
+export async function enqueueMikrotikAgentCommand(db: any, routerId: number, customerId: number, forcePassword = false): Promise<void> {
+  await db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status)
+    SELECT ?,?,'sync',?,'pending' WHERE EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE id=? AND connection_mode='router_agent' AND is_active=1)`)
+    .bind(routerId, customerId, forcePassword ? 1 : 0, routerId).run();
+  if (forcePassword) {
+    await db.prepare("UPDATE mikrotik_agent_commands SET force_password=1 WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed')")
+      .bind(routerId, customerId).run();
+  }
+}
+
+export async function runScheduledMikrotikAgentReconcile(env: any): Promise<void> {
+  const routers = await env.DB.prepare(`SELECT r.id FROM erp_mikrotik_routers r
+    JOIN mikrotik_router_agent_tokens t ON t.router_id=r.id AND t.is_active=1
+    WHERE r.connection_mode='router_agent' AND r.is_active=1 ORDER BY r.id`).all<{ id: number }>();
+  const today = dhakaDateString();
+  for (const router of routers.results || []) {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO customer_mikrotik_service_desired(
+        customer_id,desired_enabled,target_router_id,requested_by_staff_id,requested_at,sync_status,
+        last_attempt_at,last_synced_at,last_router_reachable,last_error,manual_override)
+        SELECT c.id,0,?,NULL,datetime('now'),'pending',NULL,NULL,NULL,'Automatically disabled after expiry date',0
+        FROM customers c JOIN packages p ON p.id=c.package_id
+        LEFT JOIN customer_mikrotik_service_desired d ON d.customer_id=c.id
+        WHERE COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=? AND lower(COALESCE(c.protocol_type,''))='pppoe' AND c.archived_at IS NULL AND trim(COALESCE(c.username,''))<>''
+          AND c.expire_date IS NOT NULL AND substr(c.expire_date,1,10)<>'' AND substr(c.expire_date,1,10)<?
+          AND COALESCE(d.desired_enabled,1)<>0 AND COALESCE(d.manual_override,0)=0
+        ON CONFLICT(customer_id) DO UPDATE SET desired_enabled=0,target_router_id=excluded.target_router_id,
+          requested_by_staff_id=NULL,requested_at=datetime('now'),sync_status='pending',last_attempt_at=NULL,
+          last_synced_at=NULL,last_router_reachable=NULL,last_error='Automatically disabled after expiry date',manual_override=0`)
+        .bind(router.id, router.id, today),
+      env.DB.prepare(`UPDATE customer_mikrotik_service_desired SET manual_override=0 WHERE manual_override=1
+        AND EXISTS(SELECT 1 FROM customers c WHERE c.id=customer_mikrotik_service_desired.customer_id
+          AND (c.expire_date IS NULL OR substr(c.expire_date,1,10)='' OR substr(c.expire_date,1,10)>=?))`).bind(today),
+      env.DB.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,status)
+        SELECT ?,c.id,'sync','pending' FROM customers c JOIN packages p ON p.id=c.package_id
+        WHERE COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=? AND lower(COALESCE(c.protocol_type,''))='pppoe' AND c.archived_at IS NULL AND trim(COALESCE(c.username,''))<>''`)
+        .bind(router.id, router.id),
+    ]);
+  }
+}
+
+export async function authenticateMikrotikAgentRequest(request: Request, env: any): Promise<AgentIdentity | null> {
+  const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+(josmt_[0-9a-f]{64})$/i);
+  if (!match) return null;
+  const hash = await hashMikrotikToken(match[1]);
+  const row = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,
+    r.connection_mode AS connectionMode,t.is_active AS tokenIsActive,t.profiles_synced_at AS profilesSyncedAt,
+    t.token_hash AS currentTokenHash,t.pending_token_hash AS pendingTokenHash
+    FROM mikrotik_router_agent_tokens t JOIN erp_mikrotik_routers r ON r.id=t.router_id WHERE t.token_hash=?`)
+    .bind(hash).first<any>();
+  const pending = row ? String(row.pendingTokenHash || "") === hash : false;
+  if (!row || (String(row.currentTokenHash) !== hash && !pending) || Number(row.isActive) !== 1 || Number(row.tokenIsActive) !== 1 || row.connectionMode !== "router_agent") {
+    const pendingRow = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,
+      r.connection_mode AS connectionMode,t.is_active AS tokenIsActive,t.profiles_synced_at AS profilesSyncedAt,
+      t.token_hash AS currentTokenHash,t.pending_token_hash AS pendingTokenHash
+      FROM mikrotik_router_agent_tokens t JOIN erp_mikrotik_routers r ON r.id=t.router_id WHERE t.pending_token_hash=?`)
+      .bind(hash).first<any>();
+    if (!pendingRow || Number(pendingRow.isActive) !== 1 || Number(pendingRow.tokenIsActive) !== 1 || pendingRow.connectionMode !== "router_agent") return null;
+    return { ...pendingRow, routerId: Number(pendingRow.routerId), matchedPendingToken: true } as AgentIdentity;
+  }
+  return { ...row, routerId: Number(row.routerId) };
+}
+
+export async function handleMikrotikAgentPoll(request: Request, env: any): Promise<Response> {
+  if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
+  if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
+    return Response.json({ success: false, error: "JSON request body required." }, { status: 415 });
+  }
+  const identity = await authenticateMikrotikAgentRequest(request, env);
+  if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  let body: any;
+  try { body = await request.json(); } catch { return Response.json({ success: false, error: "Invalid JSON." }, { status: 400 }); }
+  const version = String(body?.agent_version || "").slice(0, 40) || "unknown";
+  const requestToken = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  const requestHash = await hashMikrotikToken(requestToken);
+  if (String((identity as any).pendingTokenHash || "") === requestHash) {
+    await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET token_hash=pending_token_hash,pending_token_hash=NULL,created_at=datetime('now'),accounting_last_requested_at=NULL WHERE router_id=? AND pending_token_hash=?").bind(identity.routerId,requestHash).run();
+  }
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE mikrotik_router_agent_tokens SET
+      online_since_at=CASE WHEN last_seen_at IS NULL OR last_seen_at<=datetime('now','-120 seconds') THEN datetime('now') ELSE COALESCE(online_since_at,last_seen_at) END,
+      last_seen_at=datetime('now'),agent_version=? WHERE router_id=?`).bind(version, identity.routerId),
+    env.DB.prepare("UPDATE erp_mikrotik_routers SET last_test_at=datetime('now'),last_test_status='connected',last_test_message='RouterOS outbound agent connected',updated_at=datetime('now') WHERE id=?").bind(identity.routerId),
+  ]);
+
+  // A router-agent must report its active PPP table on each poll. Previously
+  // statuses only changed when a client command was acknowledged, so clients
+  // without a recent config change stayed unknown or stale in the ERP.
+  if (Array.isArray(body?.active_sessions) && body.active_sessions.length <= 10000) {
+    const active = new Map<string, string | null>();
+    for (const row of body.active_sessions) {
+      const username = String(typeof row === "string" ? row : row?.name || row?.username || "").trim().toLowerCase().slice(0, 128);
+      if (!username) continue;
+      active.set(username, typeof row === "string" ? null : String(row?.["session-id"] || row?.session_id || "").trim().slice(0, 128) || null);
+    }
+    const mapped = await env.DB.prepare(`SELECT c.id,c.username
+      FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+      WHERE COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=?
+        AND lower(COALESCE(c.protocol_type,''))='pppoe' AND c.archived_at IS NULL
+        AND trim(COALESCE(c.username,''))<>'' ORDER BY c.id`).bind(identity.routerId).all<any>();
+    const usernameCounts = new Map<string, number>();
+    for (const row of mapped.results || []) {
+      const key = String(row.username || "").trim().toLowerCase();
+      usernameCounts.set(key, (usernameCounts.get(key) || 0) + 1);
+    }
+    const statements: any[] = [];
+    for (const row of mapped.results || []) {
+      const username = String(row.username || "").trim(), key = username.toLowerCase();
+      const status = usernameCounts.get(key) === 1 ? (active.has(key) ? "online" : "offline") : "unknown";
+      const sessionId = status === "online" ? active.get(key) || null : null;
+      statements.push(env.DB.prepare(`INSERT INTO customer_connection_state(
+        customer_id,connection_status,status_source,offline_since,last_online_at,last_checked_at,last_session_id,updated_at)
+        VALUES(?,?,'mikrotik',CASE WHEN ?='offline' THEN datetime('now') ELSE NULL END,
+          CASE WHEN ?='online' THEN datetime('now') ELSE NULL END,datetime('now'),?,datetime('now'))
+        ON CONFLICT(customer_id) DO UPDATE SET connection_status=excluded.connection_status,status_source='mikrotik',
+          offline_since=CASE WHEN excluded.connection_status='online' THEN NULL
+            WHEN excluded.connection_status='offline' AND customer_connection_state.connection_status='offline'
+              AND customer_connection_state.offline_since IS NOT NULL THEN customer_connection_state.offline_since
+            WHEN excluded.connection_status='offline' THEN datetime('now') ELSE customer_connection_state.offline_since END,
+          last_online_at=CASE WHEN excluded.connection_status='online' THEN datetime('now') ELSE customer_connection_state.last_online_at END,
+          last_checked_at=datetime('now'),last_session_id=excluded.last_session_id,updated_at=datetime('now')`)
+        .bind(Number(row.id), status, status, status, sessionId));
+    }
+    for (let i = 0; i < statements.length; i += 100) await env.DB.batch(statements.slice(i, i + 100));
+  }
+
+  // Missing profile lists mean this poll was compacted to stay below RouterOS
+  // Fetch's 64 KiB request-data limit. Preserve the last known router profiles.
+  const rawProfiles = Array.isArray(body?.profiles) ? body.profiles : null;
+  const profileSyncTime = identity.profilesSyncedAt ? Date.parse(identity.profilesSyncedAt.replace(" ", "T") + "Z") : 0;
+  if (rawProfiles && rawProfiles.length <= 500 && profileSyncTime < Date.now() - 5 * 60 * 1000) {
+    const profiles = rawProfiles.map((row: any) => ({
+      name: String(row?.name || "").trim().slice(0, 128),
+      rate: String(row?.["rate-limit"] || row?.rate_limit || "").trim().slice(0, 128),
+      local: String(row?.["local-address"] || row?.local_address || "").trim().slice(0, 64),
+      remote: String(row?.["remote-address"] || row?.remote_address || "").trim().slice(0, 64),
+    })).filter((row: any) => row.name);
+    const statements: any[] = [env.DB.prepare("DELETE FROM mikrotik_ppp_profiles WHERE router_id=?").bind(identity.routerId)];
+    for (const profile of profiles) statements.push(env.DB.prepare(`INSERT OR REPLACE INTO mikrotik_ppp_profiles
+      (router_id,profile_name,rate_limit,local_address,remote_address,last_synced_at) VALUES(?,?,?,?,?,datetime('now'))`)
+      .bind(identity.routerId, profile.name, profile.rate || null, profile.local || null, profile.remote || null));
+    for (let i = 0; i < statements.length; i += 100) await env.DB.batch(statements.slice(i, i + 100));
+    await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET profiles_synced_at=datetime('now') WHERE router_id=?").bind(identity.routerId).run();
+  }
+
+  // Keep acknowledgements unambiguous: the RouterOS agent must confirm each
+  // requested secret change before the next queued command is sent.
+  const pending = await env.DB.prepare(`SELECT id,customer_id,force_password FROM mikrotik_agent_commands
+    WHERE router_id=? AND (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))
+    ORDER BY id LIMIT 1`).bind(identity.routerId).all<any>();
+  const commands: any[] = [];
+  for (const queued of pending.results || []) {
+    const claim = await env.DB.prepare(`UPDATE mikrotik_agent_commands SET status='claimed',claimed_at=datetime('now'),
+      attempt_count=attempt_count+1 WHERE id=? AND router_id=? AND
+      (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))`)
+      .bind(queued.id, identity.routerId).run();
+    if (Number(claim.meta?.changes || 0) !== 1) continue;
+    const customer = await env.DB.prepare(`SELECT c.id,c.username,c.pppoe_secret_ciphertext,c.status,c.expire_date,c.mikrotik_profile,c.protocol_type,
+      COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS mikrotik_router_id,p.mikrotik_router_id AS package_router_id,p.mikrotik_profile_name,d.desired_enabled,d.manual_override
+      FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+      LEFT JOIN customer_mikrotik_service_desired d ON d.customer_id=c.id
+      WHERE c.id=? AND c.archived_at IS NULL`).bind(queued.customer_id).first<any>();
+    if (!customer || Number(customer.mikrotik_router_id) !== identity.routerId) {
+      await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error='Customer no longer maps to this router.' WHERE id=?").bind(queued.id).run();
+      continue;
+    }
+    if (String(customer.protocol_type || "").trim().toLowerCase() !== "pppoe") {
+      await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error='Only PPPoE clients can be synchronized by this agent.' WHERE id=?").bind(queued.id).run();
+      continue;
+    }
+    const username = String(customer.username || "").trim();
+    const packageProfile = Number(customer.package_router_id) === Number(customer.mikrotik_router_id) ? customer.mikrotik_profile_name : "";
+    let profile = String(customer.mikrotik_profile || packageProfile || "").trim();
+    if (!username) {
+      await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error='PPPoE username is missing.' WHERE id=?").bind(queued.id).run();
+      continue;
+    }
+    let profileWarning = "";
+    if (profile) {
+      const syncedProfile = await env.DB.prepare("SELECT 1 AS ok FROM mikrotik_ppp_profiles WHERE router_id=? AND profile_name=?")
+        .bind(identity.routerId, profile).first();
+      if (!syncedProfile) {
+        profile = "";
+        profileWarning = "Selected PPPoE profile is not in the latest profile sync from this router; service state will be applied while keeping the current router profile.";
+      }
+    } else {
+      profileWarning = "No MikroTik PPPoE profile is mapped to this client or its package; service state will be applied while keeping the current router profile.";
+    }
+    if (profileWarning && !["1.4", "1.5"].includes(version)) {
+      await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error=? WHERE id=?")
+        .bind(profileWarning, queued.id).run();
+      continue;
+    }
+    let password: string | null = null;
+    if (customer.pppoe_secret_ciphertext) {
+      try {
+        password = await decryptPppoeSecret(String(customer.pppoe_secret_ciphertext), env.PPPOE_ENCRYPTION_KEY);
+      } catch (error) {
+        await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error=? WHERE id=?")
+          .bind(error instanceof Error ? error.message : "PPPoE password could not be decrypted.", queued.id).run();
+        continue;
+      }
+    }
+    const storedEnabled = customer.desired_enabled == null ? String(customer.status || "").toLowerCase() === "active" : Number(customer.desired_enabled) === 1;
+    const enabled = storedEnabled && (!isExpired(customer.expire_date) || Number(customer.manual_override) === 1);
+    commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: Number(queued.force_password) === 1 });
+  }
+  const accountingRows = await env.DB.prepare(`SELECT r.id AS network_router_id,s.accounting_enabled,s.session_enabled,s.usage_enabled,
+      COALESCE(s.sampling_interval_seconds,60) AS sampling_interval_seconds,t.accounting_last_requested_at
+    FROM network_ingest_routers r JOIN btrc_accounting_router_settings s ON s.router_id=r.id
+    JOIN mikrotik_router_agent_tokens t ON t.router_id=r.mikrotik_router_id
+    WHERE r.mikrotik_router_id=? AND r.is_active=1 ORDER BY r.id`).bind(identity.routerId).all<any>();
+  const accountingRow = accountingRows.results?.length === 1 ? accountingRows.results[0] : null;
+  const accountingEnabled = Boolean(accountingRow && Number(accountingRow.accounting_enabled) === 1 &&
+    (Number(accountingRow.session_enabled) === 1 || Number(accountingRow.usage_enabled) === 1));
+  const intervalSeconds = Math.max(30, Number(accountingRow?.sampling_interval_seconds) || 60);
+  const lastRequestedRaw = String(accountingRow?.accounting_last_requested_at || "");
+  const lastRequestedMs = lastRequestedRaw ? Date.parse(lastRequestedRaw.replace(" ", "T") + "Z") : 0;
+  const accountingDue = accountingEnabled && (!Number.isFinite(lastRequestedMs) || !lastRequestedMs || Date.now() - lastRequestedMs >= intervalSeconds * 1000);
+  if (accountingDue && accountingRow) {
+    await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET accounting_last_requested_at=datetime('now') WHERE router_id=?")
+      .bind(identity.routerId).run();
+  }
+  const telemetryRouters = await env.DB.prepare(`SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1 ORDER BY id`)
+    .bind(identity.routerId).all<any>();
+  const telemetryRouter = telemetryRouters.results?.length === 1 ? telemetryRouters.results[0] : null;
+  const pingState = telemetryRouter ? await env.DB.prepare("SELECT ping_last_requested_at FROM mikrotik_router_agent_tokens WHERE router_id=?")
+    .bind(identity.routerId).first<any>() : null;
+  const lastPingRaw = String(pingState?.ping_last_requested_at || "");
+  const lastPingMs = lastPingRaw ? Date.parse(lastPingRaw.replace(" ", "T") + "Z") : 0;
+  const pingDue = Boolean(telemetryRouter && (!Number.isFinite(lastPingMs) || !lastPingMs || Date.now() - lastPingMs >= 30_000));
+  if (pingDue) await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET ping_last_requested_at=datetime('now') WHERE router_id=?")
+    .bind(identity.routerId).run();
+  const builtinPingTargets = [
+    { target_key: "google", name: "Google", address: "google.com" },
+    { target_key: "facebook", name: "Facebook", address: "facebook.com" },
+    { target_key: "youtube", name: "YouTube", address: "youtube.com" },
+    { target_key: "whatsapp", name: "WhatsApp", address: "whatsapp.com" },
+    { target_key: "imo", name: "IMO", address: "imo.im" },
+    { target_key: "cloudflare", name: "Cloudflare", address: "cloudflare.com" },
+  ];
+  const customPingTargets = telemetryRouter ? await env.DB.prepare(`SELECT target_key,name,address FROM network_ping_targets
+    WHERE is_enabled=1 ORDER BY id ASC LIMIT 12`).all<any>() : { results: [] };
+  const telemetryTargets = [...builtinPingTargets, ...(customPingTargets.results || [])].slice(0, 18);
+  return Response.json({ success: true, router_id: identity.routerId, server_date: dhakaDateString(),
+    server_timestamp: new Date().toISOString(), commands,
+    accounting_endpoint: accountingEnabled ? new URL("/api/mikrotik/agent/accounting", request.url).toString() : null,
+    accounting_due: accountingDue ? "true" : "false", accounting_interval_seconds: intervalSeconds,
+    accounting_sessions_enabled: Number(accountingRow?.session_enabled) === 1,
+    accounting_usage_enabled: Number(accountingRow?.usage_enabled) === 1,
+    telemetry_endpoint: telemetryRouter ? new URL(`/api/network-ingest/${telemetryRouter.id}`, request.url).toString() : null,
+    telemetry_enabled: telemetryRouter ? "true" : "false", ping_due: pingDue ? "true" : "false",
+    telemetry_targets: telemetryTargets
+  }, { headers: { "Cache-Control": "no-store" } });
+}
+
+function parseRouterOsUptimeSeconds(value: unknown): number | null {
+  const raw = String(value ?? "").trim().toLowerCase();
+  const match = raw.match(/^(?:(\d+)w)?(?:(\d+)d)?(?:(\d+):)?(\d+):(\d{2})(?:\.(\d+))?$/);
+  if (!match) return null;
+  const weeks = Number(match[1] || 0), days = Number(match[2] || 0), hours = Number(match[3] || 0);
+  const minutes = Number(match[4] || 0), seconds = Number(match[5] || 0);
+  const total = weeks * 604800 + days * 86400 + hours * 3600 + minutes * 60 + seconds;
+  return Number.isSafeInteger(total) && total >= 0 && total <= 315576000 ? total : null;
+}
+
+export async function handleMikrotikAgentAccounting(request: Request, env: any): Promise<Response> {
+  const headers = { "Cache-Control": "no-store" };
+  console.warn("MikroTik PPPoE accounting request received", { method: request.method, hasJsonContentType: (request.headers.get("Content-Type") || "").toLowerCase().includes("application/json") });
+  if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405, headers });
+  if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
+    return Response.json({ success: false, error: "JSON request body required." }, { status: 415, headers });
+  }
+  const identity = await authenticateMikrotikAgentRequest(request, env);
+  if (!identity) {
+    console.warn("MikroTik PPPoE accounting rejected", { stage: "authentication", status: 401 });
+    return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers });
+  }
+  let raw = "", body: any;
+  try {
+    raw = await request.text();
+    if (raw.length > 8192) {
+      console.warn("MikroTik PPPoE accounting rejected", { routerId: identity.routerId, stage: "body_size", status: 413, bytes: raw.length });
+      return Response.json({ success: false, error: "Accounting batch exceeds 8 KiB." }, { status: 413, headers });
+    }
+    body = JSON.parse(raw);
+  } catch (error) {
+    console.warn("MikroTik PPPoE accounting rejected", { routerId: identity.routerId, stage: "json_parse", status: 400, message: error instanceof Error ? error.message : String(error) });
+    return Response.json({ success: false, error: "Invalid accounting JSON." }, { status: 400, headers });
+  }
+
+  const eventId = String(body?.event_id || "").trim();
+  const timestamp = String(body?.timestamp || "").trim();
+  const timestampMs = Date.parse(timestamp);
+  const complete = body?.snapshot_complete === true || body?.snapshot_complete === "true";
+  const rawRecords = body?.records;
+  // RouterOS versions can serialize an empty :toarray "" as a missing/empty
+  // value or a one-item array containing an empty string. Treat those forms as
+  // an empty complete snapshot only; never discard malformed non-empty batches.
+  const emptyRouterArray = complete && (rawRecords == null || rawRecords === "" ||
+    (Array.isArray(rawRecords) && rawRecords.length === 1 && rawRecords[0] === ""));
+  const records = Array.isArray(rawRecords) ? (emptyRouterArray ? [] : rawRecords) : emptyRouterArray ? [] : null;
+  if (!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId) || !Number.isFinite(timestampMs) || Math.abs(Date.now() - timestampMs) > 5 * 60 * 1000 || !records || records.length > 20 || (!records.length && !complete)) {
+    const firstItem = Array.isArray(body) ? body[0] : null;
+    const bodyArrayShape = Array.isArray(body) ? body.slice(0, 8).map((item: unknown) => ({
+      type: Array.isArray(item) ? "array" : item === null ? "null" : typeof item,
+      length: typeof item === "string" ? item.length : Array.isArray(item) ? item.length : null,
+      booleanValue: typeof item === "boolean" ? item : null,
+      objectKeys: item && typeof item === "object" && !Array.isArray(item) ? Object.keys(item).slice(0, 12) : [],
+      firstNestedType: Array.isArray(item) && item.length ? Array.isArray(item[0]) ? "array" : item[0] === null ? "null" : typeof item[0] : null
+    })) : [];
+    console.warn("MikroTik PPPoE accounting rejected", { routerId: identity.routerId, stage: "payload_validation", status: 400, bodyBytes: raw.length, bodyType: Array.isArray(body) ? "array" : body === null ? "null" : typeof body, bodyLength: Array.isArray(body) ? body.length : null, bodyKeys: body && typeof body === "object" && !Array.isArray(body) ? Object.keys(body).slice(0, 12) : [], bodyArrayShape, firstItemType: Array.isArray(body) ? Array.isArray(firstItem) ? "array" : firstItem === null ? "null" : typeof firstItem : null, firstItemKeys: firstItem && typeof firstItem === "object" && !Array.isArray(firstItem) ? Object.keys(firstItem).slice(0, 12) : [], eventIdLength: eventId.length, timestampValid: Number.isFinite(timestampMs), timestampSkewSeconds: Number.isFinite(timestampMs) ? Math.round(Math.abs(Date.now() - timestampMs) / 1000) : null, recordsType: Array.isArray(rawRecords) ? "array" : rawRecords === null ? "null" : typeof rawRecords, recordCount: records?.length ?? null, snapshotComplete: complete });
+    return Response.json({ success: false, error: "Invalid accounting event, timestamp, or batch." }, { status: 400, headers });
+  }
+
+  const router = await env.DB.prepare(`SELECT r.id AS network_router_id,s.accounting_enabled,s.session_enabled,s.usage_enabled,
+      s.sampling_interval_seconds
+    FROM network_ingest_routers r JOIN btrc_accounting_router_settings s ON s.router_id=r.id
+    WHERE r.mikrotik_router_id=? AND r.is_active=1 ORDER BY r.id`).bind(identity.routerId).all<any>();
+  if (router.results?.length !== 1) {
+    console.warn("MikroTik PPPoE accounting rejected", { routerId: identity.routerId, stage: "router_mapping", status: 409, mappingCount: router.results?.length ?? 0 });
+    return Response.json({ success: false, error: "This PPPoE agent must map to exactly one active network telemetry router." }, { status: 409, headers });
+  }
+  const settings = router.results[0], networkRouterId = Number(settings.network_router_id);
+  if (Number(settings.accounting_enabled) !== 1 || (Number(settings.session_enabled) !== 1 && Number(settings.usage_enabled) !== 1)) {
+    console.warn("MikroTik PPPoE accounting rejected", { routerId: identity.routerId, networkRouterId, stage: "accounting_settings", status: 409, accountingEnabled: Number(settings.accounting_enabled), sessionEnabled: Number(settings.session_enabled), usageEnabled: Number(settings.usage_enabled) });
+    return Response.json({ success: false, error: "PPPoE accounting is disabled for this router." }, { status: 409, headers });
+  }
+
+  const limit = await env.DB.prepare(`INSERT INTO network_accounting_ingest_rate_limits(router_id,window_started_at,request_count)
+    VALUES(?,unixepoch(),1) ON CONFLICT(router_id) DO UPDATE SET
+    request_count=CASE WHEN window_started_at<=unixepoch()-60 THEN 1 ELSE request_count+1 END,
+    window_started_at=CASE WHEN window_started_at<=unixepoch()-60 THEN unixepoch() ELSE window_started_at END
+    RETURNING request_count`).bind(networkRouterId).first<any>();
+  if (Number(limit?.request_count || 0) > 1200) return Response.json({ success: false, error: "Accounting rate limit exceeded." }, { status: 429, headers: { ...headers, "Retry-After": "60" } });
+
+  const normalized: any[] = [];
+  let unmatchedCustomerCount = 0;
+  for (const row of records) {
+    const username = String(row?.pppoe_username || "").trim().slice(0, 128);
+    const sessionId = String(row?.session_id || "").trim().slice(0, 128);
+    const upload = Number(row?.upload_bytes_total), download = Number(row?.download_bytes_total);
+    const rawSessionUptimeSeconds = Number(row?.session_uptime_seconds);
+    const sessionUptimeSeconds = parseRouterOsUptimeSeconds(row?.session_uptime) ??
+      (Number.isSafeInteger(rawSessionUptimeSeconds) && rawSessionUptimeSeconds >= 0 && rawSessionUptimeSeconds <= 315576000
+        ? rawSessionUptimeSeconds : null);
+    const sessionStartedAt = sessionUptimeSeconds === null
+      ? timestamp : new Date(timestampMs - sessionUptimeSeconds * 1000).toISOString();
+    if (!username || !sessionId || !Number.isSafeInteger(upload) || upload < 0 || !Number.isSafeInteger(download) || download < 0) {
+      console.warn("MikroTik PPPoE accounting rejected", { routerId: identity.routerId, networkRouterId, stage: "record_validation", status: 400, hasUsername: !!username, hasSessionId: !!sessionId, uploadValid: Number.isSafeInteger(upload) && upload >= 0, downloadValid: Number.isSafeInteger(download) && download >= 0 });
+      return Response.json({ success: false, error: "Each record needs a PPPoE username, session ID, and non-negative byte counters." }, { status: 400, headers });
+    }
+    const remoteRaw = String(row?.remote_ip || "").trim();
+    const remoteIp = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(remoteRaw) || /^[0-9a-f:]+$/i.test(remoteRaw) ? remoteRaw.slice(0, 45) : null;
+    const ipv6PrefixRaw = String(row?.ipv6_prefix || "").trim();
+    const ipv6PrefixBits = ipv6PrefixRaw.includes("/") ? Number(ipv6PrefixRaw.split("/")[1]) : 128;
+    const ipv6Prefix = ipv6PrefixRaw.includes(":") && /^[0-9a-f:]+(?:\/(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?$/i.test(ipv6PrefixRaw) && Number.isInteger(ipv6PrefixBits) && ipv6PrefixBits >= 0 && ipv6PrefixBits <= 128 ? ipv6PrefixRaw.slice(0, 64) : null;
+    const ipv6AddressRaw = String(row?.ipv6_address || "").trim();
+    const ipv6Address = isGlobalIpv6Address(ipv6AddressRaw) ? ipv6AddressRaw.toLowerCase() : null;
+    const callerId = String(row?.caller_id || "").trim().slice(0, 64) || null;
+    // RouterOS PPP usernames are case-insensitive in the active-session feed.
+    // Normalize the ERP lookup the same way while still requiring one unique
+    // PPPoE customer, so counters can never be attached to an ambiguous client.
+    const customerRows = await env.DB.prepare("SELECT id,client_code FROM customers WHERE lower(trim(username))=lower(trim(?)) AND lower(COALESCE(protocol_type,''))='pppoe' AND archived_at IS NULL ORDER BY id LIMIT 2").bind(username).all<any>();
+    if (customerRows.results?.length !== 1) { unmatchedCustomerCount++; continue; }
+    const customer = customerRows.results[0];
+    const previous = Number(settings.usage_enabled) === 1
+      ? await env.DB.prepare("SELECT upload_bytes_total,download_bytes_total,sampled_at FROM network_pppoe_usage_samples WHERE router_id=? AND session_id=? ORDER BY sampled_at DESC,id DESC LIMIT 1").bind(networkRouterId, sessionId).first<any>()
+      : null;
+    if (previous && timestampMs <= Date.parse(String(previous.sampled_at))) {
+      console.warn("MikroTik PPPoE accounting rejected", { routerId: identity.routerId, networkRouterId, stage: "out_of_order", status: 409 });
+      return Response.json({ success: false, error: "Out-of-order PPPoE session counters were rejected." }, { status: 409, headers });
+    }
+    const upDelta = previous && upload >= Number(previous.upload_bytes_total) ? upload - Number(previous.upload_bytes_total) : upload;
+    const downDelta = previous && download >= Number(previous.download_bytes_total) ? download - Number(previous.download_bytes_total) : download;
+    normalized.push({ username, sessionId, upload, download, remoteIp, ipv6Prefix, ipv6Address, callerId, customer, upDelta, downDelta, sessionUptimeSeconds, sessionStartedAt });
+  }
+
+  const duplicate = await env.DB.prepare("SELECT 1 FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(networkRouterId, eventId).first();
+  if (duplicate) {
+    console.warn("MikroTik PPPoE accounting duplicate", { routerId: networkRouterId, eventIdLength: eventId.length });
+    return Response.json({ success: true, duplicate: true, accepted: 0 }, { headers });
+  }
+  const statements: any[] = [];
+  for (const row of normalized) {
+    if (Number(settings.session_enabled) === 1) statements.push(env.DB.prepare(`INSERT INTO network_pppoe_sessions(
+      router_id,customer_id,pppoe_username,customer_code,session_id,caller_id,service_name,remote_ip,ipv6_prefix,ipv6_address,started_at,last_seen_at,
+      duration_seconds,upload_bytes,download_bytes,status,source_event_id,updated_at)
+      VALUES(?,?,?,?,?,?,'pppoe',?,?,?,?,?,?,?,?,'active',?,datetime('now'))
+      ON CONFLICT(router_id,session_id) DO UPDATE SET customer_id=COALESCE(excluded.customer_id,network_pppoe_sessions.customer_id),
+      customer_code=COALESCE(excluded.customer_code,network_pppoe_sessions.customer_code),caller_id=COALESCE(excluded.caller_id,network_pppoe_sessions.caller_id),
+      remote_ip=COALESCE(excluded.remote_ip,network_pppoe_sessions.remote_ip),
+      ipv6_prefix=COALESCE(excluded.ipv6_prefix,network_pppoe_sessions.ipv6_prefix),
+      ipv6_address=excluded.ipv6_address,
+      started_at=CASE WHEN excluded.duration_seconds>0 THEN excluded.started_at ELSE network_pppoe_sessions.started_at END,
+      last_seen_at=excluded.last_seen_at,duration_seconds=MAX(network_pppoe_sessions.duration_seconds,excluded.duration_seconds),
+      upload_bytes=MAX(network_pppoe_sessions.upload_bytes,excluded.upload_bytes),download_bytes=MAX(network_pppoe_sessions.download_bytes,excluded.download_bytes),
+      ended_at=NULL,status='active',source_event_id=excluded.source_event_id,updated_at=datetime('now')`)
+      .bind(networkRouterId,row.customer?.id??null,row.username,row.customer?.client_code??null,row.sessionId,row.callerId,row.remoteIp,row.ipv6Prefix,row.ipv6Address,row.sessionStartedAt,timestamp,row.sessionUptimeSeconds??0,row.upload,row.download,eventId));
+    if (Number(settings.usage_enabled) === 1) statements.push(env.DB.prepare(`INSERT OR IGNORE INTO network_pppoe_usage_samples(
+      router_id,customer_id,pppoe_username,customer_code,session_id,remote_ip,upload_bytes_total,download_bytes_total,
+      upload_bytes_delta,download_bytes_delta,sampled_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(networkRouterId,row.customer?.id??null,row.username,row.customer?.client_code??null,row.sessionId,row.remoteIp,row.upload,row.download,row.upDelta,row.downDelta,timestamp,eventId));
+  }
+  if (complete && Number(settings.session_enabled) === 1) statements.push(env.DB.prepare(`UPDATE network_pppoe_sessions
+    SET status='closed',ended_at=COALESCE(ended_at,?),updated_at=datetime('now')
+    WHERE router_id=? AND status='active' AND julianday(last_seen_at)<julianday(?)`).bind(timestamp,networkRouterId,timestamp));
+  statements.push(env.DB.prepare("INSERT OR IGNORE INTO network_accounting_events(router_id,event_id,event_type,source_timestamp,record_count) VALUES(?,?,'pppoe_usage_sample',?,?)")
+    .bind(networkRouterId,eventId,timestamp,Math.max(1,normalized.length)));
+  for (let i=0;i<statements.length;i+=100) await env.DB.batch(statements.slice(i,i+100));
+  await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(networkRouterId).run();
+  console.warn("MikroTik PPPoE accounting accepted", { routerId: networkRouterId, receivedRecordCount: records.length, recordCount: normalized.length, unmatchedCustomerCount, snapshotComplete: complete, usageEnabled: Number(settings.usage_enabled) === 1, sessionEnabled: Number(settings.session_enabled) === 1 });
+  return Response.json({ success: true, accepted: normalized.length, snapshot_complete: complete }, { headers });
+}
+
+export async function handleMikrotikAgentAck(request: Request, env: any): Promise<Response> {
+  if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
+  if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
+    return Response.json({ success: false, error: "JSON request body required." }, { status: 415 });
+  }
+  const identity = await authenticateMikrotikAgentRequest(request, env);
+  if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  let body: any;
+  let rawBody = "";
+  try { rawBody = await request.text(); body = JSON.parse(rawBody); }
+  catch {
+    const error = "Router agent acknowledgement was not valid JSON.";
+    await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_error=? WHERE router_id=?").bind(error, identity.routerId).run();
+    console.warn("MikroTik agent ack rejected: invalid JSON", { routerId: identity.routerId, bytes: rawBody.length });
+    return Response.json({ success: false, error }, { status: 400 });
+  }
+  const rawResults = Array.isArray(body) ? body : body?.results ?? body?.result ?? body?.command_results;
+  const results = Array.isArray(rawResults)
+    ? rawResults
+    : rawResults && typeof rawResults === "object"
+      ? Object.values(rawResults)
+      : body && typeof body === "object" && Number.isSafeInteger(Number(body.id))
+        ? [body]
+      : null;
+  if (!results || results.length > 50) {
+    const keys = body && typeof body === "object" ? Object.keys(body).slice(0, 8).join(",") : typeof body;
+    const error = !results ? "Router agent acknowledgement has no result list (received: " + (keys || "empty") + ")." : "Send up to 50 command results.";
+    await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_error=? WHERE router_id=?").bind(error, identity.routerId).run();
+    console.warn("MikroTik agent ack rejected: result list invalid", { routerId: identity.routerId, keys, count: results?.length ?? null });
+    return Response.json({ success: false, error }, { status: 400 });
+  }
+  const pollLatencyMs = routerOsDurationToMilliseconds(body?.poll_duration);
+  if (pollLatencyMs !== null) {
+    await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_latency_ms=?,last_latency_at=datetime('now') WHERE router_id=?")
+      .bind(pollLatencyMs, identity.routerId).run();
+  }
+  const statements: any[] = [];
+  let accepted = 0, failed = 0;
+  for (const result of results) {
+    const id = Number(result?.id);
+    if (!Number.isSafeInteger(id) || id <= 0) continue;
+    const command = await env.DB.prepare("SELECT id,customer_id FROM mikrotik_agent_commands WHERE id=? AND router_id=? AND status='claimed'")
+      .bind(id, identity.routerId).first<any>();
+    if (!command) continue;
+    const resultSuccess = result?.success === true || String(result?.success).toLowerCase() === "true";
+    const resultEnabled = typeof result?.enabled === "boolean" ? result.enabled : String(result?.enabled).toLowerCase() === "true" ? true : String(result?.enabled).toLowerCase() === "false" ? false : null;
+    const resultOnline = typeof result?.online === "boolean" ? result.online : String(result?.online).toLowerCase() === "true" ? true : String(result?.online).toLowerCase() === "false" ? false : null;
+    if (resultSuccess && resultEnabled !== null && resultOnline !== null) {
+      const enabled = resultEnabled ? 1 : 0, status = resultOnline ? "online" : "offline";
+      const username = String(result.username || "").trim().slice(0, 128), profile = String(result.profile || "").trim().slice(0, 128) || null;
+      const profileSynced = result?.profile_synced === false || String(result?.profile_synced).toLowerCase() === "false" ? 0 : 1;
+      const profileWarning = String(result?.profile_warning || "").trim().slice(0, 240) || null;
+      statements.push(env.DB.prepare("UPDATE mikrotik_agent_commands SET status='completed',completed_at=datetime('now'),last_error=? WHERE id=? AND status='claimed'").bind(profileWarning, id));
+      statements.push(env.DB.prepare(`INSERT INTO customer_mikrotik_service_state(customer_id,router_id,pppoe_username,service_enabled,updated_by_staff_id,updated_at)
+        VALUES(?,?,?,?,NULL,datetime('now')) ON CONFLICT(customer_id) DO UPDATE SET router_id=excluded.router_id,
+        pppoe_username=excluded.pppoe_username,service_enabled=excluded.service_enabled,updated_at=datetime('now')`)
+        .bind(command.customer_id, identity.routerId, username, enabled));
+      statements.push(env.DB.prepare(`INSERT INTO customer_connection_state(customer_id,connection_status,status_source,offline_since,last_online_at,last_checked_at,last_session_id,updated_at)
+        VALUES(?,?,'mikrotik',CASE WHEN ?='offline' THEN datetime('now') ELSE NULL END,
+        CASE WHEN ?='online' THEN datetime('now') ELSE NULL END,datetime('now'),NULL,datetime('now'))
+        ON CONFLICT(customer_id) DO UPDATE SET connection_status=excluded.connection_status,status_source='mikrotik',
+        offline_since=CASE WHEN excluded.connection_status='online' THEN NULL WHEN customer_connection_state.connection_status='offline' AND customer_connection_state.offline_since IS NOT NULL THEN customer_connection_state.offline_since ELSE datetime('now') END,
+        last_online_at=CASE WHEN excluded.connection_status='online' THEN datetime('now') ELSE customer_connection_state.last_online_at END,
+        last_checked_at=datetime('now'),last_session_id=NULL,updated_at=datetime('now')`)
+        .bind(command.customer_id, status, status, status));
+      statements.push(env.DB.prepare(`INSERT INTO customer_mikrotik_agent_state(customer_id,router_id,profile_name,service_enabled,connection_status,last_checked_at,last_command_id)
+        VALUES(?,?,?,?,?,datetime('now'),?) ON CONFLICT(customer_id) DO UPDATE SET router_id=excluded.router_id,
+        profile_name=excluded.profile_name,service_enabled=excluded.service_enabled,connection_status=excluded.connection_status,
+        last_checked_at=datetime('now'),last_command_id=excluded.last_command_id`)
+        .bind(command.customer_id, identity.routerId, profile, enabled, status, id));
+      statements.push(env.DB.prepare(`UPDATE customer_mikrotik_service_desired SET sync_status='synced',last_attempt_at=datetime('now'),
+        last_synced_at=datetime('now'),last_router_reachable=1,last_error=? WHERE customer_id=? AND desired_enabled=?`)
+        .bind(profileWarning, command.customer_id, enabled));
+      statements.push(env.DB.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(?,'mikrotik-agent-sync',?)")
+        .bind(command.customer_id, JSON.stringify({ router_id: identity.routerId, service_enabled: resultEnabled, profile_name: profile, profile_synced: Boolean(profileSynced), profile_warning: profileWarning, online: resultOnline, source: "router-agent", billing_changed: false })));
+      accepted++;
+    } else {
+      const error = String(result?.error || "RouterOS agent could not apply the requested PPPoE state.").slice(0, 240);
+      statements.push(env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error=? WHERE id=? AND status='claimed'").bind(error, id));
+      statements.push(env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_error=? WHERE router_id=?").bind(error, identity.routerId));
+      failed++;
+    }
+  }
+  for (let i = 0; i < statements.length; i += 100) await env.DB.batch(statements.slice(i, i + 100));
+  if (accepted && !failed) await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_error=NULL WHERE router_id=?").bind(identity.routerId).run();
+  return Response.json({ success: true, accepted, failed }, { headers: { "Cache-Control": "no-store" } });
+}
+
+export async function issueMikrotikAgentToken(db: any, routerId: number): Promise<string> {
+  const token = createMikrotikAgentToken();
+  const hash = await hashMikrotikToken(token);
+  await db.prepare(`INSERT INTO mikrotik_router_agent_tokens(router_id,token_hash,pending_token_hash,is_active,created_at,last_seen_at,online_since_at,last_latency_ms,last_latency_at,profiles_synced_at,agent_version,last_error)
+    VALUES(?,?,NULL,1,datetime('now'),NULL,NULL,NULL,NULL,NULL,NULL,NULL)
+    ON CONFLICT(router_id) DO UPDATE SET pending_token_hash=excluded.token_hash,is_active=1,last_error=NULL`).bind(routerId, hash).run();
+  return token;
+}
+
+async function scopeAllowed(db: any, session: any, branchId: number | null, popId: number | null): Promise<boolean> {
+  if (session.role === "admin" || session.role === "super_admin") return true;
+  if (!branchId) return false;
+  return Boolean(await db.prepare("SELECT 1 AS ok FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id=?) LIMIT 1")
+    .bind(session.staffId, branchId, popId).first());
+}
+
+export async function handleMikrotikAgentAdmin(request: Request, env: any, session: any): Promise<Response> {
+  if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
+  const form = await request.formData(), routerId = Number(form.get("router_id") || 0), action = String(form.get("action") || "");
+  if (!Number.isSafeInteger(routerId) || routerId < 1 || !["rotate", "disable"].includes(action)) return Response.json({ success: false, error: "Invalid router agent request." }, { status: 400 });
+  const router = await env.DB.prepare("SELECT id,connection_mode,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(routerId).first<any>();
+  if (!router || router.connection_mode !== "router_agent") return Response.json({ success: false, error: "Router agent not found." }, { status: 404 });
+  if (!await scopeAllowed(env.DB, session, router.branch_id == null ? null : Number(router.branch_id), router.pop_id == null ? null : Number(router.pop_id))) return Response.json({ success: false, error: "Router is outside your assigned Branch/POP scope." }, { status: 403 });
+  if (action === "disable") {
+    await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET is_active=0,last_error='Agent token disabled by administrator' WHERE router_id=?").bind(routerId).run();
+    return Response.json({ success: true, message: "Router agent token disabled." });
+  }
+  const token = await issueMikrotikAgentToken(env.DB, routerId);
+  return Response.json({ success: true, router_id: routerId, token, message: "New RouterOS agent token created. Copy it now; it will not be shown again." }, { headers: { "Cache-Control": "no-store" } });
+}
+
+export async function handleMikrotikWebhookKeyAdmin(request: Request, env: any, session: any): Promise<Response> {
+  if (!(session.role === "admin" || session.role === "super_admin")) return Response.json({ success: false, error: "Administrator permission required." }, { status: 403 });
+  if (request.method === "GET") {
+    const rows = await env.DB.prepare("SELECT id,name,is_active,created_at,last_used_at FROM mikrotik_webhook_api_keys ORDER BY id DESC").all<any>();
+    return Response.json({ success: true, keys: rows.results || [] }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
+  const form = await request.formData(), action = String(form.get("action") || ""), id = Number(form.get("id") || 0);
+  if (action === "revoke") {
+    if (!Number.isSafeInteger(id) || id < 1) return Response.json({ success: false, error: "Select a webhook key." }, { status: 400 });
+    await env.DB.prepare("UPDATE mikrotik_webhook_api_keys SET is_active=0 WHERE id=?").bind(id).run();
+    return Response.json({ success: true, message: "Webhook key revoked." });
+  }
+  if (action !== "create") return Response.json({ success: false, error: "Unsupported webhook key action." }, { status: 400 });
+  const name = String(form.get("name") || "ERP webhook").trim().slice(0, 80) || "ERP webhook";
+  const token = "joshook_" + toHex(crypto.getRandomValues(new Uint8Array(32)));
+  const hash = await hashMikrotikToken(token);
+  await env.DB.prepare("INSERT INTO mikrotik_webhook_api_keys(name,key_hash,created_by_staff_id) VALUES(?,?,?)").bind(name, hash, session.staffId).run();
+  return Response.json({ success: true, token, endpoint: "/api/integrations/mikrotik/webhook", message: "Copy this API key now; it will not be shown again." }, { headers: { "Cache-Control": "no-store" } });
+}
+
+export async function handleMikrotikWebhook(request: Request, env: any): Promise<Response> {
+  if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
+  if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) return Response.json({ success: false, error: "JSON request body required." }, { status: 415 });
+  const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+(joshook_[0-9a-f]{64})$/i);
+  if (!match) return Response.json({ success: false, error: "Webhook API key required." }, { status: 401 });
+  const keyHash = await hashMikrotikToken(match[1]);
+  const key = await env.DB.prepare("SELECT id FROM mikrotik_webhook_api_keys WHERE key_hash=? AND is_active=1").bind(keyHash).first<any>();
+  if (!key) return Response.json({ success: false, error: "Webhook API key is invalid or revoked." }, { status: 401 });
+  let body: any;
+  try { body = await request.json(); } catch { return Response.json({ success: false, error: "Invalid JSON." }, { status: 400 }); }
+  const eventId = String(body?.event_id || "").trim().slice(0, 120), action = String(body?.action || "");
+  const customerId = Number(body?.customer_id || 0);
+  if (!eventId || !Number.isSafeInteger(customerId) || customerId < 1 || !["sync_customer", "set_service", "set_profile"].includes(action)) {
+    return Response.json({ success: false, error: "event_id, customer_id and a supported action are required." }, { status: 400 });
+  }
+  const previous = await env.DB.prepare("SELECT result FROM mikrotik_webhook_events WHERE event_id=?").bind(eventId).first<any>();
+  if (previous && previous.result !== "failed") return Response.json({ success: true, duplicate: true, result: previous.result }, { headers: { "Cache-Control": "no-store" } });
+  const customer = await env.DB.prepare(`SELECT c.id,c.username,c.status,c.expire_date,c.package_id,COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS mikrotik_router_id,p.mikrotik_profile_name,r.connection_mode,r.is_active
+    FROM customers c LEFT JOIN packages p ON p.id=c.package_id LEFT JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
+    WHERE c.id=? AND c.archived_at IS NULL`).bind(customerId).first<any>();
+  const routerId = Number(customer?.mikrotik_router_id || 0);
+  if (!customer || !Number.isSafeInteger(routerId) || routerId < 1 || Number(customer.is_active) !== 1) return Response.json({ success: false, error: "Customer has no active MikroTik router mapping." }, { status: 409 });
+  if (customer.connection_mode !== "router_agent") return Response.json({ success: false, error: "This webhook endpoint currently queues changes for RouterOS outbound-agent routers. Register this router in agent mode first." }, { status: 409 });
+  if (action === "set_service" && typeof body.enabled !== "boolean") return Response.json({ success: false, error: "set_service requires enabled=true or false." }, { status: 400 });
+  if (action === "set_service" && body.enabled === true && isExpired(customer.expire_date)) return Response.json({ success: false, error: "Expired customers cannot be turned ON until their expiry date is updated." }, { status: 409 });
+  if (action === "set_profile") {
+    const profile = String(body.profile_name || "").trim();
+    if (!profile || profile.length > 128) return Response.json({ success: false, error: "profile_name is required." }, { status: 400 });
+    const valid = await env.DB.prepare("SELECT 1 AS ok FROM mikrotik_ppp_profiles WHERE router_id=? AND profile_name=?").bind(routerId, profile).first();
+    if (!valid) return Response.json({ success: false, error: "Profile is not present in the selected router's synced profile list." }, { status: 409 });
+    await env.DB.prepare("UPDATE customers SET mikrotik_profile=?,updated_at=datetime('now') WHERE id=?").bind(profile, customerId).run();
+    await env.DB.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(?,'mikrotik-webhook-profile',?)")
+      .bind(customerId, JSON.stringify({ profile_name: { old_value: customer.mikrotik_profile || customer.mikrotik_profile_name || null, new_value: profile }, source: "webhook", billing_changed: false })).run();
+  }
+  if (action === "set_service") {
+    await env.DB.prepare(`INSERT INTO customer_mikrotik_service_desired(customer_id,desired_enabled,target_router_id,requested_by_staff_id,requested_at,sync_status,manual_override)
+      VALUES(?,?,?,NULL,datetime('now'),'pending',0) ON CONFLICT(customer_id) DO UPDATE SET desired_enabled=excluded.desired_enabled,
+      target_router_id=excluded.target_router_id,requested_by_staff_id=NULL,requested_at=datetime('now'),sync_status='pending',
+      last_attempt_at=NULL,last_synced_at=NULL,last_router_reachable=NULL,last_error=NULL,manual_override=0`)
+      .bind(customerId, body.enabled ? 1 : 0, routerId).run();
+    await env.DB.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(?,'mikrotik-webhook-service',?)")
+      .bind(customerId, JSON.stringify({ desired_enabled: body.enabled, source: "webhook", billing_changed: false })).run();
+  }
+  const pending = await env.DB.prepare("INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,status) VALUES(?,?,'sync','pending')")
+    .bind(routerId, customerId).run();
+  await env.DB.prepare(`INSERT INTO mikrotik_webhook_events(event_id,action,customer_id,result) VALUES(?,?,?,'queued')
+    ON CONFLICT(event_id) DO UPDATE SET action=excluded.action,customer_id=excluded.customer_id,received_at=datetime('now'),result='queued'`)
+    .bind(eventId, action, customerId).run();
+  await env.DB.prepare("UPDATE mikrotik_webhook_api_keys SET last_used_at=datetime('now') WHERE id=?").bind(key.id).run();
+  return Response.json({ success: true, queued: true, duplicate: Number(pending.meta?.changes || 0) === 0, billing_changed: false, message: "MikroTik request queued. The router applies it on its next secure poll." }, { headers: { "Cache-Control": "no-store" } });
+}

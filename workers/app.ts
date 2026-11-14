@@ -12,6 +12,7 @@ import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
 import { linkedCustomerRouter, customerConnectionRead, requestConnection, pullConnectionCommands, acknowledgeConnectionCommand, validPositive, validState } from "../app/lib/customer-connection.server";
 import { handlePppoeAgentSetup, handlePppoeAgentWebhook } from "../app/lib/pppoe-agent.server";
+import { handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll } from "./lib/mikrotik-agent";
 
 
 function routerMasterKeyBytes(secret?: string): Uint8Array {
@@ -1183,6 +1184,9 @@ export default {
     const publicPingTargetPull = path.match(/^\/api\/network-ingest\/(\d+)\/ping-targets$/);
      const publicConnectionControl = path.match(/^\/api\/network-ingest\/(\d+)\/connection-commands$/);
     const publicPppoeAgent = path.match(/^\/api\/mikrotik\/pppoe-agents\/(\d+)\/commands$/);
+    if (path === "/api/mikrotik/agent/poll") return securityHeaders(await handleMikrotikAgentPoll(request,env));
+    if (path === "/api/mikrotik/agent/ack") return securityHeaders(await handleMikrotikAgentAck(request,env));
+    if (path === "/api/mikrotik/agent/accounting") return securityHeaders(await handleMikrotikAgentAccounting(request,env));
     const publicNetworkAccountingIngest = path.match(/^\/api\/network-accounting-ingest\/(\d+)$/);
     const isClientOnlyPath = path === "/client" || path === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location" || path === "/api/mobile/client";
 
