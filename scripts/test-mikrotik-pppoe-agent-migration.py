@@ -4,7 +4,7 @@ import pathlib
 import sqlite3
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-migration = (ROOT / "migrations" / "0120_mikrotik_pppoe_agents.sql").read_text()
+migration = (ROOT / "migrations" / "0120_mikrotik_pppoe_agents.sql").read_text(encoding="utf-8")
 db = sqlite3.connect(":memory:")
 db.execute("PRAGMA foreign_keys=ON")
 db.executescript("""
@@ -47,10 +47,10 @@ print("PPPoE Agent migration isolation, FK, token-hash length and preservation P
 
 
 # Review-time invariants for the actual server, installer, UI and routing source.
-agent = (ROOT / "app" / "lib" / "pppoe-agent.server.ts").read_text()
-installer = (ROOT / "app" / "lib" / "mikrotik-pppoe-agent-template.ts").read_text()
-panel = (ROOT / "app" / "components" / "MikrotikPppoeAgentSetup.tsx").read_text()
-worker = (ROOT / "workers" / "app.ts").read_text()
+agent = (ROOT / "app" / "lib" / "pppoe-agent.server.ts").read_text(encoding="utf-8")
+installer = (ROOT / "app" / "lib" / "mikrotik-pppoe-agent-template.ts").read_text(encoding="utf-8")
+panel = (ROOT / "app" / "components" / "MikrotikPppoeAgentSetup.tsx").read_text(encoding="utf-8")
+worker = (ROOT / "workers" / "app.ts").read_text(encoding="utf-8")
 for marker in (
     'JOIN network_ingest_routers ir ON ir.id=a.router_id AND ir.is_active=1',
     'SELECT ir.id,ir.is_active,ir.mikrotik_router_id',
@@ -87,7 +87,7 @@ print("PPPoE Agent code guards: hashed separate key, CGNAT identity, mapping, TL
 
 
 # Router-registration UI regressions: ensure HTTPS/CGNAT can be added from MikroTik Server.
-server_page = (ROOT / "app" / "routes" / "module-placeholder.tsx").read_text()
+server_page = (ROOT / "app" / "routes" / "module-placeholder.tsx").read_text(encoding="utf-8")
 assert '<MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage}/>' in server_page
 assert 'Add / Register MikroTik Router (API-SSL)' in server_page
 assert 'Add HTTPS / CGNAT Telemetry Router' in panel
@@ -125,7 +125,7 @@ print("PASS: API-SSL and HTTPS router reversible Remove/Restore, connected-route
 
 
 # UI-only hidden router list migration and live status/edit regression checks.
-visibility_sql=(ROOT / "migrations" / "0121_mikrotik_router_list_visibility.sql").read_text()
+visibility_sql=(ROOT / "migrations" / "0121_mikrotik_router_list_visibility.sql").read_text(encoding="utf-8")
 before_routers=db.execute("SELECT * FROM erp_mikrotik_routers ORDER BY id").fetchall()
 before_credentials=db.execute("SELECT * FROM network_ingest_credentials ORDER BY router_id").fetchall()
 db.executescript(visibility_sql)
