@@ -1163,6 +1163,20 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/mobile-app/android.apk") {
+      if (request.method !== "GET" && request.method !== "HEAD") return securityHeaders(new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } }));
+      const object = await env.MOBILE_APP_DOWNLOADS.get("android/jupiterbd-erp-mobile-1.0.0.apk");
+      if (!object) return securityHeaders(new Response("Android app package is not available", { status: 404, headers: { "Cache-Control": "no-store" } }));
+      const headers = new Headers({
+        "Content-Type": "application/vnd.android.package-archive",
+        "Content-Disposition": 'attachment; filename="JupiterBD-ERP-Android.apk"',
+        "Cache-Control": "public, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Length": String(object.size),
+        "ETag": object.httpEtag,
+      });
+      return securityHeaders(new Response(request.method === "HEAD" ? null : object.body, { headers }));
+    }
     const publicPaths = new Set(["/login", "/api/login", "/api/bootstrap-admin", "/client/login", "/api/client/login"]);
     const isPublicInvoice = path.startsWith("/invoice/view/");
     const publicNetworkIngest = path.match(/^\/api\/network-ingest\/(\d+)$/);
@@ -1170,7 +1184,7 @@ export default {
      const publicConnectionControl = path.match(/^\/api\/network-ingest\/(\d+)\/connection-commands$/);
     const publicPppoeAgent = path.match(/^\/api\/mikrotik\/pppoe-agents\/(\d+)\/commands$/);
     const publicNetworkAccountingIngest = path.match(/^\/api\/network-accounting-ingest\/(\d+)$/);
-    const isClientOnlyPath = path === "/client" || path === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location";
+    const isClientOnlyPath = path === "/client" || path === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location" || path === "/api/mobile/client";
 
     if (publicPppoeAgent) return securityHeaders(await handlePppoeAgentWebhook(request,env,Number(publicPppoeAgent[1])));
     if (publicPingTargetPull) return securityHeaders(await handleRouterPingTargetPull(request,env,Number(publicPingTargetPull[1])));
@@ -1214,7 +1228,7 @@ export default {
       if (path === "/modules/reports" && !reportReader && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Report access permission required" }, { status: 403 }));
       }
-      if (!permission && path !== "/api/reports" && path !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && path !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
+      if (!permission && path !== "/api/mobile/session" && path !== "/api/reports" && path !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && path !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
     }

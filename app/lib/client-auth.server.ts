@@ -8,6 +8,9 @@ function randomToken(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 function readToken(request: Request): string | null {
+  const authorization = request.headers.get("Authorization") || "";
+  const bearer = /^Bearer\s+([0-9a-f]{64})$/i.exec(authorization)?.[1];
+  if (bearer) return bearer;
   const cookie = request.headers.get("Cookie") || "";
   const item = cookie.split(";").map((v) => v.trim()).find((v) => v.startsWith(COOKIE_NAME + "="));
   const token = item?.slice(COOKIE_NAME.length + 1);

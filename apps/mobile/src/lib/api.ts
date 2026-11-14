@@ -1,0 +1,33 @@
+import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
+
+export const ERP_ORIGIN = (process.env.EXPO_PUBLIC_ERP_ORIGIN || 'https://erp.jupiterbd.net').replace(/\/$/, '');
+const SESSION_KEY = 'jupiter-mobile-session-v1';
+export type ActorKind = 'staff' | 'client';
+export type MobileIdentity = { kind: ActorKind; name: string; role: string; permissions: string[]; customerCode?: string; staffId?: number };
+type StoredSession = { kind: ActorKind; token: string };
+async function readSession(): Promise<StoredSession | null> {
+  if (Platform.OS === 'web') return null;
+  const raw = await SecureStore.getItemAsync(SESSION_KEY);
+  if (!raw) return null;
+  try { const value=JSON.parse(raw) as StoredSession; return value?.token&&/^[0-9a-f]{64}$/i.test(value.token)?value:null; }
+  catch { await SecureStore.deleteItemAsync(SESSION_KEY); return null; }
+}
+export async function clearMobileSession() { if (Platform.OS !== 'web') await SecureStore.deleteItemAsync(SESSION_KEY); }
+export async function apiRequest(path: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  if (Platform.OS !== 'web') {
+    headers.set('Origin', ERP_ORIGIN);
+    headers.set('X-Jupiter-Mobile', '1');
+    const session=await readSession();
+    if (session) headers.set('Authorization', `Bearer ${session.token}`);
+  }
+  return fetch(`${ERP_ORIGIN}${path}`, { ...init, headers, credentials: 'include', cache: 'no-store' });
+}
+export async function saveMobileSession(kind: ActorKind, token: unknown) {
+  if (Platform.OS === 'web') return;
+  if (typeof token !== 'string' || !/^[0-9a-f]{64}$/i.test(token)) throw new Error('ERP did not establish a secure mobile session.');
+  await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify({ kind, token } satisfies StoredSession));
+}
+export async function storedActorKind(): Promise<ActorKind | null> { return (await readSession())?.kind || null; }

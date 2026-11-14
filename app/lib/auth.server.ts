@@ -12,13 +12,13 @@ export function isSameOrigin(request:Request):boolean{const origin=request.heade
 export async function digestHex(value:string):Promise<string>{return bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))));}
 export async function hashPassword(password:string):Promise<{passwordHash:string;passwordSalt:string;iterations:number}>{const salt=crypto.getRandomValues(new Uint8Array(16));const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),{name:"PBKDF2"},false,["deriveBits"]);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations:PASSWORD_ITERATIONS},key,256);return{passwordHash:bytesToHex(new Uint8Array(bits)),passwordSalt:bytesToHex(salt),iterations:PASSWORD_ITERATIONS};}
 export async function verifyPassword(password:string,expectedHash:string,saltHex:string,iterationsValue:number):Promise<boolean>{try{const iterations=Number(iterationsValue);if(iterations!==PASSWORD_ITERATIONS||!/^[0-9a-f]{64}$/i.test(expectedHash)||!/^[0-9a-f]{32}$/i.test(saltHex))return false;const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),{name:"PBKDF2"},false,["deriveBits"]);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:hexToBytes(saltHex),iterations},key,256);return constantTimeEqual(bytesToHex(new Uint8Array(bits)),expectedHash);}catch{return false;}}
-function readSessionToken(request:Request):string|null{const cookie=request.headers.get("Cookie")||"";const entry=cookie.split(";").map(p=>p.trim()).find(p=>p.startsWith("jupiter_session="));const token=entry?.slice("jupiter_session=".length);return token&&/^[0-9a-f]{64}$/i.test(token)?token:null;}
+function readSessionToken(request:Request):string|null{const authorization=request.headers.get("Authorization")||"";const bearer=/^Bearer\s+([0-9a-f]{64})$/i.exec(authorization)?.[1];if(bearer)return bearer;const cookie=request.headers.get("Cookie")||"";const entry=cookie.split(";").map(p=>p.trim()).find(p=>p.startsWith("jupiter_session="));const token=entry?.slice("jupiter_session=".length);return token&&/^[0-9a-f]{64}$/i.test(token)?token:null;}
 export function sessionCookie(token:string,rememberMe=false):string{return "jupiter_session="+token+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+(rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS)+";"}
 export function expiredSessionCookie():string{return "jupiter_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0";}
 export const GEO_VERIFICATION_TTL_MS=60_000;
-export async function createAdminSession(env:AuthEnv,staffId:number,_rememberMe=false,geoEnforced=false):Promise<string>{
+export async function createAdminSession(env:AuthEnv,staffId:number,rememberMe=false,geoEnforced=false):Promise<string>{
  const token=bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
- await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId,createdAt:Date.now(),geoEnforced}),{expirationTtl:SESSION_TTL_SECONDS});
+ await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId,createdAt:Date.now(),geoEnforced,rememberMe}),{expirationTtl:rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
  if(geoEnforced){
   try{await env.DB.prepare("INSERT INTO staff_geo_active_sessions(session_digest,staff_id,last_verified_ms) VALUES(?,?,?)").bind(await digestHex(token),staffId,Date.now()).run();}
   catch(error){await env.CACHE.delete("auth:session:"+token);throw error;}
@@ -70,7 +70,7 @@ export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=
    await env.CACHE.delete(key);return null;
   }
   // Only the explicit activity heartbeat extends the idle TTL; background API traffic does not.
-  if(touchActivity)await env.CACHE.put(key,JSON.stringify({...parsed,staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:SESSION_TTL_SECONDS});
+  if(touchActivity)await env.CACHE.put(key,JSON.stringify({...parsed,staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:parsed.rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
   if(staff.role==="admin"||staff.role==="super_admin")return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:["*"]};
   const [assigned,overrides]=await Promise.all([
    env.DB.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>(),
