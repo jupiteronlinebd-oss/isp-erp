@@ -14,13 +14,19 @@ permissions:
   contents: read
 concurrency:
   group: jos-inventory-controlled-d1
+  # Do not interrupt an active production D1 migration.
   cancel-in-progress: false
 jobs:
   inventory-migration:
     if: github.event_name == 'push' || inputs.confirmation == 'APPLY-JOS-INVENTORY'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows, X64]
+    defaults:
+      run:
+        shell: cmd
     steps:
       - uses: actions/checkout@v4
+      - name: Add Git Bash to PATH
+        run: echo C:\Program Files\Git\bin>>"%GITHUB_PATH%"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -52,3 +58,4 @@ jobs:
           npx wrangler d1 execute isp-erp-db --remote --file=/tmp/jos-foundation.sql
           npx wrangler d1 execute isp-erp-db --remote --file=/tmp/jos-branch.sql
           npx wrangler d1 execute isp-erp-db --remote --command "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'jos_inventory_%' ORDER BY name"
+

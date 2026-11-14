@@ -4,7 +4,7 @@ import pathlib
 import sqlite3
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-migration = (ROOT / "migrations" / "0120_mikrotik_pppoe_agents.sql").read_text()
+migration = (ROOT / "migrations" / "0120_mikrotik_pppoe_agents.sql").read_text(encoding="utf-8")
 db = sqlite3.connect(":memory:")
 db.execute("PRAGMA foreign_keys=ON")
 db.executescript("""
@@ -47,10 +47,10 @@ print("PPPoE Agent migration isolation, FK, token-hash length and preservation P
 
 
 # Review-time invariants for the actual server, installer, UI and routing source.
-agent = (ROOT / "app" / "lib" / "pppoe-agent.server.ts").read_text()
-installer = (ROOT / "app" / "lib" / "mikrotik-pppoe-agent-template.ts").read_text()
-panel = (ROOT / "app" / "components" / "MikrotikPppoeAgentSetup.tsx").read_text()
-worker = (ROOT / "workers" / "app.ts").read_text()
+agent = (ROOT / "app" / "lib" / "pppoe-agent.server.ts").read_text(encoding="utf-8")
+installer = (ROOT / "app" / "lib" / "mikrotik-pppoe-agent-template.ts").read_text(encoding="utf-8")
+panel = (ROOT / "app" / "components" / "MikrotikPppoeAgentSetup.tsx").read_text(encoding="utf-8")
+worker = (ROOT / "workers" / "app.ts").read_text(encoding="utf-8")
 for marker in (
     'JOIN network_ingest_routers ir ON ir.id=a.router_id AND ir.is_active=1',
     'SELECT ir.id,ir.is_active,ir.mikrotik_router_id',
@@ -87,7 +87,7 @@ print("PPPoE Agent code guards: hashed separate key, CGNAT identity, mapping, TL
 
 
 # Router-registration UI regressions: ensure HTTPS/CGNAT can be added from MikroTik Server.
-server_page = (ROOT / "app" / "routes" / "module-placeholder.tsx").read_text()
+server_page = (ROOT / "app" / "routes" / "module-placeholder.tsx").read_text(encoding="utf-8")
 assert '<MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage}/>' in server_page
 assert 'Add / Register MikroTik Router (API-SSL)' in server_page
 assert 'Add HTTPS / CGNAT Telemetry Router' in panel
@@ -125,7 +125,7 @@ print("PASS: API-SSL and HTTPS router reversible Remove/Restore, connected-route
 
 
 # UI-only hidden router list migration and live status/edit regression checks.
-visibility_sql=(ROOT / "migrations" / "0121_mikrotik_router_list_visibility.sql").read_text()
+visibility_sql=(ROOT / "migrations" / "0121_mikrotik_router_list_visibility.sql").read_text(encoding="utf-8")
 before_routers=db.execute("SELECT * FROM erp_mikrotik_routers ORDER BY id").fetchall()
 before_credentials=db.execute("SELECT * FROM network_ingest_credentials ORDER BY router_id").fetchall()
 db.executescript(visibility_sql)
@@ -192,25 +192,22 @@ assert "CASE WHEN a.last_seen_at >= datetime('now','-120 seconds')" in agent
 assert "agent_online" in panel
 assert "Never checked in" in panel and "Offline / last check-in stale" in panel
 assert "Authenticated heartbeat online" in panel and "Last authenticated agent check-in" in panel
-assert "HTTPS Telemetry:" in panel and "Pending customer ON/OFF" in panel
-assert "Copy read-only RouterOS script check" in panel
-assert "system script print count-only" in panel
+assert "HTTPS Telemetry:" in panel and "PPPoE customer mapping still required for automatic ON/OFF" in panel and "PPPoE commands remain Pending" in panel
+assert "Copy Terminal Installer" in panel
+assert "No router script is installed automatically." in panel
 assert "Rotating invalidates" in panel
 assert "UPDATE network_ingest_credentials" not in agent
 assert "/system scheduler add" not in installer
 print("PASS: legacy API-SSL placeholder and PPPoE Agent status independently diagnosed without secret rotation")
 
 
-# Router-side diagnosis must be read-only and must not consume/reveal the hashed Agent token.
-assert 'ERP-side PPPoE Agent Preflight' in panel
-assert 'PPPoE_READ_ONLY_TERMINAL_CHECKS' in panel
-assert 'Copy 3 read-only RouterOS checks' in panel
-assert 'system script print count-only' in panel
-assert 'system scheduler print count-only' in panel
-assert 'Legacy JOS-ERP count:' in panel
+# Router setup remains user-controlled and preserves existing scripts and schedulers.
+assert "Copy Terminal Installer" in panel
+assert "verify script execution on a test PPPoE account" in panel
+assert "No new Scheduler." in panel
+assert "Do not add a second scheduler." in panel
 assert 'if(operation==="rotate"&&!window.confirm' in panel
-assert 'the PPPoE Agent is not installed under either known name' in panel
-assert 'do not install/overwrite or rotate any key' in panel
 assert "UPDATE network_ingest_credentials" not in agent
 assert "/system scheduler add" not in installer
-print("PASS: PPPoE Agent preflight is read-only and rotations require explicit approval")
+assert "/system script set" not in installer
+print("PASS: PPPoE installation stays manual, preserves existing scripts/schedulers, and requires rotation approval")

@@ -9,40 +9,36 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   sqlite-migration-check:
-    runs-on: ubuntu-latest
+    # Do not execute fork PR code on a persistent self-hosted machine.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Windows, X64]
+    defaults:
+      run:
+        shell: cmd
     steps:
       - uses: actions/checkout@v4
-      - name: Validate additive inventory schema without production writes
+      - name: Install user-local Python for existing checks
+        shell: cmd
         run: |
-          python3 - <<'PY'
-          import sqlite3
-          from pathlib import Path
-          db = sqlite3.connect(':memory:')
-          db.execute('PRAGMA foreign_keys=ON')
-          db.executescript("""
-          CREATE TABLE staff(id INTEGER PRIMARY KEY);
-          CREATE TABLE customers(id INTEGER PRIMARY KEY);
-          CREATE TABLE inventory_items(id INTEGER PRIMARY KEY);
-          """)
-          migrations = [
-              'migrations/2026-11-10-jos-inventory-foundation.sql',
-              'migrations/2026-11-10-jos-inventory-branch-rbac.sql',
-          ]
-          for path in migrations:
-              db.executescript(Path(path).read_text())
-          for path in migrations:
-              db.executescript(Path(path).read_text())
-          expected = {
-              'jos_inventory_categories', 'jos_inventory_serial_units',
-              'jos_inventory_stock_ledger', 'jos_inventory_branches',
-              'jos_inventory_staff_branches', 'jos_inventory_branch_stock',
-              'jos_inventory_transfers', 'jos_inventory_transfer_lines',
-              'jos_inventory_role_permissions', 'jos_inventory_audit',
-          }
-          actual = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-          assert expected <= actual, expected - actual
-          assert db.execute('PRAGMA foreign_key_check').fetchall() == []
-          print('Inventory additive migrations passed twice in isolated SQLite')
-          PY
+          set "PYTHON_DIR=%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13"
+          if not exist "%PYTHON_DIR%\python.exe" (
+            if not exist "%LOCALAPPDATA%\Programs\Python" mkdir "%LOCALAPPDATA%\Programs\Python"
+            curl.exe --fail --location --silent --show-error "https://www.python.org/ftp/python/3.13.17/python-3.13.17-amd64.exe" --output "%RUNNER_TEMP%\python-3.13.17-amd64.exe"
+            if errorlevel 1 exit /b 1
+            "%RUNNER_TEMP%\python-3.13.17-amd64.exe" /quiet InstallAllUsers=0 TargetDir="%PYTHON_DIR%" Include_launcher=0 Include_test=0 Include_pip=0 Include_tcltk=0 Include_tools=0 AssociateFiles=0 Shortcuts=0 PrependPath=0
+            if errorlevel 1 exit /b 1
+          )
+          node -e "require('fs').writeFileSync(process.env.LOCALAPPDATA + '\\Programs\\Python\\JOS-ERP-3.13\\python3.cmd', Buffer.from('QGVjaG8gb2ZmDQoiJX5kcDBweXRob24uZXhlIiAlKg0K','base64'))"
+          if errorlevel 1 exit /b 1
+          echo %PYTHON_DIR%>>"%GITHUB_PATH%"
+          if not exist "%PYTHON_DIR%\python.exe" exit /b 1
+          "%PYTHON_DIR%\python.exe" --version
+      - name: Validate additive inventory schema without production writes
+        run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-jos-inventory-migrations.py'
