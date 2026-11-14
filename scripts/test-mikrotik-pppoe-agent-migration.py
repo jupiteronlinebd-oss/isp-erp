@@ -204,6 +204,9 @@ router_agent = (ROOT / "workers" / "lib" / "mikrotik-agent.ts").read_text(encodi
 assert 'const supportsProfileWarning = agentVersion !== null' in router_agent
 assert 'Number(agentVersion[2]) >= 4' in router_agent
 assert 'if (profileWarning && !supportsProfileWarning)' in router_agent
+assert "SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL" in router_agent
+assert "last_error LIKE 'Selected PPPoE profile is not in the latest profile sync%'" in router_agent
+assert "last_error LIKE 'No MikroTik PPPoE profile is mapped to this client%'" in router_agent
 assert 'if (profileWarning && !["1.4", "1.5"].includes(version))' not in router_agent
 print("PASS: RouterOS agent 1.17 profile-warning fallback is enabled without affecting earlier agents")
 

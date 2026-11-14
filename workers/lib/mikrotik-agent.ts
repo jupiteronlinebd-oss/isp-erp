@@ -139,6 +139,11 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   let body: any;
   try { body = await request.json(); } catch { return Response.json({ success: false, error: "Invalid JSON." }, { status: 400 }); }
   const version = String(body?.agent_version || "").slice(0, 40) || "unknown";
+  // RouterOS 1.17 can keep an existing PPPoE profile while applying
+  // ON/OFF; unsupported old agents must still fail closed on a warning.
+  const agentVersion = /^(\d+)\.(\d+)(?:\.\d+)?$/.exec(version);
+  const supportsProfileWarning = agentVersion !== null &&
+    (Number(agentVersion[1]) > 1 || (Number(agentVersion[1]) === 1 && Number(agentVersion[2]) >= 4));
   const requestToken = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   const requestHash = await hashMikrotikToken(requestToken);
   if (String((identity as any).pendingTokenHash || "") === requestHash) {
@@ -211,6 +216,20 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET profiles_synced_at=datetime('now') WHERE router_id=?").bind(identity.routerId).run();
   }
 
+  // Recover only commands previously rejected because the backend failed to
+  // recognise this agent's profile-warning support. Do not replay unrelated
+  // router failures, overwrite current desired states, or touch credentials.
+  // Each restored command is still validated against current customer mapping
+  // and its current desired ON/OFF state before being sent to RouterOS.
+  if (supportsProfileWarning) {
+    await env.DB.prepare(`UPDATE mikrotik_agent_commands
+      SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL
+      WHERE router_id=? AND status='failed' AND
+        (last_error LIKE 'Selected PPPoE profile is not in the latest profile sync%'
+         OR last_error LIKE 'No MikroTik PPPoE profile is mapped to this client%')`)
+      .bind(identity.routerId).run();
+  }
+
   // Keep acknowledgements unambiguous: the RouterOS agent must confirm each
   // requested secret change before the next queued command is sent.
   const pending = await env.DB.prepare(`SELECT id,customer_id,force_password FROM mikrotik_agent_commands
@@ -254,12 +273,6 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     } else {
       profileWarning = "No MikroTik PPPoE profile is mapped to this client or its package; service state will be applied while keeping the current router profile.";
     }
-    // RouterOS agent 1.17 supports profile_warning and can safely keep the
-    // existing secret profile while applying ON/OFF. Older versions before 1.4
-    // do not implement that fallback; never send them an unsafe command.
-    const agentVersion = /^(\d+)\.(\d+)(?:\.\d+)?$/.exec(version);
-    const supportsProfileWarning = agentVersion !== null &&
-      (Number(agentVersion[1]) > 1 || (Number(agentVersion[1]) === 1 && Number(agentVersion[2]) >= 4));
     if (profileWarning && !supportsProfileWarning) {
       await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error=? WHERE id=?")
         .bind(profileWarning, queued.id).run();
