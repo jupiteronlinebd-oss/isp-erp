@@ -356,10 +356,24 @@ export default function App() {
 
 export function ErrorBoundary() {
   const error = useRouteError();
-  const status = isRouteErrorResponse(error) ? error.status : 500;
-  const message = isRouteErrorResponse(error)
-    ? (status === 404 ? "The requested page was not found." : "The request could not be completed.")
-    : "An unexpected server error occurred. Please try again.";
+  const isResponse = isRouteErrorResponse(error);
+  const details = error instanceof Error
+    ? { message: error.message, status: 500, stack: error.stack, data: undefined }
+    : isResponse
+      ? { message: error.statusText || "Route request failed", status: error.status, stack: undefined, data: error.data }
+      : { message: String(error ?? "Unknown route error"), status: 500, stack: undefined, data: undefined };
+
+  useEffect(() => {
+    console.error("Route Error:", {
+      message: details.message,
+      status: details.status,
+      stack: details.stack,
+      data: details.data,
+    });
+  }, [error]);
+
+  const status = details.status;
+  const message = details.message;
   return (
     <div role="alert" style={{maxWidth: 640, margin: "10vh auto", padding: 24, fontFamily: "sans-serif"}}>
       <h1>{status === 404 ? "Page not found (404)" : "Unexpected Server Error"}</h1>
