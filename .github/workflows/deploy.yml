@@ -45,6 +45,7 @@ jobs:
           python-version: '3.12'
         env:
           PSExecutionPolicyPreference: Bypass
+          RUNNER_TOOL_CACHE: C:\Users\Public\JOS-ERP-Actions-ToolCache
 
       - name: Install dependencies
         run: npm install --include=optional
