@@ -192,7 +192,7 @@ assert "CASE WHEN a.last_seen_at >= datetime('now','-120 seconds')" in agent
 assert "agent_online" in panel
 assert "Never checked in" in panel and "Offline / last check-in stale" in panel
 assert "Authenticated heartbeat online" in panel and "Last authenticated agent check-in" in panel
-assert "HTTPS Telemetry:" in panel and "Pending customer ON/OFF" in panel
+assert "HTTPS Telemetry:" in panel and "PPPoE customer mapping still required for automatic ON/OFF" in panel and "PPPoE commands remain Pending" in panel
 assert "Copy read-only RouterOS script check" in panel
 assert "system script print count-only" in panel
 assert "Rotating invalidates" in panel
