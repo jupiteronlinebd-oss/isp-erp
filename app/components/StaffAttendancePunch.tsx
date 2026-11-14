@@ -7,10 +7,13 @@ const todayDhaka=()=>bdWorkDate(Date.now());
 const localMonth=()=>todayDhaka().slice(0,7);
 const pane:React.CSSProperties={background:"white",border:"1px solid #dfe7ee",borderRadius:13,padding:18};
 const btn:React.CSSProperties={border:0,borderRadius:9,padding:"12px 16px",color:"white",fontWeight:750,cursor:"pointer",fontSize:14};
-export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:boolean;onRecorded?:()=>void}={}){
+export default function MyMobileAttendance({compact=false,onRecorded,staffKey="staff"}:{compact?:boolean;onRecorded?:()=>void;staffKey?:string}={}){
  const [month,setMonth]=useState(localMonth),[workDate,setWorkDate]=useState(todayDhaka),[attendance,setAttendance]=useState<Attendance[]>([]),[punches,setPunches]=useState<Punch[]>([]);
  const [busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[ready,setReady]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const [activePunch,setActivePunch]=useState<HrmPunchName|null>(null);
+ const [lastClicks,setLastClicks]=useState<Partial<Record<HrmPunchName,string>>>({});
+ const clickStorageKey=`jbd-attendance-last-clicks:${staffKey}`;
+ useEffect(()=>{if(!compact)return;try{const saved=localStorage.getItem(clickStorageKey);if(saved){const parsed=JSON.parse(saved);if(parsed&&typeof parsed==="object")setLastClicks(parsed);}}catch{}},[compact,clickStorageKey]);
  async function reload(){
   setLoading(true);setReady(false);
   try{
@@ -80,6 +83,8 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
   if(busy)return;
   // A tab left open overnight cannot submit with yesterday's stale enabled state.
   if(todayDhaka()!==workDate){setReady(false);setWorkDate(todayDhaka());setMonth(localMonth());return;}
+  const clickedAt=new Date().toISOString();
+  if(compact)setLastClicks(current=>{const next={...current,[punch]:clickedAt};try{localStorage.setItem(clickStorageKey,JSON.stringify(next));}catch{}return next;});
   setBusy(true);setActivePunch(punch);setError("");setNotice("");
   try{
    const {blob,capturedAt}=await captureFreshSelfie();
@@ -108,11 +113,11 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
  ];
  return <main style={{maxWidth:1050,width:"100%",margin:compact?"0":"0 auto",display:"grid",gap:compact?10:15,color:"#173047"}}>
    {!compact?<header><div style={{fontSize:12,color:"#64748b"}}>JupiterBD ERP / HR &amp; Payroll / Staff Self Service</div><h1 style={{fontSize:25,margin:"5px 0"}}>My Mobile Attendance</h1></header>:null}
-   {error?<p role="alert" style={{...pane,color:"#a12626",borderColor:"#edb7b7"}}>{error}</p>:null}
-   {notice?<p role="status" style={{...pane,color:"#087443",borderColor:"#aedfca"}}>{notice}</p>:null}
+   {!compact&&error?<p role="alert" style={{...pane,color:"#a12626",borderColor:"#edb7b7"}}>{error}</p>:null}
+   {!compact&&notice?<p role="status" style={{...pane,color:"#087443",borderColor:"#aedfca"}}>{notice}</p>:null}
    <section aria-label="My daily attendance punches" style={{...pane,padding:compact?12:18}}>
-    <h2 style={{fontSize:compact?16:18,margin:"0 0 10px"}}>My Attendance</h2>
-    <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:9}}>
+    {!compact?<h2 style={{fontSize:18,margin:"0 0 10px"}}>My Attendance</h2>:null}
+    <div style={{display:"grid",gridTemplateColumns:compact?"repeat(auto-fit,minmax(120px,1fr))":"repeat(2,minmax(0,1fr))",gap:9}}>
      {controls.map(control=>{
       const enabled=ready&&!loading&&!busy&&workDate===todayDhaka()&&month===localMonth()&&availability[control.name];
       const status=ready?punchButtonStatus(control.name,todayRow,todaysEvents):{label:"Loading…",kind:"locked" as const};
@@ -121,15 +126,15 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
        disabled={!enabled} aria-disabled={!enabled} onClick={()=>void submit(control.name)}
        style={{...btn,background:control.color,opacity:enabled?1:0.68,cursor:enabled?"pointer":"not-allowed",minHeight:74,padding:"10px 8px",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3,textAlign:"center"}}>
        <span style={{fontSize:14,fontWeight:800,lineHeight:1.15}}>{busy&&activePunch===control.name?"Verifying…":control.label}</span>
-       <span aria-live="polite" style={{fontSize:10.5,fontWeight:status.kind==="done"?800:600,letterSpacing:".01em",lineHeight:1.2,opacity:0.94}}>{busy&&activePunch===control.name?"Verifying GPS & Camera":status.label}</span>
-       {recordedTime?<span style={{fontSize:11,fontWeight:800,lineHeight:1.2,opacity:0.97}}>{recordedTime}</span>:null}
+       {compact?<span style={{fontSize:11,fontWeight:800,lineHeight:1.2,opacity:0.97}}>Last: {lastClicks[control.name]?new Date(lastClicks[control.name]!).toLocaleString("en-GB",{hour:"2-digit",minute:"2-digit",day:"2-digit",month:"short"}):recordedTime||"—"}</span>:<span aria-live="polite" style={{fontSize:10.5,fontWeight:status.kind==="done"?800:600,letterSpacing:".01em",lineHeight:1.2,opacity:0.94}}>{busy&&activePunch===control.name?"Verifying GPS & Camera":status.label}</span>}
+       {!compact&&recordedTime?<span style={{fontSize:11,fontWeight:800,lineHeight:1.2,opacity:0.97}}>{recordedTime}</span>:null}
       </button>;
      })}
     </div>
-    {loading?<p role="status" style={{fontSize:12,color:"#64748b"}}>Loading today's attendance…</p>:null}
-    {!loading&&month!==localMonth()?<p role="status" style={{fontSize:12,color:"#64748b"}}>আজকের Punch দিতে চলতি মাস নির্বাচন করুন। পুরোনো মাস দেখার সময় বোতাম Disabled থাকে।</p>:null}
-    {!loading&&todayRow?.check_out?<p role="status" style={{fontSize:12,color:"#087443",margin:"8px 0 0"}}>আজকের Check Out সম্পন্ন হয়েছে। চারটি বোতামই এখন Disabled থাকবে।</p>:null}
-    {!loading&&!todayRow?.check_out&&todaysEvents.some(p=>p.processing_status==="pending")?<p role="status" style={{fontSize:12,color:"#a16207",margin:"8px 0 0"}}>আগের Punch HR Review-এ আছে। অনুমোদন না হওয়া পর্যন্ত নতুন Punch বন্ধ থাকবে।</p>:null}
+    {!compact&&loading?<p role="status" style={{fontSize:12,color:"#64748b"}}>Loading today's attendance…</p>:null}
+    {!compact&&!loading&&month!==localMonth()?<p role="status" style={{fontSize:12,color:"#64748b"}}>আজকের Punch দিতে চলতি মাস নির্বাচন করুন। পুরোনো মাস দেখার সময় বোতাম Disabled থাকে।</p>:null}
+    {!compact&&!loading&&todayRow?.check_out?<p role="status" style={{fontSize:12,color:"#087443",margin:"8px 0 0"}}>আজকের Check Out সম্পন্ন হয়েছে। চারটি বোতামই এখন Disabled থাকবে।</p>:null}
+    {!compact&&!loading&&!todayRow?.check_out&&todaysEvents.some(p=>p.processing_status==="pending")?<p role="status" style={{fontSize:12,color:"#a16207",margin:"8px 0 0"}}>আগের Punch HR Review-এ আছে। অনুমোদন না হওয়া পর্যন্ত নতুন Punch বন্ধ থাকবে।</p>:null}
    </section>
    {!compact?<section style={{display:"grid",gap:11}}>
     <div style={{...pane,display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap"}}>

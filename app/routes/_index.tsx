@@ -104,6 +104,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     operations:scopedOperations,
     cardPermissions:permissions,
     canPunchAttendance:!!session&&(session.role==="admin"||session.role==="super_admin"||hasPermission(session,"hrm.attendance.self")),
+    attendanceStaffId:session?.staffId||null,
     dashboardRole:session?.role||"staff"
   };
 }
@@ -179,7 +180,7 @@ function DashboardAttendanceCards({isAdmin}:{isAdmin:boolean}){
 
 export default function DashboardPage() {
   const [lang, setLang] = useState<"bn"|"en">("bn");
-  const { dashboardRole = "staff",canPunchAttendance=false } = useLoaderData<typeof loader>();
+  const { dashboardRole = "staff",canPunchAttendance=false,attendanceStaffId=null } = useLoaderData<typeof loader>();
   const normalizedRole = String(dashboardRole).toLowerCase().replace(/[\\s-]+/g,"_");
   const dashboardRoleLabel = normalizedRole==="admin"||normalizedRole==="super_admin" ? "Admin Dashboard" : normalizedRole.includes("branch") ? "Branch Employee Dashboard" : normalizedRole.includes("client")||normalizedRole.includes("customer") ? "Client Dashboard" : "Staff Dashboard";
   const [liveTelemetry, setLiveTelemetry] = useState<any>(null);
@@ -372,13 +373,8 @@ export default function DashboardPage() {
 
     `}</style>
     <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
-    <section aria-label="JupiterBD dashboard attendance cards" style={{padding:0,margin:0,background:"transparent",border:"none",boxShadow:"none",borderRadius:0}}>
-      <div className="jbd-hero-brand">
-        <div style={{width:"100%"}}><DashboardAttendanceCards isAdmin={normalizedRole==="admin"||normalizedRole==="super_admin"}/></div>
-      </div>
-    </section>
     {canPunchAttendance?<div style={{margin:"0 0 12px",minWidth:0}}>
-      <MyMobileAttendance compact onRecorded={()=>window.dispatchEvent(new Event("jbd-attendance-updated"))}/>
+      <MyMobileAttendance compact staffKey={String(attendanceStaffId||"staff")} onRecorded={()=>window.dispatchEvent(new Event("jbd-attendance-updated"))}/>
     </div>:null}
     <section className="jbd-kpis">
       {primaryCards.map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" key={String(label)}>

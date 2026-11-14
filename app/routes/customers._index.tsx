@@ -39,7 +39,56 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   );
 
   const result = await getCustomersPaginated(db, search, requestedPage, pageSize, status, filters, sort, direction);
-  const { data, pagination } = result;
+  const { data: customerRows, pagination } = result;
+  // Derive live rates from the two newest cumulative samples belonging to each
+  // customer's current PPPoE session. A missing telemetry table/sample must not
+  // take down the customer list.
+  const liveTrafficByCustomer = new Map<number, any>();
+  const pageCustomerIds = customerRows.map((row: any) => Number(row.id)).filter((id: number) => Number.isSafeInteger(id) && id > 0);
+  try {
+    for (let offset = 0; offset < pageCustomerIds.length; offset += 100) {
+      const batch = pageCustomerIds.slice(offset, offset + 100);
+      const placeholders = batch.map(() => "?").join(",");
+      const liveRows = await db.prepare(`WITH active_sessions AS (
+        SELECT customer_id,router_id,session_id,ROW_NUMBER() OVER(PARTITION BY customer_id ORDER BY last_seen_at DESC,started_at DESC) AS active_rank
+        FROM network_pppoe_sessions WHERE status='active' AND ended_at IS NULL AND customer_id IN (${placeholders})
+      ), ranked_samples AS (
+        SELECT u.customer_id,u.download_bytes_total,u.upload_bytes_total,u.sampled_at,
+          ROW_NUMBER() OVER(PARTITION BY u.customer_id ORDER BY u.sampled_at DESC,u.id DESC) AS sample_rank
+        FROM network_pppoe_usage_samples u JOIN active_sessions a
+          ON a.customer_id=u.customer_id AND a.router_id=u.router_id AND a.session_id=u.session_id AND a.active_rank=1
+      )
+      SELECT latest.customer_id,latest.sampled_at,
+        CASE WHEN previous.sampled_at IS NOT NULL AND (julianday(latest.sampled_at)-julianday(previous.sampled_at))*86400.0 BETWEEN 1 AND 180
+          THEN MAX(0,latest.download_bytes_total-previous.download_bytes_total)*8.0/((julianday(latest.sampled_at)-julianday(previous.sampled_at))*86400.0) END AS download_bps,
+        CASE WHEN previous.sampled_at IS NOT NULL AND (julianday(latest.sampled_at)-julianday(previous.sampled_at))*86400.0 BETWEEN 1 AND 180
+          THEN MAX(0,latest.upload_bytes_total-previous.upload_bytes_total)*8.0/((julianday(latest.sampled_at)-julianday(previous.sampled_at))*86400.0) END AS upload_bps,
+        CASE WHEN previous.sampled_at IS NOT NULL
+          AND (julianday(latest.sampled_at)-julianday(previous.sampled_at))*86400.0 BETWEEN 1 AND 180
+          AND datetime(latest.sampled_at)>=datetime('now','-180 seconds') THEN 1 ELSE 0 END AS is_fresh
+      FROM ranked_samples latest LEFT JOIN ranked_samples previous
+        ON previous.customer_id=latest.customer_id AND previous.sample_rank=2
+      WHERE latest.sample_rank=1`).bind(...batch).all<any>();
+      for (const row of liveRows.results || []) liveTrafficByCustomer.set(Number(row.customer_id), row);
+      const durationRows = await db.prepare(`SELECT c.id AS customer_id,
+        (SELECT MAX(0,CAST((julianday('now')-julianday(s.started_at))*86400 AS INTEGER))
+          FROM network_pppoe_sessions s WHERE s.customer_id=c.id AND s.status='active' AND s.ended_at IS NULL
+          ORDER BY s.last_seen_at DESC,s.started_at DESC LIMIT 1) AS online_seconds,
+        CASE WHEN ccs.offline_since IS NOT NULL
+          THEN MAX(0,CAST((julianday('now')-julianday(ccs.offline_since))*86400 AS INTEGER)) END AS offline_seconds
+        FROM customers c LEFT JOIN customer_connection_state ccs ON ccs.customer_id=c.id
+        WHERE c.id IN (${placeholders})`).bind(...batch).all<any>();
+      for (const row of durationRows.results || []) {
+        const live = liveTrafficByCustomer.get(Number(row.customer_id)) || {};
+        live.online_seconds = row.online_seconds;
+        live.offline_seconds = row.offline_seconds;
+        liveTrafficByCustomer.set(Number(row.customer_id), live);
+      }
+    }
+  } catch {
+    // Keep the directory usable when accounting telemetry is unavailable.
+  }
+  const data = customerRows.map((row: any) => ({ ...row, live_traffic: liveTrafficByCustomer.get(Number(row.id)) || null }));
   const [activeCount, dueCount, newCount] = await Promise.all([
     db.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND status = 'active'").first<any>(),
     db.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND COALESCE(balance, 0) > 0").first<any>(),
@@ -95,6 +144,12 @@ export default function CustomersPage() {
 const { data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canBillingView, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
     useLoaderData<typeof loader>();
   const revalidator = useRevalidator();
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") revalidator.revalidate();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [revalidator]);
   const canSelect = canBulk || canSync || canNotify || canBillingView;
   const [selected, setSelected] = useState<number[]>([]);
   const [bulkAction, setBulkAction] = useState("set-status");
@@ -159,6 +214,23 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
 
   const money = (value: number | string) =>
     "৳" + Number(value || 0).toLocaleString("en-BD");
+  const formatTrafficRate = (value: unknown) => {
+    const bps = Number(value);
+    if (!Number.isFinite(bps) || bps < 0) return "—";
+    const units = ["bps", "Kbps", "Mbps", "Gbps"];
+    let rate = bps, unit = 0;
+    while (rate >= 1000 && unit < units.length - 1) { rate /= 1000; unit++; }
+    return `${rate.toFixed(unit === 0 ? 0 : 2)} ${units[unit]}`;
+  };
+  const formatStatusDuration = (value: unknown) => {
+    const seconds = Math.max(0, Math.floor(Number(value) || 0));
+    const days = Math.floor(seconds / 86400), hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    if (days) return `${days}d ${hours}h`;
+    if (hours) return `${hours}h ${minutes}m`;
+    if (minutes) return `${minutes}m ${seconds % 60}s`;
+    return `${seconds}s`;
+  };
 
   const directoryParams = (number: number) => {
     const params = new URLSearchParams();
@@ -600,7 +672,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                   <tr key={customer.id}>
                     {canSelect && <td><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
                     <td style={{fontWeight:700,color:"#1e3a5f"}}>{customer.client_code || "—"}</td>
-                    <td>{customer.username || "—"}<div className="customer-muted">Internal ID: #{customer.id}</div></td>
+                    <td>{customer.username || "—"}<div title={customer.live_traffic?.is_fresh ? `Live traffic · sampled ${customer.live_traffic.sampled_at}` : "Waiting for fresh samples from this active PPPoE session"} style={{marginTop:4,fontSize:11,fontWeight:700,color:customer.connection_status==="online"&&customer.live_traffic?.is_fresh?"#166534":"#64748b",whiteSpace:"nowrap"}}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? formatTrafficRate(customer.live_traffic.download_bps) : "—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? formatTrafficRate(customer.live_traffic.upload_bps) : "—"}{customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? "" : " · no fresh sample"}</div>{customer.connection_status==="online"&&customer.live_traffic?.online_seconds!=null&&<div className="customer-muted" style={{fontSize:11,marginTop:2}}>Online for {formatStatusDuration(customer.live_traffic.online_seconds)}</div>}{customer.connection_status==="offline"&&customer.live_traffic?.offline_seconds!=null&&<div className="customer-muted" style={{fontSize:11,marginTop:2}}>Offline for {formatStatusDuration(customer.live_traffic.offline_seconds)}</div>}</td>
                     <td><Link to={`/customers/${customer.id}`} style={{color:"#941b81",fontWeight:700}}>{customer.name}</Link><div className="customer-muted">{customer.email || "No email"}</div></td>
                     <td>{customer.mobile_number || customer.phone || "—"}</td>
                     <td>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || "Not assigned"}</td>
@@ -643,7 +715,8 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
           {data.length ? data.map((customer: any) => (
             <article className="customer-mobile-item" key={`mobile-${customer.id}`}>
               <div className="customer-mobile-head"><div><div className="customer-mobile-code">{customer.client_code || "—"}</div><Link className="customer-mobile-name" to={`/customers/${customer.id}`}>{customer.name}</Link></div><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{customer.status || "Unknown"}</span></div>
-              <div className="customer-muted">PPPoE: {customer.username || "—"} · ID #{customer.id}</div>
+              <div className="customer-muted">PPPoE: {customer.username || "—"}</div>
+              <div style={{marginTop:5,fontSize:12,fontWeight:700,color:customer.live_traffic?.is_fresh&&customer.connection_status==="online"?"#166534":"#64748b"}}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.download_bps):"—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.upload_bps):"—"}{customer.connection_status==="online"&&customer.live_traffic?.online_seconds!=null?` · Online ${formatStatusDuration(customer.live_traffic.online_seconds)}`:customer.connection_status==="offline"&&customer.live_traffic?.offline_seconds!=null?` · Offline ${formatStatusDuration(customer.live_traffic.offline_seconds)}`:` · ${customer.connection_status||"unknown"}`}</div>
               <div className="customer-mobile-grid">
                 <div><small>{t("Mobile")}</small><strong>{customer.mobile_number || customer.phone || "—"}</strong></div>
                 <div><small>{t("Package")}</small><strong>{customer.package_name || "No package"}</strong></div>
