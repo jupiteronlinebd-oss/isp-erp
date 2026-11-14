@@ -31,5 +31,5 @@ export async function action({ request, context }: ActionFunctionArgs) {
   const customer = await env.DB.prepare("SELECT name FROM customers WHERE id=? LIMIT 1").bind(customerId).first<{name:string}>();
   const token = await createClientSession(env, customerId);
   await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy,actor_type,actor_id,actor_label,actor_identifier) VALUES(NULL,'login',?,?,?,?,?,'customer',?,?,?)").bind(ip, ua, lat, lon, accuracy, String(customerId), customer?.name || "Customer", customerCode).run();
-  return Response.json({ success: true }, { headers: { "Set-Cookie": clientSessionCookie(token), "Cache-Control": "no-store" } });
+  return Response.json({ success: true, ...(request.headers.get("X-Jupiter-Mobile") === "1" ? { mobileToken: token } : {}) }, { headers: { "Set-Cookie": clientSessionCookie(token), "Cache-Control": "no-store" } });
 }

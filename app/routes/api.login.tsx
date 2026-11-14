@@ -7,7 +7,7 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))return Response.json({success:false,error:"JSON request body required"},{status:415});
  if(!isSameOrigin(request))return Response.json({success:false,error:"Invalid request origin"},{status:403});
  const env=context.cloudflare.env as AuthEnv;let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid request body"},{status:400});}
- const email=typeof body?.email==="string"?body.email.trim().toLowerCase().slice(0,254):"",password=typeof body?.password==="string"?body.password:"",rememberMe=body?.rememberMe===true;
+ const email=typeof body?.email==="string"?body.email.trim().toLowerCase().slice(0,254):"",password=typeof body?.password==="string"?body.password:"",rememberMe=body?.rememberMe===true||request.headers.get("X-Jupiter-Mobile")==="1";
  const lat=Number(body?.latitude),lon=Number(body?.longitude),accuracy=Number(body?.accuracy);
  if(!email||!password||password.length>256)return Response.json({success:false,error:"Login ID/email and password are required"},{status:400});
  if(!Number.isFinite(lat)||lat < -90||lat>90||!Number.isFinite(lon)||lon < -180||lon>180||!Number.isFinite(accuracy)||accuracy<=0||accuracy>10000)return Response.json({success:false,error:"Location permission and a valid location fix are required to sign in."},{status:400,headers:{"Cache-Control":"no-store"}});
@@ -42,5 +42,5 @@ export async function action({request,context}:ActionFunctionArgs){
   {status:403,headers:{"Cache-Control":"no-store"}});
  const token=await createAdminSession(env,Number(staff.id),rememberMe,mode!=="disabled"&&staff.role!=="admin"&&staff.role!=="super_admin");
  await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy) VALUES(?,'login',?,?,?,?,?)").bind(Number(staff.id),ip,ua,lat,lon,accuracy).run();
- return Response.json({success:true,user:{name:staff.name,email:staff.email,role:staff.role}},{headers:{"Set-Cookie":sessionCookie(token,rememberMe),"Cache-Control":"no-store"}});
+ return Response.json({success:true,user:{name:staff.name,email:staff.email,role:staff.role},...(request.headers.get("X-Jupiter-Mobile")==="1"?{mobileToken:token}:{})},{headers:{"Set-Cookie":sessionCookie(token,rememberMe),"Cache-Control":"no-store"}});
 }

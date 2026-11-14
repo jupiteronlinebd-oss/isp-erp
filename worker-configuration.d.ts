@@ -7,6 +7,7 @@ Total output lines: 16277
 interface __BaseEnv_Env {
 	CACHE: KVNamespace;
 	CUSTOMER_DOCUMENTS: R2Bucket;
+		MOBILE_APP_DOWNLOADS: R2Bucket;
 	DB: D1Database;
 }
 declare namespace Cloudflare {
