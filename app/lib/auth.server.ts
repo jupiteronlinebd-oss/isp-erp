@@ -21,7 +21,12 @@ export async function createAdminSession(env:AuthEnv,staffId:number,rememberMe=f
  await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId,createdAt:Date.now(),geoEnforced,rememberMe}),{expirationTtl:rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
  if(geoEnforced){
   try{await env.DB.prepare("INSERT INTO staff_geo_active_sessions(session_digest,staff_id,last_verified_ms) VALUES(?,?,?)").bind(await digestHex(token),staffId,Date.now()).run();}
-  catch(error){await env.CACHE.delete("auth:session:"+token);throw error;}
+  catch(error){
+   await env.CACHE.delete("auth:session:"+token);
+   const message = error instanceof Error ? error.message : String(error);
+   console.error("Error:", message);
+   throw new Error(message, {cause: error});
+  }
  }
  return token;
 }
