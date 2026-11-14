@@ -25,6 +25,8 @@ jobs:
         shell: cmd
     steps:
       - uses: actions/checkout@v4
+      - name: Add Git Bash to PATH
+        run: echo C:\Program Files\Git\bin>>"%GITHUB_PATH%"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
