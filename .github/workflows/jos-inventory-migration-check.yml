@@ -27,6 +27,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+        env:
+          PSExecutionPolicyPreference: Bypass
       - name: Validate additive inventory schema without production writes
         shell: python
         run: |
