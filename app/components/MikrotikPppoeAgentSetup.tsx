@@ -7,7 +7,6 @@ type SetupResult={success?:boolean;agents?:Agent[];telemetry_routers?:{id:number
 const shell:React.CSSProperties={padding:18,border:"1px solid #dbe5ef",borderRadius:12,background:"#fff"};
 const input:React.CSSProperties={width:"100%",padding:"10px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#fff",minWidth:0};
 const action:React.CSSProperties={padding:"10px 13px",borderRadius:8,border:"1px solid #b6c7d8",fontWeight:700,background:"#f6fafc",cursor:"pointer"};
-const PPPoE_READ_ONLY_TERMINAL_CHECKS=":put (\"JupiterBD agent count: \" . [/system script print count-only where name=\"jupiterbd-erp-pppoe-agent\"])\n:put (\"Legacy JOS-ERP count: \" . [/system script print count-only where name=\"JOS-ERP\"])\n:put (\"Total schedulers: \" . [/system scheduler print count-only])";
 const read=async(r:Response)=>{const j=await r.json().catch(()=>({})) as Record<string,any>;if(!r.ok||!j.success)throw new Error(String(j.error||"Request failed (HTTP "+r.status+")"));return j;};
 
 export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Router[];canManage:boolean}){
@@ -52,7 +51,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
  },[newKey,keyRouter,selected,webhookName]);
  const perform=async(operation:"create"|"rotate"|"rename")=>{
   if(!agent||!canManage)return;
-  if(operation==="rotate"&&!window.confirm("Rotate ONLY this PPPoE Agent key? The old agent key immediately stops working. Do not proceed until you confirm the old Agent script will not be disrupted. Existing HTTPS telemetry token remains unchanged."))return;
+  if(operation==="rotate"&&!window.confirm("Rotate the PPPoE Agent key for "+agent.router_name+"? The old agent key stops working immediately. You must install the new one-time agent script on that router. The HTTPS telemetry key, existing telemetry sender and scheduler are unchanged."))return;
   setBusy(true);setError("");setNotice("");
   try{
    const j=await read(await fetch("/api/mikrotik/pppoe-agents",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({router_id:agent.router_id,webhook_name:webhookName.trim(),operation})}));
@@ -149,6 +148,12 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
       <input style={input} value={webhookName} maxLength={60} onChange={e=>setWebhookName(e.target.value)} placeholder="JOS-ERP" disabled={!agent||!canManage}/>
     </label>
    </div>
+   {agent&&canManage?<div style={{display:"flex",gap:9,flexWrap:"wrap"}}>
+      <button type="button" style={action} disabled={busy||!agent.configured||webhookName===agent.webhook_name} onClick={()=>void perform("rename")}>Save Webhook Name</button>
+      <button type="button" style={{...action,background:"#1e415c",color:"#fff"}} disabled={busy||Boolean(agent.configured)} onClick={()=>void perform("create")}>Generate Agent Key</button>
+      <button type="button" style={{...action,borderColor:"#d97706",color:"#92400e"}} disabled={busy||!agent.configured} onClick={()=>void perform("rotate")}>Rotate Agent Key</button>
+   </div>:null}
+   {agent&&!canManage?<p style={{fontSize:12,color:"#64748b",margin:"8px 0"}}>Read-only mode. MikroTik management permission is required to issue or rotate an agent key.</p>:null}
    {!payload&&!error?<p style={{fontSize:12,color:"#64748b"}}>Checking saved router and agent settings...</p>:null}
    {payload&&!payload.agents?.length?<p style={{fontSize:13,color:"#9a3412"}}>No active HTTPS/CGNAT router registered. Add a new one using the form above, or check for an existing registration before creating duplicates.</p>:null}
    {payload?.telemetry_routers?.length?<div style={{marginTop:10,padding:11,border:"1px solid #cbd5e1",borderRadius:8,background:"#f8fafc"}}>
@@ -187,36 +192,15 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
        <span><b>HTTPS Telemetry:</b> {agentTelemetry?.telemetry_online===1?"Online (independent)":agentTelemetry?"Offline / stale":"Status unavailable"}</span>
       </div>
       {agent.configured&&agent.agent_online!==1?<p style={{margin:0,color:"#92400e"}}>
-       An agent key exists in ERP, but no recent authenticated RouterOS PPPoE Agent request was received. HTTPS Telemetry may still be online. Possible causes: PPPoE script was never installed or scheduled, HTTPS fetch failed, or its saved key does not match. ERP cannot infer which without inspecting the router. Pending customer ON/OFF is not proof of successful sync.
+       ERP has not received an authenticated PPPoE Agent request. If the agent script was removed or its install failed, use Rotate Agent Key above, then install the generated script on this router. This affects only the PPPoE Agent key; HTTPS telemetry and its existing scheduler are independent.
       </p>:agent.agent_online===1?<p style={{margin:0,color:"#475569"}}>
        The PPPoE Agent checked in recently. This confirms authentication only; individual customer ON/OFF commands still require a successful RouterOS ACK.
       </p>:<p style={{margin:0,color:"#475569"}}>Create an agent key only when preparing a reviewed RouterOS installation. No router script is installed automatically.</p>}
       <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
        <span><b>Agent endpoint:</b> <code>/api/mikrotik/pppoe-agents/{agent.router_id}/commands</code></span>
-       <button type="button" style={{...action,fontSize:11,padding:"5px 9px"}} onClick={()=>void copy("/system script print count-only where name=\"jupiterbd-erp-pppoe-agent\"")}>Copy read-only RouterOS script check</button>
       </div>
-      <p style={{margin:0,color:"#64748b"}}>This check counts the script without exposing its token. Do not rotate a working key, overwrite an existing script, or add a second scheduler to resolve a missing check-in.</p>
+      <p style={{margin:0,color:"#64748b"}}>Do not add a second scheduler. The generated installer refuses to overwrite an existing agent script.</p>
     </div>
-    <div style={{display:"grid",gap:9,padding:12,border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",fontSize:12}}>
-      <strong style={{fontSize:14}}>ERP-side PPPoE Agent Preflight</strong>
-      <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-        <span style={{fontWeight:600,color:agentTelemetry?.telemetry_online===1?"#087443":"#9a6700"}}>HTTPS telemetry: {agentTelemetry?.telemetry_online===1?"Online":"Not confirmed"}</span>
-        <span style={{fontWeight:600,color:agent.linked_inventory_router_id?"#087443":"#9a6700"}}>Router mapping: {agent.linked_inventory_router_id?"Linked #"+agent.linked_inventory_router_id:"Needs exact link"}</span>
-        <span style={{fontWeight:600,color:agent.configured?"#087443":"#9a6700"}}>PPPoE key: {agent.configured?"Hashed in ERP":"Missing"}</span>
-        <span style={{fontWeight:600,color:agent.agent_online===1?"#087443":"#9a6700"}}>Agent check-in: {agent.agent_online===1?"Recent":"Not verified"}</span>
-      </div>
-      {agent.configured&&agent.last_seen_at===null?<p style={{margin:0,color:"#92400e"}}>ERP-side registration exists but RouterOS PPPoE Agent has never authenticated. The key cannot be recovered from its secure hash. Do not press Rotate until you have first checked existing RouterOS scripts.</p>:null}
-      <p style={{margin:0}}>Do this once in the JOS-R5 RouterOS Terminal. These commands only count scripts/schedulers and do not reveal credentials, disable PPPoE users or change connectivity.</p>
-      <button type="button" style={{...action,justifySelf:"start",padding:"7px 10px"}} onClick={()=>void copy(PPPoE_READ_ONLY_TERMINAL_CHECKS)}>Copy 3 read-only RouterOS checks</button>
-      <code style={{display:"block",whiteSpace:"pre-wrap",fontSize:11,padding:9,borderRadius:7,background:"#f1f5f9",overflowWrap:"anywhere"}}>{PPPoE_READ_ONLY_TERMINAL_CHECKS}</code>
-      <p style={{margin:0,color:"#475569"}}><strong>If either script count is nonzero:</strong> do not install/overwrite or rotate any key. Verify the existing scheduler hook without sharing its token. <strong>If both counts are zero:</strong> the PPPoE Agent is not installed under either known name; a new one-time installer requires an explicitly approved PPPoE-only key rotation. Never add a second 30-second scheduler.</p>
-      <p style={{margin:0,color:"#475569"}}>After an authenticated check-in, verify ONE disposable test PPPoE account's actual router-applied ON/OFF ACK before enabling automatic sync for existing customers.</p>
-    </div>
-    {canManage?<div style={{display:"flex",gap:9,flexWrap:"wrap"}}>
-      <button type="button" style={action} disabled={busy||!agent.configured||webhookName===agent.webhook_name} onClick={()=>void perform("rename")}>Save Webhook Name</button>
-      <button type="button" style={{...action,background:"#1e415c",color:"#fff"}} disabled={busy||Boolean(agent.configured)} onClick={()=>void perform("create")}>Generate Agent Key</button>
-      <button type="button" style={{...action,borderColor:"#d97706",color:"#92400e"}} disabled={busy||!agent.configured} onClick={()=>void perform("rotate")}>Rotate Agent Key</button>
-    </div>:<p style={{fontSize:12,color:"#64748b"}}>Read-only mode. MikroTik management permission is required to issue or rotate an agent key.</p>}
     {agent.configured?<p style={{fontSize:12,color:"#92400e",margin:0}}>Existing key cannot be displayed again. Rotating invalidates the old PPPoE agent key immediately; it does not rotate the telemetry key. Run the new agent only after validating a test PPPoE account.</p>:null}
     {!agent.linked_inventory_router_id?<div style={{border:"1px solid #fcd34d",borderRadius:9,padding:12,background:"#fffdf3"}}>
       <strong style={{fontSize:13}}>PPPoE customer mapping still required for automatic ON/OFF</strong>
@@ -236,3 +220,4 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
    </div>:null}
  </section>;
 }
+
