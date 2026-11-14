@@ -18,12 +18,13 @@ jobs:
   sqlite-migration-check:
     # Do not execute fork PR code on a persistent self-hosted machine.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Windows, X64]
     steps:
       - uses: actions/checkout@v4
       - name: Validate additive inventory schema without production writes
+        shell: bash
         run: |
-          python3 - <<'PY'
+          python - <<'PY'
           import sqlite3
           from pathlib import Path
           db = sqlite3.connect(':memory:')
