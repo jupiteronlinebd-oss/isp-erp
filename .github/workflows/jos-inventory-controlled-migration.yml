@@ -41,11 +41,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cp inventory-reviewed/migrations/2026-11-10-jos-inventory-foundation.sql /tmp/jos-foundation.sql
-          cp inventory-reviewed/migrations/2026-11-10-jos-inventory-branch-rbac.sql /tmp/jos-branch.sql
-          grep -q 'CREATE TABLE IF NOT EXISTS jos_inventory_serial_units' /tmp/jos-foundation.sql
-          grep -q 'CREATE TABLE IF NOT EXISTS jos_inventory_branch_stock' /tmp/jos-branch.sql
-          if grep -Ei '(^|[[:space:]])(DROP|DELETE|UPDATE|INSERT|ALTER|REPLACE|TRUNCATE)[[:space:]]' /tmp/jos-foundation.sql /tmp/jos-branch.sql; then
+          foundation_sql="inventory-reviewed/migrations/2026-11-10-jos-inventory-foundation.sql"
+          branch_sql="inventory-reviewed/migrations/2026-11-10-jos-inventory-branch-rbac.sql"
+          grep -q 'CREATE TABLE IF NOT EXISTS jos_inventory_serial_units' "$foundation_sql"
+          grep -q 'CREATE TABLE IF NOT EXISTS jos_inventory_branch_stock' "$branch_sql"
+          if grep -Ei '(^|[[:space:]])(DROP|DELETE|UPDATE|INSERT|ALTER|REPLACE|TRUNCATE)[[:space:]]' "$foundation_sql" "$branch_sql"; then
             echo 'Unsafe SQL operation detected'; exit 1
           fi
       - name: Apply only additive JOS Inventory tables
@@ -55,7 +55,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npx wrangler d1 execute isp-erp-db --remote --file=/tmp/jos-foundation.sql
-          npx wrangler d1 execute isp-erp-db --remote --file=/tmp/jos-branch.sql
+          foundation_sql="inventory-reviewed/migrations/2026-11-10-jos-inventory-foundation.sql"
+          branch_sql="inventory-reviewed/migrations/2026-11-10-jos-inventory-branch-rbac.sql"
+          npx wrangler d1 execute isp-erp-db --remote --file="$foundation_sql"
+          npx wrangler d1 execute isp-erp-db --remote --file="$branch_sql"
           npx wrangler d1 execute isp-erp-db --remote --command "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'jos_inventory_%' ORDER BY name"
 
