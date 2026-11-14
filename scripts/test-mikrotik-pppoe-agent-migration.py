@@ -193,24 +193,21 @@ assert "agent_online" in panel
 assert "Never checked in" in panel and "Offline / last check-in stale" in panel
 assert "Authenticated heartbeat online" in panel and "Last authenticated agent check-in" in panel
 assert "HTTPS Telemetry:" in panel and "PPPoE customer mapping still required for automatic ON/OFF" in panel and "PPPoE commands remain Pending" in panel
-assert "Copy read-only RouterOS script check" in panel
-assert "system script print count-only" in panel
+assert "Copy Terminal Installer" in panel
+assert "No router script is installed automatically." in panel
 assert "Rotating invalidates" in panel
 assert "UPDATE network_ingest_credentials" not in agent
 assert "/system scheduler add" not in installer
 print("PASS: legacy API-SSL placeholder and PPPoE Agent status independently diagnosed without secret rotation")
 
 
-# Router-side diagnosis must be read-only and must not consume/reveal the hashed Agent token.
-assert 'ERP-side PPPoE Agent Preflight' in panel
-assert 'PPPoE_READ_ONLY_TERMINAL_CHECKS' in panel
-assert 'Copy 3 read-only RouterOS checks' in panel
-assert 'system script print count-only' in panel
-assert 'system scheduler print count-only' in panel
-assert 'Legacy JOS-ERP count:' in panel
+# Router setup remains user-controlled and preserves existing scripts and schedulers.
+assert "Copy Terminal Installer" in panel
+assert "verify script execution on a test PPPoE account" in panel
+assert "No new Scheduler." in panel
+assert "Do not add a second scheduler." in panel
 assert 'if(operation==="rotate"&&!window.confirm' in panel
-assert 'the PPPoE Agent is not installed under either known name' in panel
-assert 'do not install/overwrite or rotate any key' in panel
 assert "UPDATE network_ingest_credentials" not in agent
 assert "/system scheduler add" not in installer
-print("PASS: PPPoE Agent preflight is read-only and rotations require explicit approval")
+assert "/system script set" not in installer
+print("PASS: PPPoE installation stays manual, preserves existing scripts/schedulers, and requires rotation approval")
