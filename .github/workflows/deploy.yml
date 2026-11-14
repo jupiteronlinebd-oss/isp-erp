@@ -4,21 +4,30 @@ on:
   pull_request:
     branches:
       - main
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   push:
     branches:
       - main
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: isp-erp-production
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('isp-erp-pr-{0}', github.ref) || 'isp-erp-production' }}
+  # Cancel superseded PR builds, but never interrupt a production deployment.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    # Do not execute fork PR code on a persistent self-hosted machine.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: self-hosted
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -89,3 +98,4 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: "4cef4754dcb4078128b3ce8bc10269a8"
+

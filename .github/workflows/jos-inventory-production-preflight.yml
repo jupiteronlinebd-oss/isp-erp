@@ -3,9 +3,14 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+
+concurrency:
+  group: jos-inventory-production-preflight
+  cancel-in-progress: true
+
 jobs:
   preflight:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,3 +31,4 @@ jobs:
           npx wrangler d1 execute isp-erp-db --remote --command "SELECT id, name FROM d1_migrations ORDER BY id DESC LIMIT 12"
           npx wrangler d1 execute isp-erp-db --remote --command "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%migration%' ORDER BY name"
           echo "No migrations were applied by this workflow."
+
