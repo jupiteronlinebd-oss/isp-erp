@@ -35,8 +35,7 @@ jobs:
             "%RUNNER_TEMP%\python-3.13.17-amd64.exe" /quiet InstallAllUsers=0 TargetDir="%PYTHON_DIR%" Include_launcher=0 Include_test=0 Include_pip=0 Include_tcltk=0 Include_tools=0 AssociateFiles=0 Shortcuts=0 PrependPath=0
             if errorlevel 1 exit /b 1
           )
-          echo %PYTHON_DIR%>>"%GITHUB_PATH%"
           if not exist "%PYTHON_DIR%\python.exe" exit /b 1
-          python --version
+          "%PYTHON_DIR%\python.exe" --version
       - name: Validate additive inventory schema without production writes
-        run: python scripts/test-jos-inventory-migrations.py
+        run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-jos-inventory-migrations.py'
