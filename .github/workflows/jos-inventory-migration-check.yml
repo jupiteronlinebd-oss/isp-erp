@@ -29,6 +29,7 @@ jobs:
           python-version: '3.12'
         env:
           PSExecutionPolicyPreference: Bypass
+          RUNNER_TOOL_CACHE: C:\Users\Public\JOS-ERP-Actions-ToolCache
       - name: Validate additive inventory schema without production writes
         shell: python
         run: |
