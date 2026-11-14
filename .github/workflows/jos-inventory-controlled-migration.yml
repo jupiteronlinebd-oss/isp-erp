@@ -20,6 +20,9 @@ jobs:
   inventory-migration:
     if: github.event_name == 'push' || inputs.confirmation == 'APPLY-JOS-INVENTORY'
     runs-on: [self-hosted, Windows, X64]
+    defaults:
+      run:
+        shell: cmd
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
