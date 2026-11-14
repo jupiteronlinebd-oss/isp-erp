@@ -27,7 +27,7 @@ jobs:
   deploy:
     # Do not execute fork PR code on a persistent self-hosted machine.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Windows, X64]
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -50,12 +50,12 @@ jobs:
       - name: Verify scoped staff activity archive and ERP route audit
         run: npm run test:hrm-staff-audit
       - name: Verify customer offline queue migration and audit
-        run: python3 scripts/test-customer-connection-queue.py
+        run: python scripts/test-customer-connection-queue.py
       - name: Verify additive PPPoE agent migration and data preservation
-        run: python3 scripts/test-mikrotik-pppoe-agent-migration.py
+        run: python scripts/test-mikrotik-pppoe-agent-migration.py
 
       - name: Verify local KYC OCR and non-destructive Cloudflare retention migrations
-        run: python3 scripts/test-storage-kyc-preservation.py
+        run: python scripts/test-storage-kyc-preservation.py
 
       - name: Build application
         run: npm run build
