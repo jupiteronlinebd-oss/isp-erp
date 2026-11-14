@@ -4,6 +4,10 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/jos-inventory-controlled-migration.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/jos-inventory-controlled-migration.yml'
   workflow_dispatch:
     inputs:
       confirmation:
@@ -18,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   inventory-migration:
-    if: github.event_name == 'push' || inputs.confirmation == 'APPLY-JOS-INVENTORY'
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || inputs.confirmation == 'APPLY-JOS-INVENTORY'
     runs-on: [self-hosted, Windows, X64]
     defaults:
       run:
@@ -38,17 +42,25 @@ jobs:
           path: inventory-reviewed
           persist-credentials: false
       - name: Validate reviewed additive SQL
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          foundation_sql="inventory-reviewed/migrations/2026-11-10-jos-inventory-foundation.sql"
-          branch_sql="inventory-reviewed/migrations/2026-11-10-jos-inventory-branch-rbac.sql"
-          grep -q 'CREATE TABLE IF NOT EXISTS jos_inventory_serial_units' "$foundation_sql"
-          grep -q 'CREATE TABLE IF NOT EXISTS jos_inventory_branch_stock' "$branch_sql"
-          if grep -Ei '(^|[[:space:]])(DROP|DELETE|UPDATE|INSERT|ALTER|REPLACE|TRUNCATE)[[:space:]]' "$foundation_sql" "$branch_sql"; then
-            echo 'Unsafe SQL operation detected'; exit 1
-          fi
+          $ErrorActionPreference = 'Stop'
+          $foundationSql = Get-Content -Raw -LiteralPath 'inventory-reviewed/migrations/2026-11-10-jos-inventory-foundation.sql'
+          $branchSql = Get-Content -Raw -LiteralPath 'inventory-reviewed/migrations/2026-11-10-jos-inventory-branch-rbac.sql'
+          if ($foundationSql -notmatch 'CREATE TABLE IF NOT EXISTS jos_inventory_serial_units') { throw 'Expected additive serial-unit table was not found.' }
+          if ($branchSql -notmatch 'CREATE TABLE IF NOT EXISTS jos_inventory_branch_stock') { throw 'Expected additive branch-stock table was not found.' }
+          $combinedSql = $foundationSql + [Environment]::NewLine + $branchSql
+          $withoutComments = [regex]::Replace($combinedSql, '(?m)^\s*--.*(?:\r?\n|$)', '')
+          $statements = @($withoutComments.Split(';') | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 })
+          if ($statements.Count -eq 0) { throw 'No SQL statements were found.' }
+          foreach ($statement in $statements) {
+            if ($statement -notmatch '^(?is)CREATE\s+(TABLE|INDEX)\s+IF\s+NOT\s+EXISTS\s+jos_inventory_[a-z0-9_]+\b') {
+              throw "Non-additive SQL statement blocked: $($statement.Substring(0, [Math]::Min(100, $statement.Length)))"
+            }
+          }
+          Write-Output "Validated $($statements.Count) additive JOS Inventory statements."
       - name: Apply only additive JOS Inventory tables
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.confirmation == 'APPLY-JOS-INVENTORY')
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: "4cef4754dcb4078128b3ce8bc10269a8"
