@@ -24,10 +24,12 @@ jobs:
         shell: cmd
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - name: Validate additive inventory schema without production writes
-        shell: bash
+        shell: python
         run: |
-          python - <<'PY'
           import sqlite3
           from pathlib import Path
           db = sqlite3.connect(':memory:')
@@ -56,5 +58,4 @@ jobs:
           assert expected <= actual, expected - actual
           assert db.execute('PRAGMA foreign_key_check').fetchall() == []
           print('Inventory additive migrations passed twice in isolated SQLite')
-          PY
 
