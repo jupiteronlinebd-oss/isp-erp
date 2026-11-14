@@ -180,7 +180,8 @@ function DashboardAttendanceCards({isAdmin}:{isAdmin:boolean}){
 
 export default function DashboardPage() {
   const [lang, setLang] = useState<"bn"|"en">("bn");
-  const { dashboardRole = "staff",canPunchAttendance=false,attendanceStaffId=null } = useLoaderData<typeof loader>();
+  const dashboardData = useLoaderData<typeof loader>();
+  const { dashboardRole = "staff", canPunchAttendance = false, attendanceStaffId = null } = dashboardData ?? {};
   const normalizedRole = String(dashboardRole).toLowerCase().replace(/[\\s-]+/g,"_");
   const dashboardRoleLabel = normalizedRole==="admin"||normalizedRole==="super_admin" ? "Admin Dashboard" : normalizedRole.includes("branch") ? "Branch Employee Dashboard" : normalizedRole.includes("client")||normalizedRole.includes("customer") ? "Client Dashboard" : "Staff Dashboard";
   const [liveTelemetry, setLiveTelemetry] = useState<any>(null);
@@ -192,7 +193,16 @@ export default function DashboardPage() {
   }, []);
   useEffect(() => { const sync=()=>{const saved=window.localStorage.getItem("jupiter-ui-language"); if(saved==="bn"||saved==="en") setLang(saved);}; sync(); window.addEventListener("jupiter-language-change",sync); return ()=>window.removeEventListener("jupiter-language-change",sync); }, []);
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
-  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions}=useLoaderData<typeof loader>();
+  const {
+    stats: rawStats,
+    tickets = [], unpaid = [], unpaidClientCount = 0, monthly = [],
+    finance: rawFinance, billingCounts: rawBillingCounts, statuses = [],
+    network: rawNetwork, operations = [], internetChecks = [], cardPermissions = []
+  } = dashboardData ?? {};
+  const stats = rawStats ?? ({} as NonNullable<typeof rawStats>);
+  const finance = rawFinance ?? { collected: 0, due: 0, billed: 0 };
+  const billingCounts = rawBillingCounts ?? { billingClients: 0, paidClients: 0, partialClients: 0 };
+  const network = rawNetwork ?? {};
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
   const cards=[
     ["Total Client",stats.customers,"All registered clients","blue","♙","/customers"],
