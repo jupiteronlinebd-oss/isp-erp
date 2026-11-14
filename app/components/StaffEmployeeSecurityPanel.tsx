@@ -3,7 +3,7 @@ type Permission={permission_id:number;permission_key:string;module:string;action
 type Role={role_key:string;role_name:string};
 type Permissions={success:boolean;permissions:Permission[];roles:Role[];available_roles:Role[];canManage:boolean;error?:string};
 type Account={id:number;name:string;email:string;role:string;is_active:number;login_id:string|null;login_enabled:number;password_created_at:string|null;has_password:number};
-type AccountResponse={success:boolean;staff:Account;canManage:boolean;error?:string};
+type AccountResponse={success:boolean;staff:Account;canManage:boolean;canResetPassword:boolean;error?:string};
 type LoginEvent={id:number;event_type:string;ip_address:string|null;user_agent:string|null;latitude:number|null;longitude:number|null;location_accuracy:number|null;created_at:string};
 type AuditEvent={id:number;action:string;module:string;entity_type:string;entity_id:string;created_at:string;actor_name:string|null};
 type GeoEvent={id:number;source:string;verdict:string;decision:string|null;latitude:number;longitude:number;accuracy_m:number;ip_address:string;created_at:string};
@@ -23,6 +23,7 @@ const pill=(color:string)=>({fontSize:11,fontWeight:750,padding:"4px 8px",border
 export default function StaffEmployeeSecurityPanel({staffId,staffName}:{staffId:number;staffName?:string}){
  const [tab,setTab]=useState<"permissions"|"account"|"activity">("permissions");
  const [perms,setPerms]=useState<Permissions|null>(null),[account,setAccount]=useState<Account|null>(null),[activity,setActivity]=useState<Activity|null>(null);
+ const [accountCanResetPassword,setAccountCanResetPassword]=useState(false);
  const [search,setSearch]=useState(""),[role,setRole]=useState(""),[loginId,setLoginId]=useState("");
  const [notice,setNotice]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false),[secret,setSecret]=useState<string|null>(null);
  const [from,setFrom]=useState(""),[to,setTo]=useState("");
@@ -30,7 +31,7 @@ export default function StaffEmployeeSecurityPanel({staffId,staffName}:{staffId:
   const query="?staff_id="+staffId;
   try{
    const [p,a]=await Promise.all([getJson<Permissions>("/api/hrm/staff-permissions"+query),getJson<AccountResponse>("/api/hrm/staff-account"+query)]);
-   setPerms(p);setAccount(a.staff);setLoginId(a.staff.login_id||"");setError("");
+   setPerms(p);setAccount(a.staff);setAccountCanResetPassword(a.canResetPassword===true);setLoginId(a.staff.login_id||"");setError("");
   }catch(e){setError(e instanceof Error?e.message:"Unable to load employee account");}
  }
  async function loadActivity(){
@@ -108,6 +109,7 @@ export default function StaffEmployeeSecurityPanel({staffId,staffName}:{staffId:
     {([["Employee","Staff #"+account.id],["Email",account.email],["Login ID",account.login_id||"Email only"],["Login",account.login_enabled===1?"Enabled":"Disabled"],["Employment",account.is_active===1?"Active":"Inactive"],["Password",account.has_password===1?"Configured":"Not generated"]] as const).map(([key,value])=><div key={key} style={{padding:10,borderRadius:9,background:"#f1f6fb",minWidth:0,overflowWrap:"anywhere"}}><div style={{fontSize:11,color:"#586e80"}}>{key}</div><strong style={{fontSize:13}}>{value}</strong></div>)}
    </div>:null}
    <p style={{fontSize:12,color:"#64748b",margin:0}}>Login ID is a unique sign-in alias; the internal Staff database ID, attendance, salary and historical records never change. Old email login stays valid. Account login and employment status are separate.</p>
+   {account?.role==="admin"&&perms&&account.id===staffId?<div style={{display:"grid",gap:8}}><p style={{fontSize:12,color:"#64748b",margin:0}}>Other administrator account controls and permissions remain protected. Only an explicitly confirmed password reset is available.</p><button type="button" style={{...btn,background:"#7c4a87"}} disabled={busy||!accountCanResetPassword} onClick={()=>{if(!window.confirm("Reset "+account.name+"'s administrator password? Existing sessions will be revoked, and the new password will be displayed only once."))return;void perform("/api/hrm/staff-account",{operation:"reset_password",confirm_admin_reset:true});}}>Regenerate Admin Password (audited)</button>{secret?<div style={{display:"grid",gap:6,padding:12,border:"1px solid #eab308",borderRadius:9}}><strong>One-time Generated Password</strong><code style={{overflowWrap:"anywhere"}}>{secret}</code><button type="button" style={btn} onClick={()=>void navigator.clipboard?.writeText(secret)}>Copy Password</button><button type="button" style={{...btn,background:"#64748b"}} onClick={()=>setSecret(null)}>Hide Password</button></div>:null}</div>:null}
    {account?.role!=="admin"&&account?.role!=="super_admin"?<div style={{display:"grid",gap:11}}>
     <div style={{display:"flex",alignItems:"end",gap:8,flexWrap:"wrap"}}>
      <label style={{display:"grid",gap:5,flex:"1 1 200px",fontSize:12,fontWeight:700}}>Unique Login ID
