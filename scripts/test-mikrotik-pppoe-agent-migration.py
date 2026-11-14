@@ -198,6 +198,15 @@ assert "No router script is installed automatically." in panel
 assert "Rotating invalidates" in panel
 assert "UPDATE network_ingest_credentials" not in agent
 assert "/system scheduler add" not in installer
+# RouterOS 1.17 must accept safe profile warnings while preserving older agent guards.
+# This is a read-only code regression guard; no router or database access.
+router_agent = (ROOT / "workers" / "lib" / "mikrotik-agent.ts").read_text(encoding="utf-8")
+assert 'const supportsProfileWarning = agentVersion !== null' in router_agent
+assert 'Number(agentVersion[2]) >= 4' in router_agent
+assert 'if (profileWarning && !supportsProfileWarning)' in router_agent
+assert 'if (profileWarning && !["1.4", "1.5"].includes(version))' not in router_agent
+print("PASS: RouterOS agent 1.17 profile-warning fallback is enabled without affecting earlier agents")
+
 print("PASS: legacy API-SSL placeholder and PPPoE Agent status independently diagnosed without secret rotation")
 
 

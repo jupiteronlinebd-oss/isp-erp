@@ -254,7 +254,13 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     } else {
       profileWarning = "No MikroTik PPPoE profile is mapped to this client or its package; service state will be applied while keeping the current router profile.";
     }
-    if (profileWarning && !["1.4", "1.5"].includes(version)) {
+    // RouterOS agent 1.17 supports profile_warning and can safely keep the
+    // existing secret profile while applying ON/OFF. Older versions before 1.4
+    // do not implement that fallback; never send them an unsafe command.
+    const agentVersion = /^(\d+)\.(\d+)(?:\.\d+)?$/.exec(version);
+    const supportsProfileWarning = agentVersion !== null &&
+      (Number(agentVersion[1]) > 1 || (Number(agentVersion[1]) === 1 && Number(agentVersion[2]) >= 4));
+    if (profileWarning && !supportsProfileWarning) {
       await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error=? WHERE id=?")
         .bind(profileWarning, queued.id).run();
       continue;
