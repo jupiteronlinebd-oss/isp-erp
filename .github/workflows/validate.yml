@@ -30,13 +30,20 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Setup Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-        env:
-          PSExecutionPolicyPreference: Bypass
-          RUNNER_TOOL_CACHE: C:\Users\Public\JOS-ERP-Actions-ToolCache
+      - name: Install user-local Python for existing checks
+        shell: cmd
+        run: |
+          set "PYTHON_DIR=%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13"
+          if not exist "%PYTHON_DIR%\python.exe" (
+            if not exist "%LOCALAPPDATA%\Programs\Python" mkdir "%LOCALAPPDATA%\Programs\Python"
+            curl.exe --fail --location --silent --show-error "https://www.python.org/ftp/python/3.13.17/python-3.13.17-amd64.exe" --output "%RUNNER_TEMP%\python-3.13.17-amd64.exe"
+            if errorlevel 1 exit /b 1
+            "%RUNNER_TEMP%\python-3.13.17-amd64.exe" /quiet InstallAllUsers=0 TargetDir="%PYTHON_DIR%" Include_launcher=0 Include_test=0 Include_pip=0 Include_tcltk=0 Include_tools=0 AssociateFiles=0 Shortcuts=0 PrependPath=0
+            if errorlevel 1 exit /b 1
+          )
+          echo %PYTHON_DIR%>>"%GITHUB_PATH%"
+          if not exist "%PYTHON_DIR%\python.exe" exit /b 1
+          python --version
       - name: Install dependencies
         run: npm install --include=optional
       - name: Verify HRM weekly-off calendar and isolated migration
