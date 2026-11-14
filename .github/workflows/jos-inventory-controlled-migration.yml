@@ -19,7 +19,7 @@ concurrency:
 jobs:
   inventory-migration:
     if: github.event_name == 'push' || inputs.confirmation == 'APPLY-JOS-INVENTORY'
-    runs-on: self-hosted
+    runs-on: [self-hosted, linux, x64]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
