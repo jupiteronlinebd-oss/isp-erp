@@ -197,7 +197,7 @@ export default function DashboardPage() {
     stats: rawStats,
     tickets = [], unpaid = [], unpaidClientCount = 0, monthly = [],
     finance: rawFinance, billingCounts: rawBillingCounts, statuses = [],
-    network: rawNetwork, operations = [], internetChecks = [], cardPermissions = []
+    network: rawNetwork, operations = [], cardPermissions = []
   } = dashboardData ?? {};
   const stats = rawStats ?? ({} as NonNullable<typeof rawStats>);
   const finance = rawFinance ?? { collected: 0, due: 0, billed: 0 };
