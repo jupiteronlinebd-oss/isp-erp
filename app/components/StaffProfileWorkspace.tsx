@@ -100,6 +100,7 @@ export default function StaffProfileWorkspace({staff,onChanged,onClose}:{staff:S
     <div style={{...panel,padding:11}}><strong>Login</strong><p style={{fontSize:12}}>{data.staff?.login_enabled?"Enabled":"Disabled"} · {data.staff?.has_password?"Password configured":"No password"} · {data.staff?.is_active?"Employed":"HR Inactive"}</p></div>
     <label style={{display:"grid",gap:5,fontSize:12}}>Login ID alias<input style={field} value={loginId} onChange={e=>setLoginId(e.target.value)} disabled={!data.canManage}/></label>
    </div>
+   {data.canResetPassword&&!data.canManage?<button type="button" style={{...button,background:"#7c4a87"}} disabled={busy} onClick={()=>{if(!window.confirm("Reset "+staff.name+"'s administrator password? Their existing login sessions will be revoked. This cannot be undone."))return;void perform(async()=>{const result=await post("/api/hrm/staff-account",{staff_id:staff.id,operation:"reset_password",confirm_admin_reset:true});setOneTimePassword(result.one_time_password||"");return result;});}}>Regenerate Admin Password (audited)</button>:null}
    {data.canManage?<div style={{display:"flex",flexWrap:"wrap",gap:8}}>
     <button style={button} disabled={busy} onClick={()=>void perform(()=>post("/api/hrm/staff-account",{staff_id:staff.id,operation:"set_login_id",login_id:loginId}))}>Save Login ID</button>
     <button style={{...button,background:"#376b7c"}} disabled={busy} onClick={()=>void perform(()=>post("/api/hrm/staff-account",{staff_id:staff.id,operation:"clear_login_id"}))}>Use Email Instead</button>
