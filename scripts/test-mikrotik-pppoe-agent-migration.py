@@ -140,6 +140,13 @@ assert "DROP TABLE" not in visibility_sql.upper()
 # Server-side registration status must use fresh HTTPS heartbeat, not the stale API test.
 handler=worker.split("async function handleMikrotikRouters(",1)[1].split("async function handleNetworkDevices(",1)[0]
 assert "telemetry_online_window_seconds:120" in handler
+assert "rt.last_seen_at AS router_agent_last_seen_at" in handler
+assert "rt.agent_version AS router_agent_version" in handler
+assert "rt.last_seen_at>=datetime('now','-120 seconds')" in handler
+assert "LEFT JOIN mikrotik_router_agent_tokens rt ON rt.router_id=r.id" in handler
+assert '"PPPoE Agent","Last API Test"' in page
+assert 'Authenticated /api/mikrotik/agent/poll' in page
+assert 'Do not generate or rotate a separate webhook key for the working Router Agent.' in page
 assert "telemetry_last_seen_at" in handler
 assert "ir.mikrotik_router_id=r.id AND ir.is_active=1" in handler
 assert "datetime('now','-120 seconds')" in handler
