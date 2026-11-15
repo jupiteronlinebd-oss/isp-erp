@@ -107,6 +107,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
       const response=await fetch("/api/mikrotik/agent/admin",{method:"POST",body:form,credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
       const payload=await response.json().catch(()=>({})) as {success?:boolean;router_id?:number;token?:string;message?:string;error?:string};
       if(!response.ok||!payload.success||typeof payload.token!=="string")throw new Error(payload.error||"Router Agent token rotation could not be staged.");
+      if(!/^josmt_[0-9a-f]{64}$/.test(payload.token))throw new Error("The server returned an unexpected Router Agent key format.");
       setAgentTokenResult({routerId:router.id,routerName:router.name,token:payload.token});
       await reloadRouters().catch(()=>{});
     }catch(error){setAgentTokenError(error instanceof Error?error.message:"Router Agent token rotation failed.");}
