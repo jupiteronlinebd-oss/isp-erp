@@ -25,7 +25,7 @@ runInNewContext(js, {
 const token = "josmt_" + "a".repeat(64);
 const tokenHash = createHash("sha256").update(token).digest("hex");
 
-function environment({ legacy = false, unexpected = false } = {}) {
+function environment({ legacy = false, unexpected = false, missingOnlineSince = false, heartbeatWriteError = false } = {}) {
   const calls = [], writes = [];
   const identity = {
     routerId: 27, name: "TEST", isActive: 1, tokenIsActive: 1,
@@ -68,6 +68,10 @@ function environment({ legacy = false, unexpected = false } = {}) {
           throw new Error("Unexpected all(): " + sql);
         },
         async run() {
+          if (sql.includes("online_since_at=CASE")) {
+            if (heartbeatWriteError) throw new Error("D1_ERROR: database is locked");
+            if (legacy || missingOnlineSince) throw new Error("D1_ERROR: no such column: online_since_at");
+          }
           writes.push(sql);
           return { meta: { changes: 1 } };
         },
@@ -100,6 +104,15 @@ function request(value = token) {
   assert.equal(body.ping_due, "false", "do not run unpaced ping");
   assert.equal(body.telemetry_enabled, "true");
   assert.ok(writes.some(sql => sql.includes("last_seen_at=datetime('now')")), "heartbeat saved");
+  assert.ok(writes.some(sql => sql.includes("UPDATE mikrotik_router_agent_tokens SET last_seen_at=datetime('now')")), "legacy schema receives the core heartbeat fallback");
+}
+{
+  const { env, writes } = environment({ legacy: false, missingOnlineSince: true });
+  const response = await exports.handleMikrotikAgentPoll(request(), env);
+  assert.equal(response.status, 200, "missing uptime metadata must not block authenticated poll");
+  assert.equal((await response.json()).ping_due, "true", "independent ping pacing still works");
+  assert.ok(writes.some(sql => sql.includes("UPDATE mikrotik_router_agent_tokens SET last_seen_at=datetime('now')")), "fallback must persist liveness");
+  assert.ok(writes.some(sql => sql.includes("UPDATE erp_mikrotik_routers SET last_test_at=datetime('now')")), "router test status remains updated");
 }
 {
   const { env, writes } = environment({ legacy: false });
@@ -116,8 +129,13 @@ function request(value = token) {
   assert.equal(writes.length, 0);
 }
 {
+  const { env } = environment({ heartbeatWriteError: true });
+  await assert.rejects(exports.handleMikrotikAgentPoll(request(), env), /database is locked/,
+    "unexpected heartbeat write failures must not be swallowed");
+}
+{
   const { env } = environment({ unexpected: true });
   await assert.rejects(exports.handleMikrotikAgentPoll(request(), env), /database is locked/,
     "unexpected DB errors must not be swallowed");
 }
-console.log("PASS Router Agent schema compatibility: legacy, modern, rejected key, unexpected DB error");
+console.log("PASS Router Agent schema compatibility: missing uptime metadata, legacy, modern, rejected key, unexpected DB errors");
