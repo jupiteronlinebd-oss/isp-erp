@@ -256,7 +256,7 @@ function PackageMikrotikProfileFields({routers,profiles,defaultRouterId="",defau
    const data=await response.json();
    if(!response.ok||!data.success)throw new Error(data.error||"Sync failed");
    const next=(data.profiles||[]).map((p:any)=>({...p,router_id:Number(routerId)}));
-   setProfileRows(next);setProfileName("");setMessage("Successfully synced "+data.count+" profile(s).");
+   setProfileRows(next);setProfileName("");setMessage(data.source==="router_agent"?"Loaded "+data.count+" profile(s) reported by the connected Router Agent.":"Successfully synced "+data.count+" profile(s).");
   }catch(e){setMessage(e instanceof Error?e.message:"Profile sync failed.");}
  }
  return <div style={{display:"grid",gap:7,minWidth:180}}>
@@ -267,7 +267,7 @@ function PackageMikrotikProfileFields({routers,profiles,defaultRouterId="",defau
    <option value="">Select synced PPPoE Profile</option>{profileRows.map((p:any)=><option key={p.profile_name||p.name} value={p.profile_name||p.name}>{p.profile_name||p.name}{p.rate_limit?" — "+p.rate_limit:""}</option>)}
   </select>
   <button type="button" onClick={sync} style={{...button,whiteSpace:"nowrap"}}>Sync PPPoE Profiles</button>
-  {message&&<small style={{color:message.startsWith("Successfully")?"#15803d":"#64748b"}}>{message}</small>}
+  {message&&<small style={{color:message.startsWith("Successfully")||message.startsWith("Loaded")?"#15803d":"#64748b"}}>{message}</small>}
  </div>;
 }
 
