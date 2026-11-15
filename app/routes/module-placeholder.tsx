@@ -143,6 +143,9 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
   :local oldTokenEnd [:find $source "\"" $oldTokenStart];
   :if ([:typeof $oldTokenEnd] = "nil") do={:error "Closing token quote not found; no changes made"};
   :if ($oldTokenEnd <= $oldTokenStart) do={:error "Existing token is empty; no changes made"};
+  :local oldToken [:pick $source $oldTokenStart $oldTokenEnd];
+  :if ([:len $oldToken] != 70) do={:error "Unexpected existing token length; no changes made"};
+  :if ([:pick $oldToken 0 6] != "josmt_") do={:error "Existing token is not a JOS Router Agent key; no changes made"};
   :local newSource ([:pick $source 0 $oldTokenStart] . $replacementToken . [:pick $source $oldTokenEnd [:len $source]]);
   :if ([:len $newSource] <= 0) do={:error "Script source validation failed; no changes made"};
   /system script set $scriptId source=$newSource;
