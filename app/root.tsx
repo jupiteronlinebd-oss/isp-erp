@@ -103,6 +103,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
         {to:"/network/packet-loss",label:"Packet Loss History"}
       ]},
       {to:"/network/ip-management",label:"IP Management"},
+      {to:"/network/online-clients",label:"Online Clients Monitoring"},
       {to:"/network/olt-dashboard",label:"OLT Dashboard"},
       {to:"/modules/olts",label:"OLT Settings & Devices"},
       {to:"/modules/switches",label:"Switch Management"},
@@ -282,6 +283,7 @@ export default function App() {
                 >
                   <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.filter(child=>{
+                      if(item.label==="Network"&&child.to==="/network/online-clients")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view")||sessionPermissions.includes("customers.list");
                       if(item.label==="Network"&&(child.to==="/network/olt-dashboard"||child.to==="/modules/olts"))return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage");
                       if(item.label!=="HR & Payroll")return true;
                       const isAdmin=sessionRole==="admin"||sessionRole==="super_admin";
@@ -360,7 +362,7 @@ export default function App() {
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage"))&&
                 <NavLink to="/modules/olts" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>⚙ OLT Settings &amp; Devices</NavLink>}
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view")||sessionPermissions.includes("customers.list"))&&
-                <NavLink to="/customers" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>◉ Client Online / Offline</NavLink>}
+                <NavLink to="/network/online-clients" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>◉ Client Online / Offline</NavLink>}
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
                 <NavLink to="/network/traffic-graphs" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>▥ OLT Traffic Graphs</NavLink>}
             </div>
