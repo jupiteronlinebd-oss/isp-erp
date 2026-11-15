@@ -35,12 +35,12 @@ function routerAgentSourceLines(token: string, api: string): string[] {
     // data BEFORE dropping the complete active PPPoE client snapshot. Sending a
     // partial active list would incorrectly mark missing users offline.
     ':if ([:len $pollBody] > 60000) do={',
-    '  :set pollBody ("{\"agent_version\":\"1.18\",\"profiles\":" . $profileJson . ",\"active_sessions\":" . $activeJson . "}")',
+    '  :set pollBody ("{\\"agent_version\\":\\"1.18\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . "}")',
     '  :if ([:len $pollBody] > 60000) do={',
-    '    :set pollBody ("{\"agent_version\":\"1.18\",\"active_sessions\":" . $activeJson . "}")',
+    '    :set pollBody ("{\\"agent_version\\":\\"1.18\\",\\"active_sessions\\":" . $activeJson . "}")',
     '    :if ([:len $pollBody] > 60000) do={',
     '      :log warning "JOS ERP Router Agent active session list exceeds safe request size; sending heartbeat only. No client offline state inferred."',
-    '      :set pollBody "{\"agent_version\":\"1.18\"}"',
+    '      :set pollBody "{\\"agent_version\\":\\"1.18\\"}"',
     '    }',
     '  }',
     '}',
