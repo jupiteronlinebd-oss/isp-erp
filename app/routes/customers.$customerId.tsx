@@ -47,7 +47,15 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  customer.connection_status="unknown";
  customer.connection_checked_at=null;
  try {
-  const state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>();
+  let state:any;
+  try {
+   state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>();
+  } catch (error) {
+   const message=String(error instanceof Error?error.message:error).toLowerCase();
+   if(!(/no such column|has no column named/.test(message)&&message.includes("online_since")))throw error;
+   // A legacy D1 can still provide verified live status without a duration.
+   state=await db.prepare("SELECT connection_status,NULL AS online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>();
+  }
   if(state){
    customer.connection_status=freshCustomerObservation(state.last_checked_at)&&["online","offline"].includes(String(state.connection_status||"").toLowerCase())?String(state.connection_status).toLowerCase():"unknown";
    customer.connection_checked_at=state.last_checked_at||null;
