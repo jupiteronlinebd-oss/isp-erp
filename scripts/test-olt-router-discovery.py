@@ -57,4 +57,12 @@ assert "COUNT(DISTINCT c.id)" in page and "GROUP_CONCAT(DISTINCT l.source)" in p
 assert "agent_version" in page and "1.18" in page
 assert "noMapping" in page and "noIp" in page
 assert "ON CONFLICT" not in page and "UPDATE network_ingest_device_map" not in page
+dashboard=(ROOT/"app/routes/network-olt-dashboard.tsx").read_text(encoding="utf-8")
+assert "const directHits=address?permitted.filter" in discovery, "Prefer unique local IP evidence over a shared public management host"
+assert 'endpoint=text.match' in discovery and 'Number(endpoint[2])>65535' in discovery, "Safely parse and validate management host:port"
+assert "const sharedManagement=" in page and "Shared management host" in page
+assert "noDirectNeighbors" in page and "agentReadyWithoutDiscovery" in page
+assert "No PON or ONU inventory" in dashboard or "no PON or ONU inventory" in dashboard
+assert 'olt.total?percentage+"%":"—"' in dashboard, "An empty ONU inventory must never be labeled 0% optical online"
+
 print("OLT Router discovery isolated migration + trust boundary checks passed")
