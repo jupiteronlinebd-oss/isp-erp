@@ -107,6 +107,11 @@ export async function runScheduledMikrotikAgentReconcile(env: any): Promise<void
   }
 }
 
+const routerAgentUnauthorizedHeaders = {
+  "Cache-Control": "no-store",
+  "WWW-Authenticate": 'Bearer realm="Jupiter ERP Router Agent"',
+};
+
 export async function authenticateMikrotikAgentRequest(request: Request, env: any): Promise<AgentIdentity | null> {
   const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+(josmt_[0-9a-f]{64})$/i);
   if (!match) return null;
@@ -135,7 +140,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     return Response.json({ success: false, error: "JSON request body required." }, { status: 415 });
   }
   const identity = await authenticateMikrotikAgentRequest(request, env);
-  if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: routerAgentUnauthorizedHeaders });
   let body: any;
   try { body = await request.json(); } catch { return Response.json({ success: false, error: "Invalid JSON." }, { status: 400 }); }
   const version = String(body?.agent_version || "").slice(0, 40) || "unknown";
@@ -361,7 +366,7 @@ export async function handleMikrotikAgentAccounting(request: Request, env: any):
   const identity = await authenticateMikrotikAgentRequest(request, env);
   if (!identity) {
     console.warn("MikroTik PPPoE accounting rejected", { stage: "authentication", status: 401 });
-    return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers });
+    return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: routerAgentUnauthorizedHeaders });
   }
   let raw = "", body: any;
   try {
@@ -506,7 +511,7 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
     return Response.json({ success: false, error: "JSON request body required." }, { status: 415 });
   }
   const identity = await authenticateMikrotikAgentRequest(request, env);
-  if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: routerAgentUnauthorizedHeaders });
   let body: any;
   let rawBody = "";
   try { rawBody = await request.text(); body = JSON.parse(rawBody); }
