@@ -20,14 +20,15 @@ export async function linkedCustomerRouter(db:D1Database,customerId:number):Prom
  // Packages already hold the selected MikroTik router in this ERP.
  // If device and package settings disagree, require an explicit mapping fix.
  const customer=await db.prepare(
-  "SELECT p.mikrotik_router_id FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL"
- ).bind(customerId).first<{mikrotik_router_id:number|null}>();
+  "SELECT c.mikrotik_router_id AS customer_router_id,p.mikrotik_router_id AS package_router_id FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL"
+ ).bind(customerId).first<{customer_router_id:number|null;package_router_id:number|null}>();
  if(!customer)return null;
  const deviceId=devices.results?.[0]?.router_id||null;
- const packageId=customer.mikrotik_router_id||null;
- if(deviceId&&packageId&&Number(deviceId)!==Number(packageId))return null;
- const selected=deviceId||packageId;
- if(!selected)return null;
+ // An explicit customer router assignment overrides the package default.
+ // This must agree with the Router Agent poll's COALESCE(customer,package)
+ // resolution; a device binding conflicting with the chosen router is unsafe.
+ const selected=customer.customer_router_id||customer.package_router_id||deviceId;
+ if(!selected||(deviceId&&Number(deviceId)!==Number(selected)))return null;
  return db.prepare("SELECT id AS router_id,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(selected).first<RouterLink>();
 }
 export async function customerConnectionRead(db:D1Database,customerId:number){
