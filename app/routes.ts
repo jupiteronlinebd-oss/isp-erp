@@ -27,6 +27,7 @@ export default [
   route("customers/:customerId/edit", "routes/customers.$customerId.edit.tsx"),
   route("customers/:customerId", "routes/customers.$customerId.tsx"),
   route("network", "routes/network.tsx"),
+  route("network/olt-dashboard", "routes/network-olt-dashboard.tsx"),
   route("network/accounting", "routes/network-accounting.tsx"),
   route("btrc/settings", "routes/btrc-settings.tsx"),
   route("network/traffic-analytics", "routes/traffic-analytics.tsx"),
