@@ -188,6 +188,7 @@ export default function OltDashboard(){
   const {olts,pons,customers,totals,q,filter,canManage,canCustomerDetails,incidentPons,incidentCount,hasMore,connectionNote}=useLoaderData<typeof loader>();
   const revalidator=useRevalidator();
   const totalPons=pons.length;
+  const connectorMissing=olts.filter(o=>o.monitoring_status==="Not configured").length;
   const filters=["down","all","online"] as const;
   const labels={down:"Down lines",all:"All ONU records",online:"Recorded online"};
   const firstIncident=incidentPons[0];
@@ -207,6 +208,14 @@ export default function OltDashboard(){
     <section role="note" style={{background:"#e8f5fd",border:"1px solid #b8dfed",padding:"11px 14px",borderRadius:10,color:"#23566f",fontSize:12}}>
       {connectionNote}
     </section>
+    {olts.length>0&&totalPons===0&&<section role="status" style={{background:"#fff8ea",border:"1px solid #e8cd98",borderRadius:10,padding:"12px 14px",fontSize:13,color:"#7a541f"}}>
+      <strong>OLT inventory registered — ONU monitoring not connected</strong>
+      <div style={{marginTop:5}}>There are {olts.length} OLT records, but no PON or ONU inventory records. {connectorMissing} OLT connector(s) are not configured. Router Agent 1.18 verifies MikroTik polling only; it cannot read vendor optical data until a verified OLT collector sends it. OLTs sharing a management IP but using different ports cannot be assigned to a Router by IP alone.</div>
+      <div style={{marginTop:8,display:"flex",gap:12,flexWrap:"wrap"}}>
+        <Link to="/modules/olts" style={{color:"#285f87",fontWeight:700}}>Review OLT Settings</Link>
+        <Link to="/network/olt-router-discovery" style={{color:"#285f87",fontWeight:700}}>Review Router discovery evidence</Link>
+      </div>
+    </section>}
     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:12}}>
       {[
         {label:"TOTAL ONU",value:number(totals.total),foot:olts.length+" OLT · "+totalPons+" PON",bg:"#edf6ff",accent:"#2572ac"},
@@ -246,7 +255,7 @@ export default function OltDashboard(){
             <p style={{...subText,marginTop:5}}>{[olt.vendor,olt.model,olt.branch_name,olt.pop_name].filter(Boolean).join(" · ")||"Device inventory"}</p>
             <div style={{width:132,height:132,borderRadius:"50%",margin:"15px auto 7px",background:"conic-gradient(#069968 "+percentage+"%, #dce6ee 0)",display:"grid",placeItems:"center"}}>
               <div style={{background:"white",width:102,height:102,borderRadius:"50%",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center"}}>
-                <strong style={{fontSize:23}}>{percentage}%</strong><small style={{fontSize:10,color:"#678"}}>Recorded online</small>
+                <strong style={{fontSize:23}}>{olt.total?percentage+"%":"—"}</strong><small style={{fontSize:10,color:"#678"}}>{olt.total?"Recorded online":"No ONU records"}</small>
               </div>
             </div>
             <div style={{fontSize:12,display:"grid",gap:7}}>
@@ -255,6 +264,7 @@ export default function OltDashboard(){
               <div style={{display:"flex",justifyContent:"space-between"}}><span>Unknown / other</span><strong>{number(olt.unknown)}</strong></div>
               <div style={{display:"flex",justifyContent:"space-between"}}><span>Total / PON</span><strong>{number(olt.total)} / {number(olt.pon_count)}</strong></div>
               <div style={{color:"#687b8f",fontSize:11}}>Last verified ONU feed: {bdTime(olt.last_success_at)}</div>
+              {olt.total===0&&<div style={{color:"#9a6017",fontSize:11}}>No PON/ONU data recorded; 0% would not be a verified outage rate.</div>}
             </div>
           </article>;
         })}
