@@ -90,6 +90,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
   const [agentTokenBusy,setAgentTokenBusy]=useState<number|null>(null);
   const [agentTokenError,setAgentTokenError]=useState("");
   const [agentTokenCopied,setAgentTokenCopied]=useState(false);
+  const [agentInstallerCopied,setAgentInstallerCopied]=useState(false);
   const reloadRouters = async () => {
     const response = await fetch("/api/mikrotik/routers", { credentials: "same-origin", cache:"no-store", headers: { Accept: "application/json" } });
     const payload = await response.json().catch(() => ({})) as { success?: boolean; data?: RouterRow[]; error?: string };
@@ -98,10 +99,10 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
   };
   const rotateRouterAgentToken=async(router:RouterRow)=>{
     if(!canManage||agentTokenBusy!==null)return;
-    const confirmed=window.confirm(`Stage a new Router Agent token for ${router.name}? The current token will keep working until the router successfully checks in with the new token. You must replace only the token in the existing jos-erp-telemetry-heartbeat script. This will not edit or add any RouterOS script or scheduler.`);
+    const confirmed=window.confirm(`Stage a new Router Agent token for ${router.name}? The current token will keep working until the router successfully checks in with the new token. The one-time installer will update only the token value inside the existing jos-erp-telemetry-heartbeat script. It will not touch any other script or scheduler.`);
     if(!confirmed)return;
     const form=new FormData();form.set("router_id",String(router.id));form.set("action","rotate");
-    setAgentTokenBusy(router.id);setAgentTokenResult(null);setAgentTokenError("");setAgentTokenCopied(false);
+    setAgentTokenBusy(router.id);setAgentTokenResult(null);setAgentTokenError("");setAgentTokenCopied(false);setAgentInstallerCopied(false);
     try{
       const response=await fetch("/api/mikrotik/agent/admin",{method:"POST",body:form,credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
       const payload=await response.json().catch(()=>({})) as {success?:boolean;router_id?:number;token?:string;message?:string;error?:string};
@@ -121,6 +122,38 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
     const timer=window.setInterval(()=>{void reloadRouters().catch(()=>{});},30000);
     return()=>window.clearInterval(timer);
   },[]);
+  const buildStagedAgentInstaller=(token:string)=>{
+    if(!/^josmt_[0-9a-f]{64}$/.test(token))throw new Error("The staged key format is invalid.");
+    return String.raw`{
+  :local scriptName "jos-erp-telemetry-heartbeat";
+  :local replacementToken "${token}";
+  :if ([:len $replacementToken] != 70) do={:error "Invalid staged token; no changes made"};
+  :local matches [/system script find where name=$scriptName];
+  :if ([:len $matches] != 1) do={:error "Expected exactly one existing heartbeat script; no changes made"};
+  :local scriptId [:pick $matches 0];
+  :local source [/system script get $scriptId source];
+  :local marker ":local token ";
+  :local markerPos [:find $source $marker];
+  :if ([:typeof $markerPos] = "nil") do={:error "Token declaration not found; no changes made"};
+  :local afterMarker ($markerPos + [:len $marker]);
+  :local secondMarkerPos [:find $source $marker $afterMarker];
+  :if ([:typeof $secondMarkerPos] != "nil") do={:error "Multiple token declarations found; no changes made"};
+  :if ([:pick $source $afterMarker ($afterMarker + 1)] != "\"") do={:error "Existing token is not quoted; no changes made"};
+  :local oldTokenStart ($afterMarker + 1);
+  :local oldTokenEnd [:find $source "\"" $oldTokenStart];
+  :if ([:typeof $oldTokenEnd] = "nil") do={:error "Closing token quote not found; no changes made"};
+  :if ($oldTokenEnd <= $oldTokenStart) do={:error "Existing token is empty; no changes made"};
+  :local newSource ([:pick $source 0 $oldTokenStart] . $replacementToken . [:pick $source $oldTokenEnd [:len $source]]);
+  :if ([:len $newSource] <= 0) do={:error "Script source validation failed; no changes made"};
+  /system script set $scriptId source=$newSource;
+  :put "Heartbeat key updated. Other scripts and all schedulers were left unchanged.";
+}`; 
+  };
+  const copyStagedAgentInstaller=async()=>{
+    if(!agentTokenResult)return;
+    try{await navigator.clipboard.writeText(buildStagedAgentInstaller(agentTokenResult.token));setAgentInstallerCopied(true);setAgentTokenError("");}
+    catch(error){setAgentTokenError(error instanceof Error?error.message:"Clipboard access was blocked. Select the installer and copy it manually.");}
+  };
   const saveMetadata=async(event:React.FormEvent<HTMLFormElement>)=>{
     event.preventDefault();if(!canManage||pending)return;
     const form=event.currentTarget;
@@ -231,16 +264,17 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
         <td style={{padding:10,borderBottom:"1px solid #e9edf1",color:router.last_test_status==="connected"?"#087443":"#9a6700"}}>{router.api_ssl_configured===0||router.port<=0||router.host.toLowerCase().endsWith(".invalid")?<><strong style={{color:"#9a6700"}}>API-SSL not configured</strong><div style={{fontSize:11,color:"#64748b"}}>Previous test metadata is not evidence of API-SSL connectivity.</div></>:<>{router.last_test_status==="connected"?"Last test passed":router.last_test_status||"Not tested"}<div style={{fontSize:11,color:"#6b7786"}}>{formatBdTimestamp(router.last_test_at)}</div><div style={{fontSize:11,color:"#64748b"}}>Historical API test — not live status</div></>}</td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{canManage?<div style={{display:"flex",flexWrap:"wrap",gap:6}}>
           <button type="button" disabled={pending} onClick={()=>{setEditRouterId(router.id);setEditName(router.name);setEditTimeout(String(router.timeout_seconds));}} style={{...button,padding:"7px 10px",background:"#226a97"}}>Edit</button>
-          {router.is_active===1&&router.connection_mode==="router_agent"?<button type="button" disabled={pending||agentTokenBusy!==null} onClick={()=>void rotateRouterAgentToken(router)} title="Rotate the Router Agent heartbeat token only. The separate PPPoE installer key is unchanged." style={{...button,padding:"7px 10px",background:"#7c3aed"}}>{agentTokenBusy===router.id?"Preparing…":"Rotate Heartbeat Key"}</button>:null}
+          {router.is_active===1&&router.connection_mode==="router_agent"?<button type="button" disabled={pending||agentTokenBusy!==null} onClick={()=>void rotateRouterAgentToken(router)} title="Rotate the Router Agent heartbeat key and get a safe one-paste installer. The separate PPPoE Agent key is unchanged." style={{...button,padding:"7px 10px",background:"#7c3aed"}}>{agentTokenBusy===router.id?"Preparing…":"Rotate Agent Install Key"}</button>:null}
           <form method="post" action="/api/mikrotik/routers" onSubmit={changeRouterArchive}><input type="hidden" name="op" value={router.is_active?"archive":"restore"}/><input type="hidden" name="id" value={router.id}/><button title={router.is_active?"Reversible archive only; active linked routers are protected":"Restore the archived router"} type="submit" style={{...button,background:router.is_active?"#b42318":"#087443",padding:"7px 10px"}} disabled={pending}>{router.is_active?"Remove (Archive)":"Restore"}</button></form>{router.is_active===1?<form onSubmit={changeRouterVisibility}><input type="hidden" name="op" value={router.ui_hidden===1?"show-list":"hide-list"}/><input type="hidden" name="id" value={router.id}/><button type="submit" title="UI-only visibility: keeps router active for HTTPS Telemetry, PPPoE and customers" disabled={pending} style={{...button,padding:"7px 10px",background:router.ui_hidden===1?"#087443":"#475569"}}>{router.ui_hidden===1?"Show Again":"Hide from API-SSL List"}</button></form>:null}</div>:<span style={{color:"#64748b"}}>View only</span>}</td>
       </tr>)}</tbody></table></div>}
       {agentTokenError?<div role="alert" style={{marginTop:12,padding:11,border:"1px solid #fecaca",borderRadius:8,background:"#fff1f2",color:"#991b1b",fontSize:13}}>{agentTokenError}</div>:null}
-      {agentTokenResult?<div role="group" aria-label="Staged Router heartbeat token" style={{display:"grid",gap:10,marginTop:14,padding:14,border:"1px solid #f0abfc",background:"#fdf4ff",borderRadius:10}}>
-        <strong style={{color:"#701a75"}}>{agentTokenResult.routerName} · staged heartbeat token</strong>
-        <p style={{margin:0,fontSize:13,lineHeight:1.5,color:"#4a2552"}}>Copy this one-time token, then replace only the token value in the existing <code>jos-erp-telemetry-heartbeat</code> script on that router. Keep the same script and scheduler. The old token stays valid until the new token successfully checks in; do not remove or recreate the scheduler.</p>
-        <input aria-label="One-time Router Agent token" readOnly autoComplete="off" spellCheck={false} value={agentTokenResult.token} onFocus={event=>event.currentTarget.select()} style={{width:"100%",minWidth:0,height:42,border:"1px solid #d8b4fe",borderRadius:8,padding:"0 11px",fontFamily:"monospace",fontSize:13}}/>
-        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button type="button" onClick={()=>void copyStagedAgentToken()} style={{...button,padding:"8px 12px",background:"#7c3aed"}}>{agentTokenCopied?"Copied":"Copy token"}</button><button type="button" onClick={()=>{setAgentTokenResult(null);setAgentTokenCopied(false);}} style={{...button,padding:"8px 12px",background:"#64748b"}}>Hide token</button></div>
-        <small style={{color:"#6b4b70"}}>Hiding only clears it from this screen. If you lose it before updating the router, stage a fresh token; the currently active router token remains valid meanwhile.</small>
+      {agentTokenResult?<div role="group" aria-label="One-time safe MikroTik heartbeat key installer" style={{display:"grid",gap:10,marginTop:14,padding:14,border:"1px solid #f0abfc",background:"#fdf4ff",borderRadius:10}}>
+        <strong style={{color:"#701a75"}}>{agentTokenResult.routerName} · one-time heartbeat key installer</strong>
+        <p style={{margin:0,fontSize:13,lineHeight:1.5,color:"#4a2552"}}>Paste the complete block into the MikroTik terminal. It proceeds only when exactly one <code>jos-erp-telemetry-heartbeat</code> script and one quoted token declaration are found. It changes only that token value; if a check fails, it stops without writing. It does not add or remove any script, or change any scheduler. The old key remains valid until the new key checks in.</p>
+        <textarea aria-label="One-time Router Agent heartbeat key installer" readOnly autoComplete="off" spellCheck={false} value={buildStagedAgentInstaller(agentTokenResult.token)} onFocus={event=>event.currentTarget.select()} rows={14} style={{width:"100%",minWidth:0,boxSizing:"border-box",resize:"vertical",border:"1px solid #d8b4fe",borderRadius:8,padding:10,fontFamily:"monospace",fontSize:12,whiteSpace:"pre",background:"#1e293b",color:"#f8fafc"}}/>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button type="button" onClick={()=>void copyStagedAgentInstaller()} style={{...button,padding:"8px 12px",background:"#7c3aed"}}>{agentInstallerCopied?"Installer copied":"Copy MikroTik installer"}</button><button type="button" onClick={()=>{setAgentTokenResult(null);setAgentTokenCopied(false);setAgentInstallerCopied(false);}} style={{...button,padding:"8px 12px",background:"#64748b"}}>Hide installer</button></div>
+        <details style={{fontSize:12,color:"#6b4b70"}}><summary style={{cursor:"pointer"}}>Manual fallback: show token only</summary><div style={{display:"grid",gap:7,marginTop:8}}><input aria-label="One-time Router Agent token manual fallback" readOnly autoComplete="off" spellCheck={false} value={agentTokenResult.token} onFocus={event=>event.currentTarget.select()} style={{width:"100%",minWidth:0,height:42,border:"1px solid #d8b4fe",borderRadius:8,padding:"0 11px",fontFamily:"monospace",fontSize:13}}/><button type="button" onClick={()=>void copyStagedAgentToken()} style={{...button,padding:"8px 12px",background:"#475569",justifySelf:"start"}}>{agentTokenCopied?"Copied":"Copy token"}</button></div></details>
+        <small style={{color:"#6b4b70"}}>Hiding clears the one-time installer and token from this screen. If you lose it before the router checks in, stage a fresh key; the current key remains valid meanwhile.</small>
       </div>:null}
       {canManage&&editRouterId!==null?<form onSubmit={saveMetadata} style={{display:"grid",gap:10,marginTop:15,border:"1px solid #cbd5e1",background:"#f8fafc",padding:14,borderRadius:10,gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",alignItems:"end"}}>
         <input type="hidden" name="op" value="edit-metadata"/><input type="hidden" name="id" value={editRouterId}/>
