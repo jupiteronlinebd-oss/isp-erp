@@ -3,10 +3,21 @@ import { CustomerConnectionControl } from "../components/customer-connection-con
 import { CustomerStatusToggle } from "../components/customer-status-toggle";
 import "../styles/client-premium.css";
 import { useUiLanguage } from "../lib/use-ui-language";
-import { Link, useLoaderData, useSearchParams } from "react-router";
+import { Link, useLoaderData, useRevalidator, useSearchParams } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { decryptNid, maskNid } from "../lib/nid-encryption.server";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+
+// A retained PPPoE session is only historical until a fresh authenticated
+// Router Agent observation confirms it. Never turn stale session/device rows
+// into live online evidence merely because the old database status is active.
+function freshCustomerObservation(value: unknown): boolean {
+ if(!value) return false;
+ const source=String(value).trim().replace(" ","T");
+ const parsed=Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(source)?source:source+"Z");
+ const age=Date.now()-parsed;
+ return Number.isFinite(age)&&age>=-60000&&age<=5*60000;
+}
 
 export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const id=Number(params.customerId);
@@ -33,7 +44,17 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   customer=await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
  }
  if(!customer) throw new Response("Customer not found",{status:404});
- try { const state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>(); if(state){customer.connection_status=state.last_checked_at && Date.now()-Date.parse(String(state.last_checked_at).replace(' ','T')+'Z')<300000?state.connection_status:'unknown';customer.online_since=state.online_since;customer.offline_since=state.offline_since;} } catch(error){ console.error('Optional connection duration lookup unavailable',error); }
+ customer.connection_status="unknown";
+ customer.connection_checked_at=null;
+ try {
+  const state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>();
+  if(state){
+   customer.connection_status=freshCustomerObservation(state.last_checked_at)&&["online","offline"].includes(String(state.connection_status||"").toLowerCase())?String(state.connection_status).toLowerCase():"unknown";
+   customer.connection_checked_at=state.last_checked_at||null;
+   customer.online_since=state.online_since;
+   customer.offline_since=state.offline_since;
+  }
+ } catch(error){ console.error("Optional connection duration lookup unavailable",error); }
  const staff=await getStaffSession(env as AuthEnv,request);
  const canViewNid=Boolean(staff&&hasPermission(staff,"customers.nid.view"));
  if(canViewNid && (customer.nid_number_ciphertext || customer.nid_number)){
@@ -116,7 +137,8 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,from,from,to,to,id
   const normalizedMac=mac.replace(/[^0-9a-f]/gi,"").toUpperCase();
   if(String(session.status||"").toLowerCase()!=="active"||!normalizedMac||knownDeviceMacs.has(normalizedMac))continue;
   knownDeviceMacs.add(normalizedMac);
-  devices.push({id:"pppoe-session-"+String(session.id||normalizedMac),customer_id:id,device_type:"PPPoE endpoint",ownership:"unknown",mac_address:mac,ip_address:session.ip_address||null,hostname:"PPPoE endpoint · "+String(session.pppoe_username||customer.username||""),brand:null,model:null,serial_number:null,firmware_version:null,pppoe_username:session.pppoe_username||customer.username||null,router_id:session.router_id||null,olt_name:null,pon_port:null,connection_source:"MikroTik PPPoE session",status:"online",last_seen_at:session.last_seen_at||session.updated_at||session.session_start,notes:null,created_at:session.session_start,updated_at:session.last_seen_at||session.updated_at||session.session_start});
+  const sessionFresh=freshCustomerObservation(session.last_seen_at)&&customer.connection_status==="online";
+  devices.push({id:"pppoe-session-"+String(session.id||normalizedMac),customer_id:id,device_type:"PPPoE endpoint",ownership:"unknown",mac_address:mac,ip_address:session.ip_address||null,hostname:"PPPoE endpoint · "+String(session.pppoe_username||customer.username||""),brand:null,model:null,serial_number:null,firmware_version:null,pppoe_username:session.pppoe_username||customer.username||null,router_id:session.router_id||null,olt_name:null,pon_port:null,connection_source:"MikroTik PPPoE session",status:sessionFresh?"online":"stale / unverified",last_seen_at:session.last_seen_at||session.updated_at||session.session_start,notes:null,created_at:session.session_start,updated_at:session.last_seen_at||session.updated_at||session.session_start});
  }
  return {customer,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory,from,to,rangeValid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
 }
@@ -132,6 +154,7 @@ function Table({headers,rows,empty}:any){return <div style={{overflowX:"auto"}}>
 export default function CustomerProfile(){
    const { t } = useUiLanguage();
 const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory,from,to,rangeValid,canToggle,canInternet}=useLoaderData<typeof loader>();
+ const revalidator=useRevalidator();
  const [params,setParams]=useSearchParams();
  const tabs=[["service","Service Information"],["network","Network & Product Information"],["devices","Connected Devices"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["remarks","Remarks History"],["messages","Message History"],["changelog","Customer Change Log"],["statuslog","Customer Enable/Disable Log"],["sales","Product & Service Sales Invoices"],["usage","Usage & Sessions"],["monitoring","Monitoring"]];
  const active=params.get("tab")||"service";
@@ -148,7 +171,18 @@ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,device
  const formatPeakMbps=(value:any)=>{if(value==null||value==="")return "—";const n=Number(value);return Number.isFinite(n)?n.toFixed(2):"—";};
  const formatOnlineHours=(value:any)=>{if(value==null||value==="")return "—";const n=Number(value);return Number.isFinite(n)?formatDuration(Math.round(Math.max(0,n)*60)*60):"—";};
  const usageRows=usage.map((u:any)=>({id:u.date,cells:[u.date,bytes(u.download_bytes),bytes(u.upload_bytes),bytes(u.total_bytes),formatPeakMbps(u.peak_download_mbps),formatOnlineHours(u.online_hours),u.ip_address]}));
- const sessionRows=sessions.map((s:any,i:number)=>({id:i,cells:[date(s.session_start),date(s.session_end),formatDuration(s.duration_sec),bytes(s.download_bytes),bytes(s.upload_bytes),s.ip_address,s.status]}));
+ const monitoringSessionStatus=(s:any)=>{
+  const stored=String(s.status||"unknown").toLowerCase();
+  if(stored==="active"||stored==="online"){
+   return freshCustomerObservation(s.last_seen_at)&&c.connection_status==="online"?"Active (verified)":"Stale / unverified";
+  }
+  return s.status||"unknown";
+ };
+ const monitoringDeviceStatus=(d:any)=>{
+  const stored=String(d.status||"unknown").toLowerCase();
+  return stored==="online"&&!freshCustomerObservation(d.last_seen_at)?"Stale / unverified":d.status||"Unknown";
+ };
+ const sessionRows=sessions.map((s:any,i:number)=>({id:i,cells:[date(s.session_start),date(s.session_end),formatDuration(s.duration_sec),bytes(s.download_bytes),bytes(s.upload_bytes),s.ip_address,monitoringSessionStatus(s)]}));
  const deviceRows=devices.map((d:any)=>({id:d.id,cells:[d.hostname||"—",d.mac_address||"—",d.ip_address||"—",d.device_type||"—",d.ownership||"unknown",d.brand||"—",d.model||"—",d.serial_number||"—",d.pppoe_username||"—",d.status||"unknown",d.connection_source||"—",date(d.last_seen_at)]}));
  const deviceHistoryRows=deviceHistory.map((h:any)=>({id:h.id,cells:[date(h.created_at),h.event_type,h.old_mac_address,h.new_mac_address,h.source]}));
  return <main className="customer-profile"><style>{`
@@ -202,12 +236,12 @@ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,device
  {active==="payments"&&section("Received Bill History",<Table headers={["Payment Date","Entry Time","Amount","Method","Transaction ID","Invoice ID","Entry By","Received By","Approved By","Status"]} rows={paymentRows}/>)}
  {active==="tickets"&&section("Complain History",<Table headers={["Ticket","Subject","Priority","Status","Created","Updated"]} rows={ticketRows}/>)}
  {active==="usage"&&<>{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
- {active==="monitoring"&&<>  <div className="cp-premium-head"><div><h2>Network Monitoring</h2><p>Customer sessions, usage, connected devices and location from available records</p></div></div>
-  {section("Monitoring Summary",info([["PPPoE Username",c.username],["Package",c.package_name],["Speed (Mbps)",c.speed_mbps],["Latest Session",sessions.length?date(sessions[0].session_start):"No session data"],["Latest Usage Date",usage.length?usage[0].date:"No usage data"],["Connected Devices Recorded",devices.length],["Latitude",c.latitude],["Longitude",c.longitude]]))}
-  <p className="cp-muted">Live speed, session uptime and online/offline state require fresh verified MikroTik or RADIUS telemetry. Historical records below are not live measurements.</p>
+ {active==="monitoring"&&<>  <div className="cp-premium-head"><div><h2>Network Monitoring</h2><p>Verified current PPPoE state and historical sessions, usage, devices and location</p></div><button type="button" onClick={()=>revalidator.revalidate()} disabled={revalidator.state!=="idle"} style={{padding:"9px 12px",border:"1px solid #d4ddf5",borderRadius:8,background:"#fff",color:"#193c70",fontWeight:700,cursor:"pointer"}}>{revalidator.state==="idle"?"Refresh Monitoring":"Refreshing…"}</button></div>
+  {section("Monitoring Summary",info([["PPPoE Username",c.username],["Current PPPoE Status",c.connection_status==="online"?"Online (recent Router Agent observation)":c.connection_status==="offline"?"Offline (recent Router Agent observation)":"Unknown — no fresh verified session observation"],["Last Verified Check",date(c.connection_checked_at)],["Package",c.package_name],["Speed (Mbps)",c.speed_mbps],["Latest Recorded Session",sessions.length?date(sessions[0].session_start):"No session data"],["Latest Usage Date",usage.length?usage[0].date:"No usage data"],["Device Records (may be historical)",devices.length],["Latitude",c.latitude],["Longitude",c.longitude]]))}
+  <p className="cp-muted">Internet ON / Synced is the requested service configuration, not proof of a live PPPoE connection. Current online/offline status needs a Router Agent observation within the last 5 minutes. Older usage, session and device records are historical; no live speed or session uptime is inferred from them.</p>
   {section("Data Usage — Last 30 Records",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows} empty="No usage telemetry recorded for this customer."/>)}
   {section("Session History — Last 30 Sessions",<Table headers={["Start","End","Duration","Download","Upload","IP","Status"]} rows={sessionRows} empty="No MikroTik/RADIUS session history available."/>)}
-  {section("Connected Devices",<Table headers={["Device","MAC","IP","Status","Last Seen"]} rows={devices.map((d:any)=>({id:d.id,cells:[d.hostname||d.device_type||"Device",d.mac_address||"—",d.ip_address||"—",d.status||"Unknown",date(d.last_seen_at)]}))} empty="No connected devices recorded."/>)}
+  {section("Connected Devices",<Table headers={["Device","MAC","IP","Status","Last Seen"]} rows={devices.map((d:any)=>({id:d.id,cells:[d.hostname||d.device_type||"Device",d.mac_address||"—",d.ip_address||"—",monitoringDeviceStatus(d),date(d.last_seen_at)]}))} empty="No connected devices recorded."/>)}
   {section("Customer Location",<>{info([["Latitude",c.latitude],["Longitude",c.longitude]])}{Number.isFinite(Number(c.latitude))&&Number.isFinite(Number(c.longitude))&&c.latitude!=null&&c.longitude!=null&&Math.abs(Number(c.latitude))<=90&&Math.abs(Number(c.longitude))<=180?<p><a href={`https://www.openstreetmap.org/?mlat=${encodeURIComponent(String(c.latitude))}&mlon=${encodeURIComponent(String(c.longitude))}#map=16/${encodeURIComponent(String(c.latitude))}/${encodeURIComponent(String(c.longitude))}`} target="_blank" rel="noopener noreferrer">View saved customer pin on map</a></p>:<p className="cp-muted">Customer GPS location has not been saved.</p>}</>)}
  </>}
  {active==="remarks"&&section("Remarks History",<>{info([["Current Customer Remark",c.special_note||"No remark recorded"]])}<p className="cp-muted">Historical remarks are not stored in a dedicated customer-remarks table yet. This view does not invent historical entries.</p></>)}
