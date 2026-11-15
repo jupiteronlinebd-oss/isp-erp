@@ -496,12 +496,26 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
  if(read)return response({success:true,...await customerConnectionRead(env.DB,customerId)});
  if(!validState(input?.desired_state)||typeof input?.expected_version!=="number"||!Number.isSafeInteger(input.expected_version)||input.expected_version<0)
   return response({success:false,error:"Valid desired_state and expected_version required"},400);
+ // Never accept an ON/OFF request that cannot reach a router. Previously an
+ // admin could create a permanently Pending command with no valid mapping.
+ if(!mapping)return response({success:false,error:"PPPoE router mapping missing or ambiguous. Assign this client to its actual MikroTik before using ON/OFF."},409);
+ const pppoe=await env.DB.prepare("SELECT trim(COALESCE(username,'')) AS username,lower(trim(COALESCE(protocol_type,''))) AS protocol_type,COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS agent_router_id FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL")
+   .bind(customerId).first<{username:string;protocol_type:string;agent_router_id:number|null}>();
+ if(!pppoe||pppoe.protocol_type!=="pppoe"||!pppoe.username)
+  return response({success:false,error:"Client must have a PPPoE username and protocol before Internet ON/OFF can work."},409);
+ const duplicate=await env.DB.prepare("SELECT COUNT(*) AS total FROM customers WHERE archived_at IS NULL AND lower(trim(username))=lower(?)")
+   .bind(pppoe.username).first<{total:number}>();
+ if(Number(duplicate?.total)!==1)
+  return response({success:false,error:"PPPoE username is not unique. Resolve the duplicate client mapping before ON/OFF."},409);
+ const agentRouter=await env.DB.prepare("SELECT connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1")
+   .bind(mapping.router_id).first<{connection_mode:string}>();
+ if(agentRouter?.connection_mode==="router_agent"&&Number(pppoe.agent_router_id)!==Number(mapping.router_id))
+  return response({success:false,error:"Client Router Agent mapping does not match its MikroTik assignment. Save the correct router on this client or package."},409);
  const result=await requestConnection(env.DB,customerId,input.desired_state,session.staffId,input.expected_version);
  // The client switch's versioned queue is also consumed by legacy telemetry
  // routers. Router Agent routers need an explicit agent command as well.
  if(result.ok && mapping){
-  const agent=await env.DB.prepare("SELECT connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(mapping.router_id).first<{connection_mode:string}>();
-  if(agent?.connection_mode==="router_agent"){
+  if(agentRouter?.connection_mode==="router_agent"){
    try { await enqueueMikrotikAgentCommand(env.DB,mapping.router_id,customerId); }
    catch(error){
     console.error("PPPoE router command enqueue failed",{customerId,routerId:mapping.router_id,message:error instanceof Error?error.message:String(error)});
