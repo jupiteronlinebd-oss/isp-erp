@@ -84,6 +84,9 @@ jobs:
       - name: Verify Router Agent heartbeat schema compatibility
         run: node scripts/test-router-agent-schema-compat.mjs
 
+      - name: Verify customer monitoring freshness and stale PPPoE history
+        run: node scripts/test-customer-monitoring-freshness.mjs
+
       - name: Build application
         run: npm run build
 
