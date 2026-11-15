@@ -29,6 +29,19 @@ discovery=(ROOT/"app/lib/olt-router-discovery.server.ts").read_text(encoding="ut
 page=(ROOT/"app/routes/network-olt-router-discovery.tsx").read_text(encoding="utf-8")
 assert "/ip neighbor print as-value" in agent
 assert "olt_neighbors" in agent and "agent_version" in agent
+# A reinstallation onto an existing v1.17 script must upgrade the whole verified Agent,
+# not only substitute the staged key as in the previous buggy installer.
+assert agent.count("sourceBlock,") >= 2, "Both the new and existing script branches must receive v1.18 source"
+assert "if ([:len $scriptIds]=1) do={" in agent
+assert "source=$oldSource" in agent, "Previous source must remain recoverable on installer failure"
+assert "Router Agent updated to 1.18" in agent
+assert "Agent source verification failed; original script restored" in agent
+assert "installedSource" in agent and "olt_neighbors" in agent
+assert "Existing Router Agent script endpoint did not match" in agent
+assert "More than one Router Agent scheduler found" in agent
+assert "Existing Router Agent scheduler was left unchanged" in agent
+assert "Router Agent token updated in its own script" not in agent
+
 assert "recordRouterOltNeighbors(env.DB,identity.routerId,body.olt_neighbors)" in handler
 assert "Array.isArray(raw)" in discovery and "raw.length>128" in discovery
 assert "last_received_at" in discovery and "5*60*1000" in discovery
