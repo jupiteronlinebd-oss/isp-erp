@@ -205,6 +205,36 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
       db.prepare("INSERT OR IGNORE INTO customer_document_history(customer_id,document_kind,object_key,replaced_by_staff_id) VALUES(?,?,?,?)")
        .bind(id,item.kind,String(current[item.column]),editorSession?.staffId??null))
   ]);
+  // A saved PPPoE profile/package/username change must reach the actual RouterOS
+  // secret. Previously the edit only updated D1 and never queued Router Agent sync.
+  if (changes.mikrotik_profile || changes.package_id || changes.username ||
+      changes.protocol_type || encryptedSecret) {
+    const mapped = await db.prepare(`SELECT
+      COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS router_id,
+      c.protocol_type,r.connection_mode
+      FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+      LEFT JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
+      WHERE c.id=? AND c.archived_at IS NULL AND r.is_active=1`).bind(id).first<{
+        router_id:number|null;protocol_type:string|null;connection_mode:string|null
+      }>();
+    if (mapped?.connection_mode === "router_agent" &&
+        String(mapped.protocol_type || "").toLowerCase() === "pppoe" &&
+        Number.isSafeInteger(Number(mapped.router_id)) && Number(mapped.router_id)>0) {
+      try {
+        await db.prepare("INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status) VALUES(?,?,'sync',?,'pending')")
+          .bind(mapped.router_id,id,encryptedSecret?1:0).run();
+        if (encryptedSecret) {
+          await db.prepare("UPDATE mikrotik_agent_commands SET force_password=1 WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed')")
+            .bind(mapped.router_id,id).run();
+        }
+      } catch (error) {
+        console.error("Client saved but MikroTik profile sync enqueue failed", {
+          customerId:id, routerId:mapped.router_id, message:error instanceof Error?error.message:String(error)
+        });
+        return {error:"Client changes were saved, but PPPoE profile sync could not be queued. Check the Router Agent and retry."};
+      }
+    }
+  }
   // Never delete prior customer / KYC documents. Old objects stay privately in R2,
   // with an append-only record in customer_document_history for auditable recovery.
   return redirect(`/customers/${id}?tab=logs`);
