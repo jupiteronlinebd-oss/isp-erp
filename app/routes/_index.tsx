@@ -322,8 +322,9 @@ export default function DashboardPage() {
       .jbd-kpi:nth-child(2){background:linear-gradient(135deg,#079ed0,#087eae)}
       .jbd-kpi:nth-child(3){background:linear-gradient(135deg,#941b81,#74156d)}
       .jbd-kpi:nth-child(4){background:linear-gradient(135deg,#941b81,#74156d)}
-      .jbd-kpi:nth-child(5){background:linear-gradient(135deg,#079ed0,#087eae)}
-      .jbd-kpi:nth-child(6){background:linear-gradient(135deg,#941b81,#74156d)}
+      .jbd-kpi:nth-child(5){background:linear-gradient(135deg,#16a36a,#107344)}
+      .jbd-kpi:nth-child(6){background:linear-gradient(135deg,#e45b64,#b42335)}
+      .jbd-kpi:nth-child(7){background:linear-gradient(135deg,#718198,#465972)}
       .jbd-kpi-icon{width:45px;height:45px;flex:0 0 45px;display:grid;place-items:center;border-radius:13px;color:#fff;font-size:22px;font-weight:900;background:#ffffff24}
       .jbd-kpi-label{color:#fff!important}.jbd-kpi-value{color:#fff!important}.jbd-kpi-note{color:#e8f4ff!important}
       .jbd-kpi>span:last-child{display:flex;flex:1;min-width:0;flex-direction:column;align-items:flex-start;gap:2px}.jbd-kpi-label{display:block;width:100%;font-size:12px;font-weight:800;color:#53677f;line-height:1.35;white-space:normal}.jbd-kpi-value{display:block;width:100%;font-size:clamp(20px,2.4vw,27px);font-weight:950;line-height:1.2;margin-top:4px;color:#0c2445;white-space:nowrap}.jbd-kpi-note{display:block;width:100%;font-size:10px;color:#73859a;margin-top:2px;line-height:1.35}
