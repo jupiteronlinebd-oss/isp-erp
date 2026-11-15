@@ -12,7 +12,7 @@ import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
 import { linkedCustomerRouter, customerConnectionRead, requestConnection, pullConnectionCommands, acknowledgeConnectionCommand, validPositive, validState } from "../app/lib/customer-connection.server";
 import { handlePppoeAgentSetup, handlePppoeAgentWebhook } from "../app/lib/pppoe-agent.server";
-import { handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll } from "./lib/mikrotik-agent";
+import { handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll, handleMikrotikAgentAdmin } from "./lib/mikrotik-agent";
 
 
 function routerMasterKeyBytes(secret?: string): Uint8Array {
@@ -1067,6 +1067,8 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/network-ingest/ping-targets") return method === "GET" || method === "HEAD" ? "network.mikrotik.view" : "network.mikrotik.manage";
   if (path === "/api/network-ingest/routers" || path === "/api/network-ingest/credentials") return "network.mikrotik.manage";
   if (path === "/api/mikrotik/pppoe-agents") return method === "GET" || method === "HEAD" ? "network.mikrotik.view" : "network.mikrotik.manage";
+  if (path === "/api/mikrotik/agent/admin") return "network.mikrotik.manage";
+    if (path === "/api/mikrotik/agent/admin") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleMikrotikAgentAdmin(request,env,staffSession)); }
   if (path === "/api/mikrotik/sync-selected-clients") return "network.mikrotik.manage";
   if (path === "/api/mikrotik/ppp-profiles") return "network.mikrotik.view";
   if (path === "/modules/mikrotik" || path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces") return method === "GET" || method === "HEAD" ? "network.mikrotik.view" : "network.mikrotik.manage";
