@@ -39,4 +39,9 @@ assert all(statement not in discovery.upper() for statement in (
 ))
 assert "routerId" in discovery and "inSameScope" in discovery
 assert "network.olt.view" in page and "staff_branch_scopes" in page
+assert "customer_network_devices" in page and "cn.olt_name" in page
+assert "COUNT(DISTINCT c.id)" in page and "GROUP_CONCAT(DISTINCT l.source)" in page
+assert "agent_version" in page and "1.18" in page
+assert "noMapping" in page and "noIp" in page
+assert "ON CONFLICT" not in page and "UPDATE network_ingest_device_map" not in page
 print("OLT Router discovery isolated migration + trust boundary checks passed")
