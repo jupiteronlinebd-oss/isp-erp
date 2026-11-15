@@ -340,9 +340,11 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       .bind(queued.id, identity.routerId).run();
     if (Number(claim.meta?.changes || 0) !== 1) continue;
     const customer = await env.DB.prepare(`SELECT c.id,c.username,c.pppoe_secret_ciphertext,c.status,c.expire_date,c.mikrotik_profile,c.protocol_type,
-      COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS mikrotik_router_id,p.mikrotik_router_id AS package_router_id,p.mikrotik_profile_name,d.desired_enabled,d.manual_override
+      COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS mikrotik_router_id,p.mikrotik_router_id AS package_router_id,p.mikrotik_profile_name,d.desired_enabled,d.manual_override,
+      ctrl.desired_state AS control_desired_state,ctrl.version AS control_version,ctrl.requested_pppoe_username AS control_username
       FROM customers c LEFT JOIN packages p ON p.id=c.package_id
       LEFT JOIN customer_mikrotik_service_desired d ON d.customer_id=c.id
+      LEFT JOIN customer_connection_control ctrl ON ctrl.customer_id=c.id
       WHERE c.id=? AND c.archived_at IS NULL`).bind(queued.customer_id).first<any>();
     if (!customer || Number(customer.mikrotik_router_id) !== identity.routerId) {
       await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error='Customer no longer maps to this router.' WHERE id=?").bind(queued.id).run();
@@ -386,8 +388,18 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       }
     }
     const storedEnabled = customer.desired_enabled == null ? String(customer.status || "").toLowerCase() === "active" : Number(customer.desired_enabled) === 1;
-    const enabled = storedEnabled && (!isExpired(customer.expire_date) || Number(customer.manual_override) === 1);
-    commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: Number(queued.force_password) === 1 });
+    // The Client List's versioned ON/OFF switch is the explicit operator intent.
+    // It supersedes the legacy agent desired-state row and never changes billing.
+    // The username must still be identical to the original request to prevent
+    // a stale command from being applied to a renamed PPPoE account.
+    const controlVersion = Number(customer.control_version);
+    const controlValid = Number.isSafeInteger(controlVersion) && controlVersion > 0 &&
+      String(customer.control_username || "").trim() === username &&
+      ["on", "off"].includes(String(customer.control_desired_state || ""));
+    const enabled = controlValid
+      ? customer.control_desired_state === "on"
+      : storedEnabled && (!isExpired(customer.expire_date) || Number(customer.manual_override) === 1);
+    commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: Number(queued.force_password) === 1, control_version: controlValid ? controlVersion : null });
   }
   let accountingRows: { results?: any[] } = { results: [] };
   try {
@@ -662,6 +674,7 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
       .bind(pollLatencyMs, identity.routerId).run();
   }
   const statements: any[] = [];
+  const controlAcks: {customerId:number;version:number;observed:"on"|"off"}[] = [];
   let accepted = 0, failed = 0;
   for (const result of results) {
     const id = Number(result?.id);
@@ -672,7 +685,8 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
     const resultSuccess = result?.success === true || String(result?.success).toLowerCase() === "true";
     const resultEnabled = typeof result?.enabled === "boolean" ? result.enabled : String(result?.enabled).toLowerCase() === "true" ? true : String(result?.enabled).toLowerCase() === "false" ? false : null;
     const resultOnline = typeof result?.online === "boolean" ? result.online : String(result?.online).toLowerCase() === "true" ? true : String(result?.online).toLowerCase() === "false" ? false : null;
-    if (resultSuccess && resultEnabled !== null && resultOnline !== null) {
+    // An OFF acknowledgement is never successful while PPPoE is still active.
+    if (resultSuccess && resultEnabled !== null && resultOnline !== null && (resultEnabled || !resultOnline)) {
       const enabled = resultEnabled ? 1 : 0, status = resultOnline ? "online" : "offline";
       const username = String(result.username || "").trim().slice(0, 128), profile = String(result.profile || "").trim().slice(0, 128) || null;
       const profileSynced = result?.profile_synced === false || String(result?.profile_synced).toLowerCase() === "false" ? 0 : 1;
@@ -700,6 +714,24 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
         .bind(profileWarning, command.customer_id, enabled));
       statements.push(env.DB.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(?,'mikrotik-agent-sync',?)")
         .bind(command.customer_id, JSON.stringify({ router_id: identity.routerId, service_enabled: resultEnabled, profile_name: profile, profile_synced: Boolean(profileSynced), profile_warning: profileWarning, online: resultOnline, source: "router-agent", billing_changed: false })));
+      // ACK only the exact switch version and PPPoE username originally sent.
+      // Newer ON/OFF requests remain Pending, never falsely marked Synced.
+      const controlVersion = Number(result?.control_version);
+      if (Number.isSafeInteger(controlVersion) && controlVersion > 0 && username) {
+        const observed = resultEnabled ? "on" : "off";
+        statements.push(env.DB.prepare(`UPDATE customer_connection_control SET sync_state='synced',
+          last_attempt_at=datetime('now'),last_attempt_router_id=(
+            SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1 ORDER BY id LIMIT 1),
+          last_error=NULL,last_synced_at=datetime('now'),last_synced_state=desired_state,retry_count=0,next_retry_at=NULL
+          WHERE customer_id=? AND version=? AND requested_pppoe_username=? AND desired_state=?
+            AND sync_state IN ('pending','failed')
+            AND EXISTS (SELECT 1 FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+                        WHERE c.id=? AND c.archived_at IS NULL
+                        AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=?)`)
+          .bind(identity.routerId, command.customer_id, controlVersion, username, observed,
+                command.customer_id, identity.routerId));
+        controlAcks.push({customerId:Number(command.customer_id),version:controlVersion,observed});
+      }
       accepted++;
     } else {
       const error = String(result?.error || "RouterOS agent could not apply the requested PPPoE state.").slice(0, 240);
@@ -709,6 +741,15 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
     }
   }
   for (let i = 0; i < statements.length; i += 100) await env.DB.batch(statements.slice(i, i + 100));
+  // A switch may change while RouterOS is executing the prior request.
+  // After acknowledging, queue the latest version instead of leaving it stuck.
+  for (const control of controlAcks) {
+    const current = await env.DB.prepare("SELECT version,desired_state FROM customer_connection_control WHERE customer_id=?")
+      .bind(control.customerId).first<{version:number;desired_state:string}>();
+    if (current && (Number(current.version) !== control.version || current.desired_state !== control.observed)) {
+      await enqueueMikrotikAgentCommand(env.DB, identity.routerId, control.customerId);
+    }
+  }
   if (accepted && !failed) await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_error=NULL WHERE router_id=?").bind(identity.routerId).run();
   return Response.json({ success: true, accepted, failed }, { headers: { "Cache-Control": "no-store" } });
 }
