@@ -613,8 +613,8 @@ export async function handleMikrotikAgentAdmin(request: Request, env: any, sessi
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
   const form = await request.formData(), routerId = Number(form.get("router_id") || 0), action = String(form.get("action") || "");
   if (!Number.isSafeInteger(routerId) || routerId < 1 || action !== "rotate") return Response.json({ success: false, error: "Only staged Router Agent token rotation is supported here." }, { status: 400 });
-  const router = await env.DB.prepare("SELECT id,connection_mode,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(routerId).first<any>();
-  if (!router || router.connection_mode !== "router_agent") return Response.json({ success: false, error: "Router agent not found." }, { status: 404 });
+  const router = await env.DB.prepare("SELECT id,connection_mode,branch_id,pop_id,is_active FROM erp_mikrotik_routers WHERE id=?").bind(routerId).first<any>();
+  if (!router || router.connection_mode !== "router_agent" || Number(router.is_active) !== 1) return Response.json({ success: false, error: "Active Router Agent not found." }, { status: 404 });
   if (!await scopeAllowed(env.DB, session, router.branch_id == null ? null : Number(router.branch_id), router.pop_id == null ? null : Number(router.pop_id))) return Response.json({ success: false, error: "Router is outside your assigned Branch/POP scope." }, { status: 403 });
   const token = await issueMikrotikAgentToken(env.DB, routerId);
   return Response.json({ success: true, router_id: routerId, token, message: "New RouterOS agent token created. Copy it now; it will not be shown again." }, { headers: { "Cache-Control": "no-store" } });
