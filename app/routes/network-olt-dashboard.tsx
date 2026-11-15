@@ -31,7 +31,6 @@ const ageMinutes=(v:string|null|undefined)=>{
   const ms=Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(normalized)?normalized:normalized+"Z");
   return Number.isFinite(ms)?(Date.now()-ms)/60000:Infinity;
 };
-const responseHeaders={"Cache-Control":"private, no-store"};
 
 export async function loader({context,request}:LoaderFunctionArgs){
   const env=context.cloudflare.env as AuthEnv;
@@ -57,7 +56,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   if(!registered.length){
     return {olts:[] as OltRow[],pons:[] as PonRow[],customers:[] as CustomerRow[],
       totals:{total:0,online:0,down:0,los:0,unknown:0,liveOnline:null as number|null,liveTotal:null as number|null,pppoeOnline:null as number|null,pppoeChecked:0},
-      q,filter,canManage,canCustomerDetails,incidentPons:[] as PonRow[],hasMore:false,connectionNote:"No OLT registered in your permitted Branch / POP."};
+      q,filter,canManage,canCustomerDetails,incidentPons:[] as PonRow[],incidentCount:0,hasMore:false,connectionNote:"No OLT registered in your permitted Branch / POP."};
   }
   const ids=registered.map(d=>Number(d.id));
   const placeholders=ids.map(()=>"?").join(",");
@@ -67,7 +66,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
       "SUM(CASE WHEN lower(trim(coalesce(pc.ont_status,'')))='online' THEN 1 ELSE 0 END) AS recorded_online,"+
       "SUM(CASE WHEN lower(trim(coalesce(pc.ont_status,''))) IN ('offline','los','down','disconnected') THEN 1 ELSE 0 END) AS recorded_down,"+
       "SUM(CASE WHEN lower(trim(coalesce(pc.ont_status,'')))='los' THEN 1 ELSE 0 END) AS recorded_los,"+
-      "SUM(CASE WHEN lower(trim(coalesce(pc.ont_status,''))) NOT IN ('online','offline','los','down','disconnected') THEN 1 ELSE 0 END) AS unknown "+
+      "SUM(CASE WHEN pc.id IS NOT NULL AND lower(trim(coalesce(pc.ont_status,''))) NOT IN ('online','offline','los','down','disconnected') THEN 1 ELSE 0 END) AS unknown "+
       "FROM olt_pon_ports p LEFT JOIN pon_port_customers pc ON pc.pon_port_id=p.id WHERE p.device_id IN ("+placeholders+") GROUP BY p.device_id"
     ).bind(...ids).all<{device_id:number;total:number;recorded_online:number;recorded_down:number;recorded_los:number;unknown:number}>(),
     db.prepare(
@@ -160,8 +159,9 @@ export async function loader({context,request}:LoaderFunctionArgs){
     (hasConnectionState?"LEFT JOIN customer_connection_state ccs ON ccs.customer_id=pc.customer_id ":"")+
     "WHERE "+conditions.join(" AND ")+" ORDER BY CASE WHEN lower(trim(coalesce(pc.ont_status,''))) IN ('offline','los','down','disconnected') THEN 0 ELSE 1 END,p.device_id,p.pon_number,pc.id LIMIT 101";
   const rows=(await db.prepare(query).bind(...bindings).all<CustomerRow>()).results||[];
-  const incidentPons=pons.filter(p=>asNumber(p.recorded_down)>=3).sort((a,b)=>asNumber(b.recorded_down)-asNumber(a.recorded_down)).slice(0,5);
-  return {olts,pons,customers:rows.slice(0,100),totals,q,filter,canManage,canCustomerDetails,incidentPons,
+  const incidentAll=pons.filter(p=>asNumber(p.recorded_down)>=3).sort((a,b)=>asNumber(b.recorded_down)-asNumber(a.recorded_down));
+  const incidentPons=incidentAll.slice(0,5);
+  return {olts,pons,customers:rows.slice(0,100),totals,q,filter,canManage,canCustomerDetails,incidentPons,incidentCount:incidentAll.length,
     hasMore:rows.length>100,
     connectionNote:liveDevices.length?
       "Verified recent ONU connector samples are available for some OLTs. Other values are saved inventory / ONU records.":
@@ -185,7 +185,7 @@ const miniButton:React.CSSProperties={display:"inline-flex",alignItems:"center",
 const heading:React.CSSProperties={color:"#142e45",margin:"0 0 6px",fontSize:21};
 const subText:React.CSSProperties={color:"#66798a",fontSize:12,margin:0};
 export default function OltDashboard(){
-  const {olts,pons,customers,totals,q,filter,canManage,canCustomerDetails,incidentPons,hasMore,connectionNote}=useLoaderData<typeof loader>();
+  const {olts,pons,customers,totals,q,filter,canManage,canCustomerDetails,incidentPons,incidentCount,hasMore,connectionNote}=useLoaderData<typeof loader>();
   const revalidator=useRevalidator();
   const totalPons=pons.length;
   const filters=["down","all","online"] as const;
@@ -211,7 +211,7 @@ export default function OltDashboard(){
         {label:"TOTAL ONU",value:number(totals.total),foot:olts.length+" OLT · "+totalPons+" PON",bg:"#edf6ff",accent:"#2572ac"},
         {label:"ONLINE NOW (verified)",value:number(totals.liveOnline),foot:totals.liveTotal===null?"Live ONU connector unavailable":number(totals.liveTotal)+" ONU recently reported",bg:"#e8fbf3",accent:"#04845b"},
         {label:"OFFLINE / LOS (saved)",value:number(totals.down),foot:"LOS "+number(totals.los)+" · Other down "+number(totals.down-totals.los),bg:"#fff0f2",accent:"#bb3346"},
-        {label:"PON NEEDING ATTENTION",value:number(incidentPons.length),foot:"3+ recorded down ONU per PON",bg:"#fff9e8",accent:"#aa7b10"}
+        {label:"PON NEEDING ATTENTION",value:number(incidentCount),foot:"3+ recorded down ONU per PON",bg:"#fff9e8",accent:"#aa7b10"}
       ].map(item=><div key={item.label} style={{...card,background:item.bg,borderTop:"3px solid "+item.accent}}>
         <div style={{fontSize:12,fontWeight:800,color:"#253b4f"}}>{item.label}</div>
         <div style={{fontSize:32,fontWeight:800,color:item.accent,lineHeight:1.45}}>{item.value}</div>
