@@ -1,4 +1,5 @@
 import { decryptPppoeSecret } from "../../app/lib/pppoe-secret.server";
+import { recordRouterOltNeighbors } from "../../app/lib/olt-router-discovery.server";
 
 type AgentIdentity = {
   routerId: number;
@@ -160,6 +161,14 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       last_seen_at=datetime('now'),agent_version=? WHERE router_id=?`).bind(version, identity.routerId),
     env.DB.prepare("UPDATE erp_mikrotik_routers SET last_test_at=datetime('now'),last_test_status='connected',last_test_message='RouterOS outbound agent connected',updated_at=datetime('now') WHERE id=?").bind(identity.routerId),
   ]);
+
+  // Read-only RouterOS neighbor discovery. Optional to preserve legacy agent
+  // behavior: absence of a new migration or invalid neighbor inventory never
+  // prevents PPPoE reconciliation or command acknowledgements.
+  if(Array.isArray(body?.olt_neighbors)){
+    try{await recordRouterOltNeighbors(env.DB,identity.routerId,body.olt_neighbors);}
+    catch(error){console.warn("Optional OLT router discovery skipped",error instanceof Error?error.message:"Unavailable");}
+  }
 
   // A router-agent must report its active PPP table on each poll. Previously
   // statuses only changed when a client command was acknowledged, so clients

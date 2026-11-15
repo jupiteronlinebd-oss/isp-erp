@@ -104,6 +104,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       ]},
       {to:"/network/ip-management",label:"IP Management"},
       {to:"/network/olt-dashboard",label:"OLT Dashboard"},
+      {to:"/network/olt-router-discovery",label:"OLT Router Auto Discovery"},
       {to:"/modules/olts",label:"OLT Settings & Devices"},
       {to:"/modules/switches",label:"Switch Management"},
       {to:"/modules/mikrotik",label:"Mikrotik Server"}
@@ -282,7 +283,8 @@ export default function App() {
                 >
                   <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.filter(child=>{
-                      if(item.label==="Network"&&(child.to==="/network/olt-dashboard"||child.to==="/modules/olts"))return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage");
+                      if(item.label==="Network"&&(child.to==="/network/olt-dashboard"||child.to==="/network/olt-router-discovery"))return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view");
+                      if(item.label==="Network"&&child.to==="/modules/olts")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage");
                       if(item.label!=="HR & Payroll")return true;
                       const isAdmin=sessionRole==="admin"||sessionRole==="super_admin";
                       if(isAdmin)return true;
@@ -357,6 +359,8 @@ export default function App() {
                 <NavLink to="/network" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>◉ Network Monitoring</NavLink>}
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
                 <NavLink to="/network/olt-dashboard" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>◉ OLT Dashboard</NavLink>}
+              {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
+                <NavLink to="/network/olt-router-discovery" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>◎ OLT Router Auto Discovery</NavLink>}
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage"))&&
                 <NavLink to="/modules/olts" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>⚙ OLT Settings &amp; Devices</NavLink>}
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view")||sessionPermissions.includes("customers.list"))&&

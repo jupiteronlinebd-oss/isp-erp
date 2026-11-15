@@ -200,6 +200,7 @@ export default function OltDashboard(){
       </div>
       <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
         <button type="button" style={miniButton} onClick={()=>revalidator.revalidate()} disabled={revalidator.state!=="idle"}>{revalidator.state==="idle"?"↻ Refresh":"Refreshing…"}</button>
+        <Link style={{...miniButton,background:"#e8f7f2",color:"#0c6e60"}} to="/network/olt-router-discovery">Router-wise Auto Discovery</Link>
         <Link style={{...miniButton,background:"#0d3150",color:"#fff"}} to="/modules/olts">{canManage?"+ Add OLT / Settings":"OLT Devices"}</Link>
       </div>
     </header>
