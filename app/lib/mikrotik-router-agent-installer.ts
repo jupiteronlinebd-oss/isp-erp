@@ -227,6 +227,7 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string)
     '    :local scriptId [:pick $scriptIds 0];',
     '    :local oldSource [/system script get $scriptId source];',
     '    :if ([:typeof [:find $oldSource "/api/mikrotik/agent"]] = "nil") do={:error "Existing Router Agent script endpoint did not match; no changes made"};',
+    '    :if (([:typeof [:find $oldSource "agent_version"]]="nil") || ([:typeof [:find $oldSource "active_sessions"]]="nil") || ([:typeof [:find $oldSource "/poll"]]="nil")) do={:error "Existing Router Agent does not match the supported 1.17+ source; no changes made"};',
     '    :local marker ":local token ";',
     '    :local markerPos [:find $oldSource $marker];',
     '    :if ([:typeof $markerPos]="nil") do={:error "Existing Router Agent token declaration was not found; no changes made"};',
