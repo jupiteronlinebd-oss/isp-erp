@@ -49,15 +49,15 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
   try{return buildPppoeAgentTerminalInstaller(Number(selected),newKey,webhookName);}
   catch{return "";}
  },[newKey,keyRouter,selected,webhookName]);
- const perform=async(operation:"create"|"rotate"|"rename")=>{
+ const perform=async(operation:"create"|"rotate")=>{
   if(!agent||!canManage)return;
   if(operation==="rotate"&&!window.confirm("Rotate the PPPoE Agent key for "+agent.router_name+"? The old agent key stops working immediately. You must install the new one-time agent script on that router. The HTTPS telemetry key, existing telemetry sender and scheduler are unchanged."))return;
   setBusy(true);setError("");setNotice("");
   try{
    const j=await read(await fetch("/api/mikrotik/pppoe-agents",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({router_id:agent.router_id,webhook_name:webhookName.trim(),operation})}));
-   if(operation!=="rename"){setNewKey(String(j.token||""));setKeyRouter(agent.router_id);}
+   setNewKey(String(j.token||""));setKeyRouter(agent.router_id);
    await refresh();
-   setNotice(operation==="rename"?"Webhook Name updated.":operation==="rotate"?"Agent key rotated; the previous agent key no longer works. Install the new script after testing.":"Agent key created. Copy the one-time Terminal installer.");
+   setNotice(operation==="rotate"?"PPPoE Agent key rotated; its old key no longer works. Install the new one-time script after checking it.":"PPPoE Agent key created. Copy the one-time Terminal installer.");
   }catch(e){setError(e instanceof Error?e.message:"Agent action failed");}
   finally{setBusy(false);}
  };
@@ -144,12 +144,9 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
       <option value="">Select router</option>
       {(payload?.agents||[]).map(r=><option key={r.router_id} value={r.router_id}>{r.router_name}</option>)}
      </select></label>
-    <label style={{display:"grid",gap:5,fontSize:13,fontWeight:700}}>Webhook Name
-      <input style={input} value={webhookName} maxLength={60} onChange={e=>setWebhookName(e.target.value)} placeholder="JOS-ERP" disabled={!agent||!canManage}/>
-    </label>
+    <div style={{display:"grid",alignContent:"end",gap:5,fontSize:12,color:"#64748b"}}><span>Installer label: <code>{webhookName||"JOS-ERP"}</code></span><span>Label only appears in the generated script comment; it does not affect the key or connection.</span></div>
    </div>
    {agent&&canManage?<div style={{display:"flex",gap:9,flexWrap:"wrap"}}>
-      <button type="button" style={action} disabled={busy||!agent.configured||webhookName===agent.webhook_name} onClick={()=>void perform("rename")}>Save Webhook Name</button>
       <button type="button" style={{...action,background:"#1e415c",color:"#fff"}} disabled={busy||Boolean(agent.configured)} onClick={()=>void perform("create")}>Generate Agent Key</button>
       <button type="button" style={{...action,borderColor:"#d97706",color:"#92400e"}} disabled={busy||!agent.configured} onClick={()=>void perform("rotate")}>Rotate Agent Key</button>
    </div>:null}
