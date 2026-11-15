@@ -1,0 +1,166 @@
+import { Form, Link, redirect, useLoaderData, useRevalidator } from "react-router";
+import type { LoaderFunctionArgs } from "react-router";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+
+type Olt = { id: number; name: string; vendor: string | null; model: string | null; branch_name: string | null; pop_name: string | null; last_success_at: string | null };
+type Sample = {
+  device_id: number; sample_type: "onu" | "pon"; item_key: string; status: string | null;
+  rx_power_dbm: number | null; tx_power_dbm: number | null; source_timestamp: string; received_at: string;
+  pon_key: string | null; fresh: boolean;
+};
+type Relation = { device_id: number; router_id: number | null; router_name: string; origin: "observed" | "assigned" };
+const time = (value: string | null | undefined) => {
+  if (!value) return "—";
+  const normalized = value.replace(" ", "T");
+  const parsed = new Date(/(?:Z|[+-]\d{2}:\d{2})$/.test(normalized) ? normalized : normalized + "Z");
+  return Number.isFinite(parsed.getTime()) ? parsed.toLocaleString("en-GB", { timeZone: "Asia/Dhaka", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "—";
+};
+const isFresh = (s: string | null) => {
+  if (!s) return false;
+  const d = Date.parse(s.replace(" ", "T") + (/[zZ]|[+-]\d{2}:\d{2}$/.test(s) ? "" : "Z"));
+  return Number.isFinite(d) && Date.now() - d <= 5 * 60_000 && Date.now() - d >= -60_000;
+};
+const power = (v: number | null) => v === null || v === undefined ? "—" : Number(v).toFixed(2) + " dBm";
+const pane: React.CSSProperties = { padding: 16, background: "#fff", border: "1px solid #dae5ee", borderRadius: 12 };
+const cell: React.CSSProperties = { padding: "10px 9px", borderBottom: "1px solid #e5edf3" };
+
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session) throw redirect("/login");
+  const admin = session.role === "admin" || session.role === "super_admin";
+  if (!admin && !hasPermission(session, "network.olt.view")) throw new Response("OLT view permission required", { status: 403 });
+  const q = (new URL(request.url).searchParams.get("q") || "").trim().toLowerCase().slice(0, 80);
+  const found = await env.DB.prepare(
+    "SELECT d.id,d.name,COALESCE(d.vendor,d.brand) AS vendor,d.model,b.name AS branch_name,p.name AS pop_name,c.last_success_at " +
+    "FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id " +
+    "LEFT JOIN olt_connector_configs c ON c.device_id=d.id " +
+    "WHERE (d.device_type='olt' OR (d.device_type IS NULL AND lower(d.type)='olt')) " +
+    "AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id))) " +
+    "ORDER BY d.name LIMIT 500"
+  ).bind(admin ? 1 : 0, session.staffId).all<Olt>();
+  const olts = found.results || [];
+  if (!olts.length) return { olts, samples: [] as Sample[], relations: [] as Relation[], q };
+  const ids = olts.map(d => d.id);
+  const marks = ids.map(() => "?").join(",");
+  const [observations, assignments, latest] = await Promise.all([
+    env.DB.prepare(
+      "SELECT DISTINCT o.device_id,o.router_id,r.name AS router_name,'observed' AS origin " +
+      "FROM olt_router_observations o JOIN erp_mikrotik_routers r ON r.id=o.router_id AND r.is_active=1 " +
+      "WHERE o.device_id IN (" + marks + ") AND o.last_seen_at>=datetime('now','-15 minutes') " +
+      "AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))"
+    ).bind(...ids,admin ? 1 : 0,session.staffId).all<Relation>().catch(() => ({ results: [] as Relation[] })),
+    env.DB.prepare(
+      "SELECT m.device_id,ir.mikrotik_router_id AS router_id,ir.name AS router_name,'assigned' AS origin " +
+      "FROM network_ingest_device_map m JOIN network_ingest_routers ir ON ir.id=m.router_id " +
+      "LEFT JOIN erp_mikrotik_routers r ON r.id=ir.mikrotik_router_id WHERE m.device_id IN (" + marks + ") " +
+      "AND (?=1 OR (r.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))))"
+    ).bind(...ids,admin ? 1 : 0,session.staffId).all<Relation>().catch(() => ({ results: [] as Relation[] })),
+    env.DB.prepare(
+      "SELECT s.device_id,s.sample_type,s.item_key,s.status,s.rx_power_dbm,s.tx_power_dbm,s.source_timestamp,s.received_at,s.payload_json " +
+      "FROM olt_connector_samples s WHERE s.device_id IN (" + marks + ") AND s.sample_type IN ('onu','pon') " +
+      "AND s.id=(SELECT t.id FROM olt_connector_samples t WHERE t.device_id=s.device_id AND t.sample_type=s.sample_type " +
+      "AND t.item_key=s.item_key ORDER BY t.source_timestamp DESC,t.id DESC LIMIT 1) " +
+      "ORDER BY s.device_id,s.sample_type,s.item_key LIMIT 5000"
+    ).bind(...ids).all<Sample & {payload_json:string|null}>()
+  ]);
+  const samples: Sample[] = (latest.results || []).map(row => {
+    let pon_key: string | null = null;
+    try {
+      const data = JSON.parse(row.payload_json || "{}");
+      if (typeof data.pon_key === "string" && data.pon_key.length <= 96) pon_key = data.pon_key;
+    } catch { /* Old samples remain valid without PON context. */ }
+    return { device_id: row.device_id, sample_type: row.sample_type, item_key: row.item_key,
+      status: row.status, rx_power_dbm: row.rx_power_dbm, tx_power_dbm: row.tx_power_dbm,
+      source_timestamp: row.source_timestamp, received_at: row.received_at, pon_key,
+      fresh: isFresh(row.source_timestamp) && isFresh(row.received_at) };
+  });
+  return { olts, samples, relations: [...(assignments.results || []), ...(observations.results || [])], q };
+}
+
+export default function OltSnmpMonitoring() {
+  const { olts, samples, relations, q } = useLoaderData<typeof loader>();
+  const revalidator = useRevalidator();
+  const map = new Map(olts.map(o => [o.id, o]));
+  const routerFor = (deviceId: number) => {
+    const links = relations.filter(r => r.device_id === deviceId);
+    const assigned = links.filter(r => r.origin === "assigned");
+    const seen = links.filter(r => r.origin === "observed");
+    const unique = new Set(links.map(r => r.router_id || "unknown:" + r.router_name));
+    if (unique.size > 1) return { name: "Conflicting router evidence", origin: "Needs verification" };
+    if (assigned.length) return { name: assigned[0].router_name, origin: seen.length ? "Assigned + observed" : "Existing assignment" };
+    if (seen.length) return { name: seen[0].router_name, origin: "LLDP/MNDP observed" };
+    return { name: "Unmapped", origin: "No verified router evidence" };
+  };
+  const matches = (s: Sample) => !q ||
+    [map.get(s.device_id)?.name, s.item_key, s.pon_key, s.status, routerFor(s.device_id).name].some(x => String(x || "").toLowerCase().includes(q));
+  const pons = samples.filter(s => s.sample_type === "pon" && matches(s));
+  const onus = samples.filter(s => s.sample_type === "onu" && matches(s));
+  const live = onus.filter(s => s.fresh);
+  const stats = {
+    online: live.filter(s => s.status === "online").length,
+    offline: live.filter(s => s.status === "offline").length,
+    los: live.filter(s => s.status === "los").length,
+    ponUp: pons.filter(s => s.fresh && s.status === "up").length
+  };
+  return <main style={{ maxWidth: 1370, margin: "0 auto", display: "grid", gap: 15, color: "#16384f" }}>
+    <header style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+      <div><div style={{ color: "#087c74", fontSize: 11, letterSpacing: 1.5, fontWeight: 800 }}>ONLINE CLIENT MONITORING / OLT</div>
+        <h1 style={{ margin: "6px 0", fontSize: 25 }}>SNMP Read-only PON / ONU Monitoring</h1>
+        <p style={{ fontSize: 13, color: "#61768a", margin: 0 }}>Router-wise mapping, verified optical power, LOS and PON status. No OLT or router configuration changes.</p></div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 9, alignItems: "center" }}>
+        <button type="button" onClick={() => revalidator.revalidate()} disabled={revalidator.state !== "idle"} style={{ padding: "9px 14px", background: "#164565", color: "white", border: 0, borderRadius: 9, cursor: "pointer" }}>↻ Refresh</button>
+        <Link to="/network/olt-dashboard">OLT Dashboard</Link>
+        <Link to="/network/olt-router-discovery">Router Mapping</Link>
+        <Link to="/modules/olts">OLT Settings</Link>
+      </div>
+    </header>
+    <section style={{ ...pane, background: "#f0f7fc", fontSize: 12 }}>
+      Only authenticated collector measurements from the last 5 minutes are marked current. Old readings are shown as stale, never treated as live online/offline. Router discovery proves only the recorded neighbor observation; it does not auto-assign a physical uplink.
+    </section>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10 }}>
+      {([["Registered OLT",olts.length],["ONU Online (fresh)",stats.online],["ONU Offline (fresh)",stats.offline],["LOS (fresh)",stats.los],["PON Up (fresh)",stats.ponUp]] as const).map(([label,value]) =>
+        <div key={label} style={pane}><div style={{ fontSize: 12, color: "#627587" }}>{label}</div><div style={{ fontSize: 29, fontWeight: 800, marginTop: 7 }}>{value}</div></div>)}
+    </div>
+    <section style={pane}>
+      <h2 style={{ margin: "0 0 10px", fontSize: 18 }}>Router-wise OLT status</h2>
+      <div style={{ overflowX: "auto" }}><table style={{ width: "100%", minWidth: 680, borderCollapse: "collapse", fontSize: 12 }}>
+        <thead><tr style={{ background: "#e8f1f7", textAlign: "left" }}>{["OLT","Router","Mapping evidence","ONU samples (fresh)","Last collected"].map(x => <th key={x} style={cell}>{x}</th>)}</tr></thead>
+        <tbody>{olts.map(o => {
+          const router = routerFor(o.id);
+          const liveCount = samples.filter(s => s.device_id === o.id && s.sample_type === "onu" && s.fresh).length;
+          return <tr key={o.id}><td style={cell}><b>{o.name}</b><div style={{ color: "#667b8c" }}>{[o.vendor,o.model,o.branch_name,o.pop_name].filter(Boolean).join(" · ")}</div></td>
+            <td style={cell}>{router.name}</td><td style={cell}>{router.origin}</td><td style={cell}>{liveCount || "—"}</td><td style={cell}>{time(o.last_success_at)}{!isFresh(o.last_success_at) && <div style={{ color: "#9a5b16" }}>Stale / not connected</div>}</td></tr>;
+        })}</tbody></table></div>
+    </section>
+    <Form method="get" style={{ display: "flex", flexWrap: "wrap", gap: 9 }}>
+      <input name="q" defaultValue={q} placeholder="Search Router / OLT / PON / ONU / Status" maxLength={80} style={{ flex: "1 1 280px", padding: 10, border: "1px solid #d4e0e9", borderRadius: 8 }}/>
+      <button type="submit" style={{ padding: "9px 15px", background: "#164565", border: 0, color: "white", borderRadius: 8 }}>Search</button>
+    </Form>
+    <section style={pane}>
+      <h2 style={{ margin: "0 0 12px", fontSize: 18 }}>PON Status ({pons.length})</h2>
+      <div style={{ overflowX: "auto" }}><table style={{ width: "100%", minWidth: 720, borderCollapse: "collapse", fontSize: 12 }}>
+        <thead><tr style={{ background: "#e8f1f7", textAlign: "left" }}>{["OLT / Router","PON","SNMP Status","RX Power","TX Power","Source time"].map(x => <th key={x} style={cell}>{x}</th>)}</tr></thead>
+        <tbody>{pons.map(s => <tr key={s.device_id + ":" + s.item_key}>
+          <td style={cell}>{map.get(s.device_id)?.name}<div style={{ color: "#687b8b" }}>{routerFor(s.device_id).name}</div></td>
+          <td style={cell}><b>{s.item_key}</b></td>
+          <td style={cell}><b style={{ color: !s.fresh ? "#9a6015" : s.status === "up" ? "#08764c" : "#b52a3d" }}>{s.fresh ? (s.status || "unknown") : "Stale"}</b>{!s.fresh && <div>Last: {s.status || "unknown"}</div>}</td>
+          <td style={cell}>{power(s.rx_power_dbm)}</td><td style={cell}>{power(s.tx_power_dbm)}</td><td style={cell}>{time(s.source_timestamp)}</td>
+        </tr>)}
+        {!pons.length && <tr><td colSpan={6} style={cell}>No verified PON readings. A vendor-specific PON status OID is required.</td></tr>}</tbody></table></div>
+    </section>
+    <section style={pane}>
+      <h2 style={{ margin: "0 0 12px", fontSize: 18 }}>ONU Online / Offline, LOS &amp; Optical Power ({onus.length})</h2>
+      <div style={{ overflowX: "auto" }}><table style={{ width: "100%", minWidth: 860, borderCollapse: "collapse", fontSize: 12 }}>
+        <thead><tr style={{ background: "#e8f1f7", textAlign: "left" }}>{["OLT / Router","ONU key / serial","PON","ONU Status","RX Power","TX Power","Source time"].map(x => <th key={x} style={cell}>{x}</th>)}</tr></thead>
+        <tbody>{onus.map(s => <tr key={s.device_id + ":" + s.item_key}>
+          <td style={cell}>{map.get(s.device_id)?.name}<div style={{ color: "#687b8b" }}>{routerFor(s.device_id).name}</div></td>
+          <td style={cell}><b>{s.item_key}</b></td><td style={cell}>{s.pon_key || "—"}</td>
+          <td style={cell}><b style={{ color: !s.fresh ? "#a46a18" : s.status === "online" ? "#08764c" : ["los","offline"].includes(s.status || "") ? "#b72c3d" : "#52677a" }}>{s.fresh ? (s.status || "unknown") : "Stale"}</b>{!s.fresh && <div>Last: {s.status || "unknown"}</div>}</td>
+          <td style={cell}>{power(s.rx_power_dbm)}</td><td style={cell}>{power(s.tx_power_dbm)}</td><td style={cell}>{time(s.source_timestamp)}</td>
+        </tr>)}
+        {!onus.length && <tr><td colSpan={7} style={cell}>No verified ONU measurements yet. Register a trusted collector and map vendor/MIB OIDs; missing readings are not interpreted as offline.</td></tr>}</tbody></table></div>
+      {samples.length >= 5000 && <p style={{ color: "#a06517", fontSize: 12 }}>Showing a bounded set of recent item samples. Narrow your device inventory or use a dedicated paginated history view for larger installations.</p>}
+    </section>
+  </main>;
+}
