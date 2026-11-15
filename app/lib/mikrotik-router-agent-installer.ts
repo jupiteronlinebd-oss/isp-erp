@@ -30,7 +30,7 @@ function routerAgentSourceLines(token: string, api: string): string[] {
     '  }',
     '} do={ :log warning "Optional JOS ERP OLT neighbor read unavailable" }',
     ':local oltNeighborsJson [:serialize to=json value=$oltNeighbors options=json.no-string-conversion]',
-    ':local pollBody ("{\\"agent_version\\":\\"1.18\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . ",\\\"olt_neighbors\\\":" . $oltNeighborsJson . "}")',
+    ':local pollBody ("{\\"agent_version\\":\\"1.18\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . ",\\"olt_neighbors\\":" . $oltNeighborsJson . "}")',
     ':if ([:len $pollBody] > 60000) do={',
     '  :set pollBody ("{\\"agent_version\\":\\"1.18\\",\\"profiles\\":" . $profileJson . "}")',
     '  :if ([:len $pollBody] > 60000) do={ :set pollBody "{\\"agent_version\\":\\"1.18\\"}" }',
