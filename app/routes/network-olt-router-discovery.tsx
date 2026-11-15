@@ -8,7 +8,7 @@ type Observation={device_id:number|null;router_id:number;router_name:string;mana
  match_basis:string;last_seen_at:string;seen_count:number};
 type Router={id:number;name:string;connection_mode:string;last_seen_at:string|null;agent_version:string|null;last_discovery_at:string|null;last_neighbor_count:number|null};
 type Assigned={device_id:number;router_name:string;mikrotik_router_id:number|null};
-type Inferred={device_id:number;router_id:number;router_name:string;customer_count:number};
+type Inferred={device_id:number;router_id:number;router_name:string;customer_count:number;mapping_sources:string|null};
 const fresh=(value:string|null)=>value!==null&&Date.now()-Date.parse(value.replace(" ","T")+"Z")<=15*60*1000;
 const bd=(value:string|null)=>{
  if(!value)return "—";
@@ -47,13 +47,27 @@ export async function loader({context,request}:LoaderFunctionArgs){
    "FROM olt_router_observations o JOIN erp_mikrotik_routers r ON r.id=o.router_id WHERE o.device_id IS NULL AND "+
    "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=r.branch_id AND (s.pop_id IS NULL OR s.pop_id=r.pop_id))) "+
    "ORDER BY o.last_seen_at DESC LIMIT 100").bind(admin?1:0,session.staffId).all<Observation>().catch(()=>({results:[] as Observation[]})),
-  ids.length?db.prepare("SELECT p.device_id,r.id AS router_id,r.name AS router_name,COUNT(DISTINCT c.id) AS customer_count "+
-   "FROM pon_port_customers pc JOIN olt_pon_ports p ON p.id=pc.pon_port_id "+
-   "JOIN customers c ON c.id=pc.customer_id AND c.archived_at IS NULL "+
-   "LEFT JOIN packages pkg ON pkg.id=c.package_id JOIN erp_mikrotik_routers r "+
-   "ON r.id=COALESCE(c.mikrotik_router_id,pkg.mikrotik_router_id) AND r.is_active=1 "+
-   "WHERE p.device_id IN ("+placeholders+") AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=r.branch_id AND (s.pop_id IS NULL OR s.pop_id=r.pop_id))) "+
-   "GROUP BY p.device_id,r.id,r.name ORDER BY p.device_id,customer_count DESC").bind(...ids,admin?1:0,session.staffId).all<Inferred>().catch(()=>({results:[] as Inferred[]})):Promise.resolve({results:[] as Inferred[]})
+  ids.length?db.prepare(
+   "WITH links AS ("+
+   "SELECT p.device_id,pc.customer_id,'PON mapping' AS source FROM pon_port_customers pc JOIN olt_pon_ports p ON p.id=pc.pon_port_id "+
+   "WHERE pc.customer_id IS NOT NULL AND p.device_id IN ("+placeholders+") "+
+   "UNION ALL "+
+   "SELECT d.id AS device_id,cn.customer_id,'Device inventory' AS source FROM customer_network_devices cn "+
+   "JOIN network_devices d ON lower(trim(cn.olt_name))=lower(trim(d.name)) "+
+   "WHERE cn.status!='retired' AND cn.customer_id IS NOT NULL AND trim(coalesce(cn.olt_name,''))<>'' "+
+   "AND d.id IN ("+placeholders+") "+
+   "AND (SELECT COUNT(*) FROM network_devices other WHERE lower(trim(other.name))=lower(trim(d.name)) AND "+
+   "(other.device_type='olt' OR (other.device_type IS NULL AND lower(other.type)='olt')))=1 "+
+   ") "+
+   "SELECT l.device_id,r.id AS router_id,r.name AS router_name,COUNT(DISTINCT c.id) AS customer_count,"+
+   "GROUP_CONCAT(DISTINCT l.source) AS mapping_sources FROM links l "+
+   "JOIN customers c ON c.id=l.customer_id AND c.archived_at IS NULL "+
+   "LEFT JOIN packages pkg ON pkg.id=c.package_id "+
+   "LEFT JOIN customer_network_devices cnr ON cnr.customer_id=c.id AND cnr.router_id IS NOT NULL AND cnr.status!='retired' "+
+   "JOIN erp_mikrotik_routers r ON r.id=COALESCE(cnr.router_id,c.mikrotik_router_id,pkg.mikrotik_router_id) AND r.is_active=1 "+
+   "WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) "+
+   "GROUP BY l.device_id,r.id,r.name ORDER BY l.device_id,customer_count DESC"
+  ).bind(...ids,...ids,admin?1:0,session.staffId).all<Inferred>().catch(()=>({results:[] as Inferred[]})):Promise.resolve({results:[] as Inferred[]})
  ]);
  const observations=obsR.results||[],assigned=assignedR.results||[],candidates=candidatesR.results||[],inferred=inferredR.results||[];
  return {olts,routers,observations,assigned,candidates,inferred};
@@ -70,6 +84,12 @@ export default function OltRouterDiscovery(){
  const clientEvidence=new Map<number,Inferred[]>();
  for(const row of inferred)clientEvidence.set(row.device_id,[...(clientEvidence.get(row.device_id)||[]),row]);
  const detected=olts.filter(o=>(linked.get(o.id)||[]).some(x=>fresh(x.last_seen_at)));
+ const outdatedAgents=routers.filter(r=>{
+   const m=/^(\d+)\.(\d+)/.exec(r.agent_version||"");
+   return !m||Number(m[1])<1||(Number(m[1])===1&&Number(m[2])<18);
+ });
+ const noIp=olts.filter(o=>!o.management_host);
+ const noMapping=olts.filter(o=>!(clientEvidence.get(o.id)||[]).length && !mapped.has(o.id));
  return <main style={{maxWidth:1280,display:"grid",gap:14,color:"#18374e",margin:"0 auto"}}>
   <header style={{display:"flex",justifyContent:"space-between",flexWrap:"wrap",alignItems:"center",gap:12}}>
    <div><div style={{fontSize:11,fontWeight:800,letterSpacing:1.5,color:"#0a8079"}}>OLT MANAGER / ROUTER DISCOVERY</div>
@@ -86,6 +106,21 @@ export default function OltRouterDiscovery(){
    RouterOS Neighbor Discovery (LLDP/MNDP)-এর প্রমাণ দিয়ে OLT–Router relationship চিহ্নিত করা হয়। এটি একাধিক uplink বা L3 hop-এর সম্পূর্ণ physical topology প্রমাণ করে না।
    পুরোনো Router Agent-এ neighbor collection না থাকলে সেটি আগে আপডেট করতে হবে। শুধু Router-এর HTTP/HTTPS heartbeat দিয়ে OLT খুঁজে পাওয়া যায় না।
   </section>
+  {(outdatedAgents.length>0||noIp.length>0||noMapping.length>0)&&<section style={{...card,borderLeft:"4px solid #c5791c",background:"#fffaf1"}}>
+   <h2 style={{fontSize:17,margin:"0 0 7px"}}>Why are Router / OLT matches showing zero?</h2>
+   {outdatedAgents.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
+    <strong>{outdatedAgents.length} Router Agent(s) do not report neighbor discovery yet.</strong> Current versions: {outdatedAgents.map(r=>r.name+" ("+(r.agent_version||"unknown")+")").join(", ")}.
+    Existing RouterOS Agent must support version 1.18 neighbor reporting; deploying GitHub code alone does not upgrade private routers.
+   </p>}
+   {noMapping.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
+    <strong>{noMapping.length} OLT(s) have no mapped PPPoE customers or existing Router assignment.</strong>
+    Customer-to-OLT links must exist through PON mapping or a uniquely matched Customer Device Inventory OLT name before router inference is possible.
+   </p>}
+   {noIp.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
+    <strong>{noIp.length} OLT(s) have no Management Host set.</strong> Router neighbor matching needs an OLT management address to verify a registered device.
+   </p>}
+   <p style={{...small,margin:"6px 0 0"}}>LLDP/MNDP only lists advertised neighbors. OLTs behind a switch or L3 hop may not appear even with an updated Agent. No router settings are modified on this page.</p>
+  </section>}
   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(185px,1fr))",gap:10}}>
    {([["Registered OLT",olts.length],["Recent Router Matches",detected.length],["OLT with PPPoE client mapping",clientEvidence.size],["Unmatched Candidates",candidates.filter(x=>fresh(x.last_seen_at)).length],["Registered Routers",routers.length]] as const).map(([name,num])=>
     <div key={name} style={card}><div style={small}>{name}</div><strong style={{fontSize:29}}>{num}</strong></div>)}
@@ -117,7 +152,7 @@ export default function OltRouterDiscovery(){
        <td style={{padding:10}}>{rows.length?rows.map((x,i)=><div key={x.router_id+":"+i}><strong>{x.router_name}</strong></div>):"—"}{conflict&&<span style={{color:"#ad3b3b",fontSize:11,fontWeight:800}}>Multiple routers observed — verify uplink</span>}</td>
        <td style={{padding:10}}>{rows.length?rows.map((x,i)=><div key={i}>{x.local_interface||"—"} · {x.management_ip||"—"}</div>):"—"}</td>
        <td style={{padding:10}}><span style={tag(rows.length>0)}>{rows.length?"Observed in last 15m":"Not recently observed"}</span><div style={small}>{rows[0]?bd(rows[0].last_seen_at):"—"}</div></td>
-       <td style={{padding:10}}>{evidence.length?evidence.map(r=><div key={r.router_id}><strong>{r.router_name}</strong> <span style={small}>({r.customer_count} clients)</span></div>):"No customer mapping"}{evidence.length>1&&<span style={{fontSize:11,color:"#ad3b3b"}}>Multiple routers carry mapped clients</span>}</td>
+       <td style={{padding:10}}>{evidence.length?evidence.map(r=><div key={r.router_id}><strong>{r.router_name}</strong> <span style={small}>({r.customer_count} clients · {r.mapping_sources||"Customer records"})</span></div>):"No customer mapping"}{evidence.length>1&&<span style={{fontSize:11,color:"#ad3b3b"}}>Multiple routers carry mapped clients</span>}</td>
        <td style={{padding:10}}>{assignedRouter?.router_name||"Not manually mapped"}{assignedRouter&&rows.length&&!rows.some(x=>x.router_id===assignedRouter.mikrotik_router_id)&&<div style={{fontSize:11,color:"#ab3548"}}>Existing mapping differs from observation</div>}</td>
       </tr>
     })}
