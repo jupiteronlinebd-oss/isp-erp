@@ -68,9 +68,13 @@ function routerOsDurationToMilliseconds(value: unknown): number | null {
 }
 
 export async function enqueueMikrotikAgentCommand(db: any, routerId: number, customerId: number, forcePassword = false): Promise<void> {
+  // Avoid duplicate queue entries if staff requests the same state repeatedly
+  // while the prior command is pending or waiting for a RouterOS ACK.
   await db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status)
-    SELECT ?,?,'sync',?,'pending' WHERE EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE id=? AND connection_mode='router_agent' AND is_active=1)`)
-    .bind(routerId, customerId, forcePassword ? 1 : 0, routerId).run();
+    SELECT ?,?,'sync',?,'pending'
+    WHERE EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE id=? AND connection_mode='router_agent' AND is_active=1)
+      AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed'))`)
+    .bind(routerId, customerId, forcePassword ? 1 : 0, routerId, routerId, customerId).run();
   if (forcePassword) {
     await db.prepare("UPDATE mikrotik_agent_commands SET force_password=1 WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed')")
       .bind(routerId, customerId).run();
@@ -675,11 +679,12 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
   }
   const statements: any[] = [];
   const controlAcks: {customerId:number;version:number;observed:"on"|"off"}[] = [];
+  const acknowledgedClients: {customerId:number;profile:string|null;username:string;claimedAt:string|null}[] = [];
   let accepted = 0, failed = 0;
   for (const result of results) {
     const id = Number(result?.id);
     if (!Number.isSafeInteger(id) || id <= 0) continue;
-    const command = await env.DB.prepare("SELECT id,customer_id FROM mikrotik_agent_commands WHERE id=? AND router_id=? AND status='claimed'")
+    const command = await env.DB.prepare("SELECT id,customer_id,claimed_at FROM mikrotik_agent_commands WHERE id=? AND router_id=? AND status='claimed'")
       .bind(id, identity.routerId).first<any>();
     if (!command) continue;
     const resultSuccess = result?.success === true || String(result?.success).toLowerCase() === "true";
@@ -689,6 +694,7 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
     if (resultSuccess && resultEnabled !== null && resultOnline !== null && (resultEnabled || !resultOnline)) {
       const enabled = resultEnabled ? 1 : 0, status = resultOnline ? "online" : "offline";
       const username = String(result.username || "").trim().slice(0, 128), profile = String(result.profile || "").trim().slice(0, 128) || null;
+      acknowledgedClients.push({customerId:Number(command.customer_id),profile,username,claimedAt:command.claimed_at || null});
       const profileSynced = result?.profile_synced === false || String(result?.profile_synced).toLowerCase() === "false" ? 0 : 1;
       const profileWarning = String(result?.profile_warning || "").trim().slice(0, 240) || null;
       statements.push(env.DB.prepare("UPDATE mikrotik_agent_commands SET status='completed',completed_at=datetime('now'),last_error=? WHERE id=? AND status='claimed'").bind(profileWarning, id));
@@ -741,13 +747,28 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
     }
   }
   for (let i = 0; i < statements.length; i += 100) await env.DB.batch(statements.slice(i, i + 100));
-  // A switch may change while RouterOS is executing the prior request.
-  // After acknowledging, queue the latest version instead of leaving it stuck.
-  for (const control of controlAcks) {
-    const current = await env.DB.prepare("SELECT version,desired_state FROM customer_connection_control WHERE customer_id=?")
-      .bind(control.customerId).first<{version:number;desired_state:string}>();
-    if (current && (Number(current.version) !== control.version || current.desired_state !== control.observed)) {
-      await enqueueMikrotikAgentCommand(env.DB, identity.routerId, control.customerId);
+  // A newer switch, profile, password or PPPoE login edit may land while
+  // RouterOS applies the old command. Requeue after the old ACK is recorded.
+  // Reconciliation is idempotent and the helper deduplicates pending commands.
+  for (const applied of acknowledgedClients) {
+    const current = await env.DB.prepare(`SELECT c.username,c.updated_at,
+      COALESCE(NULLIF(trim(c.mikrotik_profile),''),p.mikrotik_profile_name) AS intended_profile
+      FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL`)
+      .bind(applied.customerId).first<{username:string;updated_at:string|null;intended_profile:string|null}>();
+    const control = controlAcks.find(item=>item.customerId===applied.customerId);
+    const controlState = control
+      ? await env.DB.prepare("SELECT version,desired_state FROM customer_connection_control WHERE customer_id=?")
+          .bind(control.customerId).first<{version:number;desired_state:string}>()
+      : null;
+    const newerControl = Boolean(control && controlState &&
+      (Number(controlState.version)!==control.version || controlState.desired_state!==control.observed));
+    const profileChanged = Boolean(current && String(current.intended_profile || "").trim() &&
+      String(current.intended_profile).trim() !== String(applied.profile || "").trim());
+    const loginChanged = Boolean(current && String(current.username || "").trim() !== applied.username);
+    const editAfterClaim = Boolean(current?.updated_at && applied.claimedAt &&
+      Date.parse(String(current.updated_at).replace(" ","T")+"Z") > Date.parse(String(applied.claimedAt).replace(" ","T")+"Z"));
+    if(newerControl || (current && (profileChanged || loginChanged || editAfterClaim))) {
+      await enqueueMikrotikAgentCommand(env.DB, identity.routerId, applied.customerId);
     }
   }
   if (accepted && !failed) await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_error=NULL WHERE router_id=?").bind(identity.routerId).run();
