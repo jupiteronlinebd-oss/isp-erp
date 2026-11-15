@@ -96,7 +96,7 @@ export async function getCustomersPaginated(
     if (/^\d{4}-\d{2}-\d{2}$/.test(value)) { conditions.push(`date(c.expire_date) ${operator} date(?)`); searchParams.push(value); }
   }
   if (["online", "offline", "unknown"].includes(filters.connectionStatus || "")) {
-    conditions.push("CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') THEN ccs.connection_status ELSE 'unknown' END = ?");
+    conditions.push("CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') AND datetime(ccs.last_checked_at)<=datetime('now','+1 minute') THEN ccs.connection_status ELSE 'unknown' END = ?");
     searchParams.push(filters.connectionStatus!);
   }
   const where = conditions.length ? "WHERE " + conditions.join(" AND ") : "";
@@ -136,7 +136,7 @@ export async function getCustomersPaginated(
       c.is_vip,c.created_at,c.updated_at,p.name AS package_name,p.speed_mbps,
       b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,
       COALESCE(inv.due,0) AS due,COALESCE(pay.received,0) AS received,pay.last_payment,
-      CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') THEN ccs.connection_status ELSE 'unknown' END AS connection_status,
+      CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') AND datetime(ccs.last_checked_at)<=datetime('now','+1 minute') THEN ccs.connection_status ELSE 'unknown' END AS connection_status,
       ccs.connection_status AS observed_connection_status,
       ccs.last_online_at,ccs.last_checked_at,ccs.offline_since,ccs.online_since
     ${joins}
