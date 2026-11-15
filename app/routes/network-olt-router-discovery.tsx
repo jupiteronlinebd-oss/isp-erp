@@ -8,6 +8,7 @@ type Observation={device_id:number|null;router_id:number;router_name:string;mana
  match_basis:string;last_seen_at:string;seen_count:number};
 type Router={id:number;name:string;connection_mode:string;last_seen_at:string|null;agent_version:string|null;last_discovery_at:string|null;last_neighbor_count:number|null};
 type Assigned={device_id:number;router_name:string;mikrotik_router_id:number|null};
+type Inferred={device_id:number;router_id:number;router_name:string;customer_count:number};
 const fresh=(value:string|null)=>value!==null&&Date.now()-Date.parse(value.replace(" ","T")+"Z")<=15*60*1000;
 const bd=(value:string|null)=>{
  if(!value)return "—";
@@ -36,7 +37,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const olts=oltsR.results||[],routers=routersR.results||[];
  const ids=olts.map(d=>d.id);
  const placeholders=ids.map(()=>"?").join(",");
- const [obsR,assignedR,candidatesR]=await Promise.all([
+ const [obsR,assignedR,candidatesR,inferredR]=await Promise.all([
   ids.length?db.prepare("SELECT o.device_id,o.router_id,r.name AS router_name,o.management_ip,o.advertised_identity,o.advertised_platform,o.mac_address,o.local_interface,o.match_basis,o.last_seen_at,o.seen_count "+
    "FROM olt_router_observations o JOIN erp_mikrotik_routers r ON r.id=o.router_id WHERE o.device_id IN ("+placeholders+") AND "+
    "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=r.branch_id AND (s.pop_id IS NULL OR s.pop_id=r.pop_id))) "+
@@ -45,20 +46,29 @@ export async function loader({context,request}:LoaderFunctionArgs){
   db.prepare("SELECT o.device_id,o.router_id,r.name AS router_name,o.management_ip,o.advertised_identity,o.advertised_platform,o.mac_address,o.local_interface,o.match_basis,o.last_seen_at,o.seen_count "+
    "FROM olt_router_observations o JOIN erp_mikrotik_routers r ON r.id=o.router_id WHERE o.device_id IS NULL AND "+
    "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=r.branch_id AND (s.pop_id IS NULL OR s.pop_id=r.pop_id))) "+
-   "ORDER BY o.last_seen_at DESC LIMIT 100").bind(admin?1:0,session.staffId).all<Observation>().catch(()=>({results:[] as Observation[]}))
+   "ORDER BY o.last_seen_at DESC LIMIT 100").bind(admin?1:0,session.staffId).all<Observation>().catch(()=>({results:[] as Observation[]})),
+  ids.length?db.prepare("SELECT p.device_id,r.id AS router_id,r.name AS router_name,COUNT(DISTINCT c.id) AS customer_count "+
+   "FROM pon_port_customers pc JOIN olt_pon_ports p ON p.id=pc.pon_port_id "+
+   "JOIN customers c ON c.id=pc.customer_id AND c.archived_at IS NULL "+
+   "LEFT JOIN packages pkg ON pkg.id=c.package_id JOIN erp_mikrotik_routers r "+
+   "ON r.id=COALESCE(c.mikrotik_router_id,pkg.mikrotik_router_id) AND r.is_active=1 "+
+   "WHERE p.device_id IN ("+placeholders+") AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=r.branch_id AND (s.pop_id IS NULL OR s.pop_id=r.pop_id))) "+
+   "GROUP BY p.device_id,r.id,r.name ORDER BY p.device_id,customer_count DESC").bind(...ids,admin?1:0,session.staffId).all<Inferred>().catch(()=>({results:[] as Inferred[]})):Promise.resolve({results:[] as Inferred[]})
  ]);
- const observations=obsR.results||[],assigned=assignedR.results||[],candidates=candidatesR.results||[];
- return {olts,routers,observations,assigned,candidates};
+ const observations=obsR.results||[],assigned=assignedR.results||[],candidates=candidatesR.results||[],inferred=inferredR.results||[];
+ return {olts,routers,observations,assigned,candidates,inferred};
 }
 const card:React.CSSProperties={padding:16,background:"#fff",border:"1px solid #dae4ed",borderRadius:12};
 const small:React.CSSProperties={fontSize:12,color:"#5e7386"};
 const tag=(good:boolean):React.CSSProperties=>({fontSize:11,fontWeight:700,padding:"4px 8px",borderRadius:7,background:good?"#dcfce7":"#eef2f7",color:good?"#166534":"#526478"});
 export default function OltRouterDiscovery(){
- const {olts,routers,observations,assigned,candidates}=useLoaderData<typeof loader>();
+ const {olts,routers,observations,assigned,candidates,inferred}=useLoaderData<typeof loader>();
  const revalidator=useRevalidator();
  const linked=new Map<number,Observation[]>();
  for(const o of observations)linked.set(o.device_id!,[...(linked.get(o.device_id!)||[]),o]);
  const mapped=new Map(assigned.map(x=>[x.device_id,x]));
+ const clientEvidence=new Map<number,Inferred[]>();
+ for(const row of inferred)clientEvidence.set(row.device_id,[...(clientEvidence.get(row.device_id)||[]),row]);
  const detected=olts.filter(o=>(linked.get(o.id)||[]).some(x=>fresh(x.last_seen_at)));
  return <main style={{maxWidth:1280,display:"grid",gap:14,color:"#18374e",margin:"0 auto"}}>
   <header style={{display:"flex",justifyContent:"space-between",flexWrap:"wrap",alignItems:"center",gap:12}}>
@@ -77,7 +87,7 @@ export default function OltRouterDiscovery(){
    পুরোনো Router Agent-এ neighbor collection না থাকলে সেটি আগে আপডেট করতে হবে। শুধু Router-এর HTTP/HTTPS heartbeat দিয়ে OLT খুঁজে পাওয়া যায় না।
   </section>
   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(185px,1fr))",gap:10}}>
-   {([["Registered OLT",olts.length],["Recent Router Matches",detected.length],["Unmatched Candidates",candidates.filter(x=>fresh(x.last_seen_at)).length],["Registered Routers",routers.length]] as const).map(([name,num])=>
+   {([["Registered OLT",olts.length],["Recent Router Matches",detected.length],["OLT with PPPoE client mapping",clientEvidence.size],["Unmatched Candidates",candidates.filter(x=>fresh(x.last_seen_at)).length],["Registered Routers",routers.length]] as const).map(([name,num])=>
     <div key={name} style={card}><div style={small}>{name}</div><strong style={{fontSize:29}}>{num}</strong></div>)}
   </div>
   <section style={card}>
@@ -93,23 +103,25 @@ export default function OltRouterDiscovery(){
   </section>
   <section style={card}>
    <h2 style={{margin:"0 0 8px",fontSize:18}}>OLT → Router Relationships</h2>
-   <p style={{...small,margin:"0 0 12px"}}>Recent matches use the registered OLT management IP and authenticated router neighbor observations. Existing assigned mappings remain untouched.</p>
+   <p style={{...small,margin:"0 0 12px"}}>Router evidence comes from authenticated neighbors; PPPoE customer mappings are a separate inference, not physical link proof. Existing assigned mappings remain untouched.</p>
    <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:730,fontSize:12,borderCollapse:"collapse"}}>
-    <thead><tr style={{background:"#24465f",color:"#fff",textAlign:"left"}}>{["OLT","Auto-detected Router","Router Interface / IP","Discovery","Assigned Router (existing)"].map(x=><th key={x} style={{padding:10}}>{x}</th>)}</tr></thead>
+    <thead><tr style={{background:"#24465f",color:"#fff",textAlign:"left"}}>{["OLT","Neighbor-observed Router","Router Interface / IP","Discovery","Client-derived Router (inferred)","Assigned Router (existing)"].map(x=><th key={x} style={{padding:10}}>{x}</th>)}</tr></thead>
     <tbody>{olts.map(o=>{
       const rows=(linked.get(o.id)||[]).filter(x=>fresh(x.last_seen_at));
       const uniqueRouterIds=new Set(rows.map(x=>x.router_id));
       const assignedRouter=mapped.get(o.id);
+      const evidence=clientEvidence.get(o.id)||[];
       const conflict=uniqueRouterIds.size>1;
       return <tr key={o.id} style={{borderBottom:"1px solid #e3ebf2"}}>
        <td style={{padding:10}}><strong>{o.name}</strong><div style={small}>{[o.vendor,o.model,o.branch_name,o.pop_name].filter(Boolean).join(" · ")}</div></td>
        <td style={{padding:10}}>{rows.length?rows.map((x,i)=><div key={x.router_id+":"+i}><strong>{x.router_name}</strong></div>):"—"}{conflict&&<span style={{color:"#ad3b3b",fontSize:11,fontWeight:800}}>Multiple routers observed — verify uplink</span>}</td>
        <td style={{padding:10}}>{rows.length?rows.map((x,i)=><div key={i}>{x.local_interface||"—"} · {x.management_ip||"—"}</div>):"—"}</td>
        <td style={{padding:10}}><span style={tag(rows.length>0)}>{rows.length?"Observed in last 15m":"Not recently observed"}</span><div style={small}>{rows[0]?bd(rows[0].last_seen_at):"—"}</div></td>
+       <td style={{padding:10}}>{evidence.length?evidence.map(r=><div key={r.router_id}><strong>{r.router_name}</strong> <span style={small}>({r.customer_count} clients)</span></div>):"No customer mapping"}{evidence.length>1&&<span style={{fontSize:11,color:"#ad3b3b"}}>Multiple routers carry mapped clients</span>}</td>
        <td style={{padding:10}}>{assignedRouter?.router_name||"Not manually mapped"}{assignedRouter&&rows.length&&!rows.some(x=>x.router_id===assignedRouter.mikrotik_router_id)&&<div style={{fontSize:11,color:"#ab3548"}}>Existing mapping differs from observation</div>}</td>
       </tr>
     })}
-    {!olts.length&&<tr><td colSpan={5} style={{padding:16,color:"#728092"}}>No registered OLT in your Branch/POP scope. Unmatched candidates appear below when neighbors report them.</td></tr>}
+    {!olts.length&&<tr><td colSpan={6} style={{padding:16,color:"#728092"}}>No registered OLT in your Branch/POP scope. Unmatched candidates appear below when neighbors report them.</td></tr>}
     </tbody>
    </table></div>
   </section>
