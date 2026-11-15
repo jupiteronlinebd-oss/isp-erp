@@ -78,6 +78,9 @@ jobs:
       - name: Verify router-scoped OLT discovery and isolated D1 migration
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-olt-router-discovery.py'
 
+      - name: Verify additive four-vendor OLT metadata profile seed
+        run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-olt-four-vendor-profiles.py'
+
       - name: Build application
         run: npm run build
 
@@ -89,6 +92,15 @@ jobs:
       - name: Apply isolated OLT discovery D1 tables
         if: github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[olt-discovery-only]')
         run: npx wrangler d1 execute isp-erp-db --remote --file=./migrations/0124_olt_router_discovery.sql
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: "4cef4754dcb4078128b3ce8bc10269a8"
+
+      # Only four add-only, discovery-only vendor metadata rows; never run unrelated
+      # migrations or touch SNMP OIDs, network devices, or router mappings.
+      - name: Apply isolated OLT vendor discovery profiles
+        if: github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[olt-vendor-profiles-only]')
+        run: npx wrangler d1 execute isp-erp-db --remote --file=./migrations/0125_olt_four_vendor_discovery_profiles.sql
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: "4cef4754dcb4078128b3ce8bc10269a8"
