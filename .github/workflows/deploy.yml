@@ -78,6 +78,9 @@ jobs:
       - name: Verify router-scoped OLT discovery and isolated D1 migration
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-olt-router-discovery.py'
 
+      - name: Verify additive four-vendor OLT metadata profile seed
+        run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-olt-four-vendor-profiles.py'
+
       - name: Build application
         run: npm run build
 
