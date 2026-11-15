@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { Form, Link, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getCustomersPaginated } from "../lib/db";
+import { getCustomerPresenceCounts } from "../lib/customer-presence-summary";
 import { getStaffSession, hasPermission } from "../lib/auth.server";
 import { getSmsConfig } from "../lib/sms";
 
@@ -89,10 +90,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     // Keep the directory usable when accounting telemetry is unavailable.
   }
   const data = customerRows.map((row: any) => ({ ...row, live_traffic: liveTrafficByCustomer.get(Number(row.id)) || null }));
-  const [activeCount, dueCount, newCount] = await Promise.all([
+  const [activeCount, dueCount, newCount, presence] = await Promise.all([
     db.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND status = 'active'").first<any>(),
     db.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND COALESCE(balance, 0) > 0").first<any>(),
-    db.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND date(created_at) >= date('now', 'start of month')").first<any>()
+    db.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND date(created_at) >= date('now', 'start of month')").first<any>(),
+    getCustomerPresenceCounts(db)
   ]);
   const session = await getStaffSession(env, request);
   const canNotify = Boolean(session && hasPermission(session,"billing.create_invoice"));
@@ -128,7 +130,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       servers: serverRows.results || [], protocols: protocolRows.results || [], profiles: profileRows.results || [],
       clientTypes: clientTypeRows.results || [], connectionTypes: connectionRows.results || [], billingStatuses: billingRows.results || [],
     },
-    stats: { active: Number(activeCount?.n || 0), due: Number(dueCount?.n || 0), newThisMonth: Number(newCount?.n || 0) },
+    stats: { active: Number(activeCount?.n || 0), due: Number(dueCount?.n || 0), newThisMonth: Number(newCount?.n || 0), presence },
     canBulk: Boolean(session && hasPermission(session,"customers.update")),
     canSync: Boolean(session && hasPermission(session,"network.mikrotik.manage")),
     canNotify,
@@ -550,11 +552,15 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
         </Link>
       </div>
 
-      <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginBottom:14}}>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,155px),1fr))",gap:8,marginBottom:8}}>
         <div style={{background:"#e8f8fc",color:"#075b78",padding:12,borderRadius:10,border:"1px solid #ccecf5"}}><small>{t("Running Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.active.toLocaleString("en-BD")}</div></div>
+        <Link to="/customers?connection_status=online" style={{textDecoration:"none",background:"#e7f9ef",color:"#166534",padding:12,borderRadius:10,border:"1px solid #bcebd0"}}><small>{t("Online Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.online.toLocaleString("en-BD"):"—"}</div><small>● Verified within 5 min</small></Link>
+        <Link to="/customers?connection_status=offline" style={{textDecoration:"none",background:"#fff0f0",color:"#b4232c",padding:12,borderRadius:10,border:"1px solid #f4d1d5"}}><small>{t("Offline Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.offline.toLocaleString("en-BD"):"—"}</div><small>● Verified within 5 min</small></Link>
+        <Link to="/customers?connection_status=unknown" style={{textDecoration:"none",background:"#f3f4f8",color:"#555f75",padding:12,borderRadius:10,border:"1px solid #d9deeb"}}><small>{t("Unknown / Stale Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.unknown.toLocaleString("en-BD"):"—"}</div><small>Unverified or stale</small></Link>
         <div style={{background:"#f5edf5",color:"#74156d",padding:12,borderRadius:10,border:"1px solid #ead8e8"}}><small>{t("Clients With Due")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.due.toLocaleString("en-BD")}</div></div>
         <div style={{background:"#f0f8fb",color:"#087eae",padding:12,borderRadius:10,border:"1px solid #d7edf5"}}><small>{t("New This Month")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.newThisMonth.toLocaleString("en-BD")}</div></div>
       </div>
+      <p style={{fontSize:11,color:"#64748b",margin:"0 0 14px"}}>Online / Offline counts use fresh verified PPPoE state from the last 5 minutes. Missing or stale observations are counted separately, never assumed Offline.</p>
       <div className="customer-card">
         <Form method="get" action="/customers" style={{display:"grid",gap:12}}>
           <div className="customer-search">

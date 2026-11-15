@@ -1,0 +1,63 @@
+// Run: node scripts/test-client-presence-cards.mjs
+// Ensure Dashboard and Customer List cards use verified PPPoE state, never
+// treat requested Internet ON/OFF or a stale Router Agent as client liveness.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+
+const helper = readFileSync(new URL("../app/lib/customer-presence-summary.ts", import.meta.url), "utf8");
+const tick = String.fromCharCode(96);
+const marker = "const row = await db.prepare(" + tick;
+const start = helper.indexOf(marker);
+assert.ok(start >= 0, "central shared live presence aggregate must exist");
+const close = helper.indexOf(tick + ").first", start + marker.length);
+assert.ok(close > start, "aggregate SQL must close");
+const sql = helper.slice(start + marker.length, close);
+assert.match(sql, /customer_connection_state cs/);
+assert.match(sql, /datetime\(cs\.last_checked_at\)>=datetime\('now','-5 minutes'\)/);
+assert.match(sql, /datetime\(cs\.last_checked_at\)<=datetime\('now','\+1 minute'\)/);
+assert.match(sql, /c\.archived_at IS NULL/);
+assert.match(helper, /unknown: total - online - offline/);
+assert.match(helper, /available: false/);
+
+const db = new DatabaseSync(":memory:");
+db.exec("CREATE TABLE customers(id INTEGER PRIMARY KEY, archived_at TEXT)");
+db.exec("CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY, connection_status TEXT, last_checked_at TEXT)");
+const customer = db.prepare("INSERT INTO customers(id,archived_at) VALUES (?,?)");
+const state = db.prepare("INSERT INTO customer_connection_state(customer_id,connection_status,last_checked_at) VALUES(?,?,datetime('now',?))");
+for (let id = 1; id <= 9; id++) customer.run(id, id === 5 ? "2026-11-14" : null);
+state.run(1, "online", "-25 seconds");
+state.run(2, "offline", "-45 seconds");
+state.run(3, "offline", "-11 minutes");
+state.run(5, "online", "-20 seconds"); // archived; never count
+state.run(6, "online", "+10 minutes"); // clock skew; never count
+state.run(7, "unknown", "-30 seconds");
+state.run(8, "online", "-12 minutes");
+state.run(9, "online", "-4 minutes");
+const counts = db.prepare(sql).get();
+assert.equal(counts.total, 8);
+assert.equal(counts.online, 2);
+assert.equal(counts.offline, 1);
+assert.equal(counts.total - counts.online - counts.offline, 5);
+db.close();
+
+const dashboard = readFileSync(new URL("../app/routes/_index.tsx", import.meta.url), "utf8");
+const directory = readFileSync(new URL("../app/routes/customers._index.tsx", import.meta.url), "utf8");
+const customerQueries = readFileSync(new URL("../app/lib/db.ts", import.meta.url), "utf8");
+for (const page of [dashboard, directory]) {
+  assert.match(page, /getCustomerPresenceCounts\(db\)/);
+  for (const label of ["Online Clients", "Offline Clients", "Unknown / Stale Clients"]) {
+    assert.ok(page.includes(label), "missing client presence card: " + label);
+  }
+  for (const filter of ["online", "offline", "unknown"]) {
+    assert.ok(page.includes("connection_status=" + filter), "missing clickable filter " + filter);
+  }
+}
+assert.match(dashboard, /presence:readCustomers\?presence:/, "dashboard must not leak unauthorized customer totals");
+assert.match(dashboard, /showCustomers \? \[cards\[2\],cards\[3\],cards\[4\]\] : \[\]/);
+assert.match(directory, /stats\.presence\.available\?stats\.presence\.online/);
+assert.match(directory, /stats\.presence\.available\?stats\.presence\.offline/);
+assert.match(directory, /stats\.presence\.available\?stats\.presence\.unknown/);
+const matched = customerQueries.match(/datetime\(ccs\.last_checked_at\)<=datetime\('now','\+1 minute'\)/g) || [];
+assert.equal(matched.length, 2, "Client List filters and status must match card freshness");
+console.log("PASS client Online / Offline / Unknown cards: fresh observations only, archive exclusion, RBAC, filters");

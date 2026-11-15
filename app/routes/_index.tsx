@@ -6,12 +6,13 @@ import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import MyMobileAttendance from "../components/StaffAttendancePunch";
 import { getDashboardStats, getTickets } from "../lib/db";
+import { getCustomerPresenceCounts } from "../lib/customer-presence-summary";
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const db = env.DB;
   const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
-  const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, billingCounts, statuses, network, operations] = await Promise.all([
+  const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, billingCounts, statuses, network, operations, presence] = await Promise.all([
     getDashboardStats(db),
     getTickets(db).catch(() => []),
     db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS bill,COALESCE(SUM(MAX(0,i.amount-COALESCE(p.received,0))),0) AS due
@@ -68,7 +69,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       db.prepare(`SELECT COALESCE(sz.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' WHERE lower(t.status) IN ('open','pending','in_progress') GROUP BY sz.name ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[]),
       db.prepare(`SELECT COALESCE(s.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN staff s ON s.id=t.assigned_to WHERE lower(t.status) IN ('resolved','closed') GROUP BY s.name ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[]),
       db.prepare(`SELECT subject AS name,COUNT(*) AS total FROM tickets WHERE created_at >= date('now','start of month') GROUP BY subject ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[])
-    ])
+    ]),
+    getCustomerPresenceCounts(db)
   ]);
   const permissions=session?.permissions||[];
   const isAdmin=permissions.includes("*");
@@ -100,6 +102,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     finance:readBilling?finance||{collected:0,due:0,billed:0}:{collected:0,due:0,billed:0},
     billingCounts:readBilling?billingCounts||{billingClients:0,paidClients:0,partialClients:0}:{billingClients:0,paidClients:0,partialClients:0},
     statuses:readCustomers?statuses:[],
+    presence:readCustomers?presence:{total:0,online:0,offline:0,unknown:0,available:false},
     network:readNetwork?network||{}:{},
     operations:scopedOperations,
     cardPermissions:permissions,
@@ -119,7 +122,7 @@ const dashboardBn: Record<string,string> = {
 "Last saved ERP status · Add live polling for health":"ERP-তে সংরক্ষিত সর্বশেষ অবস্থা · লাইভ স্বাস্থ্য পর্যবেক্ষণ চালু করুন",
 "Last saved ERP status · Live telemetry when connected":"ERP-তে সংরক্ষিত সর্বশেষ অবস্থা · সংযোগ হলে লাইভ টেলিমেট্রি",
 "Only configured ISP devices and received router telemetry are shown here. No public website response checks are presented as ISP network ping. Live OLT/ONU monitoring requires supported device polling.":"এখানে শুধু কনফিগার করা ISP ডিভাইস ও রাউটার থেকে পাওয়া টেলিমেট্রি দেখানো হয়। পাবলিক ওয়েবসাইটের রেসপন্স টাইমকে ISP নেটওয়ার্ক পিং হিসেবে দেখানো হয় না। লাইভ OLT/ONU মনিটরিংয়ের জন্য সমর্থিত ডিভাইস পোলিং দরকার।",
-"Total Client":"মোট ক্লায়েন্ট","Running Clients":"সক্রিয় ক্লায়েন্ট","Inactive Clients":"নিষ্ক্রিয় ক্লায়েন্ট","Waiver Clients":"ওয়েভার ক্লায়েন্ট",
+"Total Client":"মোট ক্লায়েন্ট","Running Clients":"সক্রিয় ক্লায়েন্ট","Online Clients":"অনলাইন ক্লায়েন্ট","Offline Clients":"অফলাইন ক্লায়েন্ট","Unknown / Stale Clients":"অযাচাইকৃত / পুরোনো তথ্যের ক্লায়েন্ট","Inactive Clients":"নিষ্ক্রিয় ক্লায়েন্ট","Waiver Clients":"ওয়েভার ক্লায়েন্ট",
 "New Client":"নতুন ক্লায়েন্ট","Renewed Clients":"নবায়ন করা ক্লায়েন্ট","Deactivated Clients":"বন্ধ করা ক্লায়েন্ট","Left Clients":"সেবা ত্যাগকারী ক্লায়েন্ট",
 "Billing Clients":"বিলিং ক্লায়েন্ট","Paid Clients":"পেমেন্ট সম্পন্ন ক্লায়েন্ট","Partially Paid":"আংশিক পেমেন্ট","Unpaid Clients":"বকেয়া ক্লায়েন্ট",
 "Online Devices":"অনলাইন ডিভাইস","Blocked Clients":"ব্লক করা ক্লায়েন্ট","Bill Date Expire":"বিলের মেয়াদ শেষ",
@@ -192,11 +195,14 @@ export default function DashboardPage() {
   }, []);
   useEffect(() => { const sync=()=>{const saved=window.localStorage.getItem("jupiter-ui-language"); if(saved==="bn"||saved==="en") setLang(saved);}; sync(); window.addEventListener("jupiter-language-change",sync); return ()=>window.removeEventListener("jupiter-language-change",sync); }, []);
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
-  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions}=useLoaderData<typeof loader>();
+  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions,presence}=useLoaderData<typeof loader>();
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
   const cards=[
     ["Total Client",stats.customers,"All registered clients","blue","♙","/customers"],
     ["Running Clients",stats.activeCustomers,"Active subscriptions","teal","✓","/customers?status=active"],
+    ["Online Clients",presence.available?presence.online:"—","Verified PPPoE · last 5 minutes","teal","●","/customers?connection_status=online"],
+    ["Offline Clients",presence.available?presence.offline:"—","Verified PPPoE · last 5 minutes","purple","●","/customers?connection_status=offline"],
+    ["Unknown / Stale Clients",presence.available?presence.unknown:"—","No recent PPPoE verification","dark","?","/customers?connection_status=unknown"],
     ["Inactive Clients",customerStatusCount("inactive"),"Clients marked inactive","purple","⊗","/customers?status=inactive"],
     ["Waiver Clients",customerStatusCount("waiver"),"Waiver status clients","dark","⊘","/customers"],
     ["New Client",Number(monthly.find((m:any)=>String(m.month)===new Date().toISOString().slice(0,7))?.total||0),"Recently registered this month","blue","+","/customers/new"],
@@ -222,7 +228,7 @@ export default function DashboardPage() {
   // permission for the underlying module. Write-only permissions do not expose data.
   const canViewModule=(...modules:string[])=>isSuperUser||((cardPermissions as string[]).some(key=>modules.some(module=>key===module+".view"||key===module+".read"||key===module+".list"||key.startsWith(module+".")&&/\.(view|read|list|dashboard)$/.test(key))));
   const dashboardKey=(label:unknown)=>"dashboard.cards."+String(label).toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"")+".view";
-  const cardModule:Record<string,string[]>={ "Total Client":["customers"],"Running Clients":["customers"],"Inactive Clients":["customers"],"Waiver Clients":["customers"],"New Client":["customers"],"Renewed Clients":["billing"],"Deactivated Clients":["customers"],"Left Clients":["customers"],"Billing Clients":["billing"],"Paid Clients":["billing"],"Partially Paid":["billing"],"Unpaid Clients":["billing"],"Online Devices":["network"],"Blocked Clients":["customers"],"Bill Date Expire":["billing"],"Unpaid Extension":["billing"],"Total POP":["pop"],"Total POP Clients":["pop"],"Enabled POP Clients":["pop"],"Disabled POP Clients":["pop"]};
+  const cardModule:Record<string,string[]>={ "Total Client":["customers"],"Running Clients":["customers"],"Online Clients":["customers"],"Offline Clients":["customers"],"Unknown / Stale Clients":["customers"],"Inactive Clients":["customers"],"Waiver Clients":["customers"],"New Client":["customers"],"Renewed Clients":["billing"],"Deactivated Clients":["customers"],"Left Clients":["customers"],"Billing Clients":["billing"],"Paid Clients":["billing"],"Partially Paid":["billing"],"Unpaid Clients":["billing"],"Online Devices":["network"],"Blocked Clients":["customers"],"Bill Date Expire":["billing"],"Unpaid Extension":["billing"],"Total POP":["pop"],"Total POP Clients":["pop"],"Enabled POP Clients":["pop"],"Disabled POP Clients":["pop"]};
   const visibleCards=isSuperUser?cards:cards.filter(([label])=>allowedCards.has(dashboardKey(label))&&canViewModule(...(cardModule[String(label)]||[])));
   const showNetwork=canViewModule("network");
   const showSupport=canViewModule("support","tickets");
@@ -253,10 +259,11 @@ export default function DashboardPage() {
   const visibleFinanceCards=financeCards.filter(([, , , , module])=>canViewModule(module));
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString(lang==="bn"?"bn-BD":"en",{month:"short"});};
-  // Four customer summary cards follow the approved dashboard reference.
-  // Billing-sensitive values remain permission-scoped by the loader above.
-  const primaryCards = [cards[0], cards[1], cards[2],
-    ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "purple", "৳", "/billing/list?payment_status=due"]
+  // Preserve the four original summary cards and add truthful PPPoE presence.
+  // Online/Offline require verified fresh customer observations; stale is NOT offline.
+  const primaryCards = [cards[0], cards[1], cards[5],
+    ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "purple", "৳", "/billing/list?payment_status=due"],
+    ...(showCustomers ? [cards[2],cards[3],cards[4]] : [])
   ];
   const financePreview = visibleFinanceCards.slice(0, 8);
   // Router inventory and HTTPS telemetry are different registration systems.
@@ -315,8 +322,9 @@ export default function DashboardPage() {
       .jbd-kpi:nth-child(2){background:linear-gradient(135deg,#079ed0,#087eae)}
       .jbd-kpi:nth-child(3){background:linear-gradient(135deg,#941b81,#74156d)}
       .jbd-kpi:nth-child(4){background:linear-gradient(135deg,#941b81,#74156d)}
-      .jbd-kpi:nth-child(5){background:linear-gradient(135deg,#079ed0,#087eae)}
-      .jbd-kpi:nth-child(6){background:linear-gradient(135deg,#941b81,#74156d)}
+      .jbd-kpi:nth-child(5){background:linear-gradient(135deg,#16a36a,#107344)}
+      .jbd-kpi:nth-child(6){background:linear-gradient(135deg,#e45b64,#b42335)}
+      .jbd-kpi:nth-child(7){background:linear-gradient(135deg,#718198,#465972)}
       .jbd-kpi-icon{width:45px;height:45px;flex:0 0 45px;display:grid;place-items:center;border-radius:13px;color:#fff;font-size:22px;font-weight:900;background:#ffffff24}
       .jbd-kpi-label{color:#fff!important}.jbd-kpi-value{color:#fff!important}.jbd-kpi-note{color:#e8f4ff!important}
       .jbd-kpi>span:last-child{display:flex;flex:1;min-width:0;flex-direction:column;align-items:flex-start;gap:2px}.jbd-kpi-label{display:block;width:100%;font-size:12px;font-weight:800;color:#53677f;line-height:1.35;white-space:normal}.jbd-kpi-value{display:block;width:100%;font-size:clamp(20px,2.4vw,27px);font-weight:950;line-height:1.2;margin-top:4px;color:#0c2445;white-space:nowrap}.jbd-kpi-note{display:block;width:100%;font-size:10px;color:#73859a;margin-top:2px;line-height:1.35}

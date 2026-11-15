@@ -93,6 +93,9 @@ jobs:
       - name: Verify safe Router Agent snapshot and Monitoring source diagnostics
         run: node scripts/test-monitoring-source-diagnostics.mjs
 
+      - name: Verify Client Online Offline and Unknown Stale cards
+        run: node scripts/test-client-presence-cards.mjs
+
       - name: Build application
         run: npm run build
 
