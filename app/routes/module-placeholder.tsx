@@ -440,7 +440,16 @@ function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes,
  const remove=async(id:number)=>{if(!window.confirm("Remove this inventory record?"))return;const f=new FormData();f.set("op","delete");f.set("id",String(id));setPending(true);try{const r=await fetch("/api/network/devices",{method:"POST",body:f,credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Delete failed");await reload();}catch(x){setMessage(x instanceof Error?x.message:"Delete failed");}finally{setPending(false);}};
  return <main style={{maxWidth:1100,display:"grid",gap:16}}>
  <header><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / Network</div><h1 style={{fontSize:25,color:"#18364d",margin:"6px 0"}}>{deviceType==="switch"?"Switch Management":"OLT Management"}</h1><p style={{color:"#64748b",fontSize:13}}>Register physical devices and assign each device to its Branch and POP. Live monitoring is kept separate until a vendor connector is configured.</p></header>
- <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>{editing?"Edit "+(deviceType==="switch"?"Switch":"OLT"):deviceType==="switch"?"Add Switch":"Add OLT"}</h2>
+ {deviceType==="olt"&&<section style={{background:"#f2f8fc",border:"1px solid #cde5f2",borderRadius:12,padding:14}}>
+   <strong style={{display:"block",fontSize:15,color:"#18364d",marginBottom:10}}>OLT Settings &amp; Monitoring</strong>
+   <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+    <a href="/network/olt-dashboard" style={{padding:"9px 12px",borderRadius:8,background:"#153f5b",color:"#fff",fontSize:13,fontWeight:700}}>OLT Dashboard</a>
+    <a href="/network" style={{padding:"9px 12px",borderRadius:8,background:"#fff",border:"1px solid #cbd5e1",color:"#153f5b",fontSize:13,fontWeight:700}}>PON / ONU Topology</a>
+    <a href="/network/traffic-graphs" style={{padding:"9px 12px",borderRadius:8,background:"#fff",border:"1px solid #cbd5e1",color:"#153f5b",fontSize:13,fontWeight:700}}>OLT Traffic Graphs</a>
+   </div>
+   <p style={{fontSize:12,color:"#596e81",margin:"11px 0 0"}}>OLT registration, device details and Branch / POP assignment are managed below. Vendor-specific live ONU polling must be verified before enabling it; saving a device does not start polling.</p>
+  </section>}
+  <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>{editing?"Edit "+(deviceType==="switch"?"Switch":"OLT"):deviceType==="switch"?"Add Switch":"Add OLT"}</h2>
  {manageTypes.length>0&&<form key={editing?.id??"new"} onSubmit={save} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:10}}>
  <input type="hidden" name="op" value="save"/><input type="hidden" name="id" value={editing?.id??""}/>
  <input type="hidden" name="device_type" value={deviceType}/>
