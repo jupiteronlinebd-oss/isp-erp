@@ -47,7 +47,15 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  customer.connection_status="unknown";
  customer.connection_checked_at=null;
  try {
-  const state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>();
+  let state:any;
+  try {
+   state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>();
+  } catch (error) {
+   const message=String(error instanceof Error?error.message:error).toLowerCase();
+   if(!(/no such column|has no column named/.test(message)&&message.includes("online_since")))throw error;
+   // A legacy D1 can still provide verified live status without a duration.
+   state=await db.prepare("SELECT connection_status,NULL AS online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>();
+  }
   if(state){
    customer.connection_status=freshCustomerObservation(state.last_checked_at)&&["online","offline"].includes(String(state.connection_status||"").toLowerCase())?String(state.connection_status).toLowerCase():"unknown";
    customer.connection_checked_at=state.last_checked_at||null;
@@ -238,6 +246,7 @@ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,device
  {active==="usage"&&<>{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
  {active==="monitoring"&&<>  <div className="cp-premium-head"><div><h2>Network Monitoring</h2><p>Verified current PPPoE state and historical sessions, usage, devices and location</p></div><button type="button" onClick={()=>revalidator.revalidate()} disabled={revalidator.state!=="idle"} style={{padding:"9px 12px",border:"1px solid #d4ddf5",borderRadius:8,background:"#fff",color:"#193c70",fontWeight:700,cursor:"pointer"}}>{revalidator.state==="idle"?"Refresh Monitoring":"Refreshing…"}</button></div>
   {section("Monitoring Summary",info([["PPPoE Username",c.username],["Current PPPoE Status",c.connection_status==="online"?"Online (recent Router Agent observation)":c.connection_status==="offline"?"Offline (recent Router Agent observation)":"Unknown — no fresh verified session observation"],["Last Verified Check",date(c.connection_checked_at)],["Package",c.package_name],["Speed (Mbps)",c.speed_mbps],["Latest Recorded Session",sessions.length?date(sessions[0].session_start):"No session data"],["Latest Usage Date",usage.length?usage[0].date:"No usage data"],["Device Records (may be historical)",devices.length],["Latitude",c.latitude],["Longitude",c.longitude]]))}
+  {(c.connection_status==="online"||c.connection_status==="offline")&&<div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",padding:"10px 12px",marginBottom:14,border:"1px solid #dce6ef",borderRadius:8,background:"#f8fbff"}}><strong style={{fontSize:12}}>Verified {c.connection_status==="online"?"Online":"Offline"} Duration</strong><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/><small style={{color:"#64748b"}}>{(c.connection_status==="online"?c.online_since:c.offline_since)?"Router Agent observation — duration begins at first verified transition":"Awaiting the first verified transition timestamp"}</small></div>}
   <p className="cp-muted">Internet ON / Synced is the requested service configuration, not proof of a live PPPoE connection. Current online/offline status needs a Router Agent observation within the last 5 minutes. Older usage, session and device records are historical; no live speed or session uptime is inferred from them.</p>
   {section("Data Usage — Last 30 Records",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows} empty="No usage telemetry recorded for this customer."/>)}
   {section("Session History — Last 30 Sessions",<Table headers={["Start","End","Duration","Download","Upload","IP","Status"]} rows={sessionRows} empty="No MikroTik/RADIUS session history available."/>)}

@@ -227,25 +227,71 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       const key = String(row.username || "").trim().toLowerCase();
       usernameCounts.set(key, (usernameCounts.get(key) || 0) + 1);
     }
-    const statements: any[] = [];
+    // Keep the verified online transition separate from the poll timestamp.
+    // Preserve the first observed online time while the same PPPoE session
+    // remains online; reset only on an offline->online transition, a missing
+    // session start, an observation gap, or a verified session-ID change.
+    const connectionStateSql = `INSERT INTO customer_connection_state(
+        customer_id,connection_status,status_source,offline_since,last_online_at,last_checked_at,last_session_id,updated_at,online_since)
+      VALUES(?,?,'mikrotik',CASE WHEN ?='offline' THEN datetime('now') ELSE NULL END,
+        CASE WHEN ?='online' THEN datetime('now') ELSE NULL END,datetime('now'),?,datetime('now'),
+        CASE WHEN ?='online' THEN datetime('now') ELSE NULL END)
+      ON CONFLICT(customer_id) DO UPDATE SET connection_status=excluded.connection_status,status_source='mikrotik',
+        offline_since=CASE WHEN excluded.connection_status='online' THEN NULL
+          WHEN excluded.connection_status='offline' AND customer_connection_state.connection_status='offline'
+            AND customer_connection_state.offline_since IS NOT NULL THEN customer_connection_state.offline_since
+          WHEN excluded.connection_status='offline' THEN datetime('now') ELSE customer_connection_state.offline_since END,
+        last_online_at=CASE WHEN excluded.connection_status='online' THEN datetime('now') ELSE customer_connection_state.last_online_at END,
+        last_checked_at=datetime('now'),last_session_id=excluded.last_session_id,updated_at=datetime('now'),
+        online_since=CASE
+          WHEN excluded.connection_status!='online' THEN NULL
+          WHEN customer_connection_state.connection_status!='online'
+            OR customer_connection_state.online_since IS NULL
+            OR customer_connection_state.last_checked_at IS NULL
+            OR customer_connection_state.last_checked_at<datetime('now','-5 minutes')
+            OR (excluded.last_session_id IS NOT NULL AND customer_connection_state.last_session_id IS NOT NULL
+              AND excluded.last_session_id!=customer_connection_state.last_session_id) THEN datetime('now')
+          ELSE customer_connection_state.online_since END`;
+    // Older D1 installations lack the additive online_since migration. Never
+    // drop the authenticated client-status poll because of this optional field.
+    const legacyConnectionStateSql = `INSERT INTO customer_connection_state(
+        customer_id,connection_status,status_source,offline_since,last_online_at,last_checked_at,last_session_id,updated_at)
+      VALUES(?,?,'mikrotik',CASE WHEN ?='offline' THEN datetime('now') ELSE NULL END,
+        CASE WHEN ?='online' THEN datetime('now') ELSE NULL END,datetime('now'),?,datetime('now'))
+      ON CONFLICT(customer_id) DO UPDATE SET connection_status=excluded.connection_status,status_source='mikrotik',
+        offline_since=CASE WHEN excluded.connection_status='online' THEN NULL
+          WHEN excluded.connection_status='offline' AND customer_connection_state.connection_status='offline'
+            AND customer_connection_state.offline_since IS NOT NULL THEN customer_connection_state.offline_since
+          WHEN excluded.connection_status='offline' THEN datetime('now') ELSE customer_connection_state.offline_since END,
+        last_online_at=CASE WHEN excluded.connection_status='online' THEN datetime('now') ELSE customer_connection_state.last_online_at END,
+        last_checked_at=datetime('now'),last_session_id=excluded.last_session_id,updated_at=datetime('now')`;
+    const observations: { customerId: number; status: string; sessionId: string | null }[] = [];
     for (const row of mapped.results || []) {
       const username = String(row.username || "").trim(), key = username.toLowerCase();
       const status = usernameCounts.get(key) === 1 ? (active.has(key) ? "online" : "offline") : "unknown";
       const sessionId = status === "online" ? active.get(key) || null : null;
-      statements.push(env.DB.prepare(`INSERT INTO customer_connection_state(
-        customer_id,connection_status,status_source,offline_since,last_online_at,last_checked_at,last_session_id,updated_at)
-        VALUES(?,?,'mikrotik',CASE WHEN ?='offline' THEN datetime('now') ELSE NULL END,
-          CASE WHEN ?='online' THEN datetime('now') ELSE NULL END,datetime('now'),?,datetime('now'))
-        ON CONFLICT(customer_id) DO UPDATE SET connection_status=excluded.connection_status,status_source='mikrotik',
-          offline_since=CASE WHEN excluded.connection_status='online' THEN NULL
-            WHEN excluded.connection_status='offline' AND customer_connection_state.connection_status='offline'
-              AND customer_connection_state.offline_since IS NOT NULL THEN customer_connection_state.offline_since
-            WHEN excluded.connection_status='offline' THEN datetime('now') ELSE customer_connection_state.offline_since END,
-          last_online_at=CASE WHEN excluded.connection_status='online' THEN datetime('now') ELSE customer_connection_state.last_online_at END,
-          last_checked_at=datetime('now'),last_session_id=excluded.last_session_id,updated_at=datetime('now')`)
-        .bind(Number(row.id), status, status, status, sessionId));
+      observations.push({ customerId: Number(row.id), status, sessionId });
     }
-    for (let i = 0; i < statements.length; i += 100) await env.DB.batch(statements.slice(i, i + 100));
+    let hasOnlineSince = true;
+    for (let i = 0; i < observations.length; i += 100) {
+      const batch = observations.slice(i, i + 100);
+      const statements = (modern: boolean) => batch.map(row =>
+        env.DB.prepare(modern ? connectionStateSql : legacyConnectionStateSql)
+          .bind(row.customerId, row.status, row.status, row.status, row.sessionId,
+            ...(modern ? [row.status] : [])));
+      if (!hasOnlineSince) {
+        await env.DB.batch(statements(false));
+        continue;
+      }
+      try {
+        await env.DB.batch(statements(true));
+      } catch (error) {
+        if (!missingOptionalAgentSchema(error, "online_since")) throw error;
+        hasOnlineSince = false;
+        await env.DB.batch(statements(false));
+        console.warn("Optional client online_since unavailable; preserving verified client status without a timer", { routerId: identity.routerId });
+      }
+    }
   }
 
   // Missing profile lists mean this poll was compacted to stay below RouterOS

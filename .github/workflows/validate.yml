@@ -64,6 +64,9 @@ jobs:
       - name: Verify customer monitoring freshness and stale PPPoE history
         run: node scripts/test-customer-monitoring-freshness.mjs
 
+      - name: Verify PPPoE online duration transitions and legacy schema
+        run: node scripts/test-pppoe-agent-online-duration.mjs
+
       - name: Build application
         run: npm run build
 
