@@ -113,17 +113,40 @@ const routerAgentUnauthorizedHeaders = {
   "WWW-Authenticate": 'Bearer realm="Jupiter ERP Router Agent"',
 };
 
+// Older production D1 instances can be missing optional columns from migrations
+// 0135/0136. A missing optional feature must never take down all legacy agent
+// heartbeats; do not suppress unrelated D1 failures or accept invalid tokens.
+function missingOptionalAgentSchema(error: unknown, field: string): boolean {
+  const message = String(error instanceof Error ? error.message : error).toLowerCase();
+  return /no such (?:column|table)|has no column named/.test(message) && message.includes(field.toLowerCase());
+}
+
 export async function authenticateMikrotikAgentRequest(request: Request, env: any): Promise<AgentIdentity | null> {
   const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+(josmt_[0-9a-f]{64})$/i);
   if (!match) return null;
   const hash = await hashMikrotikToken(match[1]);
-  const row = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,
-    r.connection_mode AS connectionMode,t.is_active AS tokenIsActive,t.profiles_synced_at AS profilesSyncedAt,
-    t.token_hash AS currentTokenHash,t.pending_token_hash AS pendingTokenHash
-    FROM mikrotik_router_agent_tokens t JOIN erp_mikrotik_routers r ON r.id=t.router_id WHERE t.token_hash=?`)
-    .bind(hash).first<any>();
+  let stagedTokenAvailable = true;
+  let row: any;
+  try {
+    row = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,
+      r.connection_mode AS connectionMode,t.is_active AS tokenIsActive,t.profiles_synced_at AS profilesSyncedAt,
+      t.token_hash AS currentTokenHash,t.pending_token_hash AS pendingTokenHash
+      FROM mikrotik_router_agent_tokens t JOIN erp_mikrotik_routers r ON r.id=t.router_id WHERE t.token_hash=?`)
+      .bind(hash).first<any>();
+  } catch (error) {
+    if (!missingOptionalAgentSchema(error, "pending_token_hash")) throw error;
+    stagedTokenAvailable = false;
+    // Only a matching active legacy token is accepted. Pending/staged keys are
+    // never accepted until the corresponding schema migration is installed.
+    row = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,
+      r.connection_mode AS connectionMode,t.is_active AS tokenIsActive,t.profiles_synced_at AS profilesSyncedAt,
+      t.token_hash AS currentTokenHash,NULL AS pendingTokenHash
+      FROM mikrotik_router_agent_tokens t JOIN erp_mikrotik_routers r ON r.id=t.router_id WHERE t.token_hash=?`)
+      .bind(hash).first<any>();
+  }
   const pending = row ? String(row.pendingTokenHash || "") === hash : false;
   if (!row || (String(row.currentTokenHash) !== hash && !pending) || Number(row.isActive) !== 1 || Number(row.tokenIsActive) !== 1 || row.connectionMode !== "router_agent") {
+    if (!stagedTokenAvailable) return null;
     const pendingRow = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,
       r.connection_mode AS connectionMode,t.is_active AS tokenIsActive,t.profiles_synced_at AS profilesSyncedAt,
       t.token_hash AS currentTokenHash,t.pending_token_hash AS pendingTokenHash
@@ -306,11 +329,19 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     const enabled = storedEnabled && (!isExpired(customer.expire_date) || Number(customer.manual_override) === 1);
     commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: Number(queued.force_password) === 1 });
   }
-  const accountingRows = await env.DB.prepare(`SELECT r.id AS network_router_id,s.accounting_enabled,s.session_enabled,s.usage_enabled,
-      COALESCE(s.sampling_interval_seconds,60) AS sampling_interval_seconds,t.accounting_last_requested_at
-    FROM network_ingest_routers r JOIN btrc_accounting_router_settings s ON s.router_id=r.id
-    JOIN mikrotik_router_agent_tokens t ON t.router_id=r.mikrotik_router_id
-    WHERE r.mikrotik_router_id=? AND r.is_active=1 ORDER BY r.id`).bind(identity.routerId).all<any>();
+  let accountingRows: { results?: any[] } = { results: [] };
+  try {
+    accountingRows = await env.DB.prepare(`SELECT r.id AS network_router_id,s.accounting_enabled,s.session_enabled,s.usage_enabled,
+        COALESCE(s.sampling_interval_seconds,60) AS sampling_interval_seconds,t.accounting_last_requested_at
+      FROM network_ingest_routers r JOIN btrc_accounting_router_settings s ON s.router_id=r.id
+      JOIN mikrotik_router_agent_tokens t ON t.router_id=r.mikrotik_router_id
+      WHERE r.mikrotik_router_id=? AND r.is_active=1 ORDER BY r.id`).bind(identity.routerId).all<any>();
+  } catch (error) {
+    if (!["btrc_accounting_router_settings", "accounting_last_requested_at", "sampling_interval_seconds"]
+      .some(field => missingOptionalAgentSchema(error, field))) throw error;
+    // Fail closed for accounting only. PPPoE poll and heartbeat stay available.
+    console.warn("Optional Router Agent accounting unavailable: D1 migration required", { routerId: identity.routerId });
+  }
   const accountingRow = accountingRows.results?.length === 1 ? accountingRows.results[0] : null;
   const accountingEnabled = Boolean(accountingRow && Number(accountingRow.accounting_enabled) === 1 &&
     (Number(accountingRow.session_enabled) === 1 || Number(accountingRow.usage_enabled) === 1));
@@ -325,11 +356,22 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   const telemetryRouters = await env.DB.prepare(`SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1 ORDER BY id`)
     .bind(identity.routerId).all<any>();
   const telemetryRouter = telemetryRouters.results?.length === 1 ? telemetryRouters.results[0] : null;
-  const pingState = telemetryRouter ? await env.DB.prepare("SELECT ping_last_requested_at FROM mikrotik_router_agent_tokens WHERE router_id=?")
-    .bind(identity.routerId).first<any>() : null;
+  let pingState: any = null;
+  let pingPacingAvailable = Boolean(telemetryRouter);
+  if (telemetryRouter) {
+    try {
+      pingState = await env.DB.prepare("SELECT ping_last_requested_at FROM mikrotik_router_agent_tokens WHERE router_id=?")
+        .bind(identity.routerId).first<any>();
+    } catch (error) {
+      if (!missingOptionalAgentSchema(error, "ping_last_requested_at")) throw error;
+      // Avoid unpaced pings until migration 0136 is installed.
+      pingPacingAvailable = false;
+      console.warn("Optional Router Agent ping pacing unavailable: D1 migration required", { routerId: identity.routerId });
+    }
+  }
   const lastPingRaw = String(pingState?.ping_last_requested_at || "");
   const lastPingMs = lastPingRaw ? Date.parse(lastPingRaw.replace(" ", "T") + "Z") : 0;
-  const pingDue = Boolean(telemetryRouter && (!Number.isFinite(lastPingMs) || !lastPingMs || Date.now() - lastPingMs >= 30_000));
+  const pingDue = Boolean(pingPacingAvailable && (!Number.isFinite(lastPingMs) || !lastPingMs || Date.now() - lastPingMs >= 30_000));
   if (pingDue) await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET ping_last_requested_at=datetime('now') WHERE router_id=?")
     .bind(identity.routerId).run();
   const builtinPingTargets = [
@@ -340,8 +382,17 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     { target_key: "imo", name: "IMO", address: "imo.im" },
     { target_key: "cloudflare", name: "Cloudflare", address: "cloudflare.com" },
   ];
-  const customPingTargets = telemetryRouter ? await env.DB.prepare(`SELECT target_key,name,address FROM network_ping_targets
-    WHERE is_enabled=1 ORDER BY id ASC LIMIT 12`).all<any>() : { results: [] };
+  let customPingTargets: { results?: any[] } = { results: [] };
+  if (telemetryRouter) {
+    try {
+      customPingTargets = await env.DB.prepare(`SELECT target_key,name,address FROM network_ping_targets
+        WHERE is_enabled=1 ORDER BY id ASC LIMIT 12`).all<any>();
+    } catch (error) {
+      if (!missingOptionalAgentSchema(error, "network_ping_targets")) throw error;
+      // Built-in targets remain available, without changing router settings.
+      console.warn("Optional custom ping targets unavailable: D1 migration required", { routerId: identity.routerId });
+    }
+  }
   const telemetryTargets = [...builtinPingTargets, ...(customPingTargets.results || [])].slice(0, 18);
   return Response.json({ success: true, router_id: identity.routerId, server_date: dhakaDateString(),
     server_timestamp: new Date().toISOString(), commands,
