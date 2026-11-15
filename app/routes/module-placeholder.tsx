@@ -419,6 +419,7 @@ function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes,
    <strong style={{display:"block",fontSize:15,color:"#18364d",marginBottom:10}}>OLT Settings &amp; Monitoring</strong>
    <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
     <a href="/network/olt-dashboard" style={{padding:"9px 12px",borderRadius:8,background:"#153f5b",color:"#fff",fontSize:13,fontWeight:700}}>OLT Dashboard</a>
+     <a href="/network/olt-snmp-monitoring" style={{padding:"9px 12px",borderRadius:8,background:"#edf7ff",border:"1px solid #b3d4ed",color:"#15506b",fontSize:13,fontWeight:700}}>SNMP Read-only Monitoring</a>
     <a href="/network/olt-router-discovery" style={{padding:"9px 12px",borderRadius:8,background:"#e6faf3",border:"1px solid #a9e4cc",color:"#0b6552",fontSize:13,fontWeight:700}}>Router-wise Auto Discovery</a>
     <a href="/network" style={{padding:"9px 12px",borderRadius:8,background:"#fff",border:"1px solid #cbd5e1",color:"#153f5b",fontSize:13,fontWeight:700}}>PON / ONU Topology</a>
     <a href="/network/traffic-graphs" style={{padding:"9px 12px",borderRadius:8,background:"#fff",border:"1px solid #cbd5e1",color:"#153f5b",fontSize:13,fontWeight:700}}>OLT Traffic Graphs</a>
