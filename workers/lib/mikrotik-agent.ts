@@ -679,7 +679,7 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
   }
   const statements: any[] = [];
   const controlAcks: {customerId:number;version:number;observed:"on"|"off"}[] = [];
-  const acknowledgedClients: {customerId:number;profile:string|null;username:string;claimedAt:string|null}[] = [];
+  const acknowledgedClients: {customerId:number;profile:string|null;username:string;claimedAt:string|null;profileSynced:boolean}[] = [];
   let accepted = 0, failed = 0;
   for (const result of results) {
     const id = Number(result?.id);
@@ -694,8 +694,8 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
     if (resultSuccess && resultEnabled !== null && resultOnline !== null && (resultEnabled || !resultOnline)) {
       const enabled = resultEnabled ? 1 : 0, status = resultOnline ? "online" : "offline";
       const username = String(result.username || "").trim().slice(0, 128), profile = String(result.profile || "").trim().slice(0, 128) || null;
-      acknowledgedClients.push({customerId:Number(command.customer_id),profile,username,claimedAt:command.claimed_at || null});
       const profileSynced = result?.profile_synced === false || String(result?.profile_synced).toLowerCase() === "false" ? 0 : 1;
+      acknowledgedClients.push({customerId:Number(command.customer_id),profile,username,claimedAt:command.claimed_at || null,profileSynced:profileSynced === 1});
       const profileWarning = String(result?.profile_warning || "").trim().slice(0, 240) || null;
       statements.push(env.DB.prepare("UPDATE mikrotik_agent_commands SET status='completed',completed_at=datetime('now'),last_error=? WHERE id=? AND status='claimed'").bind(profileWarning, id));
       statements.push(env.DB.prepare(`INSERT INTO customer_mikrotik_service_state(customer_id,router_id,pppoe_username,service_enabled,updated_by_staff_id,updated_at)
@@ -762,7 +762,11 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
       : null;
     const newerControl = Boolean(control && controlState &&
       (Number(controlState.version)!==control.version || controlState.desired_state!==control.observed));
-    const profileChanged = Boolean(current && String(current.intended_profile || "").trim() &&
+    // A router can explicitly report "profile not synced" if the selected
+    // profile is absent. Do not endlessly requeue the same impossible change:
+    // retain the warning and retry only after a newer staff edit / agent event.
+    const profileChanged = Boolean(applied.profileSynced && current &&
+      String(current.intended_profile || "").trim() &&
       String(current.intended_profile).trim() !== String(applied.profile || "").trim());
     const loginChanged = Boolean(current && String(current.username || "").trim() !== applied.username);
     const editAfterClaim = Boolean(current?.updated_at && applied.claimedAt &&
