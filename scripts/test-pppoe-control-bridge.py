@@ -1,0 +1,81 @@
+"""Regression checks for Client ON/OFF → Router Agent → verified ACK.
+
+No network calls, production database access, router writes or test accounts.
+Run: python scripts/test-pppoe-control-bridge.py
+"""
+from pathlib import Path
+import sqlite3
+
+root = Path(__file__).resolve().parents[1]
+worker = (root / "workers" / "app.ts").read_text(encoding="utf8")
+agent = (root / "workers" / "lib" / "mikrotik-agent.ts").read_text(encoding="utf8")
+installer = (root / "app" / "lib" / "mikrotik-router-agent-installer.ts").read_text(encoding="utf8")
+editor = (root / "app" / "routes" / "customers.$customerId.edit.tsx").read_text(encoding="utf8")
+migration = (root / "migrations" / "2026-11-13_customer_connection_queue.sql").read_text(encoding="utf8")
+
+# The staff switch queues the new agent without replacing the older CGNAT path.
+assert "requestConnection(env.DB,customerId" in worker
+assert "enqueueMikrotikAgentCommand(env.DB,mapping.router_id,customerId)" in worker
+assert 'agent?.connection_mode==="router_agent"' in worker
+assert "pullConnectionCommands(env.DB,routerId)" in worker
+
+# The agent uses the switch's version and exact username, and returns that version.
+assert "LEFT JOIN customer_connection_control ctrl ON ctrl.customer_id=c.id" in agent
+assert "ctrl.version AS control_version" in agent
+assert 'String(customer.control_username || "").trim() === username' in agent
+assert "control_version: controlValid ? controlVersion : null" in agent
+assert "requested_pppoe_username=? AND desired_state=?" in agent
+assert "AND sync_state IN ('pending','failed')" in agent
+assert "current.desired_state" not in agent or "controlState.desired_state" in agent
+assert "NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands WHERE router_id=?" in agent
+
+# RouterOS must actually drop active PPPoE sessions before saying OFF succeeded.
+assert ':local controlVersion ($command->"control_version")' in installer
+assert "control_version=$controlVersion;success=true" in installer
+assert '[/ppp active get $liveId service]="pppoe"' in installer
+assert "PPPoE session still active after disable" in installer
+assert "Router PPPoE enabled state does not match requested state" in installer
+assert 'agent_version' in installer and "1.19" in installer
+assert "(resultEnabled || !resultOnline)" in agent
+
+# Saving an edited PPP profile is followed by an outbound agent command.
+assert "changes.mikrotik_profile || changes.package_id || changes.username" in editor
+assert "INSERT OR IGNORE INTO mikrotik_agent_commands" in editor
+assert "profileSynced" in agent
+
+# Use the real additive migration and its triggers in an in-memory SQLite DB.
+db = sqlite3.connect(":memory:")
+db.executescript("""
+CREATE TABLE customers(id INTEGER PRIMARY KEY,username TEXT,archived_at TEXT);
+CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
+INSERT INTO customers(id,username) VALUES(1,'test-pppoe');
+INSERT INTO network_ingest_routers(id,mikrotik_router_id,is_active) VALUES(20,5,1);
+""")
+db.executescript(migration)
+db.execute("""INSERT INTO customer_connection_control
+ (customer_id,desired_state,version,requested_pppoe_username,sync_state)
+ VALUES(1,'off',1,'test-pppoe','pending')""")
+
+# The router was busy with V1 OFF when staff requested V2 ON.
+db.execute("""UPDATE customer_connection_control SET version=2,desired_state='on',
+ sync_state='pending' WHERE customer_id=1""")
+ack = """UPDATE customer_connection_control SET sync_state='synced',last_attempt_at=datetime('now'),
+ last_attempt_router_id=(SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1 ORDER BY id LIMIT 1),
+ last_error=NULL,last_synced_at=datetime('now'),last_synced_state=desired_state,retry_count=0,next_retry_at=NULL
+ WHERE customer_id=? AND version=? AND requested_pppoe_username=? AND desired_state=?
+ AND sync_state IN ('pending','failed')"""
+stale = db.execute(ack,(5,1,1,"test-pppoe","off"))
+assert stale.rowcount == 0, "Old OFF ACK must never mark newer ON as Synced"
+assert db.execute("SELECT sync_state FROM customer_connection_control WHERE customer_id=1").fetchone()[0] == "pending"
+
+wrong_login = db.execute(ack,(5,1,2,"different-pppoe","on"))
+assert wrong_login.rowcount == 0, "Wrong PPPoE username must not sync"
+
+ok = db.execute(ack,(5,1,2,"test-pppoe","on"))
+assert ok.rowcount == 1, "Matching v2 ON ACK must sync"
+assert db.execute("SELECT sync_state,last_synced_state,last_attempt_router_id FROM customer_connection_control WHERE customer_id=1").fetchone() == ("synced","on",20)
+actions = [row[0] for row in db.execute("SELECT action FROM customer_connection_control_audit ORDER BY id")]
+assert actions == ["requested","requested","synced"], actions
+assert "invoices" not in agent and "UPDATE customers SET status=" not in agent
+
+print("PPPoE control bridge static and isolated SQL tests passed")
