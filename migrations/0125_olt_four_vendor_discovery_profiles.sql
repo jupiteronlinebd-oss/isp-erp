@@ -13,4 +13,6 @@ VALUES
   ('bdcom', 'BDCOM', '*', 'v2c,v3', 'discovery_only',
    'Manufacturer family only. BDCOM GPON and EPON MIBs differ; verify true status enum and power format.'),
   ('richerlink', 'RicherLink', '*', 'v2c,v3', 'discovery_only',
-   'Manufacturer family only. Obtain verified per-model MIB and confirm SNMP GET/WALK values.');
+   'Manufacturer family only. Obtain verified per-model MIB and confirm SNMP GET/WALK values.'),
+  ('ecom', 'Ecom', '*', 'v2c,v3', 'discovery_only',
+   'Reported to resemble C-Data OLT. Keep independent vendor identity; reuse C-Data SNMP OIDs only after verifying matching model, MIB, indices, status enums and optical scaling.');
