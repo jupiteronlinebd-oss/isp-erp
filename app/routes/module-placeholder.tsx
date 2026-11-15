@@ -1,5 +1,6 @@
 import { useUiLanguage } from "../lib/use-ui-language";
 import MikrotikPppoeAgentSetup from "../components/MikrotikPppoeAgentSetup";
+import { buildMikrotikRouterAgentInstaller } from "../lib/mikrotik-router-agent-installer";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { useEffect, useRef, useState } from "react";
 import { useLoaderData, useParams } from "react-router";
@@ -99,7 +100,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
   };
   const rotateRouterAgentToken=async(router:RouterRow)=>{
     if(!canManage||agentTokenBusy!==null)return;
-    const confirmed=window.confirm(`Stage a new Router Agent token for ${router.name}? The current token will keep working until the router successfully checks in with the new token. The one-time installer will update only the token value inside the existing jos-erp-telemetry-heartbeat script. It will not touch any other script or scheduler.`);
+    const confirmed=window.confirm(`Stage a new Router Agent token for ${router.name}? The current token will keep working until the router successfully checks in with the new token. The installer adds or rotates a separate jos-erp-router-agent script and its scheduler. The existing Email-BKP and jos-erp-telemetry-heartbeat scripts and schedulers are left unchanged.`);
     if(!confirmed)return;
     const form=new FormData();form.set("router_id",String(router.id));form.set("action","rotate");
     setAgentTokenBusy(router.id);setAgentTokenResult(null);setAgentTokenError("");setAgentTokenCopied(false);setAgentInstallerCopied(false);
@@ -125,33 +126,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
   },[]);
   const buildStagedAgentInstaller=(token:string)=>{
     if(!/^josmt_[0-9a-f]{64}$/.test(token))throw new Error("The staged key format is invalid.");
-    return String.raw`{
-  :local scriptName "jos-erp-telemetry-heartbeat";
-  :local replacementToken "${token}";
-  :if ([:len $replacementToken] != 70) do={:error "Invalid staged token; no changes made"};
-  :local matches [/system script find where name=$scriptName];
-  :if ([:len $matches] != 1) do={:error "Expected exactly one existing heartbeat script; no changes made"};
-  :local scriptId [:pick $matches 0];
-  :local source [/system script get $scriptId source];
-  :local marker ":local token ";
-  :local markerPos [:find $source $marker];
-  :if ([:typeof $markerPos] = "nil") do={:error "Token declaration not found; no changes made"};
-  :local afterMarker ($markerPos + [:len $marker]);
-  :local secondMarkerPos [:find $source $marker $afterMarker];
-  :if ([:typeof $secondMarkerPos] != "nil") do={:error "Multiple token declarations found; no changes made"};
-  :if ([:pick $source $afterMarker ($afterMarker + 1)] != "\"") do={:error "Existing token is not quoted; no changes made"};
-  :local oldTokenStart ($afterMarker + 1);
-  :local oldTokenEnd [:find $source "\"" $oldTokenStart];
-  :if ([:typeof $oldTokenEnd] = "nil") do={:error "Closing token quote not found; no changes made"};
-  :if ($oldTokenEnd <= $oldTokenStart) do={:error "Existing token is empty; no changes made"};
-  :local oldToken [:pick $source $oldTokenStart $oldTokenEnd];
-  :if ([:len $oldToken] != 70) do={:error "Unexpected existing token length; no changes made"};
-  :if ([:pick $oldToken 0 6] != "josmt_") do={:error "Existing token is not a JOS Router Agent key; no changes made"};
-  :local newSource ([:pick $source 0 $oldTokenStart] . $replacementToken . [:pick $source $oldTokenEnd [:len $source]]);
-  :if ([:len $newSource] <= 0) do={:error "Script source validation failed; no changes made"};
-  /system script set $scriptId source=$newSource;
-  :put "Heartbeat key updated. Other scripts and all schedulers were left unchanged.";
-}`; 
+    return buildMikrotikRouterAgentInstaller(token,window.location.origin);
   };
   const copyStagedAgentInstaller=async()=>{
     if(!agentTokenResult)return;
@@ -272,10 +247,10 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
           <form method="post" action="/api/mikrotik/routers" onSubmit={changeRouterArchive}><input type="hidden" name="op" value={router.is_active?"archive":"restore"}/><input type="hidden" name="id" value={router.id}/><button title={router.is_active?"Reversible archive only; active linked routers are protected":"Restore the archived router"} type="submit" style={{...button,background:router.is_active?"#b42318":"#087443",padding:"7px 10px"}} disabled={pending}>{router.is_active?"Remove (Archive)":"Restore"}</button></form>{router.is_active===1?<form onSubmit={changeRouterVisibility}><input type="hidden" name="op" value={router.ui_hidden===1?"show-list":"hide-list"}/><input type="hidden" name="id" value={router.id}/><button type="submit" title="UI-only visibility: keeps router active for HTTPS Telemetry, PPPoE and customers" disabled={pending} style={{...button,padding:"7px 10px",background:router.ui_hidden===1?"#087443":"#475569"}}>{router.ui_hidden===1?"Show Again":"Hide from API-SSL List"}</button></form>:null}</div>:<span style={{color:"#64748b"}}>View only</span>}</td>
       </tr>)}</tbody></table></div>}
       {agentTokenError?<div role="alert" style={{marginTop:12,padding:11,border:"1px solid #fecaca",borderRadius:8,background:"#fff1f2",color:"#991b1b",fontSize:13}}>{agentTokenError}</div>:null}
-      {agentTokenResult?<div role="group" aria-label="One-time safe MikroTik heartbeat key installer" style={{display:"grid",gap:10,marginTop:14,padding:14,border:"1px solid #f0abfc",background:"#fdf4ff",borderRadius:10}}>
-        <strong style={{color:"#701a75"}}>{agentTokenResult.routerName} · one-time heartbeat key installer</strong>
-        <p style={{margin:0,fontSize:13,lineHeight:1.5,color:"#4a2552"}}>Paste the complete block into the MikroTik terminal. It proceeds only when exactly one <code>jos-erp-telemetry-heartbeat</code> script and one quoted token declaration are found. It changes only that token value; if a check fails, it stops without writing. It does not add or remove any script, or change any scheduler. The old key remains valid until the new key checks in.</p>
-        <textarea aria-label="One-time Router Agent heartbeat key installer" readOnly autoComplete="off" spellCheck={false} value={buildStagedAgentInstaller(agentTokenResult.token)} onFocus={event=>event.currentTarget.select()} rows={14} style={{width:"100%",minWidth:0,boxSizing:"border-box",resize:"vertical",border:"1px solid #d8b4fe",borderRadius:8,padding:10,fontFamily:"monospace",fontSize:12,whiteSpace:"pre",background:"#1e293b",color:"#f8fafc"}}/>
+      {agentTokenResult?<div role="group" aria-label="One-time MikroTik Router Agent installer" style={{display:"grid",gap:10,marginTop:14,padding:14,border:"1px solid #f0abfc",background:"#fdf4ff",borderRadius:10}}>
+        <strong style={{color:"#701a75"}}>{agentTokenResult.routerName} · Router Agent script installer</strong>
+        <p style={{margin:0,fontSize:13,lineHeight:1.5,color:"#4a2552"}}>Paste the block into the MikroTik terminal. It adds the separate <code>jos-erp-router-agent</code> script and 10-second scheduler, or rotates the key only inside that agent script. It leaves <code>Email-BKP</code>, the existing <code>jos-erp-telemetry-heartbeat</code> and their schedulers unchanged. If an unexpected name or endpoint is found, it stops without changing anything. The old agent key remains valid until this agent checks in.</p>
+        <textarea aria-label="One-time Router Agent script installer" readOnly autoComplete="off" spellCheck={false} value={buildStagedAgentInstaller(agentTokenResult.token)} onFocus={event=>event.currentTarget.select()} rows={14} style={{width:"100%",minWidth:0,boxSizing:"border-box",resize:"vertical",border:"1px solid #d8b4fe",borderRadius:8,padding:10,fontFamily:"monospace",fontSize:12,whiteSpace:"pre",background:"#1e293b",color:"#f8fafc"}}/>
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button type="button" onClick={()=>void copyStagedAgentInstaller()} style={{...button,padding:"8px 12px",background:"#7c3aed"}}>{agentInstallerCopied?"Installer copied":"Copy MikroTik installer"}</button><button type="button" onClick={()=>{setAgentTokenResult(null);setAgentTokenCopied(false);setAgentInstallerCopied(false);}} style={{...button,padding:"8px 12px",background:"#64748b"}}>Hide installer</button></div>
         <details style={{fontSize:12,color:"#6b4b70"}}><summary style={{cursor:"pointer"}}>Manual fallback: show token only</summary><div style={{display:"grid",gap:7,marginTop:8}}><input aria-label="One-time Router Agent token manual fallback" readOnly autoComplete="off" spellCheck={false} value={agentTokenResult.token} onFocus={event=>event.currentTarget.select()} style={{width:"100%",minWidth:0,height:42,border:"1px solid #d8b4fe",borderRadius:8,padding:"0 11px",fontFamily:"monospace",fontSize:13}}/><button type="button" onClick={()=>void copyStagedAgentToken()} style={{...button,padding:"8px 12px",background:"#475569",justifySelf:"start"}}>{agentTokenCopied?"Copied":"Copy token"}</button></div></details>
         <small style={{color:"#6b4b70"}}>Hiding clears the one-time installer and token from this screen. If you lose it before the router checks in, stage a fresh key; the current key remains valid meanwhile.</small>
@@ -288,7 +263,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
         <p style={{gridColumn:"1/-1",fontSize:12,margin:0,color:"#475569"}}>Live-safe edit: name and timeout only. Existing host, credentials, Router ID, HTTPS telemetry, PPPoE mappings and scheduler are unchanged.</p>
       </form>:null}
     </section>
-    {savedRouters.some(r=>r.connection_mode==="router_agent")?<p style={{margin:0,padding:"10px 14px",border:"1px solid #bfdbfe",borderRadius:9,background:"#eff6ff",fontSize:13,color:"#1e3a8a"}}>JOS Router Agent status is shown in the PPPoE Agent column above. The existing <code>jos-erp-telemetry-heartbeat</code> uses <code>/api/mikrotik/agent/poll</code> with its own credential. The separate PPPoE Webhook setup below does not measure that connection. Do not generate or rotate a separate webhook key for the working Router Agent.</p>:null}
+    {savedRouters.some(r=>r.connection_mode==="router_agent")?<p style={{margin:0,padding:"10px 14px",border:"1px solid #bfdbfe",borderRadius:9,background:"#eff6ff",fontSize:13,color:"#1e3a8a"}}>JOS Router Agent status is shown in the PPPoE Agent column above. The separate <code>jos-erp-router-agent</code> script uses <code>/api/mikrotik/agent/poll</code> for PPPoE control and accounting. The existing <code>jos-erp-telemetry-heartbeat</code> keeps its own telemetry credential and continues independently. The PPPoE Webhook setup below is a separate integration.</p>:null}
     <MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage}/>
     <section style={{background:"#eff8ff",border:"1px solid #bae6fd",borderRadius:12,padding:18}}>
       <h2 style={{fontSize:17,margin:"0 0 5px",color:"#164e63"}}>{t("RADIUS usage accounting")}</h2>
