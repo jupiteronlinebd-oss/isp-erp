@@ -1,6 +1,6 @@
-# JupiterBD OLT brands: C-Data, VSOL, BDCOM and RicherLink
+# JupiterBD OLT brands: C-Data, VSOL, BDCOM, RicherLink and Ecom
 
-These are four **discovery-only** vendor families. This profile seed is not proof that any ONUs are online; it does not change OLT settings, MikroTik RouterOS, PPPoE, customer mappings, existing collectors or SNMP credentials.
+These are five **discovery-only** vendor families. This profile seed is not proof that any ONUs are online; it does not change OLT settings, MikroTik RouterOS, PPPoE, customer mappings, existing collectors or SNMP credentials.
 
 | Vendor | Generic metadata | Optical readiness |
 | --- | --- | --- |
@@ -8,8 +8,11 @@ These are four **discovery-only** vendor families. This profile seed is not proo
 | VSOL | `vsol` | Requires verified per-model MIB, ONU/PON index format and RX/TX units |
 | BDCOM | `bdcom` | Requires verified per-model GPON/EPON MIB, online/LOS enums, power scaling |
 | RicherLink | `richerlink` | Requires verified per-model MIB and true ONU optical values |
+| Ecom | `ecom` | Operator reports C-Data-like behavior; use the same C-Data SNMP profile only if real model/firmware MIB, PON/ONU index, status enums and RX/TX optical scaling all match |
 
-Run the additive `0125_olt_four_vendor_discovery_profiles.sql` only via the isolated production step `[olt-vendor-profiles-only]` together with `[skip-db-migrations]`. Existing verified profiles are preserved with `INSERT OR IGNORE`. There are no OID literals or automatic polling.
+Run the additive `0125_olt_four_vendor_discovery_profiles.sql` only via the isolated production step `[olt-vendor-profiles-only]` together with `[skip-db-migrations]`. Existing verified profiles are preserved with `INSERT OR IGNORE`. There are no OID literals or automatic polling. **Ecom is a separate vendor identity**, even when testing a compatible C-Data family profile; neither real-time compatibility nor live ONU data is claimed without observed SNMP values.
+
+The release file retains its original name `0125_olt_four_vendor_discovery_profiles.sql` to avoid breaking the already-configured isolated deployment step. Its insert-only contents now cover five vendor families.
 
 ## Validate existing OLT SNMP connectivity using the Windows GitHub runner
 
