@@ -178,12 +178,26 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   if (String((identity as any).pendingTokenHash || "") === requestHash) {
     await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET token_hash=pending_token_hash,pending_token_hash=NULL,created_at=datetime('now'),accounting_last_requested_at=NULL WHERE router_id=? AND pending_token_hash=?").bind(identity.routerId,requestHash).run();
   }
-  await env.DB.batch([
-    env.DB.prepare(`UPDATE mikrotik_router_agent_tokens SET
-      online_since_at=CASE WHEN last_seen_at IS NULL OR last_seen_at<=datetime('now','-120 seconds') THEN datetime('now') ELSE COALESCE(online_since_at,last_seen_at) END,
-      last_seen_at=datetime('now'),agent_version=? WHERE router_id=?`).bind(version, identity.routerId),
-    env.DB.prepare("UPDATE erp_mikrotik_routers SET last_test_at=datetime('now'),last_test_status='connected',last_test_message='RouterOS outbound agent connected',updated_at=datetime('now') WHERE id=?").bind(identity.routerId),
-  ]);
+  const routerPollStatusSql = "UPDATE erp_mikrotik_routers SET last_test_at=datetime('now'),last_test_status='connected',last_test_message='RouterOS outbound agent connected',updated_at=datetime('now') WHERE id=?";
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE mikrotik_router_agent_tokens SET
+        online_since_at=CASE WHEN last_seen_at IS NULL OR last_seen_at<=datetime('now','-120 seconds') THEN datetime('now') ELSE COALESCE(online_since_at,last_seen_at) END,
+        last_seen_at=datetime('now'),agent_version=? WHERE router_id=?`).bind(version, identity.routerId),
+      env.DB.prepare(routerPollStatusSql).bind(identity.routerId),
+    ]);
+  } catch (error) {
+    if (!missingOptionalAgentSchema(error, "online_since_at")) throw error;
+    // Optional uptime metadata is not in every production D1 schema.
+    // An authenticated poll must still persist the real heartbeat and agent
+    // version. Keep the router status update identical and never fake liveness.
+    await env.DB.batch([
+      env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_seen_at=datetime('now'),agent_version=? WHERE router_id=?")
+        .bind(version, identity.routerId),
+      env.DB.prepare(routerPollStatusSql).bind(identity.routerId),
+    ]);
+    console.warn("Router Agent optional online_since_at missing; heartbeat persisted without uptime metadata", { routerId: identity.routerId });
+  }
 
   // Read-only RouterOS neighbor discovery. Optional to preserve legacy agent
   // behavior: absence of a new migration or invalid neighbor inventory never
