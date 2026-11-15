@@ -55,6 +55,9 @@ jobs:
       - name: Verify additive PPPoE agent migration and data preservation
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-mikrotik-pppoe-agent-migration.py'
 
+      - name: Verify Router Agent poll compatibility with optional D1 migrations
+        run: node scripts/test-router-agent-schema-compat.mjs
+
       - name: Verify router-scoped OLT discovery and isolated D1 migration
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-olt-router-discovery.py'
 
