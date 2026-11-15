@@ -31,9 +31,18 @@ function routerAgentSourceLines(token: string, api: string): string[] {
     '} do={ :log warning "Optional JOS ERP OLT neighbor read unavailable" }',
     ':local oltNeighborsJson [:serialize to=json value=$oltNeighbors options=json.no-string-conversion]',
     ':local pollBody ("{\\"agent_version\\":\\"1.18\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . ",\\"olt_neighbors\\":" . $oltNeighborsJson . "}")',
+    // RouterOS Fetch is limited to 64 KiB. Drop optional neighbor/profile
+    // data BEFORE dropping the complete active PPPoE client snapshot. Sending a
+    // partial active list would incorrectly mark missing users offline.
     ':if ([:len $pollBody] > 60000) do={',
-    '  :set pollBody ("{\\"agent_version\\":\\"1.18\\",\\"profiles\\":" . $profileJson . "}")',
-    '  :if ([:len $pollBody] > 60000) do={ :set pollBody "{\\"agent_version\\":\\"1.18\\"}" }',
+    '  :set pollBody ("{\"agent_version\":\"1.18\",\"profiles\":" . $profileJson . ",\"active_sessions\":" . $activeJson . "}")',
+    '  :if ([:len $pollBody] > 60000) do={',
+    '    :set pollBody ("{\"agent_version\":\"1.18\",\"active_sessions\":" . $activeJson . "}")',
+    '    :if ([:len $pollBody] > 60000) do={',
+    '      :log warning "JOS ERP Router Agent active session list exceeds safe request size; sending heartbeat only. No client offline state inferred."',
+    '      :set pollBody "{\"agent_version\":\"1.18\"}"',
+    '    }',
+    '  }',
     '}',
     ':local pollResult',
     ':onerror pollError in={ :set pollResult [/tool fetch url=($api . "/poll") http-method=post http-header-field=$headers http-data=$pollBody output=user as-value check-certificate=yes] } do={ :log error ("JOS ERP Router Agent poll failed: " . $pollError); :return }',
