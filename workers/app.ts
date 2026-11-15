@@ -780,19 +780,35 @@ async function fetchRouterActivePppSessions(env:Env,routerId:number):Promise<Rec
  }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
 }
 async function handleMikrotikPppProfiles(request:Request,env:Env,session:StaffSession):Promise<Response>{
+ if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
  const form=await request.formData();
  const routerId=Number(form.get("router_id")||0);
  if(!Number.isSafeInteger(routerId)||routerId<1)return Response.json({success:false,error:"Valid router is required."},{status:400});
- const scope=await env.DB.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
- if(!scope)return Response.json({success:false,error:"Active MikroTik router not found."},{status:404});
+ const router=await env.DB.prepare("SELECT branch_id,pop_id,connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
+ if(!router)return Response.json({success:false,error:"Active MikroTik router not found."},{status:404});
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"MikroTik view permission required."},{status:403});
- if(!await networkBranchPopAllowed(env.DB,session,scope.branch_id==null?null:Number(scope.branch_id),scope.pop_id==null?null:Number(scope.pop_id)))return Response.json({success:false,error:"Router is outside your assigned Branch/POP scope."},{status:403});
+ if(!await networkBranchPopAllowed(env.DB,session,router.branch_id==null?null:Number(router.branch_id),router.pop_id==null?null:Number(router.pop_id)))return Response.json({success:false,error:"Router is outside your assigned Branch/POP scope."},{status:403});
  try{
+  if(String(router.connection_mode||"")==="router_agent"){
+   const agent=await env.DB.prepare("SELECT is_active,last_seen_at,profiles_synced_at FROM mikrotik_router_agent_tokens WHERE router_id=?").bind(routerId).first<any>();
+   const parseUtc=(value:unknown)=>{const text=String(value||"").trim();return text?Date.parse(text.replace(" ","T")+"Z"):NaN;};
+   const lastSeen=parseUtc(agent?.last_seen_at),profilesSyncedAt=parseUtc(agent?.profiles_synced_at),now=Date.now();
+   if(!agent||Number(agent.is_active)!==1||!Number.isFinite(lastSeen)||now-lastSeen>120000){
+    return Response.json({success:false,error:"This router uses the outbound Router Agent, but the Agent is offline. Bring the Agent online, then sync again. Router credentials were not changed."},{status:409,headers:{"Cache-Control":"no-store"}});
+   }
+   if(!Number.isFinite(profilesSyncedAt)||now-profilesSyncedAt>10*60*1000){
+    return Response.json({success:false,error:"The Router Agent is online, but its PPPoE profile list has not refreshed recently. Wait for its next poll, then try again. Existing saved profiles were preserved."},{status:409,headers:{"Cache-Control":"no-store"}});
+   }
+   const saved=await env.DB.prepare("SELECT profile_name,rate_limit,local_address,remote_address,last_synced_at FROM mikrotik_ppp_profiles WHERE router_id=? ORDER BY profile_name LIMIT 500").bind(routerId).all<any>();
+   const profiles=(saved.results||[]).filter((row:any)=>String(row.profile_name||"").trim()).map((row:any)=>({name:String(row.profile_name).trim(),rate_limit:String(row.rate_limit||""),local_address:String(row.local_address||""),remote_address:String(row.remote_address||"")}));
+   if(!profiles.length)return Response.json({success:false,error:"No PPPoE profiles have arrived from this Router Agent yet. Keep the Agent online and try again after its next poll. No router or package data was changed."},{status:409,headers:{"Cache-Control":"no-store"}});
+   return Response.json({success:true,count:profiles.length,profiles:profiles.map((profile:any)=>({name:profile.name,rate_limit:profile.rate_limit})),source:"router_agent",last_synced_at:agent.profiles_synced_at},{headers:{"Cache-Control":"no-store"}});
+  }
   const rows=await fetchRouterPppProfiles(env,routerId);
   const profiles=rows.filter(r=>String(r.name||"").trim()).map(r=>({name:String(r.name).trim(),rate_limit:String(r["rate-limit"]||""),local_address:String(r["local-address"]||""),remote_address:String(r["remote-address"]||"")}));
   await env.DB.prepare("DELETE FROM mikrotik_ppp_profiles WHERE router_id=?").bind(routerId).run();
   for(const p of profiles)await env.DB.prepare("INSERT INTO mikrotik_ppp_profiles(router_id,profile_name,rate_limit,local_address,remote_address,last_synced_at) VALUES(?,?,?,?,?,datetime('now'))").bind(routerId,p.name,p.rate_limit||null,p.local_address||null,p.remote_address||null).run();
-  return Response.json({success:true,count:profiles.length,profiles:profiles.map(p=>({name:p.name,rate_limit:p.rate_limit}))},{headers:{"Cache-Control":"no-store"}});
+  return Response.json({success:true,count:profiles.length,profiles:profiles.map(p=>({name:p.name,rate_limit:p.rate_limit})),source:"api_ssl"},{headers:{"Cache-Control":"no-store"}});
  }catch(e){
   return Response.json({success:false,error:e instanceof Error?e.message:"Profile sync failed."},{status:502});
  }
