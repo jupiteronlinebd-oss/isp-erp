@@ -2,7 +2,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import { Link, redirect, useLoaderData, useRevalidator } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
-type Olt={id:number;name:string;vendor:string|null;model:string|null;management_host:string|null;branch_name:string|null;pop_name:string|null};
+type Olt={id:number;name:string;vendor:string|null;model:string|null;management_host:string|null;management_port:number|null;ip_address:string|null;branch_name:string|null;pop_name:string|null};
 type Observation={device_id:number|null;router_id:number;router_name:string;management_ip:string|null;
  advertised_identity:string|null;advertised_platform:string|null;mac_address:string|null;local_interface:string|null;
  match_basis:string;last_seen_at:string;seen_count:number};
@@ -23,7 +23,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(!admin&&!hasPermission(session,"network.olt.view"))throw new Response("OLT view permission required",{status:403});
  const db=env.DB;
  const [oltsR,routersR]=await Promise.all([
-  db.prepare("SELECT d.id,d.name,coalesce(d.vendor,d.brand) AS vendor,d.model,d.management_host,b.name AS branch_name,p.name AS pop_name "+
+  db.prepare("SELECT d.id,d.name,coalesce(d.vendor,d.brand) AS vendor,d.model,d.management_host,d.management_port,d.ip_address,b.name AS branch_name,p.name AS pop_name "+
    "FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id "+
    "WHERE (d.device_type='olt' OR (d.device_type IS NULL AND lower(d.type)='olt')) AND "+
    "(?=1 OR EXISTS (SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=d.branch_id AND (s.pop_id IS NULL OR s.pop_id=d.pop_id))) ORDER BY d.name LIMIT 500")
@@ -88,7 +88,12 @@ export default function OltRouterDiscovery(){
    const m=/^(\d+)\.(\d+)/.exec(r.agent_version||"");
    return !m||Number(m[1])<1||(Number(m[1])===1&&Number(m[2])<18);
  });
- const noIp=olts.filter(o=>!o.management_host);
+ const noIp=olts.filter(o=>!o.management_host&&!o.ip_address);
+ const sharedHostCounts=new Map<string,number>();
+ for(const olt of olts){const host=(olt.management_host||"").trim().toLowerCase();if(host)sharedHostCounts.set(host,(sharedHostCounts.get(host)||0)+1);}
+ const sharedManagement=olts.filter(o=>sharedHostCounts.get((o.management_host||"").trim().toLowerCase())!>=2);
+ const noDirectNeighbors=routers.filter(r=>fresh(r.last_discovery_at)&&Number(r.last_neighbor_count)===0);
+ const agentReadyWithoutDiscovery=routers.filter(r=>/^1\.(?:1[89]|[2-9]\d)(?:\.|$)/.test(r.agent_version||"")&&!fresh(r.last_discovery_at));
  const noMapping=olts.filter(o=>!(clientEvidence.get(o.id)||[]).length && !mapped.has(o.id));
  return <main style={{maxWidth:1280,display:"grid",gap:14,color:"#18374e",margin:"0 auto"}}>
   <header style={{display:"flex",justifyContent:"space-between",flexWrap:"wrap",alignItems:"center",gap:12}}>
@@ -106,18 +111,27 @@ export default function OltRouterDiscovery(){
    RouterOS Neighbor Discovery (LLDP/MNDP)-এর প্রমাণ দিয়ে OLT–Router relationship চিহ্নিত করা হয়। এটি একাধিক uplink বা L3 hop-এর সম্পূর্ণ physical topology প্রমাণ করে না।
    পুরোনো Router Agent-এ neighbor collection না থাকলে সেটি আগে আপডেট করতে হবে। শুধু Router-এর HTTP/HTTPS heartbeat দিয়ে OLT খুঁজে পাওয়া যায় না।
   </section>
-  {(outdatedAgents.length>0||noIp.length>0||noMapping.length>0)&&<section style={{...card,borderLeft:"4px solid #c5791c",background:"#fffaf1"}}>
+  {(outdatedAgents.length>0||noIp.length>0||noMapping.length>0||sharedManagement.length>0||noDirectNeighbors.length>0||agentReadyWithoutDiscovery.length>0)&&<section style={{...card,borderLeft:"4px solid #c5791c",background:"#fffaf1"}}>
    <h2 style={{fontSize:17,margin:"0 0 7px"}}>Why are Router / OLT matches showing zero?</h2>
    {outdatedAgents.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
     <strong>{outdatedAgents.length} Router Agent(s) do not report neighbor discovery yet.</strong> Current versions: {outdatedAgents.map(r=>r.name+" ("+(r.agent_version||"unknown")+")").join(", ")}.
     Existing RouterOS Agent must support version 1.18 neighbor reporting; deploying GitHub code alone does not upgrade private routers.
+   </p>}
+   {agentReadyWithoutDiscovery.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
+    <strong>{agentReadyWithoutDiscovery.length} upgraded Router Agent(s) have not delivered a recent OLT discovery report.</strong> A working PPPoE poll and a usable LLDP/neighbor report are separate checks.
+   </p>}
+   {noDirectNeighbors.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
+    <strong>{noDirectNeighbors.length} Router(s) sent a discovery report without recognizable OLT peers.</strong> An OLT connected behind a Switch or routed management endpoint might not advertise directly to MikroTik Neighbor Discovery.
+   </p>}
+   {sharedManagement.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
+    <strong>{sharedManagement.length} OLTs use a management host shared with another registered OLT.</strong> Distinct public management ports do not provide unique evidence of a Layer-2 Router/OLT link. Shared-IP matches remain ambiguous until independently verified.
    </p>}
    {noMapping.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
     <strong>{noMapping.length} OLT(s) have no mapped PPPoE customers or existing Router assignment.</strong>
     Customer-to-OLT links must exist through PON mapping or a uniquely matched Customer Device Inventory OLT name before router inference is possible.
    </p>}
    {noIp.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
-    <strong>{noIp.length} OLT(s) have no Management Host set.</strong> Router neighbor matching needs an OLT management address to verify a registered device.
+    <strong>{noIp.length} OLT(s) have no Management Host set.</strong> Router neighbor matching needs a distinct reachable management IP or independently reported device-local IP to verify a registered device.
    </p>}
    <p style={{...small,margin:"6px 0 0"}}>LLDP/MNDP only lists advertised neighbors. OLTs behind a switch or L3 hop may not appear even with an updated Agent. No router settings are modified on this page.</p>
   </section>}
@@ -148,7 +162,7 @@ export default function OltRouterDiscovery(){
       const evidence=clientEvidence.get(o.id)||[];
       const conflict=uniqueRouterIds.size>1;
       return <tr key={o.id} style={{borderBottom:"1px solid #e3ebf2"}}>
-       <td style={{padding:10}}><strong>{o.name}</strong><div style={small}>{[o.vendor,o.model,o.branch_name,o.pop_name].filter(Boolean).join(" · ")}</div></td>
+       <td style={{padding:10}}><strong>{o.name}</strong><div style={small}>{[o.vendor,o.model,o.branch_name,o.pop_name].filter(Boolean).join(" · ")}</div><div style={small}>Management: {o.management_host||"—"}{o.management_port?":"+o.management_port:""}</div>{sharedHostCounts.get((o.management_host||"").trim().toLowerCase())!>=2&&<div style={{fontSize:11,color:"#a46619"}}>Shared management host · IP alone ambiguous</div>}</td>
        <td style={{padding:10}}>{rows.length?rows.map((x,i)=><div key={x.router_id+":"+i}><strong>{x.router_name}</strong></div>):"—"}{conflict&&<span style={{color:"#ad3b3b",fontSize:11,fontWeight:800}}>Multiple routers observed — verify uplink</span>}</td>
        <td style={{padding:10}}>{rows.length?rows.map((x,i)=><div key={i}>{x.local_interface||"—"} · {x.management_ip||"—"}</div>):"—"}</td>
        <td style={{padding:10}}><span style={tag(rows.length>0)}>{rows.length?"Observed in last 15m":"Not recently observed"}</span><div style={small}>{rows[0]?bd(rows[0].last_seen_at):"—"}</div></td>
