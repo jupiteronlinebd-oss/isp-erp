@@ -62,7 +62,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  safeRows("payments",db.prepare("SELECT p.id,p.invoice_id,p.amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.created_at,p.payment_status,p.entry_by,p.received_by,p.approved_by,eb.name AS entry_by_name,rb.name AS received_by_name,ab.name AS approved_by_name FROM payments p LEFT JOIN staff eb ON eb.id=p.entry_by LEFT JOIN staff rb ON rb.id=p.received_by LEFT JOIN staff ab ON ab.id=p.approved_by WHERE p.customer_id=? AND (? IS NULL OR date(p.payment_date)>=?) AND (? IS NULL OR date(p.payment_date)<=?) ORDER BY p.payment_date DESC,p.id DESC LIMIT 500").bind(id,from,from,to,to).all()),
  safeRows("tickets",db.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? AND (? IS NULL OR date(created_at)>=?) AND (? IS NULL OR date(created_at)<=?) ORDER BY id DESC LIMIT 500").bind(id,from,from,to,to).all()),
  safeRows("legacyUsage",db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) ORDER BY date DESC LIMIT 500").bind(id,from,from,to,to).all()),
- safeRows("sessions",db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? AND (? IS NULL OR date(session_start)>=?) AND (? IS NULL OR date(session_start)<=?) ORDER BY session_start DESC LIMIT 500").bind(id,from,from,to,to).all()),
+ safeRows("legacySessions",db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? AND (? IS NULL OR date(session_start)>=?) AND (? IS NULL OR date(session_start)<=?) ORDER BY session_start DESC LIMIT 500").bind(id,from,from,to,to).all()),
  safeRows("agentUsage",db.prepare(`WITH ordered AS (
   SELECT id,router_id,session_id,date(sampled_at) AS usage_date,sampled_at,remote_ip,
     download_bytes_total,upload_bytes_total,download_bytes_delta,upload_bytes_delta,
@@ -94,7 +94,7 @@ SELECT daily.usage_date AS date,daily.download_bytes,daily.upload_bytes,
      AND COALESCE(s.ended_at,datetime('now'))>datetime(daily.usage_date)) AS online_hours,
   daily.ip_address
 FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,from,from,to,to,id).all()),
- safeRows("agentSessions",db.prepare("SELECT id,pppoe_username,caller_id,started_at AS session_start,ended_at AS session_end,duration_seconds AS duration_sec,download_bytes,upload_bytes,remote_ip AS ip_address,status FROM network_pppoe_sessions WHERE customer_id=? AND (? IS NULL OR date(started_at)>=?) AND (? IS NULL OR date(started_at)<=?) ORDER BY started_at DESC LIMIT 500").bind(id,from,from,to,to).all()),
+ safeRows("agentSessions",db.prepare("SELECT id,pppoe_username,caller_id,started_at AS session_start,ended_at AS session_end,duration_seconds AS duration_sec,download_bytes,upload_bytes,remote_ip AS ip_address,last_seen_at,updated_at,status FROM network_pppoe_sessions WHERE customer_id=? AND (? IS NULL OR date(started_at)>=?) AND (? IS NULL OR date(started_at)<=?) ORDER BY started_at DESC LIMIT 500").bind(id,from,from,to,to).all()),
  safeRows("audit",db.prepare("SELECT a.id,a.action,a.changes_json,a.created_at,s.name AS created_by_name FROM customer_audit_logs a LEFT JOIN staff s ON s.id=CAST(json_extract(a.changes_json,'$.created_by_staff_id') AS INTEGER) WHERE a.customer_id=? AND (? IS NULL OR date(a.created_at)>=?) AND (? IS NULL OR date(a.created_at)<=?) ORDER BY a.created_at DESC,a.id DESC LIMIT 500").bind(id,from,from,to,to).all()),
  safeRows("messages",db.prepare("SELECT n.id,n.channel,n.recipient,n.status,n.detail,n.created_at,i.invoice_number FROM invoice_notifications n JOIN invoices i ON i.id=n.invoice_id WHERE i.customer_id=? AND (? IS NULL OR date(n.created_at)>=?) AND (? IS NULL OR date(n.created_at)<=?) ORDER BY n.created_at DESC,n.id DESC LIMIT 500").bind(id,from,from,to,to).all()),
  safeRows("devices",db.prepare("SELECT id,customer_id,device_type,ownership,mac_address,ip_address,hostname,brand,model,serial_number,firmware_version,pppoe_username,router_id,olt_name,pon_port,connection_source,status,last_seen_at,notes,created_at,updated_at FROM customer_network_devices WHERE customer_id=? AND status!='retired' ORDER BY CASE status WHEN 'online' THEN 0 WHEN 'offline' THEN 1 ELSE 2 END,last_seen_at DESC,id DESC").bind(id).all()),
@@ -109,6 +109,15 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,from,from,to,to,id
  for(const row of legacySessions) sessionsByKey.set(String(row.session_start)+"|"+String(row.ip_address||""),row);
  for(const row of agentSessions) sessionsByKey.set(String(row.session_start)+"|"+String(row.ip_address||""),row);
  const sessions=[...sessionsByKey.values()].sort((a:any,b:any)=>String(b.session_start).localeCompare(String(a.session_start))).slice(0,500);
+ // Use the authenticated PPPoE caller MAC as a connected endpoint when no richer inventory record exists.
+ const knownDeviceMacs=new Set(devices.map((device:any)=>String(device.mac_address||"").replace(/[^0-9a-f]/gi,"").toUpperCase()).filter(Boolean));
+ for(const session of sessions){
+  const mac=String(session.caller_id||"").trim();
+  const normalizedMac=mac.replace(/[^0-9a-f]/gi,"").toUpperCase();
+  if(String(session.status||"").toLowerCase()!=="active"||!normalizedMac||knownDeviceMacs.has(normalizedMac))continue;
+  knownDeviceMacs.add(normalizedMac);
+  devices.push({id:"pppoe-session-"+String(session.id||normalizedMac),customer_id:id,device_type:"PPPoE endpoint",ownership:"unknown",mac_address:mac,ip_address:session.ip_address||null,hostname:"PPPoE endpoint · "+String(session.pppoe_username||customer.username||""),brand:null,model:null,serial_number:null,firmware_version:null,pppoe_username:session.pppoe_username||customer.username||null,router_id:session.router_id||null,olt_name:null,pon_port:null,connection_source:"MikroTik PPPoE session",status:"online",last_seen_at:session.last_seen_at||session.updated_at||session.session_start,notes:null,created_at:session.session_start,updated_at:session.last_seen_at||session.updated_at||session.session_start});
+ }
  return {customer,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory,from,to,rangeValid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
 }
 const money=(v:any)=>"৳"+Number(v||0).toLocaleString("en-BD");
