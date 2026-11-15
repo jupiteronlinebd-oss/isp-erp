@@ -91,7 +91,7 @@ export default function OltRouterDiscovery(){
  const noIp=olts.filter(o=>!o.management_host&&!o.ip_address);
  const sharedHostCounts=new Map<string,number>();
  for(const olt of olts){const host=(olt.management_host||"").trim().toLowerCase();if(host)sharedHostCounts.set(host,(sharedHostCounts.get(host)||0)+1);}
- const sharedManagement=olts.filter(o=>sharedHostCounts.get((o.management_host||"").trim().toLowerCase())!>=2);
+ const sharedManagement=olts.filter(o=>(sharedHostCounts.get((o.management_host||"").trim().toLowerCase())||0)>=2);
  const noDirectNeighbors=routers.filter(r=>fresh(r.last_discovery_at)&&Number(r.last_neighbor_count)===0);
  const agentReadyWithoutDiscovery=routers.filter(r=>/^1\.(?:1[89]|[2-9]\d)(?:\.|$)/.test(r.agent_version||"")&&!fresh(r.last_discovery_at));
  const noMapping=olts.filter(o=>!(clientEvidence.get(o.id)||[]).length && !mapped.has(o.id));
@@ -162,7 +162,7 @@ export default function OltRouterDiscovery(){
       const evidence=clientEvidence.get(o.id)||[];
       const conflict=uniqueRouterIds.size>1;
       return <tr key={o.id} style={{borderBottom:"1px solid #e3ebf2"}}>
-       <td style={{padding:10}}><strong>{o.name}</strong><div style={small}>{[o.vendor,o.model,o.branch_name,o.pop_name].filter(Boolean).join(" · ")}</div><div style={small}>Management: {o.management_host||"—"}{o.management_port?":"+o.management_port:""}</div>{sharedHostCounts.get((o.management_host||"").trim().toLowerCase())!>=2&&<div style={{fontSize:11,color:"#a46619"}}>Shared management host · IP alone ambiguous</div>}</td>
+       <td style={{padding:10}}><strong>{o.name}</strong><div style={small}>{[o.vendor,o.model,o.branch_name,o.pop_name].filter(Boolean).join(" · ")}</div><div style={small}>Management: {o.management_host||"—"}{o.management_port?":"+o.management_port:""}</div>{(sharedHostCounts.get((o.management_host||"").trim().toLowerCase())||0)>=2&&<div style={{fontSize:11,color:"#a46619"}}>Shared management host · IP alone ambiguous</div>}</td>
        <td style={{padding:10}}>{rows.length?rows.map((x,i)=><div key={x.router_id+":"+i}><strong>{x.router_name}</strong></div>):"—"}{conflict&&<span style={{color:"#ad3b3b",fontSize:11,fontWeight:800}}>Multiple routers observed — verify uplink</span>}</td>
        <td style={{padding:10}}>{rows.length?rows.map((x,i)=><div key={i}>{x.local_interface||"—"} · {x.management_ip||"—"}</div>):"—"}</td>
        <td style={{padding:10}}><span style={tag(rows.length>0)}>{rows.length?"Observed in last 15m":"Not recently observed"}</span><div style={small}>{rows[0]?bd(rows[0].last_seen_at):"—"}</div></td>
