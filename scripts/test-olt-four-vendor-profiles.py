@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression for add-only four-vendor OLT discovery metadata, never a network test."""
+"""Regression for add-only five-vendor OLT discovery metadata, never a network test."""
 import pathlib
 import sqlite3
 
@@ -23,9 +23,9 @@ VALUES ('cdata','C-Data','*','v3','verified','Existing reviewed profile must rem
 db.executescript(sql)
 db.executescript(sql)
 
-names = {"cdata": "C-Data", "vsol": "VSOL", "bdcom": "BDCOM", "richerlink": "RicherLink"}
+names = {"cdata": "C-Data", "vsol": "VSOL", "bdcom": "BDCOM", "richerlink": "RicherLink", "ecom": "Ecom"}
 rows = db.execute("SELECT vendor_key,display_name,profile_status,notes,snmp_version_support FROM olt_vendor_profiles").fetchall()
-assert len(rows) == 4, rows
+assert len(rows) == 5, rows
 for key, title in names.items():
     record = next((row for row in rows if row[0] == key), None)
     assert record and record[1] == title, (key, record)
@@ -35,5 +35,7 @@ for key, title in names.items():
 assert next(row for row in rows if row[0] == "cdata") == (
     "cdata","C-Data","verified","Existing reviewed profile must remain unchanged","v3"
 ), "The migration must not overwrite existing approved profiles"
+ecom = next(row for row in rows if row[0] == "ecom")
+assert "C-Data" in ecom[3] and "only after verifying" in ecom[3], "Ecom must not be blindly assigned C-Data OIDs"
 assert "UPDATE " not in sql.upper() and "DELETE " not in sql.upper(), "Migration must stay insert-only"
-print("PASS: four vendor records, idempotent insert-only, previous verified profile preserved")
+print("PASS: five vendor records, idempotent insert-only, previous verified profile preserved")
