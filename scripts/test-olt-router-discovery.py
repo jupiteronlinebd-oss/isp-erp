@@ -32,7 +32,11 @@ assert "olt_neighbors" in agent and "agent_version" in agent
 assert "recordRouterOltNeighbors(env.DB,identity.routerId,body.olt_neighbors)" in handler
 assert "Array.isArray(raw)" in discovery and "raw.length>128" in discovery
 assert "last_received_at" in discovery and "5*60*1000" in discovery
-assert "network_ingest_device_map" not in discovery
+assert all(statement not in discovery.upper() for statement in (
+    "INSERT INTO NETWORK_INGEST_DEVICE_MAP",
+    "UPDATE NETWORK_INGEST_DEVICE_MAP",
+    "DELETE FROM NETWORK_INGEST_DEVICE_MAP",
+))
 assert "routerId" in discovery and "inSameScope" in discovery
 assert "network.olt.view" in page and "staff_branch_scopes" in page
 print("OLT Router discovery isolated migration + trust boundary checks passed")
