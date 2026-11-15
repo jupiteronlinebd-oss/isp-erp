@@ -27,7 +27,7 @@ function inSameScope(router:Router,device:Device):boolean {
  return router.branch_id===device.branch_id &&
    (router.pop_id===null||device.pop_id===null||router.pop_id===device.pop_id);
 }
-export async function recordRouterOltNeighbors(db:any,routerId:number,raw:unknown):Promise<void>{
+export async function recordRouterOltNeighbors(db:D1Database,routerId:number,raw:unknown):Promise<void>{
  if(!Array.isArray(raw)||raw.length>128)return;
  // Reports from the existing Router Agent may arrive every 10 seconds.
  // Persist the same read-only discovery at most once per five minutes.
