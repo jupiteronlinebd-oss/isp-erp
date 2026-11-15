@@ -35,6 +35,8 @@ assert agent.count("sourceBlock,") >= 2, "Both the new and existing script branc
 assert "if ([:len $scriptIds]=1) do={" in agent
 assert "source=$oldSource" in agent, "Previous source must remain recoverable on installer failure"
 assert "Router Agent updated to 1.18" in agent
+assert "Agent source verification failed; original script restored" in agent
+assert "installedSource" in agent and "olt_neighbors" in agent
 assert "Existing Router Agent script endpoint did not match" in agent
 assert "More than one Router Agent scheduler found" in agent
 assert "Existing Router Agent scheduler was left unchanged" in agent
