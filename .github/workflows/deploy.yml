@@ -69,6 +69,8 @@ jobs:
         run: npm run test:hrm-staff-audit
       - name: Verify customer offline queue migration and audit
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-customer-connection-queue.py'
+      - name: Verify PPPoE switch-to-router command sync and stale ACK protections
+        run: '"%LOCALAPPDATA%\\Programs\\Python\\JOS-ERP-3.13\\python.exe" scripts/test-pppoe-control-bridge.py'
       - name: Verify additive PPPoE agent migration and data preservation
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-mikrotik-pppoe-agent-migration.py'
 

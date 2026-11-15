@@ -68,9 +68,13 @@ function routerOsDurationToMilliseconds(value: unknown): number | null {
 }
 
 export async function enqueueMikrotikAgentCommand(db: any, routerId: number, customerId: number, forcePassword = false): Promise<void> {
+  // Avoid duplicate queue entries if staff requests the same state repeatedly
+  // while the prior command is pending or waiting for a RouterOS ACK.
   await db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status)
-    SELECT ?,?,'sync',?,'pending' WHERE EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE id=? AND connection_mode='router_agent' AND is_active=1)`)
-    .bind(routerId, customerId, forcePassword ? 1 : 0, routerId).run();
+    SELECT ?,?,'sync',?,'pending'
+    WHERE EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE id=? AND connection_mode='router_agent' AND is_active=1)
+      AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed'))`)
+    .bind(routerId, customerId, forcePassword ? 1 : 0, routerId, routerId, customerId).run();
   if (forcePassword) {
     await db.prepare("UPDATE mikrotik_agent_commands SET force_password=1 WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed')")
       .bind(routerId, customerId).run();
@@ -340,9 +344,11 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       .bind(queued.id, identity.routerId).run();
     if (Number(claim.meta?.changes || 0) !== 1) continue;
     const customer = await env.DB.prepare(`SELECT c.id,c.username,c.pppoe_secret_ciphertext,c.status,c.expire_date,c.mikrotik_profile,c.protocol_type,
-      COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS mikrotik_router_id,p.mikrotik_router_id AS package_router_id,p.mikrotik_profile_name,d.desired_enabled,d.manual_override
+      COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS mikrotik_router_id,p.mikrotik_router_id AS package_router_id,p.mikrotik_profile_name,d.desired_enabled,d.manual_override,
+      ctrl.desired_state AS control_desired_state,ctrl.version AS control_version,ctrl.requested_pppoe_username AS control_username
       FROM customers c LEFT JOIN packages p ON p.id=c.package_id
       LEFT JOIN customer_mikrotik_service_desired d ON d.customer_id=c.id
+      LEFT JOIN customer_connection_control ctrl ON ctrl.customer_id=c.id
       WHERE c.id=? AND c.archived_at IS NULL`).bind(queued.customer_id).first<any>();
     if (!customer || Number(customer.mikrotik_router_id) !== identity.routerId) {
       await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error='Customer no longer maps to this router.' WHERE id=?").bind(queued.id).run();
@@ -386,8 +392,18 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       }
     }
     const storedEnabled = customer.desired_enabled == null ? String(customer.status || "").toLowerCase() === "active" : Number(customer.desired_enabled) === 1;
-    const enabled = storedEnabled && (!isExpired(customer.expire_date) || Number(customer.manual_override) === 1);
-    commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: Number(queued.force_password) === 1 });
+    // The Client List's versioned ON/OFF switch is the explicit operator intent.
+    // It supersedes the legacy agent desired-state row and never changes billing.
+    // The username must still be identical to the original request to prevent
+    // a stale command from being applied to a renamed PPPoE account.
+    const controlVersion = Number(customer.control_version);
+    const controlValid = Number.isSafeInteger(controlVersion) && controlVersion > 0 &&
+      String(customer.control_username || "").trim() === username &&
+      ["on", "off"].includes(String(customer.control_desired_state || ""));
+    const enabled = controlValid
+      ? customer.control_desired_state === "on"
+      : storedEnabled && (!isExpired(customer.expire_date) || Number(customer.manual_override) === 1);
+    commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: Number(queued.force_password) === 1, control_version: controlValid ? controlVersion : null });
   }
   let accountingRows: { results?: any[] } = { results: [] };
   try {
@@ -662,20 +678,24 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
       .bind(pollLatencyMs, identity.routerId).run();
   }
   const statements: any[] = [];
+  const controlAcks: {customerId:number;version:number;observed:"on"|"off"}[] = [];
+  const acknowledgedClients: {customerId:number;profile:string|null;username:string;claimedAt:string|null;profileSynced:boolean}[] = [];
   let accepted = 0, failed = 0;
   for (const result of results) {
     const id = Number(result?.id);
     if (!Number.isSafeInteger(id) || id <= 0) continue;
-    const command = await env.DB.prepare("SELECT id,customer_id FROM mikrotik_agent_commands WHERE id=? AND router_id=? AND status='claimed'")
+    const command = await env.DB.prepare("SELECT id,customer_id,claimed_at FROM mikrotik_agent_commands WHERE id=? AND router_id=? AND status='claimed'")
       .bind(id, identity.routerId).first<any>();
     if (!command) continue;
     const resultSuccess = result?.success === true || String(result?.success).toLowerCase() === "true";
     const resultEnabled = typeof result?.enabled === "boolean" ? result.enabled : String(result?.enabled).toLowerCase() === "true" ? true : String(result?.enabled).toLowerCase() === "false" ? false : null;
     const resultOnline = typeof result?.online === "boolean" ? result.online : String(result?.online).toLowerCase() === "true" ? true : String(result?.online).toLowerCase() === "false" ? false : null;
-    if (resultSuccess && resultEnabled !== null && resultOnline !== null) {
+    // An OFF acknowledgement is never successful while PPPoE is still active.
+    if (resultSuccess && resultEnabled !== null && resultOnline !== null && (resultEnabled || !resultOnline)) {
       const enabled = resultEnabled ? 1 : 0, status = resultOnline ? "online" : "offline";
       const username = String(result.username || "").trim().slice(0, 128), profile = String(result.profile || "").trim().slice(0, 128) || null;
       const profileSynced = result?.profile_synced === false || String(result?.profile_synced).toLowerCase() === "false" ? 0 : 1;
+      acknowledgedClients.push({customerId:Number(command.customer_id),profile,username,claimedAt:command.claimed_at || null,profileSynced:profileSynced === 1});
       const profileWarning = String(result?.profile_warning || "").trim().slice(0, 240) || null;
       statements.push(env.DB.prepare("UPDATE mikrotik_agent_commands SET status='completed',completed_at=datetime('now'),last_error=? WHERE id=? AND status='claimed'").bind(profileWarning, id));
       statements.push(env.DB.prepare(`INSERT INTO customer_mikrotik_service_state(customer_id,router_id,pppoe_username,service_enabled,updated_by_staff_id,updated_at)
@@ -700,6 +720,24 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
         .bind(profileWarning, command.customer_id, enabled));
       statements.push(env.DB.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(?,'mikrotik-agent-sync',?)")
         .bind(command.customer_id, JSON.stringify({ router_id: identity.routerId, service_enabled: resultEnabled, profile_name: profile, profile_synced: Boolean(profileSynced), profile_warning: profileWarning, online: resultOnline, source: "router-agent", billing_changed: false })));
+      // ACK only the exact switch version and PPPoE username originally sent.
+      // Newer ON/OFF requests remain Pending, never falsely marked Synced.
+      const controlVersion = Number(result?.control_version);
+      if (Number.isSafeInteger(controlVersion) && controlVersion > 0 && username) {
+        const observed = resultEnabled ? "on" : "off";
+        statements.push(env.DB.prepare(`UPDATE customer_connection_control SET sync_state='synced',
+          last_attempt_at=datetime('now'),last_attempt_router_id=(
+            SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1 ORDER BY id LIMIT 1),
+          last_error=NULL,last_synced_at=datetime('now'),last_synced_state=desired_state,retry_count=0,next_retry_at=NULL
+          WHERE customer_id=? AND version=? AND requested_pppoe_username=? AND desired_state=?
+            AND sync_state IN ('pending','failed')
+            AND EXISTS (SELECT 1 FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+                        WHERE c.id=? AND c.archived_at IS NULL
+                        AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=?)`)
+          .bind(identity.routerId, command.customer_id, controlVersion, username, observed,
+                command.customer_id, identity.routerId));
+        controlAcks.push({customerId:Number(command.customer_id),version:controlVersion,observed});
+      }
       accepted++;
     } else {
       const error = String(result?.error || "RouterOS agent could not apply the requested PPPoE state.").slice(0, 240);
@@ -709,6 +747,34 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
     }
   }
   for (let i = 0; i < statements.length; i += 100) await env.DB.batch(statements.slice(i, i + 100));
+  // A newer switch, profile, password or PPPoE login edit may land while
+  // RouterOS applies the old command. Requeue after the old ACK is recorded.
+  // Reconciliation is idempotent and the helper deduplicates pending commands.
+  for (const applied of acknowledgedClients) {
+    const current = await env.DB.prepare(`SELECT c.username,c.updated_at,
+      COALESCE(NULLIF(trim(c.mikrotik_profile),''),p.mikrotik_profile_name) AS intended_profile
+      FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL`)
+      .bind(applied.customerId).first<{username:string;updated_at:string|null;intended_profile:string|null}>();
+    const control = controlAcks.find(item=>item.customerId===applied.customerId);
+    const controlState = control
+      ? await env.DB.prepare("SELECT version,desired_state FROM customer_connection_control WHERE customer_id=?")
+          .bind(control.customerId).first<{version:number;desired_state:string}>()
+      : null;
+    const newerControl = Boolean(control && controlState &&
+      (Number(controlState.version)!==control.version || controlState.desired_state!==control.observed));
+    // A router can explicitly report "profile not synced" if the selected
+    // profile is absent. Do not endlessly requeue the same impossible change:
+    // retain the warning and retry only after a newer staff edit / agent event.
+    const profileChanged = Boolean(applied.profileSynced && current &&
+      String(current.intended_profile || "").trim() &&
+      String(current.intended_profile).trim() !== String(applied.profile || "").trim());
+    const loginChanged = Boolean(current && String(current.username || "").trim() !== applied.username);
+    const editAfterClaim = Boolean(current?.updated_at && applied.claimedAt &&
+      Date.parse(String(current.updated_at).replace(" ","T")+"Z") > Date.parse(String(applied.claimedAt).replace(" ","T")+"Z"));
+    if(newerControl || (current && (profileChanged || loginChanged || editAfterClaim))) {
+      await enqueueMikrotikAgentCommand(env.DB, identity.routerId, applied.customerId);
+    }
+  }
   if (accepted && !failed) await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_error=NULL WHERE router_id=?").bind(identity.routerId).run();
   return Response.json({ success: true, accepted, failed }, { headers: { "Cache-Control": "no-store" } });
 }

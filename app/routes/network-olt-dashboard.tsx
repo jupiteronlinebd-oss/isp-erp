@@ -211,7 +211,7 @@ export default function OltDashboard(){
     </section>
     {olts.length>0&&totalPons===0&&<section role="status" style={{background:"#fff8ea",border:"1px solid #e8cd98",borderRadius:10,padding:"12px 14px",fontSize:13,color:"#7a541f"}}>
       <strong>OLT inventory registered — ONU monitoring not connected</strong>
-      <div style={{marginTop:5}}>There are {olts.length} OLT records, but no PON or ONU inventory records. {connectorMissing} OLT connector(s) are not configured. Router Agent 1.18 verifies MikroTik polling only; it cannot read vendor optical data until a verified OLT collector sends it. OLTs sharing a management IP but using different ports cannot be assigned to a Router by IP alone.</div>
+      <div style={{marginTop:5}}>There are {olts.length} OLT records, but no PON or ONU inventory records. {connectorMissing} OLT connector(s) are not configured. Router Agent 1.19 verifies MikroTik polling only; it cannot read vendor optical data until a verified OLT collector sends it. OLTs sharing a management IP but using different ports cannot be assigned to a Router by IP alone.</div>
       <div style={{marginTop:8,display:"flex",gap:12,flexWrap:"wrap"}}>
         <Link to="/modules/olts" style={{color:"#285f87",fontWeight:700}}>Review OLT Settings</Link>
         <Link to="/network/olt-router-discovery" style={{color:"#285f87",fontWeight:700}}>Review Router discovery evidence</Link>

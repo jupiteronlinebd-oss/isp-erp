@@ -115,7 +115,7 @@ export default function OltRouterDiscovery(){
    <h2 style={{fontSize:17,margin:"0 0 7px"}}>Why are Router / OLT matches showing zero?</h2>
    {outdatedAgents.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
     <strong>{outdatedAgents.length} Router Agent(s) do not report neighbor discovery yet.</strong> Current versions: {outdatedAgents.map(r=>r.name+" ("+(r.agent_version||"unknown")+")").join(", ")}.
-    Existing RouterOS Agent must support version 1.18 neighbor reporting; deploying GitHub code alone does not upgrade private routers.
+    Existing RouterOS Agent must support version 1.19 neighbor reporting; deploying GitHub code alone does not upgrade private routers.
    </p>}
    {agentReadyWithoutDiscovery.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
     <strong>{agentReadyWithoutDiscovery.length} upgraded Router Agent(s) have not delivered a recent OLT discovery report.</strong> A working PPPoE poll and a usable LLDP/neighbor report are separate checks.

@@ -31,10 +31,10 @@ assert "/ip neighbor print as-value" in agent
 assert "olt_neighbors" in agent and "agent_version" in agent
 # A reinstallation onto an existing v1.17 script must upgrade the whole verified Agent,
 # not only substitute the staged key as in the previous buggy installer.
-assert agent.count("sourceBlock,") >= 2, "Both the new and existing script branches must receive v1.18 source"
+assert agent.count("sourceBlock,") >= 2, "Both the new and existing script branches must receive v1.19 source"
 assert "if ([:len $scriptIds]=1) do={" in agent
 assert "source=$oldSource" in agent, "Previous source must remain recoverable on installer failure"
-assert "Router Agent updated to 1.18" in agent
+assert "Router Agent updated to 1.19" in agent
 assert "Agent source verification failed; original script restored" in agent
 assert "installedSource" in agent and "olt_neighbors" in agent
 assert "Existing Router Agent script endpoint did not match" in agent
@@ -54,7 +54,7 @@ assert "routerId" in discovery and "inSameScope" in discovery
 assert "network.olt.view" in page and "staff_branch_scopes" in page
 assert "customer_network_devices" in page and "cn.olt_name" in page
 assert "COUNT(DISTINCT c.id)" in page and "GROUP_CONCAT(DISTINCT l.source)" in page
-assert "agent_version" in page and "1.18" in page
+assert "agent_version" in page and "1.19" in page
 assert "noMapping" in page and "noIp" in page
 assert "ON CONFLICT" not in page and "UPDATE network_ingest_device_map" not in page
 dashboard=(ROOT/"app/routes/network-olt-dashboard.tsx").read_text(encoding="utf-8")
