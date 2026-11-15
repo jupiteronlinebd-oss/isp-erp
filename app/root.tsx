@@ -104,6 +104,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       ]},
       {to:"/network/ip-management",label:"IP Management"},
       {to:"/network/olt-dashboard",label:"OLT Dashboard"},
+      {to:"/network/olt-snmp-monitoring",label:"OLT Optical Monitoring"},
       {to:"/network/olt-router-discovery",label:"OLT Router Auto Discovery"},
       {to:"/modules/olts",label:"OLT Settings & Devices"},
       {to:"/modules/switches",label:"Switch Management"},
