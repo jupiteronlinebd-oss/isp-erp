@@ -12,7 +12,14 @@ type Router = {id:number;branch_id:number|null;pop_id:number|null};
 const candidatePattern=/(?:\bolt\b|\bgpon\b|\bepon\b|\bxpon\b|\bvsol\b|\becom\b|\bbdcom\b|c-data|syrotech|richerlink|fiberhome)/i;
 const limited=(value:unknown,n:number)=>typeof value==="string"?value.trim().slice(0,n):"";
 function ipv4(value:unknown):string {
- const text=limited(value,80).split("/")[0];
+ // Inventory may use a management endpoint like 103.137.40.65:170,
+ // whereas LLDP reports a bare IP. Ports do not identify an LLDP peer.
+ let text=limited(value,160).replace(/^https?:\/\//i,"").split("/")[0];
+ const endpoint=text.match(/^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/);
+ if(endpoint){
+   if(Number(endpoint[2])<1||Number(endpoint[2])>65535)return "";
+   text=endpoint[1];
+ }
  const groups=text.split(".");
  if(groups.length!==4||groups.some(x=>!/^\d{1,3}$/.test(x)||Number(x)>255))return "";
  return groups.map(Number).join(".");
@@ -52,7 +59,10 @@ export async function recordRouterOltNeighbors(db:D1Database,routerId:number,raw
    const platform=limited(item.platform,120);
    const iface=limited(item.interface,64);
    if(!address&&!macAddress)continue;
-   const hits=address?permitted.filter(d=>ipv4(d.management_host)===address||ipv4(d.ip_address)===address):[];
+   // A legacy device-local IP is more discriminating than a shared public
+   // host with multiple management ports. Never guess from a shared host IP.
+   const directHits=address?permitted.filter(d=>ipv4(d.ip_address)===address):[];
+   const hits=directHits.length?directHits:address?permitted.filter(d=>ipv4(d.management_host)===address):[];
    const confirmed=hits.length===1?hits[0]:null;
    // A generic Ethernet peer is not identified as an OLT merely because
    // it has ARP/LLDP presence. Unregistered hints require an OLT-specific
