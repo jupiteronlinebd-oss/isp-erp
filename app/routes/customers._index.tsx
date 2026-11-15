@@ -2,7 +2,7 @@ import { ConnectionDuration } from "../components/connection-duration";
 import { CustomerConnectionControl } from "../components/customer-connection-control";
 import { useUiLanguage } from "../lib/use-ui-language";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Form, Link, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getCustomersPaginated } from "../lib/db";
