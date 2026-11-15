@@ -212,6 +212,8 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string)
     '    :local marker ":local token ";',
     '    :local markerPos [:find $oldSource $marker];',
     '    :if ([:typeof $markerPos]="nil") do={:error "Existing Router Agent token declaration was not found; no changes made"};',
+    ':local secondMarkerPos [:find $oldSource $marker ($markerPos+[:len $marker])];',
+    ':if ([:typeof $secondMarkerPos]!="nil") do={:error "Multiple Router Agent token declarations found; no changes made"};',
     '    :local tokenStart ($markerPos+[:len $marker]+1);',
     '    :if ([:pick $oldSource ($markerPos+[:len $marker]) $tokenStart] != "\\"") do={:error "Existing Router Agent token is not quoted; no changes made"};',
     '    :local tokenEnd [:find $oldSource "\\\"" $tokenStart];',
