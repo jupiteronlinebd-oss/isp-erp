@@ -61,6 +61,9 @@ jobs:
       - name: Verify router-scoped OLT discovery and isolated D1 migration
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-olt-router-discovery.py'
 
+      - name: Verify customer monitoring freshness and stale PPPoE history
+        run: node scripts/test-customer-monitoring-freshness.mjs
+
       - name: Build application
         run: npm run build
 
