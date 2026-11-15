@@ -722,9 +722,26 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
         .bind(command.customer_id, JSON.stringify({ router_id: identity.routerId, service_enabled: resultEnabled, profile_name: profile, profile_synced: Boolean(profileSynced), profile_warning: profileWarning, online: resultOnline, source: "router-agent", billing_changed: false })));
       // ACK only the exact switch version and PPPoE username originally sent.
       // Newer ON/OFF requests remain Pending, never falsely marked Synced.
-      const controlVersion = Number(result?.control_version);
+      // RouterOS Agent 1.18 (already running on JOS-R5) does not echo a
+      // control_version. Compatibility ACK is safe ONLY if the request clearly
+      // predates the command's DB claim, the username and observed state match,
+      // and the agent returned verified success. Same-second requests stay
+      // pending instead of risking a stale ON/OFF acknowledgement.
+      const observed = resultEnabled ? "on" : "off";
+      let controlVersion = Number(result?.control_version);
+      const versionlessAck = result && typeof result === "object" &&
+        !Object.prototype.hasOwnProperty.call(result, "control_version");
+      if ((!Number.isSafeInteger(controlVersion) || controlVersion <= 0) &&
+          versionlessAck && command.claimed_at && username) {
+        const compatible = await env.DB.prepare(`SELECT version FROM customer_connection_control
+          WHERE customer_id=? AND requested_pppoe_username=? AND desired_state=?
+            AND datetime(requested_at)<datetime(?)
+            AND sync_state IN ('pending','failed')`)
+          .bind(command.customer_id, username, observed, command.claimed_at)
+          .first<{version:number}>();
+        if (compatible) controlVersion = Number(compatible.version);
+      }
       if (Number.isSafeInteger(controlVersion) && controlVersion > 0 && username) {
-        const observed = resultEnabled ? "on" : "off";
         statements.push(env.DB.prepare(`UPDATE customer_connection_control SET sync_state='synced',
           last_attempt_at=datetime('now'),last_attempt_router_id=(
             SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1 ORDER BY id LIMIT 1),
