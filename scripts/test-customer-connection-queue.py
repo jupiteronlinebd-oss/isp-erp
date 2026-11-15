@@ -172,9 +172,9 @@ def verify_single_onoff_control():
     assert component.count('role="switch"') == 1, "Exactly one Internet switch required"
     assert '{displayed==="on"?"ON":"OFF"}' in component, "ON/OFF text must be inside button"
     assert "· Unknown" not in component, "Do not show adjacent Unknown label"
-    assert "Pending Sync" in component and "Retry queued" in component and "Synced" in component
+    assert "Pending Sync" in component and "Sync failed" in component and "Synced" in component
     assert 'observedStatus' in component, "Preserve original switch and live status"
-    assert 'const switchable=Boolean(allowed&&!busy&&loaded);' in component, "Wait for persisted state before toggling; unknown router must still allow toggle"
+    assert 'const switchable=Boolean(allowed&&!busy&&loaded&&mapped&&unique);' in component, "Block actions without verified router mapping and unique PPPoE login"
     assert 'onClick={()=>void requestState(displayed==="on"?"off":"on")}' in component, "Unknown switch should request Internet ON"
     assert "if(!allowed)return;" in component and "if(lazy||!allowed)return;" not in component, "Hydrate saved ON/OFF even for lazy rows"
     assert "desired??(loaded?observed:null)" in component, "Do not flash OFF before reading queued state"
