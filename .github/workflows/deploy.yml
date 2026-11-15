@@ -75,6 +75,9 @@ jobs:
       - name: Verify local KYC OCR and non-destructive Cloudflare retention migrations
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-storage-kyc-preservation.py'
 
+      - name: Verify router-scoped OLT discovery and isolated D1 migration
+        run: '"%LOCALAPPDATA%\\Programs\\Python\\JOS-ERP-3.13\\python.exe" scripts/test-olt-router-discovery.py'
+
       - name: Build application
         run: npm run build
 
