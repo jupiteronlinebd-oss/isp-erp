@@ -107,6 +107,11 @@ export async function runScheduledMikrotikAgentReconcile(env: any): Promise<void
   }
 }
 
+const routerAgentUnauthorizedHeaders = {
+  "Cache-Control": "no-store",
+  "WWW-Authenticate": 'Bearer realm="Jupiter ERP Router Agent"',
+};
+
 export async function authenticateMikrotikAgentRequest(request: Request, env: any): Promise<AgentIdentity | null> {
   const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+(josmt_[0-9a-f]{64})$/i);
   if (!match) return null;
@@ -135,7 +140,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     return Response.json({ success: false, error: "JSON request body required." }, { status: 415 });
   }
   const identity = await authenticateMikrotikAgentRequest(request, env);
-  if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: routerAgentUnauthorizedHeaders });
   let body: any;
   try { body = await request.json(); } catch { return Response.json({ success: false, error: "Invalid JSON." }, { status: 400 }); }
   const version = String(body?.agent_version || "").slice(0, 40) || "unknown";
@@ -361,7 +366,7 @@ export async function handleMikrotikAgentAccounting(request: Request, env: any):
   const identity = await authenticateMikrotikAgentRequest(request, env);
   if (!identity) {
     console.warn("MikroTik PPPoE accounting rejected", { stage: "authentication", status: 401 });
-    return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers });
+    return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: routerAgentUnauthorizedHeaders });
   }
   let raw = "", body: any;
   try {
@@ -506,7 +511,7 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
     return Response.json({ success: false, error: "JSON request body required." }, { status: 415 });
   }
   const identity = await authenticateMikrotikAgentRequest(request, env);
-  if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: routerAgentUnauthorizedHeaders });
   let body: any;
   let rawBody = "";
   try { rawBody = await request.text(); body = JSON.parse(rawBody); }
@@ -607,14 +612,10 @@ async function scopeAllowed(db: any, session: any, branchId: number | null, popI
 export async function handleMikrotikAgentAdmin(request: Request, env: any, session: any): Promise<Response> {
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
   const form = await request.formData(), routerId = Number(form.get("router_id") || 0), action = String(form.get("action") || "");
-  if (!Number.isSafeInteger(routerId) || routerId < 1 || !["rotate", "disable"].includes(action)) return Response.json({ success: false, error: "Invalid router agent request." }, { status: 400 });
-  const router = await env.DB.prepare("SELECT id,connection_mode,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(routerId).first<any>();
-  if (!router || router.connection_mode !== "router_agent") return Response.json({ success: false, error: "Router agent not found." }, { status: 404 });
+  if (!Number.isSafeInteger(routerId) || routerId < 1 || action !== "rotate") return Response.json({ success: false, error: "Only staged Router Agent token rotation is supported here." }, { status: 400 });
+  const router = await env.DB.prepare("SELECT id,connection_mode,branch_id,pop_id,is_active FROM erp_mikrotik_routers WHERE id=?").bind(routerId).first<any>();
+  if (!router || router.connection_mode !== "router_agent" || Number(router.is_active) !== 1) return Response.json({ success: false, error: "Active Router Agent not found." }, { status: 404 });
   if (!await scopeAllowed(env.DB, session, router.branch_id == null ? null : Number(router.branch_id), router.pop_id == null ? null : Number(router.pop_id))) return Response.json({ success: false, error: "Router is outside your assigned Branch/POP scope." }, { status: 403 });
-  if (action === "disable") {
-    await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET is_active=0,last_error='Agent token disabled by administrator' WHERE router_id=?").bind(routerId).run();
-    return Response.json({ success: true, message: "Router agent token disabled." });
-  }
   const token = await issueMikrotikAgentToken(env.DB, routerId);
   return Response.json({ success: true, router_id: routerId, token, message: "New RouterOS agent token created. Copy it now; it will not be shown again." }, { headers: { "Cache-Control": "no-store" } });
 }
