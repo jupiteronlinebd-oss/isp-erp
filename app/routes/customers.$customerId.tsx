@@ -57,23 +57,65 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
    return [];
   }
  };
- const [invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory]=await Promise.all([
+ const [invoices,payments,tickets,legacyUsage,legacySessions,agentUsage,agentSessions,audit,messages,devices,deviceHistory]=await Promise.all([
  safeRows("invoices",db.prepare("SELECT id,invoice_number,amount,status,issue_date,due_date,paid_date FROM invoices WHERE customer_id=? AND (? IS NULL OR date(issue_date)>=?) AND (? IS NULL OR date(issue_date)<=?) ORDER BY id DESC LIMIT 500").bind(id,from,from,to,to).all()),
  safeRows("payments",db.prepare("SELECT p.id,p.invoice_id,p.amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.created_at,p.payment_status,p.entry_by,p.received_by,p.approved_by,eb.name AS entry_by_name,rb.name AS received_by_name,ab.name AS approved_by_name FROM payments p LEFT JOIN staff eb ON eb.id=p.entry_by LEFT JOIN staff rb ON rb.id=p.received_by LEFT JOIN staff ab ON ab.id=p.approved_by WHERE p.customer_id=? AND (? IS NULL OR date(p.payment_date)>=?) AND (? IS NULL OR date(p.payment_date)<=?) ORDER BY p.payment_date DESC,p.id DESC LIMIT 500").bind(id,from,from,to,to).all()),
  safeRows("tickets",db.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? AND (? IS NULL OR date(created_at)>=?) AND (? IS NULL OR date(created_at)<=?) ORDER BY id DESC LIMIT 500").bind(id,from,from,to,to).all()),
- safeRows("usage",db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) ORDER BY date DESC LIMIT 500").bind(id,from,from,to,to).all()),
+ safeRows("legacyUsage",db.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) ORDER BY date DESC LIMIT 500").bind(id,from,from,to,to).all()),
  safeRows("sessions",db.prepare("SELECT session_start,session_end,duration_sec,download_bytes,upload_bytes,ip_address,status FROM bandwidth_sessions WHERE customer_id=? AND (? IS NULL OR date(session_start)>=?) AND (? IS NULL OR date(session_start)<=?) ORDER BY session_start DESC LIMIT 500").bind(id,from,from,to,to).all()),
+ safeRows("agentUsage",db.prepare(`WITH ordered AS (
+  SELECT id,router_id,session_id,date(sampled_at) AS usage_date,sampled_at,remote_ip,
+    download_bytes_total,upload_bytes_total,download_bytes_delta,upload_bytes_delta,
+    LAG(sampled_at) OVER(PARTITION BY router_id,session_id ORDER BY sampled_at,id) AS previous_sampled_at,
+    LAG(download_bytes_total) OVER(PARTITION BY router_id,session_id ORDER BY sampled_at,id) AS previous_download_bytes_total
+  FROM network_pppoe_usage_samples
+  WHERE customer_id=? AND (? IS NULL OR date(sampled_at)>=?) AND (? IS NULL OR date(sampled_at)<=?)
+), ranked AS (
+  SELECT *,ROW_NUMBER() OVER(PARTITION BY usage_date ORDER BY sampled_at DESC,id DESC) AS ip_rank FROM ordered
+), daily AS (
+  SELECT usage_date,SUM(MAX(0,download_bytes_delta)) AS download_bytes,
+    SUM(MAX(0,upload_bytes_delta)) AS upload_bytes,
+    MAX(CASE WHEN previous_sampled_at IS NOT NULL
+      AND (julianday(sampled_at)-julianday(previous_sampled_at))*86400.0 BETWEEN 1 AND 180
+      THEN MAX(0,download_bytes_total-previous_download_bytes_total)*8.0/
+        ((julianday(sampled_at)-julianday(previous_sampled_at))*86400.0*1000000.0) END) AS peak_download_mbps,
+    MAX(CASE WHEN ip_rank=1 THEN remote_ip END) AS ip_address
+  FROM ranked GROUP BY usage_date
+)
+SELECT daily.usage_date AS date,daily.download_bytes,daily.upload_bytes,
+  daily.download_bytes+daily.upload_bytes AS total_bytes,daily.peak_download_mbps,
+  (SELECT ROUND(SUM(MAX(0,(julianday(
+      CASE WHEN s.ended_at IS NULL OR s.ended_at>datetime(daily.usage_date,'+1 day')
+        THEN datetime(daily.usage_date,'+1 day') ELSE s.ended_at END)
+    - julianday(CASE WHEN s.started_at<datetime(daily.usage_date)
+        THEN datetime(daily.usage_date) ELSE s.started_at END))*86400.0))/3600.0,2)
+   FROM network_pppoe_sessions s
+   WHERE s.customer_id=? AND s.started_at<datetime(daily.usage_date,'+1 day')
+     AND COALESCE(s.ended_at,datetime('now'))>datetime(daily.usage_date)) AS online_hours,
+  daily.ip_address
+FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,from,from,to,to,id).all()),
+ safeRows("agentSessions",db.prepare("SELECT id,pppoe_username,caller_id,started_at AS session_start,ended_at AS session_end,duration_seconds AS duration_sec,download_bytes,upload_bytes,remote_ip AS ip_address,status FROM network_pppoe_sessions WHERE customer_id=? AND (? IS NULL OR date(started_at)>=?) AND (? IS NULL OR date(started_at)<=?) ORDER BY started_at DESC LIMIT 500").bind(id,from,from,to,to).all()),
  safeRows("audit",db.prepare("SELECT a.id,a.action,a.changes_json,a.created_at,s.name AS created_by_name FROM customer_audit_logs a LEFT JOIN staff s ON s.id=CAST(json_extract(a.changes_json,'$.created_by_staff_id') AS INTEGER) WHERE a.customer_id=? AND (? IS NULL OR date(a.created_at)>=?) AND (? IS NULL OR date(a.created_at)<=?) ORDER BY a.created_at DESC,a.id DESC LIMIT 500").bind(id,from,from,to,to).all()),
  safeRows("messages",db.prepare("SELECT n.id,n.channel,n.recipient,n.status,n.detail,n.created_at,i.invoice_number FROM invoice_notifications n JOIN invoices i ON i.id=n.invoice_id WHERE i.customer_id=? AND (? IS NULL OR date(n.created_at)>=?) AND (? IS NULL OR date(n.created_at)<=?) ORDER BY n.created_at DESC,n.id DESC LIMIT 500").bind(id,from,from,to,to).all()),
  safeRows("devices",db.prepare("SELECT id,customer_id,device_type,ownership,mac_address,ip_address,hostname,brand,model,serial_number,firmware_version,pppoe_username,router_id,olt_name,pon_port,connection_source,status,last_seen_at,notes,created_at,updated_at FROM customer_network_devices WHERE customer_id=? AND status!='retired' ORDER BY CASE status WHEN 'online' THEN 0 WHEN 'offline' THEN 1 ELSE 2 END,last_seen_at DESC,id DESC").bind(id).all()),
  safeRows("deviceHistory",db.prepare("SELECT h.id,h.event_type,h.old_mac_address,h.new_mac_address,h.snapshot_json,h.source,h.created_at FROM customer_connected_device_history h WHERE h.customer_id=? ORDER BY h.created_at DESC,h.id DESC LIMIT 100").bind(id).all())
  ]);
+ // Merge legacy billing telemetry with Router Agent records by date/session; Router Agent values win only when they represent the same period.
+ const usageByDate=new Map<string,any>();
+ for(const row of legacyUsage) usageByDate.set(String(row.date),row);
+ for(const row of agentUsage) usageByDate.set(String(row.date),row);
+ const usage=[...usageByDate.values()].sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date))).slice(0,500);
+ const sessionsByKey=new Map<string,any>();
+ for(const row of legacySessions) sessionsByKey.set(String(row.session_start)+"|"+String(row.ip_address||""),row);
+ for(const row of agentSessions) sessionsByKey.set(String(row.session_start)+"|"+String(row.ip_address||""),row);
+ const sessions=[...sessionsByKey.values()].sort((a:any,b:any)=>String(b.session_start).localeCompare(String(a.session_start))).slice(0,500);
  return {customer,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory,from,to,rangeValid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
 }
 const money=(v:any)=>"৳"+Number(v||0).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
 const safeChanges=(value:any)=>{try{const parsed=JSON.parse(String(value||"{}"));return parsed&&typeof parsed==="object"&&!Array.isArray(parsed)?parsed:{}}catch{return {}};};
 const bytes=(v:any)=>{let n=Number(v||0);if(n<1024)return n+" B";const u=["KB","MB","GB","TB"];let i=0;n/=1024;while(n>=1024&&i<3){n/=1024;i++;}return n.toFixed(2)+" "+u[i];};
+const formatDuration=(value:any)=>{let seconds=Math.max(0,Math.floor(Number(value)||0));const days=Math.floor(seconds/86400),hours=Math.floor(seconds%86400/3600),minutes=Math.floor(seconds%3600/60);seconds%=60;if(days)return `${days}d ${hours}h ${minutes}m`;if(hours)return `${hours}h ${minutes}m`;if(minutes)return `${minutes}m ${seconds}s`;return `${seconds}s`;};
 const th:any={padding:10,background:"#24465e",color:"#fff",fontSize:11,textAlign:"left",whiteSpace:"nowrap"};
 const td:any={padding:10,borderBottom:"1px solid #edf1f5",fontSize:12,verticalAlign:"top"};
 function Info({items}:any){return <div className="cp-info">{items.map(([k,v]:any)=><div key={k}><small>{k}</small><b>{v==null||v===""?"—":String(v)}</b></div>)}</div>}
@@ -95,7 +137,7 @@ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,device
  const paymentRows=payments.map((p:any)=>({id:p.id,cells:[date(p.payment_date),date(p.created_at),money(p.amount),p.payment_method,p.transaction_id||p.reference,p.invoice_id,p.entry_by_name||t("Not recorded"),p.received_by_name||t("Not recorded"),p.approved_by_name||t("Not recorded"),p.payment_status]}));
  const ticketRows=tickets.map((t:any)=>({id:t.id,cells:[t.ticket_number,t.subject,t.priority,t.status,date(t.created_at),date(t.updated_at)]}));
  const usageRows=usage.map((u:any)=>({id:u.date,cells:[u.date,bytes(u.download_bytes),bytes(u.upload_bytes),bytes(u.total_bytes),u.peak_download_mbps,u.online_hours,u.ip_address]}));
- const sessionRows=sessions.map((s:any,i:number)=>({id:i,cells:[date(s.session_start),date(s.session_end),s.duration_sec,bytes(s.download_bytes),bytes(s.upload_bytes),s.ip_address,s.status]}));
+ const sessionRows=sessions.map((s:any,i:number)=>({id:i,cells:[date(s.session_start),date(s.session_end),formatDuration(s.duration_sec),bytes(s.download_bytes),bytes(s.upload_bytes),s.ip_address,s.status]}));
  const deviceRows=devices.map((d:any)=>({id:d.id,cells:[d.hostname||"—",d.mac_address||"—",d.ip_address||"—",d.device_type||"—",d.ownership||"unknown",d.brand||"—",d.model||"—",d.serial_number||"—",d.pppoe_username||"—",d.status||"unknown",d.connection_source||"—",date(d.last_seen_at)]}));
  const deviceHistoryRows=deviceHistory.map((h:any)=>({id:h.id,cells:[date(h.created_at),h.event_type,h.old_mac_address,h.new_mac_address,h.source]}));
  return <main className="customer-profile"><style>{`
@@ -148,12 +190,12 @@ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,device
  {active==="invoices"&&section("Generated & Updated Bill / Invoices",<><div className="cp-invoice-filter"><label htmlFor="cp-invoice-status">Invoice status</label><select id="cp-invoice-status" value={invoiceStatusFilter} onChange={e=>{const next=new URLSearchParams(params);if(e.target.value==="all")next.delete("invoice_status");else next.set("invoice_status",e.target.value);setParams(next);}}><option value="all">All statuses</option>{Array.from(new Set(invoices.map((i:any)=>String(i.status||"unknown").toLowerCase()))).sort().map(status=><option key={status} value={status}>{status}</option>)}</select><form method="get" className="cp-invoice-search"><input type="hidden" name="tab" value="invoices"/><input type="hidden" name="from" value={from||""}/><input type="hidden" name="to" value={to||""}/>{invoiceStatusFilter!=="all"&&<input type="hidden" name="invoice_status" value={invoiceStatusFilter}/>}<input name="invoice_q" type="search" aria-label="Search invoice number" placeholder="Search invoice number" defaultValue={params.get("invoice_q")||""}/><button type="submit">Search</button>{invoiceSearch&&<Link to={`/customers/${c.id}?tab=invoices${invoiceStatusFilter!=="all"?`&invoice_status=${encodeURIComponent(invoiceStatusFilter)}`:""}`}>Clear</Link>}</form><span>{filteredInvoices.length} of {invoices.length} loaded invoices</span></div><Table headers={["Invoice","Amount","Status","Issue Date","Due Date","Paid Date"]} rows={invoiceRows}/></>)}
  {active==="payments"&&section("Received Bill History",<Table headers={["Payment Date","Entry Time","Amount","Method","Transaction ID","Invoice ID","Entry By","Received By","Approved By","Status"]} rows={paymentRows}/>)}
  {active==="tickets"&&section("Complain History",<Table headers={["Ticket","Subject","Priority","Status","Created","Updated"]} rows={ticketRows}/>)}
- {active==="usage"&&<>{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration (sec)","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
+ {active==="usage"&&<>{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
  {active==="monitoring"&&<>  <div className="cp-premium-head"><div><h2>Network Monitoring</h2><p>Customer sessions, usage, connected devices and location from available records</p></div></div>
   {section("Monitoring Summary",info([["PPPoE Username",c.username],["Package",c.package_name],["Speed (Mbps)",c.speed_mbps],["Latest Session",sessions.length?date(sessions[0].session_start):"No session data"],["Latest Usage Date",usage.length?usage[0].date:"No usage data"],["Connected Devices Recorded",devices.length],["Latitude",c.latitude],["Longitude",c.longitude]]))}
   <p className="cp-muted">Live speed, session uptime and online/offline state require fresh verified MikroTik or RADIUS telemetry. Historical records below are not live measurements.</p>
   {section("Data Usage — Last 30 Records",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows} empty="No usage telemetry recorded for this customer."/>)}
-  {section("Session History — Last 30 Sessions",<Table headers={["Start","End","Duration (sec)","Download","Upload","IP","Status"]} rows={sessionRows} empty="No MikroTik/RADIUS session history available."/>)}
+  {section("Session History — Last 30 Sessions",<Table headers={["Start","End","Duration","Download","Upload","IP","Status"]} rows={sessionRows} empty="No MikroTik/RADIUS session history available."/>)}
   {section("Connected Devices",<Table headers={["Device","MAC","IP","Status","Last Seen"]} rows={devices.map((d:any)=>({id:d.id,cells:[d.hostname||d.device_type||"Device",d.mac_address||"—",d.ip_address||"—",d.status||"Unknown",date(d.last_seen_at)]}))} empty="No connected devices recorded."/>)}
   {section("Customer Location",<>{info([["Latitude",c.latitude],["Longitude",c.longitude]])}{Number.isFinite(Number(c.latitude))&&Number.isFinite(Number(c.longitude))&&c.latitude!=null&&c.longitude!=null&&Math.abs(Number(c.latitude))<=90&&Math.abs(Number(c.longitude))<=180?<p><a href={`https://www.openstreetmap.org/?mlat=${encodeURIComponent(String(c.latitude))}&mlon=${encodeURIComponent(String(c.longitude))}#map=16/${encodeURIComponent(String(c.latitude))}/${encodeURIComponent(String(c.longitude))}`} target="_blank" rel="noopener noreferrer">View saved customer pin on map</a></p>:<p className="cp-muted">Customer GPS location has not been saved.</p>}</>)}
  </>}
