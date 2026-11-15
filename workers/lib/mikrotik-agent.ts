@@ -612,14 +612,10 @@ async function scopeAllowed(db: any, session: any, branchId: number | null, popI
 export async function handleMikrotikAgentAdmin(request: Request, env: any, session: any): Promise<Response> {
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
   const form = await request.formData(), routerId = Number(form.get("router_id") || 0), action = String(form.get("action") || "");
-  if (!Number.isSafeInteger(routerId) || routerId < 1 || !["rotate", "disable"].includes(action)) return Response.json({ success: false, error: "Invalid router agent request." }, { status: 400 });
+  if (!Number.isSafeInteger(routerId) || routerId < 1 || action !== "rotate") return Response.json({ success: false, error: "Only staged Router Agent token rotation is supported here." }, { status: 400 });
   const router = await env.DB.prepare("SELECT id,connection_mode,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(routerId).first<any>();
   if (!router || router.connection_mode !== "router_agent") return Response.json({ success: false, error: "Router agent not found." }, { status: 404 });
   if (!await scopeAllowed(env.DB, session, router.branch_id == null ? null : Number(router.branch_id), router.pop_id == null ? null : Number(router.pop_id))) return Response.json({ success: false, error: "Router is outside your assigned Branch/POP scope." }, { status: 403 });
-  if (action === "disable") {
-    await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET is_active=0,last_error='Agent token disabled by administrator' WHERE router_id=?").bind(routerId).run();
-    return Response.json({ success: true, message: "Router agent token disabled." });
-  }
   const token = await issueMikrotikAgentToken(env.DB, routerId);
   return Response.json({ success: true, router_id: routerId, token, message: "New RouterOS agent token created. Copy it now; it will not be shown again." }, { headers: { "Cache-Control": "no-store" } });
 }
