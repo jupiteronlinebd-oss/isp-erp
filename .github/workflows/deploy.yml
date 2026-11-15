@@ -90,6 +90,9 @@ jobs:
       - name: Verify PPPoE online duration transitions and legacy schema
         run: node scripts/test-pppoe-agent-online-duration.mjs
 
+      - name: Verify safe Router Agent snapshot and Monitoring source diagnostics
+        run: node scripts/test-monitoring-source-diagnostics.mjs
+
       - name: Build application
         run: npm run build
 
