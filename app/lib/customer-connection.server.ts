@@ -37,8 +37,23 @@ export async function customerConnectionRead(db:D1Database,customerId:number){
  const state=await db.prepare("SELECT * FROM customer_connection_control WHERE customer_id=?").bind(customerId).first();
  const mapping=await linkedCustomerRouter(db,customerId);
  const user=String(customer.username||"").trim();
- const count=user ? await db.prepare("SELECT COUNT(*) n FROM customers WHERE lower(trim(username))=lower(?)").bind(user).first<{n:number}>() : null;
- return {data:state||null,router_mapped:Boolean(mapping),pppoe_unique:Boolean(user&&Number(count?.n)===1)};
+ const count=user ? await db.prepare("SELECT COUNT(*) n FROM customers WHERE archived_at IS NULL AND lower(trim(username))=lower(?)").bind(user).first<{n:number}>() : null;
+ // Expose read-only Router Agent diagnostics to the switch, so a stale agent
+ // or failed command cannot masquerade as a successful Internet change.
+ const agent=mapping ? await db.prepare(`SELECT r.name AS router_name,r.connection_mode,
+   t.agent_version,t.last_seen_at,t.last_error AS agent_error,
+   CASE WHEN t.is_active=1 AND t.last_seen_at>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS agent_online,
+   (SELECT q.status FROM mikrotik_agent_commands q WHERE q.router_id=r.id AND q.customer_id=? ORDER BY q.id DESC LIMIT 1) AS command_status,
+   (SELECT q.last_error FROM mikrotik_agent_commands q WHERE q.router_id=r.id AND q.customer_id=? ORDER BY q.id DESC LIMIT 1) AS command_error
+   FROM erp_mikrotik_routers r LEFT JOIN mikrotik_router_agent_tokens t ON t.router_id=r.id WHERE r.id=?`)
+   .bind(customerId,customerId,mapping.router_id).first<{
+     router_name:string;connection_mode:string;agent_version:string|null;
+     last_seen_at:string|null;agent_error:string|null;agent_online:number;
+     command_status:string|null;command_error:string|null
+   }>().catch(()=>null) : null;
+ return {data:state||null,router_mapped:Boolean(mapping),
+   pppoe_unique:Boolean(user&&Number(count?.n)===1),
+   agent:agent?.connection_mode==="router_agent"?agent:null};
 }
 export async function requestConnection(db:D1Database,customerId:number,desired:DesiredConnection,actor:number,expectedVersion:number){
  const customer=await db.prepare("SELECT trim(COALESCE(username,'')) AS username FROM customers WHERE id=? AND archived_at IS NULL").bind(customerId).first<{username:string}>();
