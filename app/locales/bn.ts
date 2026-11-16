@@ -1329,6 +1329,6 @@ export const bn = {
   "review.network.oltmore.064": "ধরন:",
   "review.network.oltmore.065": "অজানা / অন্যান্য",
   "review.network.oltmore.066": "Down লাইন দেখুন →",
-  "review.network.oltmore.067": "This is a record-based alert; it does not confirm that multiple lines went down at once or that the feeder is faulty.",
-  "review.network.oltmore.068": "All OLT and connected ONU information in one dashboard · according to Branch/POP permissions",
+  "review.network.oltmore.067": "এটি রেকর্ডভিত্তিক সতর্কতা; একসঙ্গে একাধিক লাইন ডাউন হয়েছে বা ফিডারে ত্রুটি আছে—এটি তা নিশ্চিত করে না।",
+  "review.network.oltmore.068": "সব OLT ও সংযুক্ত ONU-এর তথ্য এক ড্যাশবোর্ডে · Branch/POP অনুমতি অনুযায়ী",
 } as const;
