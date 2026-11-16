@@ -106,7 +106,7 @@ export default function PaymentSettlements(){
        <td style={cell}>{data.tab==="pending"&&data.canSettle?<div style={{display:"grid",gap:5,minWidth:155}}>
          <Form method="post"><input type="hidden" name="payment_id" value={p.id}/><input type="hidden" name="operation" value="approve"/>
           <button type="submit" style={{padding:8,border:0,borderRadius:7,background:"#047857",color:"#fff",fontSize:12,fontWeight:700}}>
-           Approve &amp; Enable User
+           Approve Settlement (review ON)
           </button>
          </Form>
          <Form method="post"><input type="hidden" name="payment_id" value={p.id}/><input type="hidden" name="operation" value="reject"/>
