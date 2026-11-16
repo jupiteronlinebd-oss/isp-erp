@@ -40,6 +40,33 @@ const selectSql=`SELECT c.id,c.client_code,c.username,c.name,c.client_type,c.con
  COALESCE(c.mobile_number,c.phone,'') AS mobile,COALESCE(c.email,'') AS email,COALESCE(c.monthly_bill,0) AS monthly_bill,
  z.id AS zone_id,z.name AS zone_name,sz.id AS sub_zone_id,sz.name AS sub_zone_name,b.id AS box_id,b.name AS box_name`;
 function toRow(r:any){return [r.client_code||"",r.username||"",r.name||"",r.client_type||"",r.connection_type||"",r.server_name||"",r.box_name||r.zone_name||"",r.status||"",r.connection_date||"",r.speed_mbps??"",r.allocated_ip||"",r.division||"",r.district||"",r.thana||"",r.address||"",r.mobile||"",r.email||"",r.monthly_bill??0];}
+// This loader is mounted as a React Router resource route (no UI component) so
+// browsers receive the CSV response directly instead of a rendered HTML page.
+export async function downloadBtrcClientCsv({request,context}:LoaderFunctionArgs){
+ const env=context.cloudflare.env as AuthEnv;
+ const session=await getAdminSession(env,request);
+ if(!session)throw new Response("Unauthorized",{status:401});
+ if(!hasPermission(session,"btrc.dis.view")||!hasPermission(session,"btrc.dis.export"))throw new Response("Forbidden",{status:403});
+ const f=readFilters(new URL(request.url));
+ if(!validDate(f.from)||!validDate(f.to))throw new Response("Invalid date filter",{status:400});
+ if(url.searchParams.get("format")==="csv"){
+  if(!hasPermission(session,"btrc.dis.export"))throw new Response("Forbidden",{status:403});
+  const downloadUrl=new URL("/reports/btrc-client-detail.csv",url);
+  downloadUrl.search=url.search;downloadUrl.searchParams.delete("format");
+  return Response.redirect(downloadUrl.toString(),302);
+ }
+ const {sql,values}=whereFor(f);
+ // Bounded batches keep large reports below D1's per-query response limits.
+ const lines:string[]=[headers.map(csvCell).join(",")];
+ const batchSize=250,maxRows=10000;
+ for(let offset=0;offset<maxRows;offset+=batchSize){
+  const batch=await env.DB.prepare(selectSql+baseSql+sql+" ORDER BY c.id DESC LIMIT ? OFFSET ?").bind(...values,Math.min(batchSize,maxRows-offset),offset).all<any>();
+  const records=batch.results||[];
+  for(const row of records)lines.push(toRow(row).map(csvCell).join(","));
+  if(records.length<batchSize)break;
+ }
+ return new Response("\uFEFF"+lines.join("\r\n"),{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-Client-Detail.csv"',"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+}
 export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;const session=await getAdminSession(env,request);
  if(!session)throw new Response("Unauthorized",{status:401});
@@ -58,18 +85,13 @@ export async function loader({request,context}:LoaderFunctionArgs){
   env.DB.prepare("SELECT DISTINCT client_type AS name FROM customers WHERE archived_at IS NULL AND client_type IS NOT NULL AND client_type!='' ORDER BY client_type").all<any>(),
   env.DB.prepare("SELECT DISTINCT connection_type AS name FROM customers WHERE archived_at IS NULL AND connection_type IS NOT NULL AND connection_type!='' ORDER BY connection_type").all<any>()
  ]);
- if(url.searchParams.get("format")==="csv"){
-  if(!hasPermission(session,"btrc.dis.export"))throw new Response("Forbidden",{status:403});
-  const all=await env.DB.prepare(selectSql+baseSql+sql+" ORDER BY c.id DESC LIMIT 10000").bind(...values).all<any>();
-  const csv=[headers.map(csvCell).join(","),...(all.results||[]).map((r:any)=>toRow(r).map(csvCell).join(","))].join("\r\n");
-  return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-Client-Detail.csv"',"Cache-Control":"no-store"}});
- }
+
  return {filters:f,rows:(rows.results||[]).map((r:any)=>({...r,cells:toRow(r)})),total,page,pages,pageSize:PAGE_SIZE,zones:zones.results||[],subZones:subZones.results||[],boxes:boxes.results||[],servers:servers.results||[],types:types.results||[],connections:connections.results||[],canExport:hasPermission(session,"btrc.dis.export")};
 }
 export default function BtrcDetailedClientReport(){
  const d=useLoaderData<typeof loader>();const f=d.filters;
  const params=new URLSearchParams(Object.entries(f).filter(([k,v])=>k!=="page"&&v!=="").map(([k,v])=>[k,String(v)]));
- const csv="/reports/btrc-client-detail?"+params.toString()+"&format=csv";
+ const csv="/reports/btrc-client-detail.csv?"+params.toString();
  const input:React.CSSProperties={width:"100%",minWidth:0,height:39,padding:"0 9px",border:"1px solid #d4e0e7",borderRadius:8,background:"#fff",color:"#173448"};
  const label:React.CSSProperties={display:"grid",gap:5,fontSize:11,fontWeight:700,color:"#31566a"};
  const select=(name:string,items:any[],value:string,placeholder:string)=> <select name={name} defaultValue={value} style={input}><option value="">{placeholder}</option>{items.map((x:any)=><option key={x.id??x.name} value={x.id??x.name}>{x.name}</option>)}</select>;
