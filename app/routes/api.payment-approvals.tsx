@@ -1,5 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import {getPaymentSettlementScope} from "../lib/payment-settlement.server";
 
 export async function loader({context,request}:LoaderFunctionArgs) {
@@ -23,6 +23,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
 
 export async function action({context,request}:ActionFunctionArgs) {
   if(request.method!=="POST") return Response.json({success:false,error:"Method not allowed"},{status:405});
+  if(!isSameOrigin(request))return Response.json({success:false,error:"Same-origin request required"},{status:403});
   const env=context.cloudflare.env as AuthEnv;
   const session=await getStaffSession(env,request);
   if(!session || !hasPermission(session,"payments.approve")) return Response.json({success:false,error:"Payment approval permission required"},{status:403});
