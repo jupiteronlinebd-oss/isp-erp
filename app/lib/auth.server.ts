@@ -1,7 +1,8 @@
 export type AuthEnv = { DB:D1Database; CACHE:KVNamespace; ADMIN_SETUP_TOKEN?:string };
 export type StaffSession = { staffId:number; name:string; email:string; role:string; permissions:string[] };
 export type AdminSession = StaffSession;
-export const SESSION_TTL_SECONDS=600;
+// Session persistence is independent of user inactivity; explicit logout and security revocation still apply.
+export const SESSION_TTL_SECONDS=30*24*60*60;
 export const REMEMBER_SESSION_TTL_SECONDS=30*24*60*60;
 const PASSWORD_ITERATIONS=100_000;
 function bytesToHex(bytes:Uint8Array):string{return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");}
@@ -69,7 +70,7 @@ export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=
    !Number.isFinite(Number(parsed.createdAt))||Number(parsed.createdAt)<=Number(staff.revoked_after_ms)){
    await env.CACHE.delete(key);return null;
   }
-  // Only the explicit activity heartbeat extends the idle TTL; background API traffic does not.
+  // Only the explicit session heartbeat renews the KV session; background API traffic does not.
   if(touchActivity)await env.CACHE.put(key,JSON.stringify({...parsed,staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:parsed.rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
   if(staff.role==="admin"||staff.role==="super_admin")return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:["*"]};
   const [assigned,overrides]=await Promise.all([
