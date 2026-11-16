@@ -154,6 +154,16 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
   const packageId = input.package_id ? Number(input.package_id) : null;
   if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) return { error: "Invalid package." };
+  if(routerField!==null){
+    const mappedDevices=await db.prepare("SELECT DISTINCT router_id FROM customer_network_devices WHERE customer_id=? AND router_id IS NOT NULL AND status!='retired' LIMIT 2")
+      .bind(id).all<{router_id:number}>();
+    if((mappedDevices.results||[]).length>1)return {error:"This client has conflicting device router mappings. Resolve them before changing its MikroTik Router."};
+    const packageRouter=packageId ? await db.prepare("SELECT mikrotik_router_id FROM packages WHERE id=?").bind(packageId).first<{mikrotik_router_id:number|null}>() : null;
+    const effectiveRouter=nextRouterId||packageRouter?.mikrotik_router_id||null;
+    const deviceRouter=mappedDevices.results?.[0]?.router_id||null;
+    if(deviceRouter&&effectiveRouter&&Number(deviceRouter)!==Number(effectiveRouter))
+      return {error:"Selected router conflicts with this client's connected-device router. Fix the device mapping first; no router command was sent."};
+  }
   const submittedMonthlyBill = String(form.get("monthly_bill") ?? "").trim();
   const manualMonthlyBill = submittedMonthlyBill !== "" ? Number(submittedMonthlyBill) : Number.NaN;
   if (!Number.isFinite(manualMonthlyBill) || manualMonthlyBill < 0 || manualMonthlyBill > 10000000) return { error: "Monthly Bill must be a valid amount between 0 and 10,000,000." };
