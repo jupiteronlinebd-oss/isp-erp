@@ -1,3 +1,4 @@
+import { UiText } from "../components/UiText";
 import type {LoaderFunctionArgs} from "react-router";
 import {Link,useLoaderData,useRevalidator} from "react-router";
 import {getStaffSession,hasPermission,type AuthEnv} from "../lib/auth.server";
@@ -40,13 +41,13 @@ export default function SwitchPortMatrix(){
  const tile:React.CSSProperties={border:"1px solid #dce5ec",borderRadius:10,background:"#fff",padding:14};
  return <main style={{maxWidth:1330,margin:"0 auto",display:"grid",gap:16,color:"#1c3c52"}}>
   <header style={{display:"flex",flexWrap:"wrap",justifyContent:"space-between",alignItems:"center",gap:12}}>
-   <div><div style={{fontSize:12,color:"#087c74",fontWeight:800}}>NETWORK / SWITCH MANAGEMENT</div>
-    <h1 style={{fontSize:25,margin:"6px 0"}}>{device.name} · Port Status Matrix</h1>
+   <div><div style={{fontSize:12,color:"#087c74",fontWeight:800}}><UiText value={"NETWORK / SWITCH MANAGEMENT"} /></div>
+    <h1 style={{fontSize:25,margin:"6px 0"}}>{device.name} <UiText value={"· Port Status Matrix"} leadingSpace /></h1>
     <p style={{fontSize:12,color:"#64748b"}}>{[device.vendor,device.model,device.branch_name,device.pop_name,device.management_host].filter(Boolean).join(" · ")}</p>
    </div>
    <div style={{display:"flex",gap:8}}>
-    <button disabled={rev.state!=="idle"} onClick={()=>rev.revalidate()} style={{padding:"9px 13px",borderRadius:8,border:0,background:"#163b59",color:"white"}}>Refresh</button>
-    <Link to="/modules/switches">Switch Management</Link>
+    <button disabled={rev.state!=="idle"} onClick={()=>rev.revalidate()} style={{padding:"9px 13px",borderRadius:8,border:0,background:"#163b59",color:"white"}}><UiText value={"Refresh"} /></button>
+    <Link to="/modules/switches"><UiText value={"Switch Management"} /></Link>
    </div>
   </header>
   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:12}}>
@@ -55,12 +56,12 @@ export default function SwitchPortMatrix(){
   <section style={{...tile,background:isFresh?"#f0fdf4":"#fff9e9"}}>
    <strong>{isFresh?"Collector snapshot is fresh":"SNMP data missing or stale"}</strong>
    <div style={{fontSize:12,color:collectorReady?"#166534":"#ad5d13",marginTop:6}}>
-    HTTPS collector receiver: {collectorReady?"Token configured":"SWITCH_COLLECTOR_TOKEN is missing or too short"}
+    <UiText value={"HTTPS collector receiver:"} leadingSpace trailingSpace />{collectorReady?"Token configured":"SWITCH_COLLECTOR_TOKEN is missing or too short"}
    </div>
-   <p style={{margin:"5px 0 0",fontSize:12}}>Last sample: {latest?moment(latest):"No sample received"} · Read-only SNMP v2c. A Down label is displayed only for a fresh measured port; stale data is never treated as confirmed offline.</p>
+   <p style={{margin:"5px 0 0",fontSize:12}}><UiText value={"Last sample:"} trailingSpace />{latest?moment(latest):"No sample received"} <UiText value={"· Read-only SNMP v2c. A Down label is displayed only for a fresh measured port; stale data is never treated as confirmed offline."} leadingSpace /></p>
   </section>
   <section style={tile}>
-   <h2 style={{fontSize:18,marginTop:0}}>Physical Port Grid · 10GE / GE / SFP+</h2>
+   <h2 style={{fontSize:18,marginTop:0}}><UiText value={"Physical Port Grid · 10GE / GE / SFP+"} /></h2>
    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(195px,1fr))",gap:10}}>
     {ports.map(p=>{
       const current=fresh(p.source_timestamp);
@@ -70,15 +71,16 @@ export default function SwitchPortMatrix(){
        <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
         <strong>{p.if_name}</strong><span style={{fontSize:11,fontWeight:800,color}}>{current?p.status.toUpperCase():"STALE"}</span>
        </div>
-       <div style={{fontSize:12}}>Type: {p.port_type} · Link: {speed(p.speed_bps)}</div>
-       <div style={{fontSize:11,color:"#475569",minHeight:29}}>ifAlias: {p.if_alias||"Not set"}</div>
-       <div style={{fontSize:12}}>RX <strong>{bps(p.rx_bps)}</strong></div>
-       <div style={{fontSize:12}}>TX <strong>{bps(p.tx_bps)}</strong></div>
-       <small style={{color:"#64748b"}}>ifIndex {p.if_index} · {moment(p.source_timestamp)}</small>
+       <div style={{fontSize:12}}><UiText value={"Type:"} trailingSpace />{p.port_type} <UiText value={"· Link:"} leadingSpace trailingSpace />{speed(p.speed_bps)}</div>
+       <div style={{fontSize:11,color:"#475569",minHeight:29}}><UiText value={"ifAlias:"} trailingSpace />{p.if_alias||"Not set"}</div>
+       <div style={{fontSize:12}}><UiText value={"RX"} trailingSpace /><strong>{bps(p.rx_bps)}</strong></div>
+       <div style={{fontSize:12}}><UiText value={"TX"} trailingSpace /><strong>{bps(p.tx_bps)}</strong></div>
+       <small style={{color:"#64748b"}}><UiText value={"ifIndex"} trailingSpace />{p.if_index} <UiText value={"·"} leadingSpace trailingSpace />{moment(p.source_timestamp)}</small>
       </article>;
     })}
    </div>
-   {!ports.length&&<p style={{color:"#64748b"}}>No SNMP port snapshot yet. Configure the separate LAN switch collector; the ERP does not open UDP/161 or modify the switch.</p>}
+   {!ports.length&&<p style={{color:"#64748b"}}><UiText value={"No SNMP port snapshot yet. Configure the separate LAN switch collector; the ERP does not open UDP/161 or modify the switch."} /></p>}
   </section>
  </main>;
 }
+

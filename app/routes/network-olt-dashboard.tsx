@@ -1,3 +1,4 @@
+import { UiText } from "../components/UiText";
 import { Form, Link, redirect, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
@@ -195,14 +196,14 @@ export default function OltDashboard(){
   const firstOlt=olts.find(o=>o.id===firstIncident?.device_id);
   return <div style={{maxWidth:1350,margin:"0 auto",display:"grid",gap:15,color:"#20354a"}}>
     <header style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",flexWrap:"wrap",gap:14}}>
-      <div><div style={{fontSize:11,fontWeight:800,letterSpacing:2,color:"#087f71"}}>NETWORK WORKSPACE / OLT MANAGER</div>
-        <h1 style={{fontSize:27,margin:"7px 0 3px",color:"#12344a"}}>OLT Network Overview</h1>
-        <p style={{margin:0,color:"#697b8f",fontSize:13}}>সব OLT ও সংযুক্ত ONU-এর তথ্য, এক ড্যাশবোর্ডে · Branch/POP permission অনুযায়ী</p>
+      <div><div style={{fontSize:11,fontWeight:800,letterSpacing:2,color:"#087f71"}}><UiText value={"NETWORK WORKSPACE / OLT MANAGER"} /></div>
+        <h1 style={{fontSize:27,margin:"7px 0 3px",color:"#12344a"}}><UiText value={"OLT Network Overview"} /></h1>
+        <p style={{margin:0,color:"#697b8f",fontSize:13}}><UiText value={"All OLT and connected ONU information in one dashboard · according to Branch/POP permissions"} /></p>
       </div>
       <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
         <button type="button" style={miniButton} onClick={()=>revalidator.revalidate()} disabled={revalidator.state!=="idle"}>{revalidator.state==="idle"?"↻ Refresh":"Refreshing…"}</button>
-        <Link style={{...miniButton,background:"#e8f7f2",color:"#0c6e60"}} to="/network/olt-router-discovery">Router-wise Auto Discovery</Link>
-        <Link style={{...miniButton,background:"#f2f7ff",color:"#184b78"}} to="/network/olt-snmp-monitoring">SNMP Optical Monitoring</Link>
+        <Link style={{...miniButton,background:"#e8f7f2",color:"#0c6e60"}} to="/network/olt-router-discovery"><UiText value={"Router-wise Auto Discovery"} /></Link>
+        <Link style={{...miniButton,background:"#f2f7ff",color:"#184b78"}} to="/network/olt-snmp-monitoring"><UiText value={"SNMP Optical Monitoring"} /></Link>
         <Link style={{...miniButton,background:"#0d3150",color:"#fff"}} to="/modules/olts">{canManage?"+ Add OLT / Settings":"OLT Devices"}</Link>
       </div>
     </header>
@@ -210,11 +211,11 @@ export default function OltDashboard(){
       {connectionNote}
     </section>
     {olts.length>0&&totalPons===0&&<section role="status" style={{background:"#fff8ea",border:"1px solid #e8cd98",borderRadius:10,padding:"12px 14px",fontSize:13,color:"#7a541f"}}>
-      <strong>OLT inventory registered — ONU monitoring not connected</strong>
-      <div style={{marginTop:5}}>There are {olts.length} OLT records, but no PON or ONU inventory records. {connectorMissing} OLT connector(s) are not configured. Router Agent 1.19 verifies MikroTik polling only; it cannot read vendor optical data until a verified OLT collector sends it. OLTs sharing a management IP but using different ports cannot be assigned to a Router by IP alone.</div>
+      <strong><UiText value={"OLT inventory registered — ONU monitoring not connected"} /></strong>
+      <div style={{marginTop:5}}><UiText value={"There are"} trailingSpace />{olts.length} <UiText value={"OLT records, but no PON or ONU inventory records."} leadingSpace trailingSpace />{connectorMissing} <UiText value={"OLT connector(s) are not configured. Router Agent 1.19 verifies MikroTik polling only; it cannot read vendor optical data until a verified OLT collector sends it. OLTs sharing a management IP but using different ports cannot be assigned to a Router by IP alone."} leadingSpace /></div>
       <div style={{marginTop:8,display:"flex",gap:12,flexWrap:"wrap"}}>
-        <Link to="/modules/olts" style={{color:"#285f87",fontWeight:700}}>Review OLT Settings</Link>
-        <Link to="/network/olt-router-discovery" style={{color:"#285f87",fontWeight:700}}>Review Router discovery evidence</Link>
+        <Link to="/modules/olts" style={{color:"#285f87",fontWeight:700}}><UiText value={"Review OLT Settings"} /></Link>
+        <Link to="/network/olt-router-discovery" style={{color:"#285f87",fontWeight:700}}><UiText value={"Review Router discovery evidence"} /></Link>
       </div>
     </section>}
     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:12}}>
@@ -230,20 +231,20 @@ export default function OltDashboard(){
       </div>)}
     </div>
     <section style={{display:"flex",gap:15,alignItems:"center",flexWrap:"wrap",fontSize:12,color:"#526878"}}>
-      <strong>From Online Client Monitoring:</strong>
-      {totals.pppoeOnline!==null?<span><strong style={{color:"#08764f"}}>{number(totals.pppoeOnline)} PPPoE online</strong> / {number(totals.pppoeChecked)} recently checked mapped ONU customers</span>:<span>PPPoE customer status not available</span>}
-      <span>Saved ONU online: {number(totals.online)} · Unclassified: {number(totals.unknown)}</span>
+      <strong><UiText value={"From Online Client Monitoring:"} /></strong>
+      {totals.pppoeOnline!==null?<span><strong style={{color:"#08764f"}}>{number(totals.pppoeOnline)} <UiText value={"PPPoE online"} leadingSpace /></strong> <UiText value={"/"} leadingSpace trailingSpace />{number(totals.pppoeChecked)} <UiText value={"recently checked mapped ONU customers"} leadingSpace /></span>:<span><UiText value={"PPPoE customer status not available"} /></span>}
+      <span><UiText value={"Saved ONU online:"} trailingSpace />{number(totals.online)} <UiText value={"· Unclassified:"} leadingSpace trailingSpace />{number(totals.unknown)}</span>
     </section>
     {firstIncident&&<section role="alert" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:14,flexWrap:"wrap",background:"#fff2f1",border:"1px solid #efc7ca",borderLeft:"6px solid #bd3447",borderRadius:10,padding:"13px 16px"}}>
-      <div><strong style={{color:"#98283b"}}>⚠ এক PON-এ একাধিক ONU Down (recorded)</strong>
-        <div style={{fontSize:13,marginTop:4}}>{firstOlt?.name||"OLT"} / {firstIncident.pon_name||"PON "+firstIncident.pon_number} — {number(firstIncident.recorded_down)} saved down statuses</div>
-        <small style={{color:"#7c5260"}}>এটি রেকর্ডভিত্তিক সতর্কতা; একসঙ্গে লাইন ডাউন হয়েছে বা feeder fault, তা নিশ্চিত নয়।</small>
+      <div><strong style={{color:"#98283b"}}><UiText value={"⚠ Multiple ONU Down on one PON (recorded)"} /></strong>
+        <div style={{fontSize:13,marginTop:4}}>{firstOlt?.name||"OLT"} <UiText value={"/"} leadingSpace trailingSpace />{firstIncident.pon_name||"PON "+firstIncident.pon_number} <UiText value={"—"} leadingSpace trailingSpace />{number(firstIncident.recorded_down)} <UiText value={"saved down statuses"} leadingSpace /></div>
+        <small style={{color:"#7c5260"}}><UiText value={"This is a record-based alert; it does not confirm that multiple lines went down at once or that the feeder is faulty."} /></small>
       </div>
-      <Link style={{...miniButton,background:"#ac1d36",border:0,color:"#fff"}} to="?filter=down">View down lines →</Link>
+      <Link style={{...miniButton,background:"#ac1d36",border:0,color:"#fff"}} to="?filter=down"><UiText value={"View down lines →"} /></Link>
     </section>}
     <section>
       <div style={{display:"flex",alignItems:"baseline",justifyContent:"space-between",gap:8,flexWrap:"wrap",marginBottom:10}}>
-        <h2 style={heading}>Registered OLTs</h2><span style={subText}>{olts.length} devices in your permitted scope</span>
+        <h2 style={heading}><UiText value={"Registered OLTs"} /></h2><span style={subText}>{olts.length} <UiText value={"devices in your permitted scope"} leadingSpace /></span>
       </div>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(230px,1fr))",gap:12}}>
         {olts.map(olt=>{
@@ -260,27 +261,27 @@ export default function OltDashboard(){
               </div>
             </div>
             <div style={{fontSize:12,display:"grid",gap:7}}>
-              <div style={{display:"flex",justifyContent:"space-between"}}><span>Online (saved)</span><strong style={{color:"#00835b"}}>{number(olt.recorded_online)}</strong></div>
-              <div style={{display:"flex",justifyContent:"space-between"}}><span>Offline / LOS (saved)</span><strong style={{color:"#b42337"}}>{number(olt.recorded_down)}</strong></div>
-              <div style={{display:"flex",justifyContent:"space-between"}}><span>Unknown / other</span><strong>{number(olt.unknown)}</strong></div>
-              <div style={{display:"flex",justifyContent:"space-between"}}><span>Total / PON</span><strong>{number(olt.total)} / {number(olt.pon_count)}</strong></div>
-              <div style={{color:"#687b8f",fontSize:11}}>Last verified ONU feed: {bdTime(olt.last_success_at)}</div>
-              {olt.total===0&&<div style={{color:"#9a6017",fontSize:11}}>No PON/ONU data recorded; 0% would not be a verified outage rate.</div>}
+              <div style={{display:"flex",justifyContent:"space-between"}}><span><UiText value={"Online (saved)"} /></span><strong style={{color:"#00835b"}}>{number(olt.recorded_online)}</strong></div>
+              <div style={{display:"flex",justifyContent:"space-between"}}><span><UiText value={"Offline / LOS (saved)"} /></span><strong style={{color:"#b42337"}}>{number(olt.recorded_down)}</strong></div>
+              <div style={{display:"flex",justifyContent:"space-between"}}><span><UiText value={"Unknown / other"} /></span><strong>{number(olt.unknown)}</strong></div>
+              <div style={{display:"flex",justifyContent:"space-between"}}><span><UiText value={"Total / PON"} /></span><strong>{number(olt.total)} <UiText value={"/"} leadingSpace trailingSpace />{number(olt.pon_count)}</strong></div>
+              <div style={{color:"#687b8f",fontSize:11}}><UiText value={"Last verified ONU feed:"} trailingSpace />{bdTime(olt.last_success_at)}</div>
+              {olt.total===0&&<div style={{color:"#9a6017",fontSize:11}}><UiText value={"No PON/ONU data recorded; 0% would not be a verified outage rate."} /></div>}
             </div>
           </article>;
         })}
-        {!olts.length&&<div style={card}>No registered OLTs. {canManage?"Use OLT Settings to add a device.":"Ask an administrator to assign the relevant Branch / POP scope."}</div>}
+        {!olts.length&&<div style={card}><UiText value={"No registered OLTs."} trailingSpace />{canManage?"Use OLT Settings to add a device.":"Ask an administrator to assign the relevant Branch / POP scope."}</div>}
       </div>
     </section>
     <section style={card}>
       <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",flexWrap:"wrap"}}>
-        <div><h2 style={heading}>Connections needing attention</h2><p style={subText}>Recorded ONU status, optical power and fresh customer PPPoE monitoring</p></div>
-        <Link to="/network" style={{color:"#0a7767",fontSize:13,fontWeight:700}}>Online Client Monitoring →</Link>
+        <div><h2 style={heading}><UiText value={"Connections needing attention"} /></h2><p style={subText}><UiText value={"Recorded ONU status, optical power and fresh customer PPPoE monitoring"} /></p></div>
+        <Link to="/network" style={{color:"#0a7767",fontSize:13,fontWeight:700}}><UiText value={"Online Client Monitoring →"} /></Link>
       </div>
       <Form method="get" style={{display:"flex",gap:8,margin:"15px 0 10px",flexWrap:"wrap"}}>
         <input type="hidden" name="filter" value={filter}/>
         <input name="q" aria-label="Search ONU, customer code or PPPoE username" defaultValue={q} placeholder={canCustomerDetails?"Customer ID / PPPoE username / ONU serial or name":"ONU serial or name"} maxLength={80} style={{flex:"1 1 280px",minWidth:0,border:"1px solid #d6e0eb",borderRadius:8,padding:"10px 12px"}}/>
-        <button style={{...miniButton,background:"#0d3150",color:"#fff"}} type="submit">Search</button>
+        <button style={{...miniButton,background:"#0d3150",color:"#fff"}} type="submit"><UiText value={"Search"} /></button>
       </Form>
       <div style={{display:"flex",gap:7,flexWrap:"wrap",marginBottom:12}}>
         {filters.map(value=><Link key={value} to={"?filter="+value+(q?"&q="+encodeURIComponent(q):"")} style={{...miniButton,padding:"7px 11px",background:filter===value?"#174866":"#f5f8fb",color:filter===value?"#fff":"#344961"}}>{labels[value]}</Link>)}
@@ -293,12 +294,12 @@ export default function OltDashboard(){
           <tbody>{customers.map(c=><tr key={c.id} style={{borderTop:"1px solid #e5ebf1"}}>
             <td style={{padding:9}}><strong>{canCustomerDetails&&c.customer_name&&c.customer_id?<Link to={"/customers/"+c.customer_id} style={{color:"#134e75"}}>{c.customer_name}</Link>:(c.ont_name||"ONU "+c.id)}</strong>
               {canCustomerDetails&&<div style={subText}>{[c.client_code,c.pppoe_username].filter(Boolean).join(" · ")}</div>}
-              <div style={subText}>Serial: {c.ont_serial||"—"}</div>
+              <div style={subText}><UiText value={"Serial:"} trailingSpace />{c.ont_serial||"—"}</div>
             </td>
             <td style={{padding:9}}><span style={pill(isDown(c.ont_status)?"red":c.ont_status?.toLowerCase()==="online"?"green":"gray")}>{c.ont_status||"Unknown"}</span></td>
             <td style={{padding:9}}><span style={pill(c.client_live_status==="online"?"green":c.client_live_status==="offline"?"red":"gray")}>{c.client_live_status==="unknown"?"Not recently checked":c.client_live_status}</span></td>
             <td style={{padding:9}}>{c.olt_name}<div style={subText}>{c.pon_name||"PON "+c.pon_number}</div></td>
-            <td style={{padding:9}}>{c.ont_rx_power_dbm??"—"} / {c.ont_tx_power_dbm??"—"}</td>
+            <td style={{padding:9}}>{c.ont_rx_power_dbm??"—"} <UiText value={"/"} leadingSpace trailingSpace />{c.ont_tx_power_dbm??"—"}</td>
             <td style={{padding:9}}>{c.ont_distance_m==null?"—":number(c.ont_distance_m)+" m"}</td>
             <td style={{padding:9}}>{bdTime(c.last_checked_at)}</td>
           </tr>)}
@@ -306,8 +307,9 @@ export default function OltDashboard(){
           </tbody>
         </table>
       </div>
-      {hasMore&&<p style={{...subText,marginTop:9}}>Showing the first 100 matching records. Use search to narrow the results.</p>}
-      <p style={{...subText,marginTop:10}}>ONU status / RX / TX / distance are last saved values. PPPoE status is separately shown only when its MikroTik check was received within 5 minutes. Unchecked is not treated as online or offline.</p>
+      {hasMore&&<p style={{...subText,marginTop:9}}><UiText value={"Showing the first 100 matching records. Use search to narrow the results."} /></p>}
+      <p style={{...subText,marginTop:10}}><UiText value={"ONU status / RX / TX / distance are last saved values. PPPoE status is separately shown only when its MikroTik check was received within 5 minutes. Unchecked is not treated as online or offline."} /></p>
     </section>
   </div>;
 }
+
