@@ -111,4 +111,21 @@ assert agent.index("const enabled = statusForcedOff ? false : controlValid") < a
 )
 assert "const statusForcedOff = " in agent or "const statusForcedOff =" in agent
 
+# Phase 1 non-destructive lifecycle and billing regression guards.
+edit = (root / "app" / "routes" / "customers.$customerId.edit.tsx").read_text(encoding="utf8")
+billing_list = (root / "app" / "routes" / "billing-list.tsx").read_text(encoding="utf8")
+toggle = (root / "app" / "components" / "customer-status-toggle.tsx").read_text(encoding="utf8")
+assert '["inactive","left","blocked","suspended","terminated"].includes(accountStatus)' in agent, "Inactive/Left must force router OFF"
+assert '["active","personal","free"].includes(accountStatus)' in agent, "Active/Personal/Free need router ON eligibility"
+assert "changes.protocol_type || changes.status || encryptedSecret" in edit, "Status edits must enqueue Router Agent sync"
+assert "INSERT OR IGNORE INTO mikrotik_agent_commands" in edit, "Router Agent sync must use existing command queue"
+assert "INSERT INTO customer_audit_logs (customer_id,action,changes_json)" in edit, "Customer changes must remain audited"
+assert "customer_left_history" in edit, "Left and recovery history must be retained"
+assert 'if (!allowed || !["active", "inactive"].includes(status)) return null' in toggle, "Special statuses must not be quick-toggled"
+assert 'normalized!=="active"&&normalized!=="inactive"' in billing_list, "Billing quick-toggle must protect special statuses"
+assert billing_list.count('["personal","free"].includes(String(r.status||"").toLowerCase())?0:r.monthly_bill') >= 2, "CSV and Excel must export effective zero charge"
+assert "FROM invoices i WHERE i.archived_at IS NULL" in billing_list, "Existing invoice history must drive due calculations"
+assert "UPDATE invoices SET" not in edit and "DELETE FROM invoices" not in edit, "Profile edit must not rewrite invoice history"
+assert "UPDATE payments SET" not in edit and "DELETE FROM payments" not in edit, "Profile edit must not rewrite payments"
+
 print("PPPoE control bridge static and isolated SQL tests passed")
