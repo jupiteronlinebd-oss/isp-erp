@@ -79,6 +79,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
     { to: "/billing/list", label: "Billing", icon: "৳", children: [
       { to: "/billing/list", label: "Billing" },
       { to: "/billing/collections", label: "Daily Bill Collection" },
+      { to: "/billing/payment-settlements", label: "Payment Settlements" },
     ] },
     { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧", children: [
       { to: "/modules/hrm-my-attendance", label: "My Mobile Attendance" },
@@ -143,6 +144,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
     { to: "/modules/reports", label: "Report", icon: "▥" },
     { to: "/modules/settings", label: "Settings", icon: "⚙", children: [
       {to:"/modules/settings",label:"General Settings"},
+      {to:"/settings/payments",label:"Payments / Settlement Modes"},
       {to:"/settings/automatic-activity",label:"Automatic Activity"},
       {to:"/modules/configuration",label:"Configuration",children:[
         {to:"/configuration/zone",label:"Zone"},
@@ -280,13 +282,17 @@ export default function App() {
                     : item.label === "Billing"
                       ? location.pathname.startsWith("/billing") || location.pathname.startsWith("/payments/") || ["/finance-controls", "/demo-finance"].includes(location.pathname)
                       : item.label === "Settings"
-                        ? location.pathname.startsWith("/modules/settings") || location.pathname.startsWith("/settings/automatic-activity") || location.pathname.startsWith("/modules/configuration") || location.pathname.startsWith("/modules/vas") || location.pathname.startsWith("/modules/sms") || location.pathname.startsWith("/staff-permissions") || location.pathname.startsWith("/security-activity") || location.pathname.startsWith("/configuration/")
+                        ? location.pathname.startsWith("/modules/settings") || location.pathname.startsWith("/settings/automatic-activity") || location.pathname.startsWith("/settings/payments") || location.pathname.startsWith("/modules/configuration") || location.pathname.startsWith("/modules/vas") || location.pathname.startsWith("/modules/sms") || location.pathname.startsWith("/staff-permissions") || location.pathname.startsWith("/security-activity") || location.pathname.startsWith("/configuration/")
                         : undefined}
                 >
                   <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.filter(child=>{
                       if(item.label==="Network"&&(child.to==="/network/olt-dashboard"||child.to==="/network/olt-router-discovery"))return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view");
                       if(item.label==="Network"&&child.to==="/modules/olts")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage");
+                      if(item.label==="Settings"&&child.to==="/settings/payments")
+                        return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("payments.settlement.view");
+                      if(item.label==="Billing"&&child.to==="/billing/payment-settlements")
+                        return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("payments.settlement.view");
                       if(item.label==="Settings"&&child.to==="/settings/automatic-activity")
                         return sessionRole==="admin"||sessionRole==="super_admin";
                       if(item.label!=="HR & Payroll")return true;
