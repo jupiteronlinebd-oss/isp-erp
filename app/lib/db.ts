@@ -153,10 +153,10 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
   const addressSource = typeof input.address === "string" && input.address.trim() ? input.address : input.present_address;
   const address = typeof addressSource === "string" ? addressSource.trim().slice(0, 500) : null;
-  const accountStatus = String(input.status ?? "").trim().toLowerCase();
+  const accountStatus = String(input.status === undefined ? "active" : input.status).trim().toLowerCase();
   if (!["active","inactive","personal","free","left"].includes(accountStatus)) throw new Error("Select a valid Client Status.");
-  const clientType = String(input.client_type ?? "").trim();
-  if (!["Home","Corporate"].includes(clientType)) throw new Error("Select Home or Corporate as Client Type.");
+  const clientType = String(input.client_type === undefined ? "Regular" : input.client_type).trim();
+  if (!["Home","Corporate","Regular","VIP","Free"].includes(clientType)) throw new Error("Select Home or Corporate as Client Type.");
   const rawPackageId = input.package_id;
   const packageId = rawPackageId == null || rawPackageId === "" ? null : Number(rawPackageId);
   const rawBoxId = input.box_id;
