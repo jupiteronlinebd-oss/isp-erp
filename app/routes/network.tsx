@@ -46,8 +46,9 @@ type Payload = {
 
 export async function loader() { return null; }
 
-export default function NetworkPage() {
+export default function NetworkPage({ view = "diagram" }: { view?: "diagram" | "mikrotik" } = {}) {
     const { t } = useUiLanguage();
+    const isMikroTikView = view === "mikrotik";
 const [data, setData] = useState<Payload | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -69,6 +70,7 @@ const [data, setData] = useState<Payload | null>(null);
   const [interfaceRefresh, setInterfaceRefresh] = useState(0);
 
   useEffect(() => {
+    if (view !== "mikrotik") return;
     let active = true;
     const refresh = async () => {
       try {
@@ -83,7 +85,7 @@ const [data, setData] = useState<Payload | null>(null);
     void refresh();
     const timer = window.setInterval(refresh, 30000);
     return () => { active = false; window.clearInterval(timer); };
-  }, []);
+  }, [view]);
 
   const addIngestRouter = async () => {
     if (!ingestRouterName.trim() && !ingestExistingRouter) { setIngestMessage("আগের MikroTik নির্বাচন করুন অথবা নতুন Router-এর নাম লিখুন।"); return; }
@@ -124,19 +126,22 @@ const [data, setData] = useState<Payload | null>(null);
     setIngestDevices((ingestData?.mappings||[]).filter((m:any)=>String(m.router_id)===id).map((m:any)=>Number(m.device_id)));
   };
   useEffect(() => {
+    if (view !== "mikrotik") return;
     const activeRouters=(ingestData?.routers||[]).filter((r:any)=>Number(r.is_active)===1);
     if(!ingestRouter&&activeRouters.length===1) {
       const id=String(activeRouters[0].id);
       setIngestRouter(id);
       setIngestDevices((ingestData?.mappings||[]).filter((m:any)=>String(m.router_id)===id).map((m:any)=>Number(m.device_id)));
     }
-  },[ingestData,ingestRouter]);
+  },[ingestData,ingestRouter,view]);
   useEffect(() => {
+    if (view !== "mikrotik") return;
     const activeRouters=(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1);
     if(!interfaceRouter&&activeRouters.length) setInterfaceRouter(String(activeRouters[0].id));
-  },[ingestData,interfaceRouter]);
+  },[ingestData,interfaceRouter,view]);
 
   useEffect(() => {
+    if (view !== "mikrotik") return;
     if(!interfaceRouter){setInterfaceData(null);return;}
     let active=true;
     const poll=async()=>{
@@ -152,9 +157,10 @@ const [data, setData] = useState<Payload | null>(null);
     void poll();
     const timer=window.setInterval(poll,60000);
     return()=>{active=false;window.clearInterval(timer);};
-  },[interfaceRouter,interfaceRefresh]);
+  },[interfaceRouter,interfaceRefresh,view]);
 
   useEffect(() => {
+    if (view === "mikrotik") return;
     let active = true;
     fetch("/api/network-topology", { headers: { Accept: "application/json" }, cache: "no-store" })
       .then(async (r) => {
@@ -165,12 +171,13 @@ const [data, setData] = useState<Payload | null>(null);
       .catch((e) => { if (active) setError(e instanceof Error ? e.message : "ডেটা লোড হয়নি"); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [view]);
 
   // Gateway and device ping must come from the live API-SSL monitor.
   // HTTPS telemetry heartbeat/token status is a separate channel and must not
   // decide whether Router-originated Ping is shown as live or unavailable.
   useEffect(() => {
+    if (view !== "mikrotik") return;
     let active = true;
     const refreshMonitoring = async () => {
       try {
@@ -195,7 +202,7 @@ const [data, setData] = useState<Payload | null>(null);
     void refreshMonitoring();
     const timer = window.setInterval(refreshMonitoring, 30000);
     return () => { active = false; window.clearInterval(timer); };
-  }, []);
+  }, [view]);
 
   const [ingestRosVersion, setIngestRosVersion] = useState<"7"|"6">("7");
   const currentRouterToken = ingestToken || "REUSE_EXISTING_TOKEN_FROM_ROUTER_SCRIPT";
@@ -499,13 +506,20 @@ const [data, setData] = useState<Payload | null>(null);
   return <div style={{ color: "#17233d" }}>
     <style>{`.nt-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}.nt-stat{background:#fff;border:1px solid #e5eaf2;border-radius:12px;padding:15px}.nt-flow{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;padding:20px 8px}.nt-node{min-width:130px;text-align:center;border:1px solid #dce5f1;border-radius:12px;padding:14px;background:#f8faff}.nt-arrow{font-size:22px;color:#8090a8}.nt-olt{border:1px solid #dce5f1;border-radius:13px;padding:15px;margin-top:14px;background:#fff}.nt-pon{background:#f7f9fd;border:1px solid #e5eaf2;border-radius:10px;padding:12px;margin-top:10px}.nt-splitter{background:#fff;border:1px dashed #cbd5e1;border-radius:9px;padding:10px;margin:10px 0 0 12px}.nt-customer{display:inline-flex;gap:6px;align-items:center;background:#fff;border:1px solid #e5eaf2;border-radius:20px;padding:6px 9px;margin:5px 5px 0 0;font-size:12px}.nt-dot{width:8px;height:8px;border-radius:50%;display:inline-block}@media(max-width:760px){.nt-grid{grid-template-columns:repeat(2,minmax(0,1fr)}}@media(max-width:600px){.nt-flow{gap:6px}.nt-node{min-width:100px;padding:10px;font-size:12px}.nt-arrow{font-size:16px}}`}</style>
 
-    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-      <div><h1 style={{ fontSize: 25, margin: "0 0 5px" }}>{t("Network Diagram")}</h1><p style={{ margin: 0, color: "#78869d" }}>OLT → PON → Splitter → ONU → Customer topology</p></div>
-      <a href="/network/ip-management" style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9, textDecoration: "none", color: "#941b81", fontWeight: 650 }}>{t("IP Management")}</a>
-      <a href="/modules/network" style={{padding:"10px 14px",border:"1px solid #b7daca",background:"#eaf8f1",borderRadius:9,textDecoration:"none",color:"#08664d",fontWeight:700}}>OLT / Switch Auto Discovery &amp; CRUD</a>
-      <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ Refresh</button>
-    </div>
-
+    {isMikroTikView ? (
+      <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:14}}>
+        <div><div style={{fontSize:12,color:"#78869d"}}>NETWORK OPERATIONS</div><h1 style={{fontSize:25,margin:"3px 0 5px"}}>MikroTik Telemetry &amp; Monitoring</h1><p style={{margin:0,color:"#78869d"}}>CGNAT HTTPS telemetry · router status, ping history, ports and live traffic</p></div>
+        <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ Refresh</button>
+      </header>
+    ) : (
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div><h1 style={{ fontSize: 25, margin: "0 0 5px" }}>{t("Network Diagram")}</h1><p style={{ margin: 0, color: "#78869d" }}>OLT → PON → Splitter → ONU → Customer topology</p></div>
+        <a href="/network/ip-management" style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9, textDecoration: "none", color: "#941b81", fontWeight: 650 }}>{t("IP Management")}</a>
+        <a href="/modules/network" style={{padding:"10px 14px",border:"1px solid #b7daca",background:"#eaf8f1",borderRadius:9,textDecoration:"none",color:"#08664d",fontWeight:700}}>OLT / Switch Auto Discovery &amp; CRUD</a>
+        <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ Refresh</button>
+      </div>
+    )}
+    {isMikroTikView ? <>
     <section id="mikrotik-agent-setup" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
       <h2 style={{fontSize:18,margin:"0 0 5px"}}>{t("Cloudflare HTTPS Telemetry Setup")}</h2>
       <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>CGNAT/Private IP friendly: Router নিজে HTTPS দিয়ে Cloudflare-এ heartbeat ও device status পাঠাবে। কোনো inbound UDP বা public router port দরকার নেই।</p>
@@ -742,7 +756,9 @@ const [data, setData] = useState<Payload | null>(null);
       </div> : null}
       {monitoring?.checked_at ? <p style={{fontSize:10,color:"#8792a6",margin:"12px 0 0"}}>Last checked: {new Date(monitoring.checked_at).toLocaleString()}</p> : null}
     </section>
+    </> : null}
 
+    {!isMikroTikView ? <>
     <div className="nt-grid">
       {[
         { l: "Registered OLT", v: data?.stats.total_olts ?? "—" },
@@ -796,5 +812,6 @@ const [data, setData] = useState<Payload | null>(null);
           </div>) : <p style={{ fontSize: 12, color: "#8792a6" }}>PON port এখনো যোগ করা হয়নি।</p>}
         </article>)}
     </section>
+    </> : null}
   </div>;
 }
