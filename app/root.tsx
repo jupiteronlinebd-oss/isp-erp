@@ -143,6 +143,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
     { to: "/modules/reports", label: "Report", icon: "▥" },
     { to: "/modules/settings", label: "Settings", icon: "⚙", children: [
       {to:"/modules/settings",label:"General Settings"},
+      {to:"/settings/automatic-activity",label:"Automatic Activity"},
       {to:"/modules/configuration",label:"Configuration",children:[
         {to:"/configuration/zone",label:"Zone"},
         {to:"/configuration/sub-zone",label:"Sub Zone"},
@@ -279,7 +280,7 @@ export default function App() {
                     : item.label === "Billing"
                       ? location.pathname.startsWith("/billing") || location.pathname.startsWith("/payments/") || ["/finance-controls", "/demo-finance"].includes(location.pathname)
                       : item.label === "Settings"
-                        ? location.pathname.startsWith("/modules/settings") || location.pathname.startsWith("/modules/configuration") || location.pathname.startsWith("/modules/vas") || location.pathname.startsWith("/modules/sms") || location.pathname.startsWith("/staff-permissions") || location.pathname.startsWith("/security-activity") || location.pathname.startsWith("/configuration/")
+                        ? location.pathname.startsWith("/modules/settings") || location.pathname.startsWith("/settings/automatic-activity") || location.pathname.startsWith("/modules/configuration") || location.pathname.startsWith("/modules/vas") || location.pathname.startsWith("/modules/sms") || location.pathname.startsWith("/staff-permissions") || location.pathname.startsWith("/security-activity") || location.pathname.startsWith("/configuration/")
                         : undefined}
                 >
                   <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
