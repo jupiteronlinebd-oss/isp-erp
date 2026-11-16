@@ -55,6 +55,28 @@ Cloudflare's presence in Dhaka does **not** mean R2 objects stay in Bangladesh. 
 5. **Only after both receivers pass their independent tests**, review RouterOS v7.24.5 syntax and the existing `/system logging` entries. Add two distinct *remote* actions using `remote-protocol=tcp`, `remote-log-format=cef` and separate WireGuard destinations. Add selected PPP/account/security log-topic rules twice (one action per receiver). Preserve all existing logging actions. Do **not** apply firewall NAT log rules without a performance/CGNAT mapping test: `connection-state=new` alone does not produce complete NAT/IPDR original/translated port correlation and may overwhelm a CCR2116 under heavy traffic.
 6. Configure NTP/time synchronization on the router and both Ubuntu receivers. Store trustworthy event time and *receiver arrival timestamp*, including timezone metadata; daily file names are receiver **receipt** day.
 
+### Independent receiver heartbeat/disk health timer
+
+Each receiver includes an **optional** one-minute systemd health timer. It does
+not become active merely by merging the GitHub PR; install on each new host
+only after a verified log test. This checks latest receipt time and disk
+pressure independently and exits with failure if either is unsafe:
+
+```bash
+sudo install -m 0750 tools/btrc-ha/check-receiver.py /opt/jupiterbd-btrc-ha/check-receiver.py
+sudo install -m 0644 tools/btrc-ha/receiver-health.service /etc/systemd/system/receiver-health.service
+sudo install -m 0644 tools/btrc-ha/receiver-health.timer /etc/systemd/system/receiver-health.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now receiver-health.timer
+sudo journalctl -u receiver-health.service --no-pager -n 25
+```
+
+The timer only writes a health result to the host journal; configure a
+separate, approved **out-of-band alert delivery** system to notify operators
+if either unit fails, if no sequential test events arrive, or if disk reaches
+80%. This is **not proof of zero packet loss**. Configure each site to alert
+independently, so loss of Local A does not suppress Oracle B alarms.
+
 ## Cloudflare R2 encrypted daily backup (not live syslog sink)
 
 Create a **dedicated private** R2 BTRC bucket after the residency check, not the existing `jupiterbd-erp-backups` bucket. Enable an appropriately reviewed **R2 Bucket Lock** for BTRC retention and prevent arbitrary overwrite/delete. R2 charges beyond its included usage (typically 10 GB-month Standard).
