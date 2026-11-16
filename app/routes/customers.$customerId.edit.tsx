@@ -390,7 +390,7 @@ export default function EditCustomerPage() {
             {(routerOptions as any[]).map((router:any)=><option key={router.id} value={router.id}>{router.name} · {router.connection_mode==="router_agent"?"HTTPS Router Agent":"Other mode"}</option>)}
           </select>
           <small style={{color:"#64748b"}}>Choose JOS-R5 only for clients actually connected to that router. Other client records are not modified.</small>
-        </label>
+        </label>}
         <SelectField label="Protocol Type" name="protocol_type" value={String(c.protocol_type||"").toLowerCase()}><option value="">Select Protocol</option>{c.protocol_type && !["pppoe","ipoe","static-ip","hotspot","dhcp"].includes(String(c.protocol_type).toLowerCase()) && <option value={String(c.protocol_type).toLowerCase()}>{c.protocol_type} (current)</option>}<option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></SelectField>
         <label style={field}>{t("Zone")}<select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={control}><option value="">Select Zone</option>{(zones as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
         <label style={field}>{t("Sub Zone")}<select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} style={control}><option value="">Select Sub Zone</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
