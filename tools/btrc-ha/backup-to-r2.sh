@@ -40,6 +40,9 @@ while IFS= read -r -d '' source; do
     chmod 0600 "$tmp"; mv -n "$tmp" "$encrypted"; rm -f "$tmp"
   fi
   sha="$(sha256sum "$encrypted" | cut -d ' ' -f1)"
+  # The original plaintext SHA-256 is stored as metadata for independent
+  # restore tests. Never upload a transient or missing source file.
+  source_sha="$(sha256sum "$source" | cut -d ' ' -f1)"
   key="btrc-ha/$BTRC_RECEIVER_ID/$day/jupiter-r5.cef.log.zst.age"
   # Distinguish a missing object (404) from authorization/network failures.
   # A failed HEAD must never be interpreted as permission to overwrite.
@@ -60,13 +63,15 @@ while IFS= read -r -d '' source; do
     # a network retry or simultaneous upload. Existing objects get verified below.
     if ! aws --endpoint-url "$BTRC_R2_ENDPOINT" s3api put-object \
       --bucket "$BTRC_R2_BUCKET" --key "$key" --body "$encrypted" \
-      --metadata "sha256=$sha" --if-none-match "*" --no-cli-pager >/dev/null; then
+      --metadata "sha256=$sha,source-sha256=$source_sha" \
+      --if-none-match "*" --no-cli-pager >/dev/null; then
       echo "R2 conditional upload returned an error; verifying remote state: $key" >&2
     fi
   fi
   verified="$(aws --endpoint-url "$BTRC_R2_ENDPOINT" s3api head-object --bucket "$BTRC_R2_BUCKET" --key "$key" --query Metadata.sha256 --output text 2>/dev/null || true)"
-  if [[ "$sha" != "$verified" ]]; then
-    echo "R2 verification failed: $key" >&2; failed=$((failed+1)); continue
+  restored_expected_sha="$(aws --endpoint-url "$BTRC_R2_ENDPOINT" s3api head-object --bucket "$BTRC_R2_BUCKET" --key "$key" --query 'Metadata."source-sha256"' --output text 2>/dev/null || true)"
+  if [[ "$sha" != "$verified" || "$source_sha" != "$restored_expected_sha" ]]; then
+    echo "R2 ciphertext/original SHA-256 metadata verification failed: $key" >&2; failed=$((failed+1)); continue
   fi
   printf '%s  %s\n' "$sha" "$key" > "$encrypted.verified"
   echo "VERIFIED: $key"; ok=$((ok+1))
