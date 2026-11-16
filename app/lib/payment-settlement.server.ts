@@ -82,8 +82,8 @@ async function approveOrReject(
   const statements=[
    db.prepare(
     "INSERT OR IGNORE INTO payment_settlements(payment_id,invoice_id,customer_id,branch_id,pop_id,gateway,settlement_mode,status,amount,sender_number,transaction_id,requested_by) "+
-    "VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?)"
-   ).bind(p.id,p.invoice_id,p.customer_id,scope.branch_id,scope.pop_id,gateway,"manual",p.amount,p.payer_phone,p.reference||p.transaction_id,p.entry_by),
+    "SELECT ?,?,?,?,?,?,?,'pending',?,?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='pending')"
+   ).bind(p.id,p.invoice_id,p.customer_id,scope.branch_id,scope.pop_id,gateway,"manual",p.amount,p.payer_phone,p.reference||p.transaction_id,p.entry_by,p.id),
    db.prepare(
     "UPDATE payments SET payment_status='completed',approved_by=?,approved_at=datetime('now') "+
     "WHERE id=? AND payment_status='pending' AND (entry_by IS NULL OR entry_by<>?) AND (received_by IS NULL OR received_by<>?) "+
@@ -120,8 +120,8 @@ async function approveOrReject(
  const statements=[
   db.prepare(
     "INSERT OR IGNORE INTO payment_settlements(payment_id,invoice_id,customer_id,branch_id,pop_id,gateway,settlement_mode,status,amount,sender_number,transaction_id,requested_by) "+
-    "VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?)"
-  ).bind(p.id,p.invoice_id,p.customer_id,scope.branch_id,scope.pop_id,gateway,mode,p.amount,p.payer_phone,p.reference||p.transaction_id,p.entry_by),
+    "SELECT ?,?,?,?,?,?,?,'pending',?,?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='pending')"
+  ).bind(p.id,p.invoice_id,p.customer_id,scope.branch_id,scope.pop_id,gateway,mode,p.amount,p.payer_phone,p.reference||p.transaction_id,p.entry_by,p.id),
   db.prepare("UPDATE payments SET payment_status='rejected',approved_by=?,approved_at=datetime('now') "+
     "WHERE id=? AND payment_status='pending' AND (entry_by IS NULL OR entry_by<>?) AND (received_by IS NULL OR received_by<>?) "+
     "AND EXISTS(SELECT 1 FROM payment_settlements WHERE payment_id=? AND status='pending')")
