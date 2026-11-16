@@ -566,11 +566,11 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
           {label:"All",params:{}},
           {label:"Online",params:{connection_status:"online"}},
           {label:"Offline",params:{connection_status:"offline"}},
-          {label:"Expired / Disabled",params:{status:"blocked"}},
+          {label:"Disabled",params:{status:"blocked"}},
           {label:"Expiring Soon",params:{expire_from:new Date().toISOString().slice(0,10),expire_to:new Date(Date.now()+7*86400000).toISOString().slice(0,10)}}
         ] as const).map(item=>{
-          const current=new URLSearchParams(typeof window==="undefined"?"":window.location.search);
-          const active=item.label==="All"?!status&&!filters.connectionStatus&&!filters.expireFrom&&!filters.expireTo:item.label==="Online"?filters.connectionStatus==="online":item.label==="Offline"?filters.connectionStatus==="offline":item.label==="Expired / Disabled"?status==="blocked":!!filters.expireFrom&&!!filters.expireTo;
+          const current=new URLSearchParams({...(search?{q:search}:{}),...(filters.zone?{zone:filters.zone}:{}),...(filters.packageId?{package:filters.packageId}:{}),...(filters.server?{server:filters.server}:{})});
+          const active=item.label==="All"?!status&&!filters.connectionStatus&&!filters.expireFrom&&!filters.expireTo:item.label==="Online"?filters.connectionStatus==="online":item.label==="Offline"?filters.connectionStatus==="offline":item.label==="Disabled"?status==="blocked":!!filters.expireFrom&&!!filters.expireTo;
           current.delete("page");current.delete("connection_status");current.delete("status");current.delete("expire_from");current.delete("expire_to");
           Object.entries(item.params).forEach(([key,value])=>current.set(key,value));
           return <Link key={item.label} to={`/customers?${current.toString()}`} aria-current={active?"page":undefined} style={{padding:"9px 14px",borderRadius:999,border:active?"1px solid #0f5c89":"1px solid #d5e2eb",background:active?"#e6f4fb":"#fff",color:"#21465e",fontSize:12,fontWeight:700,textDecoration:"none"}}>{item.label}</Link>;
