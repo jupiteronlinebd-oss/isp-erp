@@ -2,6 +2,7 @@
 // Does not connect to a router or any cloud account.
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {execFileSync} from "node:child_process";
 const root=new URL("../",import.meta.url);
 const read=(p)=>readFileSync(new URL(p,root),"utf8");
 const config=read("tools/btrc-ha/rsyslog-receiver.conf.tpl");
@@ -50,4 +51,14 @@ assert.ok(!/rm -rf|delete-object/i.test(timer+"\n"+service));
 assert.ok(docs.includes("Automatic hourly R2 retry"));
 assert.deepEqual(wrangler.triggers.crons,["0 2 * * *","*/5 * * * *","5 18 * * *"],
   "Existing production Worker cron configuration must remain unchanged");
-console.log("PASS: independent BTRC receivers, TLS/WireGuard boundary, encrypted R2 daily backup, health checks, no live changes");
+// Validate actual executable syntax, not only the contracts above.
+for (const file of ["tools/btrc-ha/install-receiver.sh","tools/btrc-ha/backup-to-r2.sh"]) {
+  execFileSync("bash",["-n",new URL(file,root).pathname],{stdio:"pipe"});
+  const dryRun=execFileSync("bash",[new URL(file,root).pathname],{encoding:"utf8",timeout:5000});
+  assert.match(dryRun,/Dry-run/,"Default execution must not change any server");
+}
+execFileSync("python3",["-c",
+  "import ast,sys; ast.parse(open(sys.argv[1],encoding='utf-8').read())",
+  new URL("tools/btrc-ha/check-receiver.py",root).pathname
+],{stdio:"pipe"});
+console.log("PASS: independent BTRC receivers, script syntax/dry-runs, encrypted immutable R2 backup, no live changes");
