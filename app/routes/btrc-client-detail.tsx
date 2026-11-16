@@ -49,12 +49,6 @@ export async function downloadBtrcClientCsv({request,context}:LoaderFunctionArgs
  if(!hasPermission(session,"btrc.dis.view")||!hasPermission(session,"btrc.dis.export"))throw new Response("Forbidden",{status:403});
  const f=readFilters(new URL(request.url));
  if(!validDate(f.from)||!validDate(f.to))throw new Response("Invalid date filter",{status:400});
- if(url.searchParams.get("format")==="csv"){
-  if(!hasPermission(session,"btrc.dis.export"))throw new Response("Forbidden",{status:403});
-  const downloadUrl=new URL("/reports/btrc-client-detail.csv",url);
-  downloadUrl.search=url.search;downloadUrl.searchParams.delete("format");
-  return Response.redirect(downloadUrl.toString(),302);
- }
  const {sql,values}=whereFor(f);
  // Bounded batches keep large reports below D1's per-query response limits.
  const lines:string[]=[headers.map(csvCell).join(",")];
@@ -73,6 +67,12 @@ export async function loader({request,context}:LoaderFunctionArgs){
  if(!hasPermission(session,"btrc.dis.view"))throw new Response("Forbidden",{status:403});
  const url=new URL(request.url);const f=readFilters(url);
  if(!validDate(f.from)||!validDate(f.to))throw new Response("Invalid date filter",{status:400});
+ if(url.searchParams.get("format")==="csv"){
+  if(!hasPermission(session,"btrc.dis.export"))throw new Response("Forbidden",{status:403});
+  const downloadUrl=new URL("/reports/btrc-client-detail.csv",url);
+  downloadUrl.search=url.search;downloadUrl.searchParams.delete("format");
+  return Response.redirect(downloadUrl.toString(),302);
+ }
  const {sql,values}=whereFor(f);
  const count=await env.DB.prepare("SELECT COUNT(*) AS total"+baseSql+sql).bind(...values).first<{total:number}>();
  const total=Number(count?.total||0),pages=Math.max(1,Math.ceil(total/PAGE_SIZE)),page=Math.min(f.page,pages);
