@@ -7,6 +7,7 @@ import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server
 import MyMobileAttendance from "../components/StaffAttendancePunch";
 import { getDashboardStats, getTickets } from "../lib/db";
 import { getCustomerPresenceCounts } from "../lib/customer-presence-summary";
+import { addUtcCalendarDays, dhakaCalendarDate } from "../lib/daily-billing-preflight";
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
@@ -93,7 +94,20 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     if([10,11,12,13].includes(index))return readSupport?value:[];
     return value;
   });
+  // Expiry in the coming three Dhaka calendar days, read-only and role-scoped.
+  const todayDhaka=dhakaCalendarDate(new Date());
+  const lastDay=addUtcCalendarDays(todayDhaka,3);
+  const expiryResult=readBilling?await db.prepare(`
+    SELECT COUNT(*) AS total FROM customers c
+    WHERE c.archived_at IS NULL
+      AND lower(trim(coalesce(c.status,'')))='active'
+      AND lower(trim(coalesce(c.protocol_type,'')))='pppoe'
+      AND coalesce(c.is_vip,0)=0
+      AND substr(coalesce(c.expire_date,''),1,10) BETWEEN ? AND ?
+  `).bind(todayDhaka,lastDay).first<{total:number}>().catch(()=>null):null;
+  const expiringClients=Number(expiryResult?.total||0);
   return {
+    expiringClients,
     stats:scopedStats,
     tickets:readSupport?tickets:[],
     unpaid:readBilling?unpaid:[],
@@ -125,7 +139,7 @@ const dashboardBn: Record<string,string> = {
 "Total Client":"মোট ক্লায়েন্ট","Running Clients":"সক্রিয় ক্লায়েন্ট","Online Clients":"অনলাইন ক্লায়েন্ট","Offline Clients":"অফলাইন ক্লায়েন্ট","Unknown / Stale Clients":"অযাচাইকৃত / পুরোনো তথ্যের ক্লায়েন্ট","Inactive Clients":"নিষ্ক্রিয় ক্লায়েন্ট","Waiver Clients":"ওয়েভার ক্লায়েন্ট",
 "New Client":"নতুন ক্লায়েন্ট","Renewed Clients":"নবায়ন করা ক্লায়েন্ট","Deactivated Clients":"বন্ধ করা ক্লায়েন্ট","Left Clients":"সেবা ত্যাগকারী ক্লায়েন্ট",
 "Billing Clients":"বিলিং ক্লায়েন্ট","Paid Clients":"পেমেন্ট সম্পন্ন ক্লায়েন্ট","Partially Paid":"আংশিক পেমেন্ট","Unpaid Clients":"বকেয়া ক্লায়েন্ট",
-"Online Devices":"অনলাইন ডিভাইস","Blocked Clients":"ব্লক করা ক্লায়েন্ট","Bill Date Expire":"বিলের মেয়াদ শেষ",
+"Online Devices":"অনলাইন ডিভাইস","Blocked Clients":"ব্লক করা ক্লায়েন্ট","Bill Date Expire":"বিলের মেয়াদ শেষ","Expiring Clients":"মেয়াদ শেষ হতে চলেছে","Expiry today through next 3 days":"আজ থেকে আগামী ৩ দিনের মধ্যে মেয়াদ শেষ",
 "Unpaid Extension":"বকেয়া এক্সটেনশন","Total POP":"মোট POP","Total POP Clients":"মোট POP ক্লায়েন্ট",
 "Enabled POP Clients":"সক্রিয় POP ক্লায়েন্ট","Disabled POP Clients":"নিষ্ক্রিয় POP ক্লায়েন্ট",
 "All registered clients":"সকল নিবন্ধিত ক্লায়েন্ট","Active subscriptions":"সক্রিয় সাবস্ক্রিপশন","Clients marked inactive":"নিষ্ক্রিয় হিসেবে চিহ্নিত ক্লায়েন্ট",
@@ -195,7 +209,7 @@ export default function DashboardPage() {
   }, []);
   useEffect(() => { const sync=()=>{const saved=window.localStorage.getItem("jupiter-ui-language"); if(saved==="bn"||saved==="en") setLang(saved);}; sync(); window.addEventListener("jupiter-language-change",sync); return ()=>window.removeEventListener("jupiter-language-change",sync); }, []);
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
-  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions,presence}=useLoaderData<typeof loader>();
+  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions,presence,expiringClients}=useLoaderData<typeof loader>();
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
   const cards=[
     ["Total Client",stats.customers,"All registered clients","blue","♙","/customers"],
@@ -263,12 +277,13 @@ export default function DashboardPage() {
   // Online/Offline require verified fresh customer observations; stale is NOT offline.
   const primaryCards = [cards[0], cards[1], cards[5],
     ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "amber", "৳", "/billing/list?payment_status=due"],
+    ...(showBilling ? [["Expiring Clients",expiringClients,"Expiry today through next 3 days","amber","◷","/billing/daily-operations"]] : []),
     ...(showCustomers ? [cards[2],cards[3],cards[4]] : [])
   ];
   // Status colors follow semantic labels, never card positions or role filters.
   const cardTones: Record<string,string> = {
     "Total Client":"blue","Running Clients":"green","Inactive Clients":"red",
-    "Overdue Clients":"amber","Online Clients":"green","Offline Clients":"red",
+    "Overdue Clients":"amber","Expiring Clients":"amber","Online Clients":"green","Offline Clients":"red",
     "Unknown / Stale Clients":"slate"
   };
   const financePreview = visibleFinanceCards.slice(0, 8);
