@@ -12,6 +12,7 @@ mapping=(ROOT/"app/lib/customer-connection.server.ts").read_text(encoding="utf-8
 worker=(ROOT/"workers/app.ts").read_text(encoding="utf-8")
 agent=(ROOT/"workers/lib/mikrotik-agent.ts").read_text(encoding="utf-8")
 control=(ROOT/"app/components/customer-connection-control.tsx").read_text(encoding="utf-8")
+editor=(ROOT/"app/routes/customers.$customerId.edit.tsx").read_text(encoding="utf-8")
 sql=(ROOT/"migrations/2026-11-13_customer_connection_queue.sql").read_text(encoding="utf-8")
 
 # The explicit customer's router overrides the package default and must match
@@ -91,6 +92,11 @@ assert db.execute(compat,(1,'jos-ppp-test','on','2026-11-16 05:45:05')).fetchone
 assert db.execute(compat,(1,'jos-ppp-test','on','2026-11-16 05:45:06')).fetchone()==(2,)
 
 assert "Retry Sync" in control and "agent.command_error" in control
+assert 'name="mikrotik_router_id"' in editor, "Staff should be able to map a verified client to JOS-R5"
+assert 'changes.mikrotik_router_id={from:current.mikrotik_router_id??null,to:nextRouterId}' in editor
+assert 'deviceRouter&&effectiveRouter&&Number(deviceRouter)!==Number(effectiveRouter)' in editor
+assert 'sameExistingSecret' in editor, "Editing mapping must not rotate the existing PPPoE password"
+assert 'network.mikrotik.manage' in editor, "Router assignment must require network permission"
 assert "loaded&&mapped&&unique" in control
 assert "invoices" not in agent, "No PPPoE control mutation of financial records"
 print("PASS: JOS-R5 direct router mapping, legacy 1.18 ACK, stale-request protection, safe retry")
