@@ -74,6 +74,26 @@ Create a **dedicated private** R2 BTRC bucket after the residency check, not the
 - The uploader compresses completed-day files with **zstd**, encrypts **locally** using age, uploads under distinct per-receiver prefixes, compares SHA-256 stored in R2 object metadata and retains the original log and encrypted local spool. If R2 is down, files remain on disk for the next retry; nothing is automatically deleted.
 - SHA-256 object metadata readback is an *upload consistency check*, not a full remote restore test. At least weekly, restore a randomly selected encrypted R2 object to an isolated host, hash-check, decrypt and compare event counts/hashes to the original, recording the evidence. **Never delete the only good copy on automated disk-full handling.**
 
+### Automatic hourly R2 retry (on each independent receiver only)
+
+The timer is shipped **disabled and uninstalled**. On each new receiver, first review scripts and configure local credentials securely. Then install the standalone backup service/timer; this never affects GitHub Actions, Wrangler Cron, JOS-R5 or the ERP Worker.
+
+```bash
+sudo install -d -m 0700 /opt/jupiterbd-btrc-ha /etc/jupiterbd-btrc /var/lib/jupiterbd-btrc-r2-spool
+sudo install -m 0750 tools/btrc-ha/backup-to-r2.sh /opt/jupiterbd-btrc-ha/backup-to-r2.sh
+sudo install -m 0644 tools/btrc-ha/r2-backup.service /etc/systemd/system/r2-backup.service
+sudo install -m 0644 tools/btrc-ha/r2-backup.timer /etc/systemd/system/r2-backup.timer
+sudoedit /etc/jupiterbd-btrc/r2-backup.env  # root-owned, chmod 0600 afterwards
+sudo chmod 0600 /etc/jupiterbd-btrc/r2-backup.env
+sudo systemctl daemon-reload
+sudo systemctl enable --now r2-backup.timer
+sudo systemctl list-timers r2-backup.timer
+```
+
+Configure the private environment file with `BTRC_RECEIVER_ID` (distinct `local-a` / `oracle-b`), `BTRC_R2_BUCKET`, `BTRC_R2_ENDPOINT`, `BTRC_AGE_RECIPIENT`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. All values stay on each receiver, not in GitHub. The timer runs **every hour at minute 30**, so the completed previous Dhaka day gets backed up around **00:30**, and failed uploads are retried in subsequent hours. `Persistent=true` catches missed timer activations after host downtime, but object verification and full restore drills are still necessary. Monitor `systemctl status r2-backup.service` on both hosts.
+
+No scheduled job deletes original local files, encrypted spool files, Oracle log files or R2 objects.
+
 ## Required failover and integrity acceptance tests
 
 1. Send a synthetic router syslog event with a unique test ID (after verifying the two action rules). Confirm it appears independently in Local A and Oracle B.
