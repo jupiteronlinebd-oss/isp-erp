@@ -67,6 +67,27 @@ assert.doesNotMatch(api,/queue|sendSms\(|DELETE FROM/i);
 const page=read("app/routes/billing-daily-operations.tsx");
 assert.ok(page.includes("Daily Billing & Expiry Preview"));
 assert.ok(page.includes("No customer is disabled"));
+// Every KPI is an actionable Link, not a decorative card. Each category has
+// a server-side filter, paginated results, search and customer detail link.
+for(const category of ["active","expired","today","three-day","vip"]){
+  assert.ok(page.includes(category+":")||page.includes('key:"'+category+'"')||page.includes('"'+category+'":'),"Missing drill-down category "+category);
+}
+assert.match(page, /<Link key=\{card\.key\} to=\{"\?category="\+card\.key\}/);
+assert.ok(page.includes("View clients"));
+assert.ok(page.includes('to={"/customers/"+c.id}'));
+assert.ok(page.includes("const limit=50"));
+assert.ok(page.includes("LIMIT ? OFFSET ?"));
+assert.ok(page.includes("Search selected clients"));
+assert.ok(page.includes('coalesce(c.is_vip,0)=0'));
+assert.ok(page.includes('coalesce(c.is_vip,0)=1'));
+assert.ok(page.includes("preview.expiry_warning_date"));
+assert.ok(page.includes("preview.date_dhaka"));
+assert.ok(page.includes('hasPermission(session,"customers.view")'));
+assert.ok(page.includes('staff_branch_scopes sc ON sc.staff_id=?') && page.includes('sc.branch_id=r.branch_id'),
+  "Customer detail drill-down must honor Branch/POP scope");
+assert.match(page, /!data\.canViewClients\?/);
+assert.match(page, /Customer view permission is required/);
+assert.doesNotMatch(page, /\b(DELETE FROM|UPDATE customers|INSERT INTO|DROP TABLE)\b/i);
 const routes=read("app/routes.ts");
 assert.ok(routes.includes('route("api/cron/daily-billing"'));
 assert.ok(routes.includes('route("billing/daily-operations"'));
