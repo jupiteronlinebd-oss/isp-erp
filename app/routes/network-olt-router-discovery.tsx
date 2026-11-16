@@ -125,7 +125,7 @@ export default function OltRouterDiscovery(){
      const data=new FormData();
      data.set("op",op);
      for(const [k,v] of Object.entries(values))data.set(k,v);
-     const endpoint=op==="save"?"/api/network/devices":"/api/network/discovery";
+     const endpoint="/api/network/discovery";
      const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",body:data});
      const result=await response.json();
      if(!response.ok||!result.success)throw new Error(result.error||"Operation rejected");
@@ -315,7 +315,7 @@ export default function OltRouterDiscovery(){
    <form onSubmit={e=>{
      e.preventDefault();
      if(selected)void action("approve",{candidate_id:String(selected.id),device_type:modalType,name:modalName,management_ip:modalIp,management_port:modalPort,snmp_community:modalCommunity});
-     else if(editDevice)void action("save",{id:String(editDevice.id),device_type:modalType,name:modalName,management_host:modalIp,management_port:modalPort,branch_id:String(editDevice.branch_id||""),pop_id:String(editDevice.pop_id||""),vendor:editDevice.vendor||"",model:editDevice.model||""});
+     else if(editDevice)void action("edit",{id:String(editDevice.id),name:modalName,management_host:modalIp,management_port:modalPort});
    }} style={{...card,width:"min(100%,500px)",display:"grid",gap:12,maxHeight:"90vh",overflowY:"auto"}}>
     <h2 style={{fontSize:18,margin:0}}>{selected?"Approve & Add Discovered Device":"Edit Registered Device"}</h2>
     {selected&&<p style={small}>Router {selected.router_name} · {selected.source} · {selected.evidence}. Confirm the device identity before approving.</p>}
