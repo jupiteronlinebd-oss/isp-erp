@@ -4,7 +4,6 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { readDailyBillingPreflight } from "../lib/daily-billing-preflight";
 
-const keys = ["auto_off_enabled", "auto_off_time_dhaka", "auto_off_grace_days"] as const;
 async function readSettings(db:D1Database) {
   const rows=await db.prepare("SELECT key,value FROM settings WHERE key IN ('auto_off_enabled','auto_off_time_dhaka','auto_off_grace_days')").all<{key:string;value:string}>();
   const values=Object.fromEntries((rows.results||[]).map(row=>[row.key,row.value]));
@@ -96,14 +95,14 @@ export default function AutomaticActivityPage() {
         </div>
         {enabled&&<label style={{display:"flex",gap:8,alignItems:"flex-start",fontSize:13,color:"#92400e"}}>
           <input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
-          I authorize the scheduled OFF of eligible PPPoE connections. This is separate from invoice generation.
+          I authorize scheduled OFF requests for eligible PPPoE connections; payment restore and Router Agent ACK must be verified separately.
         </label>}
         <button type="submit" disabled={fetcher.state!=="idle"||(enabled&&!confirmed)} style={{width:"fit-content",padding:"10px 18px",border:0,borderRadius:8,background:"#12344a",color:"#fff",fontWeight:700,cursor:"pointer"}}>
           {fetcher.state==="idle"?"Save Automatic Activity":"Saving…"}
         </button>
       </fetcher.Form>
       {fetcher.data&&<p role="status" style={{fontSize:13,color:fetcher.data.success?"#166534":"#b91c1c"}}>{fetcher.data.success?fetcher.data.message:fetcher.data.error}</p>}
-      <p style={{fontSize:12,color:"#64748b",marginTop:14}}>The existing five-minute invoice scheduler and 12:05 AM read-only preview are not changed by these controls.</p>
+      <p style={{fontSize:12,color:"#64748b",marginTop:14}}>OFF begins at the selected time, in bounded batches over up to one hour. Switching the schedule OFF stops new requests; requests already delivered to routers are not automatically restored. Existing invoices, billing cycles and the 12:05 AM read-only preview remain unchanged.</p>
     </section>
   </main>;
 }
