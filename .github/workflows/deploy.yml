@@ -100,6 +100,9 @@ jobs:
       - name: Verify Client Online Offline and Unknown Stale cards
         run: node scripts/test-client-presence-cards.mjs
 
+      - name: Verify non-destructive daily billing preview and Cron preservation
+        run: node scripts/test-daily-billing-preflight.mjs
+
       - name: Build application
         run: npm run build
 
