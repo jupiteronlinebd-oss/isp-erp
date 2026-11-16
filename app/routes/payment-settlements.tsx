@@ -32,7 +32,11 @@ export async function loader({context,request}:LoaderFunctionArgs){
   "LEFT JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,pkg.mikrotik_router_id) AND r.is_active=1 "+
   "LEFT JOIN branches rb ON rb.id=r.branch_id LEFT JOIN pops rp ON rp.id=r.pop_id "+
   "WHERE "+filter+" AND lower(p.payment_method) IN ('bkash','nagad','rocket','sslcommerz','manual_send_money','cash') "+
-  "AND (?=1 OR (r.branch_id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? "+
+  "AND (?=1 OR (r.branch_id IS NOT NULL "+
+  "AND (s.branch_id IS NULL OR s.branch_id=r.branch_id) "+
+  "AND NOT EXISTS(SELECT 1 FROM customer_network_devices nd WHERE nd.customer_id=c.id AND nd.router_id IS NOT NULL "+
+  "AND nd.status!='retired' AND nd.router_id<>r.id) "+
+  "AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? "+
   "AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR (r.pop_id IS NOT NULL AND sc.pop_id=r.pop_id))))) "+
   "ORDER BY p.created_at DESC,p.id DESC LIMIT 200";
  const rows=await env.DB.prepare(sql).bind(adminSession(session)?1:0,session.staffId).all<SettlementRow>();
