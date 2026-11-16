@@ -109,6 +109,9 @@ jobs:
       - name: Verify non-destructive daily billing preview and Cron preservation
         run: node scripts/test-daily-billing-preflight.mjs
 
+      - name: Verify isolated Local Oracle R2 BTRC log failover kit safety
+        run: node scripts/test-btrc-ha-kit.mjs
+
       - name: Build application
         run: npm run build
 
