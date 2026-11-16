@@ -37,7 +37,12 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   }
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
   try { const state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>(); if(state){customer.connection_status=state.last_checked_at && Date.now()-Date.parse(String(state.last_checked_at).replace(" ","T")+"Z")<300000?state.connection_status:"unknown";customer.online_since=state.online_since;customer.offline_since=state.offline_since;} } catch(error){ console.error("Optional connection duration lookup unavailable",error); }
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet: Boolean(session && hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage")) };
+  const canInternet = Boolean(session && hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage"));
+  const isAdmin = session?.role==="admin" || session?.role==="super_admin";
+  const routerOptions = canInternet ? await db.prepare(`SELECT r.id,r.name,r.connection_mode FROM erp_mikrotik_routers r
+    WHERE r.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))
+    ORDER BY r.name`).bind(isAdmin?1:0,session!.staffId).all<{id:number;name:string;connection_mode:string}>():{results:[] as {id:number;name:string;connection_mode:string}[]};
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -66,6 +71,24 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   }
   const current = await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
   if (!current) throw new Response("Customer not found", { status: 404 });
+  const editorSession = await getStaffSession(env,request);
+  if(!editorSession || !hasPermission(editorSession,"customers.update"))return {error:"Customer edit permission required."};
+  const routerField = form.get("mikrotik_router_id");
+  let nextRouterId:number|null=current.mikrotik_router_id==null?null:Number(current.mikrotik_router_id);
+  if(routerField!==null){
+    if(!hasPermission(editorSession,"network.mikrotik.manage"))return {error:"MikroTik management permission is required to change a client's Router mapping."};
+    const raw=String(routerField).trim();
+    if(raw){
+      const idValue=Number(raw);
+      if(!Number.isSafeInteger(idValue)||idValue<=0)return {error:"Invalid MikroTik Router ID."};
+      const admin=editorSession.role==="admin"||editorSession.role==="super_admin";
+      const valid=await db.prepare(`SELECT id FROM erp_mikrotik_routers r WHERE r.id=? AND r.is_active=1
+        AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))`)
+        .bind(idValue,admin?1:0,editorSession.staffId).first();
+      if(!valid)return {error:"Selected MikroTik Router is inactive or outside your Branch/POP scope."};
+      nextRouterId=idValue;
+    }else nextRouterId=null;
+  }
 
   const input: Record<string,string> = {};
   for (const key of editable) input[key] = String(form.get(key) ?? "").trim();
@@ -121,8 +144,12 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   let encryptedSecret: string | null = null;
   if (secret) {
     const key = (context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string }).PPPOE_ENCRYPTION_KEY;
-    try { encryptedSecret = await encryptPppoeSecret(secret, key); }
-    catch (error) { return { error: error instanceof Error ? error.message : "Could not encrypt PPPoE Secret." }; }
+    try {
+      const sameExistingSecret = current.pppoe_secret_ciphertext
+        ? (await decryptPppoeSecret(current.pppoe_secret_ciphertext,key))===secret : false;
+      if(!sameExistingSecret)encryptedSecret = await encryptPppoeSecret(secret,key);
+    }
+    catch (error) { return { error: error instanceof Error ? error.message : "Could not validate or encrypt PPPoE Secret." }; }
   }
 
   const packageId = input.package_id ? Number(input.package_id) : null;
@@ -179,12 +206,13 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     if (String(old ?? "") !== String(next ?? "")) changes[key] = { from: old, to: next };
   }
   if (String(current.monthly_bill ?? 0) !== String(monthlyBill)) changes.monthly_bill = { from: Number(current.monthly_bill || 0), to: monthlyBill };
+  if(Number(current.mikrotik_router_id||0)!==Number(nextRouterId||0))
+    changes.mikrotik_router_id={from:current.mikrotik_router_id??null,to:nextRouterId};
   if (String(current.latitude ?? "") !== String(latitude ?? "")) changes.latitude = { from: current.latitude ?? null, to: latitude };
   if (String(current.longitude ?? "") !== String(longitude ?? "")) changes.longitude = { from: current.longitude ?? null, to: longitude };
   if (encryptedNid) changes.nid_number = { from: current.nid_number_ciphertext ? "[encrypted value]" : null, to: "[updated encrypted value]" };
   for (const column of Object.keys(documentChanges)) changes[column] = { from: current[column] ? "[existing file]" : null, to: "[new file uploaded]" };
   const nextVip = form.get("is_vip") === "1" ? 1 : 0;
-  const editorSession = await getStaffSession(env, request);
   if (Number(current.is_vip || 0) !== nextVip) changes.is_vip = { from: Number(current.is_vip || 0), to: nextVip };
   if (Object.keys(changes).length === 0 && !encryptedSecret && !encryptedNid) return redirect(`/customers/${id}`);
 
@@ -192,8 +220,8 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const profileValues = profileColumns.map((key) => input[key] || null);
   const assignments = profileColumns.map((key) => `${key}=?`).join(",");
   await db.batch([
-    db.prepare(`UPDATE customers SET ${assignments},package_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
-      .bind(...profileValues,packageId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id),
+    db.prepare(`UPDATE customers SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
+      .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
       .bind(id,JSON.stringify(changes)),
     ...(current.status !== "left" && input.status === "left" ? [db.prepare("INSERT INTO customer_left_history(customer_id,left_at,assigned_staff_id) SELECT ?,datetime('now'),(SELECT id FROM staff WHERE name=? LIMIT 1) WHERE NOT EXISTS(SELECT 1 FROM customer_left_history h WHERE h.customer_id=? AND h.recovery_status='nonrecovered')").bind(id,assignedNames[0] || "",id)] : []),
@@ -296,7 +324,7 @@ function SelectField({label,name,value,children}:any) {
 }
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
-  const {customer:c,packages,boxes,zones,subZones,staff,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,zones,subZones,staff,routerOptions,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
@@ -346,6 +374,13 @@ export default function EditCustomerPage() {
       </Section>
       <Section title="Network & Product Information">
         <Input label="Server" name="server_name" value={c.server_name}/>
+        {canInternet&&<label style={field}>MikroTik Router for PPPoE ON/OFF
+          <select name="mikrotik_router_id" defaultValue={c.mikrotik_router_id??""} style={control}>
+            <option value="">Use Package Router (if assigned)</option>
+            {(routerOptions as any[]).map((router:any)=><option key={router.id} value={router.id}>{router.name} · {router.connection_mode==="router_agent"?"HTTPS Router Agent":"Other mode"}</option>)}
+          </select>
+          <small style={{color:"#64748b"}}>Choose JOS-R5 only for clients actually connected to that router. Other client records are not modified.</small>
+        </label>
         <SelectField label="Protocol Type" name="protocol_type" value={String(c.protocol_type||"").toLowerCase()}><option value="">Select Protocol</option>{c.protocol_type && !["pppoe","ipoe","static-ip","hotspot","dhcp"].includes(String(c.protocol_type).toLowerCase()) && <option value={String(c.protocol_type).toLowerCase()}>{c.protocol_type} (current)</option>}<option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></SelectField>
         <label style={field}>{t("Zone")}<select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={control}><option value="">Select Zone</option>{(zones as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
         <label style={field}>{t("Sub Zone")}<select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} style={control}><option value="">Select Sub Zone</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
