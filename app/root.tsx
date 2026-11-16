@@ -99,6 +99,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
     ] },
     { to: "/network", label: "Network", icon: "⌘", children: [
       {to:"/network",label:"Network Diagram"},
+      {to:"/network/nms",label:"Enterprise NMS & FTTH"},
       {to:"/network/traffic-analytics",label:"Network Traffic Analytics",children:[
         {to:"/network/traffic-graphs",label:"Traffic Graph"},
         {to:"/network/packet-loss",label:"Packet Loss History"}
@@ -287,7 +288,7 @@ export default function App() {
                 >
                   <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.filter(child=>{
-                      if(item.label==="Network"&&(child.to==="/network/olt-dashboard"||child.to==="/network/olt-router-discovery"))return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view");
+                      if(item.label==="Network"&&child.to==="/network/nms")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.nms.view");if(item.label==="Network"&&(child.to==="/network/olt-dashboard"||child.to==="/network/olt-router-discovery"))return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view");
                       if(item.label==="Network"&&child.to==="/modules/olts")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage");
                       if(item.label==="Settings"&&child.to==="/settings/payments")
                         return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("payments.settlement.view");

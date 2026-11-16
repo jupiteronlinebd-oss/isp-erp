@@ -567,6 +567,55 @@ function parseRouterOsUptimeSeconds(value: unknown): number | null {
   return Number.isSafeInteger(total) && total >= 0 && total <= 315576000 ? total : null;
 }
 
+
+export async function handleMikrotikAgentPing(request: Request, env: any): Promise<Response> {
+  const headers = { "Cache-Control": "no-store" };
+  if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405, headers });
+  if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json"))
+    return Response.json({ success: false, error: "JSON request body required." }, { status: 415, headers });
+  const identity = await authenticateMikrotikAgentRequest(request, env);
+  if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: routerAgentUnauthorizedHeaders });
+  let raw = "", body: any;
+  try {
+    raw = await request.text();
+    if (raw.length > 12000) return Response.json({ success: false, error: "Ping batch exceeds 12 KiB." }, { status: 413, headers });
+    body = JSON.parse(raw);
+  } catch { return Response.json({ success: false, error: "Invalid ping JSON." }, { status: 400, headers }); }
+  const timestamp = String(body?.timestamp || "").trim(), timestampMs = Date.parse(timestamp), samples = body?.samples;
+  if (!Number.isFinite(timestampMs) || Math.abs(Date.now() - timestampMs) > 180000 ||
+      !Array.isArray(samples) || samples.length < 1 || samples.length > 6)
+    return Response.json({ success: false, error: "Invalid ping timestamp or sample count." }, { status: 400, headers });
+  const telemetryRouters = await env.DB.prepare("SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1 ORDER BY id LIMIT 2").bind(identity.routerId).all<any>();
+  if ((telemetryRouters.results || []).length !== 1)
+    return Response.json({ success: false, error: "Router must map to exactly one active telemetry registration." }, { status: 409, headers });
+  const telemetryRouterId = Number(telemetryRouters.results[0].id);
+  const allowed: Record<string, { label: string; address: string }> = {
+    google: { label: "Google", address: "google.com" }, facebook: { label: "Facebook", address: "facebook.com" },
+    youtube: { label: "YouTube", address: "youtube.com" }, whatsapp: { label: "WhatsApp", address: "whatsapp.com" },
+    imo: { label: "IMO", address: "imo.im" }, cloudflare: { label: "Cloudflare", address: "cloudflare.com" }
+  };
+  const seen = new Set<string>(), statements: any[] = [];
+  for (const sample of samples) {
+    const targetKey = String(sample?.target_key || "").trim().toLowerCase(), target = allowed[targetKey];
+    const status = String(sample?.status || "").trim().toLowerCase(), loss = Number(sample?.packet_loss);
+    const sent = Number(sample?.sent), received = Number(sample?.received);
+    const address = String(sample?.target_address || "").trim().toLowerCase(), eventId = String(sample?.event_id || "").trim();
+    if (!target || address !== target.address || !["online", "offline"].includes(status) ||
+        !Number.isFinite(loss) || loss < 0 || loss > 100 || sent !== 3 ||
+        !Number.isInteger(received) || received < 0 || received > 3 ||
+        status !== (received > 0 ? "online" : "offline") || !/^[A-Za-z0-9._:-]{8,100}$/.test(eventId) || seen.has(targetKey))
+      return Response.json({ success: false, error: "Invalid or duplicate ping result." }, { status: 400, headers });
+    seen.add(targetKey);
+    statements.push(env.DB.prepare(`INSERT OR IGNORE INTO network_router_ping_samples
+      (router_id,event_id,target_key,target_label,target_address,status,latency_ms,packet_loss,source_timestamp)
+      VALUES(?,?,?,?,?,?,NULL,?,?)`).bind(telemetryRouterId,eventId,targetKey,target.label,target.address,status,loss,timestamp));
+  }
+  const results = await env.DB.batch(statements);
+  const accepted = results.reduce((count: number, row: any) => count + (Number(row?.meta?.changes) || 0), 0);
+  if (accepted > 0) await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(telemetryRouterId).run();
+  return Response.json({ success: true, accepted, duplicate: accepted === 0 }, { headers });
+}
+
 export async function handleMikrotikAgentAccounting(request: Request, env: any): Promise<Response> {
   const headers = { "Cache-Control": "no-store" };
   console.warn("MikroTik PPPoE accounting request received", { method: request.method, hasJsonContentType: (request.headers.get("Content-Type") || "").toLowerCase().includes("application/json") });
