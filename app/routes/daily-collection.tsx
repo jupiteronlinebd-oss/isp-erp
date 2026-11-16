@@ -5,7 +5,7 @@ import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server
 import { useEffect, useState } from "react";
 
 const PAGE_SIZES = [10,25,50,100,250,500,1000];
-const METHODS = ["cash", "bank", "bank_transfer", "bkash", "nagad", "other"];
+const METHODS = ["cash", "bank", "bank_transfer", "bkash", "nagad", "rocket", "sslcommerz", "manual_send_money", "other"];
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;
  const db=env.DB;
