@@ -119,15 +119,33 @@ export async function action({context,request}:ActionFunctionArgs){
      "(ip_address=? OR management_host=?) AND lower(coalesce(status,''))!='archived' LIMIT 1"
    ).bind(id,device.device_type,managementIp,managementIp).first();
    if(existing)return res({success:false,error:"Another registered device uses this management address"},409);
-   await db.batch([
+   const community=String(form.get("snmp_community")||"");
+   if(community&&(!/^[\x21-\x7e]{1,120}$/.test(community)||community.toLowerCase()==="public"))
+     return res({success:false,error:"Use a non-default, read-only SNMP community"},400);
+   let encrypted:{ciphertext:string;nonce:string}|null=null;
+   if(community){
+     try{encrypted=await encryptCommunity(community,env.NID_ENCRYPTION_KEY||"",id);}
+     catch{return res({success:false,error:"SNMP secret encryption unavailable; no changes saved"},503);}
+   }
+   const writes=[
      db.prepare(
        "UPDATE network_devices SET name=?,management_host=?,management_port=?,updated_at=datetime('now') WHERE id=?"
      ).bind(name,managementIp,port,id),
      db.prepare(
        "INSERT INTO network_device_activity_audit(device_id,actor_staff_id,action,detail) VALUES(?,?,'edited',?)"
      ).bind(id,session.staffId,JSON.stringify({name,management_host:managementIp,management_port:port}))
-   ]);
-   return res({success:true,message:"Device settings saved without changing branch/POP, serial or history"});
+   ];
+   if(encrypted){
+     writes.push(db.prepare(
+       "INSERT INTO network_device_snmp_credentials(device_id,ciphertext,nonce,updated_by) VALUES(?,?,?,?) "+
+       "ON CONFLICT(device_id) DO UPDATE SET ciphertext=excluded.ciphertext,nonce=excluded.nonce,updated_at=datetime('now'),updated_by=excluded.updated_by"
+     ).bind(id,encrypted.ciphertext,encrypted.nonce,session.staffId));
+     writes.push(db.prepare(
+       "INSERT INTO network_device_activity_audit(device_id,actor_staff_id,action) VALUES(?,?,'community_updated')"
+     ).bind(id,session.staffId));
+   }
+   await db.batch(writes);
+   return res({success:true,message:"Device settings saved; branch/POP, serial and history preserved"});
  }
  if(op==="archive"){
    if(device.status==="archived")return res({success:true,message:"Already archived"});
