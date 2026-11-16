@@ -1,4 +1,5 @@
 import type { LoaderFunctionArgs } from "react-router";
+import { useState } from "react";
 import { Link, redirect, useLoaderData, useRevalidator } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
@@ -9,6 +10,10 @@ type Observation={device_id:number|null;router_id:number;router_name:string;mana
 type Router={id:number;name:string;connection_mode:string;last_seen_at:string|null;agent_version:string|null;last_discovery_at:string|null;last_neighbor_count:number|null};
 type Assigned={device_id:number;router_name:string;mikrotik_router_id:number|null};
 type Inferred={device_id:number;router_id:number;router_name:string;customer_count:number;mapping_sources:string|null};
+type Candidate={id:number;router_id:number;router_name:string;source:string;device_type_hint:string;identity:string|null;platform:string|null;management_ip:string|null;mac_address:string|null;local_interface:string|null;evidence:string;last_seen_at:string;seen_count:number};
+type DeviceRow={id:number;name:string;device_type:string;vendor:string|null;model:string|null;management_host:string|null;management_port:number|null;branch_id:number|null;pop_id:number|null;branch_name:string|null;pop_name:string|null;status:string};
+type DeviceLink={device_id:number;router_id:number;router_name:string};
+
 const fresh=(value:string|null)=>value!==null&&Date.now()-Date.parse(value.replace(" ","T")+"Z")<=15*60*1000;
 const bd=(value:string|null)=>{
  if(!value)return "—";
@@ -70,13 +75,83 @@ export async function loader({context,request}:LoaderFunctionArgs){
   ).bind(...ids,...ids,admin?1:0,session.staffId).all<Inferred>().catch(()=>({results:[] as Inferred[]})):Promise.resolve({results:[] as Inferred[]})
  ]);
  const observations=obsR.results||[],assigned=assignedR.results||[],candidates=candidatesR.results||[],inferred=inferredR.results||[];
- return {olts,routers,observations,assigned,candidates,inferred};
+
+ // Both OLT and Switch inventory are shown without touching existing OLT observations.
+ const [candidateRowsResult,registeredResult,linksResult]=await Promise.all([
+   db.prepare(
+     "SELECT c.id,c.router_id,r.name AS router_name,c.source,c.device_type_hint,c.identity,c.platform,c.management_ip,c.mac_address,c.local_interface,c.evidence,c.last_seen_at,c.seen_count "+
+     "FROM network_discovery_candidates c JOIN erp_mikrotik_routers r ON r.id=c.router_id "+
+     "WHERE c.device_id IS NULL AND c.ignored_at IS NULL AND r.is_active=1 AND "+
+     "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) "+
+     "ORDER BY c.last_seen_at DESC LIMIT 300"
+   ).bind(admin?1:0,session.staffId).all<Candidate>().catch(()=>({results:[] as Candidate[]})),
+   db.prepare(
+     "SELECT d.id,d.name,lower(coalesce(d.device_type,d.type)) AS device_type,d.vendor,d.model,d.management_host,d.management_port,d.branch_id,d.pop_id,b.name AS branch_name,p.name AS pop_name,d.status "+
+     "FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id "+
+     "WHERE lower(coalesce(d.device_type,d.type)) IN ('olt','switch') AND lower(coalesce(d.status,''))!='archived' AND "+
+     "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id))) "+
+     "ORDER BY d.device_type,d.name LIMIT 1000"
+   ).bind(admin?1:0,session.staffId).all<DeviceRow>().catch(()=>({results:[] as DeviceRow[]})),
+   db.prepare(
+     "SELECT m.device_id,m.router_id,r.name AS router_name FROM network_device_router_links m "+
+     "JOIN erp_mikrotik_routers r ON r.id=m.router_id WHERE m.removed_at IS NULL AND "+
+     "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))"
+   ).bind(admin?1:0,session.staffId).all<DeviceLink>().catch(()=>({results:[] as DeviceLink[]}))
+ ]);
+ const newCandidates=candidateRowsResult.results||[];
+ const registered=registeredResult.results||[];
+ const deviceLinks=linksResult.results||[];
+ const canManageOlt=admin||hasPermission(session,"network.olt.manage");
+ const canManageSwitch=admin||hasPermission(session,"network.switch.manage");
+ return {olts,routers,observations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch};
 }
 const card:React.CSSProperties={padding:16,background:"#fff",border:"1px solid #dae4ed",borderRadius:12};
 const small:React.CSSProperties={fontSize:12,color:"#5e7386"};
 const tag=(good:boolean):React.CSSProperties=>({fontSize:11,fontWeight:700,padding:"4px 8px",borderRadius:7,background:good?"#dcfce7":"#eef2f7",color:good?"#166534":"#526478"});
 export default function OltRouterDiscovery(){
- const {olts,routers,observations,assigned,candidates,inferred}=useLoaderData<typeof loader>();
+ const {olts,routers,observations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch}=useLoaderData<typeof loader>();
+ const [selected,setSelected]=useState<Candidate|null>(null);
+ const [editDevice,setEditDevice]=useState<DeviceRow|null>(null);
+ const [pending,setPending]=useState(false);
+ const [notice,setNotice]=useState("");
+ const [modalType,setModalType]=useState<"olt"|"switch">("olt");
+ const [modalName,setModalName]=useState("");
+ const [modalIp,setModalIp]=useState("");
+ const [modalPort,setModalPort]=useState("161");
+ const [modalCommunity,setModalCommunity]=useState("");
+ const action=async(op:string,values:Record<string,string>)=>{
+   setPending(true);setNotice("");
+   try{
+     const data=new FormData();
+     data.set("op",op);
+     for(const [k,v] of Object.entries(values))data.set(k,v);
+     const endpoint=op==="save"?"/api/network/devices":"/api/network/discovery";
+     const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",body:data});
+     const result=await response.json();
+     if(!response.ok||!result.success)throw new Error(result.error||"Operation rejected");
+     setSelected(null);setEditDevice(null);setNotice(result.message||"Updated");
+     revalidator.revalidate();
+   }catch(error){setNotice(error instanceof Error?error.message:"Request failed");}
+   finally{setPending(false);}
+ };
+ const openCandidate=(c:Candidate)=>{
+   setSelected(c);setEditDevice(null);
+   setModalType(c.device_type_hint==="switch"?"switch":"olt");
+   setModalName(c.identity||c.platform||"");
+   setModalIp(c.management_ip||"");
+   setModalPort("161");setModalCommunity("");setNotice("");
+ };
+ const openEdit=(d:DeviceRow)=>{
+   setEditDevice(d);setSelected(null);setModalType(d.device_type==="switch"?"switch":"olt");
+   setModalName(d.name);setModalIp(d.management_host||"");setModalPort(String(d.management_port||161));
+   setModalCommunity("");setNotice("");
+ };
+ const managed=(type:string)=>type==="olt"?canManageOlt:canManageSwitch;
+ const counts=(routerId:number,type:string)=>{
+   const registeredIds=new Set(deviceLinks.filter(x=>x.router_id===routerId).map(x=>x.device_id));
+   return registered.filter(d=>d.device_type===type&&registeredIds.has(d.id)).length;
+ };
+
  const revalidator=useRevalidator();
  const linked=new Map<number,Observation[]>();
  for(const o of observations)linked.set(o.device_id!,[...(linked.get(o.device_id!)||[]),o]);
@@ -98,7 +173,7 @@ export default function OltRouterDiscovery(){
  return <main style={{maxWidth:1280,display:"grid",gap:14,color:"#18374e",margin:"0 auto"}}>
   <header style={{display:"flex",justifyContent:"space-between",flexWrap:"wrap",alignItems:"center",gap:12}}>
    <div><div style={{fontSize:11,fontWeight:800,letterSpacing:1.5,color:"#0a8079"}}>OLT MANAGER / ROUTER DISCOVERY</div>
-     <h1 style={{fontSize:25,margin:"7px 0 5px"}}>Router-wise OLT Auto Discovery</h1>
+     <h1 style={{fontSize:25,margin:"7px 0 5px"}}>Router-wise OLT &amp; Switch Auto Discovery</h1>
      <p style={{...small,margin:0}}>যে MikroTik Router-এর Neighbor তালিকায় OLT পাওয়া যায়, তার অধীনে OLT দেখানো হবে।</p>
    </div>
    <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
@@ -146,6 +221,11 @@ export default function OltRouterDiscovery(){
       <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong>{r.name}</strong><span style={tag(fresh(r.last_discovery_at))}>{fresh(r.last_discovery_at)?"Discovery received":"No fresh discovery"}</span></div>
       <p style={{...small,margin:"8px 0 0"}}>Agent {r.agent_version||"not reported"} · Last agent: {bd(r.last_seen_at)}</p>
       <p style={{...small,margin:"4px 0 0"}}>Last discovery: {bd(r.last_discovery_at)} · OLT hints: {r.last_neighbor_count??"—"}</p>
+      <div style={{display:"flex",gap:8,marginTop:10,flexWrap:"wrap"}}>
+       <strong style={{...tag(true)}}>OLT linked: {counts(r.id,"olt")}</strong>
+       <strong style={{...tag(true)}}>Switch linked: {counts(r.id,"switch")}</strong>
+       <span style={tag(false)}>Unmatched hints: {newCandidates.filter(c=>c.router_id===r.id).length}</span>
+      </div>
     </div>)}
     {!routers.length&&<p style={small}>No router registered in your permitted Branch/POP. Register or connect an authorized MikroTik Router Agent.</p>}
    </div>
@@ -175,7 +255,7 @@ export default function OltRouterDiscovery(){
    </table></div>
   </section>
   <section style={card}>
-   <h2 style={{margin:"0 0 8px",fontSize:18}}>Discovered / Unmatched OLT Candidates</h2>
+   <h2 style={{margin:"0 0 8px",fontSize:18}}>Legacy OLT Neighbor Hints</h2>
    <p style={{...small,margin:"0 0 12px"}}>Only OLT-looking advertisements or ambiguous management-IP matches are included. Unverified neighbors are not added as OLTs automatically.</p>
    <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:620,fontSize:12,borderCollapse:"collapse"}}>
     <thead><tr style={{background:"#24465f",color:"#fff",textAlign:"left"}}>{["Router","Advertised Identity / Platform","Management IP / MAC","Interface","Evidence / Seen"].map(x=><th key={x} style={{padding:10}}>{x}</th>)}</tr></thead>
@@ -189,6 +269,71 @@ export default function OltRouterDiscovery(){
      {!candidates.length&&<tr><td colSpan={5} style={{padding:16,color:"#748293"}}>No unidentified OLT candidates reported yet. The registered router agent must send neighbor observations.</td></tr>}
     </tbody></table></div>
   </section>
-  <p style={{...small,margin:0}}>Read-only discovery does not execute device scans, change router configuration, enable SNMP polling, create OLT records or overwrite existing Router↔OLT assignments.</p>
+
+  <section style={card}>
+   <h2 style={{fontSize:18,margin:"0 0 6px"}}>Discovered / Unmatched Candidates · OLT &amp; Switch</h2>
+   <p style={small}>Passive LLDP/MNDP + ARP evidence. ARP alone does not prove device type or physical connection; approval is manual.</p>
+   <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:780,fontSize:12,borderCollapse:"collapse"}}>
+    <thead><tr style={{background:"#24465f",color:"#fff"}}>{["MikroTik Router","Source / Type","Identity / Platform","Management IP / MAC","Evidence / Seen","Actions"].map(t=><th key={t} style={{textAlign:"left",padding:10}}>{t}</th>)}</tr></thead>
+    <tbody>{newCandidates.map(c=><tr key={c.id} style={{borderBottom:"1px solid #e2e8f0"}}>
+     <td style={{padding:10}}>{c.router_name}</td>
+     <td style={{padding:10}}>{c.source==="arp"?"ARP":"LLDP/MNDP"} · {c.device_type_hint==="unknown"?"Unverified":c.device_type_hint.toUpperCase()}</td>
+     <td style={{padding:10}}><strong>{c.identity||"—"}</strong><div>{c.platform||"—"}</div></td>
+     <td style={{padding:10}}>{c.management_ip||"—"}<div style={small}>{c.mac_address||"—"}</div></td>
+     <td style={{padding:10}}>{c.evidence}<div style={small}>{bd(c.last_seen_at)} · {c.seen_count} observations</div></td>
+     <td style={{padding:10,whiteSpace:"nowrap"}}>
+      {(canManageOlt||canManageSwitch)&&<><button type="button" disabled={pending} onClick={()=>openCandidate(c)} style={{padding:"7px 10px",border:0,borderRadius:7,background:"#0b7666",color:"#fff",marginRight:7}}>Approve &amp; Add</button>
+       <button type="button" disabled={pending} onClick={()=>{if(window.confirm("Ignore this discovered candidate? It will not delete a registered device."))void action("ignore",{candidate_id:String(c.id)});}} style={{padding:"7px 10px",borderRadius:7,border:"1px solid #b6c4d1",background:"#fff"}}>Remove / Ignore</button></>}
+     </td>
+    </tr>)}
+    {!newCandidates.length&&<tr><td colSpan={6} style={{padding:16,color:"#64748b"}}>No unmatched candidates yet. Upgrade the existing Router Agent to 1.19 Discovery and verify its outbound reports.</td></tr>}
+    </tbody></table></div>
+  </section>
+  <section style={card}>
+   <h2 style={{fontSize:18,margin:"0 0 9px"}}>Registered Devices (OLT &amp; Switch) · {registered.length}</h2>
+   <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:850,fontSize:12,borderCollapse:"collapse"}}>
+    <thead><tr style={{background:"#24465f",color:"#fff"}}>{["Device","Type / Vendor","Management","Router assignments","Branch / POP","Actions"].map(t=><th key={t} style={{textAlign:"left",padding:10}}>{t}</th>)}</tr></thead>
+    <tbody>{registered.map(d=><tr key={d.id} style={{borderBottom:"1px solid #e3e8ee"}}>
+     <td style={{padding:10}}><strong>{d.name}</strong></td>
+     <td style={{padding:10}}>{d.device_type.toUpperCase()}<div style={small}>{[d.vendor,d.model].filter(Boolean).join(" · ")||"—"}</div></td>
+     <td style={{padding:10}}>{d.management_host||"—"}{d.management_port?":"+d.management_port:""}</td>
+     <td style={{padding:10}}>{deviceLinks.filter(l=>l.device_id===d.id).map(l=><div key={l.router_id} style={{display:"flex",gap:6,alignItems:"center"}}>
+       {l.router_name}
+       {managed(d.device_type)&&<button type="button" disabled={pending} onClick={()=>{if(window.confirm("Remove "+d.name+" from router "+l.router_name+"? The registered device will be kept."))void action("unmap",{id:String(d.id),router_id:String(l.router_id)});}} style={{fontSize:11,border:"1px solid #d2d8df",borderRadius:6,background:"#fff"}}>Remove from Router</button>}
+     </div>)}{!deviceLinks.some(l=>l.device_id===d.id)&&"—"}</td>
+     <td style={{padding:10}}>{[d.branch_name,d.pop_name].filter(Boolean).join(" / ")||"—"}</td>
+     <td style={{padding:10,whiteSpace:"nowrap"}}>
+      {d.device_type==="switch"&&<Link to={"/network/switch/"+d.id} style={{display:"inline-block",marginRight:6}}>Port Matrix</Link>}
+      {managed(d.device_type)&&<><button type="button" onClick={()=>openEdit(d)} disabled={pending} style={{marginRight:6}}>Edit</button>
+      <button type="button" disabled={pending} onClick={()=>{if(window.confirm("Archive "+d.name+"? This hides the device but keeps its records and audit history."))void action("archive",{id:String(d.id)});}}>Delete (Archive)</button></>}
+     </td>
+    </tr>)}
+    {!registered.length&&<tr><td colSpan={6} style={{padding:16}}>No registered devices in assigned Branch / POP scope.</td></tr>}
+    </tbody></table></div>
+  </section>
+  {(selected||editDevice)&&<div role="dialog" aria-modal="true" aria-label={selected?"Approve and add device":"Edit device"} style={{position:"fixed",inset:0,background:"rgba(15,36,52,.64)",zIndex:9999,display:"grid",placeItems:"center",padding:18}}>
+   <form onSubmit={e=>{
+     e.preventDefault();
+     if(selected)void action("approve",{candidate_id:String(selected.id),device_type:modalType,name:modalName,management_ip:modalIp,management_port:modalPort,snmp_community:modalCommunity});
+     else if(editDevice)void action("save",{id:String(editDevice.id),device_type:modalType,name:modalName,management_host:modalIp,management_port:modalPort,branch_id:String(editDevice.branch_id||""),pop_id:String(editDevice.pop_id||""),vendor:editDevice.vendor||"",model:editDevice.model||""});
+   }} style={{...card,width:"min(100%,500px)",display:"grid",gap:12,maxHeight:"90vh",overflowY:"auto"}}>
+    <h2 style={{fontSize:18,margin:0}}>{selected?"Approve & Add Discovered Device":"Edit Registered Device"}</h2>
+    {selected&&<p style={small}>Router {selected.router_name} · {selected.source} · {selected.evidence}. Confirm the device identity before approving.</p>}
+    <label>Device Name<input required maxLength={100} value={modalName} onChange={e=>setModalName(e.target.value)} style={{display:"block",width:"100%",padding:9}}/></label>
+    <label>Type<select value={modalType} disabled={!!editDevice} onChange={e=>setModalType(e.target.value as "olt"|"switch")} style={{display:"block",width:"100%",padding:9}}>
+       <option value="olt">OLT</option><option value="switch">Switch</option></select></label>
+    <label>Management IP<input required value={modalIp} onChange={e=>setModalIp(e.target.value)} style={{display:"block",width:"100%",padding:9}}/></label>
+    <label>Management Port<input type="number" min={1} max={65535} required value={modalPort} onChange={e=>setModalPort(e.target.value)} style={{display:"block",width:"100%",padding:9}}/></label>
+    {selected&&<label>Read-only SNMP v2c Community (optional)<input type="password" autoComplete="new-password" value={modalCommunity} onChange={e=>setModalCommunity(e.target.value)} style={{display:"block",width:"100%",padding:9}} placeholder="Stored encrypted; leave blank if not configured"/></label>}
+    {editDevice&&<p style={small}>To update an existing encrypted SNMP community, use the separate secure credential action in Device Management. Existing secret is not displayed.</p>}
+    <p style={small}>No RouterOS configuration changes or SNMP SET operation occurs.</p>
+    <div style={{display:"flex",gap:9,justifyContent:"flex-end"}}>
+      <button type="button" disabled={pending} onClick={()=>{setSelected(null);setEditDevice(null);}}>Cancel</button>
+      <button type="submit" disabled={pending||!managed(modalType)} style={{padding:"9px 15px",background:"#0b7666",color:"#fff",border:0,borderRadius:7}}>{pending?"Saving…":selected?"Approve & Add":"Save Changes"}</button>
+    </div>
+   </form>
+  </div>}
+  {notice&&<p role="status" style={{...card,color:"#115e59"}}>{notice}</p>}
+  <p style={{...small,margin:0}}>Read-only discovery never changes router configuration or polls SNMP directly; manually approved inventory and router links are audited.</p>
  </main>;
 }
