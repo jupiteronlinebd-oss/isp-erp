@@ -85,6 +85,9 @@ jobs:
       - name: Verify additive five-vendor OLT metadata profile seed
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-olt-four-vendor-profiles.py'
 
+      - name: Verify additive Payment Settlement migration and branch RBAC
+        run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-payment-settlement.py'
+
       - name: Verify network discovery and switch FIFO isolation
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-network-discovery-switch-fifo.py'
 
