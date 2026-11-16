@@ -23,7 +23,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
   const search = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
   const status = (url.searchParams.get("status") ?? "").trim().toLowerCase();
-  if (status && !["active", "inactive", "left", "blocked"].includes(status)) {
+  if (status && !["active", "inactive", "personal", "free", "left", "blocked"].includes(status)) {
     return Response.json({ success: false, message: "Invalid customer status" }, { status: 400 });
   }
   const result = await getCustomersPaginated(env.DB, search, page, limit, status);
