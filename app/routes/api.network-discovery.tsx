@@ -1,0 +1,142 @@
+import type {ActionFunctionArgs} from "react-router";
+import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
+const res=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
+const admin=(role:string)=>role==="admin"||role==="super_admin";
+const authorize=(session:any,type:string)=>admin(session.role)||hasPermission(session,type==="olt"?"network.olt.manage":"network.switch.manage");
+async function ownScope(db:D1Database,session:any,branch:number|null,pop:number|null):Promise<boolean>{
+ if(admin(session.role))return true;
+ if(branch==null)return false;
+ const row=await db.prepare(
+   "SELECT 1 AS ok FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR ? IS NULL OR pop_id=?) LIMIT 1"
+ ).bind(session.staffId,branch,pop,pop).first();
+ return !!row;
+}
+function ip(v:unknown):string|null{
+ const s=String(v||"").trim();
+ const p=s.split(".");
+ return p.length===4&&p.every(x=>/^\d{1,3}$/.test(x)&&Number(x)<=255)?p.map(Number).join("."):null;
+}
+async function encryptCommunity(secret:string,key:string,deviceId:number){
+ if(!/^[0-9a-f]{64}$/i.test(key))throw new Error("Server encryption key is not configured; community not saved");
+ const bytes=new Uint8Array(key.match(/.{2}/g)!.map(x=>parseInt(x,16)));
+ const hkdf=await crypto.subtle.importKey("raw",bytes,"HKDF",false,["deriveKey"]);
+ const encoder=new TextEncoder();
+ const cryptoKey=await crypto.subtle.deriveKey({
+   name:"HKDF",hash:"SHA-256",salt:encoder.encode("jupiterbd-network-snmp-v1"),
+   info:encoder.encode("device:"+deviceId)
+ },hkdf,{name:"AES-GCM",length:256},false,["encrypt"]);
+ const nonce=crypto.getRandomValues(new Uint8Array(12));
+ const encrypted=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv:nonce},cryptoKey,encoder.encode(secret)));
+ const hex=(v:Uint8Array)=>Array.from(v,x=>x.toString(16).padStart(2,"0")).join("");
+ return {ciphertext:hex(encrypted),nonce:hex(nonce)};
+}
+export async function action({context,request}:ActionFunctionArgs){
+ if(request.method!=="POST")return res({success:false,error:"POST required"},405);
+ if(!isSameOrigin(request))return res({success:false,error:"Cross-origin request blocked"},403);
+ const env=context.cloudflare.env as AuthEnv & {NID_ENCRYPTION_KEY?:string};
+ const session=await getStaffSession(env,request);
+ if(!session)return res({success:false,error:"Sign in required"},401);
+ let form:FormData;
+ try{form=await request.formData();}catch{return res({success:false,error:"Form data required"},400);}
+ const op=String(form.get("op")||"");
+ const id=Number(form.get("id")||0);
+ const db=env.DB;
+ const candidateId=Number(form.get("candidate_id")||0);
+ if(op==="ignore"||op==="approve"){
+   if(!Number.isSafeInteger(candidateId)||candidateId<1)return res({success:false,error:"Invalid candidate"},400);
+   const candidate=await db.prepare(
+     "SELECT c.*,r.branch_id,r.pop_id FROM network_discovery_candidates c JOIN erp_mikrotik_routers r ON r.id=c.router_id WHERE c.id=?"
+   ).bind(candidateId).first<any>();
+   if(!candidate)return res({success:false,error:"Candidate not found"},404);
+   if(candidate.device_id)return res({success:false,error:"Already registered; refresh the page"},409);
+   if(!await ownScope(db,session,candidate.branch_id,candidate.pop_id))return res({success:false,error:"Router outside Branch/POP scope"},403);
+   const type=String(form.get("device_type")||candidate.device_type_hint||"").toLowerCase();
+   if(!["olt","switch"].includes(type))return res({success:false,error:"Confirm OLT or Switch type"},400);
+   if(!authorize(session,type))return res({success:false,error:"Device manage permission required"},403);
+   if(op==="ignore"){
+     await db.batch([
+       db.prepare("UPDATE network_discovery_candidates SET ignored_at=datetime('now'),ignored_by=? WHERE id=? AND device_id IS NULL").bind(session.staffId,candidateId),
+       db.prepare("INSERT INTO network_device_activity_audit(router_id,candidate_id,actor_staff_id,action) VALUES(?,?,?,'candidate_ignored')").bind(candidate.router_id,candidateId,session.staffId)
+     ]);
+     return res({success:true,message:"Candidate ignored (inventory unchanged)"});
+   }
+   const name=String(form.get("name")||candidate.identity||"").trim().slice(0,100);
+   const address=ip(form.get("management_ip")||candidate.management_ip);
+   const portRaw=String(form.get("management_port")||"").trim();
+   const port=portRaw?Number(portRaw):161;
+   if(!name||!address||!Number.isSafeInteger(port)||port<1||port>65535)
+     return res({success:false,error:"Device name, IPv4 management address and valid port required"},400);
+   const community=String(form.get("snmp_community")||"");
+   if(community&&(!/^[\x21-\x7e]{1,120}$/.test(community)||community.toLowerCase()==="public"))
+     return res({success:false,error:"Use a non-default, read-only SNMP community (1–120 printable characters)"},400);
+   if(community&&!/^[0-9a-f]{64}$/i.test(env.NID_ENCRYPTION_KEY||""))
+     return res({success:false,error:"Private encryption key missing; cannot save SNMP community"},503);
+   const existing=await db.prepare(
+     "SELECT id FROM network_devices WHERE lower(coalesce(device_type,type))=? AND (ip_address=? OR management_host=?) AND lower(coalesce(status,''))!='archived' LIMIT 1"
+   ).bind(type,address,address).first();
+   if(existing)return res({success:false,error:"A registered "+type+" already has this IP. Edit or map the existing device instead of adding a duplicate."},409);
+   const inserted=await db.prepare(
+     "INSERT INTO network_devices(type,device_type,name,ip_address,management_host,management_port,branch_id,pop_id,mac_address,status,notes,created_by) "+
+     "VALUES(?,?,?,?,?,?,?,?,?,'unknown',?,?) RETURNING id"
+   ).bind(type,type,name,address,address,port,candidate.branch_id,candidate.pop_id,candidate.mac_address||null,
+     "Approved discovery candidate #"+candidate.id+" ("+candidate.source+", not independently verified physical topology)",session.staffId)
+    .first<{id:number}>();
+   if(!inserted?.id)return res({success:false,error:"Device creation failed"},500);
+   const newId=inserted.id;
+   const writes=[
+     db.prepare("INSERT INTO network_device_router_links(device_id,router_id,linked_by) VALUES(?,?,?) ON CONFLICT(device_id,router_id) DO UPDATE SET removed_at=NULL,removed_by=NULL,linked_at=datetime('now'),linked_by=excluded.linked_by").bind(newId,candidate.router_id,session.staffId),
+     db.prepare("UPDATE network_discovery_candidates SET device_id=?,ignored_at=NULL,ignored_by=NULL WHERE id=? AND device_id IS NULL").bind(newId,candidateId),
+     db.prepare("INSERT INTO network_device_activity_audit(device_id,router_id,candidate_id,actor_staff_id,action,detail) VALUES(?,?,?,?,'approved',?)").bind(newId,candidate.router_id,candidateId,session.staffId,type)
+   ];
+   if(community){
+     const {ciphertext,nonce}=await encryptCommunity(community,env.NID_ENCRYPTION_KEY!,newId);
+     writes.push(db.prepare("INSERT INTO network_device_snmp_credentials(device_id,ciphertext,nonce,updated_by) VALUES(?,?,?,?)").bind(newId,ciphertext,nonce,session.staffId));
+   }
+   await db.batch(writes);
+   return res({success:true,message:"Device registered and linked. Collector must be configured separately; no SNMP write performed.",device_id:newId});
+ }
+ if(!Number.isSafeInteger(id)||id<1)return res({success:false,error:"Valid device ID required"},400);
+ const device=await db.prepare(
+   "SELECT id,lower(coalesce(device_type,type)) AS device_type,branch_id,pop_id,status FROM network_devices WHERE id=?"
+ ).bind(id).first<any>();
+ if(!device)return res({success:false,error:"Device not found"},404);
+ if(!["olt","switch"].includes(device.device_type)||!authorize(session,device.device_type))
+   return res({success:false,error:"Device manage permission required"},403);
+ if(!await ownScope(db,session,device.branch_id,device.pop_id))
+   return res({success:false,error:"Device outside your Branch/POP scope"},403);
+ if(op==="archive"){
+   if(device.status==="archived")return res({success:true,message:"Already archived"});
+   await db.batch([
+     db.prepare("UPDATE network_devices SET status='archived',updated_at=datetime('now') WHERE id=?").bind(id),
+     db.prepare("INSERT INTO network_device_activity_audit(device_id,actor_staff_id,action) VALUES(?,?,'archived')").bind(id,session.staffId)
+   ]);
+   return res({success:true,message:"Archived without deleting OLT/Switch data or linked customer records"});
+ }
+ if(op==="unmap"){
+   const routerId=Number(form.get("router_id")||0);
+   if(!Number.isSafeInteger(routerId)||routerId<1)return res({success:false,error:"Router ID required"},400);
+   const router=await db.prepare("SELECT id,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(routerId).first<any>();
+   if(!router||!await ownScope(db,session,router.branch_id,router.pop_id))
+     return res({success:false,error:"Router outside assigned scope"},403);
+   await db.batch([
+     db.prepare("UPDATE network_device_router_links SET removed_at=datetime('now'),removed_by=? WHERE device_id=? AND router_id=?").bind(session.staffId,id,routerId),
+     db.prepare("DELETE FROM network_ingest_device_map WHERE device_id=? AND router_id IN (SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=?)").bind(id,routerId),
+     db.prepare("INSERT INTO network_device_activity_audit(device_id,router_id,actor_staff_id,action) VALUES(?,?,?,'router_unmapped')").bind(id,routerId,session.staffId)
+   ]);
+   return res({success:true,message:"Removed device assignment from router; device remains registered"});
+ }
+ if(op==="community"){
+   const community=String(form.get("snmp_community")||"");
+   if(!/^[\x21-\x7e]{1,120}$/.test(community)||community.toLowerCase()==="public")
+     return res({success:false,error:"A non-default read-only community (1–120 printable characters) is required"},400);
+   try{
+     const {ciphertext,nonce}=await encryptCommunity(community,env.NID_ENCRYPTION_KEY||"",id);
+     await db.batch([
+      db.prepare("INSERT INTO network_device_snmp_credentials(device_id,ciphertext,nonce,updated_by) VALUES(?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET ciphertext=excluded.ciphertext,nonce=excluded.nonce,updated_at=datetime('now'),updated_by=excluded.updated_by").bind(id,ciphertext,nonce,session.staffId),
+      db.prepare("INSERT INTO network_device_activity_audit(device_id,actor_staff_id,action) VALUES(?,?,'community_updated')").bind(id,session.staffId)
+     ]);
+     return res({success:true,message:"Encrypted SNMP community saved. Read-only LAN collector configuration is separate."});
+   }catch(e){return res({success:false,error:e instanceof Error?e.message:"Encryption unavailable"},503);}
+ }
+ return res({success:false,error:"Unsupported operation"},400);
+}
