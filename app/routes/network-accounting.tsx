@@ -1,8 +1,19 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { LoaderFunctionArgs } from "react-router";
+import { Link, useLoaderData } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 type View = "sessions" | "usage" | "flows" | "nat" | "dns";
+type SourceFlag = "session_enabled" | "usage_enabled" | "flow_enabled" | "nat_enabled" | "dns_enabled";
+type RouterOption = {id:number;name:string;accounting_enabled:number;session_enabled:number;usage_enabled:number;flow_enabled:number;nat_enabled:number;dns_enabled:number};
+const sourceFlag:Record<View,SourceFlag> = {sessions:"session_enabled",usage:"usage_enabled",flows:"flow_enabled",nat:"nat_enabled",dns:"dns_enabled"};
+const producerHint:Record<View,string> = {
+ sessions:"PPPoE session HTTPS sender",
+ usage:"PPPoE usage HTTPS sender",
+ flows:"tested Traffic Flow/IPFIX or other compatible flow collector",
+ nat:"validated CGNAT original/translated port mapping collector",
+ dns:"approved DNS resolver query-metadata collector"
+};
 const titles: Record<View, string> = {
   sessions: "PPPoE Session History", usage: "Client Usage History", flows: "Destination IP / Port Flow Logs", nat: "Public IP / NAT Mapping Logs", dns: "DNS Domain Activity"
 };
@@ -17,13 +28,14 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
  const session = await getStaffSession(env, request);
  if (!session) throw new Response("Unauthorized", { status: 401 });
  if (!(session.role === "admin" || session.role === "super_admin" || hasPermission(session, "btrc.accounting.view"))) throw new Response("Forbidden", { status: 403 });
- return null;
+ return {canManage:session.role==="admin"||session.role==="super_admin"||hasPermission(session,"btrc.accounting.manage")};
 }
 
 export default function NetworkAccountingPage() {
+ const {canManage}=useLoaderData<typeof loader>();
  const [view,setView]=useState<View>("sessions"),[q,setQ]=useState(""),[period,setPeriod]=useState("hour");
  const [from,setFrom]=useState(""),[to,setTo]=useState(""),[routerId,setRouterId]=useState("");
- const [routers,setRouters]=useState<any[]>([]),[rows,setRows]=useState<any[]>([]);
+ const [routers,setRouters]=useState<RouterOption[]>([]),[rows,setRows]=useState<any[]>([]);
  const [page,setPage]=useState(1),[loading,setLoading]=useState(false),[error,setError]=useState("");
  const [updated,setUpdated]=useState(""),[refreshTick,setRefreshTick]=useState(0),[canExport,setCanExport]=useState(false);
  useEffect(()=>{let active=true;const controller=new AbortController();setLoading(true);setError("");
@@ -31,6 +43,24 @@ export default function NetworkAccountingPage() {
   fetch("/api/network-accounting?"+params.toString(),{headers:{Accept:"application/json"},cache:"no-store",signal:controller.signal}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Accounting data could not be loaded");if(active){setRows(j.data||[]);setRouters(j.routers||[]);setCanExport(!!j.can_export);setUpdated(new Date().toISOString())}}).catch(e=>{if(active&&e.name!=="AbortError"){setError(e.message||"Accounting data unavailable");setRows([])}}).finally(()=>{if(active)setLoading(false)});
   return()=>{active=false;controller.abort()};
  },[view,q,page,period,from,to,routerId,refreshTick]);
+ const visibleRouters=routerId?routers.filter(r=>String(r.id)===routerId):routers;
+ const activeSources=visibleRouters.filter(r=>r.accounting_enabled===1 && r[sourceFlag[view]]===1).length;
+ const allFiltersEmpty=!q.trim()&&!from&&!to;
+ // This is explicitly the newest event visible on the selected page, not a
+ // verified router heartbeat, source-health metric or completeness guarantee.
+ const newestDisplayedSessionUpdate=view==="sessions"&&page===1&&allFiltersEmpty
+   ? rows.reduce((max:number,r:any)=>{
+       const time=Date.parse(String(r.last_seen_at||r.updated_at||r.started_at||""));
+       return Number.isFinite(time)?Math.max(max,time):max;
+     },0):0;
+ const shownSessionsStale=newestDisplayedSessionUpdate>0 && Date.now()-newestDisplayedSessionUpdate>60*60*1000;
+ const collectionStatus=visibleRouters.length===0?"No routers available in your access scope"
+   :activeSources===0?"This source is disabled in ERP for the selected router(s)"
+   :activeSources===visibleRouters.length?"ERP collection flag enabled (router sender not verified)"
+   :`ERP collection flag enabled on ${activeSources} of ${visibleRouters.length} routers`;
+ const emptyReason=activeSources===0
+   ? "Collection is disabled in ERP settings for the selected router(s). Historical logs remain visible; no new source data is being accepted for this type."
+   : "No matching records were found. The ERP flag does not configure RouterOS; a separate, tested source is required.";
  const columns=useMemo(()=>view==="sessions"?[
   ["Customer Code","customer_code"],["PPPoE ID","pppoe_username"],["Client","customer_name"],["Router","router_name"],["Session ID","session_id"],["Remote IP","remote_ip"],["Start","started_at"],["End","ended_at"],["Duration (sec)","duration_seconds"],["Upload","upload_bytes"],["Download","download_bytes"],["Status","status"]
  ]:view==="usage"?[
@@ -52,20 +82,29 @@ export default function NetworkAccountingPage() {
   <section style={{display:"flex",gap:7,flexWrap:"wrap",marginTop:16}}>
    {(["sessions","usage","flows","nat","dns"] as View[]).map(v=><button key={v} onClick={()=>{setView(v);setPage(1)}} style={{padding:"9px 12px",borderRadius:8,border:"1px solid "+(view===v?"#2563eb":"#dbe3ed"),background:view===v?"#eff6ff":"#fff",color:view===v?"#1d4ed8":"#475569",fontWeight:700,fontSize:12}}>{titles[v]}</button>)}
   </section>
+  <section aria-label="BTRC log source status" style={{marginTop:12,padding:"12px 14px",border:"1px solid "+(activeSources===0?"#fed7aa":"#dbe3ed"),borderRadius:10,background:activeSources===0?"#fff7ed":"#f8fafc",fontSize:12,color:"#334155",display:"grid",gap:6}}>
+   <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}>
+     <strong>Source configuration · {titles[view]}</strong>
+     {canManage?<Link to="/btrc/settings" style={{color:"#1d4ed8"}}>Open BTRC Router Settings</Link>:null}
+   </div>
+   <span>{collectionStatus}.</span>
+   <span>Required producer: {producerHint[view]}. Saving ERP settings alone does not generate network logs.</span>
+   {shownSessionsStale?<strong style={{color:"#9a3412"}}>Possible stale PPPoE history: newest update shown on this page was {stamp(new Date(newestDisplayedSessionUpdate).toISOString())}. Check sender/scheduler and network connectivity.</strong>:null}
+  </section>
   <section style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:9,marginTop:12,padding:12,background:"#fff",border:"1px solid #e2e8f0",borderRadius:12}}>
    <input value={q} onChange={e=>{setQ(e.target.value);setPage(1)}} placeholder="Customer Code / PPPoE / IP / Domain" style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,minWidth:0}}/>
    <select value={routerId} onChange={e=>{setRouterId(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,background:"#fff"}}><option value="">All Routers</option>{routers.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select>
-   <input type="date" value={from} onChange={e=>{setFrom(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8}}/>
-   <input type="date" value={to} onChange={e=>{setTo(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8}}/>
+   <input type="date" aria-label="From date" value={from} onChange={e=>{setFrom(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,minWidth:0,background:"#fff"}}/>
+   <input type="date" aria-label="To date" value={to} onChange={e=>{setTo(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,minWidth:0,background:"#fff"}}/>
    {view==="usage"?<select value={period} onChange={e=>{setPeriod(e.target.value);setPage(1)}} style={{padding:10,border:"1px solid #dbe3ed",borderRadius:8,background:"#fff"}}>{["second","minute","hour","day","month","year"].map(x=><option key={x} value={x}>{x[0].toUpperCase()+x.slice(1)}</option>)}</select>:null}
    {canExport?<button onClick={exportCsv} disabled={!rows.length} style={{padding:"9px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#f8fafc",fontWeight:700}}>Export Current Page CSV</button>:null}
   </section>
   <section style={{marginTop:12,background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,overflow:"hidden"}}>
-   <div style={{padding:"12px 14px",display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",borderBottom:"1px solid #e2e8f0"}}><strong style={{fontSize:14}}>{titles[view]}</strong><span style={{fontSize:11,color:"#64748b"}}>{loading?"Loading…":rows.length+" records"}{updated?" · "+stamp(updated):""}</span></div>
+   <div style={{padding:"12px 14px",display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",borderBottom:"1px solid #e2e8f0"}}><strong style={{fontSize:14}}>{titles[view]}</strong><span style={{fontSize:11,color:"#64748b"}}>{loading?"Loading…":rows.length+" records on this page"}{updated?" · Page refreshed "+stamp(updated):""}</span></div>
    {error?<p style={{padding:16,color:"#b91c1c",fontSize:13}}>{error}</p>:null}
    <div style={{overflowX:"auto"}}><table style={{borderCollapse:"collapse",width:"100%",minWidth:900}}><thead><tr>{columns.map(([label])=><th key={label} style={th}>{label}</th>)}</tr></thead><tbody>
     {rows.map((row,i)=><tr key={row.id||row.session_id||i}>{columns.map(([label,key])=><td key={key} style={td}>{display(key,row[key])}</td>)}</tr>)}
-    {!loading&&!rows.length?<tr><td colSpan={columns.length} style={{padding:30,textAlign:"center",fontSize:13,color:"#64748b"}}>No accounting records received yet. Configure the separate accounting HTTPS sender after testing the RouterOS data source.</td></tr>:null}
+    {!loading&&!rows.length?<tr><td colSpan={columns.length} style={{padding:30,textAlign:"center",fontSize:13,color:"#64748b"}}>{emptyReason}</td></tr>:null}
    </tbody></table></div>
    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:12,borderTop:"1px solid #e2e8f0"}}><span style={{fontSize:11,color:"#64748b"}}>Page {page} · 50 records per page</span><div style={{display:"flex",gap:7}}><button disabled={page<=1||loading} onClick={()=>setPage(p=>Math.max(1,p-1))} style={{padding:"7px 11px",border:"1px solid #dbe3ed",borderRadius:7,background:"#fff"}}>Previous</button><button disabled={rows.length<50||loading} onClick={()=>setPage(p=>p+1)} style={{padding:"7px 11px",border:"1px solid #dbe3ed",borderRadius:7,background:"#fff"}}>Next</button></div></div>
   </section>
