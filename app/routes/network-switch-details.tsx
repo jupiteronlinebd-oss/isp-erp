@@ -12,7 +12,7 @@ const speed=(n:number|null)=>n==null?"—":n>=10e9?(n/1e9).toFixed(0)+"G":n>=1e9
 const fresh=(t:string)=>Number.isFinite(Date.parse(t))&&Date.now()-Date.parse(t)<5*60*1000;
 const moment=(t:string)=>new Date(t).toLocaleString("en-GB",{timeZone:"Asia/Dhaka",hour12:false});
 export async function loader({context,params,request}:LoaderFunctionArgs){
- const env=context.cloudflare.env as AuthEnv;
+ const env=context.cloudflare.env as AuthEnv & {SWITCH_COLLECTOR_TOKEN?:string};
  const session=await getStaffSession(env,request);
  if(!session)throw new Response("Sign in required",{status:401});
  const admin=session.role==="admin"||session.role==="super_admin";
@@ -30,10 +30,10 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
    "SELECT if_index,if_name,if_alias,port_type,status,speed_bps,rx_bytes,tx_bytes,rx_bps,tx_bps,source_timestamp FROM switch_snmp_ports_latest WHERE device_id=? ORDER BY if_index LIMIT 512"
  ).bind(id).all<Port>();
  const list=ports.results||[];
- return {device,ports:list,up:list.filter(p=>p.status==="up"&&fresh(p.source_timestamp)).length,down:list.filter(p=>p.status==="down"&&fresh(p.source_timestamp)).length};
+ return {device,ports:list,up:list.filter(p=>p.status==="up"&&fresh(p.source_timestamp)).length,down:list.filter(p=>p.status==="down"&&fresh(p.source_timestamp)).length,collectorReady:Boolean(env.SWITCH_COLLECTOR_TOKEN&&env.SWITCH_COLLECTOR_TOKEN.length>=32)};
 }
 export default function SwitchPortMatrix(){
- const {device,ports,up,down}=useLoaderData<typeof loader>();
+ const {device,ports,up,down,collectorReady}=useLoaderData<typeof loader>();
  const rev=useRevalidator();
  const latest=ports.map(p=>p.source_timestamp).sort().at(-1);
  const isFresh=latest?fresh(latest):false;
@@ -54,6 +54,9 @@ export default function SwitchPortMatrix(){
   </div>
   <section style={{...tile,background:isFresh?"#f0fdf4":"#fff9e9"}}>
    <strong>{isFresh?"Collector snapshot is fresh":"SNMP data missing or stale"}</strong>
+   <div style={{fontSize:12,color:collectorReady?"#166534":"#ad5d13",marginTop:6}}>
+    HTTPS collector receiver: {collectorReady?"Token configured":"SWITCH_COLLECTOR_TOKEN is missing or too short"}
+   </div>
    <p style={{margin:"5px 0 0",fontSize:12}}>Last sample: {latest?moment(latest):"No sample received"} · Read-only SNMP v2c. A Down label is displayed only for a fresh measured port; stale data is never treated as confirmed offline.</p>
   </section>
   <section style={tile}>
