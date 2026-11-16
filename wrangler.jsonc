@@ -9,7 +9,7 @@
     "directory": "./build/client"
   },
   "triggers": {
-    "crons": ["0 2 * * *", "*/5 * * * *"]
+    "crons": ["0 2 * * *", "*/5 * * * *", "5 18 * * *"]
   },
   "d1_databases": [
     {
