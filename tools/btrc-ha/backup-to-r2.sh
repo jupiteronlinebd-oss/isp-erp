@@ -16,11 +16,14 @@ fi
 [[ "$BTRC_RECEIVER_ID" =~ ^[a-z0-9_-]{2,48}$ ]] || { echo "Bad receiver ID" >&2; exit 1; }
 [[ "$BTRC_R2_ENDPOINT" =~ ^https://[a-zA-Z0-9.-]+\.r2\.cloudflarestorage\.com/?$ ]] || { echo "Invalid R2 endpoint" >&2; exit 1; }
 [[ "$BTRC_AGE_RECIPIENT" =~ ^age1[a-z0-9]{50,}$ ]] || { echo "Invalid age recipient" >&2; exit 1; }
-for cmd in aws age zstd sha256sum find; do command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 1; }; done
+for cmd in aws age zstd sha256sum find flock; do command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 1; }; done
 ROOT="${BTRC_LOG_ROOT:-/var/log/jupiterbd-btrc}"
 SPOOL="${BTRC_ARCHIVE_SPOOL:-/var/lib/jupiterbd-btrc-r2-spool}"
 [[ -d "$ROOT" && ! -L "$ROOT" ]] || { echo "Missing or unsafe log directory" >&2; exit 1; }
 mkdir -p -m 0700 "$SPOOL"; chmod 0700 "$SPOOL"
+# Avoid overlapping timer/manual runs that could race on the same spool files.
+exec 9>"$SPOOL/.upload.lock"
+flock -n 9 || { echo "Another BTRC backup attempt is active; retry at the next timer tick" >&2; exit 75; }
 TODAY="$(TZ=Asia/Dhaka date +%Y/%m/%d)"
 ok=0; failed=0
 while IFS= read -r -d '' source; do
@@ -38,13 +41,27 @@ while IFS= read -r -d '' source; do
   fi
   sha="$(sha256sum "$encrypted" | cut -d ' ' -f1)"
   key="btrc-ha/$BTRC_RECEIVER_ID/$day/jupiter-r5.cef.log.zst.age"
-  existing="$(aws --endpoint-url "$BTRC_R2_ENDPOINT" s3api head-object --bucket "$BTRC_R2_BUCKET" --key "$key" --query Metadata.sha256 --output text 2>/dev/null || true)"
-  if [[ -n "$existing" && "$existing" != "None" && "$existing" != "$sha" ]]; then
-    echo "R2 immutable archive mismatch: $key" >&2; failed=$((failed+1)); continue
-  fi
-  if [[ "$existing" != "$sha" ]]; then
-    if ! aws --endpoint-url "$BTRC_R2_ENDPOINT" s3api put-object --bucket "$BTRC_R2_BUCKET" --key "$key" --body "$encrypted" --metadata "sha256=$sha" --no-cli-pager >/dev/null; then
-      echo "R2 upload failed: $key; spool kept" >&2; failed=$((failed+1)); continue
+  # Distinguish a missing object (404) from authorization/network failures.
+  # A failed HEAD must never be interpreted as permission to overwrite.
+  head_error="$(mktemp "$SPOOL/.head-error.XXXXXXXX")"
+  if existing="$(aws --endpoint-url "$BTRC_R2_ENDPOINT" s3api head-object --bucket "$BTRC_R2_BUCKET" --key "$key" --query Metadata.sha256 --output text 2>"$head_error")"; then
+    rm -f "$head_error"
+    if [[ "$existing" != "$sha" ]]; then
+      echo "R2 existing object SHA-256 metadata mismatch: $key" >&2
+      failed=$((failed+1)); continue
+    fi
+  else
+    if ! grep -Eqi '[(]404[)]|NoSuchKey|Not Found' "$head_error"; then
+      echo "R2 read failed (not a verified 404): $key; refusing to upload" >&2
+      rm -f "$head_error"; failed=$((failed+1)); continue
+    fi
+    rm -f "$head_error"
+    # Atomic create-once write. Never replace an existing backup, even during
+    # a network retry or simultaneous upload. Existing objects get verified below.
+    if ! aws --endpoint-url "$BTRC_R2_ENDPOINT" s3api put-object \
+      --bucket "$BTRC_R2_BUCKET" --key "$key" --body "$encrypted" \
+      --metadata "sha256=$sha" --if-none-match "*" --no-cli-pager >/dev/null; then
+      echo "R2 conditional upload returned an error; verifying remote state: $key" >&2
     fi
   fi
   verified="$(aws --endpoint-url "$BTRC_R2_ENDPOINT" s3api head-object --bucket "$BTRC_R2_BUCKET" --key "$key" --query Metadata.sha256 --output text 2>/dev/null || true)"
