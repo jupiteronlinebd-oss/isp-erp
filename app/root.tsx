@@ -101,13 +101,13 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/network", label: "Network Diagram" },
       { to: "/network/traffic-analytics", label: "Network Traffic Analytics", children: [
         { to: "/network/traffic-graphs", label: "Traffic Graph" },
-        { to: "/network/packet-loss", label: "Packet Loss History" }
       ] },
       { to: "/network/ip-management", label: "IP Management" },
       { to: "/modules/mikrotik", label: "MikroTik Server", children: [
-        { to: "/modules/mikrotik", label: "Routers & Agent" },
+        { to: "/modules/mikrotik", label: "Router Agent Create / Manage" },
         { to: "/network#mikrotik-agent-setup", label: "Router Telemetry Setup" },
-        { to: "/network#mikrotik-operations", label: "Live Telemetry & Ping" }
+        { to: "/network#mikrotik-operations", label: "Live Telemetry & Ping" },
+        { to: "/network/packet-loss", label: "Packet Loss History" }
       ] },
       { to: "/modules/olts", label: "OLT Management", children: [
         { to: "/network/nms", label: "Enterprise NMS & FTTH" },
@@ -331,7 +331,7 @@ export default function App() {
                       const nestedPath = hashIndex >= 0 ? nested.to.slice(0, hashIndex) : nested.to;
                       const nestedHash = hashIndex >= 0 ? nested.to.slice(hashIndex) : "";
                       return location.pathname === nestedPath && (!nestedHash || location.hash === nestedHash);
-                    })) || (child.to === "/network/traffic-analytics" && (location.pathname.startsWith("/network/packet-loss") || location.pathname.startsWith("/network/traffic-graphs"))) || location.pathname.startsWith("/configuration/")}>
+                    })) || (child.to === "/network/traffic-analytics" && location.pathname.startsWith("/network/traffic-graphs")) || location.pathname.startsWith("/configuration/")}>
                       <summary><span className="j-nav-icon">◦</span>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                       <div className="j-subnav">{child.children.filter((nested) => {
                         if (item.label !== "Network") return true;
