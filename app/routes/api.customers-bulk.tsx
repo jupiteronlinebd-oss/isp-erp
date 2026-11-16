@@ -47,7 +47,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
   if (action === "set-status") {
     const status = input.status;
-    if (status !== "active" && status !== "inactive") return Response.json({ success: false, message: "Status must be active or inactive" }, { status: 400 });
+    if (!["active","inactive","personal","free","left"].includes(String(status))) return Response.json({ success: false, message: "Invalid client status" }, { status: 400 });
     update = db.prepare("UPDATE customers SET status=?, updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(status, ...ids);
     summary = "Customer status changed to " + status;
   } else if (action === "set-box") {
@@ -104,5 +104,21 @@ export async function action({ context, request }: ActionFunctionArgs) {
   // D1 batch commits the customer update and its audit record together.
   const results = await db.batch([update, audit]);
   const updated = Number(results[0]?.meta?.changes || 0);
+  // Keep existing Router Agent in sync after a lifecycle or package/profile update.
+  // No arbitrary router fallback: only active, mapped PPPoE Router Agents receive commands.
+  if (updated > 0 && ["set-status","set-package","set-profile"].includes(action)) {
+    try {
+      await db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,status)
+        SELECT COALESCE(c.mikrotik_router_id,p.mikrotik_router_id),c.id,'sync','pending'
+        FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+        JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
+        WHERE c.id IN (${placeholders}) AND c.archived_at IS NULL
+          AND lower(c.protocol_type)='pppoe' AND r.is_active=1 AND r.connection_mode='router_agent'`)
+        .bind(...ids).run();
+    } catch (error) {
+      console.error("Bulk customer changes saved; Router Agent queue failed", {action,ids,error});
+      return Response.json({success:false,message:"Customer changes saved, but MikroTik sync could not be queued. Retry from client details.",updated},{status:503});
+    }
+  }
   return Response.json({ success: true, message: "Bulk customer update completed and audited", updated }, { headers: { "Cache-Control": "no-store" } });
 }
