@@ -78,6 +78,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const canRead=(...modules:string[])=>isAdmin||permissions.some(key=>modules.some(module=>key===module+".view"||key===module+".read"||key===module+".list"||key.startsWith(module+".")&&/\.(view|read|list|dashboard|report|status)$/.test(key)));
   const readCustomers=canRead("customers");
   const readBilling=canRead("billing","payments");
+  const readExpiry=isAdmin||!!session&&hasPermission(session,"billing.view");
   const readNetwork=canRead("network");
   const readSupport=canRead("support","tickets");
   const readPop=canRead("pop");
@@ -97,7 +98,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   // Expiry in the coming three Dhaka calendar days, read-only and role-scoped.
   const todayDhaka=dhakaCalendarDate(new Date());
   const lastDay=addUtcCalendarDays(todayDhaka,3);
-  const expiryResult=readBilling?await db.prepare(`
+  const expiryResult=readExpiry?await db.prepare(`
     SELECT COUNT(*) AS total FROM customers c
     WHERE c.archived_at IS NULL
       AND lower(trim(coalesce(c.status,'')))='active'
@@ -277,7 +278,7 @@ export default function DashboardPage() {
   // Online/Offline require verified fresh customer observations; stale is NOT offline.
   const primaryCards = [cards[0], cards[1], cards[5],
     ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "amber", "৳", "/billing/list?payment_status=due"],
-    ...(showBilling ? [["Expiring Clients",expiringClients,"Expiry today through next 3 days","amber","◷","/billing/daily-operations"]] : []),
+    ...(canViewModule("billing") ? [["Expiring Clients",expiringClients,"Expiry today through next 3 days","amber","◷","/billing/daily-operations"]] : []),
     ...(showCustomers ? [cards[2],cards[3],cards[4]] : [])
   ];
   // Status colors follow semantic labels, never card positions or role filters.
