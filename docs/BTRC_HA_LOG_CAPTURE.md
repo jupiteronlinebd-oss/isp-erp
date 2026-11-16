@@ -38,6 +38,53 @@ This is a *separate BTRC logging subsystem*, not a migration of JupiterBD ERP aw
 
 Cloudflare's presence in Dhaka does **not** mean R2 objects stay in Bangladesh. APAC location is not a Bangladesh residency guarantee. **A foreign backup copy is still a transfer/storage of protected data**, not exempt merely because called a backup. Confirm current BTRC licence, privacy and data-residency requirements before sending actual customer logs to Oracle or R2. A qualified authorization decision can enable cross-border copies; if it does not, replace them with independently hosted BD offsite receivers.
 
+## Add / Edit your setup in JupiterBD ERP
+
+Once PR #444 passes CI and is merged/deployed, a logged-in administrator can open:
+**BTRC > BTRC Accounting Settings** (`/btrc/settings`), scroll to
+**BTRC High Availability · Local / Oracle / Cloudflare**, and edit:
+
+- Local receiver WireGuard private IPv4 (for example `10.99.99.1`).
+- Oracle receiver WireGuard private IPv4 (a **different** IP, such as `10.99.99.3`) and Oracle region label.
+- Syslog receiver TCP port (default `6514`).
+- Dedicated private Cloudflare R2 bucket name and exact HTTPS S3 endpoint.
+- A failure alert email (notification delivery not activated until alert integration is tested).
+
+**Save BTRC HA Draft** persists **non-secret metadata only** in the existing
+`settings` key-value table under `btrc_ha_draft_v1` with an append-only
+`erp_audit_logs` entry. No new D1 migration is needed. The new
+`GET/POST /api/btrc-ha-config` endpoint is admin/super-admin only,
+uses session authentication and same-origin CSRF controls, and rejects
+unknown fields (including credentials). The API explicitly reports
+`mode:draft_only` and `activated:false`; do **not** interpret saved
+values as verified connectivity or a live R2 backup.
+
+The editable receiver host file is
+`tools/btrc-ha/receiver.env.example`. On **each** receiver, copy that
+template to root-owned `/etc/jupiterbd-btrc/r2-backup.env`,
+edit the variables for the specific server, and keep its permissions
+`0600`. The template contains placeholders only; actual R2 S3 API tokens
+must never be committed to GitHub, entered in ERP or pasted in chat.
+Set `BTRC_RECEIVER_ID=local-a` on Local and `oracle-b` on Oracle
+to avoid object prefix collisions. The decryption **private** key lives
+ONLY in the isolated recovery environment.
+
+### Read-only preflight before activation
+
+Run on **each fresh log receiver** after WireGuard is configured:
+
+```bash
+BTRC_WG_BIND_IP=10.99.99.1 bash tools/btrc-ha/preflight.sh
+# Use BTRC_WG_BIND_IP=10.99.99.3 on Oracle, if that is its actual VPN IP.
+bash tools/btrc-ha/install-receiver.sh  # default dry-run, no writes
+```
+
+If prerequisite commands or the specific receiver VPN IP are missing,
+preflight exits nonzero. Installing rsyslog needs an authorized operator
+on the **actual** local / Oracle machine; saving metadata inside
+Cloudflare ERP does not provision a VM, VPN, host firewall, syslog service,
+R2 bucket, recovery credentials, or evidence of two independently received events.
+
 ## Host setup (separate dedicated machines only)
 
 1. Provision Receiver A and Receiver B with independent power, storage and uplink. Receiver B can be an Oracle Ubuntu 24.04 VM in an allowed region. For Oracle Always Free, the 200 GB combined boot+block quota is not a guaranteed 200 GB dedicated log volume; alert at 80% disk and 7 days of projected free space.
