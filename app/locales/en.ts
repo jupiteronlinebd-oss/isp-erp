@@ -1271,7 +1271,7 @@ export const en = {
   "review.network.oltmore.004": "· Read-only SNMP v2c. A Down label is displayed only for a fresh measured port; stale data is never treated as confirmed offline.",
   "review.network.oltmore.005": "· Unclassified:",
   "review.network.oltmore.006": "↻ Refresh",
-  "review.network.oltmore.007": "⚠ এক PON-এ একাধিক ONU Down (recorded)",
+  "review.network.oltmore.007": "⚠ Multiple ONU Down on one PON (recorded)",
   "review.network.oltmore.008": "Client Usage & BTRC Network Logs",
   "review.network.oltmore.009": "Connections needing attention",
   "review.network.oltmore.010": "devices in your permitted scope",
@@ -1331,6 +1331,6 @@ export const en = {
   "review.network.oltmore.064": "Type:",
   "review.network.oltmore.065": "Unknown / other",
   "review.network.oltmore.066": "View down lines →",
-  "review.network.oltmore.067": "এটি রেকর্ডভিত্তিক সতর্কতা; একসঙ্গে লাইন ডাউন হয়েছে বা feeder fault, তা নিশ্চিত নয়।",
-  "review.network.oltmore.068": "সব OLT ও সংযুক্ত ONU-এর তথ্য, এক ড্যাশবোর্ডে · Branch/POP permission অনুযায়ী",
+  "review.network.oltmore.067": "This is a record-based alert; it does not confirm that multiple lines went down at once or that the feeder is faulty.",
+  "review.network.oltmore.068": "All OLT and connected ONU information in one dashboard · according to Branch/POP permissions",
 } as const;
