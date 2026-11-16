@@ -74,6 +74,17 @@ export async function action({context,request}:ActionFunctionArgs){
   if(!customerIds.length)return Response.json({error:"Select at least one client that has not been recovered."},{status:400});
   const statements=[db.prepare(`UPDATE customer_left_history SET assigned_staff_id=?,updated_at=datetime('now') WHERE id IN (${marks}) AND recovery_status='nonrecovered'`).bind(staffId,...historyIds),db.prepare(`UPDATE customers SET assigned_to=?,updated_at=datetime('now') WHERE id IN (${customerIds.map(()=>"?").join(",")||"NULL"})`).bind(staff.name,...customerIds),db.prepare("INSERT INTO customer_bulk_audit(actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count) VALUES(?,?,?,?,?,?,?)").bind(session.staffId,session.name,session.email,"assign-employee","Left clients assigned to "+staff.name,JSON.stringify(customerIds),customerIds.length)];
   await db.batch(statements);
+  try {
+   await db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,status)
+     SELECT COALESCE(c.mikrotik_router_id,p.mikrotik_router_id),c.id,'sync','pending'
+     FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+     JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
+     WHERE c.id=? AND c.archived_at IS NULL AND lower(c.protocol_type)='pppoe'
+       AND r.is_active=1 AND r.connection_mode='router_agent'`).bind(customerId).run();
+  } catch(error) {
+   console.error("Left customer recovered but Router Agent sync failed", {customerId,error});
+   return Response.json({error:"Customer recovered, but PPPoE sync was not queued. Retry from Client Edit."},{status:503});
+  }
   return Response.redirect(new URL(request.url).toString(),303);
  }
  if(intent==="recover"){
