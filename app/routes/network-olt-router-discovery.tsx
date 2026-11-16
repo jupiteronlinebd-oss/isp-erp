@@ -194,7 +194,7 @@ export default function OltRouterDiscovery(){
    <h2 style={{fontSize:17,margin:"0 0 7px"}}>Why are Router / OLT matches showing zero?</h2>
    {outdatedAgents.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
     <strong>{outdatedAgents.length} Router Agent(s) do not report neighbor discovery yet.</strong> Current versions: {outdatedAgents.map(r=>r.name+" ("+(r.agent_version||"unknown")+")").join(", ")}.
-    Existing RouterOS Agent must support 1.19 LLDP/ARP reports. GitHub deployment does not upgrade private routers. <Link to="/modules/mikrotik" style={{fontWeight:800,color:"#116b6e"}}>Upgrade Agent 1.19</Link>.
+    Existing RouterOS Agent must support 1.20 LLDP/ARP reports. GitHub deployment does not upgrade private routers. <Link to="/modules/mikrotik" style={{fontWeight:800,color:"#116b6e"}}>Upgrade Agent 1.20</Link>.
    </p>}
    {agentReadyWithoutDiscovery.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
     <strong>{agentReadyWithoutDiscovery.length} upgraded Router Agent(s) have not delivered a recent OLT discovery report.</strong> A working PPPoE poll and a usable LLDP/neighbor report are separate checks.
@@ -290,7 +290,7 @@ export default function OltRouterDiscovery(){
        <button type="button" disabled={pending} onClick={()=>{if(window.confirm("Ignore this discovered candidate? It will not delete a registered device."))void action("ignore",{candidate_id:String(c.id)});}} style={{padding:"7px 10px",borderRadius:7,border:"1px solid #b6c4d1",background:"#fff"}}>Remove / Ignore</button></>}
      </td>
     </tr>)}
-    {!newCandidates.length&&<tr><td colSpan={6} style={{padding:16,color:"#64748b"}}>No unmatched candidates yet. Upgrade the existing Router Agent to 1.19 Discovery and verify its outbound reports.</td></tr>}
+    {!newCandidates.length&&<tr><td colSpan={6} style={{padding:16,color:"#64748b"}}>No unmatched candidates yet. Upgrade the existing Router Agent to 1.20 Discovery and verify its outbound reports.</td></tr>}
     </tbody></table></div>
   </section>
   <section style={card}>
