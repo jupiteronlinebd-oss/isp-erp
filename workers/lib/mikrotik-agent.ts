@@ -453,9 +453,17 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     const controlValid = Number.isSafeInteger(controlVersion) && controlVersion > 0 &&
       String(customer.control_username || "").trim() === username &&
       ["on", "off"].includes(String(customer.control_desired_state || ""));
-    const enabled = controlValid
+    const accountStatus = String(customer.status || "").toLowerCase();
+    // Account lifecycle OFF is mandatory even if an older ON switch was queued.
+    // For Personal/Free the account defaults ON, while an explicit audited manual
+    // OFF remains authoritative; do not undo an operator's safety intervention.
+    const statusForcedOff = ["inactive","left","blocked"].includes(accountStatus);
+    const statusDefaultOn = ["active","personal","free"].includes(accountStatus);
+    const enabled = statusForcedOff ? false : controlValid
       ? customer.control_desired_state === "on"
-      : storedEnabled; // Only the administrator's scheduled Auto OFF can queue expiry-driven disconnections.
+      : statusDefaultOn && (accountStatus === "personal" || accountStatus === "free"
+          ? (customer.desired_enabled == null || Number(customer.desired_enabled) === 1)
+          : storedEnabled);
     let password: string | null = null;
     // Disabling an existing RouterOS PPP secret does not need its password.
     // Avoid making OFF dependent on an old/mismatched encryption key.
