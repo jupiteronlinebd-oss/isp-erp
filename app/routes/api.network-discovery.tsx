@@ -51,8 +51,10 @@ export async function action({context,request}:ActionFunctionArgs){
    if(candidate.device_id)return res({success:false,error:"Already registered; refresh the page"},409);
    if(!await ownScope(db,session,candidate.branch_id,candidate.pop_id))return res({success:false,error:"Router outside Branch/POP scope"},403);
    const type=String(form.get("device_type")||candidate.device_type_hint||"").toLowerCase();
-   if(!["olt","switch"].includes(type))return res({success:false,error:"Confirm OLT or Switch type"},400);
-   if(!authorize(session,type))return res({success:false,error:"Device manage permission required"},403);
+   if(op==="ignore"&&!((authorize(session,"olt")||authorize(session,"switch"))))
+     return res({success:false,error:"Network device manage permission required"},403);
+   if(op==="approve"&&(!["olt","switch"].includes(type)||!authorize(session,type)))
+     return res({success:false,error:"Confirm type and device manage permission"},403);
    if(op==="ignore"){
      await db.batch([
        db.prepare("UPDATE network_discovery_candidates SET ignored_at=datetime('now'),ignored_by=? WHERE id=? AND device_id IS NULL").bind(session.staffId,candidateId),
@@ -75,6 +77,8 @@ export async function action({context,request}:ActionFunctionArgs){
      "SELECT id FROM network_devices WHERE lower(coalesce(device_type,type))=? AND (ip_address=? OR management_host=?) AND lower(coalesce(status,''))!='archived' LIMIT 1"
    ).bind(type,address,address).first();
    if(existing)return res({success:false,error:"A registered "+type+" already has this IP. Edit or map the existing device instead of adding a duplicate."},409);
+   // The address, branch and POP come from authenticated router evidence and
+   // are never automatically elevated into proof of a physical topology.
    const inserted=await db.prepare(
      "INSERT INTO network_devices(type,device_type,name,ip_address,management_host,management_port,branch_id,pop_id,mac_address,status,notes,created_by) "+
      "VALUES(?,?,?,?,?,?,?,?,?,'unknown',?,?) RETURNING id"
