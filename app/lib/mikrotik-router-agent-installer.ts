@@ -1,5 +1,7 @@
-function routerAgentSourceLines(token: string, api: string): string[] {
-  return [
+import { buildMikrotikTelemetrySource } from "./mikrotik-telemetry-source";
+
+function routerAgentSourceLines(token: string, api: string, includePing: boolean): string[] {
+  const lines = [
     ':local token "' + token + '"',
     ':local api "' + api + '"',
     ':local headers ("Authorization: Bearer " . $token . ",Content-Type: application/json")',
@@ -30,17 +32,17 @@ function routerAgentSourceLines(token: string, api: string): string[] {
     '  }',
     '} do={ :log warning "Optional JOS ERP OLT neighbor read unavailable" }',
     ':local oltNeighborsJson [:serialize to=json value=$oltNeighbors options=json.no-string-conversion]',
-    ':local pollBody ("{\\"agent_version\\":\\"1.20\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . ",\\"olt_neighbors\\":" . $oltNeighborsJson . "}")',
+    ':local pollBody ("{\\"agent_version\\":\\"1.21\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . ",\\"olt_neighbors\\":" . $oltNeighborsJson . "}")',
     // RouterOS Fetch is limited to 64 KiB. Drop optional neighbor/profile
     // data BEFORE dropping the complete active PPPoE client snapshot. Sending a
     // partial active list would incorrectly mark missing users offline.
     ':if ([:len $pollBody] > 60000) do={',
-    '  :set pollBody ("{\\"agent_version\\":\\"1.20\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . "}")',
+    '  :set pollBody ("{\\"agent_version\\":\\"1.21\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . "}")',
     '  :if ([:len $pollBody] > 60000) do={',
-    '    :set pollBody ("{\\"agent_version\\":\\"1.20\\",\\"active_sessions\\":" . $activeJson . "}")',
+    '    :set pollBody ("{\\"agent_version\\":\\"1.21\\",\\"active_sessions\\":" . $activeJson . "}")',
     '    :if ([:len $pollBody] > 60000) do={',
     '      :log warning "JOS ERP Router Agent active session list exceeds safe request size; sending heartbeat only. No client offline state inferred."',
-    '      :set pollBody "{\\"agent_version\\":\\"1.20\\"}"',
+    '      :set pollBody "{\\"agent_version\\":\\"1.21\\"}"',
     '    }',
     '  }',
     '}',
@@ -279,9 +281,83 @@ function routerAgentSourceLines(token: string, api: string): string[] {
     '  }',
     '} do={ :log warning ("Optional Router Agent discovery block skipped: " . $optionalDiscoveryError) }',
   ];
+  if (!includePing) {
+    const pingStart = lines.indexOf(':onerror routerPingBlockError in={');
+    const pingEnd = lines.indexOf(':local results [:toarray ""]');
+    if (pingStart < 0 || pingEnd <= pingStart) throw new Error("Router Agent ping block boundary was not found.");
+    lines.splice(pingStart, pingEnd - pingStart);
+  }
+  return lines;
 }
 
-export function buildMikrotikRouterAgentInstaller(token: string, origin: string): string {
+function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, routerId: number): string {
+  if (!/^josmt_[0-9a-f]{64}$/.test(token)) throw new Error("The staged key format is invalid.");
+  if (!Number.isSafeInteger(routerId) || routerId < 1) throw new Error("A linked telemetry router is required for the two-script installer.");
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) throw new Error("HTTPS origin required.");
+  } catch {
+    throw new Error("A valid HTTPS ERP origin is required for the telemetry installer.");
+  }
+  const endpoint = parsed.origin + "/api/network-ingest/" + routerId;
+  const monitorSource = buildMikrotikTelemetrySource(endpoint, token, "7");
+  const sourceBlock = monitorSource.split("\n").map(line => "      " + line).join("\n");
+  return [
+    "{",
+    '  :local scriptName "jos-erp-telemetry-heartbeat";',
+    '  :local schedulerName "jos-erp-telemetry-heartbeat";',
+    '  :local replacementToken "' + token + '";',
+    '  :local expectedEndpoint "/api/network-ingest/' + routerId + '";',
+    '  :if ([:len $replacementToken] != 70) do={:error "Invalid Router Agent key; no telemetry changes made"};',
+    '  :if ([:pick $replacementToken 0 6] != "josmt_") do={:error "Invalid Router Agent key; no telemetry changes made"};',
+    '  :local scriptIds [/system script find where name=$scriptName];',
+    '  :local schedulerIds [/system scheduler find where name=$schedulerName];',
+    '  :if ([:len $scriptIds]>1) do={:error "More than one telemetry script found; no changes made"};',
+    '  :if ([:len $schedulerIds]>1) do={:error "More than one telemetry scheduler found; no changes made"};',
+    '  :if (([:len $scriptIds]=0) && ([:len $schedulerIds]>0)) do={:error "Telemetry scheduler exists without its script; no changes made"};',
+    '  :if ([:len $schedulerIds]=1) do={',
+    '    :local existingEvent [/system scheduler get [:pick $schedulerIds 0] on-event];',
+    '    :if ($existingEvent!="/system script run jos-erp-telemetry-heartbeat") do={:error "Telemetry scheduler name is used by another task; no changes made"};',
+    '  }',
+    '  :if ([:len $scriptIds]=1) do={',
+    '    :local scriptId [:pick $scriptIds 0];',
+    '    :local oldSource [/system script get $scriptId source];',
+    '    :if ([:typeof [:find $oldSource $expectedEndpoint]]="nil") do={:error "Existing telemetry endpoint did not match the linked router; no changes made"};',
+    '    :if (([:typeof [:find $oldSource "router_snapshot"]]="nil") || ([:typeof [:find $oldSource "ping_sample"]]="nil") || ([:typeof [:find $oldSource ":local token "]]="nil")) do={:error "Existing telemetry script source did not match; no changes made"};',
+    '    :local markerPos [:find $oldSource ":local token "];',
+    '    :local secondMarkerPos [:find $oldSource ":local token " ($markerPos+[:len ":local token "])];',
+    '    :if ([:typeof $secondMarkerPos]!="nil") do={:error "Multiple telemetry token declarations found; no changes made"};',
+    '    :local oldPolicy [/system script get $scriptId policy];',
+    '    :onerror upgradeTelemetryError in={',
+    '      /system script set $scriptId policy=ftp,read,test source={',
+    sourceBlock,
+    '      };',
+    '    } do={',
+    '      /system script set $scriptId policy=$oldPolicy source=$oldSource;',
+    '      :error ("Telemetry source upgrade failed; previous source restored: " . $upgradeTelemetryError);',
+    '    };',
+    '    :local installedSource [/system script get $scriptId source];',
+    '    :if (([:typeof [:find $installedSource $expectedEndpoint]]="nil") || ([:typeof [:find $installedSource "ping_sample"]]="nil") || ([:typeof [:find $installedSource "router_snapshot"]]="nil")) do={',
+    '      /system script set $scriptId policy=$oldPolicy source=$oldSource;',
+    '      :error "Telemetry source verification failed; previous source restored";',
+    '    }',
+    '    :put "Updated read-only telemetry script; its current scheduler interval and start time remain unchanged.";',
+    '  } else={',
+    '    /system script add name=$scriptName policy=ftp,read,test source={',
+    sourceBlock,
+    '    };',
+    '    :put "Added the read-only telemetry script.";',
+    '  }',
+    '  :if ([:len $schedulerIds]=0) do={',
+    '    /system scheduler add name=$schedulerName interval=30s start-time=startup on-event="/system script run jos-erp-telemetry-heartbeat" policy=ftp,read,test;',
+    '    :put "Added the read-only telemetry scheduler at 30 seconds.";',
+    '  } else={ :put "Existing telemetry scheduler was left in place." }',
+    "}",
+  ].join("\n");
+}
+
+export function buildMikrotikRouterAgentInstaller(token: string, origin: string, telemetryRouterId?: number | null): string {
   if (!/^josmt_[0-9a-f]{64}$/.test(token)) throw new Error("The staged key format is invalid.");
   let api: string;
   try {
@@ -292,9 +368,11 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string)
     throw new Error("A valid HTTPS ERP origin is required for the Router Agent installer.");
   }
 
-  const source = routerAgentSourceLines(token, api).join("\n");
+  const monitorRouterId = telemetryRouterId == null ? null : Number(telemetryRouterId);
+  if (monitorRouterId !== null && (!Number.isSafeInteger(monitorRouterId) || monitorRouterId < 1)) throw new Error("A valid linked telemetry router is required.");
+  const source = routerAgentSourceLines(token, api, monitorRouterId === null).join("\n");
   const sourceBlock = source.split("\n").map(line => "      " + line).join("\n");
-  return [
+  const agentInstaller = [
     "{",
     '  :local scriptName "jos-erp-router-agent";',
     '  :local schedulerName "jos-erp-router-agent";',
@@ -335,11 +413,11 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string)
     '      :error ("Router Agent upgrade failed; previous script restored: " . $upgradeError);',
     '    };',
     '    :local installedSource [/system script get $scriptId source];',
-    '    :if (([:typeof [:find $installedSource "1.20"]]="nil") || ([:typeof [:find $installedSource "olt_neighbors"]]="nil") || ([:typeof [:find $installedSource "ping_due"]]="nil")) do={',
+    '    :if (([:typeof [:find $installedSource "1.21"]]="nil") || ([:typeof [:find $installedSource "olt_neighbors"]]="nil") || ([:typeof [:find $installedSource "accounting_due"]]="nil") || ([:typeof [:find $installedSource "/ack"]]="nil")) do={',
     '      /system script set $scriptId source=$oldSource;',
     '      :error "Agent source verification failed; original script restored";',
     '    };',
-    '    :put "Router Agent updated to 1.20. Existing scheduler and other scripts unchanged.";',
+    '    :put "Router Agent updated to 1.21. Existing scheduler and other scripts unchanged.";',
     '  } else={',
     '    /system script add name=$scriptName policy=ftp,read,write,test,password source={',
     sourceBlock,
@@ -354,4 +432,7 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string)
     '  }',
     "}",
   ].join("\n");
+  if (monitorRouterId === null) return agentInstaller;
+  const telemetryInstaller = buildMikrotikTelemetryInstallerBlock(token, origin, monitorRouterId);
+  return telemetryInstaller + "\n\n" + agentInstaller;
 }
