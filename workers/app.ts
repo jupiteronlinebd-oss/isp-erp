@@ -7,6 +7,7 @@ import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffS
 import { handleHrmDeviceIngest } from "../app/lib/hrm-device-ingest.server";
 import { getClientSession } from "../app/lib/client-auth.server";
 import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
+import { readDailyBillingPreflight } from "../app/lib/daily-billing-preflight";
 import { sendSms } from "../app/lib/sms";
 import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
@@ -1305,6 +1306,19 @@ export default {
   },
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    // UTC 18:05 = 00:05 Asia/Dhaka the next calendar day. Read-only preflight.
+    // Keep the existing 5-minute invoice queue, operator PPPoE controls, and
+    // the original HRM / BTRC schedule and all storage retention untouched.
+    if (event.cron === "5 18 * * *") {
+      try {
+        const report = await readDailyBillingPreflight(env.DB, new Date(event.scheduledTime));
+        console.info("JupiterBD daily billing preflight (no mutations)", report);
+      } catch (error) {
+        console.error("JupiterBD daily preflight failed; customer records unchanged",
+          error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
     if (event.cron === "0 2 * * *") {
       try {
         const result=await runHrmSecurityArchive(env.DB,(env as Env & {BACKUPS?:R2Bucket}).BACKUPS,new Date(event.scheduledTime));
