@@ -19,6 +19,7 @@ runInNewContext(js, {
   require(name) {
     if (name.endsWith("pppoe-secret.server")) return { decryptPppoeSecret: async () => "" };
     if (name.endsWith("olt-router-discovery.server")) return { recordRouterOltNeighbors: async () => {} };
+    if (name.endsWith("network-discovery.server")) return { recordNetworkDiscovery: async () => ({accepted:0}) };
     throw new Error("Unexpected import " + name);
   },
 }, { timeout: 3000 });
