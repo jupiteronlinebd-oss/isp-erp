@@ -239,7 +239,7 @@ export default function BillingListPage(){
           <td className="bl-code">{r.client_code||"—"}{Number(r.is_vip)===1&&<div className="bl-muted">{t("VIP Client")}</div>}</td><td>{r.username||"—"}</td><td><b>{r.name}</b><div className="bl-muted">#{r.id}</div></td>
           <td>{r.mobile_number||r.phone||"—"}</td><td>{r.zone_name||"—"}<div className="bl-muted">{[r.sub_zone_name,r.box_name].filter(Boolean).join(" · ")||"—"}</div></td>
           <td>{r.client_type||"—"}{r.client_profile&&<div className="bl-muted">{t(r.client_profile)}</div>}</td><td>{r.connection_type||"—"}</td><td>{r.address||"—"}</td><td>{r.package_name||"—"}</td><td>{r.speed_mbps?r.speed_mbps+" Mbps":"—"}</td>
-          <td>{dateText(r.expire_date)}</td><td>{money(r.monthly_bill)}</td><td>{money(r.received)}</td><td title="VAT is not tracked in this ledger">—</td>
+          <td>{dateText(r.expire_date)}</td><td>{money(["personal","free"].includes(String(r.status||"").toLowerCase()) ? 0 : r.monthly_bill)}</td><td>{money(r.received)}</td><td title="VAT is not tracked in this ledger">—</td>
           <td><span className={"bl-pill "+(Number(r.due)>0?"bl-due":"bl-paid")}>{money(r.due)}</span></td><td title="Advance ledger is not configured">—</td><td>{dateText(r.last_payment)}</td><td>{r.server_name||"—"}</td>
           <td><CustomerConnectionControl customerId={Number(r.id)} observedStatus={r.connection_status} allowed={d.canBulk&&d.canSync} lazy compact/><ConnectionDuration status={r.observed_connection_status} since={r.observed_connection_status==="online"?r.online_since:r.offline_since}/></td>
           <td><span className={"bl-pill "+(r.billing_status==="paid"?"bl-paid":r.billing_status==="due"?"bl-due":"")}>{r.billing_status||"pending"}</span></td>
