@@ -16,7 +16,7 @@ import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
 import { linkedCustomerRouter, customerConnectionRead, requestConnection, pullConnectionCommands, acknowledgeConnectionCommand, validPositive, validState } from "../app/lib/customer-connection.server";
 import { handlePppoeAgentSetup, handlePppoeAgentWebhook } from "../app/lib/pppoe-agent.server";
-import { handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll, handleMikrotikAgentPing, handleMikrotikAgentDiscovery, handleMikrotikAgentAdmin, enqueueMikrotikAgentCommand } from "./lib/mikrotik-agent";
+import { authenticateMikrotikAgentRequest, handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll, handleMikrotikAgentPing, handleMikrotikAgentDiscovery, handleMikrotikAgentAdmin, enqueueMikrotikAgentCommand } from "./lib/mikrotik-agent";
 
 
 function routerMasterKeyBytes(secret?: string): Uint8Array {
@@ -550,23 +550,35 @@ async function handleRouterConnectionControl(request:Request,env:Env,routerId:nu
 
 async function handleRouterPingTargetPull(request:Request,env:Env,routerId:number):Promise<Response>{
  if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed"},{status:405});
- const match=(request.headers.get("Authorization")||"").match(/^Bearer ([0-9a-f]{64})$/i);
- if(!match)return Response.json({success:false,error:"Unauthorized"},{status:401});
- const credential=await env.DB.prepare("SELECT c.token_hash FROM network_ingest_credentials c JOIN network_ingest_routers r ON r.id=c.router_id WHERE c.router_id=? AND r.is_active=1").bind(routerId).first<{token_hash:string}>();
- if(!credential||!ingestSafeEqual(await ingestTokenHash(match[1]),credential.token_hash))return Response.json({success:false,error:"Unauthorized"},{status:401});
+ const unauthorized=()=>Response.json({success:false,error:"Unauthorized"},{status:401,headers:{"Cache-Control":"no-store","WWW-Authenticate":"Bearer realm=\"Jupiter ERP Network Telemetry\""}});
+ const agent=await authenticateMikrotikAgentRequest(request,env);
+ if(agent){
+  const linked=await env.DB.prepare("SELECT 1 AS ok FROM network_ingest_routers WHERE id=? AND mikrotik_router_id=? AND is_active=1").bind(routerId,agent.routerId).first<{ok:number}>();
+  if(!linked)return unauthorized();
+ }else{
+  const match=(request.headers.get("Authorization")||"").match(/^Bearer ([0-9a-f]{64})$/i);
+  if(!match)return unauthorized();
+  const credential=await env.DB.prepare("SELECT c.token_hash FROM network_ingest_credentials c JOIN network_ingest_routers r ON r.id=c.router_id WHERE c.router_id=? AND r.is_active=1").bind(routerId).first<{token_hash:string}>();
+  if(!credential||!ingestSafeEqual(await ingestTokenHash(match[1]),credential.token_hash))return unauthorized();
+ }
  const rows=await env.DB.prepare("SELECT target_key,name,address FROM network_ping_targets WHERE is_enabled=1 ORDER BY id ASC LIMIT 100").all<any>();
  return Response.json({success:true,targets:rows.results||[]},{headers:{"Cache-Control":"no-store"}});
 }
 
 async function handleNetworkIngest(request:Request,env:Env,routerId:number):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405,headers:{"Cache-Control":"no-store"}});
-  const authorization=request.headers.get("Authorization")||"";
-  const match=authorization.match(/^Bearer ([0-9a-f]{64})$/i);
-  if(!match)return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store","WWW-Authenticate":"Bearer realm=\"Jupiter ERP Network Telemetry\""}});
-  const credential=await env.DB.prepare("SELECT c.token_hash FROM network_ingest_credentials c JOIN network_ingest_routers r ON r.id=c.router_id WHERE c.router_id=? AND r.is_active=1").bind(routerId).first<{token_hash:string}>();
-  if(!credential)return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store","WWW-Authenticate":"Bearer realm=\"Jupiter ERP Network Telemetry\""}});
-  const suppliedHash=await ingestTokenHash(match[1]);
-  if(!ingestSafeEqual(suppliedHash,credential.token_hash))return Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store","WWW-Authenticate":"Bearer realm=\"Jupiter ERP Network Telemetry\""}});
+  const unauthorized=()=>Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store","WWW-Authenticate":"Bearer realm=\"Jupiter ERP Network Telemetry\""}});
+  const agent=await authenticateMikrotikAgentRequest(request,env);
+  if(agent){
+    const linked=await env.DB.prepare("SELECT 1 AS ok FROM network_ingest_routers WHERE id=? AND mikrotik_router_id=? AND is_active=1").bind(routerId,agent.routerId).first<{ok:number}>();
+    if(!linked)return unauthorized();
+  }else{
+    const authorization=request.headers.get("Authorization")||"";
+    const match=authorization.match(/^Bearer ([0-9a-f]{64})$/i);
+    if(!match)return unauthorized();
+    const credential=await env.DB.prepare("SELECT c.token_hash FROM network_ingest_credentials c JOIN network_ingest_routers r ON r.id=c.router_id WHERE c.router_id=? AND r.is_active=1").bind(routerId).first<{token_hash:string}>();
+    if(!credential||!ingestSafeEqual(await ingestTokenHash(match[1]),credential.token_hash))return unauthorized();
+  }
   // Per-router abuse protection: supports the normal heartbeat cadence plus bounded device events.
   const rate=await env.DB.prepare("INSERT INTO network_ingest_rate_limits (router_id,window_started_at,request_count) VALUES (?,unixepoch(),1) ON CONFLICT(router_id) DO UPDATE SET request_count=CASE WHEN window_started_at<=unixepoch()-60 THEN 1 ELSE request_count+1 END,window_started_at=CASE WHEN window_started_at<=unixepoch()-60 THEN unixepoch() ELSE window_started_at END RETURNING request_count").bind(routerId).first<{request_count:number}>();
   if(Number(rate?.request_count||0)>180)return Response.json({success:false,error:"Router telemetry rate limit exceeded. Retry shortly."},{status:429,headers:{"Cache-Control":"no-store","Retry-After":"60"}});

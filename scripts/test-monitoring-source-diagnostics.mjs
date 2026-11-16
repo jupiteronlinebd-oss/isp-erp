@@ -5,12 +5,23 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
+const telemetrySource = readFileSync(new URL("../app/lib/mikrotik-telemetry-source.ts", import.meta.url), "utf8");
+const telemetryJs = ts.transpileModule(telemetrySource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText;
+const telemetryExports = {};
+runInNewContext(telemetryJs, { exports: telemetryExports, URL, Error }, { timeout: 3000 });
+
 const installer = readFileSync(new URL("../app/lib/mikrotik-router-agent-installer.ts", import.meta.url), "utf8");
 const moduleJs = ts.transpileModule(installer, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 const exports = {};
-runInNewContext(moduleJs, { exports, URL, Error }, { timeout: 3000 });
+const loadTelemetry = (specifier) => {
+  assert.equal(specifier, "./mikrotik-telemetry-source");
+  return telemetryExports;
+};
+runInNewContext(moduleJs, { exports, require: loadTelemetry, URL, Error }, { timeout: 3000 });
 
 const generated = exports.buildMikrotikRouterAgentInstaller(
   "josmt_" + "a".repeat(64), "https://erp.jupiterbd.net");
