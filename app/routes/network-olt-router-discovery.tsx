@@ -319,7 +319,7 @@ export default function OltRouterDiscovery(){
    <form onSubmit={e=>{
      e.preventDefault();
      if(selected)void action("approve",{candidate_id:String(selected.id),device_type:modalType,name:modalName,management_ip:modalIp,management_port:modalPort,snmp_community:modalCommunity});
-     else if(editDevice)void action("edit",{id:String(editDevice.id),name:modalName,management_host:modalIp,management_port:modalPort});
+     else if(editDevice)void action("edit",{id:String(editDevice.id),name:modalName,management_host:modalIp,management_port:modalPort,snmp_community:modalCommunity});
    }} style={{...card,width:"min(100%,500px)",display:"grid",gap:12,maxHeight:"90vh",overflowY:"auto"}}>
     <h2 style={{fontSize:18,margin:0}}>{selected?"Approve & Add Discovered Device":"Edit Registered Device"}</h2>
     {selected&&<p style={small}>Router {selected.router_name} · {selected.source} · {selected.evidence}. Confirm the device identity before approving.</p>}
@@ -328,8 +328,7 @@ export default function OltRouterDiscovery(){
        <option value="olt">OLT</option><option value="switch">Switch</option></select></label>
     <label>Management IP<input required value={modalIp} onChange={e=>setModalIp(e.target.value)} style={{display:"block",width:"100%",padding:9}}/></label>
     <label>Management Port<input type="number" min={1} max={65535} required value={modalPort} onChange={e=>setModalPort(e.target.value)} style={{display:"block",width:"100%",padding:9}}/></label>
-    {selected&&<label>Read-only SNMP v2c Community (optional)<input type="password" autoComplete="new-password" value={modalCommunity} onChange={e=>setModalCommunity(e.target.value)} style={{display:"block",width:"100%",padding:9}} placeholder="Stored encrypted; leave blank if not configured"/></label>}
-    {editDevice&&<p style={small}>To update an existing encrypted SNMP community, use the separate secure credential action in Device Management. Existing secret is not displayed.</p>}
+    <label>Read-only SNMP v2c Community (optional)<input type="password" autoComplete="new-password" value={modalCommunity} onChange={e=>setModalCommunity(e.target.value)} style={{display:"block",width:"100%",padding:9}} placeholder="Stored encrypted; leave blank to keep existing secret"/></label>
     <p style={small}>No RouterOS configuration changes or SNMP SET operation occurs.</p>
     <div style={{display:"flex",gap:9,justifyContent:"flex-end"}}>
       <button type="button" disabled={pending} onClick={()=>{setSelected(null);setEditDevice(null);}}>Cancel</button>
