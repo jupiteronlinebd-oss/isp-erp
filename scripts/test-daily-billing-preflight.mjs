@@ -70,9 +70,11 @@ assert.ok(page.includes("No customer is disabled"));
 const routes=read("app/routes.ts");
 assert.ok(routes.includes('route("api/cron/daily-billing"'));
 assert.ok(routes.includes('route("billing/daily-operations"'));
-const formatted=new Intl.DateTimeFormat("en-CA",{
-  timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit",day:"2-digit"
-}).format(new Date("2026-11-15T18:05:00Z"));
-assert.equal(formatted,"11/16/2026".replace(/^(\d+)\/(\d+)\/(\d+)$/,"$1/$2/$3")); // timezone boundary tested explicitly below
-assert.equal(new Date("2026-11-15T18:05:00Z").toLocaleString("en-US",{timeZone:"Asia/Dhaka",hour:"2-digit",minute:"2-digit",hour12:false}),"00:05");
+const timezoneParts=new Intl.DateTimeFormat("en-US",{
+  timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit",day:"2-digit",
+  hour:"2-digit",minute:"2-digit",hourCycle:"h23",
+}).formatToParts(new Date("2026-11-15T18:05:00Z"));
+const tzPart=(type)=>timezoneParts.find(p=>p.type===type)?.value;
+assert.equal([tzPart("year"),tzPart("month"),tzPart("day"),tzPart("hour"),tzPart("minute")].join("-"),
+  "2026-11-16-00-05","UTC 18:05 must be next calendar day 00:05 Dhaka");
 console.log("PASS: preserve all cron triggers; Dhaka 00:05; read-only expiry stats/VIP; protected API; no deletes, SMS or disconnects");
