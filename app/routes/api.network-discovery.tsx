@@ -108,6 +108,27 @@ export async function action({context,request}:ActionFunctionArgs){
    return res({success:false,error:"Device manage permission required"},403);
  if(!await ownScope(db,session,device.branch_id,device.pop_id))
    return res({success:false,error:"Device outside your Branch/POP scope"},403);
+ if(op==="edit"){
+   const name=String(form.get("name")||"").trim().slice(0,100);
+   const managementIp=ip(form.get("management_host"));
+   const port=Number(form.get("management_port")||161);
+   if(!name||!managementIp||!Number.isSafeInteger(port)||port<1||port>65535)
+     return res({success:false,error:"Name, IPv4 management address and valid port required"},400);
+   const existing=await db.prepare(
+     "SELECT id FROM network_devices WHERE id!=? AND lower(coalesce(device_type,type))=? AND "+
+     "(ip_address=? OR management_host=?) AND lower(coalesce(status,''))!='archived' LIMIT 1"
+   ).bind(id,device.device_type,managementIp,managementIp).first();
+   if(existing)return res({success:false,error:"Another registered device uses this management address"},409);
+   await db.batch([
+     db.prepare(
+       "UPDATE network_devices SET name=?,management_host=?,management_port=?,updated_at=datetime('now') WHERE id=?"
+     ).bind(name,managementIp,port,id),
+     db.prepare(
+       "INSERT INTO network_device_activity_audit(device_id,actor_staff_id,action,detail) VALUES(?,?,'edited',?)"
+     ).bind(id,session.staffId,JSON.stringify({name,management_host:managementIp,management_port:port}))
+   ]);
+   return res({success:true,message:"Device settings saved without changing branch/POP, serial or history"});
+ }
  if(op==="archive"){
    if(device.status==="archived")return res({success:true,message:"Already archived"});
    await db.batch([
