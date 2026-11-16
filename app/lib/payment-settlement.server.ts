@@ -89,8 +89,9 @@ async function approveOrReject(
    ).bind(p.id,p.invoice_id,p.customer_id,scope.branch_id,scope.pop_id,gateway,"manual",p.amount,p.payer_phone,p.reference||p.transaction_id,p.entry_by),
    db.prepare(
     "UPDATE payments SET payment_status='completed',approved_by=?,approved_at=datetime('now') "+
-    "WHERE id=? AND payment_status='pending' AND (entry_by IS NULL OR entry_by<>?) AND (received_by IS NULL OR received_by<>?)"
-   ).bind(actor?.staffId??null,p.id,actor?.staffId??-1,actor?.staffId??-1),
+    "WHERE id=? AND payment_status='pending' AND (entry_by IS NULL OR entry_by<>?) AND (received_by IS NULL OR received_by<>?) "+
+    "AND EXISTS(SELECT 1 FROM payment_settlements WHERE payment_id=? AND status='pending')"
+   ).bind(actor?.staffId??null,p.id,actor?.staffId??-1,actor?.staffId??-1,p.id),
    db.prepare(
     "UPDATE invoices SET status=CASE WHEN "+
     "(SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN 'paid' "+
@@ -125,8 +126,9 @@ async function approveOrReject(
     "VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?)"
   ).bind(p.id,p.invoice_id,p.customer_id,scope.branch_id,scope.pop_id,gateway,mode,p.amount,p.payer_phone,p.reference||p.transaction_id,p.entry_by),
   db.prepare("UPDATE payments SET payment_status='rejected',approved_by=?,approved_at=datetime('now') "+
-    "WHERE id=? AND payment_status='pending' AND (entry_by IS NULL OR entry_by<>?) AND (received_by IS NULL OR received_by<>?)")
-   .bind(actor?.staffId??null,p.id,actor?.staffId??-1,actor?.staffId??-1),
+    "WHERE id=? AND payment_status='pending' AND (entry_by IS NULL OR entry_by<>?) AND (received_by IS NULL OR received_by<>?) "+
+    "AND EXISTS(SELECT 1 FROM payment_settlements WHERE payment_id=? AND status='pending')")
+   .bind(actor?.staffId??null,p.id,actor?.staffId??-1,actor?.staffId??-1,p.id),
   db.prepare("UPDATE payment_settlements SET status='rejected',rejected_by=?,rejected_at=datetime('now'),reason=?,updated_at=datetime('now') "+
    "WHERE payment_id=? AND status='pending' AND EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='rejected' AND approved_by IS ?)")
    .bind(actor?.staffId??null,reason.slice(0,500)||null,p.id,p.id,actor?.staffId??null),
