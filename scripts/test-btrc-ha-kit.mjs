@@ -9,6 +9,8 @@ const install=read("tools/btrc-ha/install-receiver.sh");
 const backup=read("tools/btrc-ha/backup-to-r2.sh");
 const health=read("tools/btrc-ha/check-receiver.py");
 const docs=read("docs/BTRC_HA_LOG_CAPTURE.md");
+const timer=read("tools/btrc-ha/r2-backup.timer");
+const service=read("tools/btrc-ha/r2-backup.service");
 const wrangler=JSON.parse(read("wrangler.jsonc"));
 
 assert.ok(config.includes('module(load="imtcp")'),"TCP receiver required");
@@ -35,6 +37,12 @@ assert.ok(docs.includes("**at the same time**"));
 assert.ok(docs.includes("Cannot promise zero log loss"));
 assert.ok(docs.includes("Cloudflare's presence in Dhaka"));
 assert.ok(docs.includes("No automatic 30-day cleanup"));
+assert.ok(timer.includes("OnCalendar=*-*-* *:30:00"));
+assert.ok(timer.includes("Persistent=true"));
+assert.ok(service.includes("ConditionPathExists=/etc/jupiterbd-btrc/r2-backup.env"));
+assert.ok(service.includes("backup-to-r2.sh --apply"));
+assert.ok(!/rm -rf|delete-object/i.test(timer+"\n"+service));
+assert.ok(docs.includes("Automatic hourly R2 retry"));
 assert.deepEqual(wrangler.triggers.crons,["0 2 * * *","*/5 * * * *","5 18 * * *"],
   "Existing production Worker cron configuration must remain unchanged");
 console.log("PASS: independent BTRC receivers, TLS/WireGuard boundary, encrypted R2 daily backup, health checks, no live changes");
