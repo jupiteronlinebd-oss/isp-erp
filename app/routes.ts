@@ -36,7 +36,7 @@ export default [
   route("network/switch/:switchId", "routes/network-switch-details.tsx"),
   route("api/switch/collector", "routes/api.switch-collector.tsx"),
   route("api/network/discovery", "routes/api.network-discovery.tsx"),
-  route("modules/network", "routes/network-olt-router-discovery.tsx"),
+  route("modules/network", "routes/modules-network.tsx"),
   route("network/accounting", "routes/network-accounting.tsx"),
   route("btrc/settings", "routes/btrc-settings.tsx"),
   route("network/traffic-analytics", "routes/traffic-analytics.tsx"),
