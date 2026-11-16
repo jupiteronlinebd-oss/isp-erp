@@ -5,6 +5,7 @@ Run: python scripts/test-pppoe-control-bridge.py
 """
 from pathlib import Path
 import sqlite3
+import re
 
 root = Path(__file__).resolve().parents[1]
 worker = (root / "workers" / "app.ts").read_text(encoding="utf8")
@@ -85,6 +86,12 @@ assert ok.rowcount == 1, "Matching v2 ON ACK must sync"
 assert db.execute("SELECT sync_state,last_synced_state,last_attempt_router_id FROM customer_connection_control WHERE customer_id=1").fetchone() == ("synced","on",20)
 actions = [row[0] for row in db.execute("SELECT action FROM customer_connection_control_audit ORDER BY id")]
 assert actions == ["requested","requested","synced"], actions
-assert "invoices" not in agent and "UPDATE customers SET status=" not in agent
+# Agent may SELECT invoices to cancel stale Auto OFF after payment.
+# It must never write invoices, payments, or customer lifecycle records.
+assert not re.search(
+    r"\b(?:UPDATE|INSERT\s+(?:OR\s+\w+\s+)?INTO|DELETE\s+FROM|REPLACE\s+INTO)\s+(?:invoices|payments|customers)\b",
+    agent,
+    flags=re.IGNORECASE,
+), "Router agent must never mutate billing or customer lifecycle data"
 
 print("PPPoE control bridge static and isolated SQL tests passed")
