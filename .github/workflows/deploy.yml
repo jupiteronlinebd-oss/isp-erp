@@ -85,6 +85,9 @@ jobs:
       - name: Verify additive five-vendor OLT metadata profile seed
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-olt-four-vendor-profiles.py'
 
+      - name: Verify network discovery and switch FIFO isolation
+        run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-network-discovery-switch-fifo.py'
+
       - name: Verify Router Agent heartbeat schema compatibility
         run: node scripts/test-router-agent-schema-compat.mjs
 
