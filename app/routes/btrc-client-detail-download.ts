@@ -1,3 +1,7 @@
-// A resource route intentionally has no default component: React Router sends
-// the attachment Response unchanged to the browser.
-export { downloadBtrcClientCsv as loader } from "./btrc-client-detail";
+import type { LoaderFunctionArgs } from "react-router";
+import { downloadBtrcClientCsv } from "./btrc-client-detail";
+
+// No default export: this is a resource route, not an HTML page.
+export async function loader(args: LoaderFunctionArgs) {
+ return downloadBtrcClientCsv(args);
+}
