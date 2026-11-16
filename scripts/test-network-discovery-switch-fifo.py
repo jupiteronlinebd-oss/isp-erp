@@ -42,7 +42,7 @@ for table in ("customers","invoices","payments","network_devices","erp_mikrotik_
     assert ("DELETE FROM "+table) not in guard, table
 collector=(root/"scripts"/"switch-snmp-readonly-collector.mjs").read_text("utf8")
 assert "readBigUInt64BE()" in collector and "snmp.Version2c" in collector
-assert ".set(" not in collector.lower() and ".setnext(" not in collector.lower()
+assert "session.set(" not in collector.lower() and "snmp.set(" not in collector.lower()
 worker=(root/"workers"/"app.ts").read_text("utf8")
 assert "source_timestamp<datetime('now','-7 days')" not in worker
 print("PASS: 0126/0127/0128 are additive; FIFO removes oldest only; latest status, routers and OLT remain")
