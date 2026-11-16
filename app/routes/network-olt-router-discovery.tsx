@@ -1,3 +1,4 @@
+import { UiText } from "../components/UiText";
 import type { LoaderFunctionArgs } from "react-router";
 import { useState } from "react";
 import { Link, redirect, useLoaderData, useRevalidator } from "react-router";
@@ -176,67 +177,58 @@ export default function OltRouterDiscovery(){
  const noMapping=olts.filter(o=>!(clientEvidence.get(o.id)||[]).length && !mapped.has(o.id));
  return <main style={{maxWidth:1280,display:"grid",gap:14,color:"#18374e",margin:"0 auto"}}>
   <header style={{display:"flex",justifyContent:"space-between",flexWrap:"wrap",alignItems:"center",gap:12}}>
-   <div><div style={{fontSize:11,fontWeight:800,letterSpacing:1.5,color:"#0a8079"}}>OLT MANAGER / ROUTER DISCOVERY</div>
-     <h1 style={{fontSize:25,margin:"7px 0 5px"}}>Router-wise OLT &amp; Switch Auto Discovery</h1>
-     <p style={{...small,margin:0}}>যে MikroTik Router-এর Neighbor তালিকায় OLT পাওয়া যায়, তার অধীনে OLT দেখানো হবে।</p>
+   <div><div style={{fontSize:11,fontWeight:800,letterSpacing:1.5,color:"#0a8079"}}><UiText value={"OLT MANAGER / ROUTER DISCOVERY"} /></div>
+     <h1 style={{fontSize:25,margin:"7px 0 5px"}}><UiText value={"Router-wise OLT & Switch Auto Discovery"} /></h1>
+     <p style={{...small,margin:0}}><UiText value={"যে MikroTik Router-এর Neighbor তালিকায় OLT পাওয়া যায়, তার অধীনে OLT দেখানো হবে।"} /></p>
    </div>
    <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
     <button type="button" style={{padding:"9px 13px",background:"#123d5a",color:"#fff",border:0,borderRadius:9,fontWeight:700,cursor:"pointer"}} disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}>{revalidator.state==="idle"?"↻ Refresh":"Refreshing…"}</button>
-    <Link to="/modules/olts" style={{...tag(false),padding:"10px 14px"}}>OLT Settings</Link>
-    <Link to="/network/olt-dashboard" style={{...tag(false),padding:"10px 14px"}}>Dashboard</Link>
+    <Link to="/modules/olts" style={{...tag(false),padding:"10px 14px"}}><UiText value={"OLT Settings"} /></Link>
+    <Link to="/network/olt-dashboard" style={{...tag(false),padding:"10px 14px"}}><UiText value={"Dashboard"} /></Link>
    </div>
   </header>
   <section style={{padding:13,background:"#e9f6fb",border:"1px solid #b9dae8",borderRadius:10,fontSize:12,color:"#24556c"}}>
-   RouterOS Neighbor Discovery (LLDP/MNDP)-এর প্রমাণ দিয়ে OLT–Router relationship চিহ্নিত করা হয়। এটি একাধিক uplink বা L3 hop-এর সম্পূর্ণ physical topology প্রমাণ করে না।
-   পুরোনো Router Agent-এ neighbor collection না থাকলে সেটি আগে আপডেট করতে হবে। শুধু Router-এর HTTP/HTTPS heartbeat দিয়ে OLT খুঁজে পাওয়া যায় না।
-  </section>
+   <UiText value={"RouterOS Neighbor Discovery (LLDP/MNDP)-এর প্রমাণ দিয়ে OLT–Router relationship চিহ্নিত করা হয়। এটি একাধিক uplink বা L3 hop-এর সম্পূর্ণ physical topology প্রমাণ করে না। পুরোনো Router Agent-এ neighbor collection না থাকলে সেটি আগে আপডেট করতে হবে। শুধু Router-এর HTTP/HTTPS heartbeat দিয়ে OLT খুঁজে পাওয়া যায় না।"} leadingSpace trailingSpace /></section>
   {(outdatedAgents.length>0||noIp.length>0||noMapping.length>0||sharedManagement.length>0||noDirectNeighbors.length>0||agentReadyWithoutDiscovery.length>0)&&<section style={{...card,borderLeft:"4px solid #c5791c",background:"#fffaf1"}}>
-   <h2 style={{fontSize:17,margin:"0 0 7px"}}>Why are Router / OLT matches showing zero?</h2>
+   <h2 style={{fontSize:17,margin:"0 0 7px"}}><UiText value={"Why are Router / OLT matches showing zero?"} /></h2>
    {outdatedAgents.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
-    <strong>{outdatedAgents.length} Router Agent(s) do not report neighbor discovery yet.</strong> Current versions: {outdatedAgents.map(r=>r.name+" ("+(r.agent_version||"unknown")+")").join(", ")}.
-    Existing RouterOS Agent must support 1.20 LLDP/ARP reports. GitHub deployment does not upgrade private routers. <Link to="/modules/mikrotik" style={{fontWeight:800,color:"#116b6e"}}>Upgrade Agent 1.20</Link>.
-   </p>}
+    <strong>{outdatedAgents.length} <UiText value={"Router Agent(s) do not report neighbor discovery yet."} leadingSpace /></strong> <UiText value={"Current versions:"} leadingSpace trailingSpace />{outdatedAgents.map(r=>r.name+" ("+(r.agent_version||"unknown")+")").join(", ")}<UiText value={". Existing RouterOS Agent must support 1.20 LLDP/ARP reports. GitHub deployment does not upgrade private routers."} trailingSpace /><Link to="/modules/mikrotik" style={{fontWeight:800,color:"#116b6e"}}><UiText value={"Upgrade Agent 1.20"} /></Link><UiText value={"."} trailingSpace /></p>}
    {agentReadyWithoutDiscovery.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
-    <strong>{agentReadyWithoutDiscovery.length} upgraded Router Agent(s) have not delivered a recent OLT discovery report.</strong> A working PPPoE poll and a usable LLDP/neighbor report are separate checks.
-   </p>}
+    <strong>{agentReadyWithoutDiscovery.length} <UiText value={"upgraded Router Agent(s) have not delivered a recent OLT discovery report."} leadingSpace /></strong> <UiText value={"A working PPPoE poll and a usable LLDP/neighbor report are separate checks."} leadingSpace trailingSpace /></p>}
    {noDirectNeighbors.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
-    <strong>{noDirectNeighbors.length} Router(s) sent a discovery report without recognizable OLT peers.</strong> An OLT connected behind a Switch or routed management endpoint might not advertise directly to MikroTik Neighbor Discovery.
-   </p>}
+    <strong>{noDirectNeighbors.length} <UiText value={"Router(s) sent a discovery report without recognizable OLT peers."} leadingSpace /></strong> <UiText value={"An OLT connected behind a Switch or routed management endpoint might not advertise directly to MikroTik Neighbor Discovery."} leadingSpace trailingSpace /></p>}
    {sharedManagement.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
-    <strong>{sharedManagement.length} OLTs use a management host shared with another registered OLT.</strong> Distinct public management ports do not provide unique evidence of a Layer-2 Router/OLT link. Shared-IP matches remain ambiguous until independently verified.
-   </p>}
+    <strong>{sharedManagement.length} <UiText value={"OLTs use a management host shared with another registered OLT."} leadingSpace /></strong> <UiText value={"Distinct public management ports do not provide unique evidence of a Layer-2 Router/OLT link. Shared-IP matches remain ambiguous until independently verified."} leadingSpace trailingSpace /></p>}
    {noMapping.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
-    <strong>{noMapping.length} OLT(s) have no mapped PPPoE customers or existing Router assignment.</strong>
-    Customer-to-OLT links must exist through PON mapping or a uniquely matched Customer Device Inventory OLT name before router inference is possible.
-   </p>}
+    <strong>{noMapping.length} <UiText value={"OLT(s) have no mapped PPPoE customers or existing Router assignment."} leadingSpace /></strong>
+    <UiText value={"Customer-to-OLT links must exist through PON mapping or a uniquely matched Customer Device Inventory OLT name before router inference is possible."} leadingSpace trailingSpace /></p>}
    {noIp.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
-    <strong>{noIp.length} OLT(s) have no Management Host set.</strong> Router neighbor matching needs a distinct reachable management IP or independently reported device-local IP to verify a registered device.
-   </p>}
-   <p style={{...small,margin:"6px 0 0"}}>LLDP/MNDP only lists advertised neighbors. OLTs behind a switch or L3 hop may not appear even with an updated Agent. No router settings are modified on this page.</p>
+    <strong>{noIp.length} <UiText value={"OLT(s) have no Management Host set."} leadingSpace /></strong> <UiText value={"Router neighbor matching needs a distinct reachable management IP or independently reported device-local IP to verify a registered device."} leadingSpace trailingSpace /></p>}
+   <p style={{...small,margin:"6px 0 0"}}><UiText value={"LLDP/MNDP only lists advertised neighbors. OLTs behind a switch or L3 hop may not appear even with an updated Agent. No router settings are modified on this page."} /></p>
   </section>}
   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(185px,1fr))",gap:10}}>
    {([["Registered OLT",olts.length],["Recent Router Matches",detected.length],["OLT with PPPoE client mapping",clientEvidence.size],["Unmatched Candidates",candidates.filter(x=>fresh(x.last_seen_at)).length],["Registered Routers",routers.length]] as const).map(([name,num])=>
     <div key={name} style={card}><div style={small}>{name}</div><strong style={{fontSize:29}}>{num}</strong></div>)}
   </div>
   <section style={card}>
-   <h2 style={{margin:"0 0 10px",fontSize:17}}>MikroTik Router Discovery Status</h2>
+   <h2 style={{margin:"0 0 10px",fontSize:17}}><UiText value={"MikroTik Router Discovery Status"} /></h2>
    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:10}}>
     {routers.map(r=><div key={r.id} style={{padding:12,border:"1px solid #e0e7ed",borderRadius:9}}>
       <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong>{r.name}</strong><span style={tag(fresh(r.last_discovery_at))}>{fresh(r.last_discovery_at)?"Discovery received":"No fresh discovery"}</span></div>
-      <p style={{...small,margin:"8px 0 0"}}>Agent {r.agent_version||"not reported"} · Last agent: {bd(r.last_seen_at)}</p>
-      <p style={{...small,margin:"4px 0 0"}}>Last discovery: {bd(r.last_discovery_at)} · Discovery records: {r.last_neighbor_count??"—"}</p>
+      <p style={{...small,margin:"8px 0 0"}}><UiText value={"Agent"} trailingSpace />{r.agent_version||"not reported"} <UiText value={"· Last agent:"} leadingSpace trailingSpace />{bd(r.last_seen_at)}</p>
+      <p style={{...small,margin:"4px 0 0"}}><UiText value={"Last discovery:"} trailingSpace />{bd(r.last_discovery_at)} <UiText value={"· Discovery records:"} leadingSpace trailingSpace />{r.last_neighbor_count??"—"}</p>
       <div style={{display:"flex",gap:8,marginTop:10,flexWrap:"wrap"}}>
-       <strong style={{...tag(true)}}>OLT linked: {counts(r.id,"olt")}</strong>
-       <strong style={{...tag(true)}}>Switch linked: {counts(r.id,"switch")}</strong>
-       <span style={tag(false)}>Unmatched hints: {newCandidates.filter(c=>c.router_id===r.id).length}</span>
+       <strong style={{...tag(true)}}><UiText value={"OLT linked:"} trailingSpace />{counts(r.id,"olt")}</strong>
+       <strong style={{...tag(true)}}><UiText value={"Switch linked:"} trailingSpace />{counts(r.id,"switch")}</strong>
+       <span style={tag(false)}><UiText value={"Unmatched hints:"} trailingSpace />{newCandidates.filter(c=>c.router_id===r.id).length}</span>
       </div>
     </div>)}
-    {!routers.length&&<p style={small}>No router registered in your permitted Branch/POP. Register or connect an authorized MikroTik Router Agent.</p>}
+    {!routers.length&&<p style={small}><UiText value={"No router registered in your permitted Branch/POP. Register or connect an authorized MikroTik Router Agent."} /></p>}
    </div>
   </section>
   <section style={card}>
-   <h2 style={{margin:"0 0 8px",fontSize:18}}>OLT → Router Relationships</h2>
-   <p style={{...small,margin:"0 0 12px"}}>Router evidence comes from authenticated neighbors; PPPoE customer mappings are a separate inference, not physical link proof. Existing assigned mappings remain untouched.</p>
+   <h2 style={{margin:"0 0 8px",fontSize:18}}><UiText value={"OLT → Router Relationships"} /></h2>
+   <p style={{...small,margin:"0 0 12px"}}><UiText value={"Router evidence comes from authenticated neighbors; PPPoE customer mappings are a separate inference, not physical link proof. Existing assigned mappings remain untouched."} /></p>
    <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:730,fontSize:12,borderCollapse:"collapse"}}>
     <thead><tr style={{background:"#24465f",color:"#fff",textAlign:"left"}}>{["OLT","Neighbor-observed Router","Router Interface / IP","Discovery","Client-derived Router (inferred)","Assigned Router (existing)"].map(x=><th key={x} style={{padding:10}}>{x}</th>)}</tr></thead>
     <tbody>{olts.map(o=>{
@@ -246,21 +238,21 @@ export default function OltRouterDiscovery(){
       const evidence=clientEvidence.get(o.id)||[];
       const conflict=uniqueRouterIds.size>1;
       return <tr key={o.id} style={{borderBottom:"1px solid #e3ebf2"}}>
-       <td style={{padding:10}}><strong>{o.name}</strong><div style={small}>{[o.vendor,o.model,o.branch_name,o.pop_name].filter(Boolean).join(" · ")}</div><div style={small}>Management: {o.management_host||"—"}{o.management_port?":"+o.management_port:""}</div>{(sharedHostCounts.get((o.management_host||"").trim().toLowerCase())||0)>=2&&<div style={{fontSize:11,color:"#a46619"}}>Shared management host · IP alone ambiguous</div>}</td>
-       <td style={{padding:10}}>{rows.length?rows.map((x,i)=><div key={x.router_id+":"+i}><strong>{x.router_name}</strong></div>):"—"}{conflict&&<span style={{color:"#ad3b3b",fontSize:11,fontWeight:800}}>Multiple routers observed — verify uplink</span>}</td>
-       <td style={{padding:10}}>{rows.length?rows.map((x,i)=><div key={i}>{x.local_interface||"—"} · {x.management_ip||"—"}</div>):"—"}</td>
+       <td style={{padding:10}}><strong>{o.name}</strong><div style={small}>{[o.vendor,o.model,o.branch_name,o.pop_name].filter(Boolean).join(" · ")}</div><div style={small}><UiText value={"Management:"} trailingSpace />{o.management_host||"—"}{o.management_port?":"+o.management_port:""}</div>{(sharedHostCounts.get((o.management_host||"").trim().toLowerCase())||0)>=2&&<div style={{fontSize:11,color:"#a46619"}}><UiText value={"Shared management host · IP alone ambiguous"} /></div>}</td>
+       <td style={{padding:10}}>{rows.length?rows.map((x,i)=><div key={x.router_id+":"+i}><strong>{x.router_name}</strong></div>):"—"}{conflict&&<span style={{color:"#ad3b3b",fontSize:11,fontWeight:800}}><UiText value={"Multiple routers observed — verify uplink"} /></span>}</td>
+       <td style={{padding:10}}>{rows.length?rows.map((x,i)=><div key={i}>{x.local_interface||"—"} <UiText value={"·"} leadingSpace trailingSpace />{x.management_ip||"—"}</div>):"—"}</td>
        <td style={{padding:10}}><span style={tag(rows.length>0)}>{rows.length?"Observed in last 15m":"Not recently observed"}</span><div style={small}>{rows[0]?bd(rows[0].last_seen_at):"—"}</div></td>
-       <td style={{padding:10}}>{evidence.length?evidence.map(r=><div key={r.router_id}><strong>{r.router_name}</strong> <span style={small}>({r.customer_count} clients · {r.mapping_sources||"Customer records"})</span></div>):"No customer mapping"}{evidence.length>1&&<span style={{fontSize:11,color:"#ad3b3b"}}>Multiple routers carry mapped clients</span>}</td>
-       <td style={{padding:10}}>{assignedRouter?.router_name||"Not manually mapped"}{assignedRouter&&rows.length&&!rows.some(x=>x.router_id===assignedRouter.mikrotik_router_id)&&<div style={{fontSize:11,color:"#ab3548"}}>Existing mapping differs from observation</div>}</td>
+       <td style={{padding:10}}>{evidence.length?evidence.map(r=><div key={r.router_id}><strong>{r.router_name}</strong> <span style={small}><UiText value={"("} />{r.customer_count} <UiText value={"clients ·"} leadingSpace trailingSpace />{r.mapping_sources||"Customer records"}<UiText value={")"} /></span></div>):"No customer mapping"}{evidence.length>1&&<span style={{fontSize:11,color:"#ad3b3b"}}><UiText value={"Multiple routers carry mapped clients"} /></span>}</td>
+       <td style={{padding:10}}>{assignedRouter?.router_name||"Not manually mapped"}{assignedRouter&&rows.length&&!rows.some(x=>x.router_id===assignedRouter.mikrotik_router_id)&&<div style={{fontSize:11,color:"#ab3548"}}><UiText value={"Existing mapping differs from observation"} /></div>}</td>
       </tr>
     })}
-    {!olts.length&&<tr><td colSpan={6} style={{padding:16,color:"#728092"}}>No registered OLT in your Branch/POP scope. Unmatched candidates appear below when neighbors report them.</td></tr>}
+    {!olts.length&&<tr><td colSpan={6} style={{padding:16,color:"#728092"}}><UiText value={"No registered OLT in your Branch/POP scope. Unmatched candidates appear below when neighbors report them."} /></td></tr>}
     </tbody>
    </table></div>
   </section>
   <section style={card}>
-   <h2 style={{margin:"0 0 8px",fontSize:18}}>Legacy OLT Neighbor Hints</h2>
-   <p style={{...small,margin:"0 0 12px"}}>Only OLT-looking advertisements or ambiguous management-IP matches are included. Unverified neighbors are not added as OLTs automatically.</p>
+   <h2 style={{margin:"0 0 8px",fontSize:18}}><UiText value={"Legacy OLT Neighbor Hints"} /></h2>
+   <p style={{...small,margin:"0 0 12px"}}><UiText value={"Only OLT-looking advertisements or ambiguous management-IP matches are included. Unverified neighbors are not added as OLTs automatically."} /></p>
    <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:620,fontSize:12,borderCollapse:"collapse"}}>
     <thead><tr style={{background:"#24465f",color:"#fff",textAlign:"left"}}>{["Router","Advertised Identity / Platform","Management IP / MAC","Interface","Evidence / Seen"].map(x=><th key={x} style={{padding:10}}>{x}</th>)}</tr></thead>
     <tbody>{candidates.map((x,i)=><tr key={x.router_id+":"+(x.mac_address||x.management_ip||i)} style={{borderBottom:"1px solid #e3ebf2"}}>
@@ -270,31 +262,31 @@ export default function OltRouterDiscovery(){
       <td style={{padding:10}}>{x.local_interface||"—"}</td>
       <td style={{padding:10}}><span style={tag(fresh(x.last_seen_at))}>{x.match_basis==="ambiguous_ip"?"Ambiguous IP":"Potential OLT"}</span><div style={small}>{bd(x.last_seen_at)}</div></td>
      </tr>)}
-     {!candidates.length&&<tr><td colSpan={5} style={{padding:16,color:"#748293"}}>No unidentified OLT candidates reported yet. The registered router agent must send neighbor observations.</td></tr>}
+     {!candidates.length&&<tr><td colSpan={5} style={{padding:16,color:"#748293"}}><UiText value={"No unidentified OLT candidates reported yet. The registered router agent must send neighbor observations."} /></td></tr>}
     </tbody></table></div>
   </section>
 
   <section style={card}>
-   <h2 style={{fontSize:18,margin:"0 0 6px"}}>Discovered / Unmatched Candidates · OLT &amp; Switch</h2>
-   <p style={small}>Passive LLDP/MNDP + ARP evidence. ARP alone does not prove device type or physical connection; approval is manual.</p>
+   <h2 style={{fontSize:18,margin:"0 0 6px"}}><UiText value={"Discovered / Unmatched Candidates · OLT & Switch"} /></h2>
+   <p style={small}><UiText value={"Passive LLDP/MNDP + ARP evidence. ARP alone does not prove device type or physical connection; approval is manual."} /></p>
    <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:780,fontSize:12,borderCollapse:"collapse"}}>
     <thead><tr style={{background:"#24465f",color:"#fff"}}>{["MikroTik Router","Source / Type","Identity / Platform","Management IP / MAC","Evidence / Seen","Actions"].map(t=><th key={t} style={{textAlign:"left",padding:10}}>{t}</th>)}</tr></thead>
     <tbody>{newCandidates.map(c=><tr key={c.id} style={{borderBottom:"1px solid #e2e8f0"}}>
      <td style={{padding:10}}>{c.router_name}</td>
-     <td style={{padding:10}}>{c.source==="arp"?"ARP":"LLDP/MNDP"} · {c.device_type_hint==="unknown"?"Unverified":c.device_type_hint.toUpperCase()}</td>
+     <td style={{padding:10}}>{c.source==="arp"?"ARP":"LLDP/MNDP"} <UiText value={"·"} leadingSpace trailingSpace />{c.device_type_hint==="unknown"?"Unverified":c.device_type_hint.toUpperCase()}</td>
      <td style={{padding:10}}><strong>{c.identity||"—"}</strong><div>{c.platform||"—"}</div></td>
      <td style={{padding:10}}>{c.management_ip||"—"}<div style={small}>{c.mac_address||"—"}</div></td>
-     <td style={{padding:10}}>{c.evidence}<div style={small}>{bd(c.last_seen_at)} · {c.seen_count} observations</div></td>
+     <td style={{padding:10}}>{c.evidence}<div style={small}>{bd(c.last_seen_at)} <UiText value={"·"} leadingSpace trailingSpace />{c.seen_count} <UiText value={"observations"} leadingSpace /></div></td>
      <td style={{padding:10,whiteSpace:"nowrap"}}>
-      {(canManageOlt||canManageSwitch)&&<><button type="button" disabled={pending} onClick={()=>openCandidate(c)} style={{padding:"7px 10px",border:0,borderRadius:7,background:"#0b7666",color:"#fff",marginRight:7}}>Approve &amp; Add</button>
-       <button type="button" disabled={pending} onClick={()=>{if(window.confirm("Ignore this discovered candidate? It will not delete a registered device."))void action("ignore",{candidate_id:String(c.id)});}} style={{padding:"7px 10px",borderRadius:7,border:"1px solid #b6c4d1",background:"#fff"}}>Remove / Ignore</button></>}
+      {(canManageOlt||canManageSwitch)&&<><button type="button" disabled={pending} onClick={()=>openCandidate(c)} style={{padding:"7px 10px",border:0,borderRadius:7,background:"#0b7666",color:"#fff",marginRight:7}}><UiText value={"Approve & Add"} /></button>
+       <button type="button" disabled={pending} onClick={()=>{if(window.confirm("Ignore this discovered candidate? It will not delete a registered device."))void action("ignore",{candidate_id:String(c.id)});}} style={{padding:"7px 10px",borderRadius:7,border:"1px solid #b6c4d1",background:"#fff"}}><UiText value={"Remove / Ignore"} /></button></>}
      </td>
     </tr>)}
-    {!newCandidates.length&&<tr><td colSpan={6} style={{padding:16,color:"#64748b"}}>No unmatched candidates yet. Upgrade the existing Router Agent to 1.20 Discovery and verify its outbound reports.</td></tr>}
+    {!newCandidates.length&&<tr><td colSpan={6} style={{padding:16,color:"#64748b"}}><UiText value={"No unmatched candidates yet. Upgrade the existing Router Agent to 1.20 Discovery and verify its outbound reports."} /></td></tr>}
     </tbody></table></div>
   </section>
   <section style={card}>
-   <h2 style={{fontSize:18,margin:"0 0 9px"}}>Registered Devices (OLT &amp; Switch) · {registered.length}</h2>
+   <h2 style={{fontSize:18,margin:"0 0 9px"}}><UiText value={"Registered Devices (OLT & Switch) ·"} trailingSpace />{registered.length}</h2>
    <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:850,fontSize:12,borderCollapse:"collapse"}}>
     <thead><tr style={{background:"#24465f",color:"#fff"}}>{["Device","Type / Vendor","Management","Router assignments","Branch / POP","Actions"].map(t=><th key={t} style={{textAlign:"left",padding:10}}>{t}</th>)}</tr></thead>
     <tbody>{registered.map(d=><tr key={d.id} style={{borderBottom:"1px solid #e3e8ee"}}>
@@ -303,16 +295,16 @@ export default function OltRouterDiscovery(){
      <td style={{padding:10}}>{d.management_host||"—"}{d.management_port?":"+d.management_port:""}</td>
      <td style={{padding:10}}>{deviceLinks.filter(l=>l.device_id===d.id).map(l=><div key={l.router_id} style={{display:"flex",gap:6,alignItems:"center"}}>
        {l.router_name}
-       {managed(d.device_type)&&<button type="button" disabled={pending} onClick={()=>{if(window.confirm("Remove "+d.name+" from router "+l.router_name+"? The registered device will be kept."))void action("unmap",{id:String(d.id),router_id:String(l.router_id)});}} style={{fontSize:11,border:"1px solid #d2d8df",borderRadius:6,background:"#fff"}}>Remove from Router</button>}
+       {managed(d.device_type)&&<button type="button" disabled={pending} onClick={()=>{if(window.confirm("Remove "+d.name+" from router "+l.router_name+"? The registered device will be kept."))void action("unmap",{id:String(d.id),router_id:String(l.router_id)});}} style={{fontSize:11,border:"1px solid #d2d8df",borderRadius:6,background:"#fff"}}><UiText value={"Remove from Router"} /></button>}
      </div>)}{!deviceLinks.some(l=>l.device_id===d.id)&&"—"}</td>
      <td style={{padding:10}}>{[d.branch_name,d.pop_name].filter(Boolean).join(" / ")||"—"}</td>
      <td style={{padding:10,whiteSpace:"nowrap"}}>
-      {d.device_type==="switch"&&<Link to={"/network/switch/"+d.id} style={{display:"inline-block",marginRight:6}}>Port Matrix</Link>}
-      {managed(d.device_type)&&<><button type="button" onClick={()=>openEdit(d)} disabled={pending} style={{marginRight:6}}>Edit</button>
-      <button type="button" disabled={pending} onClick={()=>{if(window.confirm("Archive "+d.name+"? This hides the device but keeps its records and audit history."))void action("archive",{id:String(d.id)});}}>Delete (Archive)</button></>}
+      {d.device_type==="switch"&&<Link to={"/network/switch/"+d.id} style={{display:"inline-block",marginRight:6}}><UiText value={"Port Matrix"} /></Link>}
+      {managed(d.device_type)&&<><button type="button" onClick={()=>openEdit(d)} disabled={pending} style={{marginRight:6}}><UiText value={"Edit"} /></button>
+      <button type="button" disabled={pending} onClick={()=>{if(window.confirm("Archive "+d.name+"? This hides the device but keeps its records and audit history."))void action("archive",{id:String(d.id)});}}><UiText value={"Delete (Archive)"} /></button></>}
      </td>
     </tr>)}
-    {!registered.length&&<tr><td colSpan={6} style={{padding:16}}>No registered devices in assigned Branch / POP scope.</td></tr>}
+    {!registered.length&&<tr><td colSpan={6} style={{padding:16}}><UiText value={"No registered devices in assigned Branch / POP scope."} /></td></tr>}
     </tbody></table></div>
   </section>
   {(selected||editDevice)&&<div role="dialog" aria-modal="true" aria-label={selected?"Approve and add device":"Edit device"} style={{position:"fixed",inset:0,background:"rgba(15,36,52,.64)",zIndex:9999,display:"grid",placeItems:"center",padding:18}}>
@@ -322,21 +314,22 @@ export default function OltRouterDiscovery(){
      else if(editDevice)void action("edit",{id:String(editDevice.id),name:modalName,management_host:modalIp,management_port:modalPort,snmp_community:modalCommunity});
    }} style={{...card,width:"min(100%,500px)",display:"grid",gap:12,maxHeight:"90vh",overflowY:"auto"}}>
     <h2 style={{fontSize:18,margin:0}}>{selected?"Approve & Add Discovered Device":"Edit Registered Device"}</h2>
-    {selected&&<p style={small}>Router {selected.router_name} · {selected.source} · {selected.evidence}. Confirm the device identity before approving.</p>}
-    <label>Device Name<input required maxLength={100} value={modalName} onChange={e=>setModalName(e.target.value)} style={{display:"block",width:"100%",padding:9}}/></label>
-    <label>Type<select value={modalType} disabled={!!editDevice} onChange={e=>setModalType(e.target.value as "olt"|"switch")} style={{display:"block",width:"100%",padding:9}}>
-       <option value="olt">OLT</option><option value="switch">Switch</option></select></label>
-    <label>Management IP<input required value={modalIp} onChange={e=>setModalIp(e.target.value)} style={{display:"block",width:"100%",padding:9}}/></label>
-    <label>Management Port<input type="number" min={1} max={65535} required value={modalPort} onChange={e=>setModalPort(e.target.value)} style={{display:"block",width:"100%",padding:9}}/></label>
-    <label>Read-only SNMP v2c Community (optional)<input type="password" autoComplete="new-password" value={modalCommunity} onChange={e=>setModalCommunity(e.target.value)} style={{display:"block",width:"100%",padding:9}} placeholder="Stored encrypted; leave blank to keep existing secret"/></label>
-    <p style={small}>No RouterOS configuration changes or SNMP SET operation occurs.</p>
+    {selected&&<p style={small}><UiText value={"Router"} trailingSpace />{selected.router_name} <UiText value={"·"} leadingSpace trailingSpace />{selected.source} <UiText value={"·"} leadingSpace trailingSpace />{selected.evidence}<UiText value={". Confirm the device identity before approving."} /></p>}
+    <label><UiText value={"Device Name"} /><input required maxLength={100} value={modalName} onChange={e=>setModalName(e.target.value)} style={{display:"block",width:"100%",padding:9}}/></label>
+    <label><UiText value={"Type"} /><select value={modalType} disabled={!!editDevice} onChange={e=>setModalType(e.target.value as "olt"|"switch")} style={{display:"block",width:"100%",padding:9}}>
+       <option value="olt"><UiText value={"OLT"} /></option><option value="switch"><UiText value={"Switch"} /></option></select></label>
+    <label><UiText value={"Management IP"} /><input required value={modalIp} onChange={e=>setModalIp(e.target.value)} style={{display:"block",width:"100%",padding:9}}/></label>
+    <label><UiText value={"Management Port"} /><input type="number" min={1} max={65535} required value={modalPort} onChange={e=>setModalPort(e.target.value)} style={{display:"block",width:"100%",padding:9}}/></label>
+    <label><UiText value={"Read-only SNMP v2c Community (optional)"} /><input type="password" autoComplete="new-password" value={modalCommunity} onChange={e=>setModalCommunity(e.target.value)} style={{display:"block",width:"100%",padding:9}} placeholder="Stored encrypted; leave blank to keep existing secret"/></label>
+    <p style={small}><UiText value={"No RouterOS configuration changes or SNMP SET operation occurs."} /></p>
     <div style={{display:"flex",gap:9,justifyContent:"flex-end"}}>
-      <button type="button" disabled={pending} onClick={()=>{setSelected(null);setEditDevice(null);}}>Cancel</button>
+      <button type="button" disabled={pending} onClick={()=>{setSelected(null);setEditDevice(null);}}><UiText value={"Cancel"} /></button>
       <button type="submit" disabled={pending||!managed(modalType)} style={{padding:"9px 15px",background:"#0b7666",color:"#fff",border:0,borderRadius:7}}>{pending?"Saving…":selected?"Approve & Add":"Save Changes"}</button>
     </div>
    </form>
   </div>}
   {notice&&<p role="status" style={{...card,color:"#115e59"}}>{notice}</p>}
-  <p style={{...small,margin:0}}>Read-only discovery never changes router configuration or polls SNMP directly; manually approved inventory and router links are audited.</p>
+  <p style={{...small,margin:0}}><UiText value={"Read-only discovery never changes router configuration or polls SNMP directly; manually approved inventory and router links are audited."} /></p>
  </main>;
 }
+

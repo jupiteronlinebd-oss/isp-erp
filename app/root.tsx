@@ -4,6 +4,7 @@ import { getDashboardStats } from "./lib/db";
 import { getStaffSession, type AuthEnv } from "./lib/auth.server";
 import { useEffect, useState } from "react";
 import { translateText } from "./locales";
+import { UiLanguageContext } from "./lib/ui-language-context";
 import SessionLocationGuard from "./components/SessionLocationGuard";
 import StaffErpPageAudit from "./components/StaffErpPageAudit";
 
@@ -407,7 +408,7 @@ export default function App() {
             </div>
           </details>}<NavLink className="j-top-icon" to="/support" aria-label="Open tickets">♧<small>{Number(stats?.openTickets||0)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">ⓘ<small>{Number(stats?.unpaidInvoices||0)}</small></NavLink>{location.pathname !== "/login" && <form className="j-logout" action="/api/logout" method="post" style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}} title="Logout" aria-label={t("Logout")}>↪</button></form>}</div>
         </header>
-        <main className="j-content"><Outlet context={{ stats }} /></main>
+        <main className="j-content"><UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats }} /></UiLanguageContext.Provider></main>
       </section>
     </div>
   );
