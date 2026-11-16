@@ -1,12 +1,9 @@
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {Form,Link,useActionData,useLoaderData} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
-import {SETTLEMENT_GATEWAYS,type SettlementGateway,type SettlementMode} from "../lib/payment-settlement.server";
+import {SETTLEMENT_GATEWAYS,SETTLEMENT_GATEWAY_LABELS,type SettlementGateway,type SettlementMode} from "../lib/payment-settlement.constants";
 
-const labels:Record<SettlementGateway,string>={
- bkash:"bKash",nagad:"Nagad",rocket:"Rocket",sslcommerz:"SSLCommerz",
- manual_send_money:"Manual Send Money",cash:"Cash"
-};
+const labels=SETTLEMENT_GATEWAY_LABELS;
 const response=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
