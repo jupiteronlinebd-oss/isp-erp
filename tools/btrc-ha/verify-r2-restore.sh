@@ -23,7 +23,7 @@ fi
 [[ -f "$AGE_IDENTITY_FILE" && ! -L "$AGE_IDENTITY_FILE" ]] || {
   echo "The recovery identity file is missing or unsafe" >&2; exit 1;
 }
-for binary in aws age zstd sha256sum cut mktemp; do
+for binary in aws age zstd sha256sum cut mktemp python3; do
   command -v "$binary" >/dev/null || { echo "Missing binary $binary" >&2; exit 1; }
 done
 metadata="$(aws --endpoint-url "$BTRC_R2_ENDPOINT" s3api head-object \
