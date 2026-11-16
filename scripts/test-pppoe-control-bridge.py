@@ -16,7 +16,7 @@ migration = (root / "migrations" / "2026-11-13_customer_connection_queue.sql").r
 # The staff switch queues the new agent without replacing the older CGNAT path.
 assert "requestConnection(env.DB,customerId" in worker
 assert "enqueueMikrotikAgentCommand(env.DB,mapping.router_id,customerId)" in worker
-assert 'agent?.connection_mode==="router_agent"' in worker
+assert 'agentRouter?.connection_mode==="router_agent"' in worker
 assert "pullConnectionCommands(env.DB,routerId)" in worker
 
 # The agent uses the switch's version and exact username, and returns that version.

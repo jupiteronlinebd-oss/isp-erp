@@ -7,7 +7,8 @@ type Control = {
  version:number;
  last_error?:string|null;
 };
-type Read = {success:boolean; data:Control|null; router_mapped:boolean; pppoe_unique:boolean; error?:string};
+type AgentStatus = {router_name:string;connection_mode:string;agent_version:string|null;last_seen_at:string|null;agent_error:string|null;agent_online:number;command_status:string|null;command_error:string|null};
+type Read = {success:boolean; data:Control|null; router_mapped:boolean; pppoe_unique:boolean; agent?:AgentStatus|null; error?:string};
 
 /** Internet control: never calls the customer Active/Inactive billing lifecycle API. */
 export function CustomerConnectionControl({customerId,lazy=false,allowed=true,observedStatus,compact=false}:{customerId:number;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;compact?:boolean}){
@@ -15,6 +16,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  const [loaded,setLoaded]=useState(false);
  const [mapped,setMapped]=useState(false);
  const [unique,setUnique]=useState(false);
+ const [agent,setAgent]=useState<AgentStatus|null>(null);
  const [busy,setBusy]=useState(false);
  const [optimistic,setOptimistic]=useState<State|null>(null);
  const [error,setError]=useState("");
@@ -25,18 +27,19 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
   setControl(result.data);
   setMapped(result.router_mapped);
   setUnique(result.pppoe_unique);
+  setAgent(result.agent||null);
   setLoaded(true);
   return result.data;
  }
  useEffect(()=>{
   let valid=true;
-  setControl(null);setLoaded(false);setMapped(false);setUnique(false);setError("");
+  setControl(null);setLoaded(false);setMapped(false);setUnique(false);setAgent(null);setError("");
   // Always hydrate persisted desired state on mount, including lazy table rows.
   // A stale observed PPPoE status must never override a queued ON/OFF request.
   if(!allowed)return;
   void fetch("/api/customer-connection-control?customer_id="+encodeURIComponent(customerId),{credentials:"same-origin",cache:"no-store"})
    .then(async response=>{const result=await response.json() as Read;if(!response.ok||!result.success)throw new Error(result.error||"Connection status unavailable");return result;})
-   .then(result=>{if(valid){setControl(result.data);setMapped(result.router_mapped);setUnique(result.pppoe_unique);setLoaded(true);}})
+   .then(result=>{if(valid){setControl(result.data);setMapped(result.router_mapped);setUnique(result.pppoe_unique);setAgent(result.agent||null);setLoaded(true);}})
    .catch(e=>{if(valid)setError(e instanceof Error?e.message:"Status unavailable");});
   return ()=>{valid=false;};
  },[customerId,lazy,allowed]);
@@ -48,7 +51,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
   const timer=window.setInterval(()=>{
    void fetch("/api/customer-connection-control?customer_id="+encodeURIComponent(customerId),{credentials:"same-origin",cache:"no-store"})
     .then(async res=>{const body=await res.json() as Read;if(!res.ok||!body.success)throw new Error(body.error||"Sync status unavailable");return body;})
-    .then(body=>{if(active){setControl(body.data);setMapped(body.router_mapped);setUnique(body.pppoe_unique);}})
+    .then(body=>{if(active){setControl(body.data);setMapped(body.router_mapped);setUnique(body.pppoe_unique);setAgent(body.agent||null);}})
     .catch(()=>{/* Retain the last known desired state; never fabricate a router ACK. */});
   },2000);
   return()=>{active=false;window.clearInterval(timer);};
@@ -80,11 +83,11 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  const desired:State|null=control?.desired_state??null;
  const displayed:State|null=optimistic??desired??(loaded?observed:null);
  // When live status is Unknown/offline, the original switch still accepts an Internet ON request.
- const switchable=Boolean(allowed&&!busy&&loaded);
+ const switchable=Boolean(allowed&&!busy&&loaded&&mapped&&unique);
  const stateDescription=control?.sync_state==="pending"
-   ?`Requested ${desired?.toUpperCase()} · Pending Sync`
+   ?`Requested ${desired?.toUpperCase()} · Pending Sync (not router-verified)`
    :control?.sync_state==="failed"
-   ?`Requested ${desired?.toUpperCase()} · Retry queued`
+   ?`Requested ${desired?.toUpperCase()} · Sync failed`
    :control?.sync_state==="synced"
    ?`Requested ${desired?.toUpperCase()} · Synced`:"";
  return <div aria-label="Internet connection ON/OFF" style={{display:"inline-flex",flexDirection:"column",gap:4,maxWidth:235}}>
@@ -98,7 +101,15 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    {!loaded?"…":displayed==="on"?"ON":"OFF"}
   </button>
   {busy&&<small aria-live="polite" style={{fontSize:11,color:"#92400e"}}>Saving…</small>}
-  {!compact&&!busy&&stateDescription&&<small aria-live="polite" style={{fontSize:11,color:control?.sync_state==="synced"?"#166534":"#92400e"}}>{stateDescription}{loaded&&!mapped?" · Router mapping needed":loaded&&!unique?" · PPPoE ID needed":""}</small>}
+  {!compact&&!busy&&stateDescription&&<small aria-live="polite" style={{fontSize:11,color:control?.sync_state==="synced"?"#166534":"#92400e"}}>{stateDescription}</small>}
+  {!compact&&loaded&&!mapped&&<small role="status" style={{fontSize:11,color:"#b42318"}}>Router mapping missing or conflicting. Set the client's MikroTik router before ON/OFF.</small>}
+  {!compact&&loaded&&mapped&&!unique&&<small role="status" style={{fontSize:11,color:"#b42318"}}>PPPoE username missing or duplicated. ON/OFF blocked.</small>}
+  {!compact&&agent&&<small style={{fontSize:11,color:agent.agent_online===1?"#166534":"#b42318"}}>
+   {agent.router_name}: Agent {agent.agent_online===1?"Online":"Offline"} · v{agent.agent_version||"unknown"}
+  </small>}
+  {!compact&&agent?.command_status==="failed"&&<small role="alert" style={{fontSize:11,color:"#b42318"}}>Router command failed: {agent.command_error||agent.agent_error||"Unknown RouterOS error"}</small>}
+  {!compact&&control&&control.sync_state!=="synced"&&mapped&&unique&&
+   <button type="button" onClick={()=>void requestState(control.desired_state)} disabled={busy} style={{alignSelf:"start",padding:"3px 8px",fontSize:11,border:"1px solid #94a3b8",borderRadius:5,background:"#fff",color:"#334155"}}>Retry Sync</button>}
   {error&&<small role="alert" style={{color:"#b91c1c",fontSize:11}}>{error}</small>}
  </div>;
 }
