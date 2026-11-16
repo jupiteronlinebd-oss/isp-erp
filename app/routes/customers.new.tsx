@@ -73,7 +73,24 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
     if (customerId > 0) {
       await env.DB.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?, 'customer_created', ?)")
-        .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role })).run();
+        .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role, account_status: input.status, client_type: input.client_type })).run();
+      // Provision only through the existing authenticated Router Agent queue.
+      // Unmapped clients are not sent to an arbitrary router.
+      if(String(input.protocol_type||"").toLowerCase()==="pppoe"){
+        const mapped=await env.DB.prepare(`SELECT p.mikrotik_router_id AS router_id,r.connection_mode
+          FROM customers c JOIN packages p ON p.id=c.package_id
+          JOIN erp_mikrotik_routers r ON r.id=p.mikrotik_router_id AND r.is_active=1
+          WHERE c.id=?`).bind(customerId).first<{router_id:number;connection_mode:string}>();
+        if(mapped?.connection_mode==="router_agent" && Number(mapped.router_id)>0){
+          try {
+            await env.DB.prepare("INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status) VALUES(?,?,'sync',1,'pending')")
+              .bind(mapped.router_id,customerId).run();
+          } catch(error) {
+            console.error("Customer created but Router Agent provisioning queue failed", {customerId, error});
+            return {error:"Client saved, but PPPoE sync could not be queued. Open the client and retry sync."};
+          }
+        }
+      }
     }
     return redirect("/customers");
   } catch (error) {
