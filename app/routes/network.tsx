@@ -506,7 +506,7 @@ const [data, setData] = useState<Payload | null>(null);
       <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ Refresh</button>
     </div>
 
-    <section style={{ ...card, marginTop: 16 }}>
+    <section id="mikrotik-agent-setup" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
       <h2 style={{fontSize:18,margin:"0 0 5px"}}>{t("Cloudflare HTTPS Telemetry Setup")}</h2>
       <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>CGNAT/Private IP friendly: Router নিজে HTTPS দিয়ে Cloudflare-এ heartbeat ও device status পাঠাবে। কোনো inbound UDP বা public router port দরকার নেই।</p>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:8,marginBottom:12}}>
@@ -577,7 +577,7 @@ const [data, setData] = useState<Payload | null>(null);
       </div> : null}
     </section>
 
-    <section style={{ ...card, marginTop: 16 }}>
+    <section id="mikrotik-operations" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
         <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>MikroTik Live Telemetry & Link Status</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>CGNAT HTTPS push · প্রতি ৩০ সেকেন্ডে refresh</p></div>
         <span style={{fontSize:11,color:"#64748b"}}>{(ingestData?.telemetry||[]).length} router snapshot</span>
@@ -765,7 +765,7 @@ const [data, setData] = useState<Payload | null>(null);
       <p style={{ fontSize: 11, color: "#8792a6", margin: "0 0 4px" }}>Logical layout; actual device/link status is shown only when recorded by a connected monitoring source.</p>
     </section>
 
-    <section style={{ marginTop: 16 }}>
+    <section id="olt-topology-details" style={{ marginTop: 16, scrollMarginTop: 18 }}>
       <h2 style={{ fontSize: 17 }}>{t("Registered OLT Topology")}</h2>
       {loading ? <p>{t("Network data loading...")}</p> : error ? <p style={{ color: "#c24141" }}>{error}</p>
         : !data?.topology.length ? <div style={card}><strong>এখনো কোনো OLT নিবন্ধিত নেই</strong><p style={{ color: "#78869d", fontSize: 13 }}>OLT যোগ করলে তার PON port, splitter এবং customer mapping এখানে দেখা যাবে। বাস্তব ডিভাইস সংযোগ ছাড়া live status দেখানো হবে না।</p></div>
