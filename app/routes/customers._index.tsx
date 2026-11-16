@@ -561,6 +561,21 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
         <div style={{background:"#f0f8fb",color:"#087eae",padding:12,borderRadius:10,border:"1px solid #d7edf5"}}><small>{t("New This Month")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.newThisMonth.toLocaleString("en-BD")}</div></div>
       </div>
       <p style={{fontSize:11,color:"#64748b",margin:"0 0 14px"}}>Online / Offline counts use fresh verified PPPoE state from the last 5 minutes. Missing or stale observations are counted separately, never assumed Offline.</p>
+      <nav aria-label="Quick client filters" style={{display:"flex",flexWrap:"wrap",gap:8,margin:"0 0 14px"}}>
+        {([
+          {label:"All",params:{}},
+          {label:"Online",params:{connection_status:"online"}},
+          {label:"Offline",params:{connection_status:"offline"}},
+          {label:"Expired / Disabled",params:{status:"blocked"}},
+          {label:"Expiring Soon",params:{expire_from:new Date().toISOString().slice(0,10),expire_to:new Date(Date.now()+7*86400000).toISOString().slice(0,10)}}
+        ] as const).map(item=>{
+          const current=new URLSearchParams(typeof window==="undefined"?"":window.location.search);
+          const active=item.label==="All"?!status&&!filters.connectionStatus&&!filters.expireFrom&&!filters.expireTo:item.label==="Online"?filters.connectionStatus==="online":item.label==="Offline"?filters.connectionStatus==="offline":item.label==="Expired / Disabled"?status==="blocked":!!filters.expireFrom&&!!filters.expireTo;
+          current.delete("page");current.delete("connection_status");current.delete("status");current.delete("expire_from");current.delete("expire_to");
+          Object.entries(item.params).forEach(([key,value])=>current.set(key,value));
+          return <Link key={item.label} to={`/customers?${current.toString()}`} aria-current={active?"page":undefined} style={{padding:"9px 14px",borderRadius:999,border:active?"1px solid #0f5c89":"1px solid #d5e2eb",background:active?"#e6f4fb":"#fff",color:"#21465e",fontSize:12,fontWeight:700,textDecoration:"none"}}>{item.label}</Link>;
+        })}
+      </nav>
       <div className="customer-card">
         <Form method="get" action="/customers" style={{display:"grid",gap:12}}>
           <div className="customer-search">
