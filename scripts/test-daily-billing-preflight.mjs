@@ -1,0 +1,78 @@
+// Safe JupiterBD 00:05 Dhaka Cron regression; only isolated SQLite fixtures.
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {DatabaseSync} from "node:sqlite";
+
+const root=new URL("../",import.meta.url);
+const read=(p)=>readFileSync(new URL(p,root),"utf8");
+const config=JSON.parse(read("wrangler.jsonc"));
+assert.equal(config.compatibility_date,"2026-10-23","Existing runtime date must remain untouched");
+assert.ok(config.compatibility_flags.includes("nodejs_compat"));
+assert.deepEqual(config.triggers.crons,["0 2 * * *","*/5 * * * *","5 18 * * *"],"Append new trigger without removing current jobs");
+const worker=read("workers/app.ts");
+assert.ok(worker.includes('if (event.cron === "5 18 * * *")'));
+assert.ok(worker.includes('if (event.cron === "0 2 * * *")'));
+assert.ok(worker.includes('if (event.cron === "*/5 * * * *")'));
+const start=worker.indexOf('if (event.cron === "5 18 * * *")');
+const next=worker.indexOf('if (event.cron === "0 2 * * *")',start);
+const dailyBranch=worker.slice(start,next);
+assert.match(dailyBranch,/readDailyBillingPreflight/);
+assert.doesNotMatch(dailyBranch,/\b(DELETE|UPDATE|INSERT|enqueueMikrotikAgentCommand|sendSms|runAutoSuspend|dispatchInvoiceNotificationQueue)\b/);
+const service=read("app/lib/daily-billing-preflight.ts");
+assert.ok(service.includes('timeZone: "Asia/Dhaka"'));
+assert.ok(service.includes('action_mode:"preview_only"'));
+assert.ok(service.includes('rows_deleted:0'));
+assert.ok(service.includes('pppoe_disconnected:0'));
+assert.ok(service.includes('sms_sent:0'));
+const marker="export const DAILY_BILLING_PREFLIGHT_SQL = `";
+const sqlStart=service.indexOf(marker);
+assert.ok(sqlStart>=0);
+const sqlEnd=service.indexOf("`;",sqlStart+marker.length);
+assert.ok(sqlEnd>sqlStart);
+const sql=service.slice(sqlStart+marker.length,sqlEnd);
+assert.match(sql,/coalesce\(c\.is_vip,0\)=0/);
+assert.match(sql,/c\.archived_at IS NULL/);
+assert.match(sql,/lower\(trim\(coalesce\(c\.protocol_type,''\)\)\)='pppoe'/);
+assert.doesNotMatch(sql,/\b(DELETE|UPDATE|INSERT|DROP|TRUNCATE|ALTER)\b/i);
+
+const db=new DatabaseSync(":memory:");
+db.exec("CREATE TABLE customers(id INTEGER PRIMARY KEY,status TEXT,protocol_type TEXT,archived_at TEXT,expire_date TEXT,is_vip INTEGER)");
+const seed=db.prepare("INSERT INTO customers(id,status,protocol_type,archived_at,expire_date,is_vip) VALUES (?,?,?,?,?,?)");
+const rows=[
+ [1,"active","pppoe",null,"2026-11-15",0],
+ [2,"active","pppoe",null,"2026-11-16",0],
+ [3,"active","pppoe",null,"2026-11-19",0],
+ [4,"active","pppoe",null,"2026-11-10",1],
+ [5,"active","pppoe","2026-11-14","2026-11-10",0],
+ [6,"inactive","pppoe",null,"2026-11-10",0],
+ [7,"active","ipoe",null,"2026-11-10",0],
+ [8,"active","pppoe",null,"2027-01-01",0],
+];
+for(const row of rows)seed.run(...row);
+const stats=db.prepare(sql).get("2026-11-16","2026-11-16","2026-11-19");
+assert.deepEqual(
+  [stats.active_pppoe,stats.expired_candidates,stats.expiring_today,
+   stats.three_day_warning_candidates,stats.exempt_vip],
+  [5,1,1,1,1],
+  "Expired / three-day warnings must exclude VIP, archived and inactive clients"
+);
+const saved=db.prepare("SELECT COUNT(*) AS n FROM customers").get().n;
+assert.equal(saved,8,"Preview must not mutate any subscriber");
+db.close();
+const api=read("app/routes/api.cron.daily-billing.tsx");
+assert.match(api,/getStaffSession/);
+assert.match(api,/hasPermission\(session,"billing\.view"\)/);
+assert.match(api,/status:405/);
+assert.doesNotMatch(api,/queue|sendSms\(|DELETE FROM/i);
+const page=read("app/routes/billing-daily-operations.tsx");
+assert.ok(page.includes("Daily Billing & Expiry Preview"));
+assert.ok(page.includes("No customer is disabled"));
+const routes=read("app/routes.ts");
+assert.ok(routes.includes('route("api/cron/daily-billing"'));
+assert.ok(routes.includes('route("billing/daily-operations"'));
+const formatted=new Intl.DateTimeFormat("en-CA",{
+  timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit",day:"2-digit"
+}).format(new Date("2026-11-15T18:05:00Z"));
+assert.equal(formatted,"11/16/2026".replace(/^(\d+)\/(\d+)\/(\d+)$/,"$1/$2/$3")); // timezone boundary tested explicitly below
+assert.equal(new Date("2026-11-15T18:05:00Z").toLocaleString("en-US",{timeZone:"Asia/Dhaka",hour:"2-digit",minute:"2-digit",hour12:false}),"00:05");
+console.log("PASS: preserve all cron triggers; Dhaka 00:05; read-only expiry stats/VIP; protected API; no deletes, SMS or disconnects");
