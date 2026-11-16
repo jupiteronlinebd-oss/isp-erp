@@ -1,5 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import {getPaymentSettlementScope} from "../lib/payment-settlement.server";
 
 export async function loader({context,request}:LoaderFunctionArgs) {
   const env=context.cloudflare.env as AuthEnv;
@@ -11,7 +12,13 @@ export async function loader({context,request}:LoaderFunctionArgs) {
     "LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id "+
     "WHERE p.payment_status='pending' ORDER BY p.payment_date ASC,p.id ASC LIMIT 100"
   ).all();
-  return Response.json({success:true,data:results},{headers:{"Cache-Control":"no-store"}});
+  // Historical approval endpoint remains active, but must not leak other branches.
+  const scoped=[];
+  for(const p of results){
+    const scope=await getPaymentSettlementScope(env.DB,Number(p.customer_id),session);
+    if(scope.allowed)scoped.push(p);
+  }
+  return Response.json({success:true,data:scoped},{headers:{"Cache-Control":"no-store"}});
 }
 
 export async function action({context,request}:ActionFunctionArgs) {
@@ -32,9 +39,14 @@ export async function action({context,request}:ActionFunctionArgs) {
     const decision=input.decision==="approve"?"completed":input.decision==="reject"?"rejected":null;
     if(!decision)return Response.json({success:false,error:"Valid decision is required"},{status:400});
     const placeholders=ids.map(()=>"?").join(",");
-    const rows=await env.DB.prepare("SELECT id,invoice_id,entry_by,received_by,amount,discount_amount,payment_method,payment_status FROM payments WHERE id IN ("+placeholders+")").bind(...ids).all<{id:number;invoice_id:number;entry_by:number|null;received_by:number|null;amount:number;discount_amount:number;payment_method:string;payment_status:string}>();
+    const rows=await env.DB.prepare("SELECT id,invoice_id,customer_id,entry_by,received_by,amount,discount_amount,payment_method,payment_status FROM payments WHERE id IN ("+placeholders+")").bind(...ids).all<{id:number;invoice_id:number;customer_id:number;entry_by:number|null;received_by:number|null;amount:number;discount_amount:number;payment_method:string;payment_status:string}>();
     if(rows.results.length!==ids.length||rows.results.some(p=>p.payment_status!=="pending"))
       return Response.json({success:false,error:"One or more selected payments are no longer pending. Refresh and select again."},{status:409});
+    // Fail the entire batch before any write if even one payment is outside scope.
+    for(const p of rows.results){
+      if(!(await getPaymentSettlementScope(env.DB,p.customer_id,session)).allowed)
+        return Response.json({success:false,error:"Payment outside assigned Branch / POP"},{status:403});
+    }
     if(rows.results.some(p=>p.entry_by!==null&&Number(p.entry_by)===session.staffId))
       return Response.json({success:false,error:"You cannot approve or reject a payment you entered"},{status:403});
     try {
@@ -67,9 +79,11 @@ export async function action({context,request}:ActionFunctionArgs) {
   const decision=input.decision==="approve"?"completed":input.decision==="reject"?"rejected":null;
   const reason=typeof input.reason==="string"?input.reason.trim().slice(0,500):"";
   if(!Number.isSafeInteger(paymentId)||paymentId<=0||!decision) return Response.json({success:false,error:"Valid payment_id and decision are required"},{status:400});
-  const payment=await env.DB.prepare("SELECT id,invoice_id,entry_by,received_by,payment_status,amount,discount_amount,payment_method FROM payments WHERE id=?")
-    .bind(paymentId).first<{id:number;invoice_id:number;entry_by:number|null;received_by:number|null;payment_status:string;amount:number;discount_amount:number;payment_method:string}>();
+  const payment=await env.DB.prepare("SELECT id,invoice_id,customer_id,entry_by,received_by,payment_status,amount,discount_amount,payment_method FROM payments WHERE id=?")
+    .bind(paymentId).first<{id:number;invoice_id:number;customer_id:number;entry_by:number|null;received_by:number|null;payment_status:string;amount:number;discount_amount:number;payment_method:string}>();
   if(!payment) return Response.json({success:false,error:"Payment not found"},{status:404});
+  if(!(await getPaymentSettlementScope(env.DB,payment.customer_id,session)).allowed)
+    return Response.json({success:false,error:"Payment outside assigned Branch / POP"},{status:403});
   if(payment.payment_status!=="pending") return Response.json({success:false,error:"Payment is no longer pending"},{status:409});
   if(payment.entry_by!==null && Number(payment.entry_by)===session.staffId) return Response.json({success:false,error:"You cannot approve or reject a payment you entered"},{status:403});
   try {
