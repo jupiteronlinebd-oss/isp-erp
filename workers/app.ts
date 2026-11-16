@@ -3,6 +3,7 @@ import { connect } from "cloudflare:sockets";
 import { runStorageGovernanceReadOnly } from "../app/lib/storage-governance.server";
 import { runHrmSecurityArchive } from "../app/lib/hrm-security-archive.server";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
+import { runScheduledAutoOff } from "../app/lib/scheduled-auto-off.server";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../app/lib/auth.server";
 import { handleHrmDeviceIngest } from "../app/lib/hrm-device-ingest.server";
 import { getClientSession } from "../app/lib/client-auth.server";
@@ -1326,7 +1327,10 @@ export default {
       }catch(error){console.error("HRM private security archive failed; existing D1 records remain intact",error);}
       // No automatic deletion of existing D1 records, logs, KYC documents or R2 objects.
       await runStorageGovernanceReadOnly(env.DB);
-      await runAutoSuspend(env.DB);
+      // After Automatic Activity is first configured, its PPPoE-only queue
+      // replaces the legacy customer-status auto suspension.
+      const autoOffConfigured=await env.DB.prepare("SELECT value FROM settings WHERE key='auto_off_enabled'").first<{value:string}>();
+      if(!autoOffConfigured) await runAutoSuspend(env.DB);
       try {
         await runMonthlyBtrcDisSchedule(env.DB, new Date(event.scheduledTime));
       } catch (error) {
@@ -1345,7 +1349,13 @@ export default {
       } catch (error) {
         console.error("Invoice notification dispatch failed", error);
       }
-    }
+
+      try {
+        const result=await runScheduledAutoOff(env.DB,new Date(event.scheduledTime),enqueueMikrotikAgentCommand);
+        if(result.queued||result.errors)console.info("Scheduled PPPoE OFF queue",result);
+      }catch(error){
+        console.error("Scheduled PPPoE OFF failed without changing billing",error);
+      }    }
   },
 } satisfies ExportedHandler<Env>;
 
