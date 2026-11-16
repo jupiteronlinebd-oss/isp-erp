@@ -86,12 +86,28 @@ assert ok.rowcount == 1, "Matching v2 ON ACK must sync"
 assert db.execute("SELECT sync_state,last_synced_state,last_attempt_router_id FROM customer_connection_control WHERE customer_id=1").fetchone() == ("synced","on",20)
 actions = [row[0] for row in db.execute("SELECT action FROM customer_connection_control_audit ORDER BY id")]
 assert actions == ["requested","requested","synced"], actions
-# Agent may SELECT invoices to cancel stale Auto OFF after payment.
-# It must never write invoices, payments, or customer lifecycle records.
+# The agent may SELECT invoices/payments for safe auto-off eligibility.
+# Only the existing, explicitly scoped PPPoE profile edit may update customers.
+# No invoice, payment, or lifecycle mutation is permitted from this agent.
 assert not re.search(
-    r"\b(?:UPDATE|INSERT\s+(?:OR\s+\w+\s+)?INTO|DELETE\s+FROM|REPLACE\s+INTO)\s+(?:invoices|payments|customers)\b",
-    agent,
-    flags=re.IGNORECASE,
-), "Router agent must never mutate billing or customer lifecycle data"
+    r"\b(?:UPDATE|INSERT\s+(?:OR\s+\w+\s+)?INTO|DELETE\s+FROM|REPLACE\s+INTO)\s+(?:invoices|payments)\b",
+    agent, flags=re.IGNORECASE,
+), "Router agent must never write invoices or payments"
+assert not re.search(
+    r"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|DELETE\s+FROM|REPLACE\s+INTO)\s+customers\b",
+    agent, flags=re.IGNORECASE,
+), "Router agent must never create or delete customer records"
+customer_updates = re.findall(
+    r"\bUPDATE\s+customers\s+SET\s+([a-z_]+)\s*=",
+    agent, flags=re.IGNORECASE,
+)
+assert customer_updates and all(field.lower() == "mikrotik_profile" for field in customer_updates), (
+    "Only the audited PPPoE profile column may be updated", customer_updates
+)
+# A Router Agent OFF must not require password decryption, and any ON
+# decision must be initialized before a password is decrypted for it.
+assert agent.index("const enabled = controlValid") < agent.index(
+    "if (customer.pppoe_secret_ciphertext && (enabled || forcePassword))"
+)
 
 print("PPPoE control bridge static and isolated SQL tests passed")
