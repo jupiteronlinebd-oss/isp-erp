@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Encrypt and archive COMPLETED daily CEF files from one BTRC receiver to R2.
+# Requires: aws CLI v2, age, zstd, sha256sum. No deletions anywhere.
+# Apply only on a separately provisioned Ubuntu local/Oracle log receiver.
+set -euo pipefail
+if [[ "${1:-}" != "--apply" ]]; then
+  echo "Dry-run only. To apply: supply BTRC_RECEIVER_ID, BTRC_R2_BUCKET, BTRC_R2_ENDPOINT, BTRC_AGE_RECIPIENT, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and --apply."
+  exit 0
+fi
+: "${BTRC_RECEIVER_ID:?Set unique receiver label: local-a or oracle-b}"
+: "${BTRC_R2_BUCKET:?Set a separate private Cloudflare R2 backup bucket}"
+: "${BTRC_R2_ENDPOINT:?Set HTTPS Cloudflare R2 S3 endpoint}"
+: "${BTRC_AGE_RECIPIENT:?Set your offline-stored age public encryption recipient}"
+: "${AWS_ACCESS_KEY_ID:?Use a bucket-scoped R2 token}"
+: "${AWS_SECRET_ACCESS_KEY:?Use a bucket-scoped R2 secret}"
+[[ "$BTRC_RECEIVER_ID" =~ ^[a-z0-9_-]{2,48}$ ]] || { echo "Bad receiver ID" >&2; exit 1; }
+[[ "$BTRC_R2_ENDPOINT" =~ ^https://[a-zA-Z0-9.-]+\.r2\.cloudflarestorage\.com/?$ ]] || { echo "Invalid R2 endpoint" >&2; exit 1; }
+[[ "$BTRC_AGE_RECIPIENT" =~ ^age1[a-z0-9]{50,}$ ]] || { echo "Invalid age recipient" >&2; exit 1; }
+for cmd in aws age zstd sha256sum find; do command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 1; }; done
+ROOT="${BTRC_LOG_ROOT:-/var/log/jupiterbd-btrc}"
+SPOOL="${BTRC_ARCHIVE_SPOOL:-/var/lib/jupiterbd-btrc-r2-spool}"
+[[ -d "$ROOT" && ! -L "$ROOT" ]] || { echo "Missing or unsafe log directory" >&2; exit 1; }
+mkdir -p -m 0700 "$SPOOL"; chmod 0700 "$SPOOL"
+TODAY="$(TZ=Asia/Dhaka date +%Y/%m/%d)"
+ok=0; failed=0
+while IFS= read -r -d '' source; do
+  rel="${source#"$ROOT"/}"
+  day="${rel%/jupiter-r5.cef.log}"
+  [[ "$rel" != "$source" && "$day" =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}$ && "$day" < "$TODAY" && ! -L "$source" ]] || continue
+  mkdir -p -m 0700 "$SPOOL/$day"
+  encrypted="$SPOOL/$day/jupiter-r5.cef.log.zst.age"
+  if [[ ! -e "$encrypted" ]]; then
+    tmp="$(mktemp "$SPOOL/$day/.encrypted.XXXXXXXX")"
+    if ! (set -o pipefail; zstd -q -T1 -6 -c "$source" | age -r "$BTRC_AGE_RECIPIENT" > "$tmp"); then
+      rm -f "$tmp"; echo "Archive failed: $source" >&2; failed=$((failed+1)); continue
+    fi
+    chmod 0600 "$tmp"; mv -n "$tmp" "$encrypted"; rm -f "$tmp"
+  fi
+  sha="$(sha256sum "$encrypted" | cut -d ' ' -f1)"
+  key="btrc-ha/$BTRC_RECEIVER_ID/$day/jupiter-r5.cef.log.zst.age"
+  existing="$(aws --endpoint-url "$BTRC_R2_ENDPOINT" s3api head-object --bucket "$BTRC_R2_BUCKET" --key "$key" --query Metadata.sha256 --output text 2>/dev/null || true)"
+  if [[ -n "$existing" && "$existing" != "None" && "$existing" != "$sha" ]]; then
+    echo "R2 immutable archive mismatch: $key" >&2; failed=$((failed+1)); continue
+  fi
+  if [[ "$existing" != "$sha" ]]; then
+    if ! aws --endpoint-url "$BTRC_R2_ENDPOINT" s3api put-object --bucket "$BTRC_R2_BUCKET" --key "$key" --body "$encrypted" --metadata "sha256=$sha" --no-cli-pager >/dev/null; then
+      echo "R2 upload failed: $key; spool kept" >&2; failed=$((failed+1)); continue
+    fi
+  fi
+  verified="$(aws --endpoint-url "$BTRC_R2_ENDPOINT" s3api head-object --bucket "$BTRC_R2_BUCKET" --key "$key" --query Metadata.sha256 --output text 2>/dev/null || true)"
+  if [[ "$sha" != "$verified" ]]; then
+    echo "R2 verification failed: $key" >&2; failed=$((failed+1)); continue
+  fi
+  printf '%s  %s\n' "$sha" "$key" > "$encrypted.verified"
+  echo "VERIFIED: $key"; ok=$((ok+1))
+done < <(find "$ROOT" -type f -name jupiter-r5.cef.log -print0)
+echo "R2 archive: verified=$ok failed=$failed (zero deletions)"
+((failed == 0))
