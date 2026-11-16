@@ -694,7 +694,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                     <td>{customer.mikrotik_profile || "—"}</td>
                     <td>{customer.device_serial || "—"}</td>
                     <td>{customer.expire_date || "—"}</td>
-                    <td>{money(customer.monthly_bill)}</td>
+                    <td>{money(["personal","free"].includes(String(customer.status||"").toLowerCase()) ? 0 : customer.monthly_bill)}</td>
                     <td>{money(customer.received)}</td>
                     <td title="VAT is not tracked in the customer ledger">—</td>
                     <td><span className={"customer-status "+(Number(customer.due)>0?"":"active")}>{money(customer.due)}</span></td>
@@ -726,7 +726,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
               <div className="customer-mobile-grid">
                 <div><small>{t("Mobile")}</small><strong>{customer.mobile_number || customer.phone || "—"}</strong></div>
                 <div><small>{t("Package")}</small><strong>{customer.package_name || "No package"}</strong></div>
-                <div><small>{t("Monthly Bill")}</small><strong>{money(customer.monthly_bill)}</strong></div>
+                <div><small>{t("Monthly Bill")}</small><strong>{money(["personal","free"].includes(String(customer.status||"").toLowerCase()) ? 0 : customer.monthly_bill)}</strong></div>
                 <div><small>{t("Balance Due")}</small><strong>{money(customer.balance)}</strong></div>
                 <div><small>{t("Billing Status")}</small><strong>{customer.billing_status || "pending"}</strong></div>
                 <div><small>{t("Zone / Sub Zone / Box")}</small><strong>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || "Not assigned"}</strong></div>
