@@ -10,7 +10,7 @@ LOG_ROOT="/var/log/jupiterbd-btrc"
 usage() {
   echo "Dry-run: sudo BTRC_WG_BIND_IP=10.99.99.1 BTRC_PORT=6514 bash tools/btrc-ha/install-receiver.sh --apply"
   echo "BTRC_WG_BIND_IP must be the already configured local WireGuard IP (primary or secondary)."
-  echo "Install separately on two different servers in Bangladesh; this script never configures a VPN."
+  echo "Install independently on a local Bangladesh host and an authorized Oracle VM; this script does not configure a VPN."
 }
 if [[ "${1:-}" != "--apply" ]]; then
   usage
