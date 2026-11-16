@@ -262,9 +262,15 @@ export default function DashboardPage() {
   // Preserve the four original summary cards and add truthful PPPoE presence.
   // Online/Offline require verified fresh customer observations; stale is NOT offline.
   const primaryCards = [cards[0], cards[1], cards[5],
-    ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "purple", "৳", "/billing/list?payment_status=due"],
+    ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "amber", "৳", "/billing/list?payment_status=due"],
     ...(showCustomers ? [cards[2],cards[3],cards[4]] : [])
   ];
+  // Status colors follow semantic labels, never card positions or role filters.
+  const cardTones: Record<string,string> = {
+    "Total Client":"blue","Running Clients":"green","Inactive Clients":"red",
+    "Overdue Clients":"amber","Online Clients":"green","Offline Clients":"red",
+    "Unknown / Stale Clients":"slate"
+  };
   const financePreview = visibleFinanceCards.slice(0, 8);
   // Router inventory and HTTPS telemetry are different registration systems.
   // Show HTTPS identity counts explicitly without implying inventory synchronization.
@@ -285,7 +291,7 @@ export default function DashboardPage() {
   const telemetryRouters=(liveTelemetry?.routers||[]).filter((router:any)=>Number(router.is_active)===1);
   const routerFresh=(router:any)=>{if(!router.last_seen_at)return false;const raw=String(router.last_seen_at);const stamp=Date.parse(raw.includes("T")?(raw.endsWith("Z")?raw:raw+"Z"):raw.replace(" ","T")+"Z");return Number.isFinite(stamp)&&Date.now()-stamp<=180000;};
   const liveOnlineRouters=telemetryRouters.filter(routerFresh).length;
-  const liveOfflineRouters=telemetryRouters.length-liveOnlineRouters;
+  const liveStaleRouters=telemetryRouters.length-liveOnlineRouters;
   const trafficSamples=(liveTelemetry?.trafficSamples||[]).slice(0,30).reverse();
   const latestTraffic=trafficSamples.length?trafficSamples[trafficSamples.length-1]:null;
   const pingTargets=[["google","Google"],["facebook","Facebook"],["youtube","YouTube"],["whatsapp","WhatsApp"],["imo","IMO"],["cloudflare","Cloudflare"]] as const;
@@ -302,7 +308,7 @@ export default function DashboardPage() {
   const hasTelemetryRouters=telemetryRouters.length>0;
   const dashboardRouterCount=hasTelemetryRouters?telemetryRouters.length:Number(network.routers||0);
   const dashboardRouterOnline=hasTelemetryRouters?liveOnlineRouters:Number(network.onlineRouters||0);
-  const dashboardRouterOffline=hasTelemetryRouters?liveOfflineRouters:Number(network.offlineRouters||0);
+  const dashboardRouterStale=hasTelemetryRouters?liveStaleRouters:null;
   const stalePingCount=latestPings.filter(({sample})=>!sample||pingIsStale(sample)).length;
   const pingLatencyLabel=(value:any)=>value==null?"—":Number(value)===0?"<1 ms":Number(value)<1?Number(value).toFixed(2)+" ms":Number(value).toFixed(1)+" ms";
 
@@ -333,7 +339,7 @@ export default function DashboardPage() {
       .jbd-panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}.jbd-demo-pill{font-size:10px;font-weight:900;letter-spacing:.3px;color:#8a4b00;background:#fff3d7;border:1px solid #f4d69a;border-radius:20px;padding:4px 8px;white-space:nowrap}.jbd-panel h2{font-size:17px;font-weight:900;margin:0;color:#102d54}.jbd-pill{font-size:11px;font-weight:800;color:#164f91;background:#eaf3ff;border:1px solid #d5e6fa;border-radius:20px;padding:5px 10px}
       .jbd-network-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
       .jbd-network-item{border:1px solid #dce5ef;border-radius:12px;padding:12px;background:linear-gradient(145deg,#fff,#f3f8fe);min-width:0}
-      .jbd-network-item{display:block;text-decoration:none;color:inherit}.jbd-network-title{font-size:12px;font-weight:800;color:#4b6078}.jbd-network-count{font-size:24px;font-weight:950;margin:4px 0;color:#0c2d55}.jbd-network-meta{font-size:11px;color:#16864d;font-weight:700}.jbd-network-meta.offline{color:#d63c45}
+      .jbd-network-item{display:block;text-decoration:none;color:inherit}.jbd-network-title{font-size:12px;font-weight:800;color:#4b6078}.jbd-network-count{font-size:24px;font-weight:950;margin:4px 0;color:#0c2d55}.jbd-network-meta{font-size:11px;color:#16864d;font-weight:700}.jbd-network-meta.offline{color:#d63c45}.jbd-network-meta.stale{color:#64748b}
       .jbd-bars{height:150px;display:flex;align-items:end;gap:12px;padding:8px 4px 0;border-bottom:1px solid #cbd8e7}.jbd-bar-col{flex:1;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:end;gap:5px;min-width:0}.jbd-bar{width:min(58px,75%);border-radius:8px 8px 0 0;background:linear-gradient(180deg,#42b4fa,#0877d5);min-height:2px}.jbd-bar-value{font-size:12px;font-weight:800}.jbd-bar-label{font-size:11px;color:#5f7289}
       .jbd-finance-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
       .jbd-finance{display:flex;align-items:center;gap:11px;min-height:82px;min-width:0;padding:12px;border:1px solid #d9e3ed;border-radius:13px;background:linear-gradient(145deg,#fff,#f6faff);text-decoration:none;color:inherit}
@@ -370,6 +376,18 @@ export default function DashboardPage() {
       .jbd-kpi:nth-child(2) .jbd-kpi-icon{background:linear-gradient(145deg,#37c98b,#087f56)}
       .jbd-kpi:nth-child(3) .jbd-kpi-icon{background:linear-gradient(145deg,#ff7373,#d63a4c)}
       .jbd-kpi:nth-child(4) .jbd-kpi-icon{background:linear-gradient(145deg,#a15aee,#6722af)}
+      /* Status icons are semantic: white card, accessible text, colored accent.
+         This overrides legacy nth-child styling on all screen sizes. */
+      .jbd-kpi[data-tone]{background:#fff!important;color:#162b43!important;border:1px solid #dce5ef!important;border-left:4px solid var(--tone-color)!important}
+      .jbd-kpi[data-tone="blue"]{--tone-color:#1479cb;--tone-text:#124f87}
+      .jbd-kpi[data-tone="green"]{--tone-color:#14865d;--tone-text:#0c6847}
+      .jbd-kpi[data-tone="red"]{--tone-color:#d3404f;--tone-text:#aa2233}
+      .jbd-kpi[data-tone="amber"]{--tone-color:#ca861b;--tone-text:#8c5b0c}
+      .jbd-kpi[data-tone="slate"]{--tone-color:#64748b;--tone-text:#475569}
+      .jbd-kpi[data-tone] .jbd-kpi-icon{background:var(--tone-color)!important;color:#fff!important}
+      .jbd-kpi[data-tone] .jbd-kpi-label{color:#283b52!important}
+      .jbd-kpi[data-tone] .jbd-kpi-value{color:var(--tone-text)!important}
+      .jbd-kpi[data-tone] .jbd-kpi-note{color:#65758a!important}
       .jbd-panel{background:#fff}\n      .jbd-hero:has(.jbd-panel){min-height:0}\n      .jbd-hero:has(.jbd-panel) .jbd-hero-brand{width:100%;display:block}\n      .jbd-hero:has(.jbd-panel) .jbd-panel{margin:0!important;position:relative;z-index:1}
       @media(max-width:560px){.jbd-hero{min-height:90px}.jbd-kpi-label{font-size:12px}.jbd-kpi-value{font-size:21px}.jbd-kpi-note{font-size:10px}}
       /* Reference-inspired palette and spacing; preserve existing ERP shell/navigation. */
@@ -385,7 +403,7 @@ export default function DashboardPage() {
       <MyMobileAttendance compact staffKey={String(attendanceStaffId||"staff")} onRecorded={()=>window.dispatchEvent(new Event("jbd-attendance-updated"))}/>
     </div>:null}
     <section className="jbd-kpis">
-      {primaryCards.map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" key={String(label)}>
+      {primaryCards.map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" data-tone={cardTones[String(label)]||"blue"} key={String(label)}>
         <span className="jbd-kpi-icon">{icon}</span><span><span className="jbd-kpi-label">{tr(String(label))}</span><span className="jbd-kpi-value">{typeof value==="number"?value.toLocaleString("en-BD"):value}</span><span className="jbd-kpi-note">{tr(String(note))}</span></span>
       </Link>)}
     </section>
@@ -418,7 +436,7 @@ export default function DashboardPage() {
     <div className="jbd-row">
       {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>♧ {tr("Network Summary")}</h2><Link className="jbd-pill" to="/network">{tr("View details")} →</Link></div>
         <div className="jbd-network-grid" style={{gridTemplateColumns:"repeat(3,minmax(0,1fr))"}}>
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">MikroTik Routers</div><div className="jbd-network-count">{dashboardRouterCount}</div><div className="jbd-network-meta">● {dashboardRouterOnline} {tr("Online")}</div><div className="jbd-network-meta offline">● {dashboardRouterOffline} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>{hasTelemetryRouters?"HTTPS telemetry registered · Inventory: "+Number(network.routers||0):"Inventory records only"} · View details →</div></Link>
+          <Link to="/modules/mikrotik" className="jbd-network-item"><div className="jbd-network-title">MikroTik Routers</div><div className="jbd-network-count">{dashboardRouterCount}</div><div className="jbd-network-meta">● HTTPS Live: {hasTelemetryRouters?dashboardRouterOnline:"—"}</div><div className="jbd-network-meta stale">● HTTPS Stale: {dashboardRouterStale===null?"—":dashboardRouterStale}</div><div className="jbd-network-meta" style={{marginTop:6,color:"#64748b"}}>PPPoE Agent status is separate · View details →</div></Link>
           <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">OLT</div><div className="jbd-network-count">{Number(network.olts||0)}</div><div className="jbd-network-meta">● {Number(network.onlineOlts||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineOlts||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>OLT list & details →</div></Link>
           <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">Switch</div><div className="jbd-network-count">{Number(network.switches||0)}</div><div className="jbd-network-meta">● {Number(network.onlineSwitches||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineSwitches||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>Switch list & details →</div></Link>
         </div>

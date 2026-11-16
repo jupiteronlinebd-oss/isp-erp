@@ -54,6 +54,14 @@ for (const page of [dashboard, directory]) {
   }
 }
 assert.match(dashboard, /presence:readCustomers\?presence:/, "dashboard must not leak unauthorized customer totals");
+// Semantic colors must never depend on position, especially after permissions
+// change the visible card grid. Stale telemetry must not be called offline.
+for (const [label,tone] of [["Online Clients","green"],["Offline Clients","red"],["Unknown / Stale Clients","slate"],["Inactive Clients","red"],["Overdue Clients","amber"]]) {
+  assert.ok(dashboard.includes('"' + label + '":"' + tone + '"'), "incorrect card tone for " + label);
+}
+assert.ok(dashboard.includes('data-tone={cardTones[String(label)]||"blue"}'));
+assert.ok(dashboard.includes("HTTPS Stale") && !dashboard.includes('dashboardRouterOffline'), "stale HTTPS does not prove RouterOS offline");
+assert.ok(dashboard.includes("PPPoE Agent status is separate"));
 assert.match(dashboard, /showCustomers \? \[cards\[2\],cards\[3\],cards\[4\]\] : \[\]/);
 assert.match(directory, /stats\.presence\.available\?stats\.presence\.online/);
 assert.match(directory, /stats\.presence\.available\?stats\.presence\.offline/);
