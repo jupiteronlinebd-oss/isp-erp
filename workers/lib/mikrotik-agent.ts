@@ -170,8 +170,12 @@ export async function handleMikrotikAgentDiscovery(request:Request,env:any):Prom
    return Response.json({success:false,error:"JSON required"},{status:415});
  const identity=await authenticateMikrotikAgentRequest(request,env);
  if(!identity)return Response.json({success:false,error:"Invalid or inactive Router Agent token"},{status:401});
+ if(Number(request.headers.get("Content-Length")||0)>64000)
+   return Response.json({success:false,error:"Discovery batch too large"},{status:413});
+ const raw=await request.text();
+ if(raw.length>64000)return Response.json({success:false,error:"Discovery batch too large"},{status:413});
  let body:unknown;
- try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON"},{status:400});}
+ try{body=JSON.parse(raw);}catch{return Response.json({success:false,error:"Invalid JSON"},{status:400});}
  if(!body||typeof body!=="object"||Array.isArray(body)||!Array.isArray((body as any).records)||(body as any).records.length>128)
    return Response.json({success:false,error:"Expected <=128 candidate records"},{status:400});
  const result=await recordNetworkDiscovery(env.DB,identity.routerId,(body as any).records);
