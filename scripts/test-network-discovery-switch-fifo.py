@@ -33,4 +33,16 @@ assert db.execute("SELECT if_name,status FROM switch_snmp_ports_latest").fetchon
 assert db.execute("SELECT * FROM network_devices ORDER BY id").fetchall()==before_devices
 db.execute("DELETE FROM switch_snmp_traffic_samples WHERE if_index=1 AND source_timestamp=?",(latest,))
 assert db.execute("SELECT sample_count FROM switch_snmp_fifo_state WHERE id=1").fetchone()[0]==99
+# Guard is permitted to prune only the isolated switch traffic ring,
+# and uses actual Cloudflare D1 file_size instead of an invented DB estimate.
+guard=(root/"scripts"/"d1-switch-fifo-size-guard.mjs").read_text("utf8")
+assert "file_size" in guard and "400_000_000" in guard
+assert "DELETE FROM switch_snmp_traffic_samples" in guard
+for table in ("customers","invoices","payments","network_devices","erp_mikrotik_routers","switch_snmp_ports_latest"):
+    assert ("DELETE FROM "+table) not in guard, table
+collector=(root/"scripts"/"switch-snmp-readonly-collector.mjs").read_text("utf8")
+assert "readBigUInt64BE()" in collector and "snmp.Version2c" in collector
+assert ".set(" not in collector.lower() and ".setnext(" not in collector.lower()
+worker=(root/"workers"/"app.ts").read_text("utf8")
+assert "source_timestamp<datetime('now','-7 days')" not in worker
 print("PASS: 0126/0127/0128 are additive; FIFO removes oldest only; latest status, routers and OLT remain")
