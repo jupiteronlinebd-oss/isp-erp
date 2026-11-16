@@ -74,6 +74,36 @@ Create a **dedicated private** R2 BTRC bucket after the residency check, not the
 - The uploader compresses completed-day files with **zstd**, encrypts **locally** using age, uploads under distinct per-receiver prefixes, compares SHA-256 stored in R2 object metadata and retains the original log and encrypted local spool. If R2 is down, files remain on disk for the next retry; nothing is automatically deleted.
 - SHA-256 object metadata readback is an *upload consistency check*, not a full remote restore test. At least weekly, restore a randomly selected encrypted R2 object to an isolated host, hash-check, decrypt and compare event counts/hashes to the original, recording the evidence. **Never delete the only good copy on automated disk-full handling.**
 
+### Isolated disaster recovery restore verification
+
+After the dedicated R2 bucket, receiver uploads and bucket locks are approved,
+run a real restore test on a **separate recovery workstation** with controlled
+access to the private `age` decryption identity; never copy the private key
+into GitHub, the ERP Worker, or the production receivers.
+
+```bash
+bash tools/btrc-ha/verify-r2-restore.sh  # safe dry-run
+# Fill the following environment variables privately on the recovery workstation:
+# BTRC_R2_BUCKET, BTRC_R2_ENDPOINT, BTRC_R2_KEY
+# AGE_IDENTITY_FILE, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+bash tools/btrc-ha/verify-r2-restore.sh --apply
+```
+
+This downloads one named R2 encrypted archive into isolated temporary storage,
+verifies the R2 SHA-256 of the encrypted bytes, decrypts and decompresses it
+**in memory/stream**, and compares the resulting original-file SHA-256 with
+the upload-time metadata. If any check fails, return nonzero and retain the
+original Local/Oracle copies. It does not place decrypted customer logs on
+the ERP machine, overwrite active directories, or remove archive objects.
+Perform a real restore drill at least weekly, and retain separate signed
+results; SHA-256 metadata comparison alone is not an independent proof of
+upload completeness.
+
+The uploader uses conditional `PutObject --if-none-match "*"`, so an existing
+object cannot be silently overwritten during retry or concurrent upload.
+Any HEAD failure other than confirmed 404 is treated as an error, not a
+permission to write. A per-receiver lock serializes concurrent backup runs.
+
 ### Automatic hourly R2 retry (on each independent receiver only)
 
 The timer is shipped **disabled and uninstalled**. On each new receiver, first review scripts and configure local credentials securely. Then install the standalone backup service/timer; this never affects GitHub Actions, Wrangler Cron, JOS-R5 or the ERP Worker.
