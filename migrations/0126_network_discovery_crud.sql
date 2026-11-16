@@ -50,3 +50,8 @@ CREATE TABLE IF NOT EXISTS network_device_activity_audit (
  created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_network_device_activity_audit ON network_device_activity_audit(device_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS network_discovery_receipts (
+ router_id INTEGER PRIMARY KEY REFERENCES erp_mikrotik_routers(id),
+ last_received_at TEXT NOT NULL DEFAULT (datetime('now')),
+ last_record_count INTEGER NOT NULL DEFAULT 0
+);
