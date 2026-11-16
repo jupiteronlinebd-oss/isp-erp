@@ -98,5 +98,10 @@ assert 'deviceRouter&&effectiveRouter&&Number(deviceRouter)!==Number(effectiveRo
 assert 'sameExistingSecret' in editor, "Editing mapping must not rotate the existing PPPoE password"
 assert 'network.mikrotik.manage' in editor, "Router assignment must require network permission"
 assert "loaded&&mapped&&unique" in control
-assert "invoices" not in agent, "No PPPoE control mutation of financial records"
+# Invoice/payment queries are permitted only for read-only auto-off eligibility.
+# Confirm the router agent never mutates any financial table.
+assert not re.search(
+    r"\b(?:UPDATE|INSERT\s+(?:OR\s+\w+\s+)?INTO|DELETE\s+FROM|REPLACE\s+INTO)\s+(?:invoices|payments)\b",
+    agent, flags=re.IGNORECASE,
+), "Router Agent must never mutate financial records"
 print("PASS: JOS-R5 direct router mapping, legacy 1.18 ACK, stale-request protection, safe retry")
