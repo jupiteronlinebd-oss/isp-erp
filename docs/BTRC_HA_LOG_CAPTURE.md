@@ -1,0 +1,92 @@
+# JupiterBD BTRC / NOC: Local + Oracle + Cloudflare R2, loss-resistant plan
+
+**Status: implementation starter staged in GitHub. No host, router, PPPoE, ERP, or Cloudflare configuration has been changed.**
+
+This is a *separate BTRC logging subsystem*, not a migration of JupiterBD ERP away from Cloudflare. Existing JOS-R5 Router Agent, telemetry, payments, NMS, Proxmox VM and production D1/R2 data remain unchanged.
+
+## Architecture
+
+```text
+                  JOS-R5 (RouterOS v7)
+                     |          |
+          dual CEF/TCP over trusted WG paths
+                     |          |
+           Local Bangladesh    Oracle Cloud Ubuntu
+           Receiver A          Receiver B (hot secondary)
+           raw durable disk    raw durable disk
+                     |          |
+                completed daily receipts (Asia/Dhaka)
+                     |          |
+              zstd -> age encryption
+                     |          |
+           /btrc-ha/local-a/    /btrc-ha/oracle-b/
+                  dedicated PRIVATE Cloudflare R2 bucket
+                    verified object metadata SHA-256
+```
+
+**Not Oracle-only failover:** JOS-R5 sends records to BOTH independent receivers **at the same time**. If the office receiver fails, Oracle continues receiving directly. If the Oracle VM goes down, local collection continues. Each receiver archives its own completed-day files with a distinct R2 prefix; an R2 outage does not prevent either receiver from collecting. A scheduled uploader retries locally retained spool artifacts. Never make one receiver depend on the other for forwarding.
+
+**Cannot promise zero log loss:** RouterOS remote TCP/TLS logging has a *shared volatile queue of up to ~1,000 events* when receivers are unreachable; reboot, buffer overflow, firewall/NAT log bursts or an upstream failure can still drop records. Implement monitoring, heartbeat/sequence gap detection and drill tests; record the measured recovery point objective. For strict zero-RPO compliance, obtain a durable *origin-side* spool/flow collector and redundant network path, not just a third cloud bucket.
+
+## What belongs in each location
+
+| Site | Role | Ingest | Retention |
+| --- | --- | --- | --- |
+| **Office local server (A)** | primary archive/search | Live from JOS-R5 LAN/WG | per current applicable BTRC/legal policy |
+| **Oracle Cloud Ubuntu (B)** | independent hot backup | Live directly from JOS-R5 through WireGuard | same approved policy; capacity/Always Free eligibility must be monitored |
+| **Cloudflare R2** | third, asynchronous disaster-recovery copy | encrypted *completed daily archives* from A AND B via S3 API | bucket lock and retention separately configured after legal review |
+
+Cloudflare's presence in Dhaka does **not** mean R2 objects stay in Bangladesh. APAC location is not a Bangladesh residency guarantee. **A foreign backup copy is still a transfer/storage of protected data**, not exempt merely because called a backup. Confirm current BTRC licence, privacy and data-residency requirements before sending actual customer logs to Oracle or R2. A qualified authorization decision can enable cross-border copies; if it does not, replace them with independently hosted BD offsite receivers.
+
+## Host setup (separate dedicated machines only)
+
+1. Provision Receiver A and Receiver B with independent power, storage and uplink. Receiver B can be an Oracle Ubuntu 24.04 VM in an allowed region. For Oracle Always Free, the 200 GB combined boot+block quota is not a guaranteed 200 GB dedicated log volume; alert at 80% disk and 7 days of projected free space.
+2. Configure WireGuard to reach JOS-R5 from both receivers. Choose **different** private VPN addresses and only route traffic needed for Log TCP 6514. Oracle may require WireGuard UDP ingress from JOS-R5; Cloudflare Tunnel does **not** carry raw RouterOS syslog into R2 and does not replace this path.
+3. Restrict receiver firewall to JOS-R5's verified WireGuard source IP. Do not publish port 6514 on the public internet. NOC web dashboards, if later added, should be protected by Cloudflare Access; the log receiver TCP service stays private.
+4. Install receiver from the downloaded/reviewed GitHub directory on **each** fresh dedicated Ubuntu host:
+   ```bash
+   bash tools/btrc-ha/install-receiver.sh                     # dry-run, zero modifications
+   sudo BTRC_WG_BIND_IP=<LOCAL_RECEIVER_WG_IP> BTRC_PORT=6514 \
+     bash tools/btrc-ha/install-receiver.sh --apply
+   python3 tools/btrc-ha/check-receiver.py --root /var/log/jupiterbd-btrc
+   ```
+   Confirm `sudo rsyslogd -N1` passes, `systemctl is-active rsyslog` is active and a test CEF line is written for **both** receivers. Run `check-receiver.py` once a minute from each independent host's monitoring agent. A nonzero exit indicates disk/freshness concern and should trigger real NOC notification.
+5. **Only after both receivers pass their independent tests**, review RouterOS v7.24.5 syntax and the existing `/system logging` entries. Add two distinct *remote* actions using `remote-protocol=tcp`, `remote-log-format=cef` and separate WireGuard destinations. Add selected PPP/account/security log-topic rules twice (one action per receiver). Preserve all existing logging actions. Do **not** apply firewall NAT log rules without a performance/CGNAT mapping test: `connection-state=new` alone does not produce complete NAT/IPDR original/translated port correlation and may overwhelm a CCR2116 under heavy traffic.
+6. Configure NTP/time synchronization on the router and both Ubuntu receivers. Store trustworthy event time and *receiver arrival timestamp*, including timezone metadata; daily file names are receiver **receipt** day.
+
+## Cloudflare R2 encrypted daily backup (not live syslog sink)
+
+Create a **dedicated private** R2 BTRC bucket after the residency check, not the existing `jupiterbd-erp-backups` bucket. Enable an appropriately reviewed **R2 Bucket Lock** for BTRC retention and prevent arbitrary overwrite/delete. R2 charges beyond its included usage (typically 10 GB-month Standard).
+
+- Install **age**, **zstd**, **AWS CLI v2** on **each receiver**, separately. Generate and store the **age private decryption key offline** under dual control; configure only its public `age1...` recipient on each log host. If the private key is lost, encrypted backups cannot be restored.
+- Generate R2 API credentials scoped exclusively to the dedicated BTRC bucket; store in OS service manager/credential store, not in code or GitHub.
+- Trigger backup after local midnight (e.g. 00:30 BD), independently on A/B, and retry at least hourly if previous upload fails:
+  ```bash
+  bash tools/btrc-ha/backup-to-r2.sh                 # dry-run
+  # On A: BTRC_RECEIVER_ID=local-a; on B: BTRC_RECEIVER_ID=oracle-b
+  BTRC_RECEIVER_ID=local-a BTRC_R2_BUCKET=<PRIVATE_BTRC_BUCKET> \
+    BTRC_R2_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com \
+    BTRC_AGE_RECIPIENT=age1... \
+    AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
+    bash tools/btrc-ha/backup-to-r2.sh --apply
+  ```
+- The uploader compresses completed-day files with **zstd**, encrypts **locally** using age, uploads under distinct per-receiver prefixes, compares SHA-256 stored in R2 object metadata and retains the original log and encrypted local spool. If R2 is down, files remain on disk for the next retry; nothing is automatically deleted.
+- SHA-256 object metadata readback is an *upload consistency check*, not a full remote restore test. At least weekly, restore a randomly selected encrypted R2 object to an isolated host, hash-check, decrypt and compare event counts/hashes to the original, recording the evidence. **Never delete the only good copy on automated disk-full handling.**
+
+## Required failover and integrity acceptance tests
+
+1. Send a synthetic router syslog event with a unique test ID (after verifying the two action rules). Confirm it appears independently in Local A and Oracle B.
+2. Stop Receiver A **only in an approved maintenance window**; confirm B still records new numbered synthetic events, health alerts fire for A, and A's return does not alter B's history.
+3. Stop Receiver B and verify A. Restore B without touching customer traffic.
+4. Block outbound R2 temporarily, confirm local original + compressed encrypted spool persists, reconnect and verify automatic retry; check Object Lock (wrong overwrite must fail).
+5. Confirm both receivers have NTP, disk alerts at 80%, archive verification and restore, alert delivery even when one site is down.
+6. Compare sample event IDs/time windows for gaps, duplicates and drift; do not claim 100% coverage from a healthy heartbeat alone.
+7. Capture CGNAT translation tuples (private IP+port, public IP+port, protocol, UTC start/end) only with a **tested** correct exporter. PPPoE session counters and ordinary firewall 'new' messages are not sufficient BTRC-grade NAT/IPDR evidence.
+8. Perform 2,000-subscriber load tests to size IOPS, bandwidth, R2 cost, event throughput and retention volume, before any live high-volume NAT log rule.
+
+## Explicitly out of scope for this kit
+
+- No modifications to the running JOS-R5 firewall, NAT, PPPoE profiles, ON/OFF scripts, cron scheduler, VPN, secrets or live router log actions.
+- No existing ERP schema migrations, public logging endpoints, new inbound services in Cloudflare Workers, payment/webhook, R2 backup-bucket or Proxmox VM changes.
+- No automatic 30-day cleanup, FIFO deletes, silent data purge, production log forwarding or real R2 uploads until separate receivers, storage and legal approval are in place.
+- Files are a **starter implementation**, not a deployed, BTRC-certified complete HA service. The two independent receivers, source logging rules, immutable archive policy and monitoring alert delivery must be verified on real infrastructure.
