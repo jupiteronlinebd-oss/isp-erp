@@ -1355,7 +1355,8 @@ export default {
         if(result.queued||result.errors)console.info("Scheduled PPPoE OFF queue",result);
       }catch(error){
         console.error("Scheduled PPPoE OFF failed without changing billing",error);
-      }    }
+      }
+    }
   },
 } satisfies ExportedHandler<Env>;
 
