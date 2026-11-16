@@ -75,6 +75,8 @@ async function approveOrReject(
   throw new SettlementError("Verified gateway evidence required for automatic settlement",409);
  if(!autoVerified&&!actor)throw new SettlementError("Staff approval required for manual settlement",403);
  const mode=existing?.settlement_mode==="auto"?"auto":"manual";
+ if(autoVerified&&mode!=="auto")
+   throw new SettlementError("Gateway is configured for manual approval",409);
  if(decision==="approve"){
   const account=await db.prepare("SELECT id FROM finance_accounts WHERE account_name=? COLLATE NOCASE AND status='active' LIMIT 1")
    .bind(p.payment_method).first<{id:number}>();
@@ -95,7 +97,7 @@ async function approveOrReject(
     "WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>0 THEN 'partial' ELSE 'unpaid' END,"+
     "paid_date=CASE WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount "+
     "THEN datetime('now') ELSE NULL END WHERE id=? AND EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by IS ?)"
-   ).bind(p.invoice_id,p.invoice_id,p.invoice_id,p.invoice_id,p.invoice_id,p.id,actor?.staffId??null),
+   ).bind(p.invoice_id,p.invoice_id,p.invoice_id,p.invoice_id,p.id,actor?.staffId??null),
    db.prepare(
     "INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) "+
     "SELECT ?,'in',?,'BDT','customer_payment','payment',?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by IS ?) "+
