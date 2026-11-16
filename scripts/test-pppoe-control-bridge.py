@@ -106,8 +106,9 @@ assert customer_updates and all(field.lower() == "mikrotik_profile" for field in
 )
 # A Router Agent OFF must not require password decryption, and any ON
 # decision must be initialized before a password is decrypted for it.
-assert agent.index("const enabled = controlValid") < agent.index(
+assert agent.index("const enabled = statusForcedOff ? false : controlValid") < agent.index(
     "if (customer.pppoe_secret_ciphertext && (enabled || forcePassword))"
 )
+assert "const statusForcedOff = " in agent or "const statusForcedOff =" in agent
 
 print("PPPoE control bridge static and isolated SQL tests passed")
