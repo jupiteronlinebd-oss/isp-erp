@@ -2,7 +2,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 const PAGE_SIZE = 25;
-const METHODS = new Set(["cash", "bank", "bkash", "nagad", "other"]);
+const METHODS = new Set(["cash", "bank", "bkash", "nagad", "rocket", "sslcommerz", "manual_send_money", "other"]);
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as AuthEnv;
