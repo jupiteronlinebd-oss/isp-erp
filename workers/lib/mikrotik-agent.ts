@@ -414,7 +414,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       ["on", "off"].includes(String(customer.control_desired_state || ""));
     const enabled = controlValid
       ? customer.control_desired_state === "on"
-      : storedEnabled && (!isExpired(customer.expire_date) || Number(customer.manual_override) === 1);
+      : storedEnabled; // Only the administrator's scheduled Auto OFF can queue expiry-driven disconnections.
     commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: forcePassword, control_version: controlValid ? controlVersion : null });
   }
   let accountingRows: { results?: any[] } = { results: [] };
