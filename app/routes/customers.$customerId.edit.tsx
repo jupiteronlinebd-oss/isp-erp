@@ -324,7 +324,7 @@ function Input({label,name,value,type="text",required=false,placeholder="",multi
   </label>;
 }
 function Section({title,children,columns=3}:any) {
-  return <section style={{gridColumn:"1/-1",border:"1px solid #e2e8f0",borderRadius:10,overflow:"hidden",marginBottom:4}}>
+  return <section id={String(title).toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/-$/,"")} style={{scrollMarginTop:120,gridColumn:"1/-1",border:"1px solid #e2e8f0",borderRadius:10,overflow:"hidden",marginBottom:4}}>
     <h2 style={{margin:0,padding:"11px 14px",background:"#21465e",color:"#fff",fontSize:14}}>{title}</h2>
     <div className="edit-grid" style={{padding:14,display:"grid",gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`,gap:12}}>{children}</div>
   </section>;
@@ -347,6 +347,9 @@ export default function EditCustomerPage() {
     <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>← Back to Profile</Link>
     <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/> {canInternet?<><CustomerConnectionControl customerId={Number(c.id)} observedStatus={c.connection_status}/><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/></>:null}
     <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>New Customer-এর মতো Personal, Contact, Network ও Service Information এখানে সম্পাদনা করা যাবে। Balance, payment history ও invoice amount এই ফর্মে পরিবর্তন করা যাবে না।</p>
+    <nav aria-label="Edit customer sections" style={{display:"flex",flexWrap:"wrap",gap:8,marginBottom:14}}>
+      {([{label:"Profile & KYC",href:"#personal-information"},{label:"Contact",href:"#contact-information"},{label:"Network & PPPoE",href:"#network-product-information"},{label:"Service & Billing",href:"#service-information"},{label:"Tickets & Audit",href:`/customers/${c.id}`}] as const).map(item=><a key={item.label} href={item.href} style={{padding:"9px 13px",borderRadius:999,background:"#f1f7fb",border:"1px solid #d5e3ee",color:"#21465e",fontSize:12,fontWeight:700,textDecoration:"none"}}>{item.label}</a>)}
+    </nav>
     <Form method="post" encType="multipart/form-data" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:14,display:"grid",gap:12}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
       <Section title="Personal Information">
