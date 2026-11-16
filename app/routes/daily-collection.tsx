@@ -91,6 +91,19 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const {results:zones}=await db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all();
  const initialCustomerId=Number(url.searchParams.get("customer_id"));
  const initialCustomer=Number.isSafeInteger(initialCustomerId)&&initialCustomerId>0?await db.prepare("SELECT c.id,c.client_code,c.username,c.name,c.phone,c.monthly_bill,p.name AS package_name FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL").bind(initialCustomerId).first<any>():null;
+  // Pay-linked customers must not be restricted by the general 500-invoice list.
+  if(initialCustomer){
+    const {results:customerInvoices}=await db.prepare(`
+      SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
+      COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status) IN ('completed','pending')),0) AS received,
+      c.monthly_bill,pkg.name AS package_name,i.billing_period
+      FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN packages pkg ON pkg.id=i.package_id
+      WHERE i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')
+      ORDER BY i.due_date ASC,i.id DESC
+    `).bind(initialCustomerId).all();
+    const loaded=new Set((invoices||[]).map((invoice:any)=>Number(invoice.id)));
+    for(const invoice of customerInvoices||[])if(!loaded.has(Number(invoice.id)))invoices.push(invoice);
+  }
   return {payments,invoices,staff,zones,summary,methodTotals,due,total,page:current,pages,limit,showAll,from,to,period,periodValue,method,status,receivedBy,approvedBy,entryBy,username,q,zone,canApprove,canCreate,canAssignReceiver,canBackdate,canDiscount,canEditRemarks,entryByName:session.name,staffId:session.staffId,initialCustomer};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
