@@ -1331,9 +1331,8 @@ export default {
       }catch(error){console.error("HRM private security archive failed; existing D1 records remain intact",error);}
       // No automatic deletion of existing D1 records, logs, KYC documents or R2 objects.
       await runStorageGovernanceReadOnly(env.DB);
-      try {
-        await env.DB.prepare("DELETE FROM switch_snmp_traffic_samples WHERE source_timestamp<datetime('now','-7 days')").run();
-      }catch(error){console.error("Switch seven-day SNMP traffic cleanup skipped",error);}
+      // Switch traffic retention is enforced by the isolated FIFO AFTER INSERT
+      // trigger; there is no time-based purge and no deletion of business data.
 
       // After Automatic Activity is first configured, its PPPoE-only queue
       // replaces the legacy customer-status auto suspension.
