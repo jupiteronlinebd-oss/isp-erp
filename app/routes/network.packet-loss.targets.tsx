@@ -1,7 +1,11 @@
-import {useState} from "react";
-type TargetDraft={name:string;address:string;enabled:boolean};
-export default function PacketLossTargetManagement(){
- const [name,setName]=useState("");const [address,setAddress]=useState("");const [enabled,setEnabled]=useState(true);const [drafts,setDrafts]=useState<TargetDraft[]>([]);const [error,setError]=useState("");
- const addDraft=()=>{const n=name.trim(),a=address.trim();if(!n||!a){setError("Site name and domain/IP are required.");return;}if(!/^[a-z0-9.-]+$/i.test(a)||a.includes("..")){setError("Enter a valid hostname or IPv4 address without protocol or path.");return;}if(drafts.some(d=>d.address.toLowerCase()===a.toLowerCase())){setError("This target is already in the draft list.");return;}setDrafts(v=>[...v,{name:n,address:a,enabled}]);setName("");setAddress("");setError("");};
- return <main style={{maxWidth:1050,margin:"auto",padding:24}}><p><a href="/network/packet-loss">← Packet Loss History</a></p><h1>Website / Ping Target Management</h1><p>Prepare website targets for MikroTik packet loss monitoring.</p><p role="status" style={{padding:12,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8}}>UI preparation only: targets added below are local drafts, not saved to the ERP or synced to MikroTik. Server-side target storage and automatic router synchronization are pending.</p><section style={{background:"#fff",padding:20,border:"1px solid #cbd5e1",borderRadius:12}}><h2>Add website target</h2><div style={{display:"flex",flexWrap:"wrap",gap:12,alignItems:"end"}}><label>Site name<br/><input value={name} onChange={e=>setName(e.target.value)} placeholder="Example Website" maxLength={80}/></label><label>Domain / IPv4<br/><input value={address} onChange={e=>setAddress(e.target.value)} placeholder="example.com" maxLength={100}/></label><label><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/> Enable when sync is available</label><button type="button" onClick={addDraft}>Add to draft list</button></div>{error&&<p role="alert" style={{color:"#b91c1c"}}>{error}</p>}</section><h2>Draft targets ({drafts.length})</h2>{drafts.length?<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse"}}><thead><tr><th>Site</th><th>Domain / IP</th><th>Desired state</th><th>Sync status</th><th>Action</th></tr></thead><tbody>{drafts.map((d,i)=><tr key={d.address}><td>{d.name}</td><td>{d.address}</td><td>{d.enabled?"Enabled":"Disabled"}</td><td>Not submitted</td><td><button onClick={()=>setDrafts(v=>v.filter((_,j)=>i!==j))}>Remove draft</button></td></tr>)}</tbody></table></div>:<p>No draft targets yet.</p>}<p style={{color:"#64748b"}}>Existing monitored targets and historical packet loss records are unchanged. This page does not modify router scripts, schedulers, billing, or D1.</p></main>;
+import { redirect } from "react-router";
+
+export function loader() {
+  // Custom target CRUD and agent synchronization live on the packet-loss history page.
+  // Redirect the old draft-only path there so no entered target appears to be saved locally.
+  return redirect("/network/packet-loss");
+}
+
+export default function PacketLossTargetManagementRedirect() {
+  return null;
 }
