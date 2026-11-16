@@ -54,6 +54,7 @@ settlements=(ROOT/"app/routes/payment-settlements.tsx").read_text("utf8")
 engine=(ROOT/"app/lib/payment-settlement.server.ts").read_text("utf8")
 api=(ROOT/"app/routes/api.payment-approvals.tsx").read_text("utf8")
 assert "isSameOrigin(request)" in settings and "isSameOrigin(request)" in settlements
+assert "payment-settlement.server" not in settings and "payment-settlement.constants" in settings
 assert 'hasPermission(session,"billing.collect")' in settlements
 assert "getPaymentSettlementScope" in engine and "getPaymentSettlementScope" in api
 assert "finance_ledger_entries" in engine and "UPDATE invoices SET status" in engine
