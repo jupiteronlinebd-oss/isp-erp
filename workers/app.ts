@@ -1123,6 +1123,8 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.devices.view" : "network.devices.manage";
   if (path === "/api/network-ingest/credentials") return "network.mikrotik.manage";
   if (path === "/api/mikrotik/ppp-profiles" || path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.view" : "network.manage";
+  if (path === "/billing/payment-settlements") return method === "GET" || method === "HEAD" ? "payments.settlement.view" : "billing.collect";
+  if (path === "/settings/payments") return method === "GET" || method === "HEAD" ? "payments.settlement.view" : "payments.settlement.settings";
   if (path === "/payments/approvals" || path === "/api/payments/approvals") return "payments.approve";
   if (path === "/payments/transfers") return "payments.view";
   if (path === "/finance-controls") return "dashboard.view";
