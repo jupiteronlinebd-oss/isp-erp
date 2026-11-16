@@ -105,8 +105,8 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/network/ip-management", label: "IP Management" },
       { to: "/modules/mikrotik", label: "MikroTik Server", children: [
         { to: "/modules/mikrotik", label: "Router Agent Create / Manage" },
-        { to: "/network#mikrotik-agent-setup", label: "Router Telemetry Setup" },
-        { to: "/network#mikrotik-operations", label: "Live Telemetry & Ping" },
+        { to: "/modules/mikrotik/telemetry/setup#mikrotik-agent-setup", label: "Router Telemetry Setup" },
+        { to: "/modules/mikrotik/telemetry/live#mikrotik-operations", label: "Live Telemetry & Ping" },
         { to: "/network/packet-loss", label: "Packet Loss History" }
       ] },
       { to: "/modules/olts", label: "OLT Management", children: [
@@ -296,7 +296,7 @@ export default function App() {
                       : item.label === "Settings"
                         ? location.pathname.startsWith("/modules/settings") || location.pathname.startsWith("/settings/automatic-activity") || location.pathname.startsWith("/settings/payments") || location.pathname.startsWith("/modules/configuration") || location.pathname.startsWith("/modules/vas") || location.pathname.startsWith("/modules/sms") || location.pathname.startsWith("/staff-permissions") || location.pathname.startsWith("/security-activity") || location.pathname.startsWith("/configuration/")
                         : item.label === "Network"
-                          ? location.pathname.startsWith("/network") || ["/modules/olts", "/modules/switches", "/modules/mikrotik", "/modules/network"].includes(location.pathname)
+                          ? location.pathname.startsWith("/network") || location.pathname.startsWith("/modules/mikrotik") || ["/modules/olts", "/modules/switches", "/modules/network"].includes(location.pathname)
                           : undefined}
                 >
                   <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>

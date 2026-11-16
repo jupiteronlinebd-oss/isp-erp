@@ -6,7 +6,7 @@ The examples send a router heartbeat only. They do not automatically discover OL
 
 ## Before you start
 
-1. Confirm the ERP production deployment includes **Network → Network Diagram → Cloudflare HTTPS Telemetry Setup** and the D1 migration.
+1. Confirm the ERP production deployment includes **Network → MikroTik Server → Router Telemetry Setup** and the D1 migration.
 2. Add a telemetry router name. This is a telemetry identity and does not require a public router address or RouterOS API credentials.
 3. Select the telemetry router and generate its token. Copy it immediately; it is displayed once.
 4. Synchronize the MikroTik clock using NTP. The Worker rejects timestamps more than five minutes from server time.
