@@ -382,13 +382,25 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       continue;
     }
     let password: string | null = null;
-    if (customer.pppoe_secret_ciphertext) {
+    // Disabling an existing RouterOS PPP secret does not need its password.
+    // Avoid making OFF dependent on an old/mismatched encryption key.
+    // Preserve auto-provisioning for ON/new secrets by decrypting when possible.
+    // Explicit password rotation MUST fail closed if decryption is unavailable.
+    const forcePassword = Number(queued.force_password) === 1;
+    if (customer.pppoe_secret_ciphertext && (enabled || forcePassword)) {
       try {
         password = await decryptPppoeSecret(String(customer.pppoe_secret_ciphertext), env.PPPOE_ENCRYPTION_KEY);
       } catch (error) {
-        await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error=? WHERE id=?")
-          .bind(error instanceof Error ? error.message : "PPPoE password could not be decrypted.", queued.id).run();
-        continue;
+        if (forcePassword) {
+          await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error=? WHERE id=?")
+            .bind(error instanceof Error ? error.message : "PPPoE password could not be decrypted.", queued.id).run();
+          continue;
+        }
+        // An existing secret can be enabled without changing its password.
+        // If the secret is missing, RouterOS refuses to create it without a
+        // password; this failure is surfaced in the agent ACK.
+        console.warn("PPPoE credential could not be decrypted for state sync; existing RouterOS secret may still be updated",
+          { routerId: identity.routerId, customerId: Number(customer.id) });
       }
     }
     const storedEnabled = customer.desired_enabled == null ? String(customer.status || "").toLowerCase() === "active" : Number(customer.desired_enabled) === 1;
@@ -403,7 +415,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     const enabled = controlValid
       ? customer.control_desired_state === "on"
       : storedEnabled && (!isExpired(customer.expire_date) || Number(customer.manual_override) === 1);
-    commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: Number(queued.force_password) === 1, control_version: controlValid ? controlVersion : null });
+    commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: forcePassword, control_version: controlValid ? controlVersion : null });
   }
   let accountingRows: { results?: any[] } = { results: [] };
   try {
