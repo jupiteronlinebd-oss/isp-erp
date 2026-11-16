@@ -198,7 +198,7 @@ export default function OltDashboard(){
     <header style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",flexWrap:"wrap",gap:14}}>
       <div><div style={{fontSize:11,fontWeight:800,letterSpacing:2,color:"#087f71"}}><UiText value={"NETWORK WORKSPACE / OLT MANAGER"} /></div>
         <h1 style={{fontSize:27,margin:"7px 0 3px",color:"#12344a"}}><UiText value={"OLT Network Overview"} /></h1>
-        <p style={{margin:0,color:"#697b8f",fontSize:13}}><UiText value={"সব OLT ও সংযুক্ত ONU-এর তথ্য, এক ড্যাশবোর্ডে · Branch/POP permission অনুযায়ী"} /></p>
+        <p style={{margin:0,color:"#697b8f",fontSize:13}}><UiText value={"All OLT and connected ONU information in one dashboard · according to Branch/POP permissions"} /></p>
       </div>
       <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
         <button type="button" style={miniButton} onClick={()=>revalidator.revalidate()} disabled={revalidator.state!=="idle"}>{revalidator.state==="idle"?"↻ Refresh":"Refreshing…"}</button>
@@ -236,9 +236,9 @@ export default function OltDashboard(){
       <span><UiText value={"Saved ONU online:"} trailingSpace />{number(totals.online)} <UiText value={"· Unclassified:"} leadingSpace trailingSpace />{number(totals.unknown)}</span>
     </section>
     {firstIncident&&<section role="alert" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:14,flexWrap:"wrap",background:"#fff2f1",border:"1px solid #efc7ca",borderLeft:"6px solid #bd3447",borderRadius:10,padding:"13px 16px"}}>
-      <div><strong style={{color:"#98283b"}}><UiText value={"⚠ এক PON-এ একাধিক ONU Down (recorded)"} /></strong>
+      <div><strong style={{color:"#98283b"}}><UiText value={"⚠ Multiple ONU Down on one PON (recorded)"} /></strong>
         <div style={{fontSize:13,marginTop:4}}>{firstOlt?.name||"OLT"} <UiText value={"/"} leadingSpace trailingSpace />{firstIncident.pon_name||"PON "+firstIncident.pon_number} <UiText value={"—"} leadingSpace trailingSpace />{number(firstIncident.recorded_down)} <UiText value={"saved down statuses"} leadingSpace /></div>
-        <small style={{color:"#7c5260"}}><UiText value={"এটি রেকর্ডভিত্তিক সতর্কতা; একসঙ্গে লাইন ডাউন হয়েছে বা feeder fault, তা নিশ্চিত নয়।"} /></small>
+        <small style={{color:"#7c5260"}}><UiText value={"This is a record-based alert; it does not confirm that multiple lines went down at once or that the feeder is faulty."} /></small>
       </div>
       <Link style={{...miniButton,background:"#ac1d36",border:0,color:"#fff"}} to="?filter=down"><UiText value={"View down lines →"} /></Link>
     </section>}
