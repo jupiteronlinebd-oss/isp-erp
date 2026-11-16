@@ -165,14 +165,14 @@ export default function OltRouterDiscovery(){
  const detected=olts.filter(o=>(linked.get(o.id)||[]).some(x=>fresh(x.last_seen_at)));
  const outdatedAgents=routers.filter(r=>{
    const m=/^(\d+)\.(\d+)/.exec(r.agent_version||"");
-   return !m||Number(m[1])<1||(Number(m[1])===1&&Number(m[2])<18);
+   return !m||Number(m[1])<1||(Number(m[1])===1&&Number(m[2])<19);
  });
  const noIp=olts.filter(o=>!o.management_host&&!o.ip_address);
  const sharedHostCounts=new Map<string,number>();
  for(const olt of olts){const host=(olt.management_host||"").trim().toLowerCase();if(host)sharedHostCounts.set(host,(sharedHostCounts.get(host)||0)+1);}
  const sharedManagement=olts.filter(o=>(sharedHostCounts.get((o.management_host||"").trim().toLowerCase())||0)>=2);
  const noDirectNeighbors=routers.filter(r=>fresh(r.last_discovery_at)&&Number(r.last_neighbor_count)===0);
- const agentReadyWithoutDiscovery=routers.filter(r=>/^1\.(?:1[89]|[2-9]\d)(?:\.|$)/.test(r.agent_version||"")&&!fresh(r.last_discovery_at));
+ const agentReadyWithoutDiscovery=routers.filter(r=>/^1\.(?:19|[2-9]\d)(?:\.|$)/.test(r.agent_version||"")&&!fresh(r.last_discovery_at));
  const noMapping=olts.filter(o=>!(clientEvidence.get(o.id)||[]).length && !mapped.has(o.id));
  return <main style={{maxWidth:1280,display:"grid",gap:14,color:"#18374e",margin:"0 auto"}}>
   <header style={{display:"flex",justifyContent:"space-between",flexWrap:"wrap",alignItems:"center",gap:12}}>
@@ -194,7 +194,7 @@ export default function OltRouterDiscovery(){
    <h2 style={{fontSize:17,margin:"0 0 7px"}}>Why are Router / OLT matches showing zero?</h2>
    {outdatedAgents.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
     <strong>{outdatedAgents.length} Router Agent(s) do not report neighbor discovery yet.</strong> Current versions: {outdatedAgents.map(r=>r.name+" ("+(r.agent_version||"unknown")+")").join(", ")}.
-    Existing RouterOS Agent must support version 1.19 neighbor reporting; deploying GitHub code alone does not upgrade private routers.
+    Existing RouterOS Agent must support 1.19 LLDP/ARP reports. GitHub deployment does not upgrade private routers. <Link to="/modules/mikrotik" style={{fontWeight:800,color:"#116b6e"}}>Upgrade Agent 1.19</Link>.
    </p>}
    {agentReadyWithoutDiscovery.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
     <strong>{agentReadyWithoutDiscovery.length} upgraded Router Agent(s) have not delivered a recent OLT discovery report.</strong> A working PPPoE poll and a usable LLDP/neighbor report are separate checks.
@@ -224,7 +224,7 @@ export default function OltRouterDiscovery(){
     {routers.map(r=><div key={r.id} style={{padding:12,border:"1px solid #e0e7ed",borderRadius:9}}>
       <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong>{r.name}</strong><span style={tag(fresh(r.last_discovery_at))}>{fresh(r.last_discovery_at)?"Discovery received":"No fresh discovery"}</span></div>
       <p style={{...small,margin:"8px 0 0"}}>Agent {r.agent_version||"not reported"} · Last agent: {bd(r.last_seen_at)}</p>
-      <p style={{...small,margin:"4px 0 0"}}>Last discovery: {bd(r.last_discovery_at)} · OLT hints: {r.last_neighbor_count??"—"}</p>
+      <p style={{...small,margin:"4px 0 0"}}>Last discovery: {bd(r.last_discovery_at)} · Discovery records: {r.last_neighbor_count??"—"}</p>
       <div style={{display:"flex",gap:8,marginTop:10,flexWrap:"wrap"}}>
        <strong style={{...tag(true)}}>OLT linked: {counts(r.id,"olt")}</strong>
        <strong style={{...tag(true)}}>Switch linked: {counts(r.id,"switch")}</strong>
