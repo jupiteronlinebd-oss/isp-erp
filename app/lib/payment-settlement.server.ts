@@ -165,3 +165,11 @@ export async function processIncomingPayment(db:D1Database,e:VerifiedIncomingPay
  // Never assume invoice ID or a browser-supplied order ID is gateway proof.
  throw new SettlementError("Provider order verification adapter not configured; settlement disabled",503);
 }
+
+/** Named façade for future verified merchant adapters and the existing Billing UI. */
+export const PaymentSettlementEngine={
+ getSettlementMode,
+ processIncomingPayment,
+ executeFinalSettlement,
+ rejectManualSettlement,
+} as const;
