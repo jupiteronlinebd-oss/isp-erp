@@ -9,6 +9,7 @@ const config=read("tools/btrc-ha/rsyslog-receiver.conf.tpl");
 const install=read("tools/btrc-ha/install-receiver.sh");
 const backup=read("tools/btrc-ha/backup-to-r2.sh");
 const health=read("tools/btrc-ha/check-receiver.py");
+const restore=read("tools/btrc-ha/verify-r2-restore.sh");
 const docs=read("docs/BTRC_HA_LOG_CAPTURE.md");
 const timer=read("tools/btrc-ha/r2-backup.timer");
 const service=read("tools/btrc-ha/r2-backup.service");
@@ -30,6 +31,13 @@ assert.ok(backup.includes('age -r "$BTRC_AGE_RECIPIENT"'),"Client-side encryptio
 assert.ok(backup.includes('zstd -q -T1 -6 -c'));
 assert.ok(backup.includes('sha256sum') && backup.includes('head-object'));
 assert.ok(backup.includes('s3api put-object'));
+assert.ok(backup.includes('source-sha256=$source_sha'),"Store plaintext digest for restore");
+assert.ok(restore.includes('get-object'),"Download encrypted archive for independent test");
+assert.ok(restore.includes('age -d -i "$AGE_IDENTITY_FILE"'),"Only authorized restore host decrypts");
+assert.ok(restore.includes('actual_source') && restore.includes('raw_sha'),
+  "Check decrypted original log digest");
+assert.ok(restore.includes('if [[ "${1:-}" != "--apply" ]]'),"Default restore dry-run required");
+assert.ok(!/delete-object|rm -rf|\/var\/log\/jupiterbd-btrc\/.*>/i.test(restore));
 assert.ok(backup.includes('--if-none-match "*"'),"Atomic R2 create-once guard required");
 assert.ok(backup.includes('Another BTRC backup attempt is active'),"Concurrent uploads must serialize");
 assert.ok(backup.includes("not a verified 404"),"Auth/network errors cannot be treated as missing objects");
@@ -52,7 +60,7 @@ assert.ok(docs.includes("Automatic hourly R2 retry"));
 assert.deepEqual(wrangler.triggers.crons,["0 2 * * *","*/5 * * * *","5 18 * * *"],
   "Existing production Worker cron configuration must remain unchanged");
 // Validate actual executable syntax, not only the contracts above.
-for (const file of ["tools/btrc-ha/install-receiver.sh","tools/btrc-ha/backup-to-r2.sh"]) {
+for (const file of ["tools/btrc-ha/install-receiver.sh","tools/btrc-ha/backup-to-r2.sh","tools/btrc-ha/verify-r2-restore.sh"]) {
   execFileSync("bash",["-n",new URL(file,root).pathname],{stdio:"pipe"});
   const dryRun=execFileSync("bash",[new URL(file,root).pathname],{encoding:"utf8",timeout:5000});
   assert.match(dryRun,/Dry-run/,"Default execution must not change any server");
