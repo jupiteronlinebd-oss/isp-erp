@@ -43,11 +43,13 @@ export async function action({context,request}:ActionFunctionArgs) {
      ||(input.auto_off_enabled&&input.confirmed!==true))
     return Response.json({success:false,error:"Choose a five-minute Bangladesh time, grace period 0–90 days and confirm before enabling."},{status:400});
   const entries=[["auto_off_enabled",input.auto_off_enabled?"true":"false"],["auto_off_time_dhaka",time],["auto_off_grace_days",String(grace)]];
-  await env.DB.batch(entries.map(([key,value])=>env.DB.prepare(
+  const updates=entries.map(([key,value])=>env.DB.prepare(
     "INSERT INTO settings(key,value,updated_at) VALUES(?,?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at"
-  ).bind(key,value)));
-  await env.DB.prepare("INSERT INTO system_logs(level,category,message,entity_type,staff_id) VALUES('info','billing',?,'automatic_activity',?)")
-    .bind("Automatic Activity updated: Auto OFF "+(input.auto_off_enabled?"ON":"OFF")+", Dhaka "+time+", grace "+grace+"d",session.staffId).run();
+  ).bind(key,value));
+  updates.push(env.DB.prepare(
+    "INSERT INTO system_logs(level,category,message,entity_type,staff_id) VALUES('info','billing',?,'automatic_activity',?)"
+  ).bind("Automatic Activity updated: Auto OFF "+(input.auto_off_enabled?"ON":"OFF")+", Dhaka "+time+", grace "+grace+"d",session.staffId));
+  await env.DB.batch(updates);
   return Response.json({success:true,message:"Automatic Activity settings saved."},{headers:{"Cache-Control":"no-store"}});
 }
 
