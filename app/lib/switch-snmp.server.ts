@@ -31,7 +31,7 @@ function classify(name:string,descr:string,speed:number|null){
 export type SwitchSnmpPayload={
  device_id:unknown;snmp_version:unknown;source_timestamp:unknown;ports:unknown;
 };
-/** Latest port snapshot + bounded 7-day byte/throughput history; never updates device or OLT rows. */
+/** Latest port snapshot + bounded CCTV-style FIFO traffic ring; never updates device or OLT rows. */
 export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPayload){
   if(payload.snmp_version!=="v2c")throw new Error("Only read-only SNMP v2c collector payloads are accepted");
   if(!Number.isSafeInteger(payload.device_id)||Number(payload.device_id)<1)throw new Error("Invalid switch ID");
@@ -76,8 +76,8 @@ export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPa
       "INSERT OR IGNORE INTO switch_snmp_traffic_samples(device_id,if_index,source_timestamp,rx_bytes,tx_bytes,rx_bps,tx_bps) VALUES(?,?,?,?,?,?,?)"
     ).bind(deviceId,idx,timestamp,rx,tx,rxBps,txBps));
   }
-  // D1 batch runs atomically; remove old samples only after writing validated readings.
-  writes.push(db.prepare("DELETE FROM switch_snmp_traffic_samples WHERE source_timestamp<datetime('now','-7 days')"));
+  // The SQLite AFTER INSERT trigger keeps the newest 160k traffic samples.
+  // No age-based deletion. Device, customer, billing, and latest port data untouched.
   await db.batch(writes);
-  return {device_id:deviceId,accepted:seen.size,source_timestamp:timestamp,retention_days:7};
+  return {device_id:deviceId,accepted:seen.size,source_timestamp:timestamp,retention_mode:"fifo"};
 }
