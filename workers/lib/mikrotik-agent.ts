@@ -1,5 +1,6 @@
 import { decryptPppoeSecret } from "../../app/lib/pppoe-secret.server";
 import { recordRouterOltNeighbors } from "../../app/lib/olt-router-discovery.server";
+import { recordNetworkDiscovery } from "../../app/lib/network-discovery.server";
 
 type AgentIdentity = {
   routerId: number;
@@ -160,6 +161,21 @@ export async function authenticateMikrotikAgentRequest(request: Request, env: an
     return { ...pendingRow, routerId: Number(pendingRow.routerId), matchedPendingToken: true } as AgentIdentity;
   }
   return { ...row, routerId: Number(row.routerId) };
+}
+
+/** Separate optional discovery endpoint; authentication is identical to /poll. */
+export async function handleMikrotikAgentDiscovery(request:Request,env:any):Promise<Response>{
+ if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed"},{status:405});
+ if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))
+   return Response.json({success:false,error:"JSON required"},{status:415});
+ const identity=await authenticateMikrotikAgentRequest(request,env);
+ if(!identity)return Response.json({success:false,error:"Invalid or inactive Router Agent token"},{status:401});
+ let body:unknown;
+ try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON"},{status:400});}
+ if(!body||typeof body!=="object"||Array.isArray(body)||!Array.isArray((body as any).records)||(body as any).records.length>128)
+   return Response.json({success:false,error:"Expected <=128 candidate records"},{status:400});
+ const result=await recordNetworkDiscovery(env.DB,identity.routerId,(body as any).records);
+ return Response.json({success:true,...result},{headers:{"Cache-Control":"no-store"}});
 }
 
 export async function handleMikrotikAgentPoll(request: Request, env: any): Promise<Response> {
