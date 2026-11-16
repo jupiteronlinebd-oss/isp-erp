@@ -43,8 +43,9 @@ Cloudflare's presence in Dhaka does **not** mean R2 objects stay in Bangladesh. 
 1. Provision Receiver A and Receiver B with independent power, storage and uplink. Receiver B can be an Oracle Ubuntu 24.04 VM in an allowed region. For Oracle Always Free, the 200 GB combined boot+block quota is not a guaranteed 200 GB dedicated log volume; alert at 80% disk and 7 days of projected free space.
 2. Configure WireGuard to reach JOS-R5 from both receivers. Choose **different** private VPN addresses and only route traffic needed for Log TCP 6514. Oracle may require WireGuard UDP ingress from JOS-R5; Cloudflare Tunnel does **not** carry raw RouterOS syslog into R2 and does not replace this path.
 3. Restrict receiver firewall to JOS-R5's verified WireGuard source IP. Do not publish port 6514 on the public internet. NOC web dashboards, if later added, should be protected by Cloudflare Access; the log receiver TCP service stays private.
-4. Install receiver from the downloaded/reviewed GitHub directory on **each** fresh dedicated Ubuntu host:
+4. On each **new dedicated receiver host** (not the existing Proxmox VM), enable NTP and set the host timezone to `Asia/Dhaka`; the rsyslog daily file names and R2 completed-day cutoff must use the same local calendar. The installer **refuses** to run if this setting does not match. Install from the reviewed GitHub directory:
    ```bash
+   sudo timedatectl set-timezone Asia/Dhaka  # new dedicated receiver only
    bash tools/btrc-ha/install-receiver.sh                     # dry-run, zero modifications
    sudo BTRC_WG_BIND_IP=<LOCAL_RECEIVER_WG_IP> BTRC_PORT=6514 \
      bash tools/btrc-ha/install-receiver.sh --apply
