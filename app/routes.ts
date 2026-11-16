@@ -172,6 +172,7 @@ export default [
   route("api/network-topology", "routes/api.network-topology.tsx"),
   route("api/network-accounting", "routes/api.network-accounting.tsx"),
   route("api/btrc-accounting-settings", "routes/api.btrc-accounting-settings.tsx"),
+  route("api/btrc-ha-config", "routes/api.btrc-ha-config.tsx"),
   route("api/ip-management", "routes/api.ip-management.tsx"),
   route("api/customer-network-devices", "routes/api.customer-network-devices.tsx"),
   route("api/ip-management/allocations", "routes/api.ip-management-allocations.tsx"),

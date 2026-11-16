@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
@@ -6,13 +7,14 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;const session=await getStaffSession(env,request);
  if(!session)throw new Response("Unauthorized",{status:401});
  if(!(session.role==="admin"||session.role==="super_admin"||hasPermission(session,"btrc.accounting.manage")))throw new Response("Forbidden",{status:403});
- return null;
+ return {haAdmin:session.role==="admin"||session.role==="super_admin"};
 }
 type Setting={router_id:number;router_name:string;accounting_enabled:number;session_enabled:number;usage_enabled:number;flow_enabled:number;nat_enabled:number;dns_enabled:number;sampling_interval_seconds:number;retention_days:number};
 const card:React.CSSProperties={background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:15};
 const label:React.CSSProperties={fontSize:12,color:"#475569",fontWeight:650,display:"block",marginBottom:6};
 const input:React.CSSProperties={padding:9,border:"1px solid #cbd5e1",borderRadius:7,width:"100%",background:"#fff"};
 export default function BtrcSettings(){
+ const {haAdmin}=useLoaderData<typeof loader>();
  const [rows,setRows]=useState<Setting[]>([]),[loading,setLoading]=useState(true),[saving,setSaving]=useState<number|null>(null),[error,setError]=useState(""),[message,setMessage]=useState("");
  const load=()=>{setLoading(true);fetch("/api/btrc-accounting-settings",{cache:"no-store"}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Settings load failed");setRows(j.routers||[])}).catch(e=>setError(e.message)).finally(()=>setLoading(false))};
  useEffect(()=>{load()},[]);
@@ -34,5 +36,99 @@ export default function BtrcSettings(){
  </div>
  <div style={{display:"flex",justifyContent:"flex-end",marginTop:12}}><button disabled={saving===row.router_id} onClick={()=>save(row)} style={{padding:"9px 16px",border:0,borderRadius:8,background:"#1d4ed8",color:"#fff",fontWeight:700}}>{saving===row.router_id?"Saving…":"Save Router Settings"}</button></div>
  </section>)}</div>}
+ {haAdmin&&<HaBackupConfiguration/>}
  </main>;
+}
+
+type HaDraft={
+ local_wireguard_ip:string;oracle_wireguard_ip:string;oracle_region:string;
+ receiver_port:number;r2_bucket:string;r2_endpoint:string;alert_email:string
+};
+const emptyHaDraft:HaDraft={
+ local_wireguard_ip:"",oracle_wireguard_ip:"",oracle_region:"",
+ receiver_port:6514,r2_bucket:"",r2_endpoint:"",alert_email:""
+};
+function HaBackupConfiguration(){
+ const [form,setForm]=useState<HaDraft>(emptyHaDraft);
+ const [loading,setLoading]=useState(true),[saving,setSaving]=useState(false);
+ const [error,setError]=useState(""),[message,setMessage]=useState("");
+ const [lastSaved,setLastSaved]=useState<string|null>(null);
+ useEffect(()=>{
+   let mounted=true;
+   fetch("/api/btrc-ha-config",{credentials:"same-origin",cache:"no-store"})
+     .then(async r=>{
+       const j=await r.json();
+       if(!r.ok||!j.success)throw new Error(j.error||"BTRC HA settings are unavailable");
+       if(mounted){setForm({...emptyHaDraft,...j.config});setLastSaved(j.updated_at||null)}
+     })
+     .catch(e=>{if(mounted)setError(e instanceof Error?e.message:"Unable to load configuration")})
+     .finally(()=>{if(mounted)setLoading(false)});
+   return()=>{mounted=false};
+ },[]);
+ const update=(key:keyof HaDraft,value:string|number)=>setForm(old=>({...old,[key]:value}));
+ const save=async()=>{
+   setError("");setMessage("");setSaving(true);
+   try{
+     const r=await fetch("/api/btrc-ha-config",{
+       method:"POST",credentials:"same-origin",cache:"no-store",
+       headers:{"Content-Type":"application/json"},body:JSON.stringify(form)
+     });
+     const j=await r.json();
+     if(!r.ok||!j.success)throw new Error(j.error||"Unable to save draft");
+     setMessage(j.message||"Configuration draft saved.");
+     setLastSaved(new Date().toISOString());
+   }catch(e){setError(e instanceof Error?e.message:"Unable to save configuration")}
+   finally{setSaving(false)}
+ };
+ const field=(title:string,key:keyof HaDraft,placeholder:string,type="text")=>
+   <label style={{display:"grid",gap:6,fontSize:12,fontWeight:650,color:"#334155"}}>
+    {title}
+    <input type={type} autoComplete="off" value={form[key]} placeholder={placeholder}
+      min={key==="receiver_port"?1025:undefined} max={key==="receiver_port"?65535:undefined}
+      onChange={e=>update(key,key==="receiver_port"?Number(e.currentTarget.value):e.currentTarget.value)}
+      style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8,width:"100%",boxSizing:"border-box"}}/>
+   </label>;
+ return <section aria-label="BTRC high-availability backup configuration" style={{...card,marginTop:18,background:"#f8fafc"}}>
+   <h2 style={{fontSize:20,margin:"0 0 4px"}}>BTRC High Availability · Local / Oracle / Cloudflare</h2>
+   <p style={{fontSize:13,color:"#475569",margin:"0 0 12px"}}>
+     Add or edit receiver and backup destination metadata below.
+     This is an <strong>admin-only configuration draft</strong>, not an active connection.
+     Saving cannot enable RouterOS logging, create Oracle servers, or upload customer data.
+   </p>
+   <div style={{padding:"10px 12px",borderRadius:8,background:"#fff7ed",border:"1px solid #fed7aa",color:"#9a3412",fontSize:12,marginBottom:12}}>
+     Do not paste passwords, WireGuard private keys, R2 access keys or customer logs here.
+     Set secrets directly on each authorized Ubuntu receiver. Live health and backup status remain unverified until independent hosts pass testing.
+   </div>
+   {error&&<p role="alert" style={{color:"#b91c1c",fontSize:13}}>{error}</p>}
+   {message&&<p role="status" style={{color:"#166534",fontSize:13}}>{message}</p>}
+   {loading?<p>Loading draft…</p>:<div style={{display:"grid",gap:13}}>
+     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:12}}>
+       {field("Local receiver · WireGuard IPv4","local_wireguard_ip","10.99.99.1")}
+       {field("Oracle receiver · WireGuard IPv4","oracle_wireguard_ip","10.99.99.3")}
+       {field("Receiver TCP port","receiver_port","6514","number")}
+       {field("Oracle region (label)","oracle_region","ap-mumbai-1")}
+       {field("Private R2 BTRC bucket name","r2_bucket","jupiterbd-btrc-log-backups")}
+       {field("R2 S3 HTTPS endpoint","r2_endpoint","https://ACCOUNT_ID.r2.cloudflarestorage.com")}
+       {field("Failure alert email","alert_email","noc@example.com","email")}
+     </div>
+     <p style={{fontSize:12,color:"#475569",margin:0}}>
+       Backup plan: completed Dhaka-day archives, encrypted with an offline-held age key,
+       00:30 daily plus hourly retry, separate prefixes for Local/Oracle, no automatic deletion.
+       These settings describe your intended setup; they do not change host configuration automatically.
+     </p>
+     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}>
+       <span style={{fontSize:11,color:"#64748b"}}>
+         Status: Draft only · Local / Oracle / R2 not verified
+         {lastSaved?" · Last saved "+lastSaved:""}
+       </span>
+       <button type="button" onClick={save} disabled={saving} style={{padding:"10px 16px",color:"#fff",fontWeight:700,background:"#164e91",border:0,borderRadius:8,cursor:"pointer"}}>
+         {saving?"Saving…":"Save BTRC HA Draft"}
+       </button>
+     </div>
+     <a href="https://github.com/jupiteronlinebd-oss/isp-erp/blob/main/docs/BTRC_HA_LOG_CAPTURE.md"
+       target="_blank" rel="noopener noreferrer" style={{fontSize:12,color:"#1167a0"}}>
+       Receiver installation, secure key setup and disaster-recovery checklist
+     </a>
+   </div>}
+ </section>;
 }

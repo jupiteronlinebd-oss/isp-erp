@@ -5,3 +5,11 @@ dist
 build
 .react-router
 scripts/switch-collector.local.json
+
+# BTRC HA host credentials / private decryption keys must never be committed.
+tools/btrc-ha/receiver.env
+tools/btrc-ha/r2-backup.env
+tools/btrc-ha/*.env.local
+tools/btrc-ha/*.key
+tools/btrc-ha/*.agekey
+tools/btrc-ha/.secrets/
