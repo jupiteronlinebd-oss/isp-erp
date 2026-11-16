@@ -382,7 +382,14 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       continue;
     }
     let password: string | null = null;
-    if (customer.pppoe_secret_ciphertext) {
+    // The ON/OFF switch only changes an existing /ppp secret's disabled flag.
+    // Decrypting a stored PPPoE password for every state change unnecessarily
+    // blocks OFF when an old customer's encryption key is unavailable.
+    // Only explicit password rotation needs the plaintext. If the secret does
+    // not exist on RouterOS the agent will reject the command safely rather
+    // than invent a new secret with an empty password.
+    const forcePassword = Number(queued.force_password) === 1;
+    if (forcePassword && customer.pppoe_secret_ciphertext) {
       try {
         password = await decryptPppoeSecret(String(customer.pppoe_secret_ciphertext), env.PPPOE_ENCRYPTION_KEY);
       } catch (error) {
@@ -403,7 +410,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     const enabled = controlValid
       ? customer.control_desired_state === "on"
       : storedEnabled && (!isExpired(customer.expire_date) || Number(customer.manual_override) === 1);
-    commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: Number(queued.force_password) === 1, control_version: controlValid ? controlVersion : null });
+    commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: forcePassword, control_version: controlValid ? controlVersion : null });
   }
   let accountingRows: { results?: any[] } = { results: [] };
   try {
