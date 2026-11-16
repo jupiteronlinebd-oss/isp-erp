@@ -119,7 +119,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   for (const key of ["connection_date","expire_date","date_of_birth","purchase_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replaceAll("_"," ") + "." };
   if (input.billing_start_month && !/^\d{4}-\d{2}$/.test(input.billing_start_month)) return { error: "Invalid billing start month." };
   if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
-  if (!["active","inactive","left","blocked"].includes(input.status)) return { error: "Invalid customer status." };
+  if (!["active","inactive","personal","free","left","blocked"].includes(input.status)) return { error: "Invalid customer status." };
   if (!["pending","active","waived","suspended"].includes(input.billing_status)) return { error: "Invalid billing status." };
 
   const duplicateCode = await db.prepare("SELECT id FROM customers WHERE lower(client_code)=lower(?) AND id<>? LIMIT 1").bind(input.client_code,id).first();
@@ -246,7 +246,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   // A saved PPPoE profile/package/username change must reach the actual RouterOS
   // secret. Previously the edit only updated D1 and never queued Router Agent sync.
   if (changes.mikrotik_profile || changes.package_id || changes.username ||
-      changes.protocol_type || encryptedSecret) {
+      changes.protocol_type || changes.status || encryptedSecret) {
     const mapped = await db.prepare(`SELECT
       COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS router_id,
       c.protocol_type,r.connection_mode
@@ -413,8 +413,8 @@ export default function EditCustomerPage() {
         <label style={field}>Package *<select name="package_id" defaultValue={c.package_id??""} required style={control} onChange={(event)=>{const selected=(packages as any[]).find((p:any)=>String(p.id)===event.target.value);if(selected)setMonthlyBill(String(selected.price??0));}}><option value="">No package</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></label>
         <label style={field}>Monthly Bill (৳)<input name="monthly_bill" type="number" min="0" max="10000000" step="0.01" value={monthlyBill} onChange={(event)=>setMonthlyBill(event.target.value)} style={control}/></label>
         <SelectField label="Profile *" name="client_profile" value={c.client_profile} required><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></SelectField>
-        <SelectField label="Client Type *" name="client_type" value={c.client_type} required><option value="">Select Type</option>{c.client_type && !["Regular","Home","Corporate","VIP","Free"].includes(String(c.client_type)) && <option value={c.client_type}>{c.client_type} (current)</option>}<option>Regular</option><option>Home</option><option>Corporate</option><option>VIP</option><option>Free</option></SelectField>
-        <SelectField label="Customer Status" name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
+        <SelectField label="Client Type *" name="client_type" value={c.client_type} required><option value="">Select</option>{c.client_type && !["Home","Corporate"].includes(String(c.client_type)) && <option value={c.client_type}>{c.client_type} (existing classification)</option>}<option>Home</option><option>Corporate</option></SelectField>
+        <SelectField label="Client Status *" name="status" value={c.status} required><option value="">Select</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="personal">Personal</option><option value="free">Free</option><option value="left">Left</option>{c.status==="blocked"&&<option value="blocked">Blocked (existing)</option>}</SelectField>
         <SelectField label="Billing Status *" name="billing_status" value={c.billing_status} required><option value="pending">{t("Pending")}</option><option value="active">{t("Active")}</option><option value="waived">Waived</option><option value="suspended">Suspended</option></SelectField>
         <Input label="Joining Date *" name="connection_date" value={c.connection_date} type="date" required/>
         <Input label="Expire Date *" name="expire_date" value={c.expire_date} type="date" required/>
