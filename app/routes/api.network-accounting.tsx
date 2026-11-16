@@ -101,7 +101,21 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     ).bind(...params, limit, offset).all();
   }
 
-  const routerOptions = await env.DB.prepare("SELECT r.id,r.name FROM network_ingest_routers r LEFT JOIN erp_mikrotik_routers mr ON mr.id=r.mikrotik_router_id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=mr.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=mr.pop_id))) ORDER BY r.name").bind(isAdmin?1:0,session.staffId).all<{id:number;name:string}>();
+  // Show read-only collection flags alongside already branch/POP-scoped router options.
+  // A saved flag is NOT proof that a router-side producer or off-site receiver is live.
+  const routerOptions = await env.DB.prepare(
+    "SELECT r.id,r.name,COALESCE(s.accounting_enabled,0) AS accounting_enabled," +
+    "COALESCE(s.session_enabled,0) AS session_enabled,COALESCE(s.usage_enabled,0) AS usage_enabled," +
+    "COALESCE(s.flow_enabled,0) AS flow_enabled,COALESCE(s.nat_enabled,0) AS nat_enabled," +
+    "COALESCE(s.dns_enabled,0) AS dns_enabled FROM network_ingest_routers r " +
+    "LEFT JOIN erp_mikrotik_routers mr ON mr.id=r.mikrotik_router_id " +
+    "LEFT JOIN btrc_accounting_router_settings s ON s.router_id=r.id " +
+    "WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? " +
+    "AND sc.branch_id=mr.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=mr.pop_id))) ORDER BY r.name"
+  ).bind(isAdmin?1:0,session.staffId).all<{
+    id:number;name:string;accounting_enabled:number;session_enabled:number;usage_enabled:number;
+    flow_enabled:number;nat_enabled:number;dns_enabled:number
+  }>();
   return Response.json(
     { success: true, view, page, limit, can_export: isAdmin || hasPermission(session, "btrc.accounting.export"), filters: { q, router_id: routerId, from, to }, routers: routerOptions.results || [], data: result.results || [] },
     { headers: { "Cache-Control": "no-store" } }
