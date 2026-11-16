@@ -42,12 +42,14 @@ assert "(resultEnabled || !resultOnline)" in agent
 assert "changes.mikrotik_profile || changes.package_id || changes.username" in editor
 assert "INSERT OR IGNORE INTO mikrotik_agent_commands" in editor
 assert "profileSynced" in agent
-# State-only ON/OFF never needs the stored credential: existing RouterOS
-# /ppp secrets can be disabled even when the historical encryption key is bad.
-# Explicit password rotation must still decrypt or fail safely.
+# OFF never needs the stored password: existing RouterOS /ppp secrets can
+# be disabled even if the historical ERP encryption key is unusable.
+# ON/new clients retain the ability to auto-provision with a decrypted password,
+# while explicit password rotation must still fail closed.
 assert "const forcePassword = Number(queued.force_password) === 1" in agent
-assert "if (forcePassword && customer.pppoe_secret_ciphertext)" in agent
-assert "if (customer.pppoe_secret_ciphertext) {" not in agent
+assert "if (customer.pppoe_secret_ciphertext && (enabled || forcePassword))" in agent
+assert "if (forcePassword) {" in agent
+assert "PPPoE credential could not be decrypted for state sync" in agent
 assert "enabled, force_password: forcePassword, control_version:" in agent
 
 # Use the real additive migration and its triggers in an in-memory SQLite DB.
