@@ -1,0 +1,64 @@
+"""Isolated SQLite payment-settlement migration / non-destructive source contract.
+
+Runs only in memory. No live credentials, Cloudflare D1, merchant callbacks,
+bKash/Nagad gateway accounts, router tokens or PPPoE devices are touched.
+"""
+from pathlib import Path
+import sqlite3
+ROOT=Path(__file__).resolve().parents[1]
+db=sqlite3.connect(":memory:")
+db.execute("PRAGMA foreign_keys=ON")
+db.executescript("""
+CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT);
+CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT);
+CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL);
+CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER,customer_id INTEGER,amount REAL,payment_status TEXT);
+CREATE TABLE branches(id INTEGER PRIMARY KEY,name TEXT);
+CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,name TEXT);
+CREATE TABLE roles(id INTEGER PRIMARY KEY,role_key TEXT UNIQUE);
+CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT UNIQUE,module TEXT,action TEXT,description TEXT);
+CREATE TABLE role_permissions(role_id INTEGER,permission_id INTEGER,allowed INTEGER,PRIMARY KEY(role_id,permission_id));
+INSERT INTO staff VALUES(1,'Real Staff');
+INSERT INTO customers VALUES(1,'Existing Subscriber');
+INSERT INTO invoices VALUES(1,1,1000.0);
+INSERT INTO payments VALUES(1,1,1,300.0,'pending');
+INSERT INTO branches VALUES(1,'Existing Branch');
+INSERT INTO pops VALUES(1,1,'Existing POP');
+INSERT INTO roles VALUES(1,'admin'),(2,'manager'),(3,'viewer');
+""")
+protected_tables=("staff","customers","invoices","payments","branches","pops","roles")
+before={t:db.execute("SELECT * FROM "+t).fetchall() for t in protected_tables}
+sql=(ROOT/"migrations"/"0137_payment_settlement_migration.sql").read_text("utf8")
+lower=sql.lower()
+for forbidden in ("drop table", "delete from payments", "delete from customers",
+                  "delete from invoices", "truncate table", "update payments", "update invoices"):
+    assert forbidden not in lower, forbidden
+assert "create table if not exists" in lower
+db.executescript(sql)
+db.executescript(sql) # safe and idempotent twice
+for table in protected_tables:
+    assert db.execute("SELECT * FROM "+table).fetchall()==before[table],table
+modes=db.execute("SELECT gateway,settlement_mode FROM payment_gateway_settlement_modes ORDER BY gateway").fetchall()
+assert len(modes)==6 and all(mode=="manual" for gateway,mode in modes),modes
+assert db.execute("SELECT COUNT(*) FROM payment_settlements").fetchone()[0]==0
+assert db.execute("SELECT COUNT(*) FROM role_permissions WHERE allowed=1").fetchone()[0]==5
+db.execute("INSERT INTO payment_settlements(payment_id,invoice_id,customer_id,branch_id,pop_id,gateway,settlement_mode,amount,transaction_id) VALUES(1,1,1,1,1,'bkash','manual',300.0,'verified-only-123')")
+try:
+    db.execute("INSERT INTO payment_settlements(payment_id,invoice_id,customer_id,branch_id,pop_id,gateway,settlement_mode,amount) VALUES(1,1,1,1,1,'bkash','manual',300.0)")
+    raise AssertionError("Duplicate settlement accepted")
+except sqlite3.IntegrityError:
+    pass
+assert db.execute("SELECT payment_status FROM payments WHERE id=1").fetchone()[0]=="pending"
+settings=(ROOT/"app/routes/settings-payments.tsx").read_text("utf8")
+settlements=(ROOT/"app/routes/payment-settlements.tsx").read_text("utf8")
+engine=(ROOT/"app/lib/payment-settlement.server.ts").read_text("utf8")
+api=(ROOT/"app/routes/api.payment-approvals.tsx").read_text("utf8")
+assert "isSameOrigin(request)" in settings and "isSameOrigin(request)" in settlements
+assert 'hasPermission(session,"billing.collect")' in settlements
+assert "getPaymentSettlementScope" in engine and "getPaymentSettlementScope" in api
+assert "finance_ledger_entries" in engine and "UPDATE invoices SET status" in engine
+assert "verifiedByServer" in engine and "provider-server-verify" in engine
+assert "Provider order verification adapter not configured" in engine
+assert "requestConnection(" not in engine and "restoreCustomer(" not in engine
+assert "DROP TABLE" not in sql and "DELETE FROM payments" not in sql
+print("PASS: additive idempotent migration; 6 manual defaults; old finance data preserved; unique settlement; RBAC/branch gate; provider fail-closed")
