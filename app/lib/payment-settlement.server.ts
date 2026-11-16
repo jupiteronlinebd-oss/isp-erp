@@ -8,10 +8,7 @@
 import {hasPermission,type StaffSession} from "./auth.server";
 import {linkedCustomerRouter} from "./customer-connection.server";
 
-export const SETTLEMENT_GATEWAYS=["bkash","nagad","rocket","sslcommerz","manual_send_money","cash"] as const;
-export type SettlementGateway=typeof SETTLEMENT_GATEWAYS[number];
-export type SettlementMode="auto"|"manual";
-export type SettlementStatus="pending"|"auto_settled"|"manual_settled"|"rejected";
+import {SETTLEMENT_GATEWAYS,type SettlementGateway,type SettlementMode} from "./payment-settlement.constants";
 export const adminSession=(s:StaffSession)=>s.role==="admin"||s.role==="super_admin";
 const validGateway=(v:unknown):v is SettlementGateway=>SETTLEMENT_GATEWAYS.includes(v as SettlementGateway);
 export const gatewayFromMethod=(m:string):SettlementGateway|null=>{
