@@ -12,6 +12,8 @@ export default [
   route("billing/collections", "routes/daily-collection.tsx"),
   route("billing/payment-matching", "routes/payment-matching.tsx"),
   route("payments/approvals", "routes/payments-approvals.tsx"),
+  route("billing/payment-settlements", "routes/payment-settlements.tsx"),
+  route("settings/payments", "routes/settings-payments.tsx"),
   route("payments/transfers", "routes/payments-transfers.tsx"),
   route("finance-controls", "routes/finance-controls.tsx"),
   route("demo-finance", "routes/demo-finance.tsx"),
