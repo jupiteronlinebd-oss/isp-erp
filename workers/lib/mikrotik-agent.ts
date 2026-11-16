@@ -382,20 +382,25 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       continue;
     }
     let password: string | null = null;
-    // The ON/OFF switch only changes an existing /ppp secret's disabled flag.
-    // Decrypting a stored PPPoE password for every state change unnecessarily
-    // blocks OFF when an old customer's encryption key is unavailable.
-    // Only explicit password rotation needs the plaintext. If the secret does
-    // not exist on RouterOS the agent will reject the command safely rather
-    // than invent a new secret with an empty password.
+    // Disabling an existing RouterOS PPP secret does not need its password.
+    // Avoid making OFF dependent on an old/mismatched encryption key.
+    // Preserve auto-provisioning for ON/new secrets by decrypting when possible.
+    // Explicit password rotation MUST fail closed if decryption is unavailable.
     const forcePassword = Number(queued.force_password) === 1;
-    if (forcePassword && customer.pppoe_secret_ciphertext) {
+    if (customer.pppoe_secret_ciphertext && (enabled || forcePassword)) {
       try {
         password = await decryptPppoeSecret(String(customer.pppoe_secret_ciphertext), env.PPPOE_ENCRYPTION_KEY);
       } catch (error) {
-        await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error=? WHERE id=?")
-          .bind(error instanceof Error ? error.message : "PPPoE password could not be decrypted.", queued.id).run();
-        continue;
+        if (forcePassword) {
+          await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error=? WHERE id=?")
+            .bind(error instanceof Error ? error.message : "PPPoE password could not be decrypted.", queued.id).run();
+          continue;
+        }
+        // An existing secret can be enabled without changing its password.
+        // If the secret is missing, RouterOS refuses to create it without a
+        // password; this failure is surfaced in the agent ACK.
+        console.warn("PPPoE credential could not be decrypted for state sync; existing RouterOS secret may still be updated",
+          { routerId: identity.routerId, customerId: Number(customer.id) });
       }
     }
     const storedEnabled = customer.desired_enabled == null ? String(customer.status || "").toLowerCase() === "active" : Number(customer.desired_enabled) === 1;
