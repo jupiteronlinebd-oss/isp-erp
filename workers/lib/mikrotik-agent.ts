@@ -343,9 +343,9 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))`)
       .bind(queued.id, identity.routerId).run();
     if (Number(claim.meta?.changes || 0) !== 1) continue;
-    const customer = await env.DB.prepare(`SELECT c.id,c.username,c.pppoe_secret_ciphertext,c.status,c.expire_date,c.mikrotik_profile,c.protocol_type,
+    const customer = await env.DB.prepare(`SELECT c.id,c.username,c.pppoe_secret_ciphertext,c.status,c.billing_status,c.is_vip,c.expire_date,c.mikrotik_profile,c.protocol_type,
       COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS mikrotik_router_id,p.mikrotik_router_id AS package_router_id,p.mikrotik_profile_name,d.desired_enabled,d.manual_override,
-      ctrl.desired_state AS control_desired_state,ctrl.version AS control_version,ctrl.requested_pppoe_username AS control_username
+      ctrl.desired_state AS control_desired_state,ctrl.version AS control_version,ctrl.requested_pppoe_username AS control_username,ctrl.requested_by_staff_id AS control_actor
       FROM customers c LEFT JOIN packages p ON p.id=c.package_id
       LEFT JOIN customer_mikrotik_service_desired d ON d.customer_id=c.id
       LEFT JOIN customer_connection_control ctrl ON ctrl.customer_id=c.id
@@ -357,6 +357,48 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     if (String(customer.protocol_type || "").trim().toLowerCase() !== "pppoe") {
       await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error='Only PPPoE clients can be synchronized by this agent.' WHERE id=?").bind(queued.id).run();
       continue;
+    }
+    // Automated OFF must be revalidated at delivery. A payment, extension,
+    // manual disable of the schedule, or changed billing state cancels stale
+    // queued OFF before any RouterOS command is sent.
+    const automaticOff=Number(customer.control_version)>0 &&
+      customer.control_desired_state==="off" &&
+      customer.control_actor==null &&
+      String(customer.control_username||"").trim()===String(customer.username||"").trim();
+    if(automaticOff){
+      let authorized=false;
+      try{
+        const preferences=await env.DB.prepare(
+          "SELECT key,value FROM settings WHERE key IN ('auto_off_enabled','auto_off_grace_days')"
+        ).all<{key:string;value:string}>();
+        const values=Object.fromEntries((preferences.results||[]).map(row=>[row.key,row.value]));
+        const grace=Number(values.auto_off_grace_days);
+        const days=Number.isSafeInteger(grace)&&grace>=0&&grace<=90?grace:7;
+        const today=dhakaDateString();
+        const cutoff=new Date(Date.parse(today+"T00:00:00Z")-days*86400000).toISOString().slice(0,10);
+        const outstanding=await env.DB.prepare(
+          "SELECT 1 AS unpaid FROM invoices i WHERE i.customer_id=? AND i.archived_at IS NULL AND i.status IN ('unpaid','overdue','partial') AND substr(coalesce(i.due_date,''),1,10)<? AND i.amount>COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=i.id AND p.payment_status='completed'),0) LIMIT 1"
+        ).bind(customer.id,today).first();
+        authorized=values.auto_off_enabled==="true" &&
+          String(customer.status||"").toLowerCase()==="active" &&
+          String(customer.billing_status||"").toLowerCase()==="active" &&
+          Number(customer.is_vip||0)===0 &&
+          String(customer.expire_date||"").slice(0,10)<=cutoff &&
+          !!outstanding;
+      }catch(error){
+        console.error("Auto OFF eligibility recheck failed; command blocked",{
+          customerId:customer.id,message:error instanceof Error?error.message:String(error)
+        });
+      }
+      if(!authorized){
+        await env.DB.batch([
+          env.DB.prepare("UPDATE customer_connection_control SET requested_pppoe_username=NULL,sync_state='failed',last_error='Auto OFF cancelled: no longer eligible' WHERE customer_id=? AND version=? AND desired_state='off' AND requested_by_staff_id IS NULL")
+            .bind(customer.id,customer.control_version),
+          env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error='Auto OFF cancelled: no longer eligible' WHERE id=?")
+            .bind(queued.id),
+        ]);
+        continue;
+      }
     }
     const username = String(customer.username || "").trim();
     const packageProfile = Number(customer.package_router_id) === Number(customer.mikrotik_router_id) ? customer.mikrotik_profile_name : "";
