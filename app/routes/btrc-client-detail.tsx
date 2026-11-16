@@ -1,51 +1,21 @@
 import type { LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
 import { getAdminSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { PAGE_SIZE, headers, readFilters, validDate, whereFor, baseSql, selectSql, toRow } from "../lib/btrc-client-report-data";
 
-const PAGE_SIZE = 50;
-const headers = ["Client Code","PPPoE Username","Client Name","Client Type","Connection Type","Server / POP","Distributed Point","Status","Activation Date","Bandwidth (Mbps)","Allocated IP","Division","District","Thana","Address","Mobile","Email","Monthly Bill (BDT)"] as const;
-type Filters = { q:string; clientType:string; connectionType:string; status:string; zone:string; subZone:string; box:string; server:string; ipType:string; from:string; to:string; page:number };
-const validDate = (v:string) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v);
-function csvCell(value:unknown){let s=String(value??"");if(/^\s*[=+@-]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
-function readFilters(url:URL):Filters {
- const p=url.searchParams;
- const n=(v:string)=>/^\d+$/.test(v)?Number(v):0;
- return {q:(p.get("q")||"").trim().slice(0,100),clientType:(p.get("clientType")||"").slice(0,40),connectionType:(p.get("connectionType")||"").slice(0,40),status:(p.get("status")||"").slice(0,20),zone:(p.get("zone")||"").slice(0,12),subZone:(p.get("subZone")||"").slice(0,12),box:(p.get("box")||"").slice(0,12),server:(p.get("server")||"").slice(0,100),ipType:(p.get("ipType")||"").slice(0,20),from:(p.get("from")||"").slice(0,10),to:(p.get("to")||"").slice(0,10),page:Math.max(1,Math.min(100000,n(p.get("page")||"1")||1))};
-}
-function whereFor(f:Filters){
- const clauses=["c.archived_at IS NULL"], values:unknown[]=[];
- const add=(sql:string,v:unknown)=>{clauses.push(sql);values.push(v);};
- if(f.q){clauses.push("(c.name LIKE ? OR c.client_code LIKE ? OR c.username LIKE ? OR c.mobile_number LIKE ? OR c.phone LIKE ? OR c.email LIKE ? OR c.address LIKE ? OR c.district LIKE ? OR c.upazila LIKE ?)");for(let i=0;i<9;i++)values.push("%"+f.q+"%");}
- if(f.clientType)add("c.client_type=? ",f.clientType);
- if(f.connectionType)add("c.connection_type=? ",f.connectionType);
- if(["active","inactive","left","blocked"].includes(f.status))add("c.status=?",f.status);
- if(f.zone&&/^\d+$/.test(f.zone))add("z.id=?",Number(f.zone));
- if(f.subZone&&/^\d+$/.test(f.subZone))add("sz.id=?",Number(f.subZone));
- if(f.box&&/^\d+$/.test(f.box))add("b.id=?",Number(f.box));
- if(f.server)add("c.server_name=? ",f.server);
- if(f.from&&validDate(f.from))add("date(c.connection_date)>=date(?)",f.from);
- if(f.to&&validDate(f.to))add("date(c.connection_date)<=date(?)",f.to);
- if(f.ipType==="assigned")clauses.push("EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.ip_address IS NOT NULL AND d.ip_address!='')");
- if(f.ipType==="unassigned")clauses.push("NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.ip_address IS NOT NULL AND d.ip_address!='') AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.customer_id=c.id AND a.status='allocated')");
- return {sql:" WHERE "+clauses.join(" AND "),values};
-}
-const baseSql=` FROM customers c
- LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box'
- LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone'
- LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'
- LEFT JOIN packages p ON p.id=c.package_id`;
-const selectSql=`SELECT c.id,c.client_code,c.username,c.name,c.client_type,c.connection_type,c.server_name,c.status,c.connection_date,p.speed_mbps,
- COALESCE((SELECT d.ip_address FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.ip_address IS NOT NULL AND d.ip_address!='' ORDER BY d.updated_at DESC,d.id DESC LIMIT 1),(SELECT a.ip_address FROM ip_address_allocations a WHERE a.customer_id=c.id AND a.status='allocated' ORDER BY a.id DESC LIMIT 1),'') AS allocated_ip,
- '' AS division,COALESCE(c.district,'') AS district,COALESCE(c.upazila,'') AS thana,COALESCE(c.address,c.present_address,'') AS address,
- COALESCE(c.mobile_number,c.phone,'') AS mobile,COALESCE(c.email,'') AS email,COALESCE(c.monthly_bill,0) AS monthly_bill,
- z.id AS zone_id,z.name AS zone_name,sz.id AS sub_zone_id,sz.name AS sub_zone_name,b.id AS box_id,b.name AS box_name`;
-function toRow(r:any){return [r.client_code||"",r.username||"",r.name||"",r.client_type||"",r.connection_type||"",r.server_name||"",r.box_name||r.zone_name||"",r.status||"",r.connection_date||"",r.speed_mbps??"",r.allocated_ip||"",r.division||"",r.district||"",r.thana||"",r.address||"",r.mobile||"",r.email||"",r.monthly_bill??0];}
+
 export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;const session=await getAdminSession(env,request);
  if(!session)throw new Response("Unauthorized",{status:401});
  if(!hasPermission(session,"btrc.dis.view"))throw new Response("Forbidden",{status:403});
  const url=new URL(request.url);const f=readFilters(url);
  if(!validDate(f.from)||!validDate(f.to))throw new Response("Invalid date filter",{status:400});
+ if(url.searchParams.get("format")==="csv"){
+  if(!hasPermission(session,"btrc.dis.export"))throw new Response("Forbidden",{status:403});
+  const downloadUrl=new URL("/reports/btrc-client-detail.csv",url);
+  downloadUrl.search=url.search;downloadUrl.searchParams.delete("format");
+  return Response.redirect(downloadUrl.toString(),302);
+ }
  const {sql,values}=whereFor(f);
  const count=await env.DB.prepare("SELECT COUNT(*) AS total"+baseSql+sql).bind(...values).first<{total:number}>();
  const total=Number(count?.total||0),pages=Math.max(1,Math.ceil(total/PAGE_SIZE)),page=Math.min(f.page,pages);
@@ -58,18 +28,13 @@ export async function loader({request,context}:LoaderFunctionArgs){
   env.DB.prepare("SELECT DISTINCT client_type AS name FROM customers WHERE archived_at IS NULL AND client_type IS NOT NULL AND client_type!='' ORDER BY client_type").all<any>(),
   env.DB.prepare("SELECT DISTINCT connection_type AS name FROM customers WHERE archived_at IS NULL AND connection_type IS NOT NULL AND connection_type!='' ORDER BY connection_type").all<any>()
  ]);
- if(url.searchParams.get("format")==="csv"){
-  if(!hasPermission(session,"btrc.dis.export"))throw new Response("Forbidden",{status:403});
-  const all=await env.DB.prepare(selectSql+baseSql+sql+" ORDER BY c.id DESC LIMIT 10000").bind(...values).all<any>();
-  const csv=[headers.map(csvCell).join(","),...(all.results||[]).map((r:any)=>toRow(r).map(csvCell).join(","))].join("\r\n");
-  return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-Client-Detail.csv"',"Cache-Control":"no-store"}});
- }
+
  return {filters:f,rows:(rows.results||[]).map((r:any)=>({...r,cells:toRow(r)})),total,page,pages,pageSize:PAGE_SIZE,zones:zones.results||[],subZones:subZones.results||[],boxes:boxes.results||[],servers:servers.results||[],types:types.results||[],connections:connections.results||[],canExport:hasPermission(session,"btrc.dis.export")};
 }
 export default function BtrcDetailedClientReport(){
  const d=useLoaderData<typeof loader>();const f=d.filters;
  const params=new URLSearchParams(Object.entries(f).filter(([k,v])=>k!=="page"&&v!=="").map(([k,v])=>[k,String(v)]));
- const csv="/reports/btrc-client-detail?"+params.toString()+"&format=csv";
+ const csv="/reports/btrc-client-detail.csv?"+params.toString();
  const input:React.CSSProperties={width:"100%",minWidth:0,height:39,padding:"0 9px",border:"1px solid #d4e0e7",borderRadius:8,background:"#fff",color:"#173448"};
  const label:React.CSSProperties={display:"grid",gap:5,fontSize:11,fontWeight:700,color:"#31566a"};
  const select=(name:string,items:any[],value:string,placeholder:string)=> <select name={name} defaultValue={value} style={input}><option value="">{placeholder}</option>{items.map((x:any)=><option key={x.id??x.name} value={x.id??x.name}>{x.name}</option>)}</select>;

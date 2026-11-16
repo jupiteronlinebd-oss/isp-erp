@@ -62,6 +62,7 @@ export default [
   route("reports/btrc-dis", "routes/btrc-dis-report.tsx"),
   route("reports/btrc-traffic-graph", "routes/btrc-traffic-graph.tsx"),
   route("reports/btrc-client-detail", "routes/btrc-client-detail.tsx"),
+  route("reports/btrc-client-detail.csv", "routes/btrc-client-detail-download.ts"),
   route("reports/btrc-upstream", "routes/btrc-upstream-report.tsx"),
   route("jos-ai", "routes/jos-ai.tsx"),
   route("api/jos-ai", "routes/api.jos-ai.tsx"),
