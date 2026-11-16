@@ -347,6 +347,13 @@ export default function EditCustomerPage() {
     <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>← Back to Profile</Link>
     <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/> {canInternet?<><CustomerConnectionControl customerId={Number(c.id)} observedStatus={c.connection_status}/><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/></>:null}
     <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>New Customer-এর মতো Personal, Contact, Network ও Service Information এখানে সম্পাদনা করা যাবে। Balance, payment history ও invoice amount এই ফর্মে পরিবর্তন করা যাবে না।</p>
+    <aside aria-label="Customer profile summary" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:10,background:"#fff",border:"1px solid #dbe5ee",borderRadius:12,padding:14,marginBottom:14}}>
+      <div><strong>{c.name}</strong><div style={{fontSize:12,color:"#64748b"}}>{c.client_code||"—"}</div></div>
+      <div><small>PPPoE</small><div>{c.username||"—"}</div></div>
+      <div><small>Connection</small><div>{c.connection_status||"Unknown"}</div></div>
+      <div><small>Expiry</small><div>{c.expire_date||"—"}</div></div>
+      <div><small>Monthly Bill</small><div>৳{Number(c.monthly_bill||0).toLocaleString("en-BD")}</div></div>
+    </aside>
     <nav aria-label="Edit customer sections" style={{display:"flex",flexWrap:"wrap",gap:8,marginBottom:14}}>
       {([{label:"Profile & KYC",href:"#personal-information"},{label:"Contact",href:"#contact-information"},{label:"Network & PPPoE",href:"#network-product-information"},{label:"Service & Billing",href:"#service-information"},{label:"Tickets & Audit",href:`/customers/${c.id}`}] as const).map(item=><a key={item.label} href={item.href} style={{padding:"9px 13px",borderRadius:999,background:"#f1f7fb",border:"1px solid #d5e3ee",color:"#21465e",fontSize:12,fontWeight:700,textDecoration:"none"}}>{item.label}</a>)}
     </nav>
