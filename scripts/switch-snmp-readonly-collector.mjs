@@ -37,6 +37,19 @@ const OIDS={
 const previous=new Map();
 const text=value=>Buffer.isBuffer(value)?value.toString("utf8").trim():String(value??"").trim();
 const num=value=>{const n=Number(text(value));return Number.isFinite(n)&&n>=0&&Number.isSafeInteger(n)?n:null;};
+const counter64=value=>{
+ if(value===undefined||value===null)return null;
+ if(typeof value==="bigint")return value>=0n?value:null;
+ if(Buffer.isBuffer(value)){
+   // net-snmp represents Counter64 as an eight-byte network-order buffer.
+   if(value.length===8)return value.readBigUInt64BE();
+   const str=value.toString("ascii").trim();
+   return /^\d+$/.test(str)?BigInt(str):null;
+ }
+ const str=String(value).trim();
+ return /^\d+$/.test(str)?BigInt(str):null;
+};
+const safeCounter=value=>value!==null&&value<=BigInt(Number.MAX_SAFE_INTEGER)?Number(value):null;
 function walk(session,oid){
  return new Promise((resolve,reject)=>{
   const records=new Map();let count=0;
@@ -81,17 +94,20 @@ async function poll(switchConfig){
    const status=statusEnum===1?"up":statusEnum===2?"down":"unknown";
    const highMbps=num(columns.ifHighSpeed.get(idx));
    const speedBps=highMbps!=null?highMbps*1_000_000:null;
-   const rx=num(columns.ifHCInOctets.get(idx)),tx=num(columns.ifHCOutOctets.get(idx));
+   const rx=counter64(columns.ifHCInOctets.get(idx)),tx=counter64(columns.ifHCOutOctets.get(idx));
    const key=deviceId+":"+idx;
    const prev=previous.get(key);
    const elapsed=prev?(now-prev.at)/1000:0;
-   const rate=(cur,prior)=>cur!=null&&prior!=null&&cur>=prior&&elapsed>=2
-      ?Math.round((cur-prior)*8/elapsed):null;
+   const rate=(cur,prior)=>{
+     if(cur===null||prior===null||prior===undefined||cur<prior||elapsed<2)return null;
+     const bps=Number(cur-prior)*8/elapsed;
+     return Number.isSafeInteger(Math.round(bps))&&bps<=1_000_000_000_000?Math.round(bps):null;
+   };
    const rxBps=rate(rx,prev?.rx??null),txBps=rate(tx,prev?.tx??null);
    if(rx!=null||tx!=null)previous.set(key,{rx,tx,at:now});
    ports.push({if_index:idx,if_name:name.slice(0,90),if_descr:descr.slice(0,120),
       if_alias:text(columns.ifAlias.get(idx)).slice(0,200),if_type:type,status,
-      speed_bps:speedBps,rx_bytes:rx,tx_bytes:tx,rx_bps:rxBps,tx_bps:txBps});
+      speed_bps:speedBps,rx_bytes:safeCounter(rx),tx_bytes:safeCounter(tx),rx_bps:rxBps,tx_bps:txBps});
   }
   if(!ports.length){console.warn("No verified physical Ethernet ports from switch "+deviceId);return;}
   // Maximum receiver batch is 512 ports and 160kB; split large sets safely.
