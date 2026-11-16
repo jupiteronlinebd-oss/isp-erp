@@ -98,19 +98,30 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/modules/affiliation", label: "Affiliation" }
     ] },
     { to: "/network", label: "Network", icon: "⌘", children: [
-      {to:"/network",label:"Network Diagram"},
-      {to:"/network/nms",label:"Enterprise NMS & FTTH"},
-      {to:"/network/traffic-analytics",label:"Network Traffic Analytics",children:[
-        {to:"/network/traffic-graphs",label:"Traffic Graph"},
-        {to:"/network/packet-loss",label:"Packet Loss History"}
-      ]},
-      {to:"/network/ip-management",label:"IP Management"},
-      {to:"/network/olt-dashboard",label:"OLT Dashboard"},
-      {to:"/network/olt-snmp-monitoring",label:"OLT Optical Monitoring"},
-      {to:"/network/olt-router-discovery",label:"OLT Router Auto Discovery"},
-      {to:"/modules/olts",label:"OLT Settings & Devices"},
-      {to:"/modules/switches",label:"Switch Management"},
-      {to:"/modules/mikrotik",label:"Mikrotik Server"}
+      { to: "/network", label: "Network Diagram" },
+      { to: "/network/traffic-analytics", label: "Network Traffic Analytics", children: [
+        { to: "/network/traffic-graphs", label: "Traffic Graph" },
+        { to: "/network/packet-loss", label: "Packet Loss History" }
+      ] },
+      { to: "/network/ip-management", label: "IP Management" },
+      { to: "/modules/mikrotik", label: "MikroTik Server", children: [
+        { to: "/modules/mikrotik", label: "Routers & Agent" },
+        { to: "/network#mikrotik-agent-setup", label: "Router Telemetry Setup" },
+        { to: "/network#mikrotik-operations", label: "Live Telemetry & Ping" }
+      ] },
+      { to: "/modules/olts", label: "OLT Management", children: [
+        { to: "/network/nms", label: "Enterprise NMS & FTTH" },
+        { to: "/network/olt-dashboard", label: "OLT Dashboard" },
+        { to: "/network/olt-snmp-monitoring", label: "OLT Optical Monitoring" },
+        { to: "/network/olt-router-discovery", label: "OLT Router Auto Discovery" },
+        { to: "/modules/olts", label: "OLT Settings & Devices" },
+        { to: "/network#olt-topology-details", label: "PON / Splitter / ONU Topology" },
+        { to: "/modules/network", label: "Shared OLT / Switch Device Tools" }
+      ] },
+      { to: "/modules/switches", label: "Switch Management", children: [
+        { to: "/modules/switches", label: "Switch Inventory" },
+        { to: "/modules/network", label: "Shared OLT / Switch Device Tools" }
+      ] }
     ] },
     { to: "/branches", label: "Branch Management", icon: "▥", children: [
       {to:"/pop/list",label:"Branch"},
@@ -284,12 +295,14 @@ export default function App() {
                       ? location.pathname.startsWith("/billing") || location.pathname.startsWith("/payments/") || ["/finance-controls", "/demo-finance"].includes(location.pathname)
                       : item.label === "Settings"
                         ? location.pathname.startsWith("/modules/settings") || location.pathname.startsWith("/settings/automatic-activity") || location.pathname.startsWith("/settings/payments") || location.pathname.startsWith("/modules/configuration") || location.pathname.startsWith("/modules/vas") || location.pathname.startsWith("/modules/sms") || location.pathname.startsWith("/staff-permissions") || location.pathname.startsWith("/security-activity") || location.pathname.startsWith("/configuration/")
-                        : undefined}
+                        : item.label === "Network"
+                          ? location.pathname.startsWith("/network") || ["/modules/olts", "/modules/switches", "/modules/mikrotik", "/modules/network"].includes(location.pathname)
+                          : undefined}
                 >
                   <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.filter(child=>{
                       if(item.label==="Network"&&child.to==="/network/nms")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.nms.view");if(item.label==="Network"&&(child.to==="/network/olt-dashboard"||child.to==="/network/olt-router-discovery"))return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view");
-                      if(item.label==="Network"&&child.to==="/modules/olts")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage");
+                      if(item.label==="Network"&&child.to==="/modules/olts"&&!child.children)return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage");
                       if(item.label==="Settings"&&child.to==="/settings/payments")
                         return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("payments.settlement.view");
                       if(item.label==="Billing"&&child.to==="/billing/payment-settlements")
@@ -313,9 +326,22 @@ export default function App() {
 
                       return false;
                     }).map((child) => child.children ? (
-                    <details key={child.to} className="j-nav-parent" open={location.pathname === child.to || (child.to === "/network/traffic-analytics" && (location.pathname.startsWith("/network/packet-loss") || location.pathname.startsWith("/network/traffic-graphs"))) || location.pathname.startsWith("/configuration/")}>
+                    <details key={child.to} className="j-nav-parent" open={location.pathname === child.to || Boolean(child.children?.some((nested) => {
+                      const hashIndex = nested.to.indexOf("#");
+                      const nestedPath = hashIndex >= 0 ? nested.to.slice(0, hashIndex) : nested.to;
+                      const nestedHash = hashIndex >= 0 ? nested.to.slice(hashIndex) : "";
+                      return location.pathname === nestedPath && (!nestedHash || location.hash === nestedHash);
+                    })) || (child.to === "/network/traffic-analytics" && (location.pathname.startsWith("/network/packet-loss") || location.pathname.startsWith("/network/traffic-graphs"))) || location.pathname.startsWith("/configuration/")}>
                       <summary><span className="j-nav-icon">◦</span>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-                      <div className="j-subnav">{child.children.map((nested) => <NavLink key={nested.to} to={nested.to}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
+                      <div className="j-subnav">{child.children.filter((nested) => {
+                        if (item.label !== "Network") return true;
+                        const isAdmin = sessionRole === "admin" || sessionRole === "super_admin";
+                        const can = (permission: string) => sessionPermissions.includes(permission) || sessionPermissions.includes("*");
+                        if (nested.to === "/network/nms") return isAdmin || can("network.nms.view");
+                        if (nested.to === "/network/olt-dashboard" || nested.to === "/network/olt-router-discovery") return isAdmin || can("network.olt.view");
+                        if (nested.to === "/modules/olts") return isAdmin || can("network.olt.view") || can("network.olt.manage");
+                        return true;
+                      }).map((nested) => <NavLink key={nested.to} to={nested.to}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
                     </details>
                   ) : <NavLink key={child.to} to={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
                 </details>
