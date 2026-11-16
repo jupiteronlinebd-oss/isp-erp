@@ -25,7 +25,9 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const session=await getStaffSession(env,request);
  if(!session)throw redirect("/login");
  const admin=session.role==="admin"||session.role==="super_admin";
- if(!admin&&!hasPermission(session,"network.olt.view"))throw new Response("OLT view permission required",{status:403});
+ const canViewOlt=admin||hasPermission(session,"network.olt.view");
+ const canViewSwitch=admin||hasPermission(session,"network.switch.view");
+ if(!canViewOlt&&!canViewSwitch)throw new Response("Network device view permission required",{status:403});
  const db=env.DB;
  const [oltsR,routersR]=await Promise.all([
   db.prepare("SELECT d.id,d.name,coalesce(d.vendor,d.brand) AS vendor,d.model,d.management_host,d.management_port,d.ip_address,b.name AS branch_name,p.name AS pop_name "+
@@ -33,13 +35,14 @@ export async function loader({context,request}:LoaderFunctionArgs){
    "WHERE (d.device_type='olt' OR (d.device_type IS NULL AND lower(d.type)='olt')) AND "+
    "(?=1 OR EXISTS (SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=d.branch_id AND (s.pop_id IS NULL OR s.pop_id=d.pop_id))) ORDER BY d.name LIMIT 500")
    .bind(admin?1:0,session.staffId).all<Olt>(),
-  db.prepare("SELECT r.id,r.name,r.connection_mode,t.last_seen_at,t.agent_version,run.last_received_at AS last_discovery_at,run.last_neighbor_count "+
+  db.prepare("SELECT r.id,r.name,r.connection_mode,t.last_seen_at,t.agent_version,coalesce(nd.last_received_at,run.last_received_at) AS last_discovery_at,coalesce(nd.last_record_count,run.last_neighbor_count) AS last_neighbor_count "+
    "FROM erp_mikrotik_routers r LEFT JOIN mikrotik_router_agent_tokens t ON t.router_id=r.id "+
-   "LEFT JOIN olt_router_discovery_runs run ON run.router_id=r.id WHERE r.is_active=1 AND "+
+   "LEFT JOIN olt_router_discovery_runs run ON run.router_id=r.id "+
+   "LEFT JOIN network_discovery_receipts nd ON nd.router_id=r.id WHERE r.is_active=1 AND "+
    "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=r.branch_id AND (s.pop_id IS NULL OR s.pop_id=r.pop_id))) "+
    "ORDER BY r.name LIMIT 500").bind(admin?1:0,session.staffId).all<Router>().catch(()=>({results:[] as Router[]}))
  ]);
- const olts=oltsR.results||[],routers=routersR.results||[];
+ const olts=canViewOlt?(oltsR.results||[]):[],routers=routersR.results||[];
  const ids=olts.map(d=>d.id);
  const placeholders=ids.map(()=>"?").join(",");
  const [obsR,assignedR,candidatesR,inferredR]=await Promise.all([
@@ -99,7 +102,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
    ).bind(admin?1:0,session.staffId).all<DeviceLink>().catch(()=>({results:[] as DeviceLink[]}))
  ]);
  const newCandidates=candidateRowsResult.results||[];
- const registered=registeredResult.results||[];
+ const registered=(registeredResult.results||[]).filter(d=>d.device_type==="olt"?canViewOlt:canViewSwitch);
  const deviceLinks=linksResult.results||[];
  const canManageOlt=admin||hasPermission(session,"network.olt.manage");
  const canManageSwitch=admin||hasPermission(session,"network.switch.manage");
@@ -149,6 +152,7 @@ export default function OltRouterDiscovery(){
  const managed=(type:string)=>type==="olt"?canManageOlt:canManageSwitch;
  const counts=(routerId:number,type:string)=>{
    const registeredIds=new Set(deviceLinks.filter(x=>x.router_id===routerId).map(x=>x.device_id));
+   if(type==="olt")for(const legacy of assigned)if(legacy.mikrotik_router_id===routerId)registeredIds.add(legacy.device_id);
    return registered.filter(d=>d.device_type===type&&registeredIds.has(d.id)).length;
  };
 
