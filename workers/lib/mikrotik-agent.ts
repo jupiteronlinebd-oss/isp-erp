@@ -424,6 +424,18 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
         .bind(profileWarning, queued.id).run();
       continue;
     }
+    const storedEnabled = customer.desired_enabled == null ? String(customer.status || "").toLowerCase() === "active" : Number(customer.desired_enabled) === 1;
+    // The Client List's versioned ON/OFF switch is the explicit operator intent.
+    // It supersedes the legacy agent desired-state row and never changes billing.
+    // The username must still be identical to the original request to prevent
+    // a stale command from being applied to a renamed PPPoE account.
+    const controlVersion = Number(customer.control_version);
+    const controlValid = Number.isSafeInteger(controlVersion) && controlVersion > 0 &&
+      String(customer.control_username || "").trim() === username &&
+      ["on", "off"].includes(String(customer.control_desired_state || ""));
+    const enabled = controlValid
+      ? customer.control_desired_state === "on"
+      : storedEnabled; // Only the administrator's scheduled Auto OFF can queue expiry-driven disconnections.
     let password: string | null = null;
     // Disabling an existing RouterOS PPP secret does not need its password.
     // Avoid making OFF dependent on an old/mismatched encryption key.
@@ -446,18 +458,6 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
           { routerId: identity.routerId, customerId: Number(customer.id) });
       }
     }
-    const storedEnabled = customer.desired_enabled == null ? String(customer.status || "").toLowerCase() === "active" : Number(customer.desired_enabled) === 1;
-    // The Client List's versioned ON/OFF switch is the explicit operator intent.
-    // It supersedes the legacy agent desired-state row and never changes billing.
-    // The username must still be identical to the original request to prevent
-    // a stale command from being applied to a renamed PPPoE account.
-    const controlVersion = Number(customer.control_version);
-    const controlValid = Number.isSafeInteger(controlVersion) && controlVersion > 0 &&
-      String(customer.control_username || "").trim() === username &&
-      ["on", "off"].includes(String(customer.control_desired_state || ""));
-    const enabled = controlValid
-      ? customer.control_desired_state === "on"
-      : storedEnabled; // Only the administrator's scheduled Auto OFF can queue expiry-driven disconnections.
     commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: forcePassword, control_version: controlValid ? controlVersion : null });
   }
   let accountingRows: { results?: any[] } = { results: [] };
