@@ -32,6 +32,10 @@ if [[ ! -f /etc/os-release ]] || ! grep -q '^ID=ubuntu' /etc/os-release; then
   echo "Only Ubuntu was validated for this receiver; refusing to modify host." >&2
   exit 1
 fi
+if [[ "$(timedatectl show -p Timezone --value 2>/dev/null)" != "Asia/Dhaka" ]]; then
+  echo "Receiver host must use Asia/Dhaka timezone for daily archive boundaries. Set timezone on THIS dedicated host, then retry." >&2
+  exit 1
+fi
 
 # Preserve any pre-existing rsyslog config. apt is run only on this new host.
 apt-get update
