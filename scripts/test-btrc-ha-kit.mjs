@@ -29,6 +29,11 @@ assert.ok(backup.includes('age -r "$BTRC_AGE_RECIPIENT"'),"Client-side encryptio
 assert.ok(backup.includes('zstd -q -T1 -6 -c'));
 assert.ok(backup.includes('sha256sum') && backup.includes('head-object'));
 assert.ok(backup.includes('s3api put-object'));
+assert.ok(backup.includes('--if-none-match "*"'),"Atomic R2 create-once guard required");
+assert.ok(backup.includes('Another BTRC backup attempt is active'),"Concurrent uploads must serialize");
+assert.ok(backup.includes("not a verified 404"),"Auth/network errors cannot be treated as missing objects");
+assert.ok(backup.includes("R2 existing object SHA-256 metadata mismatch"),"Existing object must not be overwritten");
+assert.ok(backup.includes("flock -n 9"),"Concurrent hourly and manual retries must not overwrite spool");
 assert.ok(!/s3api\s+delete-object|aws\s+s3\s+rm|rm\s+-rf|\bunset\s+AWS_SECRET_ACCESS_KEY/i.test(backup));
 assert.ok(health.includes('LOG_STREAM_STALE') && health.includes('DISK_CAPACITY_WARNING'));
 assert.ok(health.includes('read-only') || health.includes('Read-only'));
