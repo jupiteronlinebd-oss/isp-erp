@@ -457,7 +457,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     // Account lifecycle OFF is mandatory even if an older ON switch was queued.
     // For Personal/Free the account defaults ON, while an explicit audited manual
     // OFF remains authoritative; do not undo an operator's safety intervention.
-    const statusForcedOff = ["inactive","left","blocked"].includes(accountStatus);
+    const statusForcedOff = ["inactive","left","blocked","suspended","terminated"].includes(accountStatus);
     const statusDefaultOn = ["active","personal","free"].includes(accountStatus);
     const enabled = statusForcedOff ? false : controlValid
       ? customer.control_desired_state === "on"
