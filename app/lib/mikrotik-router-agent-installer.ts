@@ -243,7 +243,7 @@ function routerAgentSourceLines(token: string, api: string): string[] {
     '      }',
     '    } do={ :log warning "Optional ARP read unavailable" }',
     '    :local discoveryJson [:serialize to=json value=$discovered options=json.no-string-conversion]',
-    '    :local discoveryBody ("{\"records\":" . $discoveryJson . "}")',
+    ':local discoveryBody [:serialize to=json value={records=$discovered} options=json.no-string-conversion]',
     '    :if ([:len $discoveryBody]<60000) do={',
     '      :onerror discoveryPostError in={ /tool fetch url=($api . "/discovery") http-method=post http-header-field=$headers http-data=$discoveryBody output=none check-certificate=yes } do={ :log warning ("Optional discovery upload failed: " . $discoveryPostError) }',
     '    }',
