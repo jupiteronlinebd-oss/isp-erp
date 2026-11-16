@@ -383,6 +383,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
           String(customer.status||"").toLowerCase()==="active" &&
           String(customer.billing_status||"").toLowerCase()==="active" &&
           Number(customer.is_vip||0)===0 &&
+          /^\d{4}-\d{2}-\d{2}$/.test(String(customer.expire_date||"").slice(0,10)) &&
           String(customer.expire_date||"").slice(0,10)<=cutoff &&
           !!outstanding;
       }catch(error){
