@@ -26,7 +26,7 @@ export async function runScheduledAutoOff(db:D1Database,when:Date,enqueue:Enqueu
   const scheduled=String(settings.auto_off_time_dhaka||"00:05");
   const enabled=settings.auto_off_enabled==="true";
   const result:ScheduledAutoOffResult={enabled,eligible:0,queued:0,skipped:0,errors:0,scheduled_time:scheduled,date_dhaka:date};
-  if(!enabled||!(/^(?:[01]\\d|2[0-3]):(?:00|05|10|15|20|25|30|35|40|45|50|55)$/.test(scheduled)))return result;
+  if(!enabled||!(/^(?:[01]\d|2[0-3]):(?:00|05|10|15|20|25|30|35|40|45|50|55)$/.test(scheduled)))return result;
   const parts=new Intl.DateTimeFormat("en-GB",{
     timeZone:"Asia/Dhaka",hour:"2-digit",minute:"2-digit",hourCycle:"h23"
   }).formatToParts(when);
