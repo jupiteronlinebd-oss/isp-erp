@@ -7,7 +7,7 @@ async function ownScope(db:D1Database,session:any,branch:number|null,pop:number|
  if(admin(session.role))return true;
  if(branch==null)return false;
  const row=await db.prepare(
-   "SELECT 1 AS ok FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR ? IS NULL OR pop_id=?) LIMIT 1"
+   "SELECT 1 AS ok FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR (? IS NOT NULL AND pop_id=?)) LIMIT 1"
  ).bind(session.staffId,branch,pop,pop).first();
  return !!row;
 }
