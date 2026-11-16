@@ -23,7 +23,7 @@ const clean=(v:unknown,max:number)=>typeof v==="string"?v.trim().slice(0,max):""
 const nint=(v:unknown,max:number):number|null=>v==null?null:typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=max?v:null;
 function classify(name:string,descr:string,speed:number|null){
   const desc=(name+" "+descr).toLowerCase();
-  if(/sfp\+|qsfp|10ge|10gbe|xe\d/.test(desc))return "SFP+";
+  if(/sfp\+|qsfp/.test(desc))return "SFP+";
   if(/sfp/.test(desc))return "SFP";
   if(/10ge|10g|10gbe/.test(desc)||speed!==null&&speed>=10_000_000_000)return "10GE";
   return "GE";
