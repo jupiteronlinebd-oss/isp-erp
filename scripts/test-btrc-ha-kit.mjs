@@ -11,6 +11,11 @@ const backup=read("tools/btrc-ha/backup-to-r2.sh");
 const health=read("tools/btrc-ha/check-receiver.py");
 const restore=read("tools/btrc-ha/verify-r2-restore.sh");
 const docs=read("docs/BTRC_HA_LOG_CAPTURE.md");
+const draftApi=read("app/routes/api.btrc-ha-config.tsx");
+const existingBtrcPage=read("app/routes/btrc-settings.tsx");
+const routeConfig=read("app/routes.ts");
+const receiverExample=read("tools/btrc-ha/receiver.env.example");
+const receiverPreflight=read("tools/btrc-ha/preflight.sh");
 const timer=read("tools/btrc-ha/r2-backup.timer");
 const service=read("tools/btrc-ha/r2-backup.service");
 const healthService=read("tools/btrc-ha/receiver-health.service");
@@ -47,6 +52,21 @@ assert.ok(backup.includes("R2 existing object SHA-256 metadata mismatch"),"Exist
 assert.ok(backup.includes("flock -n 9"),"Concurrent hourly and manual retries must not overwrite spool");
 assert.ok(!/s3api\s+delete-object|aws\s+s3\s+rm|rm\s+-rf|\bunset\s+AWS_SECRET_ACCESS_KEY/i.test(backup));
 assert.ok(health.includes('LOG_STREAM_STALE') && health.includes('DISK_CAPACITY_WARNING'));
+assert.ok(routeConfig.includes('route("api/btrc-ha-config", "routes/api.btrc-ha-config.tsx")'));
+assert.ok(draftApi.includes('getStaffSession') && draftApi.includes('isSameOrigin'));
+assert.ok(draftApi.includes('admin(staff)') && draftApi.includes('btrc.ha.draft.update'));
+assert.ok(draftApi.includes('Unsupported field. Never submit passwords'));
+assert.ok(draftApi.includes('mode:"draft_only"') && draftApi.includes('activated:false'));
+assert.ok(!/BACKUP_ENCRYPTION_KEY|AWS_SECRET_ACCESS_KEY|CF_API_TOKEN|WIREGUARD_PRIVATE_KEY/.test(draftApi));
+assert.ok(existingBtrcPage.includes('HaBackupConfiguration'));
+assert.ok(existingBtrcPage.includes('Save BTRC HA Draft'));
+assert.ok(existingBtrcPage.includes('Local receiver · WireGuard IPv4'));
+assert.ok(existingBtrcPage.includes('Oracle receiver · WireGuard IPv4'));
+assert.ok(existingBtrcPage.includes('Private R2 BTRC bucket name'));
+assert.ok(existingBtrcPage.includes('haAdmin&&<HaBackupConfiguration/>'),"Restricted to admin UI");
+assert.ok(receiverExample.includes('REPLACE_LOCALLY')&&receiverExample.includes('NEVER commit'));
+assert.ok(receiverPreflight.includes('zero configuration changes'));
+assert.ok(!/\/tool fetch|\/ppp secret|\/ip firewall nat add/i.test(draftApi+existingBtrcPage+receiverPreflight));
 assert.ok(health.includes('read-only') || health.includes('Read-only'));
 assert.ok(docs.includes("Local + Oracle + Cloudflare R2"));
 assert.ok(docs.includes("**at the same time**"));
@@ -71,6 +91,7 @@ for (const file of ["tools/btrc-ha/install-receiver.sh","tools/btrc-ha/backup-to
   const dryRun=execFileSync("bash",[new URL(file,root).pathname],{encoding:"utf8",timeout:5000});
   assert.match(dryRun,/Dry-run/,"Default execution must not change any server");
 }
+execFileSync("bash",["-n",new URL("tools/btrc-ha/preflight.sh",root).pathname],{stdio:"pipe"});
 execFileSync("python3",["-c",
   "import ast,sys; ast.parse(open(sys.argv[1],encoding='utf-8').read())",
   new URL("tools/btrc-ha/check-receiver.py",root).pathname
