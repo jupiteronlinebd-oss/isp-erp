@@ -1,0 +1,53 @@
+# JupiterBD ERP — OLT/Switch Discovery and Read-only Switch SNMP LAN Setup
+
+## Deployment
+
+ERP inventory/discovery: https://erp.jupiterbd.net/modules/network
+Registered switches: https://erp.jupiterbd.net/modules/switches
+Port grid: /network/switch/ACTUAL_REGISTERED_SWITCH_ID
+
+All existing OLT/router records remain preserved. Device Delete means archive.
+Discovery candidate approval is manual. ARP/MAC presence is not proof of device identity or physical topology.
+
+## A. Router Agent 1.19
+
+1. In /modules/mikrotik select your existing authorized MikroTik router.
+2. Use **Upgrade Agent 1.19 / Stage Key**. This generates an installer for the dedicated JOS Router Agent script.
+3. Apply the installer on RouterOS only during an approved maintenance window. GitHub deployment **does not install scripts on private LAN routers**.
+4. Verify the reported 1.19 agent version, Last Discovery, and Candidates under /modules/network. A routed OLT may not be advertised as a direct MikroTik neighbor.
+
+## B. Read-only Switch SNMP v2c LAN collector
+
+The Cloudflare Worker cannot poll a private UDP/161 endpoint directly. Run the collector on a trusted always-on Windows/Linux machine with access to the switch management LAN.
+
+Files:
+- scripts/switch-snmp-readonly-collector.mjs
+- scripts/switch-snmp-readonly.example.json
+
+The example host (192.0.2.10) and device ID (1) are placeholders, NOT real registered devices.
+
+1. Configure an existing dedicated read-only SNMPv2c community with switch-side ACL restricting it to GET / GETNEXT / GETBULK from the collector IP. SNMP SET/write must be forbidden on the switch.
+2. On Cloudflare, configure a strong 32+ character Worker secret named SWITCH_COLLECTOR_TOKEN. An authorized operator can use: npx wrangler secret put SWITCH_COLLECTOR_TOKEN
+3. On the LAN machine, install Node 22+ and the local collector dependency: npm install --no-save net-snmp
+4. Copy the example JSON to scripts/switch-collector.local.json (git-ignored). Enter the actual ERP Switch ID, management IP, port and read-only community environment variable *name*. Do not put secret values in files.
+5. For an authorized Windows PowerShell session:
+
+       $env:SWITCH_COLLECTOR_TOKEN = "<Cloudflare collector token, pasted locally>"
+       $env:SWITCH_SNMP_COMMUNITY = "<dedicated read-only v2c community>"
+       node scripts/switch-snmp-readonly-collector.mjs scripts/switch-collector.local.json
+
+   Do not share these values in chat or commit them. Use a dedicated service account and secret manager for unattended operation.
+6. Open /network/switch/ACTUAL_REGISTERED_SWITCH_ID; verify last sample freshness, ifAlias, status and RX/TX. Rates require at least two samples. A stale sample must not be mistaken for a live link-down state.
+
+## C. CCTV-style FIFO (not 7-day deletion)
+
+- Latest switch-port status is one UPSERT per port; never part of FIFO deletion.
+- Historical switch traffic is capped by an SQLite AFTER INSERT oldest-first FIFO trigger. Default global cap: 160,000 traffic samples. There is **no fixed 7-day purge**.
+- The separate daily GitHub Actions workflow D1 Switch CCTV FIFO storage guard queries the actual Cloudflare D1 file_size. At >=400,000,000 bytes it prunes at most 1,000 oldest switch-traffic history samples per run and can lower the FIFO cap to as low as 1,000. It never deletes customers, invoices, payments, routers, OLT records, or latest port snapshots.
+- SQLite may reuse freed file pages without reducing file_size immediately. Thus the 400 MB policy is a **best-effort soft guard, not a hard guarantee**. The workflow requires existing Cloudflare API credentials and an online self-hosted runner.
+
+## D. Safety / missing infrastructure
+
+ERP SNMP community settings are encrypted in D1; they are *not automatically distributed* to the separate LAN collector. The collector reads its own local environment secrets.
+The repository and Cloudflare deployment cannot confirm the real SNMP access or automatically start a Windows service on a private PC.
+No Proxmox VM, RouterOS device, switch SNMP ACL, or existing LAN service is modified by these GitHub updates.
