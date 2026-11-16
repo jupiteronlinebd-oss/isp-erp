@@ -1,3 +1,4 @@
+import { UiText } from "../components/UiText";
 import { Form, Link, redirect, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
@@ -105,62 +106,62 @@ export default function OltSnmpMonitoring() {
   };
   return <main style={{ maxWidth: 1370, margin: "0 auto", display: "grid", gap: 15, color: "#16384f" }}>
     <header style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
-      <div><div style={{ color: "#087c74", fontSize: 11, letterSpacing: 1.5, fontWeight: 800 }}>ONLINE CLIENT MONITORING / OLT</div>
-        <h1 style={{ margin: "6px 0", fontSize: 25 }}>SNMP Read-only PON / ONU Monitoring</h1>
-        <p style={{ fontSize: 13, color: "#61768a", margin: 0 }}>Router-wise mapping, verified optical power, LOS and PON status. No OLT or router configuration changes.</p></div>
+      <div><div style={{ color: "#087c74", fontSize: 11, letterSpacing: 1.5, fontWeight: 800 }}><UiText value={"ONLINE CLIENT MONITORING / OLT"} /></div>
+        <h1 style={{ margin: "6px 0", fontSize: 25 }}><UiText value={"SNMP Read-only PON / ONU Monitoring"} /></h1>
+        <p style={{ fontSize: 13, color: "#61768a", margin: 0 }}><UiText value={"Router-wise mapping, verified optical power, LOS and PON status. No OLT or router configuration changes."} /></p></div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 9, alignItems: "center" }}>
-        <button type="button" onClick={() => revalidator.revalidate()} disabled={revalidator.state !== "idle"} style={{ padding: "9px 14px", background: "#164565", color: "white", border: 0, borderRadius: 9, cursor: "pointer" }}>↻ Refresh</button>
-        <Link to="/network/olt-dashboard">OLT Dashboard</Link>
-        <Link to="/network/olt-router-discovery">Router Mapping</Link>
-        <Link to="/modules/olts">OLT Settings</Link>
+        <button type="button" onClick={() => revalidator.revalidate()} disabled={revalidator.state !== "idle"} style={{ padding: "9px 14px", background: "#164565", color: "white", border: 0, borderRadius: 9, cursor: "pointer" }}><UiText value={"↻ Refresh"} /></button>
+        <Link to="/network/olt-dashboard"><UiText value={"OLT Dashboard"} /></Link>
+        <Link to="/network/olt-router-discovery"><UiText value={"Router Mapping"} /></Link>
+        <Link to="/modules/olts"><UiText value={"OLT Settings"} /></Link>
       </div>
     </header>
     <section style={{ ...pane, background: "#f0f7fc", fontSize: 12 }}>
-      Only authenticated collector measurements from the last 5 minutes are marked current. Old readings are shown as stale, never treated as live online/offline. Router discovery proves only the recorded neighbor observation; it does not auto-assign a physical uplink.
-    </section>
+      <UiText value={"Only authenticated collector measurements from the last 5 minutes are marked current. Old readings are shown as stale, never treated as live online/offline. Router discovery proves only the recorded neighbor observation; it does not auto-assign a physical uplink."} leadingSpace trailingSpace /></section>
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10 }}>
       {([["Registered OLT",olts.length],["ONU Online (fresh)",stats.online],["ONU Offline (fresh)",stats.offline],["LOS (fresh)",stats.los],["PON Up (fresh)",stats.ponUp]] as const).map(([label,value]) =>
         <div key={label} style={pane}><div style={{ fontSize: 12, color: "#627587" }}>{label}</div><div style={{ fontSize: 29, fontWeight: 800, marginTop: 7 }}>{value}</div></div>)}
     </div>
     <section style={pane}>
-      <h2 style={{ margin: "0 0 10px", fontSize: 18 }}>Router-wise OLT status</h2>
+      <h2 style={{ margin: "0 0 10px", fontSize: 18 }}><UiText value={"Router-wise OLT status"} /></h2>
       <div style={{ overflowX: "auto" }}><table style={{ width: "100%", minWidth: 680, borderCollapse: "collapse", fontSize: 12 }}>
         <thead><tr style={{ background: "#e8f1f7", textAlign: "left" }}>{["OLT","Router","Mapping evidence","ONU samples (fresh)","Last collected"].map(x => <th key={x} style={cell}>{x}</th>)}</tr></thead>
         <tbody>{olts.map(o => {
           const router = routerFor(o.id);
           const liveCount = samples.filter(s => s.device_id === o.id && s.sample_type === "onu" && s.fresh).length;
           return <tr key={o.id}><td style={cell}><b>{o.name}</b><div style={{ color: "#667b8c" }}>{[o.vendor,o.model,o.branch_name,o.pop_name].filter(Boolean).join(" · ")}</div></td>
-            <td style={cell}>{router.name}</td><td style={cell}>{router.origin}</td><td style={cell}>{liveCount || "—"}</td><td style={cell}>{time(o.last_success_at)}{!isFresh(o.last_success_at) && <div style={{ color: "#9a5b16" }}>Stale / not connected</div>}</td></tr>;
+            <td style={cell}>{router.name}</td><td style={cell}>{router.origin}</td><td style={cell}>{liveCount || "—"}</td><td style={cell}>{time(o.last_success_at)}{!isFresh(o.last_success_at) && <div style={{ color: "#9a5b16" }}><UiText value={"Stale / not connected"} /></div>}</td></tr>;
         })}</tbody></table></div>
     </section>
     <Form method="get" style={{ display: "flex", flexWrap: "wrap", gap: 9 }}>
       <input name="q" defaultValue={q} placeholder="Search Router / OLT / PON / ONU / Status" maxLength={80} style={{ flex: "1 1 280px", padding: 10, border: "1px solid #d4e0e9", borderRadius: 8 }}/>
-      <button type="submit" style={{ padding: "9px 15px", background: "#164565", border: 0, color: "white", borderRadius: 8 }}>Search</button>
+      <button type="submit" style={{ padding: "9px 15px", background: "#164565", border: 0, color: "white", borderRadius: 8 }}><UiText value={"Search"} /></button>
     </Form>
     <section style={pane}>
-      <h2 style={{ margin: "0 0 12px", fontSize: 18 }}>PON Status ({pons.length})</h2>
+      <h2 style={{ margin: "0 0 12px", fontSize: 18 }}><UiText value={"PON Status ("} />{pons.length}<UiText value={")"} /></h2>
       <div style={{ overflowX: "auto" }}><table style={{ width: "100%", minWidth: 720, borderCollapse: "collapse", fontSize: 12 }}>
         <thead><tr style={{ background: "#e8f1f7", textAlign: "left" }}>{["OLT / Router","PON","SNMP Status","RX Power","TX Power","Source time"].map(x => <th key={x} style={cell}>{x}</th>)}</tr></thead>
         <tbody>{pons.map(s => <tr key={s.device_id + ":" + s.item_key}>
           <td style={cell}>{map.get(s.device_id)?.name}<div style={{ color: "#687b8b" }}>{routerFor(s.device_id).name}</div></td>
           <td style={cell}><b>{s.item_key}</b></td>
-          <td style={cell}><b style={{ color: !s.fresh ? "#9a6015" : s.status === "up" ? "#08764c" : "#b52a3d" }}>{s.fresh ? (s.status || "unknown") : "Stale"}</b>{!s.fresh && <div>Last: {s.status || "unknown"}</div>}</td>
+          <td style={cell}><b style={{ color: !s.fresh ? "#9a6015" : s.status === "up" ? "#08764c" : "#b52a3d" }}>{s.fresh ? (s.status || "unknown") : "Stale"}</b>{!s.fresh && <div><UiText value={"Last:"} trailingSpace />{s.status || "unknown"}</div>}</td>
           <td style={cell}>{power(s.rx_power_dbm)}</td><td style={cell}>{power(s.tx_power_dbm)}</td><td style={cell}>{time(s.source_timestamp)}</td>
         </tr>)}
-        {!pons.length && <tr><td colSpan={6} style={cell}>No verified PON readings. A vendor-specific PON status OID is required.</td></tr>}</tbody></table></div>
+        {!pons.length && <tr><td colSpan={6} style={cell}><UiText value={"No verified PON readings. A vendor-specific PON status OID is required."} /></td></tr>}</tbody></table></div>
     </section>
     <section style={pane}>
-      <h2 style={{ margin: "0 0 12px", fontSize: 18 }}>ONU Online / Offline, LOS &amp; Optical Power ({onus.length})</h2>
+      <h2 style={{ margin: "0 0 12px", fontSize: 18 }}><UiText value={"ONU Online / Offline, LOS & Optical Power ("} />{onus.length}<UiText value={")"} /></h2>
       <div style={{ overflowX: "auto" }}><table style={{ width: "100%", minWidth: 860, borderCollapse: "collapse", fontSize: 12 }}>
         <thead><tr style={{ background: "#e8f1f7", textAlign: "left" }}>{["OLT / Router","ONU key / serial","PON","ONU Status","RX Power","TX Power","Source time"].map(x => <th key={x} style={cell}>{x}</th>)}</tr></thead>
         <tbody>{onus.map(s => <tr key={s.device_id + ":" + s.item_key}>
           <td style={cell}>{map.get(s.device_id)?.name}<div style={{ color: "#687b8b" }}>{routerFor(s.device_id).name}</div></td>
           <td style={cell}><b>{s.item_key}</b></td><td style={cell}>{s.pon_key || "—"}</td>
-          <td style={cell}><b style={{ color: !s.fresh ? "#a46a18" : s.status === "online" ? "#08764c" : ["los","offline"].includes(s.status || "") ? "#b72c3d" : "#52677a" }}>{s.fresh ? (s.status || "unknown") : "Stale"}</b>{!s.fresh && <div>Last: {s.status || "unknown"}</div>}</td>
+          <td style={cell}><b style={{ color: !s.fresh ? "#a46a18" : s.status === "online" ? "#08764c" : ["los","offline"].includes(s.status || "") ? "#b72c3d" : "#52677a" }}>{s.fresh ? (s.status || "unknown") : "Stale"}</b>{!s.fresh && <div><UiText value={"Last:"} trailingSpace />{s.status || "unknown"}</div>}</td>
           <td style={cell}>{power(s.rx_power_dbm)}</td><td style={cell}>{power(s.tx_power_dbm)}</td><td style={cell}>{time(s.source_timestamp)}</td>
         </tr>)}
-        {!onus.length && <tr><td colSpan={7} style={cell}>No verified ONU measurements yet. Register a trusted collector and map vendor/MIB OIDs; missing readings are not interpreted as offline.</td></tr>}</tbody></table></div>
-      {samples.length >= 5000 && <p style={{ color: "#a06517", fontSize: 12 }}>Showing a bounded set of recent item samples. Narrow your device inventory or use a dedicated paginated history view for larger installations.</p>}
+        {!onus.length && <tr><td colSpan={7} style={cell}><UiText value={"No verified ONU measurements yet. Register a trusted collector and map vendor/MIB OIDs; missing readings are not interpreted as offline."} /></td></tr>}</tbody></table></div>
+      {samples.length >= 5000 && <p style={{ color: "#a06517", fontSize: 12 }}><UiText value={"Showing a bounded set of recent item samples. Narrow your device inventory or use a dedicated paginated history view for larger installations."} /></p>}
     </section>
   </main>;
 }
+
