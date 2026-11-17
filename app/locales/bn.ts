@@ -2247,6 +2247,4 @@ export const bn = {
   "Could not update portal access": "পোর্টাল প্রবেশাধিকার আপডেট করা যায়নি",
   "Request failed": "অনুরোধ ব্যর্থ হয়েছে",
   "Updated": "আপডেট হয়েছে",
-  "Traffic Type": "ট্রাফিকের ধরন",
-  "Display Unit": "প্রদর্শনের একক",
 } as const;
