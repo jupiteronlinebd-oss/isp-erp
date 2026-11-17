@@ -1,4 +1,5 @@
 import { Form, Link, useActionData, useLoaderData } from "react-router";
+import { useUiLanguage } from "../lib/use-ui-language";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
@@ -29,10 +30,11 @@ export async function action({context,request}:ActionFunctionArgs){
  }catch(e){console.error("Inventory item creation failed",e);return {error:"Could not create item. Check SKU uniqueness and inventory tables."};}
 }
 export default function InventoryItems(){
+ const {t}=useUiLanguage();
  const {items,canManage}=useLoaderData<typeof loader>();const result=useActionData<typeof action>();
- return <main style={{maxWidth:1150,margin:"auto",padding:18}}><h1>Inventory Items</h1><p>Stock catalog. Device assignment, MAC Lock/Unlock and branch transfers require separate verified workflows.</p>
+ return <main style={{maxWidth:1150,margin:"auto",padding:18}}><h1>{t("Inventory Items")}</h1><p>{t("Stock catalog. Device assignment, MAC Lock/Unlock and branch transfers require separate verified workflows.")}</p>
  {canManage&&<Form method="post" style={{display:"flex",gap:10,flexWrap:"wrap",padding:16,background:"#f4f7fb",borderRadius:12,marginBottom:18}}>
- <input name="name" placeholder="Item name" required maxLength={120}/><input name="category" placeholder="Category (ONU, Router, Cable)" required maxLength={120}/><input name="sku" placeholder="Unique SKU"/><input name="unit" defaultValue="pcs" placeholder="Unit"/><input name="quantity" type="number" min="0" step="1" defaultValue="0" required/><input name="price" type="number" min="0" step="0.01" defaultValue="0" required/><input name="location" placeholder="Warehouse location"/><input name="supplier" placeholder="Supplier"/><button type="submit">Add Inventory Item</button></Form>}
- {result&&<p role="status">{result.error||result.success}</p>}
- <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse"}}><thead><tr>{["Item","Category","SKU","Unit","Stock","Price","Warehouse","Supplier"].map(h=><th key={h} style={{textAlign:"left",padding:10,borderBottom:"1px solid #ddd"}}>{h}</th>)}</tr></thead><tbody>{items.map((x:any)=><tr key={x.id}>{[x.name,x.category,x.sku,x.unit,x.quantity,x.unit_price,x.warehouse_location,x.supplier].map((v:any,i:number)=><td key={i} style={{padding:10,borderBottom:"1px solid #eee"}}>{v??"—"}</td>)}</tr>)}</tbody></table></div><p><Link to="/customers/new">Add New Client</Link></p></main>;
+ <input name="name" placeholder={t("Item name")} required maxLength={120}/><input name="category" placeholder={t("Category (ONU, Router, Cable)")} required maxLength={120}/><input name="sku" placeholder={t("Unique SKU")}/><input name="unit" defaultValue="pcs" placeholder={t("Unit")}/><input name="quantity" type="number" min="0" step="1" defaultValue="0" required/><input name="price" type="number" min="0" step="0.01" defaultValue="0" required/><input name="location" placeholder={t("Warehouse location")}/><input name="supplier" placeholder={t("Supplier")}/><button type="submit">{t("Add Inventory Item")}</button></Form>}
+ {result&&<p role="status">{t(result.error||result.success||"")}</p>}
+ <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse"}}><thead><tr>{["Item","Category","SKU","Unit","Stock","Price","Warehouse","Supplier"].map(h=><th key={h} style={{textAlign:"left",padding:10,borderBottom:"1px solid #ddd"}}>{t(h)}</th>)}</tr></thead><tbody>{items.map((x:any)=><tr key={x.id}>{[x.name,x.category,x.sku,x.unit,x.quantity,x.unit_price,x.warehouse_location,x.supplier].map((v:any,i:number)=><td key={i} style={{padding:10,borderBottom:"1px solid #eee"}}>{v??"—"}</td>)}</tr>)}</tbody></table></div><p><Link to="/customers/new">{t("Add New Client")}</Link></p></main>;
 }
