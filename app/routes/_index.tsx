@@ -275,6 +275,14 @@ export default function DashboardPage() {
   // User-local presentation preferences; permissions remain enforced by visibleCards.
   const [hiddenDashboardCards,setHiddenDashboardCards]=useState<string[]>([]);
   const [customizeDashboard,setCustomizeDashboard]=useState(false);
+  const [dashboardView,setDashboardView]=useState<"cards"|"table">("cards");
+  useEffect(()=>{
+    try { if(window.localStorage.getItem("jupiter-dashboard-view")==="table")setDashboardView("table"); } catch {}
+  },[]);
+  const chooseDashboardView=(view:"cards"|"table")=>{
+    setDashboardView(view);
+    try {window.localStorage.setItem("jupiter-dashboard-view",view);} catch {}
+  };
   useEffect(()=>{
     try {
       const saved=JSON.parse(window.localStorage.getItem("jupiter-dashboard-hidden-cards")||"[]");
@@ -445,6 +453,11 @@ export default function DashboardPage() {
         style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",fontWeight:700,cursor:"pointer"}}>
         {customizeDashboard?"Done":"Customize Cards"}
       </button>
+      <button type="button" onClick={()=>chooseDashboardView(dashboardView==="cards"?"table":"cards")}
+        aria-label={dashboardView==="cards"?"Switch to table view":"Switch to card view"}
+        style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",fontWeight:700,cursor:"pointer"}}>
+        {dashboardView==="cards"?"Table View":"Card View"}
+      </button>
       {customizeDashboard&&<button type="button" onClick={()=>{setHiddenDashboardCards([]);try{window.localStorage.removeItem("jupiter-dashboard-hidden-cards");}catch{}}}
         style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",cursor:"pointer"}}>Show All</button>}
     </div>
@@ -454,11 +467,22 @@ export default function DashboardPage() {
         {tr(String(label))}
       </label>)}
     </div>}
-    <section className="jbd-kpis">
+    {dashboardView==="table"&&<div style={{overflowX:"auto",marginBottom:12,background:"#fff",borderRadius:12,border:"1px solid #dce5ef"}}>
+      <table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}>
+        <thead><tr><th scope="col" style={{padding:12,textAlign:"left"}}>Metric</th><th scope="col" style={{padding:12,textAlign:"right"}}>Value</th><th scope="col" style={{padding:12,textAlign:"left"}}>Details</th></tr></thead>
+        <tbody>{primaryCards.filter(([label]:any)=>!hiddenDashboardCards.includes(String(label))).map(([label,value,note,,,to]:any)=>
+          <tr key={String(label)} style={{borderTop:"1px solid #e2e8f0"}}>
+            <td style={{padding:12}}><Link to={String(to)}>{tr(String(label))}</Link></td>
+            <td style={{padding:12,textAlign:"right",fontWeight:700}}>{typeof value==="number"?value.toLocaleString("en-BD"):value}</td>
+            <td style={{padding:12}}>{tr(String(note))}</td>
+          </tr>)}</tbody>
+      </table>
+    </div>}
+    {dashboardView==="cards"&&<section className="jbd-kpis">
       {primaryCards.filter(([label]:any)=>!hiddenDashboardCards.includes(String(label))).map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" data-tone={cardTones[String(label)]||"blue"} key={String(label)}>
         <span className="jbd-kpi-icon">{icon}</span><span><span className="jbd-kpi-label">{tr(String(label))}</span><span className="jbd-kpi-value">{typeof value==="number"?value.toLocaleString("en-BD"):value}</span><span className="jbd-kpi-note">{tr(String(note))}</span></span>
       </Link>)}
-    </section>
+    </section>}
     {showNetwork&&<section className="jbd-panel" style={{marginBottom:12}}>
       <div style={{borderTop:"1px solid #e6edf5",marginTop:14,paddingTop:12}}>
         <div className="jbd-panel-head"><h2>{tr("📡 Live Ping Monitor")}</h2><span className="jbd-pill">{tr("Router-originated · 30s refresh")}</span></div>
