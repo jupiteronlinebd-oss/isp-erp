@@ -315,7 +315,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   // A saved PPPoE profile/package/username change must reach the actual RouterOS
   // secret. Previously the edit only updated D1 and never queued Router Agent sync.
   if (changes.mikrotik_profile || changes.package_id || changes.username ||
-      changes.protocol_type || encryptedSecret) {
+      changes.protocol_type || changes.mikrotik_router_id || encryptedSecret) {
     const mapped = await db.prepare(`SELECT
       COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS router_id,
       c.protocol_type,r.connection_mode
