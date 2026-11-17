@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
+import {useUiLanguage} from "../lib/use-ui-language";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 type Branch = { id: number; name: string; code: string };
@@ -23,6 +24,7 @@ function csvCell(value: string | number): string {
 }
 
 export default function JosInventory() {
+  const {t}=useUiLanguage();
   useLoaderData<typeof loader>();
   const [branch, setBranch] = useState("");
   const [search, setSearch] = useState("");
@@ -68,36 +70,36 @@ export default function JosInventory() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   return <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
-    <header><h1 className="text-2xl font-bold">JOS Inventory</h1><p className="text-sm text-slate-600">Branch-scoped stock overview. Stock updates remain disabled until transactional controls are verified.</p></header>
+    <header><h1 className="text-2xl font-bold">{t("JOS Inventory")}</h1><p className="text-sm text-slate-600">{t("Branch-scoped stock overview. Stock updates remain disabled until transactional controls are verified.")}</p></header>
     <section className="rounded-xl border bg-white p-4">
-      <label htmlFor="jos-branch" className="mb-2 block font-semibold">Branch / POP</label>
+      <label htmlFor="jos-branch" className="mb-2 block font-semibold">{t("Branch / POP")}</label>
       <select id="jos-branch" className="w-full rounded-lg border p-2 sm:max-w-sm" value={branch} onChange={e => setBranch(e.target.value)}>
-        <option value="">All authorized branches</option>
+        <option value="">{t("All authorized branches")}</option>
         {branches.map(b => <option key={b.id} value={b.id}>{b.name} ({b.code})</option>)}
       </select>
     </section>
     <section className="flex flex-wrap items-center gap-3 rounded-xl border bg-white p-4">
-      <label htmlFor="jos-stock-search" className="sr-only">Search inventory</label>
-      <input id="jos-stock-search" type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search product, SKU or category" className="min-w-0 flex-1 rounded-lg border p-2" />
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={lowOnly} onChange={e => setLowOnly(e.target.checked)} /> Low stock only</label>
-      <button type="button" disabled={loading || !!error} onClick={exportCsv} className="rounded-lg bg-blue-800 px-4 py-2 font-semibold text-white disabled:opacity-50">Export filtered CSV</button>
+      <label htmlFor="jos-stock-search" className="sr-only">{t("Search inventory")}</label>
+      <input id="jos-stock-search" type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder={t("Search product, SKU or category")} className="min-w-0 flex-1 rounded-lg border p-2" />
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={lowOnly} onChange={e => setLowOnly(e.target.checked)} />{t("Low stock only")}</label>
+      <button type="button" disabled={loading || !!error} onClick={exportCsv} className="rounded-lg bg-blue-800 px-4 py-2 font-semibold text-white disabled:opacity-50">{t("Export filtered CSV")}</button>
     </section>
-    {loading ? <p role="status">Loading inventory…</p> : error ? <p role="alert" className="rounded-lg border p-4 text-red-700">{error}</p> :
+    {loading ? <p role="status">{t("Loading inventory…")}</p> : error ? <p role="alert" className="rounded-lg border p-4 text-red-700">{t(error)}</p> :
       <section className="overflow-x-auto rounded-xl border bg-white">
         <table className="w-full min-w-[640px] text-left text-sm">
-          <thead className="bg-slate-100"><tr><th className="p-3">Product</th><th className="p-3">SKU</th><th className="p-3">Category</th><th className="p-3">On hand</th><th className="p-3">Reserved</th><th className="p-3">Available</th></tr></thead>
+          <thead className="bg-slate-100"><tr><th className="p-3">{t("Product")}</th><th className="p-3">{t("SKU")}</th><th className="p-3">{t("Category")}</th><th className="p-3">{t("On hand")}</th><th className="p-3">{t("Reserved")}</th><th className="p-3">{t("Available")}</th></tr></thead>
           <tbody>{visibleItems.map(i => <tr key={i.id} className="border-t"><td className="p-3 font-medium">{i.name}</td><td className="p-3">{i.sku || "—"}</td><td className="p-3">{i.category}</td><td className="p-3">{i.quantity} {i.unit}</td><td className="p-3">{i.reserved_quantity}</td><td className="p-3">{i.quantity - i.reserved_quantity}</td></tr>)}</tbody>
         </table>
-        {visibleItems.length === 0 && <p className="p-4 text-slate-600">No stock records for the selected branches.</p>}
+        {visibleItems.length === 0 && <p className="p-4 text-slate-600">{t("No stock records for the selected branches.")}</p>}
       </section>}
     <section className="overflow-x-auto rounded-xl border bg-white">
-      <h2 className="p-4 text-lg font-bold">Serial / MAC Device Registry</h2>
-      {serialError ? <p role="alert" className="p-4 text-red-700">{serialError}</p> :
+      <h2 className="p-4 text-lg font-bold">{t("Serial / MAC Device Registry")}</h2>
+      {serialError ? <p role="alert" className="p-4 text-red-700">{t(serialError)}</p> :
       <table className="w-full min-w-[640px] text-left text-sm">
-        <thead className="bg-slate-100"><tr><th className="p-3">Device</th><th className="p-3">Serial</th><th className="p-3">MAC</th><th className="p-3">Status</th><th className="p-3">Warranty expires</th></tr></thead>
-        <tbody>{serials.filter(u => !search.trim() || [u.product_name,u.serial_number,u.mac_address || ""].some(v => v.toLowerCase().includes(search.trim().toLowerCase()))).map(u => <tr key={u.id} className="border-t"><td className="p-3">{u.product_name}</td><td className="p-3">{u.serial_number}</td><td className="p-3">{u.mac_address || "—"}</td><td className="p-3">{u.status}</td><td className="p-3">{u.warranty_expires_at || "—"}</td></tr>)}</tbody>
+        <thead className="bg-slate-100"><tr><th className="p-3">{t("Device")}</th><th className="p-3">{t("Serial")}</th><th className="p-3">{t("MAC")}</th><th className="p-3">{t("Status")}</th><th className="p-3">{t("Warranty expires")}</th></tr></thead>
+        <tbody>{serials.filter(u => !search.trim() || [u.product_name,u.serial_number,u.mac_address || ""].some(v => v.toLowerCase().includes(search.trim().toLowerCase()))).map(u => <tr key={u.id} className="border-t"><td className="p-3">{u.product_name}</td><td className="p-3">{u.serial_number}</td><td className="p-3">{u.mac_address || "—"}</td><td className="p-3">{t(u.status)}</td><td className="p-3">{u.warranty_expires_at || "—"}</td></tr>)}</tbody>
       </table>}
-      {!serialError && !serials.length && <p className="p-4 text-slate-600">No serial devices recorded.</p>}
+      {!serialError && !serials.length && <p className="p-4 text-slate-600">{t("No serial devices recorded.")}</p>}
     </section>
   </main>;
 }

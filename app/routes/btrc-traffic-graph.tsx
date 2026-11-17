@@ -1,5 +1,6 @@
 import type { LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
+import {useUiLanguage} from "../lib/use-ui-language";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 type Router={id:number;name:string};
@@ -54,35 +55,37 @@ export async function loader({context,request}:LoaderFunctionArgs){
  return {routers:allRouters,routerId,interfaces,selectedInterface,from,to,samples,exportAllowed};
 }
 function BtrcTrafficChart({rows}:{rows:Sample[]}){
- if(!rows.length)return <p style={{color:"#64748b",fontSize:13}}>No actual traffic samples for this router/interface and date range. Nothing is estimated or filled in.</p>;
+ const {t}=useUiLanguage();
+ if(!rows.length)return <p style={{color:"#64748b",fontSize:13}}>{t("No actual traffic samples for this router/interface and date range. Nothing is estimated or filled in.")}</p>;
  const W=870,H=278,L=48,R=16,T=18,B=48,max=Math.max(1,...rows.flatMap(r=>[r.average_rx_bps,r.average_tx_bps]));
  const x=(i:number)=>rows.length===1?W/2:L+i*(W-L-R)/(rows.length-1);
  const y=(val:number)=>T+(1-val/max)*(H-T-B);
  const path=(k:"average_rx_bps"|"average_tx_bps")=>rows.map((r,i)=>(i?"L":"M")+x(i).toFixed(1)+","+y(r[k]).toFixed(1)).join(" ");
  return <div style={{width:"100%",overflowX:"auto"}}>
-  <svg viewBox={"0 0 "+W+" "+H} role="img" aria-label="Read-only average network throughput by day" style={{width:"100%",minWidth:330,height:"auto",display:"block"}}>
+  <svg viewBox={"0 0 "+W+" "+H} role="img" aria-label={t("Read-only average network throughput by day")} style={{width:"100%",minWidth:330,height:"auto",display:"block"}}>
    {[0,1,2,3,4].map(i=><g key={i}><line x1={L} x2={W-R} y1={T+i*(H-T-B)/4} y2={T+i*(H-T-B)/4} stroke="#e2e8f0"/><text x="0" y={T+4+i*(H-T-B)/4} fontSize={10} fill="#64748b">{rate(max*(1-i/4))}</text></g>)}
    <path d={path("average_rx_bps")} stroke="#0284c7" strokeWidth={3} fill="none"/>
    <path d={path("average_tx_bps")} stroke="#7c3aed" strokeWidth={3} fill="none"/>
    {rows.map((r,i)=><g key={r.period}><circle cx={x(i)} cy={y(r.average_rx_bps)} r={3} fill="#0284c7"><title>{r.period+" RX avg "+rate(r.average_rx_bps)+" Mbps"}</title></circle><circle cx={x(i)} cy={y(r.average_tx_bps)} r={3} fill="#7c3aed"><title>{r.period+" TX avg "+rate(r.average_tx_bps)+" Mbps"}</title></circle><text x={x(i)} y={H-15} textAnchor="middle" fill="#64748b" fontSize={9}>{rows.length<11||i%Math.ceil(rows.length/8)===0?r.period.slice(5):""}</text></g>)}
-  </svg><p style={{fontSize:11,color:"#64748b"}}><span style={{color:"#0284c7"}}>● RX daily average</span>　<span style={{color:"#7c3aed"}}>● TX daily average</span> · Mbps (mean of recorded samples)</p>
+  </svg><p style={{fontSize:11,color:"#64748b"}}><span style={{color:"#0284c7"}}>● {t("RX daily average")}</span>　<span style={{color:"#7c3aed"}}>● {t("TX daily average")}</span> · {t("Mbps (mean of recorded samples)")}</p>
  </div>;
 }
 export default function BtrcTrafficGraph(){
+ const {t}=useUiLanguage();
  const d=useLoaderData<typeof loader>();
  const exportParams=new URLSearchParams({router_id:String(d.routerId),interface:d.selectedInterface,from:d.from,to:d.to,format:"csv"});
  return <main style={{maxWidth:1300,margin:"auto",padding:"20px 14px",display:"grid",gap:14,color:"#173047"}}>
-  <header><small>JupiterBD ERP / BTRC & Compliance</small><h1 style={{fontSize:24,margin:"7px 0"}}>BTRC Network Traffic Graph</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>Only explicitly approved interface graphs · Read-only measured bandwidth evidence · Monthly DIS remains separate</p></header>
+  <header><small>{t("JupiterBD ERP / BTRC & Compliance")}</small><h1 style={{fontSize:24,margin:"7px 0"}}>{t("BTRC Network Traffic Graph")}</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>{t("Only explicitly approved interface graphs · Read-only measured bandwidth evidence · Monthly DIS remains separate")}</p></header>
   <section style={panel}><form method="get" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10,alignItems:"end"}}>
-   <label style={{fontSize:12,fontWeight:700}}>Router<select name="router_id" defaultValue={String(d.routerId||"")} onChange={e=>{const field=e.currentTarget.form?.elements.namedItem("interface");if(field&&"value" in field)(field as HTMLSelectElement).value="";}} style={{...input,width:"100%"}}>{d.routers.length?d.routers.map(r=><option key={r.id} value={r.id}>{r.name}</option>):<option value="">No accessible routers</option>}</select></label>
-   <label style={{fontSize:12,fontWeight:700}}>Interface<select name="interface" defaultValue={d.selectedInterface} style={{...input,width:"100%"}}>{d.interfaces.length?d.interfaces.map(p=><option key={p.name} value={p.name}>{p.name}</option>):<option value="">No shared interface graphs</option>}</select></label>
-   <label style={{fontSize:12,fontWeight:700}}>From<input name="from" type="date" defaultValue={d.from} style={{...input,width:"100%"}}/></label>
-   <label style={{fontSize:12,fontWeight:700}}>To<input name="to" type="date" defaultValue={d.to} style={{...input,width:"100%"}}/></label>
-   <button style={{...input,background:"#174761",color:"#fff",cursor:"pointer",fontWeight:700}}>Show Recorded Traffic</button>
+   <label style={{fontSize:12,fontWeight:700}}>{t("Router")}<select name="router_id" defaultValue={String(d.routerId||"")} onChange={e=>{const field=e.currentTarget.form?.elements.namedItem("interface");if(field&&"value" in field)(field as HTMLSelectElement).value="";}} style={{...input,width:"100%"}}>{d.routers.length?d.routers.map(r=><option key={r.id} value={r.id}>{r.name}</option>):<option value="">{t("No accessible routers")}</option>}</select></label>
+   <label style={{fontSize:12,fontWeight:700}}>{t("Interface")}<select name="interface" defaultValue={d.selectedInterface} style={{...input,width:"100%"}}>{d.interfaces.length?d.interfaces.map(p=><option key={p.name} value={p.name}>{p.name}</option>):<option value="">{t("No shared interface graphs")}</option>}</select></label>
+   <label style={{fontSize:12,fontWeight:700}}>{t("From")}<input name="from" type="date" defaultValue={d.from} style={{...input,width:"100%"}}/></label>
+   <label style={{fontSize:12,fontWeight:700}}>{t("To")}<input name="to" type="date" defaultValue={d.to} style={{...input,width:"100%"}}/></label>
+   <button style={{...input,background:"#174761",color:"#fff",cursor:"pointer",fontWeight:700}}>{t("Show Recorded Traffic")}</button>
   </form>
-  <p style={{fontSize:11,color:"#64748b",marginBottom:0}}>Max 1-year date range. Only Admin-approved shared interface graphs appear here. Branch/POP access is enforced; exports require separate permission and create audit entries.</p></section>
-  <section style={panel}><div style={{display:"flex",gap:12,justifyContent:"space-between",flexWrap:"wrap",alignItems:"center"}}><h2 style={{fontSize:17,margin:0}}>Daily Throughput Evidence</h2>{d.exportAllowed&&d.samples.length>0?<a style={{...input,fontWeight:700,color:"#0369a1"}} href={"/reports/btrc-traffic-graph?"+exportParams}>Export Evidence CSV</a>:null}</div><p style={{fontSize:12,color:"#64748b"}}>{d.samples.reduce((sum,r)=>sum+r.samples,0).toLocaleString()} actual sampled records · {d.samples.length} days with samples</p><BtrcTrafficChart rows={d.samples}/></section>
-  <section style={panel}><h2 style={{fontSize:17,marginTop:0}}>Daily Evidence Table</h2>{d.samples.length?<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:660}}><thead><tr>{["Date (BDT)","Samples","Avg RX Mbps","Avg TX Mbps","Peak RX Mbps","Peak TX Mbps"].map(x=><th key={x} style={{padding:8,textAlign:"left",background:"#f1f5f9"}}>{x}</th>)}</tr></thead><tbody>{d.samples.map(r=><tr key={r.period}>{[r.period,r.samples,rate(r.average_rx_bps),rate(r.average_tx_bps),rate(r.peak_rx_bps),rate(r.peak_tx_bps)].map((x,i)=><td key={i} style={{padding:8,borderBottom:"1px solid #edf2f7"}}>{x}</td>)}</tr>)}</tbody></table></div>:<p style={{color:"#64748b",fontSize:12}}>No recorded rows.</p>}</section>
-  <footer style={{fontSize:12,color:"#64748b"}}>Scope: observed router-interface traffic samples only. A daily average or peak is not a complete utilisation or customer consumption total. Missing samples are not zero usage. The BTRC Monthly DIS Report remains the separate regulatory submission source; verify the regulator's latest prescribed format before submission.</footer>
+  <p style={{fontSize:11,color:"#64748b",marginBottom:0}}>{t("Max 1-year date range. Only Admin-approved shared interface graphs appear here. Branch/POP access is enforced; exports require separate permission and create audit entries.")}</p></section>
+  <section style={panel}><div style={{display:"flex",gap:12,justifyContent:"space-between",flexWrap:"wrap",alignItems:"center"}}><h2 style={{fontSize:17,margin:0}}>{t("Daily Throughput Evidence")}</h2>{d.exportAllowed&&d.samples.length>0?<a style={{...input,fontWeight:700,color:"#0369a1"}} href={"/reports/btrc-traffic-graph?"+exportParams}>{t("Export Evidence CSV")}</a>:null}</div><p style={{fontSize:12,color:"#64748b"}}>{d.samples.reduce((sum,r)=>sum+r.samples,0).toLocaleString()} {t("actual sampled records")} · {d.samples.length} {t("days with samples")}</p><BtrcTrafficChart rows={d.samples}/></section>
+  <section style={panel}><h2 style={{fontSize:17,marginTop:0}}>{t("Daily Evidence Table")}</h2>{d.samples.length?<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:660}}><thead><tr>{["Date (BDT)","Samples","Avg RX Mbps","Avg TX Mbps","Peak RX Mbps","Peak TX Mbps"].map(x=><th key={x} style={{padding:8,textAlign:"left",background:"#f1f5f9"}}>{t(x)}</th>)}</tr></thead><tbody>{d.samples.map(r=><tr key={r.period}>{[r.period,r.samples,rate(r.average_rx_bps),rate(r.average_tx_bps),rate(r.peak_rx_bps),rate(r.peak_tx_bps)].map((x,i)=><td key={i} style={{padding:8,borderBottom:"1px solid #edf2f7"}}>{x}</td>)}</tr>)}</tbody></table></div>:<p style={{color:"#64748b",fontSize:12}}>{t("No recorded rows.")}</p>}</section>
+  <footer style={{fontSize:12,color:"#64748b"}}>{t("Scope: observed router-interface traffic samples only. A daily average or peak is not a complete utilisation or customer consumption total. Missing samples are not zero usage. The BTRC Monthly DIS Report remains the separate regulatory submission source; verify the regulator\u0027s latest prescribed format before submission.")}</footer>
  </main>;
 }
