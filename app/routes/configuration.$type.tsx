@@ -206,8 +206,8 @@ function BoxConfiguration({items,parents}:{items:BoxItem[];parents:BoxParent[]})
     <tbody>{visible.map((item,index)=><tr key={item.id}>
      <td style={boxTd}>{(page-1)*pageSize+index+1}</td><td style={boxTd}><strong>{item.name}</strong></td><td style={boxTd}>{item.parent_name||"—"}</td><td style={boxTd}>{item.zone_name||"—"}</td><td style={boxTd}>{item.description||"—"}</td>
      <td style={boxTd}><div style={{display:"flex",gap:8}}>
-      <button type="button" aria-label={"Edit "+item.name} onClick={()=>openEdit(item)} style={editButton}>✎</button>
-      <Form method="post" onSubmit={(event)=>{if(!window.confirm("Delete this Box?"))event.preventDefault();}}><input type="hidden" name="intent" value="delete"/><input type="hidden" name="id" value={item.id}/><button type="submit" aria-label={"Delete "+item.name} style={deleteButton}>🗑</button></Form>
+      <button type="button" aria-label={t("Edit")+" "+item.name} onClick={()=>openEdit(item)} style={editButton}>✎</button>
+      <Form method="post" onSubmit={(event)=>{if(!window.confirm(t("Delete this Box?")))event.preventDefault();}}><input type="hidden" name="intent" value="delete"/><input type="hidden" name="id" value={item.id}/><button type="submit" aria-label={t("Delete")+" "+item.name} style={deleteButton}>🗑</button></Form>
      </div></td>
     </tr>)}
     {visible.length===0&&<tr><td colSpan={6} style={{...boxTd,textAlign:"center",padding:28,color:"#64748b"}}>{t("No Box records found.")}</td></tr>}
@@ -221,7 +221,7 @@ function BoxConfiguration({items,parents}:{items:BoxItem[];parents:BoxParent[]})
   </section>
   {modalOpen&&<div role="presentation" onMouseDown={(event)=>{if(event.target===event.currentTarget)setModalOpen(false);}} style={modalBackdrop}>
    <section role="dialog" aria-modal="true" aria-labelledby="box-dialog-title" style={modalPanel}>
-     <header style={modalHeader}><h2 id="box-dialog-title" style={{margin:0,fontSize:16}}>{editing?"Edit Box":"Add Box"}</h2><button type="button" aria-label={t("Close")} onClick={()=>setModalOpen(false)} style={modalClose}>×</button></header>
+     <header style={modalHeader}><h2 id="box-dialog-title" style={{margin:0,fontSize:16}}>{editing?t("Edit Box"):t("Add Box")}</h2><button type="button" aria-label={t("Close")} onClick={()=>setModalOpen(false)} style={modalClose}>×</button></header>
      <Form key={formKey} method="post" onSubmit={()=>setModalOpen(false)} style={{padding:16}}>
      <input type="hidden" name="intent" value={editing?"update":"create"}/>{editing&&<input type="hidden" name="id" value={editing.id}/>}
      <input type="hidden" name="status" value={editing?.status||"active"}/><input type="hidden" name="code" value={editing?.code||""}/>
@@ -229,11 +229,11 @@ function BoxConfiguration({items,parents}:{items:BoxItem[];parents:BoxParent[]})
       <label style={fieldLabel}>{t("Zone")} <span style={{color:"#dc2626"}}>*</span><select required value={zoneId} onChange={(e)=>{setZoneId(e.target.value);setSubZoneId("");}} style={fieldInput}><option value="">{t("Select")}</option>{zones.map((z)=><option key={z.id} value={z.id}>{z.name}</option>)}</select></label>
       <label style={fieldLabel}>{t("Sub Zone")} <span style={{color:"#dc2626"}}>*</span><select required name="parent_id" value={subZoneId} onChange={(e)=>setSubZoneId(e.target.value)} style={fieldInput}><option value="">{t("Select")}</option>{parents.filter((p)=>String(p.zone_id)===zoneId).map((p)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
       <label style={fieldLabel}>{t("Box")} <span style={{color:"#dc2626"}}>*</span><input name="name" required maxLength={120} defaultValue={editing?.name||""} style={fieldInput}/></label>
-      <label style={fieldLabel}>{t("Details")} <span style={{fontWeight:400,color:"#738196"}}>(optional)</span><textarea name="description" maxLength={500} defaultValue={editing?.description||""} rows={3} style={{...fieldInput,resize:"vertical"}}/></label>
+      <label style={fieldLabel}>{t("Details")} <span style={{fontWeight:400,color:"#738196"}}>{t("(optional)")}</span><textarea name="description" maxLength={500} defaultValue={editing?.description||""} rows={3} style={{...fieldInput,resize:"vertical"}}/></label>
      </div>
      <footer style={{display:"flex",justifyContent:"space-between",gap:12,marginTop:16}}>
       <button type="button" onClick={()=>{setEditing(null);setZoneId("");setSubZoneId("");setFormKey((n)=>n+1);}} style={clearButton}>{t("Reset/Clear")}</button>
-      <div style={{display:"flex",gap:10}}><button type="button" onClick={()=>setModalOpen(false)} style={pageButton}>{t("Close")}</button><button type="submit" style={button}>{editing?"Update":"Save"}</button></div>
+      <div style={{display:"flex",gap:10}}><button type="button" onClick={()=>setModalOpen(false)} style={pageButton}>{t("Close")}</button><button type="submit" style={button}>{t(editing?"Update":"Save")}</button></div>
      </footer>
     </Form>
    </section>
@@ -285,7 +285,7 @@ function PackageForm({item,routers,profiles,clientTypes,vasServices}:{item?:Pack
   <input type="hidden" name="intent" value={item?"update":"create"}/>{item&&<input type="hidden" name="id" value={item.operational_id}/>}
   <label style={compactLabel}>{t("Client Type")}<select name="client_type_id" defaultValue={item?.client_type_id?String(item.client_type_id):""} style={input}><option value="">{t("All client types")}</option>{clientTypes.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
   <label style={compactLabel}>{t("Package Name")} *<input name="name" required maxLength={120} defaultValue={item?.name||""} placeholder={t("Package name")} style={input}/></label>
-  <label style={compactLabel}>{t("Speed (Mbps)")} *<input name="speed_mbps" type="number" min="1" max="100000" required defaultValue={item?.speed_mbps||""} placeholder="Speed" style={input}/></label>
+  <label style={compactLabel}>{t("Speed (Mbps)")} *<input name="speed_mbps" type="number" min="1" max="100000" required defaultValue={item?.speed_mbps||""} placeholder={t("Speed")} style={input}/></label>
   <label style={compactLabel}>{t("Bandwidth Allocation (MB)")}<input name="bandwidth_allocation_mb" type="number" min="0" max="1000000000" defaultValue={item?.bandwidth_allocation_mb??""} placeholder={t("For BTRC reports")} style={input}/></label>
   <label style={compactLabel}>{t("Monthly price (BDT)")} *<input name="price" type="number" min="0" max="100000000" step="0.01" required defaultValue={item?.price??""} placeholder={t("Price")} style={input}/></label>
   <label style={compactLabel}>{t("Duration (days)")}<input name="duration_days" type="number" min="1" max="3650" defaultValue={item?.duration_days||30} style={input}/></label>
@@ -307,7 +307,7 @@ function PackageConfiguration({items,routers,profiles,clientTypes,vasServices}:{
  const actionData=useActionData<typeof action>() as {error?:string}|undefined;
  const [editing,setEditing]=useState<PackageRecord|null>(null);
  return <main style={{maxWidth:1100,display:"grid",gap:14}}>
-  <header><div style={{fontSize:11,color:"#718096"}}>JupiterBD ERP / Settings / Configuration</div><h1 style={{fontSize:20,margin:"5px 0"}}>{t("Package")}</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>{t("Packages connect client type, speed, BTRC bandwidth, MikroTik profile and optional services.")}</p></header>
+  <header><div style={{fontSize:11,color:"#718096"}}>{t("JupiterBD ERP / Settings / Configuration")}</div><h1 style={{fontSize:20,margin:"5px 0"}}>{t("Package")}</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>{t("Packages connect client type, speed, BTRC bandwidth, MikroTik profile and optional services.")}</p></header>
   {actionData?.error&&<div role="alert" style={{padding:10,borderRadius:8,background:"#fff1f0",color:"#a33b35",fontSize:12}}>{actionData.error}</div>}
   <section style={compactCard}><h2 style={{fontSize:14,margin:"0 0 10px"}}>{t("Add Package")}</h2><PackageForm routers={routers} profiles={profiles} clientTypes={clientTypes} vasServices={vasServices}/></section>
   <section style={compactCard}><h2 style={{fontSize:14,margin:"0 0 10px"}}>{t("Packages")} ({items.length})</h2><div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",minWidth:940}}><thead><tr>{["Name","Client Type","Speed","BTRC MB","Price","Duration","VAS","Profile","Status","Action"].map(x=><th key={x} style={th}>{t(x)}</th>)}</tr></thead><tbody>
@@ -323,21 +323,21 @@ export default function ConfigurationPage(){
  const {type,category,items,parents,routers,profiles,clientTypes,vasServices}=useLoaderData<typeof loader>();
  const hasParent=type==="sub-zone"||type==="box";
  const isPackage=type==="package";
- const parentLabel=type==="sub-zone"?"Parent Zone":"Parent Sub Zone";
+ const parentLabel=type==="sub-zone"?t("Parent Zone"):t("Parent Sub Zone");
  if(type==="box") return <BoxConfiguration items={items} parents={parents}/>;
  if(isPackage)return <PackageConfiguration items={items as PackageRecord[]} routers={routers} profiles={profiles} clientTypes={clientTypes} vasServices={vasServices}/>;
  return <div style={{maxWidth:1100,fontSize:13}}>
-  <div style={{marginBottom:14}}><div style={{fontSize:11,color:"#718096"}}>JupiterBD ERP / Configuration</div><h1 style={{fontSize:20,margin:"5px 0"}}>{category.title}</h1><p style={{fontSize:12,color:"#64748b",margin:"0 0 12px"}}>{category.description}</p></div>
-  {(type==="zone"||type==="sub-zone"||type==="box")&&<div style={{background:"#eff6ff",border:"1px solid #bfdbfe",borderRadius:10,padding:13,marginBottom:16,color:"#1e40af",fontWeight:600}}>Location hierarchy: Zone → Sub Zone → Box</div>}
+  <div style={{marginBottom:14}}><div style={{fontSize:11,color:"#718096"}}>{t("JupiterBD ERP / Configuration")}</div><h1 style={{fontSize:20,margin:"5px 0"}}>{t(category.title)}</h1><p style={{fontSize:12,color:"#64748b",margin:"0 0 12px"}}>{t(category.description)}</p></div>
+  {(type==="zone"||type==="sub-zone"||type==="box")&&<div style={{background:"#eff6ff",border:"1px solid #bfdbfe",borderRadius:10,padding:13,marginBottom:16,color:"#1e40af",fontWeight:600}}>{t("Location hierarchy: Zone → Sub Zone → Box")}</div>}
   <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:14,marginBottom:14}}>
-   <h2 style={{fontSize:14,margin:"0 0 10px"}}>Add {category.title}</h2>
+   <h2 style={{fontSize:14,margin:"0 0 10px"}}>{t("Add")} {category.title}</h2>
    <Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:8}}>
-    <input name="name" required maxLength={120} placeholder="Name" style={input}/>
-    {isPackage?<><input name="speed_mbps" type="number" min="1" max="100000" required placeholder="Speed (Mbps)" style={input}/><input name="price" type="number" min="0" step="0.01" required placeholder="Monthly price (BDT)" style={input}/><input name="duration_days" type="number" min="1" max="3650" defaultValue="30" required placeholder="Duration (days)" style={input}/><PackageMikrotikProfileFields routers={routers} profiles={profiles}/></>:<input name="code" maxLength={60} placeholder={t("Code (optional)")} style={input}/>}
+    <input name="name" required maxLength={120} placeholder={t("Name")} style={input}/>
+    {isPackage?<><input name="speed_mbps" type="number" min="1" max="100000" required placeholder={t("Speed (Mbps)")} style={input}/><input name="price" type="number" min="0" step="0.01" required placeholder={t("Monthly price (BDT)")} style={input}/><input name="duration_days" type="number" min="1" max="3650" defaultValue="30" required placeholder={t("Duration (days)")} style={input}/><PackageMikrotikProfileFields routers={routers} profiles={profiles}/></>:<input name="code" maxLength={60} placeholder={t("Code (optional)")} style={input}/>}
     {hasParent&&<select name="parent_id" required defaultValue="" style={input}><option value="">{t("Select")} {parentLabel}</option>{parents.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}
     <input name="description" maxLength={500} placeholder={t("Description (optional)")} style={input}/>
     <select name="status" style={input}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select>
-    <button style={button}>Save</button>
+    <button style={button}>{t("Save")}</button>
    </Form>
   </section>
   <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:14}}>
@@ -351,7 +351,7 @@ export default function ConfigurationPage(){
       {isPackage?<><input name="speed_mbps" type="number" min="1" defaultValue={item.speed_mbps} required aria-label={t("Speed Mbps")} style={{...input,width:90}}/><input name="price" type="number" min="0" step="0.01" defaultValue={item.price} required aria-label={t("Price BDT")} style={{...input,width:95}}/><input name="duration_days" type="number" min="1" defaultValue={item.duration_days||30} required aria-label={t("Duration days")} style={{...input,width:85}}/><PackageMikrotikProfileFields routers={routers} profiles={profiles} defaultRouterId={item.mikrotik_router_id||""} defaultProfileName={item.mikrotik_profile_name||""}/></>:<><input name="code" defaultValue={item.code||""} aria-label={t("Edit code")} style={{...input,width:85}}/>{hasParent&&<select name="parent_id" defaultValue={String(item.parent_id||"")} required aria-label={parentLabel} style={{...input,width:145}}>{parents.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}</>}
       <input name="description" defaultValue={item.description||""} aria-label={t("Edit description")} style={{...input,width:110}}/>
       <select name="status" defaultValue={item.status} style={{...input,width:95}}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select>
-      <button style={button}>Update</button>
+      <button style={button}>{t("Update")}</button>
      </Form>
      <Form method="post" style={{display:"inline"}}><input type="hidden" name="intent" value="delete"/><input type="hidden" name="id" value={isPackage?item.operational_id:item.id}/><input type="hidden" name="name" value={item.name}/><input type="hidden" name="speed_mbps" value={item.speed_mbps||1}/><input type="hidden" name="price" value={item.price||0}/><input type="hidden" name="duration_days" value={item.duration_days||30}/><button style={danger}>{t("Delete")}</button></Form></td>
     </tr>)}
