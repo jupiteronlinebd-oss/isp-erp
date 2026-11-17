@@ -75,9 +75,28 @@ export async function action({context,params,request}:ActionFunctionArgs){
    if(!scope)return Response.json({error:"This POP is outside your assigned branch scope."},{status:403});
   }
  }
+ // POP management changes must not cross an assigned branch/POP boundary.
+ // Creating a new POP has no existing scope to validate, so reserve it for administrators.
+ if(section==="add"||section==="list"){
+  const isAdmin=actor.role==="admin"||actor.role==="super_admin";
+  if(intent!=="status"&&!isAdmin)return Response.json({error:"Only administrators may create POPs."},{status:403});
+  if(intent==="status"&&!isAdmin){
+   const id=num("id");
+   if(!Number.isSafeInteger(id)||id<=0)return Response.json({error:"Invalid POP ID"},{status:400});
+   const allowed=await db.prepare("SELECT p.id FROM pops p JOIN staff_branch_scopes sc ON sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id) WHERE p.id=? AND sc.staff_id=? LIMIT 1").bind(id,actor.staffId).first();
+   if(!allowed)return Response.json({error:"POP outside assigned branch scope"},{status:403});
+  }
+ }
+ if(section==="tariff-config"||section==="notice"){
+  if(actor.role!=="admin"&&actor.role!=="super_admin"){
+   if(!Number.isSafeInteger(popId)||popId<=0)return Response.json({error:"Select a valid POP"},{status:400});
+   const allowed=await db.prepare("SELECT p.id FROM pops p JOIN staff_branch_scopes sc ON sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id) WHERE p.id=? AND sc.staff_id=? LIMIT 1").bind(popId,actor.staffId).first();
+   if(!allowed)return Response.json({error:"POP outside assigned branch scope"},{status:403});
+  }
+ }
  if(section==="add"||section==="list"){
   const name=str("name",120),code=str("pop_code",40).toUpperCase(),status=str("status",20),zone=num("zone_id")||null,sub=num("sub_zone_id")||null,box=num("box_id")||null;
-  if(intent==="status"){const id=num("id");if(!id||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Invalid POP status"},{status:400});const result=await db.prepare("UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id).run();if(!result.meta?.changes)return Response.json({error:"POP not found"},{status:404});await audit("pop.status","pop",String(id),{status});return Response.redirect(new URL("/pop/list",request.url),303);}
+  if(intent==="status"){const id=num("id");if(!id||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Invalid POP status"},{status:400});const isAdmin=actor.role==="admin"||actor.role==="super_admin";const result=await db.prepare(isAdmin?"UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=?":"UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=? AND EXISTS (SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=pops.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=pops.id))").bind(...(isAdmin?[status,id]:[status,id,actor.staffId])).run();if(!result.meta?.changes)return Response.json({error:"POP not found"},{status:404});await audit("pop.status","pop",String(id),{status});return Response.redirect(new URL("/pop/list",request.url),303);}
   if(!name||!code||!/^[-A-Z0-9_]{2,40}$/.test(code))return Response.json({error:"Enter a POP name and valid unique code."},{status:400});
   if(box){const r=await db.prepare("SELECT b.id FROM config_options b JOIN config_options s ON s.id=b.parent_id WHERE b.id=? AND b.category='box' AND s.id=? AND s.category='sub-zone' AND s.parent_id=?").bind(box,sub,zone).first();if(!r)return Response.json({error:"Selected Zone, Sub Zone and Box hierarchy does not match."},{status:400});}
   else if(sub){const r=await db.prepare("SELECT id FROM config_options WHERE id=? AND category='sub-zone' AND parent_id=?").bind(sub,zone).first();if(!r)return Response.json({error:"Selected Sub Zone does not belong to this Zone."},{status:400});}
@@ -88,7 +107,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
   const name=str("name",120),charge=Number(f.get("monthly_charge")),from=str("effective_from",10),to=str("effective_to",10);
   if(!popId||!name||!Number.isFinite(charge)||charge<0)return Response.json({error:"Select POP, tariff name and a valid charge."},{status:400});
   if(!await db.prepare("SELECT id FROM pops WHERE id=?").bind(popId).first())return Response.json({error:"POP not found"},{status:400});
-  const result=await db.prepare("INSERT INTO pop_tariffs(pop_id,name,monthly_charge,effective_from,effective_to,status,notes) VALUES(?,?,?,?,?,?,?)").bind(popId,name,charge,from||null,to||null,str("status",20)==="inactive"?"inactive":"active",str("notes",500)||null).run();await audit("pop.tariff.create","tariff",String(result.meta?.last_row_id||""),{pop_id:popId});
+  const isAdmin=actor.role==="admin"||actor.role==="super_admin";const result=await db.prepare(isAdmin?"INSERT INTO pop_tariffs(pop_id,name,monthly_charge,effective_from,effective_to,status,notes) VALUES(?,?,?,?,?,?,?)":"INSERT INTO pop_tariffs(pop_id,name,monthly_charge,effective_from,effective_to,status,notes) SELECT p.id,?,?,?,?,?,? FROM pops p WHERE p.id=? AND EXISTS (SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id))").bind(...(isAdmin?[popId,name,charge,from||null,to||null,str("status",20)==="inactive"?"inactive":"active",str("notes",500)||null]:[name,charge,from||null,to||null,str("status",20)==="inactive"?"inactive":"active",str("notes",500)||null,popId,actor.staffId])).run();if(!result.meta?.changes)return Response.json({error:"POP outside assigned branch scope"},{status:403});await audit("pop.tariff.create","tariff",String(result.meta?.last_row_id||""),{pop_id:popId});
  }else if(section==="funding"){
   const amount=Number(f.get("amount")),type=str("entry_type",20),date=str("entry_date",10),desc=str("description",300);
   if(!popId||!Number.isFinite(amount)||amount<=0||!["funding","expense"].includes(type)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!desc)return Response.json({error:"Enter valid POP, entry type, amount, date and description."},{status:400});
@@ -106,7 +125,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
  }else if(section==="notice"){
   const title=str("title",150),message=str("message",3000),status=str("status",20);
   if(!popId||!title||!message)return Response.json({error:"Select POP and enter notice title and message."},{status:400});
-  const result=await db.prepare("INSERT INTO pop_notices(pop_id,title,message,starts_at,ends_at,status) VALUES(?,?,?,?,?,?)").bind(popId,title,message,str("starts_at",30)||null,str("ends_at",30)||null,["draft","published"].includes(status)?status:"draft").run();await audit("pop.notice.create","notice",String(result.meta?.last_row_id||""),{pop_id:popId});
+  const isAdmin=actor.role==="admin"||actor.role==="super_admin";const result=await db.prepare(isAdmin?"INSERT INTO pop_notices(pop_id,title,message,starts_at,ends_at,status) VALUES(?,?,?,?,?,?)":"INSERT INTO pop_notices(pop_id,title,message,starts_at,ends_at,status) SELECT p.id,?,?,?,?,? FROM pops p WHERE p.id=? AND EXISTS (SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id))").bind(...(isAdmin?[popId,title,message,str("starts_at",30)||null,str("ends_at",30)||null,["draft","published"].includes(status)?status:"draft"]:[title,message,str("starts_at",30)||null,str("ends_at",30)||null,["draft","published"].includes(status)?status:"draft",popId,actor.staffId])).run();if(!result.meta?.changes)return Response.json({error:"POP outside assigned branch scope"},{status:403});await audit("pop.notice.create","notice",String(result.meta?.last_row_id||""),{pop_id:popId});
  }else{return Response.json({error:"This section is read-only."},{status:400});}
  return Response.redirect(new URL("/pop/"+section,request.url),303);
 }
