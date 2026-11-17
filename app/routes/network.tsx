@@ -77,10 +77,10 @@ const [data, setData] = useState<Payload | null>(null);
       try {
         const r = await fetch("/api/network-ingest/status", { headers: { Accept: "application/json" }, cache: "no-store" });
         const j = await r.json();
-        if (!r.ok || !j.success) throw new Error(j.error || "Telemetry setup load failed");
-        if (active) { setIngestData(j); setIngestMessage(current => current === "Telemetry setup unavailable" ? "" : current); }
+        if (!r.ok || !j.success) throw new Error(j.error || t("Telemetry setup load failed"));
+        if (active) { setIngestData(j); setIngestMessage(current => current === "Telemetry setup unavailable" || current === t("Telemetry setup unavailable") ? "" : current); }
       } catch (e) {
-        if (active) setIngestMessage(e instanceof Error ? e.message : "Telemetry setup unavailable");
+        if (active) setIngestMessage(e instanceof Error ? e.message : t("Telemetry setup unavailable"));
       }
     };
     void refresh();
@@ -89,32 +89,32 @@ const [data, setData] = useState<Payload | null>(null);
   }, [view]);
 
   const addIngestRouter = async () => {
-    if (!ingestRouterName.trim() && !ingestExistingRouter) { setIngestMessage("আগের MikroTik নির্বাচন করুন অথবা নতুন Router-এর নাম লিখুন।"); return; }
+    if (!ingestRouterName.trim() && !ingestExistingRouter) { setIngestMessage(t("Select an existing MikroTik router or enter a name for a new router.")); return; }
     setIngestBusy(true); setIngestMessage("");
     try {
       const r = await fetch("/api/network-ingest/routers", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ name: ingestRouterName.trim(), mikrotik_router_id: ingestExistingRouter ? Number(ingestExistingRouter) : null }) });
       const j = await r.json();
-      if (!r.ok || !j.success) throw new Error(j.error || "Router যোগ করা যায়নি।");
+      if (!r.ok || !j.success) throw new Error(j.error || t("Could not add the router."));
       setIngestRouterName(""); setIngestExistingRouter(""); setIngestRouter(String(j.router.id)); setIngestToken(""); setShowIngestToken(false); setIngestDevices([]);
       const refresh = await fetch("/api/network-ingest/status", { cache: "no-store" });
       const data = await refresh.json(); if (data.success) setIngestData(data);
-      setIngestMessage("CGNAT-friendly telemetry router যোগ হয়েছে। এখন Token তৈরি করুন।");
-    } catch(e) { setIngestMessage(e instanceof Error ? e.message : "Router যোগ করা যায়নি।"); }
+      setIngestMessage(t("CGNAT telemetry router added. Generate a token now."));
+    } catch(e) { setIngestMessage(e instanceof Error ? e.message : t("Could not add the router.")); }
     finally { setIngestBusy(false); }
   };
 
   const issueIngestToken = async () => {
-    if (!ingestRouter) { setIngestMessage("আগে MikroTik Router নির্বাচন করুন।"); return; }
+    if (!ingestRouter) { setIngestMessage(t("Select a MikroTik router first.")); return; }
     setIngestBusy(true); setIngestToken(""); setIngestMessage("");
     try {
       const r = await fetch("/api/network-ingest/credentials", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ router_id: Number(ingestRouter), device_ids: ingestDevices }) });
       const j = await r.json();
-      if (!r.ok || !j.success) throw new Error(j.error || "Token তৈরি করা যায়নি।");
+      if (!r.ok || !j.success) throw new Error(j.error || t("Could not generate the token."));
       setIngestToken(j.token);
-      setIngestMessage("Token তৈরি হয়েছে। এখনই কপি করে Router-এর নিরাপদ Script-এ সংরক্ষণ করুন; পরে আর দেখানো হবে না।");
+      setIngestMessage(t("Token generated. Copy it now and store it in the router's secure script; it will not be shown again."));
       const refresh = await fetch("/api/network-ingest/status", { cache: "no-store" });
       const data = await refresh.json(); if (data.success) setIngestData(data);
-    } catch (e) { setIngestMessage(e instanceof Error ? e.message : "Token তৈরি করা যায়নি।"); }
+    } catch (e) { setIngestMessage(e instanceof Error ? e.message : t("Could not generate the token.")); }
     finally { setIngestBusy(false); }
   };
 
@@ -152,7 +152,7 @@ const [data, setData] = useState<Payload | null>(null);
         const j=await r.json();
         if(!r.ok||!j.success)throw new Error(j.error||"Interface polling failed");
         if(active){setInterfaceData(j);setInterfaceError("");}
-      }catch(e){if(active)setInterfaceError(e instanceof Error?e.message:"Router interface data unavailable");}
+      }catch(e){if(active)setInterfaceError(e instanceof Error?e.message:t("Router interface data unavailable"));}
       finally{if(active)setInterfaceLoading(false);}
     };
     void poll();
@@ -166,10 +166,10 @@ const [data, setData] = useState<Payload | null>(null);
     fetch("/api/network-topology", { headers: { Accept: "application/json" }, cache: "no-store" })
       .then(async (r) => {
         const j = await r.json();
-        if (!r.ok || !j.success) throw new Error(j.message || "Topology load failed");
+        if (!r.ok || !j.success) throw new Error(j.message || t("Topology load failed"));
         if (active) setData(j.data);
       })
-      .catch((e) => { if (active) setError(e instanceof Error ? e.message : "ডেটা লোড হয়নি"); })
+      .catch((e) => { if (active) setError(e instanceof Error ? e.message : t("Data could not be loaded")); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [view]);
@@ -228,9 +228,9 @@ const [data, setData] = useState<Payload | null>(null);
   };  const customerPill = (c: CustomerLink, key: string) => (
     <span className="nt-customer" key={key}>
       <i className="nt-dot" style={{ background: statusColor(c.ont_status) }} />
-      {c.customer_name || c.ont_name || "Customer"}
+      {c.customer_name || c.ont_name || t("Customer")}
       {c.ont_serial ? " · " + c.ont_serial : ""}
-      {" · " + (c.ont_status || "Unknown")}
+      {" · " + (c.ont_status || t("Unknown"))}
     </span>
   );
 
@@ -263,39 +263,39 @@ const [data, setData] = useState<Payload | null>(null);
 
     {isMikroTikView ? (
       <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:14}}>
-        <div><div style={{fontSize:12,color:"#78869d"}}>NETWORK OPERATIONS</div><h1 style={{fontSize:25,margin:"3px 0 5px"}}>MikroTik Telemetry &amp; Monitoring</h1><p style={{margin:0,color:"#78869d"}}>CGNAT HTTPS telemetry · router status, ping history, ports and live traffic</p></div>
-        <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ Refresh</button>
+        <div><div style={{fontSize:12,color:"#78869d"}}>{t("NETWORK OPERATIONS")}</div><h1 style={{fontSize:25,margin:"3px 0 5px"}}>{t("MikroTik Telemetry & Monitoring")}</h1><p style={{margin:0,color:"#78869d"}}>{t("CGNAT HTTPS telemetry · router status, ping history, ports and live traffic")}</p></div>
+        <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ {t("Refresh")}</button>
       </header>
     ) : (
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <div><h1 style={{ fontSize: 25, margin: "0 0 5px" }}>{t("Network Diagram")}</h1><p style={{ margin: 0, color: "#78869d" }}>OLT → PON → Splitter → ONU → Customer topology</p></div>
+        <div><h1 style={{ fontSize: 25, margin: "0 0 5px" }}>{t("Network Diagram")}</h1><p style={{ margin: 0, color: "#78869d" }}>{t("OLT → PON → Splitter → ONU → Customer topology")}</p></div>
         <a href="/network/ip-management" style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9, textDecoration: "none", color: "#941b81", fontWeight: 650 }}>{t("IP Management")}</a>
-        <a href="/modules/network" style={{padding:"10px 14px",border:"1px solid #b7daca",background:"#eaf8f1",borderRadius:9,textDecoration:"none",color:"#08664d",fontWeight:700}}>OLT / Switch Auto Discovery &amp; CRUD</a>
-        <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ Refresh</button>
+        <a href="/modules/network" style={{padding:"10px 14px",border:"1px solid #b7daca",background:"#eaf8f1",borderRadius:9,textDecoration:"none",color:"#08664d",fontWeight:700}}>{t("OLT / Switch Auto Discovery & CRUD")}</a>
+        <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ {t("Refresh")}</button>
       </div>
     )}
     {isMikroTikView ? <>
     <section id="mikrotik-agent-setup" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
       <h2 style={{fontSize:18,margin:"0 0 5px"}}>{t("Cloudflare HTTPS Telemetry Setup")}</h2>
-      <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>CGNAT/Private IP friendly: Router নিজে HTTPS দিয়ে Cloudflare-এ heartbeat ও device status পাঠাবে। কোনো inbound UDP বা public router port দরকার নেই।</p>
+      <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>{t("CGNAT/Private IP support: The router sends heartbeat and device status to Cloudflare over HTTPS. No inbound UDP or public router port is required.")}</p>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:8,marginBottom:12}}>
         <select value={ingestExistingRouter} onChange={e=>setIngestExistingRouter(e.target.value)} style={{minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>
-          <option value="">আগের MikroTik inventory থেকে নির্বাচন (optional)</option>
+          <option value="">{t("Select from existing MikroTik inventory (optional)")}</option>
           {(ingestData?.erpRouters||[]).map((r:any)=><option key={r.id} value={r.id}>{r.name} · {r.host}:{r.port}</option>)}
         </select>
-        <input value={ingestRouterName} onChange={e=>setIngestRouterName(e.target.value)} placeholder="নতুন Router হলে নাম লিখুন" style={{minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8}}/>
+        <input value={ingestRouterName} onChange={e=>setIngestRouterName(e.target.value)} placeholder={t("Enter a name for a new router")} style={{minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8}}/>
         <button disabled={ingestBusy||(!ingestRouterName.trim()&&!ingestExistingRouter)} onClick={addIngestRouter} style={{padding:"10px 14px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff",fontWeight:650}}>{t("Add CGNAT Router")}</button>
       </div>
-      <p style={{fontSize:11,color:"#78869d",marginTop:-4}}>আগে MikroTik Servers-এ Router যোগ করা থাকলে সেটি নির্বাচন করুন—নতুন duplicate inventory record তৈরি হবে না।</p>
-      <label style={{fontSize:12,fontWeight:650}}>MikroTik Router
+      <p style={{fontSize:11,color:"#78869d",marginTop:-4}}>{t("If the router is already registered under MikroTik Servers, select it here to avoid creating a duplicate inventory record.")}</p>
+      <label style={{fontSize:12,fontWeight:650}}>{t("MikroTik Router")}
         <select value={ingestRouter} onChange={e=>selectIngestRouter(e.target.value)} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
-          <option value="">Router নির্বাচন করুন</option>
+          <option value="">{t("Select router")}</option>
           {(ingestData?.routers||[]).filter((r:any)=>r.is_active).map((r:any)=><option key={r.id} value={r.id}>{r.name} · HTTPS</option>)}
         </select>
       </label>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginTop:14,flexWrap:"wrap"}}>
-        <strong style={{fontSize:13}}>Registered Routers ({(ingestData?.routers||[]).filter((r:any)=>r.is_active).length})</strong>
-        <span style={{fontSize:11,color:"#78869d"}}>প্রতিটি Router-এর আলাদা ID ও Token</span>
+        <strong style={{fontSize:13}}>{t("Registered Routers")} ({(ingestData?.routers||[]).filter((r:any)=>r.is_active).length})</strong>
+        <span style={{fontSize:11,color:"#78869d"}}>{t("Each router has its own ID and token")}</span>
       </div>
       {(ingestData?.routers||[]).length > 0 ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:8,marginTop:10}}>
         {(ingestData?.routers||[]).filter((r:any)=>r.is_active).map((r:any)=>{
@@ -304,24 +304,24 @@ const [data, setData] = useState<Payload | null>(null);
           return <div key={r.id} style={{border:"1px solid #e5eaf2",borderRadius:9,padding:10,background:"#fbfdff"}}>
             <div style={{display:"flex",justifyContent:"space-between",gap:8,alignItems:"center"}}>
               <strong style={{fontSize:12}}>{r.name} <span style={{fontWeight:500,color:"#8792a6"}}>#{r.id}</span></strong>
-              <span style={{fontSize:10,fontWeight:700,color:fresh?"#15966b":"#b7791f"}}>{fresh?"HEARTBEAT OK":r.last_seen_at?"STALE":"WAITING"}</span>
+              <span style={{fontSize:10,fontWeight:700,color:fresh?"#15966b":"#b7791f"}}>{fresh?t("HEARTBEAT OK"):r.last_seen_at?t("STALE"):t("WAITING")}</span>
             </div>
-            <div style={{fontSize:11,color:"#78869d",marginTop:5}}>{r.last_seen_at ? "Last heartbeat: "+new Date(seen).toLocaleString() : "এখনো কোনো heartbeat পাওয়া যায়নি"}</div>
-             <button type="button" disabled={ingestRouter===String(r.id)} onClick={()=>selectIngestRouter(String(r.id))} style={{fontSize:11,marginTop:8,border:"1px solid #cbd5e1",borderRadius:6,padding:"6px 9px",background:"#fff",fontWeight:700,color:"#155e75",opacity:ingestRouter===String(r.id)?0.7:1}}>{ingestRouter===String(r.id)?"Selected — Script below":"Select Router · View Script (No Token Rotation)"}</button>
+            <div style={{fontSize:11,color:"#78869d",marginTop:5}}>{r.last_seen_at ? <>{t("Last heartbeat")}: {new Date(seen).toLocaleString()}</> : t("No heartbeat has been received yet")}</div>
+             <button type="button" disabled={ingestRouter===String(r.id)} onClick={()=>selectIngestRouter(String(r.id))} style={{fontSize:11,marginTop:8,border:"1px solid #cbd5e1",borderRadius:6,padding:"6px 9px",background:"#fff",fontWeight:700,color:"#155e75",opacity:ingestRouter===String(r.id)?0.7:1}}>{ingestRouter===String(r.id)?t("Selected — Script below"):t("Select Router · View Script (No Token Rotation)")}</button>
           </div>;
         })}
       </div> : null}
-      <div style={{marginTop:12}}><strong style={{fontSize:13}}>এই Router কোন Device-এর status পাঠাবে?</strong>
+      <div style={{marginTop:12}}><strong style={{fontSize:13}}>{t("Which device status should this router send?")}</strong>
         <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:6,marginTop:8,maxHeight:190,overflowY:"auto"}}>
           {(ingestData?.devices||[]).map((d:any)=><label key={d.id} style={{fontSize:12,display:"flex",gap:7,alignItems:"center",padding:7,border:"1px solid #e5eaf2",borderRadius:8}}>
             <input type="checkbox" checked={ingestDevices.includes(d.id)} onChange={e=>setIngestDevices(old=>e.target.checked?[...old,d.id]:old.filter(x=>x!==d.id))}/>
             <span>{d.name} <small style={{color:"#8792a6"}}>({d.type}{d.ip_address?" · "+d.ip_address:""})</small></span>
           </label>)}
-          {!ingestData?.devices?.length ? <span style={{fontSize:12,color:"#8792a6"}}>কোনো Network Device নিবন্ধিত নেই।</span> : null}
+          {!ingestData?.devices?.length ? <span style={{fontSize:12,color:"#8792a6"}}>{t("No network devices are registered.")}</span> : null}
         </div>
       </div>
-      <button disabled={ingestBusy||!ingestRouter} onClick={issueIngestToken} style={{marginTop:12,padding:"10px 14px",border:0,borderRadius:8,background:"#941b81",color:"#fff",fontWeight:650,opacity:(ingestBusy||!ingestRouter)?0.55:1}}>{ingestBusy?"Token তৈরি হচ্ছে…":"Generate / Rotate Router Token"}</button>
-      {ingestMessage ? <p role="status" style={{fontSize:12,color:ingestToken?"#15803d":"#b45309"}}>{ingestMessage}</p> : null}
+      <button disabled={ingestBusy||!ingestRouter} onClick={issueIngestToken} style={{marginTop:12,padding:"10px 14px",border:0,borderRadius:8,background:"#941b81",color:"#fff",fontWeight:650,opacity:(ingestBusy||!ingestRouter)?0.55:1}}>{ingestBusy?t("Generating token…"):t("Generate / Rotate Router Token")}</button>
+      {ingestMessage ? <p role="status" style={{fontSize:12,color:ingestToken?"#15803d":"#b45309"}}>{t(ingestMessage)}</p> : null}
       {ingestToken ? <div style={{marginTop:8,padding:10,border:"1px solid #f0d28a",borderRadius:8,background:"#fffbeb"}}>
         <strong style={{fontSize:12}}>{t("One-time Router Token")}</strong>
         <div style={{display:"flex",alignItems:"center",gap:8,marginTop:7}}>
@@ -330,66 +330,66 @@ const [data, setData] = useState<Payload | null>(null);
         </div>
         <button onClick={()=>navigator.clipboard.writeText(ingestToken)} style={{marginTop:8,padding:"7px 10px",border:"1px solid #d6b96d",borderRadius:7,background:"#fff"}}>{t("Copy Token")}</button>
       </div> : null}
-      <p style={{fontSize:11,color:"#8792a6",marginBottom:0}}>Token D1-তে plaintext হিসেবে রাখা হয় না। Token rotate করলে আগের token সঙ্গে সঙ্গে অকার্যকর হবে।</p>
+      <p style={{fontSize:11,color:"#8792a6",marginBottom:0}}>{t("Tokens are not stored as plaintext in D1. Rotating a token immediately invalidates the previous token.")}</p>
       {ingestRouter ? <div style={{marginTop:14,padding:12,border:"1px solid #dce5ef",borderRadius:9,background:"#f8fafc"}}>
         <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",justifyContent:"space-between"}}>
-          <strong style={{fontSize:13}}>RouterOS HTTPS Push Script {ingestToken?"(New Token)":"(Reuse Existing Token — No Rotation)"}</strong>
-          <select aria-label="RouterOS version" value={ingestRosVersion} onChange={e=>setIngestRosVersion(e.target.value as "6"|"7")} style={{padding:8,border:"1px solid #dce4ef",borderRadius:7,background:"#fff"}}>
+          <strong style={{fontSize:13}}>{t("RouterOS HTTPS Push Script")} {ingestToken?t("(New Token)"):t("(Reuse Existing Token — No Rotation)")}</strong>
+          <select aria-label={t("RouterOS version")} value={ingestRosVersion} onChange={e=>setIngestRosVersion(e.target.value as "6"|"7")} style={{padding:8,border:"1px solid #dce4ef",borderRadius:7,background:"#fff"}}>
             <option value="7">RouterOS v7</option><option value="6">RouterOS v6</option>
           </select>
         </div>
-        <p style={{fontSize:11,color:"#64748b"}}>এই Script Router identity/model, RouterOS version, uptime, CPU/RAM, Google/Facebook/YouTube/WhatsApp/IMO/Cloudflare ICMP probe এবং interface UP/DOWN পাঠায়। Gateway IP, Source IP এবং Destination IP পাঠানোর কোডও আছে। ERP Deploy করলে বর্তমানে চলা Router Script নিজে বদলায় না। Router clock Bangladesh local time (+06:00) ও NTP synchronized রাখুন। Token-সহ Script শুধু trusted RouterOS admin-কে দিন।</p>
-        {!ingestToken?<div role="note" style={{padding:10,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,fontSize:12,color:"#7c2d12",marginBottom:9}}><strong>Router Agent চালু থাকলে combined installer ব্যবহার করুন।</strong> MikroTik Servers → <em>Install 2 Scripts / Stage Key</em> থেকে একবারে <code>jos-erp-router-agent</code> ও read-only telemetry script install করুন। এই Network Map-এর token/script flow শুধু legacy standalone telemetry-এর জন্য; এখানে <code>josmt_</code> Router Agent key paste করবেন না।</div>:null}
+        <p style={{fontSize:11,color:"#64748b"}}>{t("This script reports router identity/model, RouterOS version, uptime, CPU/RAM, ICMP probes to Google/Facebook/YouTube/WhatsApp/IMO/Cloudflare, and interface UP/DOWN status. It also reports gateway, source, and destination IPs. Deploying ERP does not change scripts already running on the router. Keep the router clock synchronized to Bangladesh time (+06:00) with NTP. Share scripts containing a token only with trusted RouterOS administrators.")}</p>
+        {!ingestToken?<div role="note" style={{padding:10,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,fontSize:12,color:"#7c2d12",marginBottom:9}}><strong>{t("Use the combined installer when Router Agent is active.")}</strong> {t("MikroTik Servers → Install 2 Scripts / Stage Key installs jos-erp-router-agent and the read-only telemetry script together. This Network Map token/script flow is only for legacy standalone telemetry; never paste the josmt_ Router Agent key here.")}</div>:null}
         <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:320,overflowY:"auto",padding:10,background:"#0f172a",color:"#e2e8f0",borderRadius:8,fontSize:11}}>{ingestScript}</pre>
         <button onClick={()=>navigator.clipboard.writeText(ingestScript)} style={{padding:"8px 12px",border:"1px solid #cbd5e1",borderRadius:7,background:"#fff",fontWeight:650}}>{ingestToken?"Copy RouterOS Script":"Copy Script Template (Token Placeholder)"}</button>
-        <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>চলমান Router-এর ৩০ সেকেন্ডের Scheduler অপরিবর্তিত রাখুন; দ্বিতীয় Scheduler তৈরি করবেন না। RouterOS-এ নতুন কোড নিজে install হয় না। একমাত্র বিদ্যমান Script-এর backup রেখে token/endpoint অপরিবর্তিত অবস্থায় update ও manual test করতে হবে। Script run হওয়ার পর Packet Loss History-র Live Evidence-এ নতুন Gateway IP, Source IP এবং Destination IP দেখুন। Certificate validation বন্ধ করবেন না। Ping ফল ICMP reachability—অ্যাপ/সার্ভিস ১০০% সচল থাকার নিশ্চয়তা নয়।</p>
+        <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>{t("Keep the existing 30-second scheduler unchanged; do not create a second scheduler. RouterOS does not install new code automatically. Back up the existing script, preserve its token and endpoint, then update and test it manually. After running it, verify the new gateway, source, and destination IPs in Packet Loss History → Live Evidence. Do not disable certificate validation. Ping results show ICMP reachability and do not guarantee that an application or service is fully available.")}</p>
       </div> : null}
     </section>
 
     <section id="mikrotik-operations" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
-        <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>MikroTik Live Telemetry & Link Status</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>CGNAT HTTPS push · প্রতি ৩০ সেকেন্ডে refresh</p></div>
-        <span style={{fontSize:11,color:"#64748b"}}>{(ingestData?.telemetry||[]).length} router snapshot</span>
+        <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("MikroTik Live Telemetry & Link Status")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>{t("CGNAT HTTPS push · refreshes every 30 seconds")}</p></div>
+        <span style={{fontSize:11,color:"#64748b"}}>{(ingestData?.telemetry||[]).length} {t("router snapshots")}</span>
       </div>
       {(ingestData?.telemetry||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:9,marginTop:12}}>
         {(ingestData?.telemetry||[]).map((r:any)=><div key={r.router_id} style={{border:"1px solid #e5eaf2",borderRadius:10,padding:11,background:"#fbfdff"}}>
-          <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:13}}>{r.identity||r.router_name}</strong><span style={{fontSize:10,color:"#15966b",fontWeight:700}}>LIVE DATA</span></div>
-          <div style={{fontSize:11,color:"#64748b",marginTop:5}}>{r.board_name||"Model pending"} · RouterOS {r.routeros_version||"—"}</div>
+          <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:13}}>{r.identity||r.router_name}</strong><span style={{fontSize:10,color:"#15966b",fontWeight:700}}>{t("LIVE DATA")}</span></div>
+          <div style={{fontSize:11,color:"#64748b",marginTop:5}}>{r.board_name||t("Model pending")} · RouterOS {r.routeros_version||"—"}</div>
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginTop:8,fontSize:11}}>
-            <span>CPU: <b>{r.cpu_load}%</b></span><span>Uptime: <b>{r.uptime||"—"}</b></span>
-            <span>Free RAM: <b>{r.free_memory!=null?Math.round(Number(r.free_memory)/1048576)+" MB":"—"}</b></span>
-            <span>Total RAM: <b>{r.total_memory!=null?Math.round(Number(r.total_memory)/1048576)+" MB":"—"}</b></span>
+            <span>{t("CPU: ")}<b>{r.cpu_load}%</b></span><span>{t("Uptime: ")}<b>{r.uptime||"—"}</b></span>
+            <span>{t("Free RAM: ")}<b>{r.free_memory!=null?Math.round(Number(r.free_memory)/1048576)+" MB":"—"}</b></span>
+            <span>{t("Total RAM: ")}<b>{r.total_memory!=null?Math.round(Number(r.total_memory)/1048576)+" MB":"—"}</b></span>
           </div>
-          <div style={{fontSize:10,color:"#94a3b8",marginTop:7}}>Updated: {r.received_at?new Date(r.received_at.replace(" ","T")+"Z").toLocaleString():"—"}</div>
+          <div style={{fontSize:10,color:"#94a3b8",marginTop:7}}>{t("Updated: ")}{r.received_at?new Date(r.received_at.replace(" ","T")+"Z").toLocaleString():"—"}</div>
         </div>)}
-      </div> : <p style={{fontSize:12,color:"#8792a6",marginTop:10}}>এখনো Router telemetry আসেনি। Generated Script RouterOS-এ চালানোর পর এখানে live তথ্য দেখা যাবে; demo data দেখানো হচ্ছে না।</p>}
-      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>MikroTik থেকে Internet Target Ping</h3>
+      </div> : <p style={{fontSize:12,color:"#8792a6",marginTop:10}}>{t("No router telemetry has been received yet. Live data will appear after the generated script is run in RouterOS; demo data is not shown.")}</p>}
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>{t("Internet target ping from MikroTik")}</h3>
       {(monitoring?.targets||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:7}}>
         {(monitoring.targets||[]).map((p:any,i:number)=><div key={p.source_router_id+"-"+p.address+"-"+i} style={{border:"1px solid #e5eaf2",borderRadius:8,padding:9}}>
           <div style={{fontSize:12,fontWeight:700}}>{p.name}</div>
-          <div style={{fontSize:11,fontWeight:700,color:p.online?"#15966b":"#dc5656",marginTop:4}}>{p.online?"ONLINE":"OFFLINE"}</div>
-          <div style={{fontSize:10,color:"#64748b"}}>{p.latency_ms!=null?Number(p.latency_ms).toFixed(1)+" ms":"Latency unavailable"} · loss {p.packet_loss!=null?Number(p.packet_loss).toFixed(0)+"%":"—"}</div>
-          <div style={{fontSize:10,color:"#94a3b8"}}>{p.source_router||"API-SSL Router"} · {p.address||"Address unavailable"}</div>
+          <div style={{fontSize:11,fontWeight:700,color:p.online?"#15966b":"#dc5656",marginTop:4}}>{p.online?t("ONLINE"):t("OFFLINE")}</div>
+          <div style={{fontSize:10,color:"#64748b"}}>{p.latency_ms!=null?Number(p.latency_ms).toFixed(1)+" ms":t("Latency unavailable")} · {t("loss")} {p.packet_loss!=null?Number(p.packet_loss).toFixed(0)+"%":"—"}</div>
+          <div style={{fontSize:10,color:"#94a3b8"}}>{p.source_router||t("API-SSL Router")} · {p.address||t("Address unavailable")}</div>
         </div>)}
-      </div> : <p style={{fontSize:12,color:"#8792a6"}}>{monitorError||"API-SSL Live Ping data এখনো পাওয়া যায়নি। Router monitoring সংযোগ যাচাই করুন; পুরোনো HTTPS telemetry sample-কে Live Ping হিসেবে দেখানো হবে না।"}</p>}
-      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Ping Source IP / Gateway Verification</h3>
-       <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>Read-only evidence from the most recently received ping sample for each router (latest 100 stored history records). VERIFIED means a sample received within 3 minutes contains actual Gateway IP, Source IP and Destination IP. ERP code deployment does not update an installed MikroTik script. Missing values are never guessed.</p>
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>{monitorError||t("No API-SSL live ping data is available yet. Check the router monitoring connection; older HTTPS telemetry samples are not presented as live ping data.")}</p>}
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>{t("Ping Source IP / Gateway Verification")}</h3>
+       <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>{t("Read-only evidence from the most recently received ping sample for each router (latest 100 stored history records). VERIFIED means a sample received within 3 minutes contains actual Gateway IP, Source IP and Destination IP. ERP code deployment does not update an installed MikroTik script. Missing values are never guessed.")}</p>
        {latestRouterPingEvidence.length ? <div style={{overflowX:"auto",border:"1px solid #e5eaf2",borderRadius:9}}>
          <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:850}}>
-           <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router","Evidence","Source IP","Destination IP","Gateway","ERP Received (UTC)","Event ID"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2"}}>{h}</th>)}</tr></thead>
+           <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router","Evidence","Source IP","Destination IP","Gateway","ERP Received (UTC)","Event ID"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2"}}>{t(h)}</th>)}</tr></thead>
            <tbody>{latestRouterPingEvidence.map(({sample,fresh,sourceRecorded,gatewayRecorded,destinationRecorded,verified})=><tr key={"proof-"+sample.router_id}>
              <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.router_name||"Router #"+sample.router_id}</td>
-             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700,color:verified?"#15803d":"#b45309"}}>{verified?"VERIFIED":fresh?(sourceRecorded||gatewayRecorded||destinationRecorded?"PARTIAL METADATA":"METADATA MISSING"):"STALE SAMPLE"}</td>
-             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.source_ip||"Not recorded"}</td>
-             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.destination_ip||sample.target_address||"Not recorded"}</td>
+             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700,color:verified?"#15803d":"#b45309"}}>{verified?t("VERIFIED"):fresh?(sourceRecorded||gatewayRecorded||destinationRecorded?t("PARTIAL METADATA"):t("METADATA MISSING")):t("STALE SAMPLE")}</td>
+             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.source_ip||t("Not recorded")}</td>
+             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.destination_ip||sample.target_address||t("Not recorded")}</td>
              
-             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.gateway_ip||"Not recorded"}</td>
+             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.gateway_ip||t("Not recorded")}</td>
              <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{sample.received_at||"—"}</td>
              <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontFamily:"monospace",wordBreak:"break-all"}}>{sample.event_id||"—"}</td>
            </tr>)}</tbody>
          </table>
-       </div> : <p style={{fontSize:12,color:"#8792a6"}}>No stored ping sample is visible. The installed MikroTik script and authenticated ingestion need verification; no router data is fabricated.</p>}
-       <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Packet Loss Events (1% or higher)</h3>
+       </div> : <p style={{fontSize:12,color:"#8792a6"}}>{t("No stored ping sample is visible. The installed MikroTik script and authenticated ingestion need verification; no router data is fabricated.")}</p>}
+       <h3 style={{fontSize:14,margin:"16px 0 8px"}}>{t("Packet Loss Events (1% or higher)")}</h3>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8,margin:"10px 0"}}>
         {Object.values((ingestData?.pingHistory||[]).filter((p:any)=>Number.isFinite(Number(p.packet_loss))&&Number(p.packet_loss)>=1).reduce((acc:any,p:any)=>{
           const key=String(p.target_label||p.target_key||"Unknown");
@@ -399,21 +399,21 @@ const [data, setData] = useState<Payload | null>(null);
           return acc;
         },{})).map((s:any)=><div key={s.name} style={{border:"1px solid #e5eaf2",borderRadius:8,padding:10}}>
           <b style={{fontSize:12}}>{s.name}</b>
-          <div style={{fontSize:11,marginTop:4}}>Events: {s.count} · Max: {s.max.toFixed(1)}% · Avg: {(s.total/s.count).toFixed(1)}%</div>
-          <div style={{fontSize:10,color:"#64748b"}}>Latest: {s.latest||"Unknown"}</div>
+          <div style={{fontSize:11,marginTop:4}}>{t("Events: ")}{s.count} · {t("Max: ")}{s.max.toFixed(1)}% · {t("Avg: ")}{(s.total/s.count).toFixed(1)}%</div>
+          <div style={{fontSize:10,color:"#64748b"}}>{t("Latest: ")}{s.latest||t("Unknown")}</div>
         </div>)}
       </div>
 
-      <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>Showing matching records from the latest telemetry batch only. This is not yet the lifetime report. Source IP, hop path and hop-specific loss require separately verified router measurements; missing values are not inferred. PDF verification is not yet available.</p>
+      <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>{t("Showing matching records from the latest telemetry batch only. This is not yet the lifetime report. Source IP, hop path and hop-specific loss require separately verified router measurements; missing values are not inferred. PDF verification is not yet available.")}</p>
       {(ingestData?.pingHistory||[]).filter((p:any)=>Number.isFinite(Number(p.packet_loss))&&Number(p.packet_loss)>=1).length ? <div style={{overflowX:"auto",border:"1px solid #e5eaf2",borderRadius:9}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:900}}>
-          <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router","Target / Destination IP","Loss","Source IP","Gateway IP","Event Time","Received Time","Event ID"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2"}}>{h}</th>)}</tr></thead>
+          <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router","Target / Destination IP","Loss","Source IP","Gateway IP","Event Time","Received Time","Event ID"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2"}}>{t(h)}</th>)}</tr></thead>
           <tbody>{(ingestData?.pingHistory||[]).filter((p:any)=>Number.isFinite(Number(p.packet_loss))&&Number(p.packet_loss)>=1).map((p:any)=><tr key={"loss-"+p.router_id+"-"+p.event_id}>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.router_name||"—"}</td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.target_label||p.target_key||"—"}<div style={{color:"#64748b"}}>{p.target_address||"Unknown"}</div></td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.target_label||p.target_key||"—"}<div style={{color:"#64748b"}}>{p.target_address||t("Unknown")}</div></td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700,color:Number(p.packet_loss)>=50?"#b91c1c":"#b45309"}}>{Number(p.packet_loss).toFixed(1)}%</td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.source_ip||"Not recorded"}</td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.gateway_ip||"Not recorded"}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.source_ip||t("Not recorded")}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.gateway_ip||t("Not recorded")}</td>
             
             
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.source_timestamp||"—"}</td>
@@ -421,66 +421,66 @@ const [data, setData] = useState<Payload | null>(null);
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontFamily:"monospace",wordBreak:"break-all"}}>{p.event_id||"—"}</td>
           </tr>)}</tbody>
         </table>
-      </div> : <p style={{fontSize:12,color:"#8792a6"}}>Latest loaded samples contain no packet loss events of 1% or higher.</p>}
-      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Ping Telemetry Sample History / Raw Data</h3>
-      <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>প্রতিটি রেকর্ডের Router, Router source time, ERP received time এবং unique Event ID যাচাই করুন। LEGACY FIXED-IP চিহ্নিত রেকর্ড পুরোনো স্থির IP পরীক্ষার ফল; এগুলো সংরক্ষিত থাকবে, কিন্তু বর্তমান DNS-resolved live target-এর ফল হিসেবে ধরবেন না। Raw payload-এ Bearer token রাখা হয় না।</p>
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>{t("Latest loaded samples contain no packet loss events of 1% or higher.")}</p>}
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>{t("Ping Telemetry Sample History / Raw Data")}</h3>
+      <p style={{fontSize:11,color:"#64748b",margin:"0 0 8px"}}>{t("Check the router, router source time, ERP receive time, and unique event ID for each record. LEGACY FIXED-IP records are results from older fixed-IP tests; they remain stored but must not be treated as current DNS-resolved live-target results. Raw payloads do not contain a Bearer token.")}</p>
       {(ingestData?.pingHistory||[]).length ? <div style={{overflowX:"auto",border:"1px solid #e5eaf2",borderRadius:9}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:900}}>
-          <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router Name","Target","Result","Latency","Source Timestamp","Received Time","Event ID","Raw Data"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2",whiteSpace:"nowrap"}}>{h}</th>)}</tr></thead>
+          <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Router Name","Target","Result","Latency","Source Timestamp","Received Time","Event ID","Raw Data"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2",whiteSpace:"nowrap"}}>{t(h)}</th>)}</tr></thead>
           <tbody>{(ingestData.pingHistory||[]).map((p:any)=><tr key={p.router_id+"-"+p.event_id}>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700}}>{p.router_name}</td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.target_label}{["8.8.8.8","157.240.1.35","142.250.72.14","1.1.1.1"].includes(String(p.target_address||"")) ? <div style={{display:"inline-block",marginLeft:5,padding:"2px 5px",borderRadius:5,background:"#fff4df",color:"#9a6700",fontSize:9,fontWeight:700}}>LEGACY FIXED-IP</div> : null}<div style={{color:"#94a3b8"}}>{p.target_address||"—"}</div></td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7",color:p.status==="online"?"#15966b":"#dc5656",fontWeight:700}}>{String(p.status||"").toUpperCase()}</td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.target_label}{["8.8.8.8","157.240.1.35","142.250.72.14","1.1.1.1"].includes(String(p.target_address||"")) ? <div style={{display:"inline-block",marginLeft:5,padding:"2px 5px",borderRadius:5,background:"#fff4df",color:"#9a6700",fontSize:9,fontWeight:700}}>{t("LEGACY FIXED-IP")}</div> : null}<div style={{color:"#94a3b8"}}>{p.target_address||"—"}</div></td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7",color:p.status==="online"?"#15966b":"#dc5656",fontWeight:700}}>{t(String(p.status||"").toUpperCase())}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.latency_ms==null?"—":Number(p.latency_ms).toFixed(2)+" ms"} · {p.packet_loss==null?"—":Number(p.packet_loss).toFixed(0)+"% loss"}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.source_timestamp||"—"}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.received_at||"—"}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontFamily:"monospace",maxWidth:150,wordBreak:"break-all"}}>{p.event_id}</td>
-            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}><details><summary style={{cursor:"pointer",color:"#087eae",fontWeight:700}}>View JSON</summary><pre style={{whiteSpace:"pre-wrap",wordBreak:"break-word",maxWidth:360,fontSize:10,background:"#f6f9fc",padding:8,borderRadius:6}}>{p.raw_payload||"Raw payload not captured for this older sample."}</pre></details></td>
+            <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}><details><summary style={{cursor:"pointer",color:"#087eae",fontWeight:700}}>{t("View JSON")}</summary><pre style={{whiteSpace:"pre-wrap",wordBreak:"break-word",maxWidth:360,fontSize:10,background:"#f6f9fc",padding:8,borderRadius:6}}>{p.raw_payload||t("Raw payload not captured for this older sample.")}</pre></details></td>
           </tr>)}</tbody>
         </table>
-      </div> : <p style={{fontSize:12,color:"#8792a6"}}>এখনো Ping History নেই। নতুন telemetry event আসার পর এখানে sample ও raw JSON দেখা যাবে। পুরোনো sample-এর raw payload থাকবে না।</p>}
-      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Interface UP / DOWN</h3>
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>{t("No ping history is available yet. Samples and raw JSON will appear when new telemetry events arrive. Older samples do not have raw payloads.")}</p>}
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>{t("Interface UP / DOWN")}</h3>
       {(ingestData?.linkStates||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:7}}>
         {(ingestData?.linkStates||[]).map((l:any)=><div key={l.router_id+"-"+l.interface_name} style={{border:"1px solid #e5eaf2",borderRadius:8,padding:9}}>
-          <div style={{display:"flex",justifyContent:"space-between",gap:6}}><b style={{fontSize:12}}>{l.interface_name}</b><b style={{fontSize:11,color:l.status==="up"?"#15966b":"#dc5656"}}>{l.status.toUpperCase()}</b></div>
+          <div style={{display:"flex",justifyContent:"space-between",gap:6}}><b style={{fontSize:12}}>{l.interface_name}</b><b style={{fontSize:11,color:l.status==="up"?"#15966b":"#dc5656"}}>{t(l.status.toUpperCase())}</b></div>
           <div style={{fontSize:10,color:"#64748b"}}>{l.router_name} · {l.link_type}</div>
-          <div style={{fontSize:10,color:"#94a3b8"}}>Changed: {l.last_changed_at}</div>
+          <div style={{fontSize:10,color:"#94a3b8"}}>{t("Changed: ")}{l.last_changed_at}</div>
         </div>)}
-      </div> : <p style={{fontSize:12,color:"#8792a6"}}>এখনো interface status পাওয়া যায়নি।</p>}
-      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>Recent Link Events</h3>
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>{t("No interface status is available yet.")}</p>}
+      <h3 style={{fontSize:14,margin:"16px 0 8px"}}>{t("Recent Link Events")}</h3>
       {(ingestData?.linkEvents||[]).length ? <div style={{display:"grid",gap:5}}>
         {(ingestData?.linkEvents||[]).slice(0,12).map((e:any)=><div key={e.id} style={{display:"flex",justifyContent:"space-between",gap:8,borderBottom:"1px solid #eef2f7",padding:"6px 0",fontSize:11}}>
-          <span><b>{e.router_name}</b> · {e.interface_name} · {e.link_type}</span><b style={{color:e.status==="up"?"#15966b":"#dc5656"}}>{e.status.toUpperCase()}</b>
+          <span><b>{e.router_name}</b> · {e.interface_name} · {e.link_type}</span><b style={{color:e.status==="up"?"#15966b":"#dc5656"}}>{t(e.status.toUpperCase())}</b>
           <span style={{color:"#94a3b8"}}>{e.source_timestamp}</span>
         </div>)}
-      </div> : <p style={{fontSize:12,color:"#8792a6"}}>কোনো link event নেই।</p>}
-      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>Default route থেকে WAN interface এবং gateway reachability আলাদাভাবে ট্র্যাক হয়; অন্যান্য interface-এর running state-ও দেখা যায়।</p>
+      </div> : <p style={{fontSize:12,color:"#8792a6"}}>{t("No link events.")}</p>}
+      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>{t("The WAN interface and gateway reachability are tracked separately from the default route; running states for other interfaces are also shown.")}</p>
     </section>
 
     <section style={{ ...card, marginTop: 16 }}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
-        <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>Router Port Status & Live Traffic</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>Existing API-SSL connection · read-only polling · 60s refresh</p></div>
-        <span style={{fontSize:11,color:interfaceLoading?"#b7791f":interfaceData?.polled_at||latestAggregateTraffic?"#15966b":"#8792a6",fontWeight:700}}>{interfaceLoading?"POLLING…":interfaceData?.polled_at?"LIVE API":latestAggregateTraffic?"HTTPS TELEMETRY":"NOT CONNECTED"}</span>
+        <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("Router Port Status & Live Traffic")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>{t("Existing API-SSL connection · read-only polling · 60s refresh")}</p></div>
+        <span style={{fontSize:11,color:interfaceLoading?"#b7791f":interfaceData?.polled_at||latestAggregateTraffic?"#15966b":"#8792a6",fontWeight:700}}>{interfaceLoading?t("POLLING…"):interfaceData?.polled_at?t("LIVE API"):latestAggregateTraffic?t("HTTPS TELEMETRY"):t("NOT CONNECTED")}</span>
       </div>
       <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",marginTop:10}}>
-        <label style={{fontSize:12,fontWeight:650}}>Router
+        <label style={{fontSize:12,fontWeight:650}}>{t("Router")}
           <select value={interfaceRouter} onChange={e=>{setInterfaceRouter(e.target.value);setInterfaceData(null);}} style={{display:"block",minWidth:220,padding:9,marginTop:4,border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>
-            <option value="">Select connected MikroTik</option>
+            <option value="">{t("Select connected MikroTik")}</option>
             {(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1).map((r:any)=><option key={r.id} value={r.id}>{r.name} · {r.host}:{r.port}</option>)}
           </select>
         </label>
-        <button onClick={()=>{setInterfaceData(null);setInterfaceError("");setInterfaceRefresh(v=>v+1);}} disabled={!interfaceRouter||interfaceLoading} style={{marginTop:17,padding:"9px 12px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>↻ Refresh</button>
+        <button onClick={()=>{setInterfaceData(null);setInterfaceError("");setInterfaceRefresh(v=>v+1);}} disabled={!interfaceRouter||interfaceLoading} style={{marginTop:17,padding:"9px 12px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>↻ {t("Refresh")}</button>
       </div>
-      {interfaceError?<p role="status" style={{fontSize:12,color:"#b45309",marginTop:10}}>{interfaceError}. API-SSL reachability এবং read-only interface permission যাচাই করুন।</p>:null}
+      {interfaceError?<p role="status" style={{fontSize:12,color:"#b45309",marginTop:10}}>{interfaceError}. {t("Check API-SSL reachability and read-only interface permission.")}</p>:null}
       {!interfaceData?.interfaces?.length && latestAggregateTraffic ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8,marginTop:12}}>
-        <div style={{background:"#f0fdfa",border:"1px solid #ccebe4",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>Aggregate RX</div><strong style={{fontSize:19,color:"#087f83"}}>{formatAggregateRate(Number(latestAggregateTraffic.rx_bps))}</strong></div>
-        <div style={{background:"#f5f3ff",border:"1px solid #e5ddff",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>Aggregate TX</div><strong style={{fontSize:19,color:"#6d28d9"}}>{formatAggregateRate(Number(latestAggregateTraffic.tx_bps))}</strong></div>
-        <div style={{background:"#f8fafc",border:"1px solid #e5eaf2",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>Telemetry Source</div><strong style={{fontSize:14}}>{latestAggregateTraffic.router_name}</strong><div style={{fontSize:10,color:"#94a3b8"}}>{latestAggregateTraffic.source_timestamp}</div></div>
+        <div style={{background:"#f0fdfa",border:"1px solid #ccebe4",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>{t("Aggregate RX")}</div><strong style={{fontSize:19,color:"#087f83"}}>{formatAggregateRate(Number(latestAggregateTraffic.rx_bps))}</strong></div>
+        <div style={{background:"#f5f3ff",border:"1px solid #e5ddff",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>{t("Aggregate TX")}</div><strong style={{fontSize:19,color:"#6d28d9"}}>{formatAggregateRate(Number(latestAggregateTraffic.tx_bps))}</strong></div>
+        <div style={{background:"#f8fafc",border:"1px solid #e5eaf2",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>{t("Telemetry Source")}</div><strong style={{fontSize:14}}>{latestAggregateTraffic.router_name}</strong><div style={{fontSize:10,color:"#94a3b8"}}>{latestAggregateTraffic.source_timestamp}</div></div>
       </div> : null}
 
       {interfaceData?.interfaces?.length?<div style={{overflowX:"auto",marginTop:12,border:"1px solid #e5eaf2",borderRadius:9}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:720}}>
-          <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Port / Interface","Type","Status","RX","TX","RX pps","TX pps","Last Link Up"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2",whiteSpace:"nowrap"}}>{h}</th>)}</tr></thead>
+          <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Port / Interface","Type","Status","RX","TX","RX pps","TX pps","Last Link Up"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2",whiteSpace:"nowrap"}}>{t(h)}</th>)}</tr></thead>
           <tbody>{interfaceData.interfaces.map((p:any)=><tr key={p.name}>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700}}>{p.name}<div style={{fontSize:9,color:"#94a3b8",fontWeight:400}}>{p.mac_address||""}</div></td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.type}</td>
@@ -492,34 +492,34 @@ const [data, setData] = useState<Payload | null>(null);
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.last_link_up||"—"}</td>
           </tr>)}</tbody>
         </table>
-      </div>:interfaceRouter&&!interfaceLoading&&!interfaceError?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>এই Router থেকে এখনো interface data পাওয়া যায়নি।</p>:!interfaceRouter?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>Port-by-port traffic ও API-SSL interface details-এর জন্য Router-টি আগে ERP-এর MikroTik Servers inventory-তে API-SSL credentials সহ registered থাকতে হবে। ততক্ষণ বিদ্যমান HTTPS telemetry থেকে aggregate RX/TX উপরে দেখানো হবে। কোনো Router configuration পরিবর্তন করা হবে না।</p>:null}      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>এটি read-only RouterOS API polling। কোনো configuration, port enable/disable, routing বা firewall command চালানো হয় না।</p>
+      </div>:interfaceRouter&&!interfaceLoading&&!interfaceError?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>{t("No interface data has been received from this router yet.")}</p>:!interfaceRouter?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>{t("To show port-by-port traffic and API-SSL interface details, the router must first be registered in ERP's MikroTik Servers inventory with API-SSL credentials. Until then, aggregate RX/TX from existing HTTPS telemetry is shown above. No router configuration is changed.")}</p>:null}      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>{t("This is read-only RouterOS API polling. No configuration, port enable/disable, routing, or firewall commands are run.")}</p>
     </section>
 
     <section style={{ ...card, marginTop: 16 }}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
-        <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("Router-originated Live Ping")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>ICMP probe runs from your connected MikroTik router · refreshes every 30 seconds</p></div>
-        <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?"● LIVE ROUTER PROBES":"● NOT CONNECTED"}</span>
+        <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("Router-originated Live Ping")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>{t("ICMP probes run from your connected MikroTik router · refreshes every 30 seconds")}</p></div>
+        <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?t("● LIVE ROUTER PROBES"):t("● NOT CONNECTED")}</span>
       </div>
       {monitorError ? <p role="alert" style={{color:"#c24141",fontSize:13}}>{monitorError}</p> : null}
-      {monitoring?.mode==="unconfigured" ? <p style={{fontSize:13,color:"#64748b",marginBottom:0}}>এই Router থেকে HTTPS Ping Telemetry sample এখনো পাওয়া যায়নি। Router heartbeat সচল থাকলেও ping sample না এলে এখানে কোনো demo result দেখানো হবে না।</p> : null}
+      {monitoring?.mode==="unconfigured" ? <p style={{fontSize:13,color:"#64748b",marginBottom:0}}>{t("No HTTPS ping telemetry sample has been received from this router yet. Even if the router heartbeat is active, no demo result is shown until ping samples arrive.")}</p> : null}
       {monitoring?.mode==="live" ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:10,marginTop:14}}>
         {(monitoring.targets||[]).map((p:any,i:number)=><div key={p.source_router_id+"-"+p.address+"-"+i} style={{border:"1px solid #e5eaf2",borderRadius:11,padding:12,background:"#fbfdff"}}>
-          <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:13}}>{p.name}</strong><span style={{fontSize:11,fontWeight:700,color:p.online?"#15966b":"#dc5656"}}>{p.online?"ONLINE":"OFFLINE"}</span></div>
+          <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:13}}>{p.name}</strong><span style={{fontSize:11,fontWeight:700,color:p.online?"#15966b":"#dc5656"}}>{p.online?t("ONLINE"):t("OFFLINE")}</span></div>
           <div style={{fontSize:11,color:"#78869d",marginTop:4}}>{p.address} · via {p.source_router}</div>
-          <div style={{display:"flex",gap:12,flexWrap:"wrap",fontSize:12,marginTop:10}}><span><b>{p.latency_ms==null?"—":p.latency_ms+" ms"}</b> latency</span><span><b>{p.packet_loss==null?"—":p.packet_loss+"%"}</b> loss</span></div>
+          <div style={{display:"flex",gap:12,flexWrap:"wrap",fontSize:12,marginTop:10}}><span><b>{p.latency_ms==null?"—":p.latency_ms+" ms"}</b> {t("latency")}</span><span><b>{p.packet_loss==null?"—":p.packet_loss+"%"}</b> loss</span></div>
         </div>)}
       </div> : null}
-      {monitoring?.checked_at ? <p style={{fontSize:10,color:"#8792a6",margin:"12px 0 0"}}>Last checked: {new Date(monitoring.checked_at).toLocaleString()}</p> : null}
+      {monitoring?.checked_at ? <p style={{fontSize:10,color:"#8792a6",margin:"12px 0 0"}}>{t("Last checked: ")}{new Date(monitoring.checked_at).toLocaleString()}</p> : null}
     </section>
     </> : null}
 
     {!isMikroTikView ? <>
     <div className="nt-grid">
       {[
-        { l: "Registered OLT", v: data?.stats.total_olts ?? "—" },
-        { l: "PON Ports", v: data?.stats.total_pon_ports ?? "—" },
-        { l: "Splitters", v: data?.stats.total_splitters ?? "—" },
-        { l: "Mapped Customers", v: data?.stats.total_customers ?? "—" }
+        { l: t("Registered OLT"), v: data?.stats.total_olts ?? "—" },
+        { l: t("PON Ports"), v: data?.stats.total_pon_ports ?? "—" },
+        { l: t("Splitters"), v: data?.stats.total_splitters ?? "—" },
+        { l: t("Mapped Customers"), v: data?.stats.total_customers ?? "—" }
       ].map((x) => <div className="nt-stat" key={x.l}><div style={{ fontSize: 12, color: "#78869d" }}>{x.l}</div><strong style={{ fontSize: 25 }}>{x.v}</strong></div>)}
     </div>
 
@@ -528,43 +528,43 @@ const [data, setData] = useState<Payload | null>(null);
       <div className="nt-flow">
         {["Internet / Upstream", "Core MikroTik", "OLT", "PON", "Splitter", "ONU", "Customer"].map((x, i) => (
           <span key={x} style={{ display: "contents" }}>
-            <div className="nt-node"><strong>{x}</strong><div style={{ fontSize: 10, color: "#8792a6", marginTop: 5 }}>{["Provider link", "Router / PPPoE", "Optical line", "PON port", "Fiber distribution", "Optical terminal", "Subscriber"][i]}</div></div>
+            <div className="nt-node"><strong>{t(x)}</strong><div style={{ fontSize: 10, color: "#8792a6", marginTop: 5 }}>{t(["Provider link", "Router / PPPoE", "Optical line", "PON port", "Fiber distribution", "Optical terminal", "Subscriber"][i])}</div></div>
             {i < 6 && <span className="nt-arrow">→</span>}
           </span>
         ))}
       </div>
-      <p style={{ fontSize: 11, color: "#8792a6", margin: "0 0 4px" }}>Logical layout; actual device/link status is shown only when recorded by a connected monitoring source.</p>
+      <p style={{ fontSize: 11, color: "#8792a6", margin: "0 0 4px" }}>{t("Logical layout; actual device/link status is shown only when recorded by a connected monitoring source.")}</p>
     </section>
 
     <section id="olt-topology-details" style={{ marginTop: 16, scrollMarginTop: 18 }}>
       <h2 style={{ fontSize: 17 }}>{t("Registered OLT Topology")}</h2>
       {loading ? <p>{t("Network data loading...")}</p> : error ? <p style={{ color: "#c24141" }}>{error}</p>
-        : !data?.topology.length ? <div style={card}><strong>এখনো কোনো OLT নিবন্ধিত নেই</strong><p style={{ color: "#78869d", fontSize: 13 }}>OLT যোগ করলে তার PON port, splitter এবং customer mapping এখানে দেখা যাবে। বাস্তব ডিভাইস সংযোগ ছাড়া live status দেখানো হবে না।</p></div>
+        : !data?.topology.length ? <div style={card}><strong>{t("No OLTs are registered yet")}</strong><p style={{ color: "#78869d", fontSize: 13 }}>{t("After you add an OLT, its PON ports, splitters, and customer mappings will appear here. Live status is shown only when connected to a real device.")}</p></div>
         : data.topology.map((olt) => <article className="nt-olt" key={olt.id}>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-            <div><strong>{olt.name}</strong><div style={{ fontSize: 12, color: "#78869d", marginTop: 4 }}>{[olt.brand, olt.model, olt.ip_address].filter(Boolean).join(" · ") || "Device details not configured"}</div></div>
-            <span style={{ fontSize: 12, color: statusColor(olt.status), fontWeight: 700 }}><i className="nt-dot" style={{ background: statusColor(olt.status), marginRight: 6 }} />{olt.status || "Unknown"}</span>
+            <div><strong>{olt.name}</strong><div style={{ fontSize: 12, color: "#78869d", marginTop: 4 }}>{[olt.brand, olt.model, olt.ip_address].filter(Boolean).join(" · ") || t("Device details not configured")}</div></div>
+            <span style={{ fontSize: 12, color: statusColor(olt.status), fontWeight: 700 }}><i className="nt-dot" style={{ background: statusColor(olt.status), marginRight: 6 }} />{olt.status || t("Unknown")}</span>
           </div>
           {olt.pons?.length ? olt.pons.map((pon) => <div className="nt-pon" key={pon.id}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-              <strong>{pon.pon_name || "PON " + pon.pon_number}</strong><span style={{ fontSize: 12, color: "#78869d" }}>{pon.total_customers || 0} mapped customers</span>
+              <strong>{pon.pon_name || t("PON ") + pon.pon_number}</strong><span style={{ fontSize: 12, color: "#78869d" }}>{pon.total_customers || 0} {t("mapped customers")}</span>
             </div>
             {pon.splitters?.length ? pon.splitters.map((splitter) => <div className="nt-splitter" key={splitter.id}>
               <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                <strong>{splitter.name}</strong><span style={{ fontSize: 12, color: "#78869d" }}>{splitter.split_ratio} · {splitter.connected_customers}/{splitter.output_count} outputs connected</span>
+                <strong>{splitter.name}</strong><span style={{ fontSize: 12, color: "#78869d" }}>{splitter.split_ratio} · {splitter.connected_customers}/{splitter.output_count}{t(" outputs connected")}</span>
               </div>
               {splitter.outputs?.length ? <div>{splitter.outputs.map((output) => (
                 <span className="nt-customer" key={output.id}>
                   <i className="nt-dot" style={{ background: statusColor(output.status || output.ont_status) }} />
-                  Port {output.output_port_number}: {output.customer_name || "Customer"}
+                  {t("Port ")}{output.output_port_number}: {output.customer_name || t("Customer")}
                   {output.ont_serial ? " · " + output.ont_serial : ""}
-                  {" · " + (output.status || output.ont_status || "Unknown")}
+                  {" · " + (output.status || output.ont_status || t("Unknown"))}
                 </span>
               ))}</div> : <p style={{ fontSize: 12, color: "#8792a6", margin: "7px 0 0" }}>{t("No customer mapped to splitter outputs.")}</p>}
             </div>) : null}
             {pon.direct_customers?.length ? <div style={{ marginTop: 8 }}><div style={{ fontSize: 12, color: "#78869d" }}>{t("Direct PON mappings")}</div>{pon.direct_customers.map((c) => customerPill(c, "direct-" + c.id))}</div> : null}
-            {!pon.splitters?.length && !pon.direct_customers?.length ? <p style={{ fontSize: 12, color: "#8792a6", margin: "8px 0 0" }}>এই PON-এ কোনো splitter বা customer mapping নেই।</p> : null}
-          </div>) : <p style={{ fontSize: 12, color: "#8792a6" }}>PON port এখনো যোগ করা হয়নি।</p>}
+            {!pon.splitters?.length && !pon.direct_customers?.length ? <p style={{ fontSize: 12, color: "#8792a6", margin: "8px 0 0" }}>{t("No splitter or customer mapping exists for this PON.")}</p> : null}
+          </div>) : <p style={{ fontSize: 12, color: "#8792a6" }}>{t("No PON ports have been added yet.")}</p>}
         </article>)}
     </section>
     </> : null}
