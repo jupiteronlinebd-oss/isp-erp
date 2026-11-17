@@ -64,7 +64,9 @@ assert.ok(dashboard.includes("HTTPS Stale") && !dashboard.includes('dashboardRou
 assert.ok(dashboard.includes("PPPoE Agent status is separate"));
 // The dashboard now renders all authorized cards rather than a fixed primary subset.
 assert.match(dashboard, /const visibleCards=/);
-assert.match(dashboard, /visibleCards\.map\(/);
+assert.match(dashboard, /\.\.\.visibleCards,/);
+assert.match(dashboard, /primaryCards\.filter\(/);
+assert.ok(dashboard.includes("Customize Cards") && dashboard.includes("Show All"));
 assert.ok(!dashboard.includes("visibleFinanceCards.slice(0,8)"), "do not cap authorized finance cards");
 assert.match(directory, /stats\.presence\.available\?stats\.presence\.online/);
 assert.match(directory, /stats\.presence\.available\?stats\.presence\.offline/);
