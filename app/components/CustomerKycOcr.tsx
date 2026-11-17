@@ -11,7 +11,10 @@ const types:{value:KycDocType;label:string}[]=[
  {value:"nid_old",label:"Old National ID (পুরোনো NID)"},
  {value:"birth_certificate",label:"Birth Certificate (জন্মনিবন্ধন)"},
  {value:"passport",label:"Passport (পাসপোর্ট)"},
- {value:"driving_license",label:"Driving License (ড্রাইভিং লাইসেন্স)"}
+ {value:"driving_license",label:"Driving License (ড্রাইভিং লাইসেন্স)"},
+ {value:"student_id",label:"Student ID (শিক্ষার্থী পরিচয়পত্র)"},
+ {value:"trade_license",label:"Trade License (ট্রেড লাইসেন্স)"},
+ {value:"tin_certificate",label:"TIN Certificate (ই-টিআইএন)"}
 ];
 async function compressWebP(original:File):Promise<File>{
  if(!/^image\/(?:jpeg|png|webp)$/.test(original.type))throw new Error("Use a JPG, PNG or WebP photograph, not a PDF.");
@@ -96,7 +99,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
  };
  return <div className="full" style={box}>
    <strong style={{fontSize:15,color:"#21465e"}}>Smart KYC Document Scan · বাংলা / English</strong>
-   <p style={{margin:0,fontSize:12,color:"#475569"}}>NID Smart / Old, Birth Certificate, Passport or Driving License. OCR runs on your device using same-origin language files. No external paid OCR API. Scanned text is not stored; only reviewed form values and the private compressed document are saved.</p>
+   <p style={{margin:0,fontSize:12,color:"#475569"}}>NID Smart / Old, Birth Certificate, Passport, Driving License, Student ID, Trade License or TIN. OCR runs on your device using same-origin language files. No external paid OCR API. Scanned text is not stored; only reviewed form values and the private compressed document are saved.</p>
    <label style={label}>Document Type
     <select name="kyc_document_type" style={input} value={kind} onChange={e=>{setKind(e.target.value as KycDocType);setFields({});setNumber("");setPrepared(false);if(ref.current)ref.current.value="";}}>
      {types.map(t=><option key={t.value} value={t.value}>{t.label}</option>)}
@@ -113,7 +116,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     <input ref={ref} name="kyc_document_image" type="file" accept="image/jpeg,image/png,image/webp" style={{display:"none"}} tabIndex={-1} aria-hidden="true"/>
    </div>
    {kind!=="nid_smart"&&kind!=="nid_old"?<label style={label}>Document Number (check manually)
-    <input name="kyc_document_number" style={input} value={number} maxLength={40} onChange={e=>setNumber(e.target.value)} placeholder="Birth Certificate / Passport / License number"/>
+    <input name="kyc_document_number" style={input} value={number} maxLength={40} onChange={e=>setNumber(e.target.value)} placeholder="Document number / ID / TIN"/>
    </label>:null}
    <p role="status" style={{margin:0,color:prepared?"#166534":"#475569",fontSize:12}}>{busy?"Processing…":status}</p>
    {Object.keys(fields).length>0?<div style={{display:"grid",gap:9}}>

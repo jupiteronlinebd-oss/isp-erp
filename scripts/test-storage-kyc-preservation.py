@@ -7,11 +7,15 @@ def read(p): return (ROOT / p).read_text(encoding="utf-8")
 migration=read("migrations/0122_customer_kyc_documents.sql")
 history=read("migrations/0123_customer_document_history.sql")
 kyc_edit_migration=read("migrations/0138_customer_kyc_edit_support.sql")
+kyc_extended_migration=read("migrations/0139_customer_kyc_extended_documents.sql")
 assert "DROP " not in (migration+history).upper()
 assert "DELETE FROM" not in (migration+history+kyc_edit_migration).upper()
 assert "DROP " not in kyc_edit_migration.upper()
 assert "CREATE TABLE IF NOT EXISTS customer_kyc_documents" in kyc_edit_migration
 assert "CREATE TABLE IF NOT EXISTS customer_document_history" in kyc_edit_migration
+assert "DROP " not in kyc_extended_migration.upper()
+assert "DELETE FROM" not in kyc_extended_migration.upper()
+assert "CREATE TABLE IF NOT EXISTS customer_kyc_extended_documents" in kyc_extended_migration
 db=sqlite3.connect(":memory:")
 db.executescript("""PRAGMA foreign_keys=ON;
 CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT NOT NULL);
@@ -22,13 +26,19 @@ before=db.execute("SELECT * FROM customers").fetchall()
 db.executescript(migration)
 db.executescript(history)
 db.executescript(kyc_edit_migration)
+db.executescript(kyc_extended_migration)
 db.executescript(migration)
 db.executescript(history)
 db.executescript(kyc_edit_migration)
+db.executescript(kyc_extended_migration)
+for index,kind in enumerate(("student_id","trade_license","tin_certificate"),start=1):
+    db.execute("INSERT INTO customer_kyc_extended_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(1,?,?, 'image/webp',88000,'v1.encrypted',1)",(kind,"customers/kyc/extended-%s.webp" % index))
+db.executescript(kyc_extended_migration)
 db.execute("INSERT INTO customer_kyc_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(1,'nid_smart','customers/kyc/example.webp','image/webp',99221,'v1.redacted',1)")
 db.execute("INSERT INTO customer_document_history(customer_id,document_kind,object_key,replaced_by_staff_id) VALUES(1,'nid','customers/old-photo',1)")
 assert db.execute("SELECT * FROM customers").fetchall()==before
 assert db.execute("SELECT count(*) FROM customer_kyc_documents").fetchone()[0]==1
+assert db.execute("SELECT count(*) FROM customer_kyc_extended_documents").fetchone()[0]==3
 assert db.execute("SELECT count(*) FROM customer_document_history").fetchone()[0]==1
 worker=read("workers/app.ts")
 assert "await runStorageGovernanceReadOnly(env.DB)" in worker
@@ -40,20 +50,32 @@ assert "CustomerKycOcr" in edit
 assert "if (!isSameOrigin(request))" in edit
 assert "INSERT INTO customer_kyc_documents" in edit
 assert "newKycObjectKey" in edit
+assert "customer_kyc_extended_documents" in edit
 assert "bucket.delete(String(key))" not in edit
 viewer=read("app/routes/api.customer-kyc-document.$documentId.ts")
 assert "customers.nid.view" in viewer and "customer.kyc.document.view" in viewer
 assert "Cache-Control" in viewer and "private, no-store" in viewer
 assert ".delete(" not in viewer
+extra_viewer=read("app/routes/api.customer-kyc-extra-document.$documentId.ts")
+assert "customers.nid.view" in extra_viewer and "customer.kyc.document.view" in extra_viewer
+assert "customer_kyc_extended_documents" in extra_viewer
+assert ".delete(" not in extra_viewer
+routes=read("app/routes.ts")
+assert "api/customer-kyc-extra-documents/:documentId" in routes
 workflow=read(".github/workflows/deploy.yml")
 assert "[customer-kyc-only]" in workflow and "0138_customer_kyc_edit_support.sql" in workflow
+assert "[customer-kyc-extra-only]" in workflow and "0139_customer_kyc_extended_documents.sql" in workflow
 assert "bucket.delete(String(key))" not in edit
 new=read("app/routes/customers.new.tsx")
 assert "CustomerKycOcr" in new
+assert "customer_kyc_extended_documents" in new
+assert all(type_ in new for type_ in ("student_id","trade_license","tin_certificate"))
 assert "102400" in new
 assert "encryptNid" in new
+parser_source=read("app/lib/kyc-ocr.client.ts")
+assert "student id(?: no" in parser_source and "trade licen" in parser_source and "taxpayer identification" in parser_source and "ই[- ]?টিআইএন" in parser_source
 component=read("app/components/CustomerKycOcr.tsx")
-for type_ in ("nid_smart","nid_old","birth_certificate","passport","driving_license"):
+for type_ in ("nid_smart","nid_old","birth_certificate","passport","driving_license","student_id","trade_license","tin_certificate"):
     assert type_ in component
 assert 'createWorker("eng+ben"' in component
 assert "compressWebP" in component
