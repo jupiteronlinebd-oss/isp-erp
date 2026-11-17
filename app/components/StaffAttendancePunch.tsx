@@ -1,4 +1,5 @@
 import {useEffect,useState} from "react";
+import {useUiLanguage} from "../lib/use-ui-language";
 import {allowedPunches,punchButtonStatus,verifiedPunchTime,bdWorkDate,type HrmPunchName} from "../lib/hrm-punch-state";
 import StaffSelfSummary from "./StaffSelfSummary";
 type Attendance={id:number;date:string;check_in:string|null;check_out:string|null;status:string;gross_hours:number;break_minutes:number;work_hours:number;overtime_hours:number};
@@ -8,6 +9,7 @@ const localMonth=()=>todayDhaka().slice(0,7);
 const pane:React.CSSProperties={background:"white",border:"1px solid #dfe7ee",borderRadius:13,padding:18};
 const btn:React.CSSProperties={border:0,borderRadius:9,padding:"12px 16px",color:"white",fontWeight:750,cursor:"pointer",fontSize:14};
 export default function MyMobileAttendance({compact=false,onRecorded,staffKey="staff"}:{compact?:boolean;onRecorded?:()=>void;staffKey?:string}={}){
+ const {t,language}=useUiLanguage();
  const [month,setMonth]=useState(localMonth),[workDate,setWorkDate]=useState(todayDhaka),[attendance,setAttendance]=useState<Attendance[]>([]),[punches,setPunches]=useState<Punch[]>([]);
  const [busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[ready,setReady]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const [activePunch,setActivePunch]=useState<HrmPunchName|null>(null);
@@ -19,9 +21,9 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
   try{
    const r=await fetch("/api/hrm/attendance?month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"});
    const data=await r.json();
-   if(!r.ok||!data.success)throw Error(r.status===403?"HRM Attendance permission is not enabled for your Staff role. Ask Admin to grant hrm.attendance.self.":data.error||"Could not load attendance");
+   if(!r.ok||!data.success)throw Error(r.status===403?t("HRM Attendance permission is not enabled for your Staff role. Ask Admin to grant hrm.attendance.self."):data.error||t("Could not load attendance"));
    setAttendance(data.attendance||[]);setPunches(data.punches||[]);setReady(true);
-  }catch(e){setError(e instanceof Error?e.message:"Could not load attendance");setAttendance([]);setPunches([]);setReady(false);}
+  }catch(e){setError(e instanceof Error?e.message:t("Could not load attendance"));setAttendance([]);setPunches([]);setReady(false);}
   finally{setLoading(false);}
  }
  useEffect(()=>{void reload();},[month,workDate]);
@@ -46,7 +48,7 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
  // A real user click initiates a fresh camera permission request and one frame capture.
  // No background camera, stored browser selfie or separate Open Camera / Capture buttons.
  async function captureFreshSelfie():Promise<{blob:Blob;capturedAt:number}>{
-  if(!navigator.mediaDevices?.getUserMedia)throw Error("Front camera is unavailable on this device.");
+  if(!navigator.mediaDevices?.getUserMedia)throw Error(t("Front camera is unavailable on this device."));
   let stream:MediaStream|null=null;
   const video=document.createElement("video");
   video.muted=true;video.playsInline=true;video.autoplay=true;
@@ -57,16 +59,16 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
    for(let n=0;n<20&&(!video.videoWidth||!video.videoHeight);n++){
     await new Promise<void>(resolve=>setTimeout(resolve,100));
    }
-   if(!video.videoWidth||!video.videoHeight)throw Error("Front camera is not ready; please try again.");
+   if(!video.videoWidth||!video.videoHeight)throw Error(t("Front camera is not ready; please try again."));
    await new Promise<void>(resolve=>setTimeout(resolve,250));
    const canvas=document.createElement("canvas"),scale=Math.min(1,640/video.videoWidth);
    canvas.width=Math.max(1,Math.floor(video.videoWidth*scale));
    canvas.height=Math.max(1,Math.floor(video.videoHeight*scale));
    const context=canvas.getContext("2d");
-   if(!context)throw Error("Camera capture is unavailable.");
+   if(!context)throw Error(t("Camera capture is unavailable."));
    context.drawImage(video,0,0,canvas.width,canvas.height);
-   const blob=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(value=>value?resolve(value):reject(Error("Could not take a selfie.")),"image/jpeg",0.75));
-   if(blob.size<3000||blob.size>650000)throw Error("Selfie image must be a valid JPEG under 650 KB. Please try again.");
+   const blob=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(value=>value?resolve(value):reject(Error(t("Could not take a selfie."))),"image/jpeg",0.75));
+   if(blob.size<3000||blob.size>650000)throw Error(t("Selfie image must be a valid JPEG under 650 KB. Please try again."));
    return {blob,capturedAt:Date.now()};
   }finally{
    stream?.getTracks().forEach(track=>track.stop());
@@ -75,7 +77,7 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
  }
  function coords():Promise<GeolocationPosition>{
   return new Promise((resolve,reject)=>{
-   if(!navigator.geolocation){reject(Error("Mobile GPS is unavailable."));return;}
+   if(!navigator.geolocation){reject(Error(t("Mobile GPS is unavailable.")));return;}
    navigator.geolocation.getCurrentPosition(resolve,reject,{enableHighAccuracy:true,maximumAge:0,timeout:15000});
   });
  }
@@ -95,10 +97,10 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
    body.set("selfie_captured_at",String(capturedAt));body.set("selfie",new File([blob],"attendance-selfie.jpg",{type:"image/jpeg"}));
    const r=await fetch("/api/hrm/attendance",{method:"POST",credentials:"same-origin",body});
    const data=await r.json();
-   if(!r.ok||!data.success)throw Error(data.error||"Attendance was not recorded");
-   setNotice((data.message||"Attendance recorded")+" · "+(data.location||"Approved Site")+" · "+(data.requires_review?"HR review pending":"Saved"));
+   if(!r.ok||!data.success)throw Error(data.error||t("Attendance was not recorded"));
+   setNotice(t(data.message||"Attendance recorded")+" · "+(data.location||t("Approved Site"))+" · "+(data.requires_review?t("HR review pending"):t("Saved")));
    await reload();onRecorded?.();
-  }catch(e){setError(e instanceof Error?e.message:"Camera/GPS verification failed. Allow access and retry.");}
+  }catch(e){setError(e instanceof Error?e.message:t("Camera/GPS verification failed. Allow access and retry."));}
   finally{setBusy(false);setActivePunch(null);}
  }
  const today=workDate;
@@ -112,41 +114,41 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
   {name:"break_end" as const,label:"Lunch In",color:"#216b86"}
  ];
  return <main style={{maxWidth:1050,width:"100%",margin:compact?"0":"0 auto",display:"grid",gap:compact?10:15,color:"#173047"}}>
-   {!compact?<header><div style={{fontSize:12,color:"#64748b"}}>JupiterBD ERP / HR &amp; Payroll / Staff Self Service</div><h1 style={{fontSize:25,margin:"5px 0"}}>My Mobile Attendance</h1></header>:null}
-   {!compact&&error?<p role="alert" style={{...pane,color:"#a12626",borderColor:"#edb7b7"}}>{error}</p>:null}
-   {!compact&&notice?<p role="status" style={{...pane,color:"#087443",borderColor:"#aedfca"}}>{notice}</p>:null}
-   <section aria-label="My daily attendance punches" style={{...pane,padding:compact?12:18}}>
-    {!compact?<h2 style={{fontSize:18,margin:"0 0 10px"}}>My Attendance</h2>:null}
+   {!compact?<header><div style={{fontSize:12,color:"#64748b"}}>JupiterBD ERP / {t("HR & Payroll")} / {t("Staff Self Service")}</div><h1 style={{fontSize:25,margin:"5px 0"}}>{t("My Mobile Attendance")}</h1></header>:null}
+   {!compact&&error?<p role="alert" style={{...pane,color:"#a12626",borderColor:"#edb7b7"}}>{t(error)}</p>:null}
+   {!compact&&notice?<p role="status" style={{...pane,color:"#087443",borderColor:"#aedfca"}}>{t(notice)}</p>:null}
+   <section aria-label={t("My daily attendance punches")} style={{...pane,padding:compact?12:18}}>
+    {!compact?<h2 style={{fontSize:18,margin:"0 0 10px"}}>{t("My Attendance")}</h2>:null}
     <div style={{display:"grid",gridTemplateColumns:compact?"repeat(auto-fit,minmax(120px,1fr))":"repeat(2,minmax(0,1fr))",gap:9}}>
      {controls.map(control=>{
       const enabled=ready&&!loading&&!busy&&workDate===todayDhaka()&&month===localMonth()&&availability[control.name];
-      const status=ready?punchButtonStatus(control.name,todayRow,todaysEvents):{label:"Loading…",kind:"locked" as const};
+      const status=ready?punchButtonStatus(control.name,todayRow,todaysEvents):{label:t("Loading…"),kind:"locked" as const};
       const recordedTime=ready&&status.kind==="done"?verifiedPunchTime(control.name,todayRow,todaysEvents):null;
-      return <button key={control.name} type="button" aria-label={control.label}
+      return <button key={control.name} type="button" aria-label={t(control.label)}
        disabled={!enabled} aria-disabled={!enabled} onClick={()=>void submit(control.name)}
        style={{...btn,background:control.color,opacity:enabled?1:0.68,cursor:enabled?"pointer":"not-allowed",minHeight:74,padding:"10px 8px",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3,textAlign:"center"}}>
-       <span style={{fontSize:14,fontWeight:800,lineHeight:1.15}}>{busy&&activePunch===control.name?"Verifying…":control.label}</span>
-       {compact?<span style={{fontSize:11,fontWeight:800,lineHeight:1.2,opacity:0.97}}>Last: {lastClicks[control.name]?new Date(lastClicks[control.name]!).toLocaleString("en-GB",{hour:"2-digit",minute:"2-digit",day:"2-digit",month:"short"}):recordedTime||"—"}</span>:<span aria-live="polite" style={{fontSize:10.5,fontWeight:status.kind==="done"?800:600,letterSpacing:".01em",lineHeight:1.2,opacity:0.94}}>{busy&&activePunch===control.name?"Verifying GPS & Camera":status.label}</span>}
+       <span style={{fontSize:14,fontWeight:800,lineHeight:1.15}}>{busy&&activePunch===control.name?t("Verifying…"):t(control.label)}</span>
+       {compact?<span style={{fontSize:11,fontWeight:800,lineHeight:1.2,opacity:0.97}}>{t("Last:")} {lastClicks[control.name]?new Date(lastClicks[control.name]!).toLocaleString(language==="bn"?"bn-BD":"en-GB",{hour:"2-digit",minute:"2-digit",day:"2-digit",month:"short"}):recordedTime||"—"}</span>:<span aria-live="polite" style={{fontSize:10.5,fontWeight:status.kind==="done"?800:600,letterSpacing:".01em",lineHeight:1.2,opacity:0.94}}>{busy&&activePunch===control.name?t("Verifying GPS & Camera"):t(status.label)}</span>}
        {!compact&&recordedTime?<span style={{fontSize:11,fontWeight:800,lineHeight:1.2,opacity:0.97}}>{recordedTime}</span>:null}
       </button>;
      })}
     </div>
-    {!compact&&loading?<p role="status" style={{fontSize:12,color:"#64748b"}}>Loading today's attendance…</p>:null}
-    {!compact&&!loading&&month!==localMonth()?<p role="status" style={{fontSize:12,color:"#64748b"}}>আজকের Punch দিতে চলতি মাস নির্বাচন করুন। পুরোনো মাস দেখার সময় বোতাম Disabled থাকে।</p>:null}
-    {!compact&&!loading&&todayRow?.check_out?<p role="status" style={{fontSize:12,color:"#087443",margin:"8px 0 0"}}>আজকের Check Out সম্পন্ন হয়েছে। চারটি বোতামই এখন Disabled থাকবে।</p>:null}
-    {!compact&&!loading&&!todayRow?.check_out&&todaysEvents.some(p=>p.processing_status==="pending")?<p role="status" style={{fontSize:12,color:"#a16207",margin:"8px 0 0"}}>আগের Punch HR Review-এ আছে। অনুমোদন না হওয়া পর্যন্ত নতুন Punch বন্ধ থাকবে।</p>:null}
+    {!compact&&loading?<p role="status" style={{fontSize:12,color:"#64748b"}}>{t("Loading today's attendance…")}</p>:null}
+    {!compact&&!loading&&month!==localMonth()?<p role="status" style={{fontSize:12,color:"#64748b"}}>{t("Select the current month to record today's punch. Buttons are disabled when viewing a past month.")}</p>:null}
+    {!compact&&!loading&&todayRow?.check_out?<p role="status" style={{fontSize:12,color:"#087443",margin:"8px 0 0"}}>{t("Today's check-out is complete. All four buttons remain disabled.")}</p>:null}
+    {!compact&&!loading&&!todayRow?.check_out&&todaysEvents.some(p=>p.processing_status==="pending")?<p role="status" style={{fontSize:12,color:"#a16207",margin:"8px 0 0"}}>{t("Previous punch is pending HR review. New punches stay disabled until it is approved.")}</p>:null}
    </section>
    {!compact?<section style={{display:"grid",gap:11}}>
     <div style={{...pane,display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap"}}>
-     <h2 style={{fontSize:17,margin:0}}>My Daily &amp; Monthly Report</h2>
-     <input type="month" aria-label="My attendance report month" value={month} onChange={e=>setMonth(e.target.value)}
+     <h2 style={{fontSize:17,margin:0}}>{t("My Daily & Monthly Report")}</h2>
+     <input type="month" aria-label={t("My attendance report month")} value={month} onChange={e=>setMonth(e.target.value)}
       style={{padding:"9px 12px",borderRadius:8,border:"1px solid #cedbe5",minWidth:0}}/>
     </div>
     <StaffSelfSummary month={month}/>
     <div style={{display:"flex",gap:12,flexWrap:"wrap",fontSize:13}}>
-     <a href="/modules/hrm-attendance-history" style={{color:"#136892",fontWeight:700}}>My GPS / Selfie History</a>
-     <a href="/modules/leave" style={{color:"#136892",fontWeight:700}}>My Leave Requests</a>
+     <a href="/modules/hrm-attendance-history" style={{color:"#136892",fontWeight:700}}>{t("My GPS / Selfie History")}</a>
+     <a href="/modules/leave" style={{color:"#136892",fontWeight:700}}>{t("My Leave Requests")}</a>
     </div>
-   </section>:<div style={{fontSize:12,textAlign:"right"}}><a href="/modules/hrm-my-attendance" style={{color:"#0e6291",fontWeight:750}}>View my daily &amp; monthly report →</a></div>}
+   </section>:<div style={{fontSize:12,textAlign:"right"}}><a href="/modules/hrm-my-attendance" style={{color:"#0e6291",fontWeight:750}}>{t("View my daily & monthly report →")}</a></div>}
   </main>;
 }
