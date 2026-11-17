@@ -451,6 +451,13 @@ export default function ModulePlaceholder() {
   const { t } = useUiLanguage();
   const { module = "" } = useParams();
   const data = useLoaderData<typeof loader>();
+  if (module === "sms") return <section style={{maxWidth:960,background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20}}>
+    <p style={{color:"#64748b",fontSize:12}}>Settings / SMS Service</p>
+    <h1 style={{margin:"4px 0 12px"}}>SMS Service</h1>
+    <p>Khudebarta (v2.0) is the selected provider for future secure gateway onboarding. No credentials are displayed or transmitted by this page.</p>
+    <div style={{display:"flex",flexWrap:"wrap",gap:8,marginBottom:16}}>{["Individual SMS","SMS Template","SMS Group","Send SMS","SMS Gateway"].map(name=><span key={name} style={{padding:"9px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#f8fafc"}}>{name}</span>)}</div>
+    <div style={{padding:14,border:"1px solid #fde68a",borderRadius:8,background:"#fffbeb"}}><strong>SMS Gateway: Khudebarta (v2.0)</strong><p style={{marginBottom:0}}>Setup pending: provider-approved API endpoint, encrypted credentials, sender ID, delivery verification, spending limits and role permissions must be configured and tested before enabling sending. Existing SMS notifications remain unchanged.</p></div>
+  </section>;
   if (module === "settings") return <AdminSecuritySettings/>;
   if (module === "staff" || module === "hr-payroll") return <StaffHrmPage/>;
   if (module === "mikrotik") { const moduleData = data as { routers: RouterRow[]; routerLoadError?: boolean; branches:any[]; pops:any[]; canManage:boolean }; return <MikroTikPage routers={moduleData.routers || []} routerLoadError={Boolean(moduleData.routerLoadError)} branches={moduleData.branches||[]} pops={moduleData.pops||[]} canManage={Boolean(moduleData.canManage)}/>; }
