@@ -23,6 +23,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  ).all<{gateway:string;settlement_mode:string;updated_at:string}>()).results||[];
  const [branches,pops,scopes,merchants]=await Promise.all([env.DB.prepare("SELECT id,name,branch_code FROM branches WHERE status='active' ORDER BY name").all<{id:number;name:string;branch_code:string}>(),env.DB.prepare("SELECT id,name,branch_id FROM pops WHERE status='active' AND branch_id IS NOT NULL ORDER BY name").all<{id:number;name:string;branch_id:number}>(),env.DB.prepare("SELECT provider,branch_id,pop_id,portal,enabled FROM payment_gateway_scopes ORDER BY branch_id,pop_id").all<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>(),env.DB.prepare("SELECT id,provider,account_name,branch_id,pop_id,environment,status,created_at FROM payment_merchant_accounts ORDER BY id DESC LIMIT 100").all<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string}>()]);
  return response({success:true,modes,branches:branches.results||[],pops:pops.results||[],scopes:scopes.results||[],merchants:merchants.results||[],
+  credentialStorageReady:/^[0-9a-f]{64}$/i.test((env as AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string}).PAYMENT_CREDENTIAL_ENCRYPTION_KEY||""),
   canEdit:hasPermission(s,"payments.settlement.settings")&&(s.role==="admin"||s.role==="super_admin"),
   note:"Auto applies only after server-to-server merchant verification; it never trusts a redirect or customer-entered TrxID."});
 }
@@ -89,7 +90,7 @@ export default function PaymentSettings(){
  const [scopeBranch,setScopeBranch]=useState("");
  const [merchantBranch,setMerchantBranch]=useState("");
  const [merchantProvider,setMerchantProvider]=useState<string>("bkash");
- const data=useLoaderData<typeof loader>() as {success:boolean;branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;error?:string;note:string};
+ const data=useLoaderData<typeof loader>() as {success:boolean;branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;credentialStorageReady:boolean;error?:string;note:string};
  const actionData=useActionData<typeof action>() as {success?:boolean;message?:string;error?:string}|undefined;
  if(!data.success)return <p role="alert">{data.error}</p>;
  return <main style={{maxWidth:1050,margin:"0 auto",color:"#192a3d"}}>
@@ -99,6 +100,11 @@ export default function PaymentSettings(){
    <p style={{fontSize:13,color:"#64748b"}}>{data.note}</p>
    <Link to="/billing/payment-settlements" style={{color:"#0c7666",fontWeight:700}}>{t("View Payment Settlements")}</Link>
   </header>
+  <section aria-label="Merchant integration readiness" style={{background:"#f8fafc",border:"1px solid #cbd5e1",borderRadius:10,padding:12,marginBottom:14}}>
+   <strong>Merchant API setup readiness</strong>
+   <p style={{fontSize:12,margin:"7px 0"}}>Encrypted credential storage: {data.credentialStorageReady?"Configured":"Cloudflare secret PAYMENT_CREDENTIAL_ENCRYPTION_KEY is missing or invalid"}. Saved merchant accounts: {data.merchants.length}. All newly saved accounts remain inactive drafts.</p>
+   <p style={{fontSize:12,margin:0,color:"#92400e"}}>Live checkout and Test Connection are unavailable until provider-specific server-side verification is implemented and tested. Selecting Live environment does not activate payments.</p>
+  </section>
   {actionData?.message&&<p role="status" style={{color:"#166534"}}>{actionData.message}</p>}
   {actionData?.error&&<p role="alert" style={{color:"#b42318"}}>{actionData.error}</p>}
   <nav aria-label="Payment gateway settings" style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:16}}>{([{id:"gateways",label:"Gateway Settings"},{id:"paybill",label:"PayBill"},{id:"webhooks",label:"Webhook & API"}] as const).map(tab=><button key={tab.id} type="button" onClick={()=>setActiveTab(tab.id)} aria-pressed={activeTab===tab.id} style={{border:"1px solid #cbd5e1",borderRadius:8,padding:"10px 14px",background:activeTab===tab.id?"#1e3a5f":"#fff",color:activeTab===tab.id?"#fff":"#1e293b",fontWeight:700}}>{tab.label}</button>)}</nav>
