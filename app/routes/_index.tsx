@@ -272,6 +272,22 @@ export default function DashboardPage() {
     ["Cash On Hand","—","Daily account","/modules/daily-account","daily_account"]
   ] as const;
   const visibleFinanceCards=financeCards.filter(([, , , , module])=>canViewModule(module));
+  // User-local presentation preferences; permissions remain enforced by visibleCards.
+  const [hiddenDashboardCards,setHiddenDashboardCards]=useState<string[]>([]);
+  const [customizeDashboard,setCustomizeDashboard]=useState(false);
+  useEffect(()=>{
+    try {
+      const saved=JSON.parse(window.localStorage.getItem("jupiter-dashboard-hidden-cards")||"[]");
+      if(Array.isArray(saved))setHiddenDashboardCards(saved.filter((v):v is string=>typeof v==="string"));
+    } catch { setHiddenDashboardCards([]); }
+  },[]);
+  const toggleDashboardCard=(label:string)=>{
+    const next=hiddenDashboardCards.includes(label)
+      ? hiddenDashboardCards.filter(v=>v!==label)
+      : [...hiddenDashboardCards,label];
+    setHiddenDashboardCards(next);
+    try { window.localStorage.setItem("jupiter-dashboard-hidden-cards",JSON.stringify(next)); } catch {}
+  };
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString(lang==="bn"?"bn-BD":"en",{month:"short"});};
   // Preserve the four original summary cards and add truthful PPPoE presence.
@@ -424,8 +440,22 @@ export default function DashboardPage() {
     {canPunchAttendance?<div style={{margin:"0 0 12px",minWidth:0}}>
       <MyMobileAttendance compact staffKey={String(attendanceStaffId||"staff")} onRecorded={()=>window.dispatchEvent(new Event("jbd-attendance-updated"))}/>
     </div>:null}
+    <div style={{display:"flex",justifyContent:"flex-end",gap:8,marginBottom:10,flexWrap:"wrap"}}>
+      <button type="button" onClick={()=>setCustomizeDashboard(v=>!v)} aria-expanded={customizeDashboard}
+        style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",fontWeight:700,cursor:"pointer"}}>
+        {customizeDashboard?"Done":"Customize Cards"}
+      </button>
+      {customizeDashboard&&<button type="button" onClick={()=>{setHiddenDashboardCards([]);try{window.localStorage.removeItem("jupiter-dashboard-hidden-cards");}catch{}}}
+        style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",cursor:"pointer"}}>Show All</button>}
+    </div>
+    {customizeDashboard&&<div aria-label="Dashboard card visibility" style={{display:"flex",flexWrap:"wrap",gap:10,marginBottom:12}}>
+      {primaryCards.map(([label]:any)=><label key={String(label)} style={{display:"inline-flex",alignItems:"center",gap:5,fontSize:12}}>
+        <input type="checkbox" checked={!hiddenDashboardCards.includes(String(label))} onChange={()=>toggleDashboardCard(String(label))}/>
+        {tr(String(label))}
+      </label>)}
+    </div>}
     <section className="jbd-kpis">
-      {primaryCards.map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" data-tone={cardTones[String(label)]||"blue"} key={String(label)}>
+      {primaryCards.filter(([label]:any)=>!hiddenDashboardCards.includes(String(label))).map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" data-tone={cardTones[String(label)]||"blue"} key={String(label)}>
         <span className="jbd-kpi-icon">{icon}</span><span><span className="jbd-kpi-label">{tr(String(label))}</span><span className="jbd-kpi-value">{typeof value==="number"?value.toLocaleString("en-BD"):value}</span><span className="jbd-kpi-note">{tr(String(note))}</span></span>
       </Link>)}
     </section>
