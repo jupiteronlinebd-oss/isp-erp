@@ -96,6 +96,7 @@ export default function CustomerOnboardingExtras() {
     if (!enabled) return;
     const controller = new AbortController();
     setTermsLoading(true);
+    setTermsData(null);
     setTermsError("");
     fetch("/api/customer-onboarding-terms", { credentials: "same-origin", cache: "no-store", signal: controller.signal })
       .then(async response => {
@@ -267,7 +268,7 @@ export default function CustomerOnboardingExtras() {
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 12 }}>
             <a href="https://lims.btrc.gov.bd/uploads/service_guideline/Regulatory%20and%20Licensing%20Guideline%20for%20Internet%20Service%20Provider%20%28ISP%29%20in%20Bangladesh.pdf" target="_blank" rel="noreferrer">Official BTRC ISP guideline</a>
             <a href="https://btrc.gov.bd/pages/notices/6922ed7fdbfbab28ce0c1e0c" target="_blank" rel="noreferrer">BTRC amendment notice</a>
-            {!termsData && <a href="/settings/customer-service-terms" target="_blank" rel="noreferrer">Admin: publish JupiterBD terms · শর্ত প্রকাশ</a>}
+            <a href="/settings/customer-service-terms" target="_blank" rel="noreferrer">Admin: manage JupiterBD terms · শর্ত পরিচালনা</a>
           </div>
           {termsLoading && <p style={{ margin: 0, fontSize: 12 }}>Loading current terms…</p>}
           {termsError && <p role="alert" style={{ margin: 0, color: "#9a3412", fontSize: 12 }}>{termsError}</p>}
