@@ -63,3 +63,29 @@ assert "Provider order verification adapter not configured" in engine
 assert "requestConnection(" not in engine and "restoreCustomer(" not in engine
 assert "DROP TABLE" not in sql and "DELETE FROM payments" not in sql
 print("PASS: additive idempotent migration; 6 manual defaults; old finance data preserved; unique settlement; RBAC/branch gate; provider fail-closed")
+
+
+# PR #472: merchant-account and gateway-scope migrations must be additive,
+# repeatable and inert until a verified provider adapter is configured.
+for migration in ("0138_payment_gateway_scopes.sql", "0139_payment_merchant_accounts.sql"):
+    extra=(ROOT/"migrations"/migration).read_text("utf8")
+    for forbidden in ("drop table", "truncate table", "delete from payments",
+                      "delete from invoices", "update payments", "update invoices"):
+        assert forbidden not in extra.lower(), (migration,forbidden)
+    db.executescript(extra)
+    db.executescript(extra)
+for table in protected_tables:
+    assert db.execute("SELECT * FROM "+table).fetchall()==before[table],table
+assert db.execute("SELECT COUNT(*) FROM payment_gateway_scopes").fetchone()[0]==0
+assert db.execute("SELECT COUNT(*) FROM payment_merchant_accounts").fetchone()[0]==0
+db.execute("INSERT INTO payment_gateway_scopes(provider,branch_id,pop_id,portal) VALUES('bkash',1,NULL,'customer')")
+try:
+    db.execute("INSERT INTO payment_gateway_scopes(provider,branch_id,pop_id,portal) VALUES('bkash',1,NULL,'customer')")
+    raise AssertionError("Duplicate branch-wide scope accepted")
+except sqlite3.IntegrityError:
+    pass
+assert db.execute("SELECT enabled FROM payment_gateway_scopes").fetchone()[0]==0
+db.execute("INSERT INTO payment_merchant_accounts(provider,account_name,branch_id,environment,merchant_id,encrypted_credentials,encryption_iv) VALUES('bkash','Sandbox',1,'sandbox','[encrypted]','dummy-ciphertext','dummy-iv')")
+assert db.execute("SELECT status FROM payment_merchant_accounts").fetchone()[0]=='draft'
+assert db.execute("SELECT payment_status FROM payments WHERE id=1").fetchone()[0]=='pending'
+print("PASS: PR #472 migrations idempotent; legacy data intact; scopes disabled; merchants draft; duplicate branch scopes rejected")
