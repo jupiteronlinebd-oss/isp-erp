@@ -59,7 +59,7 @@ export default function StaffDocumentsPanel({staffId,staffName}:{staffId:number;
     {d.document_type==="photo"&&d.content_type.startsWith("image/")?<img src={"/api/hrm/staff-document/"+d.id} alt="Staff profile" style={{width:"100%",maxHeight:180,objectFit:"contain",borderRadius:8,background:"#f2f6f9"}}/>:null}
     <div><strong style={{fontSize:14}}>{d.title}</strong><div style={{fontSize:11,color:"#64748b",overflowWrap:"anywhere"}}>{t(d.document_type.replaceAll("_"," "))} · {d.original_filename}</div></div>
     {d.notes?<p style={{fontSize:12,margin:0,overflowWrap:"anywhere"}}>{d.notes}</p>:null}
-    <div style={{fontSize:11,color:"#64748b"}}>{Math.round(d.byte_size/1024)} KB · {d.created_at}{d.expires_on?" · {t("Expires")} "+d.expires_on:""}</div>
+    <div style={{fontSize:11,color:"#64748b"}}>{Math.round(d.byte_size/1024)} KB · {d.created_at}{d.expires_on?" · "+t("Expires")+" "+d.expires_on:""}</div>
     <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
      <a target="_blank" rel="noopener noreferrer" href={"/api/hrm/staff-document/"+d.id} style={{...btn,textDecoration:"none",background:"#e1f1fa",color:"#155a80",padding:"8px 12px"}}>{t("View")}</a>
      {data?.canDownload?<a href={"/api/hrm/staff-document/"+d.id+"?download=1"} style={{...btn,textDecoration:"none",padding:"8px 12px"}}>{t("Download")}</a>:null}
