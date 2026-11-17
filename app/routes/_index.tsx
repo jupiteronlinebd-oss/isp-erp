@@ -189,7 +189,7 @@ function DashboardAttendanceCards({isAdmin}:{isAdmin:boolean}){
   <div className="jbd-panel-head"><h2>{isAdmin?"All Staff Attendance":"My Attendance"} · {month}</h2><Link className="jbd-pill" to={isAdmin?"/modules/hrm-attendance-report":"/modules/hrm-my-attendance"}>{isAdmin?"All staff details":"My details"}</Link></div>
   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(108px,1fr))",gap:7}}>
    {cards.map(c=><Link key={c.key} to={isAdmin?(c.key==="unconfigured"?"/modules/hrm-weekly-offs":"/modules/hrm-attendance-report?metric="+encodeURIComponent(c.key==="lunchDays"||c.key==="lunchMinutes"?"staff":c.key)):"/modules/hrm-my-attendance"} style={{display:"block",background:c.bg,color:c.fg,borderRadius:10,padding:10,textDecoration:"none",minHeight:70}}>
-    <span style={{display:"block",fontSize:13,fontWeight:700}}>{c.label}</span><strong style={{display:"block",fontSize:20,marginTop:4}}>{Number(c.value||0).toLocaleString("en-BD",{maximumFractionDigits:2})}</strong><span style={{fontSize:11}}>{tr("View details ›")}<//span>
+    <span style={{display:"block",fontSize:13,fontWeight:700}}>{c.label}</span><strong style={{display:"block",fontSize:20,marginTop:4}}>{Number(c.value||0).toLocaleString("en-BD",{maximumFractionDigits:2})}</strong><span style={{fontSize:11}}>{tr("View details ›")}</span>
    </Link>)}
   </div>
 
