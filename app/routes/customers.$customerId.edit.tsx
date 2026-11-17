@@ -1,3 +1,4 @@
+import CustomerKycOcr from "../components/CustomerKycOcr";
 import { ConnectionDuration } from "../components/connection-duration";
 import { CustomerConnectionControl } from "../components/customer-connection-control";
 import { CustomerStatusToggle } from "../components/customer-status-toggle";
@@ -36,13 +37,22 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
     } catch { existingPppoeSecret = ""; }
   }
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
+  const canViewKyc = Boolean(session && hasPermission(session,"customers.nid.view"));
+  let kycDocuments:{id:number;document_type:string;size_bytes:number;created_at:string}[]=[];
+  if(canViewKyc){
+    try{
+      const rows=await db.prepare("SELECT id,document_type,size_bytes,created_at FROM customer_kyc_documents WHERE customer_id=? AND is_archived=0 ORDER BY created_at DESC,id DESC LIMIT 200")
+        .bind(id).all<{id:number;document_type:string;size_bytes:number;created_at:string}>();
+      kycDocuments=rows.results||[];
+    }catch(error){console.error("Optional KYC history lookup unavailable; customer profile remains available",error);}
+  }
   try { const state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>(); if(state){customer.connection_status=state.last_checked_at && Date.now()-Date.parse(String(state.last_checked_at).replace(" ","T")+"Z")<300000?state.connection_status:"unknown";customer.online_since=state.online_since;customer.offline_since=state.offline_since;} } catch(error){ console.error("Optional connection duration lookup unavailable",error); }
   const canInternet = Boolean(session && hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage"));
   const isAdmin = session?.role==="admin" || session?.role==="super_admin";
   const routerOptions = canInternet ? await db.prepare(`SELECT r.id,r.name,r.connection_mode FROM erp_mikrotik_routers r
     WHERE r.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))
     ORDER BY r.name`).bind(isAdmin?1:0,session!.staffId).all<{id:number;name:string;connection_mode:string}>():{results:[] as {id:number;name:string;connection_mode:string}[]};
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, kycDocuments, canViewKyc, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -69,6 +79,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
       return { error: "Could not decrypt PPPoE Secret. Check encryption key configuration." };
     }
   }
+  if (!isSameOrigin(request)) return { error: "Invalid request origin." };
   const current = await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
   if (!current) throw new Response("Customer not found", { status: 404 });
   const editorSession = await getStaffSession(env,request);
@@ -185,6 +196,25 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   }
 
   const bucket = env.CUSTOMER_DOCUMENTS;
+  const kycFile=form.get("kyc_document_image");
+  const hasKycImage=kycFile instanceof File&&kycFile.size>0;
+  const kycKind=String(form.get("kyc_document_type")||"");
+  let kycNumberCiphertext:string|null=null;
+  let newKycObjectKey:string|null=null;
+  const allowedKycTypes=new Set(["nid_smart","nid_old","birth_certificate","passport","driving_license"]);
+  if(hasKycImage){
+    if(!allowedKycTypes.has(kycKind))return {error:"Select a valid KYC document type."};
+    if(!bucket)return {error:"Private KYC document storage is not configured."};
+    if(kycFile.type!=="image/webp"||kycFile.size>102400)return {error:"KYC document must be a compressed WebP no larger than 100 KB."};
+    try{await db.prepare("SELECT id FROM customer_kyc_documents LIMIT 0").all();}
+    catch{return {error:"KYC storage is not installed; existing customer information is unchanged."};}
+    const rawKycNumber=kycKind.startsWith("nid_")?nidNumber:String(form.get("kyc_document_number")||"").trim();
+    if(rawKycNumber.length>40)return {error:"Document number must be 40 characters or fewer."};
+    if(rawKycNumber){
+      try{kycNumberCiphertext=await encryptNid(rawKycNumber,env.NID_ENCRYPTION_KEY);}
+      catch{return {error:"Could not encrypt the KYC document number; no customer changes were saved."};}
+    }
+  }
   const documentUploads = [
     { field: "customer_photo", column: "customer_photo_key", kind: "photo" },
     { field: "nid_photo", column: "nid_photo_key", kind: "nid" },
@@ -209,6 +239,17 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     }
   }
 
+  if(hasKycImage){
+    const key=`customers/kyc/${crypto.randomUUID()}-${kycKind}.webp`;
+    try{
+      await bucket!.put(key,kycFile.stream(),{httpMetadata:{contentType:"image/webp",cacheControl:"private, no-store"}});
+      newKycObjectKey=key;
+      newDocumentKeys.push(key);
+    }catch{
+      await Promise.all(newDocumentKeys.map(k=>bucket!.delete(k).catch(()=>undefined)));
+      return {error:"Could not save private KYC image. Existing customer documents remain unchanged."};
+    }
+  }
   const changes: Record<string,{from:unknown,to:unknown}> = {};
   for (const key of editable) {
     const next = key === "package_id" || key === "box_id" ? (input[key] ? Number(input[key]) : null) : (input[key] || null);
@@ -222,9 +263,10 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (String(current.longitude ?? "") !== String(longitude ?? "")) changes.longitude = { from: current.longitude ?? null, to: longitude };
   if (encryptedNid) changes.nid_number = { from: current.nid_number_ciphertext ? "[encrypted value]" : null, to: "[updated encrypted value]" };
   for (const column of Object.keys(documentChanges)) changes[column] = { from: current[column] ? "[existing file]" : null, to: "[new file uploaded]" };
+  if(hasKycImage)changes.kyc_document={from:null,to:"[new private document added]"};
   const nextVip = form.get("is_vip") === "1" ? 1 : 0;
   if (Number(current.is_vip || 0) !== nextVip) changes.is_vip = { from: Number(current.is_vip || 0), to: nextVip };
-  if (Object.keys(changes).length === 0 && !encryptedSecret && !encryptedNid) return redirect(`/customers/${id}`);
+  if (Object.keys(changes).length === 0 && !encryptedSecret && !encryptedNid && !hasKycImage) return redirect(`/customers/${id}`);
 
   const profileColumns = editable.filter((key) => !["package_id","box_id"].includes(key));
   const profileValues = profileColumns.map((key) => input[key] || null);
@@ -241,7 +283,13 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     // Preserve previous R2 files and their private references before switching current document.
     ...documentUploads.filter(item=>documentChanges[item.column]&&current[item.column]).map(item=>
       db.prepare("INSERT OR IGNORE INTO customer_document_history(customer_id,document_kind,object_key,replaced_by_staff_id) VALUES(?,?,?,?)")
-       .bind(id,item.kind,String(current[item.column]),editorSession?.staffId??null))
+       .bind(id,item.kind,String(current[item.column]),editorSession?.staffId??null)),
+    ...(hasKycImage&&newKycObjectKey?[ 
+      db.prepare("INSERT INTO customer_kyc_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(?,?,?,'image/webp',?,?,?)")
+        .bind(id,kycKind,newKycObjectKey,kycFile.size,kycNumberCiphertext,editorSession.staffId),
+      db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+        .bind(editorSession.staffId,"customer.kyc.document.added","customers","customer",String(id),JSON.stringify({document_type:kycKind,size_bytes:kycFile.size,document_number_encrypted:Boolean(kycNumberCiphertext),object_retained:true}))
+    ]:[])
   ]);
   // A saved PPPoE profile/package/username change must reach the actual RouterOS
   // secret. Previously the edit only updated D1 and never queued Router Agent sync.
@@ -334,12 +382,13 @@ function SelectField({label,name,value,children}:any) {
 }
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
-  const {customer:c,packages,boxes,zones,subZones,staff,routerOptions,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,zones,subZones,staff,routerOptions,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
   const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
   const [monthlyBill,setMonthlyBill]=useState(String(c.monthly_bill??0));
+  const [kycBusy,setKycBusy]=useState(false);
   const filteredSubZones=(subZones as any[]).filter((x:any)=>String(x.parent_id)===zoneId);
   const filteredBoxes=(boxes as any[]).filter((x:any)=>String(x.sub_zone_id)===subZoneId);
   return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 30px",color:"#243448"}}>
@@ -362,6 +411,16 @@ export default function EditCustomerPage() {
         <div style={field}><Input label={c.customer_photo_key ? "Replace Customer Photo (JPG/PNG/WebP, max 5 MB)" : "Customer Photo (JPG/PNG/WebP, max 5 MB)"} name="customer_photo" type="file"/>{c.customer_photo_key&&<a href={`/api/customer-documents/${c.id}/photo`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>View current customer photo</a>}</div>
         <div style={field}><Input label={c.nid_photo_key ? "Replace NID Photo (JPG/PNG/WebP, max 5 MB)" : "NID Photo (JPG/PNG/WebP, max 5 MB)"} name="nid_photo" type="file"/>{c.nid_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/nid`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>View current NID document</a>:<small>Saved NID document · NID view permission required</small>)}</div>
         <div style={field}><Input label={c.registration_form_photo_key ? "Replace Registration Form Picture (JPG/PNG/WebP, max 5 MB)" : "Registration Form Picture (JPG/PNG/WebP, max 5 MB)"} name="registration_form_photo" type="file"/>{c.registration_form_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/registration`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>View current registration form</a>:<small>Saved registration form · NID view permission required</small>)}</div>
+      </Section>
+      <Section title="Existing Customer e-KYC / OCR · পুরোনো ক্লায়েন্টের e-KYC">
+        <CustomerKycOcr onBusyChange={setKycBusy} allowUpdatingExisting/>
+        {canViewKyc?<div style={{display:"grid",gap:8,border:"1px solid #dbe3eb",borderRadius:9,padding:12}}>
+          <strong>Saved KYC Scan History · আগের স্ক্যান</strong>
+          {kycDocuments.length===0?<small>No saved KYC scans. New scans are appended; earlier scans are retained.</small>:kycDocuments.map(doc=><div key={doc.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",borderTop:"1px solid #e2e8f0",paddingTop:8}}>
+            <span>{doc.document_type.replaceAll("_"," ")} · {doc.created_at} · {Math.max(1,Math.round(doc.size_bytes/1024))} KB</span>
+            <a href={`/api/customer-kyc-documents/${doc.id}`} target="_blank" rel="noopener noreferrer" style={{color:"#941b81",fontSize:12}}>View protected scan</a>
+          </div>)}
+        </div>:<small>Saved scan history is protected by customers.nid.view permission.</small>}
       </Section>
       <Section title="Contact Information">
         <CustomerMapPicker initialLatitude={c.latitude} initialLongitude={c.longitude}/>
@@ -424,7 +483,7 @@ export default function EditCustomerPage() {
         <Input label="Affiliate ID" name="affiliate_id" value={c.affiliate_id}/>
         <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1" defaultChecked={!!c.is_vip}/> VIP Client</label>
       </Section>
-      <div style={{display:"flex",justifyContent:"flex-end",gap:9,marginTop:8}}><Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:7}}>Cancel</Link><button type="submit" style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:7,fontWeight:700}}>Save Changes</button></div>
+      <div style={{display:"flex",justifyContent:"flex-end",gap:9,marginTop:8}}><Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:7}}>Cancel</Link><button type="submit" disabled={kycBusy} style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:7,fontWeight:700,opacity:kycBusy?.65:1}}>Save Changes</button></div>
     </Form>
   </main>;
 }
