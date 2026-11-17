@@ -143,6 +143,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
 export default function CustomersPage() {
     const { t } = useUiLanguage();
+  const localizedKnownStatus = (value: unknown) => {
+    const raw = String(value ?? "").trim();
+    const key = raw.toLowerCase();
+    const labels: Record<string,string> = { active:"Active", inactive:"Inactive", left:"Left", blocked:"Blocked", online:"Online", offline:"Offline", unknown:"Unknown", pending:"Pending", paid:"Paid", unpaid:"Unpaid", overdue:"Overdue", partial:"Partially Paid", completed:"Completed", failed:"Failed", disabled:"Disabled", enabled:"Enabled", expired:"Expired", cancelled:"Cancelled" };
+    return labels[key] ? t(labels[key]) : raw || t("Unknown");
+  };
 const { data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canBillingView, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
     useLoaderData<typeof loader>();
   const revalidator = useRevalidator();
@@ -172,7 +178,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
     }
     if (selected.includes(id)) return;
     if (selected.length >= 100) {
-      setBulkMessage("Bulk actions and status sync are limited to 100 clients at a time.");
+      setBulkMessage(t("Bulk actions and status sync are limited to 100 clients at a time."));
       return;
     }
     setBulkMessage("");
@@ -187,10 +193,10 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
     const candidates = pageSelectableIds.filter((id) => !selected.includes(id));
     const additions = candidates.slice(0, Math.max(0, 100 - selected.length));
     setSelected((current) => [...new Set([...current, ...additions])].slice(0, 100));
-    setBulkMessage(additions.length < candidates.length ? "Selection limited to 100 clients at a time." : "");
+    setBulkMessage(additions.length < candidates.length ? t("Selection limited to 100 clients at a time.") : "");
   };
   const runBulk = async () => {
-    if (!selected.length || selected.length > 100) { setBulkMessage("Select between 1 and 100 clients."); return; }
+    if (!selected.length || selected.length > 100) { setBulkMessage(t("Select between 1 and 100 clients.")); return; }
     const payload: Record<string, unknown> = { action: bulkAction, ids: selected };
     if (bulkAction === "set-status") payload.status = bulkValue;
     if (bulkAction === "set-box") payload.boxId = Number(bulkValue);
@@ -208,9 +214,9 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
     try {
       const response = await fetch("/api/customers/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.message || "Bulk update failed");
-      setBulkMessage(`${result.updated} client records updated and audited.`); setSelected([]); window.location.reload();
-    } catch (error) { setBulkMessage(error instanceof Error ? error.message : "Bulk update failed"); }
+      if (!response.ok) throw new Error(result.message || t("Bulk update failed"));
+      setBulkMessage(t("{count} client records updated and audited.").replace("{count}",String(result.updated))); setSelected([]); window.location.reload();
+    } catch (error) { setBulkMessage(error instanceof Error ? error.message : t("Bulk update failed")); }
     finally { setBulkBusy(false); }
   };
 
@@ -261,15 +267,15 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
     return `/customers?${params.toString()}`;
   };
   const downloadCsv = () => {
-    const headers = ["Customer Code","PPPoE Username","Client Name","Mobile","Zone","Sub Zone","Box","Client Type","Connection Type","Registered Address","Package","Speed Mbps","MikroTik Profile","Device MAC / Serial","Expire Date","Monthly Bill","Received","VAT","Due","Advance","Payment Date","Server","MikroTik Status","Last Seen","Billing Status","Client Status"];
-    const rows = (data as any[]).map((c:any) => [c.client_code,c.username,c.name,c.mobile_number||c.phone,c.zone_name,c.sub_zone_name,c.box_name,c.client_type,c.connection_type,c.present_address||c.address,c.package_name,c.speed_mbps,c.mikrotik_profile,c.device_serial,c.expire_date,c.monthly_bill,c.received,"Not tracked",c.due,"Not tracked",c.last_payment,c.server_name,c.connection_status,c.last_online_at,c.billing_status,c.status]);
+    const headers = ["Customer Code","PPPoE Username","Client Name","Mobile","Zone","Sub Zone","Box","Client Type","Connection Type","Registered Address","Package","Speed Mbps","MikroTik Profile","Device MAC / Serial","Expire Date","Monthly Bill","Received","VAT","Due","Advance","Payment Date","Server","MikroTik Status","Last Seen","Billing Status","Client Status"].map(t);
+    const rows = (data as any[]).map((c:any) => [c.client_code,c.username,c.name,c.mobile_number||c.phone,c.zone_name,c.sub_zone_name,c.box_name,c.client_type,c.connection_type,c.present_address||c.address,c.package_name,c.speed_mbps,c.mikrotik_profile,c.device_serial,c.expire_date,c.monthly_bill,c.received,t("Not tracked"),c.due,t("Not tracked"),c.last_payment,c.server_name,c.connection_status,c.last_online_at,c.billing_status,c.status]);
     const csv = "\uFEFF" + [headers,...rows].map((row:any[]) => row.map(value => `"${String(value??"").replaceAll('"','""')}"`).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
     const anchor = document.createElement("a"); anchor.href=url; anchor.download=`clients-page-${page}.csv`; anchor.click(); URL.revokeObjectURL(url);
   };
   const downloadExcel = () => {
-    const headers = ["Customer Code","PPPoE Username","Client Name","Mobile","Zone","Sub Zone","Box","Client Type","Connection Type","Registered Address","Package","Speed Mbps","MikroTik Profile","Device MAC / Serial","Expire Date","Monthly Bill","Received","VAT","Due","Advance","Payment Date","Server","MikroTik Status","Last Seen","Billing Status","Client Status"];
-    const rows = (data as any[]).map((c:any) => [c.client_code,c.username,c.name,c.mobile_number||c.phone,c.zone_name,c.sub_zone_name,c.box_name,c.client_type,c.connection_type,c.present_address||c.address,c.package_name,c.speed_mbps,c.mikrotik_profile,c.device_serial,c.expire_date,c.monthly_bill,c.received,"Not tracked",c.due,"Not tracked",c.last_payment,c.server_name,c.connection_status,c.last_online_at,c.billing_status,c.status]);
+    const headers = ["Customer Code","PPPoE Username","Client Name","Mobile","Zone","Sub Zone","Box","Client Type","Connection Type","Registered Address","Package","Speed Mbps","MikroTik Profile","Device MAC / Serial","Expire Date","Monthly Bill","Received","VAT","Due","Advance","Payment Date","Server","MikroTik Status","Last Seen","Billing Status","Client Status"].map(t);
+    const rows = (data as any[]).map((c:any) => [c.client_code,c.username,c.name,c.mobile_number||c.phone,c.zone_name,c.sub_zone_name,c.box_name,c.client_type,c.connection_type,c.present_address||c.address,c.package_name,c.speed_mbps,c.mikrotik_profile,c.device_serial,c.expire_date,c.monthly_bill,c.received,t("Not tracked"),c.due,t("Not tracked"),c.last_payment,c.server_name,c.connection_status,c.last_online_at,c.billing_status,c.status]);
     const escape = (value:unknown) => String(value??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/\"/g,"&quot;");
     const row = (values:unknown[]) => "<Row>"+values.map(value=>"<Cell><Data ss:Type=\"String\">"+escape(value)+"</Data></Cell>").join("")+"</Row>";
     const workbook = '<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Clients"><Table>'+row(headers)+rows.map(row).join("")+'</Table></Worksheet></Workbook>';
@@ -283,44 +289,44 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
   const notifySelected = async (channel:"sms"|"email") => {
     if (!selected.length || !canNotify || bulkBusy) return;
     const label = channel === "sms" ? "SMS" : "Email";
-    if (!window.confirm(`${selected.length} selected client(s)-এর সর্বশেষ unpaid/partial invoice-এর ${label} notice queue করবেন? এতে নতুন invoice বা payment তৈরি হবে না।`)) return;
+    if (!window.confirm(t("Queue a {channel} notice for the latest unpaid or partially paid invoices of {count} selected clients? This will not create an invoice or payment.").replace("{channel}",label).replace("{count}",String(selected.length)))) return;
     setBulkBusy(true);
     try {
       const response = await fetch("/api/billing-notifications",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids:selected,channel})});
       const result = await response.json() as {success?:boolean;message?:string;error?:string;queued?:number;already_queued?:number;already_sent?:number;no_invoice?:number;no_contact?:number;failed?:number};
-      if (!response.ok || !result.success) throw new Error(result.error||result.message||`${label} request failed`);
-      window.alert(`${result.message||"Notification request processed."}\nQueued: ${result.queued||0} · Already queued: ${result.already_queued||0} · Already sent: ${result.already_sent||0} · No due invoice: ${result.no_invoice||0} · Missing contact: ${result.no_contact||0}${result.failed?" · Failed: "+result.failed:""}`);
+      if (!response.ok || !result.success) throw new Error(result.error||result.message||t("{channel} request failed").replace("{channel}",label));
+      window.alert(`${result.message||t("Notification request processed.")}\n${t("Queued")}: ${result.queued||0} · ${t("Already queued")}: ${result.already_queued||0} · ${t("Already sent")}: ${result.already_sent||0} · ${t("No due invoice")}: ${result.no_invoice||0} · ${t("Missing contact")}: ${result.no_contact||0}${result.failed?" · "+t("Failed")+": "+result.failed:""}`);
       revalidator.revalidate();
-    } catch (error) { window.alert(error instanceof Error?error.message:`${label} request failed`); }
+    } catch (error) { window.alert(error instanceof Error?error.message:t("{channel} request failed").replace("{channel}",label)); }
     finally { setBulkBusy(false); }
   };
   const downloadInvoicesDisabled = !selected.length || !canBillingView;
   const changeSelectedStatus = async (nextStatus:"active"|"inactive") => {
     if (!selected.length || !canBulk || bulkBusy) return;
     const action = nextStatus === "active" ? "enable" : "disable";
-    if (!window.confirm(`${action} ${selected.length} selected client(s)?`)) return;
+    if (!window.confirm(t("{action} {count} selected clients?").replace("{action}",t(action==="enable"?"Enable":"Disable")).replace("{count}",String(selected.length)))) return;
     setBulkBusy(true);
     try {
       const response = await fetch("/api/customers/bulk",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"set-status",ids:selected,status:nextStatus})});
       const result = await response.json() as {success?:boolean;message?:string;updated?:number};
-      if (!response.ok || !result.success) throw new Error(result.message||"Customer status update failed");
+      if (!response.ok || !result.success) throw new Error(result.message||t("Customer status update failed"));
       setSelected([]);
-      setBulkMessage(`${result.updated||0} client status(es) updated and audited.`);
+      setBulkMessage(t("{count} client status updates were applied and audited.").replace("{count}",String(result.updated||0)));
       revalidator.revalidate();
-    } catch (error) { setBulkMessage(error instanceof Error?error.message:"Customer status update failed"); }
+    } catch (error) { setBulkMessage(error instanceof Error?error.message:t("Customer status update failed")); }
     finally { setBulkBusy(false); }
   };
   const syncSelected = async () => {
     if (!selected.length || !canSync || statusSyncBusy) return;
-    if (!window.confirm(`${selected.length} selected customer(s)-এর PPPoE live status assigned MikroTik router থেকে read করে sync করবেন? Router configuration বদলাবে না।`)) return;
+    if (!window.confirm(t("Read and sync live PPPoE status for {count} selected customers from their assigned MikroTik routers? Router configuration will not change.").replace("{count}",String(selected.length)))) return;
     setStatusSyncBusy(true);
     try {
       const response = await fetch("/api/mikrotik/sync-selected-clients",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids:selected})});
       const result = await response.json() as {success?:boolean;error?:string;message?:string;synced?:number;online?:number;offline?:number;unmapped?:number;failed_routers?:number};
-      if (!response.ok || !result.success) throw new Error(result.error||result.message||"MikroTik status sync failed");
-      window.alert(`${result.message||`${result.synced||0} client status(es) synced`}\nOnline: ${result.online||0} · Offline: ${result.offline||0} · Unmapped: ${result.unmapped||0}`);
+      if (!response.ok || !result.success) throw new Error(result.error||result.message||t("MikroTik status sync failed"));
+      window.alert(`${result.message||`${result.synced||0} ${t("client status(es) synced")}`}\n${t("Online")}: ${result.online||0} · ${t("Offline")}: ${result.offline||0} · ${t("Unmapped")}: ${result.unmapped||0}`);
       setSelected([]); window.location.reload();
-    } catch (error) { window.alert(error instanceof Error?error.message:"MikroTik status sync failed"); }
+    } catch (error) { window.alert(error instanceof Error?error.message:t("MikroTik status sync failed")); }
     finally { setStatusSyncBusy(false); }
   };
 
@@ -541,52 +547,52 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
 
       <div className="customer-header">
         <div>
-          <h1>👥 Customers</h1>
+          <h1>{t("👥 Customers")}</h1>
           <div className="customer-muted">
-            Customer Management System
+            {t("Customer Management System")}
           </div>
         </div>
 
         <Link className="customer-btn" to="/customers/new">
-          + Add Customer
+          + {t("Add Customer")}
         </Link>
       </div>
 
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,155px),1fr))",gap:8,marginBottom:8}}>
         <div style={{background:"#e8f8fc",color:"#075b78",padding:12,borderRadius:10,border:"1px solid #ccecf5"}}><small>{t("Running Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.active.toLocaleString("en-BD")}</div></div>
-        <Link to="/customers?connection_status=online" style={{textDecoration:"none",background:"#e7f9ef",color:"#166534",padding:12,borderRadius:10,border:"1px solid #bcebd0"}}><small>{t("Online Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.online.toLocaleString("en-BD"):"—"}</div><small>● Verified within 5 min</small></Link>
-        <Link to="/customers?connection_status=offline" style={{textDecoration:"none",background:"#fff0f0",color:"#b4232c",padding:12,borderRadius:10,border:"1px solid #f4d1d5"}}><small>{t("Offline Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.offline.toLocaleString("en-BD"):"—"}</div><small>● Verified within 5 min</small></Link>
-        <Link to="/customers?connection_status=unknown" style={{textDecoration:"none",background:"#f3f4f8",color:"#555f75",padding:12,borderRadius:10,border:"1px solid #d9deeb"}}><small>{t("Unknown / Stale Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.unknown.toLocaleString("en-BD"):"—"}</div><small>Unverified or stale</small></Link>
+        <Link to="/customers?connection_status=online" style={{textDecoration:"none",background:"#e7f9ef",color:"#166534",padding:12,borderRadius:10,border:"1px solid #bcebd0"}}><small>{t("Online Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.online.toLocaleString("en-BD"):"—"}</div><small>● {t("Verified within 5 min")}</small></Link>
+        <Link to="/customers?connection_status=offline" style={{textDecoration:"none",background:"#fff0f0",color:"#b4232c",padding:12,borderRadius:10,border:"1px solid #f4d1d5"}}><small>{t("Offline Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.offline.toLocaleString("en-BD"):"—"}</div><small>● {t("Verified within 5 min")}</small></Link>
+        <Link to="/customers?connection_status=unknown" style={{textDecoration:"none",background:"#f3f4f8",color:"#555f75",padding:12,borderRadius:10,border:"1px solid #d9deeb"}}><small>{t("Unknown / Stale Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.unknown.toLocaleString("en-BD"):"—"}</div><small>{t("Unverified or stale")}</small></Link>
         <div style={{background:"#f5edf5",color:"#74156d",padding:12,borderRadius:10,border:"1px solid #ead8e8"}}><small>{t("Clients With Due")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.due.toLocaleString("en-BD")}</div></div>
         <div style={{background:"#f0f8fb",color:"#087eae",padding:12,borderRadius:10,border:"1px solid #d7edf5"}}><small>{t("New This Month")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.newThisMonth.toLocaleString("en-BD")}</div></div>
       </div>
-      <p style={{fontSize:11,color:"#64748b",margin:"0 0 14px"}}>Online / Offline counts use fresh verified PPPoE state from the last 5 minutes. Missing or stale observations are counted separately, never assumed Offline.</p>
+      <p style={{fontSize:11,color:"#64748b",margin:"0 0 14px"}}>{t("Online / Offline counts use fresh verified PPPoE state from the last 5 minutes. Missing or stale observations are counted separately, never assumed Offline.")}</p>
       <div className="customer-card">
         <Form method="get" action="/customers" style={{display:"grid",gap:12}}>
           <div className="customer-search">
-            <input type="search" name="q" defaultValue={search} placeholder="Search code, name, mobile, PPPoE, package, address, server..." />
-            <select name="status" defaultValue={status} aria-label="Filter customer status"><option value="">{t("All client statuses")}</option><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></select>
-            <label style={{display:"flex",alignItems:"center",gap:7,fontSize:12,color:"#526777"}}>Show entries<select name="limit" defaultValue={limit} aria-label="Show client entries" onChange={e=>e.currentTarget.form?.requestSubmit()} style={{padding:10,border:"1px solid #d4e0e7",borderRadius:9,background:"white"}}>{[10,25,50,100,250,500,1000].map(n=><option key={n} value={n}>{n}</option>)}<option value="all">All</option></select></label>
+            <input type="search" name="q" defaultValue={search} placeholder={t("Search code, name, mobile, PPPoE, package, address, server...")} />
+            <select name="status" defaultValue={status} aria-label={t("Filter customer status")}><option value="">{t("All client statuses")}</option><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></select>
+            <label style={{display:"flex",alignItems:"center",gap:7,fontSize:12,color:"#526777"}}>{t("Show entries")}<select name="limit" defaultValue={limit} aria-label={t("Show client entries")} onChange={e=>e.currentTarget.form?.requestSubmit()} style={{padding:10,border:"1px solid #d4e0e7",borderRadius:9,background:"white"}}>{[10,25,50,100,250,500,1000].map(n=><option key={n} value={n}>{n}</option>)}<option value="all">{t("All")}</option></select></label>
             <button type="submit">{t("Apply Filters")}</button>
-            {(search||status||Object.values(filters).some(Boolean))&&<Link className="customer-btn" to="/customers">Clear</Link>}
+            {(search||status||Object.values(filters).some(Boolean))&&<Link className="customer-btn" to="/customers">{t("Clear")}</Link>}
           </div>
           <details>
-            <summary style={{cursor:"pointer",color:"#21465e",fontWeight:700,fontSize:13}}>Advanced Filters</summary>
+            <summary style={{cursor:"pointer",color:"#21465e",fontWeight:700,fontSize:13}}>{t("Advanced Filters")}</summary>
             <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10,marginTop:12}}>
-              <label style={filterLabel}>Server<select name="server" defaultValue={filters.server} style={filterControl}><option value="">All Servers</option>{filterOptions.servers.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
-              <label style={filterLabel}>Protocol Type<select name="protocol" defaultValue={filters.protocol} style={filterControl}><option value="">All Protocols</option>{filterOptions.protocols.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
-              <label style={filterLabel}>Profile<select name="profile" defaultValue={filters.profile} style={filterControl}><option value="">All Profiles</option>{filterOptions.profiles.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
-              <label style={filterLabel}>Zone<select name="zone" defaultValue={filters.zone} style={filterControl}><option value="">All Zones</option>{filterOptions.zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-              <label style={filterLabel}>Sub Zone<select name="sub_zone" defaultValue={filters.subZone} style={filterControl}><option value="">All Sub Zones</option>{filterOptions.subZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-              <label style={filterLabel}>Box<select name="box" defaultValue={filters.box} style={filterControl}><option value="">All Boxes</option>{filterOptions.boxes.map((x:any)=><option key={x.id} value={x.id}>{x.zone_name} / {x.sub_zone_name} / {x.name}</option>)}</select></label>
-              <label style={filterLabel}>Package<select name="package" defaultValue={filters.packageId} style={filterControl}><option value="">All Packages</option>{filterOptions.packages.map((x:any)=><option key={x.id} value={x.id}>{x.name} · {x.speed_mbps} Mbps</option>)}</select></label>
-              <label style={filterLabel}>Client Type<select name="client_type" defaultValue={filters.clientType} style={filterControl}><option value="">All Client Types</option>{filterOptions.clientTypes.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
-              <label style={filterLabel}>Connection Type<select name="connection_type" defaultValue={filters.connectionType} style={filterControl}><option value="">All Connection Types</option>{filterOptions.connectionTypes.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
-              <label style={filterLabel}>Billing Status<select name="billing_status" defaultValue={filters.billingStatus} style={filterControl}><option value="">All Billing Statuses</option>{filterOptions.billingStatuses.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
-              <label style={filterLabel}>MikroTik Status<select name="connection_status" defaultValue={filters.connectionStatus} style={filterControl}><option value="">All Live Statuses</option><option value="online">Online</option><option value="offline">Offline</option><option value="unknown">Unknown / stale</option></select></label>
-              <label style={filterLabel}>Assigned To<select name="assigned_to" defaultValue={filters.assignedTo} style={filterControl}><option value="">All Staff</option>{filterOptions.staff.map((x:any)=><option key={x.id} value={x.name}>{x.name}</option>)}</select></label>
-              <label style={filterLabel}>Expire Date From<input type="date" name="expire_from" defaultValue={filters.expireFrom} style={filterControl}/></label>
-              <label style={filterLabel}>Expire Date To<input type="date" name="expire_to" defaultValue={filters.expireTo} style={filterControl}/></label>
+              <label style={filterLabel}>{t("Server")}<select name="server" defaultValue={filters.server} style={filterControl}><option value="">{t("All Servers")}</option>{filterOptions.servers.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
+              <label style={filterLabel}>{t("Protocol Type")}<select name="protocol" defaultValue={filters.protocol} style={filterControl}><option value="">{t("All Protocols")}</option>{filterOptions.protocols.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
+              <label style={filterLabel}>{t("Profile")}<select name="profile" defaultValue={filters.profile} style={filterControl}><option value="">{t("All Profiles")}</option>{filterOptions.profiles.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
+              <label style={filterLabel}>{t("Zone")}<select name="zone" defaultValue={filters.zone} style={filterControl}><option value="">{t("All Zones")}</option>{filterOptions.zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+              <label style={filterLabel}>{t("Sub Zone")}<select name="sub_zone" defaultValue={filters.subZone} style={filterControl}><option value="">{t("All Sub Zones")}</option>{filterOptions.subZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+              <label style={filterLabel}>{t("Box")}<select name="box" defaultValue={filters.box} style={filterControl}><option value="">{t("All Boxes")}</option>{filterOptions.boxes.map((x:any)=><option key={x.id} value={x.id}>{x.zone_name} / {x.sub_zone_name} / {x.name}</option>)}</select></label>
+              <label style={filterLabel}>{t("Package")}<select name="package" defaultValue={filters.packageId} style={filterControl}><option value="">{t("All Packages")}</option>{filterOptions.packages.map((x:any)=><option key={x.id} value={x.id}>{x.name} · {x.speed_mbps} Mbps</option>)}</select></label>
+              <label style={filterLabel}>{t("Client Type")}<select name="client_type" defaultValue={filters.clientType} style={filterControl}><option value="">{t("All Client Types")}</option>{filterOptions.clientTypes.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
+              <label style={filterLabel}>{t("Connection Type")}<select name="connection_type" defaultValue={filters.connectionType} style={filterControl}><option value="">{t("All Connection Types")}</option>{filterOptions.connectionTypes.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
+              <label style={filterLabel}>{t("Billing Status")}<select name="billing_status" defaultValue={filters.billingStatus} style={filterControl}><option value="">{t("All Billing Statuses")}</option>{filterOptions.billingStatuses.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
+              <label style={filterLabel}>{t("MikroTik Status")}<select name="connection_status" defaultValue={filters.connectionStatus} style={filterControl}><option value="">{t("All Live Statuses")}</option><option value="online">{t("Online")}</option><option value="offline">{t("Offline")}</option><option value="unknown">{t("Unknown / stale")}</option></select></label>
+              <label style={filterLabel}>{t("Assigned To")}<select name="assigned_to" defaultValue={filters.assignedTo} style={filterControl}><option value="">{t("All Staff")}</option>{filterOptions.staff.map((x:any)=><option key={x.id} value={x.name}>{x.name}</option>)}</select></label>
+              <label style={filterLabel}>{t("Expire Date From")}<input type="date" name="expire_from" defaultValue={filters.expireFrom} style={filterControl}/></label>
+              <label style={filterLabel}>{t("Expire Date To")}<input type="date" name="expire_to" defaultValue={filters.expireTo} style={filterControl}/></label>
             </div>
           </details>
           <input type="hidden" name="page" value="1"/>
@@ -595,58 +601,58 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
       </div>
 
       {canBulk && <div className="customer-card" style={{display:"flex",alignItems:"end",gap:9,flexWrap:"wrap"}}>
-        <strong style={{alignSelf:"center"}}>Bulk client actions</strong>
-        <span className="customer-muted">{selected.length} selected (max 100)</span>
-        <select aria-label="Bulk action" value={bulkAction} onChange={e=>{const action=e.target.value;setBulkAction(action);setBulkValue(action === "set-status" ? "inactive" : action === "set-vip" ? "true" : "");}} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}>
-          <option value="set-status">Change status</option><option value="set-box">Change Box</option><option value="set-district">Change District</option><option value="set-thana">Change Upazila / Thana</option><option value="assign-employee">Assign employee</option><option value="extend-expiry">Extend expiry</option><option value="set-package">Change package + monthly bill</option><option value="set-profile">Change profile</option><option value="set-vip">VIP state</option>
+        <strong style={{alignSelf:"center"}}>{t("Bulk client actions")}</strong>
+        <span className="customer-muted">{t("{count} selected (max 100)").replace("{count}",String(selected.length))}</span>
+        <select aria-label={t("Bulk action")} value={bulkAction} onChange={e=>{const action=e.target.value;setBulkAction(action);setBulkValue(action === "set-status" ? "inactive" : action === "set-vip" ? "true" : "");}} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}>
+          <option value="set-status">{t("Change status")}</option><option value="set-box">{t("Change Box")}</option><option value="set-district">{t("Change District")}</option><option value="set-thana">{t("Change Upazila / Thana")}</option><option value="assign-employee">{t("Assign employee")}</option><option value="extend-expiry">{t("Extend expiry")}</option><option value="set-package">{t("Change package + monthly bill")}</option><option value="set-profile">{t("Change profile")}</option><option value="set-vip">{t("VIP state")}</option>
         </select>
-        {bulkAction === "set-status" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="active">Active</option><option value="inactive">Inactive</option></select>}
-        {bulkAction === "set-box" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">Choose Box</option>{boxes.map((b:any)=><option key={b.id} value={b.id}>{b.zone_name} / {b.sub_zone_name} / {b.name}</option>)}</select>}
-        {bulkAction === "set-district" && <input value={bulkDistrict} onChange={e=>setBulkDistrict(e.target.value)} maxLength={120} placeholder="District" style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}/>}
-        {bulkAction === "set-thana" && <input value={bulkUpazila} onChange={e=>setBulkUpazila(e.target.value)} maxLength={120} placeholder="Upazila / Thana" style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}/>}
-        {bulkAction === "assign-employee" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">Choose employee</option>{staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select>}
-        {bulkAction === "set-package" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">Choose package</option>{filterOptions.packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select>}
-        {bulkAction === "set-profile" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">Choose profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></select>}
-        {bulkAction === "set-vip" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="true">Mark VIP</option><option value="false">Remove VIP</option></select>}
-        {bulkAction === "extend-expiry" && <label>Days <input type="number" min="1" max="365" value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{width:80,padding:9,border:"1px solid #cbd5e1",borderRadius:8}}/></label>}
-        <button type="button" disabled={bulkBusy || selected.length===0 || selected.length>100 || (bulkAction!=="extend-expiry" && !["set-district","set-thana"].includes(bulkAction) && !bulkValue) || (bulkAction==="set-district"&&!bulkDistrict.trim()) || (bulkAction==="set-thana"&&!bulkUpazila.trim())} onClick={()=>void runBulk()} className="customer-btn">{bulkBusy?"Updating…":"Apply to selected"}</button>
+        {bulkAction === "set-status" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select>}
+        {bulkAction === "set-box" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">{t("Choose Box")}</option>{boxes.map((b:any)=><option key={b.id} value={b.id}>{b.zone_name} / {b.sub_zone_name} / {b.name}</option>)}</select>}
+        {bulkAction === "set-district" && <input value={bulkDistrict} onChange={e=>setBulkDistrict(e.target.value)} maxLength={120} placeholder={t("District")} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}/>}
+        {bulkAction === "set-thana" && <input value={bulkUpazila} onChange={e=>setBulkUpazila(e.target.value)} maxLength={120} placeholder={t("Upazila / Thana")} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}/>}
+        {bulkAction === "assign-employee" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">{t("Choose employee")}</option>{staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select>}
+        {bulkAction === "set-package" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">{t("Choose package")}</option>{filterOptions.packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select>}
+        {bulkAction === "set-profile" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">{t("Choose profile")}</option><option value="Home">{t("Home")}</option><option value="Corporate">{t("Corporate")}</option><option value="SME">{t("SME")}</option><option value="Reseller">{t("Reseller")}</option></select>}
+        {bulkAction === "set-vip" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="true">{t("Mark VIP")}</option><option value="false">{t("Remove VIP")}</option></select>}
+        {bulkAction === "extend-expiry" && <label>{t("Days")} <input type="number" min="1" max="365" value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{width:80,padding:9,border:"1px solid #cbd5e1",borderRadius:8}}/></label>}
+        <button type="button" disabled={bulkBusy || selected.length===0 || selected.length>100 || (bulkAction!=="extend-expiry" && !["set-district","set-thana"].includes(bulkAction) && !bulkValue) || (bulkAction==="set-district"&&!bulkDistrict.trim()) || (bulkAction==="set-thana"&&!bulkUpazila.trim())} onClick={()=>void runBulk()} className="customer-btn">{bulkBusy?t("Updating…"):t("Apply to selected")}</button>
         {bulkMessage&&<span role="status" className="customer-muted">{bulkMessage}</span>}
       </div>}
 
       <div className="customer-card">
         <div className="customer-header">
           <div>
-            <strong>{status ? status.charAt(0).toUpperCase()+status.slice(1)+" Clients" : "Customer List"}</strong>
+            <strong>{status ? `${localizedKnownStatus(status)} ${t("Clients")}` : t("Customer List")}</strong>
             <div className="customer-muted">
-              {total} customers found
+              {t("{count} customers found").replace("{count}",String(total))}
             </div>
           </div>
           <div className="customer-muted">
-            Page {page} of {totalPages}
+            {t("Page {page} of {totalPages}").replace("{page}",String(page)).replace("{totalPages}",String(totalPages))}
           </div>
         </div>
 
         <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:12}}>
-          <button type="button" onClick={downloadExcel} className="customer-btn">Generate Excel (current page)</button>
-          <button type="button" onClick={downloadCsv} className="customer-btn">Generate CSV (current page)</button>
-          <button type="button" onClick={()=>window.print()} className="customer-btn">Print / Save PDF</button>
-          {canBillingView&&<button type="button" disabled={downloadInvoicesDisabled} onClick={downloadInvoices} className="customer-btn">Download Invoice</button>}
-          <button type="button" disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()} className="customer-btn">{revalidator.state!=="idle"?"Refreshing…":"Refresh List"}</button>
-          {canSync&&<button type="button" disabled={!selected.length||statusSyncBusy} onClick={()=>void syncSelected()} className="customer-btn">{statusSyncBusy?"Syncing…":"Sync Selected PPPoE Status"}</button>}
-          {canNotify&&<><button type="button" disabled={!selected.length||!smsConfigured||bulkBusy} title={!smsConfigured?"SMS gateway is not configured":"Queue SMS for selected clients with an outstanding invoice"} onClick={()=>void notifySelected("sms")} className="customer-btn">SMS Selected Clients</button><button type="button" disabled={!selected.length||!emailConfigured||bulkBusy} title={!emailConfigured?"Email provider is not configured":"Queue email for selected clients with an outstanding invoice"} onClick={()=>void notifySelected("email")} className="customer-btn">Email Selected Clients</button></>}
-          {canSync&&<button type="button" disabled title="Server migration needs validated source and destination router profiles and a controlled cutover." className="customer-btn">Migrate Server</button>}
-          {canSelect&&<span className="customer-muted">{selected.length} selected · maximum 100</span>}
-          {canBulk&&<><button type="button" disabled={!selected.length||bulkBusy} onClick={()=>void changeSelectedStatus("inactive")} className="customer-btn">Disable Selected Clients</button><button type="button" disabled={!selected.length||bulkBusy} onClick={()=>void changeSelectedStatus("active")} className="customer-btn">Enable Selected Clients</button></>}
-          {canSelect&&selected.length>0&&<button type="button" onClick={()=>{setSelected([]);setBulkMessage("");}} className="customer-btn">Clear Selection</button>}
+          <button type="button" onClick={downloadExcel} className="customer-btn">{t("Generate Excel (current page)")}</button>
+          <button type="button" onClick={downloadCsv} className="customer-btn">{t("Generate CSV (current page)")}</button>
+          <button type="button" onClick={()=>window.print()} className="customer-btn">{t("Print / Save PDF")}</button>
+          {canBillingView&&<button type="button" disabled={downloadInvoicesDisabled} onClick={downloadInvoices} className="customer-btn">{t("Download Invoice")}</button>}
+          <button type="button" disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()} className="customer-btn">{revalidator.state!=="idle"?t("Refreshing…"):t("Refresh List")}</button>
+          {canSync&&<button type="button" disabled={!selected.length||statusSyncBusy} onClick={()=>void syncSelected()} className="customer-btn">{statusSyncBusy?t("Syncing…"):t("Sync Selected PPPoE Status")}</button>}
+          {canNotify&&<><button type="button" disabled={!selected.length||!smsConfigured||bulkBusy} title={!smsConfigured?t("SMS gateway is not configured"):t("Queue SMS for selected clients with an outstanding invoice")} onClick={()=>void notifySelected("sms")} className="customer-btn">{t("SMS Selected Clients")}</button><button type="button" disabled={!selected.length||!emailConfigured||bulkBusy} title={!emailConfigured?t("Email provider is not configured"):t("Queue email for selected clients with an outstanding invoice")} onClick={()=>void notifySelected("email")} className="customer-btn">{t("Email Selected Clients")}</button></>}
+          {canSync&&<button type="button" disabled title={t("Server migration needs validated source and destination router profiles and a controlled cutover.")} className="customer-btn">{t("Migrate Server")}</button>}
+          {canSelect&&<span className="customer-muted">{t("{count} selected · maximum 100").replace("{count}",String(selected.length))}</span>}
+          {canBulk&&<><button type="button" disabled={!selected.length||bulkBusy} onClick={()=>void changeSelectedStatus("inactive")} className="customer-btn">{t("Disable Selected Clients")}</button><button type="button" disabled={!selected.length||bulkBusy} onClick={()=>void changeSelectedStatus("active")} className="customer-btn">{t("Enable Selected Clients")}</button></>}
+          {canSelect&&selected.length>0&&<button type="button" onClick={()=>{setSelected([]);setBulkMessage("");}} className="customer-btn">{t("Clear Selection")}</button>}
           {bulkMessage&&<span role="status" className="customer-muted">{bulkMessage}</span>}
-          <span className="customer-muted">MikroTik status is shown as unknown if its last check is older than 5 minutes.</span>
+          <span className="customer-muted">{t("MikroTik status is shown as unknown if its last check is older than 5 minutes.")}</span>
         </div>
 
         <div className="customer-table-wrap">
           <table className="customer-table">
             <thead>
               <tr>
-                {canSelect && <th><input type="checkbox" aria-label="Select up to 100 clients on this page" title="Selection is limited to 100 clients at a time" checked={allSelected} onChange={e=>togglePageSelection(e.target.checked)}/></th>}
+                {canSelect && <th><input type="checkbox" aria-label={t("Select up to 100 clients on this page")} title={t("Selection is limited to 100 clients at a time")} checked={allSelected} onChange={e=>togglePageSelection(e.target.checked)}/></th>}
                 <th><Link to={sortUrl("code")}>{t("Customer Code")} ↕</Link></th>
                 <th><Link to={sortUrl("username")}>{t("ID / PPPoE Username")} ↕</Link></th>
                 <th>{t("Customer Name")}</th>
@@ -661,9 +667,9 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                 <th><Link to={sortUrl("expire")}>{t("Expire Date")} ↕</Link></th>
                 <th>{t("Monthly Bill")}</th>
                 <th>{t("Received")}</th>
-                <th title="VAT is not tracked in the customer ledger">VAT</th>
+                <th title={t("VAT is not tracked in the customer ledger")}>{t("VAT")}</th>
                 <th><Link to={sortUrl("due")}>{t("Due")} ↕</Link></th>
-                <th title="Advance ledger is not configured">Advance</th>
+                <th title={t("Advance ledger is not configured")}>{t("Advance")}</th>
                 <th>{t("Payment Date")}</th>
                 <th>{t("Server")}</th>
                 <th>{t("M.Status / Last Seen")}</th>
@@ -678,15 +684,15 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                   <tr key={customer.id}>
                     {canSelect && <td><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
                     <td style={{fontWeight:700,color:"#1e3a5f"}}>{customer.client_code || "—"}</td>
-                    <td>{customer.username || "—"}<div title={customer.live_traffic?.is_fresh ? `Live traffic · sampled ${customer.live_traffic.sampled_at}` : "Waiting for fresh samples from this active PPPoE session"} style={{marginTop:4,fontSize:11,fontWeight:700,color:customer.connection_status==="online"&&customer.live_traffic?.is_fresh?"#166534":"#64748b",whiteSpace:"nowrap"}}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? formatTrafficRate(customer.live_traffic.download_bps) : "—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? formatTrafficRate(customer.live_traffic.upload_bps) : "—"}{customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? "" : " · no fresh sample"}</div>{customer.connection_status==="online"&&customer.live_traffic?.online_seconds!=null&&<div className="customer-muted" style={{fontSize:11,marginTop:2}}>Online for {formatStatusDuration(customer.live_traffic.online_seconds)}</div>}{customer.connection_status==="offline"&&customer.live_traffic?.offline_seconds!=null&&<div className="customer-muted" style={{fontSize:11,marginTop:2}}>Offline for {formatStatusDuration(customer.live_traffic.offline_seconds)}</div>}</td>
-                    <td><Link to={`/customers/${customer.id}`} style={{color:"#941b81",fontWeight:700}}>{customer.name}</Link><div className="customer-muted">{customer.email || "No email"}</div></td>
+                    <td>{customer.username || "—"}<div title={customer.live_traffic?.is_fresh ? `${t("Live traffic")} · ${t("sampled")} ${customer.live_traffic.sampled_at}` : t("Waiting for fresh samples from this active PPPoE session")} style={{marginTop:4,fontSize:11,fontWeight:700,color:customer.connection_status==="online"&&customer.live_traffic?.is_fresh?"#166534":"#64748b",whiteSpace:"nowrap"}}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? formatTrafficRate(customer.live_traffic.download_bps) : "—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? formatTrafficRate(customer.live_traffic.upload_bps) : "—"}{customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? "" : " · "+t("no fresh sample")}</div>{customer.connection_status==="online"&&customer.live_traffic?.online_seconds!=null&&<div className="customer-muted" style={{fontSize:11,marginTop:2}}>{t("Online for")} {formatStatusDuration(customer.live_traffic.online_seconds)}</div>}{customer.connection_status==="offline"&&customer.live_traffic?.offline_seconds!=null&&<div className="customer-muted" style={{fontSize:11,marginTop:2}}>{t("Offline for")} {formatStatusDuration(customer.live_traffic.offline_seconds)}</div>}</td>
+                    <td><Link to={`/customers/${customer.id}`} style={{color:"#941b81",fontWeight:700}}>{customer.name}</Link><div className="customer-muted">{customer.email || t("No email")}</div></td>
                     <td>{customer.mobile_number || customer.phone || "—"}</td>
-                    <td>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || "Not assigned"}</td>
+                    <td>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || t("Not assigned")}</td>
                     <td>{customer.client_type || "—"}</td>
                     <td>{customer.connection_type || "—"}</td>
                     <td style={{minWidth:180,maxWidth:260,whiteSpace:"normal"}}>{customer.present_address || customer.address || "—"}</td>
                     <td>
-                      {customer.package_name || "No package"}
+                      {customer.package_name || t("No package")}
                       {customer.speed_mbps
                         ? ` (${customer.speed_mbps} Mbps)`
                         : ""}
@@ -696,13 +702,13 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                     <td>{customer.expire_date || "—"}</td>
                     <td>{money(customer.monthly_bill)}</td>
                     <td>{money(customer.received)}</td>
-                    <td title="VAT is not tracked in the customer ledger">—</td>
+                    <td title={t("VAT is not tracked in the customer ledger")}>—</td>
                     <td><span className={"customer-status "+(Number(customer.due)>0?"":"active")}>{money(customer.due)}</span></td>
-                    <td title="Advance ledger is not configured">—</td>
+                    <td title={t("Advance ledger is not configured")}>—</td>
                     <td>{customer.last_payment || "—"}</td>
                     <td>{customer.server_name || "—"}</td>
                     <td><CustomerConnectionControl customerId={Number(customer.id)} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact/><ConnectionDuration status={customer.observed_connection_status} since={customer.observed_connection_status==="online"?customer.online_since:customer.offline_since}/></td>
-                    <td><span className="customer-status">{customer.billing_status || "pending"}</span></td>
+                    <td><span className="customer-status">{localizedKnownStatus(customer.billing_status || "pending")}</span></td>
                     <td><details><summary style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:130}}><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to={`/customers/${customer.id}/edit`}>{t("Edit")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoice Management")}</Link></div></details></td>
                   </tr>
                 ))
@@ -720,26 +726,24 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
         <div className="customer-mobile-list">
           {data.length ? data.map((customer: any) => (
             <article className="customer-mobile-item" key={`mobile-${customer.id}`}>
-              <div className="customer-mobile-head"><div><div className="customer-mobile-code">{customer.client_code || "—"}</div><Link className="customer-mobile-name" to={`/customers/${customer.id}`}>{customer.name}</Link></div><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{customer.status || "Unknown"}</span></div>
-              <div className="customer-muted">PPPoE: {customer.username || "—"}</div>
-              <div style={{marginTop:5,fontSize:12,fontWeight:700,color:customer.live_traffic?.is_fresh&&customer.connection_status==="online"?"#166534":"#64748b"}}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.download_bps):"—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.upload_bps):"—"}{customer.connection_status==="online"&&customer.live_traffic?.online_seconds!=null?` · Online ${formatStatusDuration(customer.live_traffic.online_seconds)}`:customer.connection_status==="offline"&&customer.live_traffic?.offline_seconds!=null?` · Offline ${formatStatusDuration(customer.live_traffic.offline_seconds)}`:` · ${customer.connection_status||"unknown"}`}</div>
+              <div className="customer-mobile-head"><div><div className="customer-mobile-code">{customer.client_code || "—"}</div><Link className="customer-mobile-name" to={`/customers/${customer.id}`}>{customer.name}</Link></div><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{localizedKnownStatus(customer.status || "unknown")}</span></div>
+              <div className="customer-muted">{t("PPPoE")}: {customer.username || "—"}</div>
+              <div style={{marginTop:5,fontSize:12,fontWeight:700,color:customer.live_traffic?.is_fresh&&customer.connection_status==="online"?"#166534":"#64748b"}}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.download_bps):"—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.upload_bps):"—"}{customer.connection_status==="online"&&customer.live_traffic?.online_seconds!=null?` · ${t("Online")} ${formatStatusDuration(customer.live_traffic.online_seconds)}`:customer.connection_status==="offline"&&customer.live_traffic?.offline_seconds!=null?` · ${t("Offline")} ${formatStatusDuration(customer.live_traffic.offline_seconds)}`:` · ${localizedKnownStatus(customer.connection_status||"unknown")}`}</div>
               <div className="customer-mobile-grid">
                 <div><small>{t("Mobile")}</small><strong>{customer.mobile_number || customer.phone || "—"}</strong></div>
-                <div><small>{t("Package")}</small><strong>{customer.package_name || "No package"}</strong></div>
+                <div><small>{t("Package")}</small><strong>{customer.package_name || t("No package")}</strong></div>
                 <div><small>{t("Monthly Bill")}</small><strong>{money(customer.monthly_bill)}</strong></div>
                 <div><small>{t("Balance Due")}</small><strong>{money(customer.balance)}</strong></div>
-                <div><small>{t("Billing Status")}</small><strong>{customer.billing_status || "pending"}</strong></div>
-                <div><small>{t("Zone / Sub Zone / Box")}</small><strong>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || "Not assigned"}</strong></div>
+                <div><small>{t("Billing Status")}</small><strong>{localizedKnownStatus(customer.billing_status || "pending")}</strong></div>
+                <div><small>{t("Zone / Sub Zone / Box")}</small><strong>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || t("Not assigned")}</strong></div>
               </div>
-              <div className="customer-mobile-actions"><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code || customer.username || customer.name || "")}`}>Billing Details / On-Off</Link><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoices")}</Link></div>
+              <div className="customer-mobile-actions"><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code || customer.username || customer.name || "")}`}>{t("Billing Details / On-Off")}</Link><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoices")}</Link></div>
             </article>
           )) : <div className="customer-muted" style={{padding:18,textAlign:"center"}}>{t("No customers found.")}</div>}
         </div>
         <div className="customer-pagination">
           <div className="customer-muted">
-            Showing {total === 0 ? 0 : (page - 1) * pageSize + 1}
-            {" - "}
-            {Math.min(page * pageSize, total)} of {total} entries
+            {t("Showing {start} - {end} of {total} entries").replace("{start}",String(total===0?0:(page-1)*pageSize+1)).replace("{end}",String(Math.min(page*pageSize,total))).replace("{total}",String(total))}
           </div>
 
           <div className="customer-pages">
