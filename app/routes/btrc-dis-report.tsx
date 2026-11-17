@@ -1,5 +1,6 @@
 import type { LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
+import {useUiLanguage} from "../lib/use-ui-language";
 import { getAdminSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 const HEADERS = ["Sl","Month","Year","Client's Username","Client Type","Client Mobile No.","Client Address","Bandwidth Allocation (Mbps)","Allocated IP","Activation Date","Selling Price BDT (Excluding VAT)"] as const;
@@ -64,26 +65,27 @@ export async function loader({request,context}:LoaderFunctionArgs) {
   return {month,months,rows,generatedAt,sessionCount,headers:[...HEADERS],canExport:hasPermission(session,"btrc.dis.export")};
 }
 export default function BtrcDisReport() {
+  const {t}=useUiLanguage();
   const d=useLoaderData<typeof loader>();
   const download="/reports/btrc-dis?month="+encodeURIComponent(d.month)+"&format=csv";
   return <main style={{maxWidth:1400,margin:"0 auto",padding:20,display:"grid",gap:14,color:"#173047"}}>
     <header style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",flexWrap:"wrap"}}>
-      <div><small>JupiterBD ERP / BTRC</small><h1 style={{margin:"6px 0"}}>BTRC Monthly DIS Report</h1><small>Automatic monthly snapshot · Excel-compatible CSV · 11 columns</small></div>
-      {d.month&&d.canExport?<a href={download} style={primary}>Download CSV</a>:null}
+      <div><small>{t("JupiterBD ERP / BTRC")}</small><h1 style={{margin:"6px 0"}}>{t("BTRC Monthly DIS Report")}</h1><small>{t("Automatic monthly snapshot · Excel-compatible CSV · 11 columns")}</small></div>
+      {d.month&&d.canExport?<a href={download} style={primary}>{t("Download CSV")}</a>:null}
     </header>
     <section style={panel}>
       <form method="get" style={{display:"flex",gap:10,alignItems:"end",flexWrap:"wrap"}}>
-        <label style={lab}>Saved monthly report<select name="month" defaultValue={d.month} style={field}><option value="">Select month</option>{d.months.map(x=><option key={x.report_month} value={x.report_month}>{x.report_month} · {Number(x.subscriber_count).toLocaleString("en-BD")} clients</option>)}</select></label>
-        <button style={primary}>View Report</button>
+        <label style={lab}>{t("Saved monthly report")}<select name="month" defaultValue={d.month} style={field}><option value="">{t("Select month")}</option>{d.months.map(x=><option key={x.report_month} value={x.report_month}>{x.report_month} · {Number(x.subscriber_count).toLocaleString("en-BD")} {t("clients")}</option>)}</select></label>
+        <button style={primary}>{t("View Report")}</button>
       </form>
       <div style={{marginTop:12,borderTop:"1px solid #e5edf3",paddingTop:10}}>
-        <b>Saved reports (up to 60 months)</b>
+        <b>{t("Saved reports (up to 60 months)")}</b>
         <div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:8}}>{d.months.map(x=><a key={x.report_month} href={"/reports/btrc-dis?month="+encodeURIComponent(x.report_month)} style={link}>{x.report_month} · {Number(x.subscriber_count).toLocaleString("en-BD")}</a>)}</div>
       </div>
     </section>
-    {d.month?<><aside style={{padding:12,border:"1px solid #b9dfcf",borderRadius:9,background:"#f0fdf4",fontSize:12,color:"#176044"}}><b>{d.month}</b> · {d.rows.length.toLocaleString("en-BD")} unique clients · {d.sessionCount.toLocaleString("en-BD")} qualifying PPPoE sessions · generated {d.generatedAt?new Date(d.generatedAt).toLocaleString("en-BD",{timeZone:"Asia/Dhaka"}):"time unavailable"} Bangladesh time. Included clients had at least one recorded PPPoE session overlapping any part of the month.</aside>
-    <section style={panel}><div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}><b>CSV Preview</b><small>{d.rows.length.toLocaleString("en-BD")} records · 11 columns</small></div><div style={{overflow:"auto",maxHeight:650,marginTop:10}}><table style={{borderCollapse:"collapse",minWidth:1250,width:"100%",fontSize:11}}><thead style={{position:"sticky",top:0,background:"#24465d",color:"#fff"}}><tr>{d.headers.map(h=><th key={h} style={{padding:8,textAlign:"left",whiteSpace:"nowrap"}}>{h}</th>)}</tr></thead><tbody>{d.rows.map((r,i)=><tr key={i} style={{background:i%2?"#f8fafc":"#fff"}}>{d.headers.map(h=><td key={h} style={{padding:7,borderBottom:"1px solid #e8edf2",whiteSpace:"nowrap"}}>{r[h]===""?"—":String(r[h])}</td>)}</tr>)}{!d.rows.length?<tr><td colSpan={11} style={{padding:18}}>No qualifying subscribers were recorded for this month.</td></tr>:null}</tbody></table></div></section></>:<section style={panel}>প্রতি মাসের রিপোর্ট স্বয়ংক্রিয়ভাবে তৈরি হলে এখানে সংরক্ষিত মাসের তালিকায় দেখা যাবে। রিপোর্ট খুলে CSV ডাউনলোড করুন।</section>}
-    <small style={{color:"#718096"}}>Snapshot retention: 1,825 days (5 years). CSV contains the exact 11 supplied columns. Historical client/package/IP fields use the values available when the monthly snapshot is generated; they are not reconstructed from historical profile changes.</small>
+    {d.month?<><aside style={{padding:12,border:"1px solid #b9dfcf",borderRadius:9,background:"#f0fdf4",fontSize:12,color:"#176044"}}><b>{d.month}</b> · {d.rows.length.toLocaleString("en-BD")} {t("unique clients")} · {d.sessionCount.toLocaleString("en-BD")} {t("qualifying PPPoE sessions")} · {t("generated")} {d.generatedAt?new Date(d.generatedAt).toLocaleString("en-BD",{timeZone:"Asia/Dhaka"}):t("time unavailable")} {t("Bangladesh time.")} {t("Included clients had at least one recorded PPPoE session overlapping any part of the month.")}</aside>
+    <section style={panel}><div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}><b>{t("CSV Preview")}</b><small>{d.rows.length.toLocaleString("en-BD")} {t("records")} · 11 {t("columns")}</small></div><div style={{overflow:"auto",maxHeight:650,marginTop:10}}><table style={{borderCollapse:"collapse",minWidth:1250,width:"100%",fontSize:11}}><thead style={{position:"sticky",top:0,background:"#24465d",color:"#fff"}}><tr>{d.headers.map(h=><th key={h} style={{padding:8,textAlign:"left",whiteSpace:"nowrap"}}>{t(h)}</th>)}</tr></thead><tbody>{d.rows.map((r,i)=><tr key={i} style={{background:i%2?"#f8fafc":"#fff"}}>{d.headers.map(h=><td key={h} style={{padding:7,borderBottom:"1px solid #e8edf2",whiteSpace:"nowrap"}}>{r[h]===""?"—":String(r[h])}</td>)}</tr>)}{!d.rows.length?<tr><td colSpan={11} style={{padding:18}}>{t("No qualifying subscribers were recorded for this month.")}</td></tr>:null}</tbody></table></div></section></>:<section style={panel}>{t("When a monthly report is generated automatically, the saved month will appear here. Open a report to download its CSV.")}</section>}
+    <small style={{color:"#718096"}}>{t("Snapshot retention")}: 1,825 {t("days")} (5 {t("years")}). {t("CSV contains the exact 11 supplied columns. Historical client/package/IP fields use the values available when the monthly snapshot is generated; they are not reconstructed from historical profile changes.")}</small>
   </main>;
 }
 const panel:React.CSSProperties={background:"#fff",border:"1px solid #dce5ed",borderRadius:10,padding:13};
