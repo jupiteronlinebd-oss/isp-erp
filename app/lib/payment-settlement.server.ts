@@ -46,6 +46,24 @@ async function ensurePayment(db:D1Database,paymentId:number){
  ).bind(paymentId).first<PaymentRow>();
  return p;
 }
+/**
+ * Read-only PayBill customer-code resolution. Never settles from a customer
+ * code alone: the provider order and payment must be verified separately.
+ * A missing, archived or ambiguous code is treated as unmatched.
+ */
+export async function resolvePaybillCustomerCode(db:D1Database,rawCode:string){
+ const code=rawCode.trim();
+ if(!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(code))
+  return {matched:false as const,reason:"invalid_code" as const};
+ const rows=await db.prepare(
+  "SELECT id,client_code FROM customers WHERE client_code=? COLLATE NOCASE AND archived_at IS NULL LIMIT 2"
+ ).bind(code).all<{id:number;client_code:string}>();
+ const matches=rows.results||[];
+ if(matches.length!==1)
+  return {matched:false as const,reason:matches.length?"ambiguous_code" as const:"unknown_code" as const};
+ return {matched:true as const,customerId:matches[0].id,customerCode:matches[0].client_code};
+}
+
 export class SettlementError extends Error{
  constructor(message:string,readonly status=400){super(message);}
 }
