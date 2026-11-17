@@ -64,9 +64,16 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   }
  } catch(error){ console.error("Optional connection duration lookup unavailable",error); }
  const staff=await getStaffSession(env as AuthEnv,request);
- const canViewNid=Boolean(staff&&hasPermission(staff,"customers.nid.view"));
+ let canViewNid=Boolean(staff&&hasPermission(staff,"customers.nid.view"));
  if(canViewNid && (customer.nid_number_ciphertext || customer.nid_number)){
-  await db.prepare("INSERT INTO customer_nid_staff_access_logs(customer_id,staff_id,access_type) VALUES(?,?,'staff_view')").bind(id,staff!.staffId).run();
+  try {
+   await db.prepare("INSERT INTO customer_nid_staff_access_logs(customer_id,staff_id,access_type) VALUES(?,?,'staff_view')").bind(id,staff!.staffId).run();
+  } catch (error) {
+   // Fail closed: an unavailable audit table must not reveal sensitive NID data
+   // or prevent the rest of the customer profile from rendering.
+   console.error("Customer NID access audit unavailable; NID reveal denied",error);
+   canViewNid=false;
+  }
  }
  if(customer.nid_number_ciphertext){
   try {
