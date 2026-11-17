@@ -64,6 +64,29 @@ export async function resolvePaybillCustomerCode(db:D1Database,rawCode:string){
  return {matched:true as const,customerId:matches[0].id,customerCode:matches[0].client_code};
 }
 
+
+/**
+ * Resolve an outstanding invoice for a PayBill customer code without posting
+ * funds. A verified provider transaction must still bind the selected invoice
+ * and amount before the settlement engine can be invoked.
+ */
+export async function resolvePaybillOutstandingInvoices(db:D1Database,rawCode:string){
+ const customer=await resolvePaybillCustomerCode(db,rawCode);
+ if(!customer.matched)return {...customer,invoices:[]};
+ const rows=await db.prepare(
+  "SELECT i.id,i.invoice_number,i.amount,i.status,"+
+  "COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p "+
+  "WHERE p.invoice_id=i.id AND p.customer_id=i.customer_id AND p.payment_status='completed'),0) AS paid "+
+  "FROM invoices i WHERE i.customer_id=? AND i.archived_at IS NULL "+
+  "ORDER BY i.id DESC LIMIT 100"
+ ).bind(customer.customerId).all<{id:number;invoice_number:string;amount:number;status:string;paid:number}>();
+ const invoices=(rows.results||[]).map(i=>({
+  invoiceId:i.id,invoiceNumber:i.invoice_number,
+  outstandingAmount:Math.max(0,Math.round((i.amount-i.paid)*100)/100)
+ })).filter(i=>i.outstandingAmount>0);
+ return {...customer,invoices};
+}
+
 export class SettlementError extends Error{
  constructor(message:string,readonly status=400){super(message);}
 }
