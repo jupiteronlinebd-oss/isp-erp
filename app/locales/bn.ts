@@ -136,6 +136,11 @@ export const bn = {
   "Advance": "অগ্রিম",
   "Payment Date": "পেমেন্টের তারিখ",
   "Pay": "পরিশোধ",
+  "Pay Due": "বকেয়া পরিশোধ",
+  "More actions": "আরও কাজ",
+  "Connected Devices": "সংযুক্ত ডিভাইস",
+  "Usage & Sessions": "ব্যবহার ও সেশন",
+  "Received Bill History": "বিল গ্রহণের ইতিহাস",
   
   "View": "দেখুন",
   "Generate Excel": "Excel তৈরি করুন",
