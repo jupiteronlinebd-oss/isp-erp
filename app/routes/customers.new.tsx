@@ -2,6 +2,8 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, redirect, useLoaderData, useActionData } from "react-router";
 import { useEffect, useRef, useState } from "react";
 import CustomerKycOcr from "../components/CustomerKycOcr";
+import CustomerOnboardingExtras from "../components/CustomerOnboardingExtras";
+import CustomerMacScanner from "../components/CustomerMacScanner";
 import { encryptNid } from "../lib/nid-encryption.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer } from "../lib/db";
@@ -24,6 +26,28 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const env = context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
   const bucket = env.CUSTOMER_DOCUMENTS;
   const uploaded: string[] = [];
+  let customerCreated = false;
+  const paperlessEkyc = String(form.get("onboarding_ekyc") || "") === "1";
+  const onboardingType = String(form.get("onboarding_type") || "");
+  const consentText = "I confirm that the information supplied for this internet connection is accurate, and I agree to the ISP service terms shown to me by the provider. I consent to processing these details for customer onboarding.";
+  let signatureBytes: Uint8Array | null = null;
+  if (paperlessEkyc) {
+    if (onboardingType !== "home" && onboardingType !== "corporate_sme") return { error: "Choose Home User or Corporate / SME." };
+    if (String(form.get("onboarding_consent") || "") !== "1") return { error: "Customer consent is required for paperless e-KYC." };
+    const signatureData = String(form.get("onboarding_signature") || "");
+    const encodedSignature = signatureData.match(/^data:image\/webp;base64,([A-Za-z0-9+/=]+)$/);
+    if (!encodedSignature) return { error: "Capture the customer's signature before saving paperless e-KYC." };
+    try {
+      const binary = atob(encodedSignature[1]);
+      if (!binary.length || binary.length > 102400) return { error: "Signature must be a WebP image no larger than 100 KB." };
+      signatureBytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+    } catch {
+      return { error: "The signature image could not be read. Please sign again." };
+    }
+    if (!bucket) return { error: "Private signature storage is unavailable; the customer was not created." };
+    try { await env.DB.prepare("SELECT id FROM customer_onboarding_consents LIMIT 0").all(); }
+    catch { return { error: "The e-KYC consent migration is not installed; the customer was not created." }; }
+  }
   const docTypes = new Set(["nid_smart","nid_old","birth_certificate","passport","driving_license"]);
   const extendedDocTypes = new Set(["student_id","trade_license","tin_certificate"]);
   const kycFile=form.get("kyc_document_image");
@@ -67,8 +91,17 @@ export async function action({ context, request }: ActionFunctionArgs) {
       });
       uploaded.push(kycObjectKey);
     }
+    let onboardingSignatureKey: string | null = null;
+    if (paperlessEkyc && signatureBytes) {
+      onboardingSignatureKey = "customers/consent/pending/" + crypto.randomUUID() + ".webp";
+      await bucket!.put(onboardingSignatureKey, signatureBytes, {
+        httpMetadata: { contentType: "image/webp", cacheControl: "private, no-store" }
+      });
+      uploaded.push(onboardingSignatureKey);
+    }
     const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY);
     const customerId = Number(created.meta?.last_row_id || 0);
+    customerCreated = customerId > 0;
     if(customerId>0&&kycObjectKey&&hasKycImage&&kycFile instanceof File){
       // Append-only KYC image record; no previous document or object is changed.
       if(usesExtendedKycTable){
@@ -79,13 +112,17 @@ export async function action({ context, request }: ActionFunctionArgs) {
          .bind(customerId,kycKind,kycObjectKey,"image/webp",kycFile.size,kycNumberCiphertext,session.staffId).run();
       }
     }
+    if (customerId > 0 && paperlessEkyc && onboardingSignatureKey && signatureBytes) {
+      await env.DB.prepare("INSERT INTO customer_onboarding_consents(customer_id,onboarding_type,consent_version,consent_text,signature_object_key,signature_content_type,signature_size_bytes,otp_status,created_by_staff_id) VALUES(?,?,?,?,?,?,?,?,?)")
+        .bind(customerId, onboardingType, "jupiterbd-onboarding-consent-v1", consentText, onboardingSignatureKey, "image/webp", signatureBytes.length, "not_configured", session.staffId).run();
+    }
     if (customerId > 0) {
       await env.DB.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?, 'customer_created', ?)")
         .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role })).run();
     }
     return redirect("/customers");
   } catch (error) {
-    if (bucket) await Promise.all(uploaded.map(key => bucket.delete(key).catch(() => undefined)));
+    if (bucket && !customerCreated) await Promise.all(uploaded.map(key => bucket.delete(key).catch(() => undefined)));
     return { error: error instanceof Error ? error.message : "Customer could not be created" };
   }
 }
@@ -317,6 +354,7 @@ export default function NewCustomerPage() {
         <Field label="Core Color" name="core_color"/>
         <Field label="Device" name="device_type"/>
         <Field label="Device MAC / Serial No." name="device_serial"/>
+        <CustomerMacScanner targetName="device_serial"/>
         <Field label="Vendor" name="vendor"/>
         <Field label="Purchase Date" name="purchase_date" type="date"/>
       </Section>
@@ -337,6 +375,7 @@ export default function NewCustomerPage() {
         <Field label="Affiliate ID" name="affiliate_id"/>
         <label style={{...labelStyle,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1"/> {t("VIP Client")}</label>
       </Section>
+      <CustomerOnboardingExtras/>
       <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",padding:"8px 12px 24px"}}>
         <Link to="/customers" style={{padding:"11px 18px",border:"1px solid #cbd5e1",borderRadius:9,color:"#475569",fontSize:13}}>{t("Go To List")}</Link>
         <button type="submit" disabled={kycBusy} style={{padding:"11px 22px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":t("Save Client")}</button>
