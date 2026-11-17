@@ -52,19 +52,19 @@ const {customer,audit,canViewUsageGraph}=useLoaderData<typeof loader>();
   },[]);
   function updateMyLocation(){
     setLocationStatus("");
-    if(!navigator.geolocation){setLocationStatus("এই ব্রাউজারে GPS/Location সুবিধা নেই।");return;}
+    if(!navigator.geolocation){setLocationStatus(t("GPS and location services are not available in this browser."));return;}
     setLocationBusy(true);
-    setLocationStatus("GPS permission চাইছি… Allow করুন।");
+    setLocationStatus(t("Requesting GPS permission… Please allow it."));
     navigator.geolocation.getCurrentPosition(async position=>{
       try{
         const response=await fetch("/api/client/location",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy})});
         const data=await response.json();
-        setLocationStatus(response.ok&&data.success?"আপনার নিজের PPPoE সংযোগ যাচাই হয়েছে। Location নিরাপদে আপডেট হয়েছে।":(data.error||"Location আপডেট করা যায়নি।"));
-      }catch{setLocationStatus("Server-এর সাথে সংযোগ করা যায়নি। আবার চেষ্টা করুন।");}
+        setLocationStatus(response.ok&&data.success?t("Your PPPoE connection was verified. Your location was updated securely."):(data.error||t("Could not update the location.")));
+      }catch{setLocationStatus(t("Could not connect to the server. Please try again."));}
       finally{setLocationBusy(false);}
     },error=>{
       setLocationBusy(false);
-      setLocationStatus(error.code===1?"Location permission প্রয়োজন। Browser settings থেকে Allow করুন।":error.code===2?"ফোনের Location/GPS চালু করে আবার চেষ্টা করুন।":"GPS নির্ধারণে সময় শেষ হয়েছে। আবার চেষ্টা করুন।");
+      setLocationStatus(error.code===1?t("Location permission is required. Allow it in your browser settings."):error.code===2?t("Turn on your phone's location/GPS and try again."):t("GPS location timed out. Please try again."));
     },{enableHighAccuracy:true,maximumAge:0,timeout:20000});
   }
   async function logout() {
@@ -125,16 +125,16 @@ const {customer,audit,canViewUsageGraph}=useLoaderData<typeof loader>();
         </section>
       </div>
     </section>
-    <section style={{marginTop:16,padding:20,border:"1px solid #dbe7ef",borderRadius:10}}><h2 style={{fontSize:16,marginTop:0}}>Jos AI সহায়তা</h2><p style={{fontSize:13,color:"#64748b"}}>বিল ও Customer Portal ব্যবহারের সাধারণ নিয়ম জানতে Jos AI-কে প্রশ্ন করুন।</p><a href="/client/jos-ai" style={{display:"inline-block",padding:"9px 14px",borderRadius:7,background:"#21465e",color:"#fff"}}>Jos AI খুলুন</a></section>
+    <section style={{marginTop:16,padding:20,border:"1px solid #dbe7ef",borderRadius:10}}><h2 style={{fontSize:16,marginTop:0}}>{t("Jos AI Help")}</h2><p style={{fontSize:13,color:"#64748b"}}>{t("Ask Jos AI for help with bills and general use of the Customer Portal.")}</p><a href="/client/jos-ai" style={{display:"inline-block",padding:"9px 14px",borderRadius:7,background:"#21465e",color:"#fff"}}>{t("Open Jos AI")}</a></section>
     {canViewUsageGraph?<section style={{marginTop:16,padding:20,border:"1px solid #dbe7ef",borderRadius:10}}>
       <h2 style={{fontSize:16,marginTop:0}}>{t("My Internet Usage Graph")}<//h2>
-      <p style={{fontSize:13,color:"#64748b"}}>নিজের Download ও Upload Usage History দেখুন। অন্য গ্রাহক বা Network Device-এর তথ্য এখানে দেখানো হবে না।</p>
+      <p style={{fontSize:13,color:"#64748b"}}>{t("View your download and upload usage history. Other customers' or network devices' data are not shown here.")}</p>
       <a href="/client/usage" style={{display:"inline-block",padding:"10px 15px",borderRadius:8,background:"#21465e",color:"#fff",fontSize:13,fontWeight:700}}>{t("View My Usage Graph")}<//a>
     </section>:null}
     <section style={{marginTop:16,padding:20,border:"1px solid #dbe7ef",borderRadius:10}}>
-      <h2 style={{fontSize:16,marginTop:0}}>আমার ইন্টারনেট সংযোগের Location</h2>
-      <p style={{fontSize:13,color:"#64748b"}}>Location আপডেট করার সময় GPS permission দিতে হবে। নিরাপত্তার জন্য আপনার Customer Account-এর PPPoE Username live MikroTik Active Session-এ পাওয়া গেলেই Location সংরক্ষণ হবে।</p>
-      <button type="button" onClick={updateMyLocation} disabled={locationBusy||busy} style={{padding:"10px 14px",border:0,borderRadius:7,background:"#21465e",color:"#fff"}}>{locationBusy?"যাচাই হচ্ছে…":"Verify & Update My Location"}</button>
+      <h2 style={{fontSize:16,marginTop:0}}>{t("My Internet Connection Location")}</h2>
+      <p style={{fontSize:13,color:"#64748b"}}>{t("GPS permission is required to update your location. For security, your location is saved only when your PPPoE username is found in a live MikroTik active session.")}</p>
+      <button type="button" onClick={updateMyLocation} disabled={locationBusy||busy} style={{padding:"10px 14px",border:0,borderRadius:7,background:"#21465e",color:"#fff"}}>{locationBusy?t("Checking…"):t("Verify & Update My Location")}</button>
       {locationStatus&&<p role="status" style={{fontSize:13,color:"#475569",marginBottom:0}}>{locationStatus}</p>}
     </section>
     <section style={{marginTop:24,padding:20,border:"1px solid #e2e8f0",borderRadius:10}}>
