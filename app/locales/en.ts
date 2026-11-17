@@ -2161,4 +2161,6 @@ export const en = {
   "review.localization.backup_inventory.080": "Stock",
   "review.localization.backup_inventory.081": "Price",
   "review.localization.backup_inventory.082": "Warehouse",
+  "review.localization.backup_inventory.2200": "Cloudflare Storage Governance",
+  "review.localization.backup_inventory.2201": "D1 capacity",
 } as const;
