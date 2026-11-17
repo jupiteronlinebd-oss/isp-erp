@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {Form,Link,useActionData,useLoaderData} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
@@ -42,15 +43,16 @@ export async function action({context,request}:ActionFunctionArgs){
  return response({success:true,message:labels[gateway]+" set to "+(mode==="auto"?"Auto Settlement":"Manual Settlement")});
 }
 export default function PaymentSettings(){
+  const { t } = useUiLanguage();
  const data=useLoaderData<typeof loader>() as {success:boolean;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;error?:string;note:string};
  const actionData=useActionData<typeof action>() as {success?:boolean;message?:string;error?:string}|undefined;
  if(!data.success)return <p role="alert">{data.error}</p>;
  return <main style={{maxWidth:1050,margin:"0 auto",color:"#192a3d"}}>
   <header style={{marginBottom:18}}>
-   <p style={{fontSize:12,color:"#64748b"}}>Settings / Payments</p>
-   <h1 style={{fontSize:25,margin:"6px 0"}}>Payment Gateway Settlement Modes</h1>
+   <p style={{fontSize:12,color:"#64748b"}}>{t("Settings / Payments")}</p>
+   <h1 style={{fontSize:25,margin:"6px 0"}}>{t("Payment Gateway Settlement Modes")}</h1>
    <p style={{fontSize:13,color:"#64748b"}}>{data.note}</p>
-   <Link to="/billing/payment-settlements" style={{color:"#0c7666",fontWeight:700}}>View Payment Settlements</Link>
+   <Link to="/billing/payment-settlements" style={{color:"#0c7666",fontWeight:700}}>{t("View Payment Settlements")}</Link>
   </header>
   {actionData?.message&&<p role="status" style={{color:"#166534"}}>{actionData.message}</p>}
   {actionData?.error&&<p role="alert" style={{color:"#b42318"}}>{actionData.error}</p>}
@@ -61,15 +63,15 @@ export default function PaymentSettings(){
      <h2 style={{fontSize:17,margin:"0 0 12px"}}>{labels[gateway]}</h2>
      <Form method="post" style={{display:"grid",gap:9}}>
       <input type="hidden" name="gateway" value={gateway}/>
-      <label style={{fontSize:12,fontWeight:700}}>Settlement Mode
+      <label style={{fontSize:12,fontWeight:700}}>{t("Settlement Mode")}
        <select name="settlement_mode" key={row?.settlement_mode||"manual"} defaultValue={row?.settlement_mode==="auto"?"auto":"manual"}
         disabled={!data.canEdit} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #cbd5e1",borderRadius:8}}>
-        <option value="manual">Manual Settlement</option><option value="auto">Auto Settlement</option>
+        <option value="manual">{t("Manual Settlement")}</option><option value="auto">{t("Auto Settlement")}</option>
        </select>
       </label>
-      <button type="submit" disabled={!data.canEdit} style={{background:"#1e3a5f",color:"#fff",padding:10,border:0,borderRadius:8,opacity:data.canEdit?1:.4}}>Save Mode</button>
+      <button type="submit" disabled={!data.canEdit} style={{background:"#1e3a5f",color:"#fff",padding:10,border:0,borderRadius:8,opacity:data.canEdit?1:.4}}>{t("Save Mode")}</button>
      </Form>
-     <small style={{color:"#64748b"}}>Default: Manual. No existing webhook URL or merchant secret is modified.</small>
+     <small style={{color:"#64748b"}}>{t("Default: Manual. No existing webhook URL or merchant secret is modified.")}</small>
     </section>;
    })}
   </div>
