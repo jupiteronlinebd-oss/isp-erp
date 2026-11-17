@@ -276,10 +276,16 @@ export default function DashboardPage() {
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString(lang==="bn"?"bn-BD":"en",{month:"short"});};
   // Preserve the four original summary cards and add truthful PPPoE presence.
   // Online/Offline require verified fresh customer observations; stale is NOT offline.
-  const primaryCards = [cards[0], cards[1], cards[5],
-    ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "amber", "৳", "/billing/list?payment_status=due"],
-    ...(canViewModule("billing") ? [["Expiring Clients",expiringClients,"Expiry today through next 3 days","amber","◷","/billing/daily-operations"]] : []),
-    ...(showCustomers ? [cards[2],cards[3],cards[4]] : [])
+  // Render every card permitted for this role; do not silently truncate the
+  // dashboard to the initial summary subset.
+  const primaryCards = [
+    ...visibleCards,
+    ...(showBilling && (isSuperUser || allowedCards.has(dashboardKey("Overdue Clients")))
+      ? [["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "amber", "৳", "/billing/list?payment_status=due"]]
+      : []),
+    ...(showBilling && (isSuperUser || allowedCards.has(dashboardKey("Expiring Clients")))
+      ? [["Expiring Clients", expiringClients, "Expiry today through next 3 days", "amber", "◷", "/billing/daily-operations"]]
+      : [])
   ];
   // Status colors follow semantic labels, never card positions or role filters.
   const cardTones: Record<string,string> = {
@@ -287,7 +293,7 @@ export default function DashboardPage() {
     "Overdue Clients":"amber","Expiring Clients":"amber","Online Clients":"green","Offline Clients":"red",
     "Unknown / Stale Clients":"slate"
   };
-  const financePreview = visibleFinanceCards.slice(0, 8);
+  const financePreview = visibleFinanceCards;
   // Router inventory and HTTPS telemetry are different registration systems.
   // Show HTTPS identity counts explicitly without implying inventory synchronization.
   const offlineCount = Number(network.offline || 0);
