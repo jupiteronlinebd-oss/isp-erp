@@ -38,13 +38,20 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   }
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
   const canViewKyc = Boolean(session && hasPermission(session,"customers.nid.view"));
-  let kycDocuments:{id:number;document_type:string;size_bytes:number;created_at:string}[]=[];
+  let kycDocuments:{id:number;document_type:string;size_bytes:number;created_at:string;source:"standard"|"extended"}[]=[];
   if(canViewKyc){
     try{
       const rows=await db.prepare("SELECT id,document_type,size_bytes,created_at FROM customer_kyc_documents WHERE customer_id=? AND is_archived=0 ORDER BY created_at DESC,id DESC LIMIT 200")
         .bind(id).all<{id:number;document_type:string;size_bytes:number;created_at:string}>();
-      kycDocuments=rows.results||[];
+      kycDocuments=(rows.results||[]).map(doc=>({...doc,source:"standard" as const}));
     }catch(error){console.error("Optional KYC history lookup unavailable; customer profile remains available",error);}
+    try{
+      const rows=await db.prepare("SELECT id,document_type,size_bytes,created_at FROM customer_kyc_extended_documents WHERE customer_id=? AND is_archived=0 ORDER BY created_at DESC,id DESC LIMIT 200")
+        .bind(id).all<{id:number;document_type:string;size_bytes:number;created_at:string}>();
+      kycDocuments.push(...(rows.results||[]).map(doc=>({...doc,source:"extended" as const})));
+    }catch(error){console.error("Optional extended KYC history lookup unavailable; customer profile remains available",error);}
+    kycDocuments.sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at))||b.id-a.id);
+    kycDocuments=kycDocuments.slice(0,200);
   }
   try { const state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>(); if(state){customer.connection_status=state.last_checked_at && Date.now()-Date.parse(String(state.last_checked_at).replace(" ","T")+"Z")<300000?state.connection_status:"unknown";customer.online_since=state.online_since;customer.offline_since=state.offline_since;} } catch(error){ console.error("Optional connection duration lookup unavailable",error); }
   const canInternet = Boolean(session && hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage"));
@@ -201,12 +208,16 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const kycKind=String(form.get("kyc_document_type")||"");
   let kycNumberCiphertext:string|null=null;
   let newKycObjectKey:string|null=null;
-  const allowedKycTypes=new Set(["nid_smart","nid_old","birth_certificate","passport","driving_license"]);
+  const standardKycTypes=new Set(["nid_smart","nid_old","birth_certificate","passport","driving_license"]);
+  const extendedKycTypes=new Set(["student_id","trade_license","tin_certificate"]);
+  const usesExtendedKycTable=extendedKycTypes.has(kycKind);
+  const kycTable=usesExtendedKycTable?"customer_kyc_extended_documents":"customer_kyc_documents";
+  const allowedKycTypes=new Set([...standardKycTypes,...extendedKycTypes]);
   if(hasKycImage){
     if(!allowedKycTypes.has(kycKind))return {error:"Select a valid KYC document type."};
     if(!bucket)return {error:"Private KYC document storage is not configured."};
     if(kycFile.type!=="image/webp"||kycFile.size>102400)return {error:"KYC document must be a compressed WebP no larger than 100 KB."};
-    try{await db.prepare("SELECT id FROM customer_kyc_documents LIMIT 0").all();}
+    try{await db.prepare(`SELECT id FROM ${kycTable} LIMIT 0`).all();}
     catch{return {error:"KYC storage is not installed; existing customer information is unchanged."};}
     const rawKycNumber=kycKind.startsWith("nid_")?nidNumber:String(form.get("kyc_document_number")||"").trim();
     if(rawKycNumber.length>40)return {error:"Document number must be 40 characters or fewer."};
@@ -285,8 +296,11 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
       db.prepare("INSERT OR IGNORE INTO customer_document_history(customer_id,document_kind,object_key,replaced_by_staff_id) VALUES(?,?,?,?)")
        .bind(id,item.kind,String(current[item.column]),editorSession?.staffId??null)),
     ...(hasKycImage&&newKycObjectKey?[ 
-      db.prepare("INSERT INTO customer_kyc_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(?,?,?,'image/webp',?,?,?)")
-        .bind(id,kycKind,newKycObjectKey,kycFile.size,kycNumberCiphertext,editorSession.staffId),
+      usesExtendedKycTable
+        ? db.prepare("INSERT INTO customer_kyc_extended_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(?,?,?,'image/webp',?,?,?)")
+            .bind(id,kycKind,newKycObjectKey,kycFile.size,kycNumberCiphertext,editorSession.staffId)
+        : db.prepare("INSERT INTO customer_kyc_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(?,?,?,'image/webp',?,?,?)")
+            .bind(id,kycKind,newKycObjectKey,kycFile.size,kycNumberCiphertext,editorSession.staffId),
       db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
         .bind(editorSession.staffId,"customer.kyc.document.added","customers","customer",String(id),JSON.stringify({document_type:kycKind,size_bytes:kycFile.size,document_number_encrypted:Boolean(kycNumberCiphertext),object_retained:true}))
     ]:[])
@@ -416,9 +430,9 @@ export default function EditCustomerPage() {
         <CustomerKycOcr onBusyChange={setKycBusy} allowUpdatingExisting/>
         {canViewKyc?<div style={{display:"grid",gap:8,border:"1px solid #dbe3eb",borderRadius:9,padding:12}}>
           <strong>Saved KYC Scan History · আগের স্ক্যান</strong>
-          {kycDocuments.length===0?<small>No saved KYC scans. New scans are appended; earlier scans are retained.</small>:kycDocuments.map(doc=><div key={doc.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",borderTop:"1px solid #e2e8f0",paddingTop:8}}>
+          {kycDocuments.length===0?<small>No saved KYC scans. New scans are appended; earlier scans are retained.</small>:kycDocuments.map(doc=><div key={`${doc.source}-${doc.id}`} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",borderTop:"1px solid #e2e8f0",paddingTop:8}}>
             <span>{doc.document_type.replaceAll("_"," ")} · {doc.created_at} · {Math.max(1,Math.round(doc.size_bytes/1024))} KB</span>
-            <a href={`/api/customer-kyc-documents/${doc.id}`} target="_blank" rel="noopener noreferrer" style={{color:"#941b81",fontSize:12}}>View protected scan</a>
+            <a href={doc.source==="extended"?`/api/customer-kyc-extra-documents/${doc.id}`:`/api/customer-kyc-documents/${doc.id}`} target="_blank" rel="noopener noreferrer" style={{color:"#941b81",fontSize:12}}>View protected scan</a>
           </div>)}
         </div>:<small>Saved scan history is protected by customers.nid.view permission.</small>}
       </Section>

@@ -1,4 +1,4 @@
-export type KycDocType="nid_smart"|"nid_old"|"birth_certificate"|"passport"|"driving_license";
+export type KycDocType="nid_smart"|"nid_old"|"birth_certificate"|"passport"|"driving_license"|"student_id"|"trade_license"|"tin_certificate";
 export type KycFields={name?:string;nid_number?:string;kyc_document_number?:string;date_of_birth?:string;father_name?:string;mother_name?:string;present_address?:string;permanent_address?:string};
 const digits:Record<string,string>={"০":"0","১":"1","২":"2","৩":"3","৪":"4","৫":"5","৬":"6","৭":"7","৮":"8","৯":"9"};
 export const latinDigits=(s:string)=>s.replace(/[০-৯]/g,c=>digits[c]||c);
@@ -26,13 +26,20 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
   /^(?:permanent address|স্থায়ী ঠিকানা|স্থায়ী ঠিকানা)\s*[:：ঃ-]\s*(.+)$/i,
   /^(?:address|ঠিকানা)\s*[:：ঃ-]\s*(.+)$/i
  ],500);
- const num=matchLine(type==="passport"?
+ const numPatterns=type==="passport"?
   [/^(?:passport(?: no\.?| number)?|পাসপোর্ট নম্বর|document no\.?)\s*[:：-]\s*([a-z0-9 -]{5,35})$/i]:
   type==="birth_certificate"?
   [/^(?:birth registration (?:no\.?|number)|registration (?:no\.?|number)|জন্ম নিবন্ধন নম্বর|নিবন্ধন নম্বর)\s*[:：-]\s*([0-9 -]{10,30})$/i]:
   type==="driving_license"?
   [/^(?:driving licen[cs]e (?:no\.?|number)|license no\.?|লাইসেন্স নম্বর)\s*[:：-]\s*([a-z0-9/-]{6,35})$/i]:
-  [/^(?:nid(?: no\.?| number)?|national id(?: no\.?| number)?|পরিচয়পত্র নম্বর|জাতীয় পরিচয়পত্র নম্বর|আইডি নম্বর)\s*[:：-]\s*([0-9 -]{8,30})$/i],45).replace(/[\s-]/g,"");
+  type==="student_id"?
+  [/^(?:student id(?: no\.?| number)?|student (?:number|no\.?)|student registration (?:no\.?|number)|id card no\.?|শিক্ষার্থী আইডি|ছাত্র আইডি|শিক্ষার্থী পরিচয়পত্র নম্বর|শিক্ষার্থী রেজিস্ট্রেশন নম্বর)\s*[:：-]\s*([a-z0-9/-]{5,35})$/i]:
+  type==="trade_license"?
+  [/^(?:trade licen[cs]e(?: no\.?| number)?|licen[cs]e no\.?)\s*[:：-]\s*([a-z0-9/-]{5,35})$/i,/^ট্রেড লাইসেন্স(?: নং| নম্বর)?\s*[:：-]\s*([a-z0-9/-]{5,35})$/i]:
+  type==="tin_certificate"?
+  [/^(?:e-?tin(?: no\.?| number)?|tin(?: no\.?| number)?|taxpayer identification (?:no\.?|number)|ই[- ]?টিআইএন(?: নম্বর)?|ই[- ]?টিন(?: নম্বর)?|টিআইএন(?: নম্বর)?|টিন(?: নম্বর)?)\s*[:：-]\s*([0-9 -]{10,18})$/i]:
+  [/^(?:nid(?: no\.?| number)?|national id(?: no\.?| number)?|পরিচয়পত্র নম্বর|জাতীয় পরিচয়পত্র নম্বর|আইডি নম্বর)\s*[:：-]\s*([0-9 -]{8,30})$/i];
+ const num=matchLine(numPatterns,45).replace(/[\s-]/g,"");
  const dateRaw=matchLine([/^(?:date of birth|dob|জন্ম তারিখ|জন্মতারিখ|জন্ম তারিখ)\s*[:：-]\s*(.+)$/i],55);
  const numericDate=latinDigits(dateRaw).replace(/[,.]/g,"/").trim();
  let dob="";

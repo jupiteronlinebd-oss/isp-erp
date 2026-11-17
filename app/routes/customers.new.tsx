@@ -25,15 +25,18 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const bucket = env.CUSTOMER_DOCUMENTS;
   const uploaded: string[] = [];
   const docTypes = new Set(["nid_smart","nid_old","birth_certificate","passport","driving_license"]);
+  const extendedDocTypes = new Set(["student_id","trade_license","tin_certificate"]);
   const kycFile=form.get("kyc_document_image");
   const kycKind=String(form.get("kyc_document_type")||"");
   const hasKycImage=kycFile instanceof File&&kycFile.size>0;
-  // Check the additive table BEFORE creating a new customer to avoid half-created KYC.
+  const usesExtendedKycTable=extendedDocTypes.has(kycKind);
+  const kycTable=usesExtendedKycTable?"customer_kyc_extended_documents":"customer_kyc_documents";
+  // Verify the right additive table before creating a customer or uploading files.
   if(hasKycImage){
-    if(!docTypes.has(kycKind))return {error:"Please select a valid KYC document type."};
+    if(!docTypes.has(kycKind)&&!usesExtendedKycTable)return {error:"Please select a valid KYC document type."};
     if(!bucket)return {error:"Private KYC document storage is unavailable."};
     if(kycFile.size>102400||kycFile.type!=="image/webp")return {error:"KYC document must be a WebP image no larger than 100 KB."};
-    try{await env.DB.prepare("SELECT id FROM customer_kyc_documents LIMIT 1").all();}
+    try{await env.DB.prepare(`SELECT id FROM ${kycTable} LIMIT 0`).all();}
     catch{return {error:"KYC storage migration is not installed yet; existing client data remains unchanged."};}
   }
   try {
@@ -68,8 +71,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
     const customerId = Number(created.meta?.last_row_id || 0);
     if(customerId>0&&kycObjectKey&&hasKycImage&&kycFile instanceof File){
       // Append-only KYC image record; no previous document or object is changed.
-      await env.DB.prepare("INSERT INTO customer_kyc_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(?,?,?,?,?,?,?)")
-       .bind(customerId,kycKind,kycObjectKey,"image/webp",kycFile.size,kycNumberCiphertext,session.staffId).run();
+      if(usesExtendedKycTable){
+        await env.DB.prepare("INSERT INTO customer_kyc_extended_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(?,?,?,?,?,?,?)")
+         .bind(customerId,kycKind,kycObjectKey,"image/webp",kycFile.size,kycNumberCiphertext,session.staffId).run();
+      }else{
+        await env.DB.prepare("INSERT INTO customer_kyc_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(?,?,?,?,?,?,?)")
+         .bind(customerId,kycKind,kycObjectKey,"image/webp",kycFile.size,kycNumberCiphertext,session.staffId).run();
+      }
     }
     if (customerId > 0) {
       await env.DB.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?, 'customer_created', ?)")
