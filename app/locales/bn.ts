@@ -3546,4 +3546,6 @@ export const bn = {
   "JupiterBD ERP / POP": "JupiterBD ERP / POP",
   "Only the payment reference will be registered. The invoice will not be marked paid and the customer balance will not change until the gateway verifies it.": "শুধু payment reference নথিভুক্ত হবে। Gateway যাচাই না করা পর্যন্ত invoice paid হবে না এবং গ্রাহকের balance বদলাবে না।",
   "This registers a settlement statement. It does not transfer money to a bank or payment gateway.": "এটি settlement statement নথিভুক্ত করে। কোনো ব্যাংক বা payment gateway-তে টাকা পাঠায় না।",
+  "Active Routers (": "সক্রিয় Router (",
+  "Archived Routers (": "আর্কাইভ করা Router (",
 } as const;
