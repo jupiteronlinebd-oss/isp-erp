@@ -433,7 +433,7 @@ export default function EditCustomerPage() {
         <div style={field}><Input label={c.nid_photo_key ? "Replace NID Photo (JPG/PNG/WebP, max 5 MB)" : "NID Photo (JPG/PNG/WebP, max 5 MB)"} name="nid_photo" type="file"/>{c.nid_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/nid`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>View current NID document</a>:<small>Saved NID document · NID view permission required</small>)}</div>
         <div style={field}><Input label={c.registration_form_photo_key ? "Replace Registration Form Picture (JPG/PNG/WebP, max 5 MB)" : "Registration Form Picture (JPG/PNG/WebP, max 5 MB)"} name="registration_form_photo" type="file"/>{c.registration_form_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/registration`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>View current registration form</a>:<small>Saved registration form · NID view permission required</small>)}</div>
       </Section>
-      <Section title="Existing Customer e-KYC / OCR · পুরোনো ক্লায়েন্টের e-KYC">
+      <Section id="customer-kyc" title="Existing Customer e-KYC / OCR · পুরোনো ক্লায়েন্টের e-KYC">
         <CustomerKycOcr onBusyChange={setKycBusy} allowUpdatingExisting/>
         {canViewKyc?<div style={{display:"grid",gap:8,border:"1px solid #dbe3eb",borderRadius:9,padding:12}}>
           <strong>Saved KYC Scan History · আগের স্ক্যান</strong>
