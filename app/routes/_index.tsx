@@ -425,7 +425,7 @@ export default function DashboardPage() {
     </section>
     {showNetwork&&<section className="jbd-panel" style={{marginBottom:12}}>
       <div style={{borderTop:"1px solid #e6edf5",marginTop:14,paddingTop:12}}>
-        <div className="jbd-panel-head"><h2>{tr("📡 Live Ping Monitor")}<//h2><span className="jbd-pill">{tr("Router-originated · 30s refresh")}<//span></div>
+        <div className="jbd-panel-head"><h2>{tr("📡 Live Ping Monitor")}</h2><span className="jbd-pill">{tr("Router-originated · 30s refresh")}</span></div>
         {telemetryError&&<p role="alert" style={{color:"#b91c1c",fontSize:12}}>Telemetry status unavailable: {telemetryError}. Last displayed samples may be old.</p>}
         {telemetryIsAvailable&&stalePingCount>0&&<p role="status" style={{color:"#854d0e",fontSize:12,margin:"0 0 8px"}}>{stalePingCount} of 6 targets have no fresh ping in the past 3 minutes. Previous latency and packet loss are historical, not live readings. Check MikroTik script and scheduler; do not rotate the token to refresh this display.</p>}
         <div className="jbd-network-grid">
@@ -446,15 +446,15 @@ export default function DashboardPage() {
             </div>}
           </div>)}
         </div>
-        {!pingSamples.length&&<div className="jbd-empty" style={{marginTop:8}}>{tr("No ping data has arrived yet. Live latency and packet loss will appear after the latest MikroTik telemetry script runs. Heartbeat alone does not send ping data.")}<//div>}
+        {!pingSamples.length&&<div className="jbd-empty" style={{marginTop:8}}>{tr("No ping data has arrived yet. Live latency and packet loss will appear after the latest MikroTik telemetry script runs. Heartbeat alone does not send ping data.")}</div>}
       </div>
     </section>}
     <div className="jbd-row">
       {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>♧ {tr("Network Summary")}</h2><Link className="jbd-pill" to="/network">{tr("View details")} →</Link></div>
         <div className="jbd-network-grid" style={{gridTemplateColumns:"repeat(3,minmax(0,1fr))"}}>
-          <Link to="/modules/mikrotik" className="jbd-network-item"><div className="jbd-network-title">{tr("MikroTik Routers")}<//div><div className="jbd-network-count">{dashboardRouterCount}</div><div className="jbd-network-meta">● HTTPS Live: {hasTelemetryRouters?dashboardRouterOnline:"—"}</div><div className="jbd-network-meta stale">● HTTPS Stale: {dashboardRouterStale===null?"—":dashboardRouterStale}</div><div className="jbd-network-meta" style={{marginTop:6,color:"#64748b"}}>{tr("PPPoE Agent status is separate · View details →")}<//div></Link>
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">OLT</div><div className="jbd-network-count">{Number(network.olts||0)}</div><div className="jbd-network-meta">● {Number(network.onlineOlts||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineOlts||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>{tr("OLT list & details →")}<//div></Link>
-          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">{tr("Switch")}<//div><div className="jbd-network-count">{Number(network.switches||0)}</div><div className="jbd-network-meta">● {Number(network.onlineSwitches||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineSwitches||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>{tr("Switch list & details →")}<//div></Link>
+          <Link to="/modules/mikrotik" className="jbd-network-item"><div className="jbd-network-title">{tr("MikroTik Routers")}</div><div className="jbd-network-count">{dashboardRouterCount}</div><div className="jbd-network-meta">● HTTPS Live: {hasTelemetryRouters?dashboardRouterOnline:"—"}</div><div className="jbd-network-meta stale">● HTTPS Stale: {dashboardRouterStale===null?"—":dashboardRouterStale}</div><div className="jbd-network-meta" style={{marginTop:6,color:"#64748b"}}>{tr("PPPoE Agent status is separate · View details →")}</div></Link>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">OLT</div><div className="jbd-network-count">{Number(network.olts||0)}</div><div className="jbd-network-meta">● {Number(network.onlineOlts||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineOlts||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>{tr("OLT list & details →")}</div></Link>
+          <Link to="/network" className="jbd-network-item"><div className="jbd-network-title">{tr("Switch")}</div><div className="jbd-network-count">{Number(network.switches||0)}</div><div className="jbd-network-meta">● {Number(network.onlineSwitches||0)} {tr("Online")}</div><div className="jbd-network-meta offline">● {Number(network.offlineSwitches||0)} {tr("Offline")}</div><div className="jbd-network-meta" style={{marginTop:6}}>{tr("Switch list & details →")}</div></Link>
         </div>
         {!Number(network.total||0)&&<div className="jbd-empty">{hasTelemetryRouters?"HTTPS Router is registered, but no matching Network Inventory record exists. Link the existing router in Network settings to avoid duplicate records.":tr("No network inventory records yet. Add OLTs and network devices from Network configuration.")}</div>}
       </section>}
