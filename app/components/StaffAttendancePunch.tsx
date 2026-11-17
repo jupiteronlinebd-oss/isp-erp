@@ -97,7 +97,7 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
    body.set("selfie_captured_at",String(capturedAt));body.set("selfie",new File([blob],"attendance-selfie.jpg",{type:"image/jpeg"}));
    const r=await fetch("/api/hrm/attendance",{method:"POST",credentials:"same-origin",body});
    const data=await r.json();
-   if(!r.ok||!data.success)throw Error(data.error||t("Attendance was not recorded"));
+   if(!r.ok||!data.success){const message=String(data.error||"");if(message.startsWith("আজকের Mobile GPS "))throw Error("Today’s Mobile GPS punch is already recorded. The device punch remains in separate history.");throw Error(message||"Attendance was not recorded");}
    setNotice(t(data.message||"Attendance recorded")+" · "+(data.location||t("Approved Site"))+" · "+(data.requires_review?t("HR review pending"):t("Saved")));
    await reload();onRecorded?.();
   }catch(e){setError(e instanceof Error?e.message:t("Camera/GPS verification failed. Allow access and retry."));}
