@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {Form,Link,useActionData,useLoaderData} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
@@ -65,6 +66,7 @@ export async function action({context,request}:ActionFunctionArgs){
 }
 const cell:React.CSSProperties={textAlign:"left",padding:"10px 12px",borderBottom:"1px solid #e2e8f0",fontSize:12};
 export default function PaymentSettlements(){
+  const { t } = useUiLanguage();
  const data=useLoaderData<typeof loader>() as {success:boolean;error?:string;tab:Tab;rows:SettlementRow[];canSettle:boolean;note:string};
  const action=useActionData<typeof action>() as {success?:boolean;error?:string;message?:string}|undefined;
  if(!data.success)return <p role="alert">{data.error}</p>;
@@ -75,10 +77,10 @@ export default function PaymentSettlements(){
  ];
  return <main style={{maxWidth:1250,margin:"0 auto",color:"#1e293b"}}>
   <header style={{marginBottom:14}}>
-   <p style={{fontSize:12,color:"#64748b"}}>Billing / Payment Settlements</p>
-   <h1 style={{fontSize:25,margin:"5px 0"}}>Payment Settlements</h1>
+   <p style={{fontSize:12,color:"#64748b"}}>{t("Billing / Payment Settlements")}</p>
+   <h1 style={{fontSize:25,margin:"5px 0"}}>{t("Payment Settlements")}</h1>
    <p style={{fontSize:12,color:"#64748b"}}>{data.note}</p>
-   <Link to="/settings/payments" style={{color:"#155e75",fontWeight:700}}>Gateway Settlement Settings</Link>
+   <Link to="/settings/payments" style={{color:"#155e75",fontWeight:700}}>{t("Gateway Settlement Settings")}</Link>
   </header>
   <nav style={{display:"flex",gap:9,margin:"14px 0",flexWrap:"wrap"}}>
     {tabsUi.map(t=><Link key={t.key} to={"/billing/payment-settlements?tab="+t.key}
@@ -106,16 +108,16 @@ export default function PaymentSettlements(){
        <td style={cell}>{data.tab==="pending"&&data.canSettle?<div style={{display:"grid",gap:5,minWidth:155}}>
          <Form method="post"><input type="hidden" name="payment_id" value={p.id}/><input type="hidden" name="operation" value="approve"/>
           <button type="submit" style={{padding:8,border:0,borderRadius:7,background:"#047857",color:"#fff",fontSize:12,fontWeight:700}}>
-           Approve Settlement (review ON)
+           {t("Approve Settlement (review ON)")}
           </button>
          </Form>
          <Form method="post"><input type="hidden" name="payment_id" value={p.id}/><input type="hidden" name="operation" value="reject"/>
-          <input name="reason" maxLength={500} placeholder="Reject reason" aria-label="Reject reason" style={{width:"100%",padding:6,border:"1px solid #cbd5e1",borderRadius:7}}/>
-          <button type="submit" style={{marginTop:4,padding:"7px 12px",border:"1px solid #efb9b9",borderRadius:7,background:"#fff1f2",color:"#9f1239",fontWeight:700}}>Reject</button>
+          <input name="reason" maxLength={500} placeholder={t("Reject reason")} aria-label={t("Reject reason")} style={{width:"100%",padding:6,border:"1px solid #cbd5e1",borderRadius:7}}/>
+          <button type="submit" style={{marginTop:4,padding:"7px 12px",border:"1px solid #efb9b9",borderRadius:7,background:"#fff1f2",color:"#9f1239",fontWeight:700}}>{t("Reject")}</button>
          </Form>
         </div>:"—"}</td>
       </tr>)}
-      {!data.rows.length&&<tr><td colSpan={9} style={{padding:20,color:"#64748b",textAlign:"center"}}>No settlements for this tab and branch scope.</td></tr>}
+      {!data.rows.length&&<tr><td colSpan={9} style={{padding:20,color:"#64748b",textAlign:"center"}}>{t("No settlements for this tab and branch scope.")}</td></tr>}
      </tbody>
     </table>
    </div>
