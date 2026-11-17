@@ -6,8 +6,12 @@ ROOT=Path(__file__).resolve().parents[1]
 def read(p): return (ROOT / p).read_text(encoding="utf-8")
 migration=read("migrations/0122_customer_kyc_documents.sql")
 history=read("migrations/0123_customer_document_history.sql")
+kyc_edit_migration=read("migrations/0138_customer_kyc_edit_support.sql")
 assert "DROP " not in (migration+history).upper()
-assert "DELETE FROM" not in (migration+history).upper()
+assert "DELETE FROM" not in (migration+history+kyc_edit_migration).upper()
+assert "DROP " not in kyc_edit_migration.upper()
+assert "CREATE TABLE IF NOT EXISTS customer_kyc_documents" in kyc_edit_migration
+assert "CREATE TABLE IF NOT EXISTS customer_document_history" in kyc_edit_migration
 db=sqlite3.connect(":memory:")
 db.executescript("""PRAGMA foreign_keys=ON;
 CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT NOT NULL);
@@ -17,8 +21,10 @@ INSERT INTO staff(id,name) VALUES(1,'Original staff');""")
 before=db.execute("SELECT * FROM customers").fetchall()
 db.executescript(migration)
 db.executescript(history)
+db.executescript(kyc_edit_migration)
 db.executescript(migration)
 db.executescript(history)
+db.executescript(kyc_edit_migration)
 db.execute("INSERT INTO customer_kyc_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(1,'nid_smart','customers/kyc/example.webp','image/webp',99221,'v1.redacted',1)")
 db.execute("INSERT INTO customer_document_history(customer_id,document_kind,object_key,replaced_by_staff_id) VALUES(1,'nid','customers/old-photo',1)")
 assert db.execute("SELECT * FROM customers").fetchall()==before
@@ -30,6 +36,17 @@ assert "runAutoCleanup(" not in worker
 assert "runFiveYearRetentionCleanup(" not in worker
 edit=read("app/routes/customers.$customerId.edit.tsx")
 assert "customer_document_history" in edit
+assert "CustomerKycOcr" in edit
+assert "if (!isSameOrigin(request))" in edit
+assert "INSERT INTO customer_kyc_documents" in edit
+assert "newKycObjectKey" in edit
+assert "bucket.delete(String(key))" not in edit
+viewer=read("app/routes/api.customer-kyc-document.$documentId.ts")
+assert "customers.nid.view" in viewer and "customer.kyc.document.view" in viewer
+assert "Cache-Control" in viewer and "private, no-store" in viewer
+assert ".delete(" not in viewer
+workflow=read(".github/workflows/deploy.yml")
+assert "[customer-kyc-only]" in workflow and "0138_customer_kyc_edit_support.sql" in workflow
 assert "bucket.delete(String(key))" not in edit
 new=read("app/routes/customers.new.tsx")
 assert "CustomerKycOcr" in new
