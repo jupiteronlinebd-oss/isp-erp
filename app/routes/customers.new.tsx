@@ -35,6 +35,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if (onboardingType !== "home" && onboardingType !== "corporate_sme") return { error: "Choose Home User or Corporate / SME." };
     if (String(form.get("onboarding_consent") || "") !== "1") return { error: "Customer consent is required for paperless e-KYC." };
     const signatureData = String(form.get("onboarding_signature") || "");
+    if (signatureData.length > 140000) return { error: "Signature image must be no larger than 100 KB." };
     const encodedSignature = signatureData.match(/^data:image\/webp;base64,([A-Za-z0-9+/=]+)$/);
     if (!encodedSignature) return { error: "Capture the customer's signature before saving paperless e-KYC." };
     try {
@@ -123,7 +124,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     return redirect("/customers");
   } catch (error) {
     if (bucket && !customerCreated) await Promise.all(uploaded.map(key => bucket.delete(key).catch(() => undefined)));
-    return { error: error instanceof Error ? error.message : "Customer could not be created" };
+    return { error: customerCreated ? "The customer was created, but a follow-up record failed. Do not submit again; open the saved customer from Client List and contact an administrator." : (error instanceof Error ? error.message : "Customer could not be created") };
   }
 }
 
