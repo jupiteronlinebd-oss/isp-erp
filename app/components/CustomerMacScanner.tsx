@@ -48,12 +48,13 @@ export default function CustomerMacScanner({ targetName = "device_serial" }: { t
       streamRef.current = stream;
       setOpen(true);
       setStatus("Point the back camera at the device label.");
-      requestAnimationFrame(async function scan() {
-        if (!activeRef.current && videoRef.current) {
-          activeRef.current = true;
-          videoRef.current.srcObject = stream;
-          try { await videoRef.current.play(); } catch { setStatus("Camera could not start. Check browser camera permission."); }
-        }
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      if (streamRef.current !== stream || !videoRef.current) return;
+      videoRef.current.srcObject = stream;
+      try { await videoRef.current.play(); }
+      catch { setStatus("Camera could not start. Check browser camera permission."); stop(); return; }
+      activeRef.current = true;
+      const scan = async () => {
         if (!activeRef.current) return;
         const video = videoRef.current;
         if (video && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
@@ -75,8 +76,9 @@ export default function CustomerMacScanner({ targetName = "device_serial" }: { t
             }
           } catch { /* Continue scanning if a frame is temporarily unreadable. */ }
         }
-        if (activeRef.current) requestAnimationFrame(scan);
-      });
+        if (activeRef.current) requestAnimationFrame(() => { void scan(); });
+      };
+      requestAnimationFrame(() => { void scan(); });
     } catch {
       setStatus("Camera permission was denied or the camera is unavailable. Enter the MAC address manually.");
       stop();
