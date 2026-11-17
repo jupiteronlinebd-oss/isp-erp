@@ -112,6 +112,9 @@ jobs:
       - name: Verify isolated Local Oracle R2 BTRC log failover kit safety
         run: node scripts/test-btrc-ha-kit.mjs
 
+      - name: Verify BTRC accounting log source and stale-data diagnostics
+        run: node scripts/test-btrc-accounting-source-status.mjs
+
       - name: Build application
         run: npm run build
 
