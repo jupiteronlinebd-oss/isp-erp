@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
@@ -93,6 +94,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
 }
 
 export default function DailyBillingOperations(){
+  const { t } = useUiLanguage();
   const data=useLoaderData<typeof loader>();
   const cards=[
     {key:"active",label:"Active PPPoE subscribers",value:data.active_pppoe,bg:"#e6f1ff",fg:"#164e91"},
@@ -108,11 +110,11 @@ export default function DailyBillingOperations(){
   };
   return <main style={{margin:"0 auto",maxWidth:1100,padding:"20px 16px",color:"#163252"}}>
     <Link to="/billing" style={{color:"#1167a0",fontSize:13}}>← Billing</Link>
-    <h1 style={{fontSize:25,margin:"12px 0 4px"}}>Daily Billing & Expiry Preview</h1>
+    <h1 style={{fontSize:25,margin:"12px 0 4px"}}>{t("Daily Billing & Expiry Preview")}</h1>
     <p style={{fontSize:13,color:"#52657e",margin:"0 0 18px"}}>
       Asia/Dhaka: {data.date_dhaka} · Scheduled daily preflight at 12:05 AM (UTC 18:05)
     </p>
-    <section aria-label="Daily billing candidates" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:12}}>
+    <section aria-label={t("Daily billing candidates")} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:12}}>
       {cards.map(card=><Link key={card.key} to={"?category="+card.key}
         aria-label={"View "+card.label+" client list"}
         aria-current={data.category===card.key?"page":undefined}
@@ -126,23 +128,23 @@ export default function DailyBillingOperations(){
       </Link>)}
     </section>
 
-    {data.category&&<section id="daily-billing-client-drilldown" aria-label="Filtered billing clients"
+    {data.category&&<section id="daily-billing-client-drilldown" aria-label={t("Filtered billing clients")}
       style={{marginTop:18,background:"#fff",border:"1px solid #dbe5f0",borderRadius:12,padding:16}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:10}}>
         <div><h2 style={{fontSize:19,margin:0}}>{cards.find(c=>c.key===data.category)?.label}</h2>
           <p style={{margin:"4px 0",fontSize:12,color:"#63748a"}}>Read-only client details · {data.total} matching clients</p></div>
-        <Link to="/billing/daily-operations" style={{color:"#164e91",fontSize:13}}>Clear selection</Link>
+        <Link to="/billing/daily-operations" style={{color:"#164e91",fontSize:13}}>{t("Clear selection")}</Link>
       </div>
       {!data.canViewClients?<p role="alert" style={{color:"#a62d35",fontSize:13}}>
-        Customer view permission is required to open client-level billing details.
+        {t("Customer view permission is required to open client-level billing details.")}
       </p>:<>
         <Form method="get" action="/billing/daily-operations"
           style={{display:"flex",flexWrap:"wrap",gap:9,margin:"12px 0"}}>
           <input type="hidden" name="category" value={data.category}/>
-          <input aria-label="Search selected clients" name="q" defaultValue={data.q} maxLength={100}
-            placeholder="Search name, Customer Code, PPPoE or phone"
+          <input aria-label={t("Search selected clients")} name="q" defaultValue={data.q} maxLength={100}
+            placeholder={t("Search name, Customer Code, PPPoE or phone")}
             style={{flex:"1 1 200px",minWidth:0,padding:"10px 12px",borderRadius:8,border:"1px solid #cbd5e1"}}/>
-          <button type="submit" style={{padding:"9px 16px",borderRadius:8,border:0,color:"#fff",background:"#164e91",cursor:"pointer"}}>Search</button>
+          <button type="submit" style={{padding:"9px 16px",borderRadius:8,border:0,color:"#fff",background:"#164e91",cursor:"pointer"}}>{t("Search")}</button>
         </Form>
         <div style={{overflowX:"auto"}}>
           <table style={{width:"100%",minWidth:630,borderCollapse:"collapse",fontSize:13}}>
@@ -158,31 +160,31 @@ export default function DailyBillingOperations(){
               <td style={{padding:"10px",borderBottom:"1px solid #e9eef4"}}>{c.expire_date?String(c.expire_date).slice(0,10):"—"}</td>
               <td style={{padding:"10px",borderBottom:"1px solid #e9eef4"}}>{Number(c.is_vip)===1?"Yes":"No"}</td>
               <td style={{padding:"10px",borderBottom:"1px solid #e9eef4"}}>
-                <Link to={"/customers/"+c.id} style={{color:"#1167a0",fontWeight:700}}>View client</Link>
+                <Link to={"/customers/"+c.id} style={{color:"#1167a0",fontWeight:700}}>{t("View client")}</Link>
               </td>
             </tr>)}</tbody>
           </table>
-          {data.clients.length===0&&<p role="status" style={{padding:12,color:"#64748b"}}>No matching clients.</p>}
+          {data.clients.length===0&&<p role="status" style={{padding:12,color:"#64748b"}}>{t("No matching clients.")}</p>}
         </div>
-        <nav aria-label="Filtered client pages" style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,marginTop:12,fontSize:13}}>
+        <nav aria-label={t("Filtered client pages")} style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,marginTop:12,fontSize:13}}>
           <span>Page {data.page} of {data.totalPages} · {data.total} results</span>
           <span style={{display:"flex",gap:12}}>
-            {data.page>1&&<Link to={pageLink(data.page-1)} style={{color:"#164e91"}}>Previous</Link>}
-            {data.page<data.totalPages&&<Link to={pageLink(data.page+1)} style={{color:"#164e91"}}>Next</Link>}
+            {data.page>1&&<Link to={pageLink(data.page-1)} style={{color:"#164e91"}}>{t("Previous")}</Link>}
+            {data.page<data.totalPages&&<Link to={pageLink(data.page+1)} style={{color:"#164e91"}}>{t("Next")}</Link>}
           </span>
         </nav>
       </>}
     </section>}
 
     <section style={{marginTop:16,background:"#fff",border:"1px solid #dbe5f0",borderRadius:12,padding:16}}>
-      <h2 style={{fontSize:17,margin:"0 0 8px"}}>Safety controls</h2>
+      <h2 style={{fontSize:17,margin:"0 0 8px"}}>{t("Safety controls")}</h2>
       <p style={{fontSize:13,margin:0,color:"#40516b"}}>
         Read-only preview. Expiring subscribers for the 3-day warning are calculated for {data.expiry_warning_date}.
         No customer is disabled, no SMS is sent, no invoice is generated and no BTRC, session,
         payment or audit history is deleted by this preflight.
       </p>
       <p style={{fontSize:13,margin:"10px 0 0",color:"#40516b"}}>
-        Existing five-minute invoice schedule, grace periods, VIP protections, payments and Router Agent commands are unchanged.
+        {t("Existing five-minute invoice schedule, grace periods, VIP protections, payments and Router Agent commands are unchanged.")}
       </p>
     </section>
   </main>;
