@@ -2967,4 +2967,6 @@ export const bn = {
   "GPS Check-out saved.": "GPS Check-out সংরক্ষিত হয়েছে।",
   "Lunch Out saved.": "Lunch Out সংরক্ষিত হয়েছে।",
   "Lunch In saved. Break time recorded.": "Lunch In সংরক্ষিত হয়েছে। বিরতির সময় রেকর্ড করা হয়েছে।",
+  "Today’s Mobile GPS punch is already recorded. The device punch remains in separate history.": "আজকের Mobile GPS Punch আগেই রেকর্ড হয়েছে। ডিভাইসের Punch আলাদা ইতিহাসে থাকবে।",
+  "My attendance unavailable": "আমার উপস্থিতির তথ্য পাওয়া যায়নি",
 } as const;
