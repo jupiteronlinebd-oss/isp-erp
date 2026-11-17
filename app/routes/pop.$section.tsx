@@ -64,6 +64,16 @@ export async function action({context,params,request}:ActionFunctionArgs){
  const f=await request.formData();const intent=String(f.get("intent")||"create");
  const num=(k:string)=>Number(f.get(k)||0);const str=(k:string,max=500)=>String(f.get(k)||"").trim().slice(0,max);
  const popId=num("pop_id");
+ const unrestricted=actor.role==="admin"||actor.role==="super_admin";
+ // A manager may only change POPs explicitly assigned to their branch/POP scope.
+ const canWritePop=async(id:number)=>{
+  if(!Number.isSafeInteger(id)||id<=0)return false;
+  if(unrestricted)return Boolean(await db.prepare("SELECT id FROM pops WHERE id=?").bind(id).first());
+  return Boolean(await db.prepare("SELECT p.id FROM pops p JOIN staff_branch_scopes sc ON sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id) WHERE p.id=? AND sc.staff_id=? LIMIT 1").bind(id,actor.staffId).first());
+ };
+ if(section==="add"&&!unrestricted)return Response.json({error:"Only administrators can create unassigned POPs."},{status:403});
+ if(section==="list"&&intent!=="status")return Response.json({error:"Use Add Branch to create a POP."},{status:400});
+ if((section==="tariff-config"||section==="notice")&&!await canWritePop(popId))return Response.json({error:"POP outside your assigned branch scope."},{status:403});
  // Reject writes to missing or unassigned POPs before touching financial registers.
  if(FINANCIAL_SECTIONS.has(section)){
   if(!Number.isSafeInteger(popId)||popId<=0)return Response.json({error:"Select a valid POP."},{status:400});
@@ -77,7 +87,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
  }
  if(section==="add"||section==="list"){
   const name=str("name",120),code=str("pop_code",40).toUpperCase(),status=str("status",20),zone=num("zone_id")||null,sub=num("sub_zone_id")||null,box=num("box_id")||null;
-  if(intent==="status"){const id=num("id");if(!id||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Invalid POP status"},{status:400});const result=await db.prepare("UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id).run();if(!result.meta?.changes)return Response.json({error:"POP not found"},{status:404});await audit("pop.status","pop",String(id),{status});return Response.redirect(new URL("/pop/list",request.url),303);}
+  if(intent==="status"){const id=num("id");if(!await canWritePop(id))return Response.json({error:"POP outside your assigned branch scope."},{status:403});if(!id||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Invalid POP status"},{status:400});const result=await db.prepare("UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id).run();if(!result.meta?.changes)return Response.json({error:"POP not found"},{status:404});await audit("pop.status","pop",String(id),{status});return Response.redirect(new URL("/pop/list",request.url),303);}
   if(!name||!code||!/^[-A-Z0-9_]{2,40}$/.test(code))return Response.json({error:"Enter a POP name and valid unique code."},{status:400});
   if(box){const r=await db.prepare("SELECT b.id FROM config_options b JOIN config_options s ON s.id=b.parent_id WHERE b.id=? AND b.category='box' AND s.id=? AND s.category='sub-zone' AND s.parent_id=?").bind(box,sub,zone).first();if(!r)return Response.json({error:"Selected Zone, Sub Zone and Box hierarchy does not match."},{status:400});}
   else if(sub){const r=await db.prepare("SELECT id FROM config_options WHERE id=? AND category='sub-zone' AND parent_id=?").bind(sub,zone).first();if(!r)return Response.json({error:"Selected Sub Zone does not belong to this Zone."},{status:400});}
