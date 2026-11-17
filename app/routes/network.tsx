@@ -463,7 +463,7 @@ const [data, setData] = useState<Payload | null>(null);
         <span style={{fontSize:11,color:interfaceLoading?"#b7791f":interfaceData?.polled_at||latestAggregateTraffic?"#15966b":"#8792a6",fontWeight:700}}>{interfaceLoading?t("POLLING…"):interfaceData?.polled_at?t("LIVE API"):latestAggregateTraffic?t("HTTPS TELEMETRY"):t("NOT CONNECTED")}</span>
       </div>
       <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",marginTop:10}}>
-        <label style={{fontSize:12,fontWeight:650}}>Router
+        <label style={{fontSize:12,fontWeight:650}}>{t("Router")}
           <select value={interfaceRouter} onChange={e=>{setInterfaceRouter(e.target.value);setInterfaceData(null);}} style={{display:"block",minWidth:220,padding:9,marginTop:4,border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>
             <option value="">{t("Select connected MikroTik")}</option>
             {(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1).map((r:any)=><option key={r.id} value={r.id}>{r.name} · {r.host}:{r.port}</option>)}
