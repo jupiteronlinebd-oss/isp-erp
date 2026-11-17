@@ -1,5 +1,6 @@
 import { useFetcher, Link, useLoaderData } from "react-router";
 import { useEffect, useState } from "react";
+import { useUiLanguage } from "../lib/use-ui-language";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { readDailyBillingPreflight } from "../lib/daily-billing-preflight";
@@ -54,6 +55,7 @@ export async function action({context,request}:ActionFunctionArgs) {
 }
 
 export default function AutomaticActivityPage() {
+  const {t}=useUiLanguage();
   const {settings,preview}=useLoaderData<typeof loader>();
   const fetcher=useFetcher<{success?:boolean;message?:string;error?:string}>();
   const [enabled,setEnabled]=useState(settings.auto_off_enabled);
@@ -68,43 +70,43 @@ export default function AutomaticActivityPage() {
   const field:React.CSSProperties={display:"block",fontSize:13,fontWeight:700,color:"#334155",marginBottom:6};
   const input:React.CSSProperties={width:"100%",maxWidth:320,border:"1px solid #cbd5e1",borderRadius:8,padding:10,fontSize:14,color:"#0f172a",background:"#fff"};
   return <main style={{maxWidth:1030,margin:"0 auto",padding:"18px 14px 32px",color:"#173047"}}>
-    <h1 style={{fontSize:24,margin:"4px 0 6px"}}>Automatic Activity</h1>
-    <p style={{fontSize:13,color:"#64748b",marginBottom:18}}>Bangladesh time (Asia/Dhaka) · Admin-controlled billing and expiry activity.</p>
+    <h1 style={{fontSize:24,margin:"4px 0 6px"}}>{t("Automatic Activity")}</h1>
+    <p style={{fontSize:13,color:"#64748b",marginBottom:18}}>{t("Bangladesh time (Asia/Dhaka) · Admin-controlled billing and expiry activity.")}</p>
     <section style={{background:"#fff",border:"1px solid #dce6ed",borderRadius:12,padding:18,marginBottom:16}}>
-      <h2 style={{fontSize:17,margin:"0 0 8px"}}>Daily Billing &amp; Expiry Preview</h2>
-      <p style={{fontSize:13,color:"#64748b"}}>Preview runs at 12:05 AM Bangladesh time. It never disables a client or changes payments.</p>
+      <h2 style={{fontSize:17,margin:"0 0 8px"}}>{t("Daily Billing & Expiry Preview")}</h2>
+      <p style={{fontSize:13,color:"#64748b"}}>{t("Preview runs at 12:05 AM Bangladesh time. It never disables a client or changes payments.")}</p>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))",gap:9,marginBottom:12}}>
-        {([["Active PPPoE",preview.active_pppoe],["Expired",preview.expired_candidates],["Expire today",preview.expiring_today],["Expire in 3 days",preview.three_day_warning_candidates],["VIP exempt",preview.exempt_vip]] as const).map(([name,value])=><div key={name} style={{padding:12,borderRadius:9,background:"#f1f5f9"}}><small>{name}</small><strong style={{display:"block",fontSize:23}}>{value}</strong></div>)}
+        {([["Active PPPoE",preview.active_pppoe],["Expired",preview.expired_candidates],["Expire today",preview.expiring_today],["Expire in 3 days",preview.three_day_warning_candidates],["VIP exempt",preview.exempt_vip]] as const).map(([name,value])=><div key={name} style={{padding:12,borderRadius:9,background:"#f1f5f9"}}><small>{t(name)}</small><strong style={{display:"block",fontSize:23}}>{value}</strong></div>)}
       </div>
-      <Link to="/billing/daily-operations" style={{color:"#1466a3",fontWeight:700}}>Open full expiry preview →</Link>
+      <Link to="/billing/daily-operations" style={{color:"#1466a3",fontWeight:700}}>{t("Open full expiry preview →")}</Link>
     </section>
     <section style={{background:"#fff",border:"1px solid #dce6ed",borderRadius:12,padding:18}}>
-      <h2 style={{fontSize:17,margin:"0 0 8px"}}>Automatic PPPoE OFF</h2>
-      <p style={{fontSize:13,color:"#64748b"}}>Only active, non-VIP PPPoE clients with active billing and an expired date after the grace period are candidates. Existing manual ON/OFF overrides are preserved. Router Agent acknowledgement is required to confirm a successful OFF. Invoice history is unchanged.</p>
+      <h2 style={{fontSize:17,margin:"0 0 8px"}}>{t("Automatic PPPoE OFF")}</h2>
+      <p style={{fontSize:13,color:"#64748b"}}>{t("Only active, non-VIP PPPoE clients with active billing and an expired date after the grace period are candidates. Existing manual ON/OFF overrides are preserved. Router Agent acknowledgement is required to confirm a successful OFF. Invoice history is unchanged.")}</p>
       <fetcher.Form method="post" onSubmit={save} style={{display:"grid",gap:16,maxWidth:520}}>
-        <div><label htmlFor="auto-off-enabled" style={field}>Auto OFF</label>
+        <div><label htmlFor="auto-off-enabled" style={field}>{t("Auto OFF")}</label>
           <select id="auto-off-enabled" value={enabled?"on":"off"} onChange={e=>{setEnabled(e.target.value==="on");setConfirmed(false);}} style={input}>
-            <option value="off">OFF — Disabled</option><option value="on">ON — Enabled</option>
+            <option value="off">{t("OFF — Disabled")}</option><option value="on">{t("ON — Enabled")}</option>
           </select>
         </div>
-        <div><label htmlFor="auto-off-time" style={field}>Daily OFF time · Asia/Dhaka</label>
+        <div><label htmlFor="auto-off-time" style={field}>{t("Daily OFF time · Asia/Dhaka")}</label>
           <select id="auto-off-time" value={time} onChange={e=>setTime(e.target.value)} style={input}>
             {Array.from({length:288},(_,i)=>{const value=`${String(Math.floor(i/12)).padStart(2,"0")}:${String(i%12*5).padStart(2,"0")}`;return <option key={value} value={value}>{value}</option>;})}
           </select>
         </div>
-        <div><label htmlFor="auto-off-grace" style={field}>Grace period · days (0–90)</label>
+        <div><label htmlFor="auto-off-grace" style={field}>{t("Grace period · days (0–90)")}</label>
           <input id="auto-off-grace" type="number" min={0} max={90} step={1} value={grace} onChange={e=>setGrace(Number(e.target.value))} style={input}/>
         </div>
         {enabled&&<label style={{display:"flex",gap:8,alignItems:"flex-start",fontSize:13,color:"#92400e"}}>
           <input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
-          I authorize scheduled OFF requests for eligible PPPoE connections; payment restore and Router Agent ACK must be verified separately.
+          {t("I authorize scheduled OFF requests for eligible PPPoE connections; payment restore and Router Agent ACK must be verified separately.")}
         </label>}
         <button type="submit" disabled={fetcher.state!=="idle"||(enabled&&!confirmed)} style={{width:"fit-content",padding:"10px 18px",border:0,borderRadius:8,background:"#12344a",color:"#fff",fontWeight:700,cursor:"pointer"}}>
-          {fetcher.state==="idle"?"Save Automatic Activity":"Saving…"}
+          {fetcher.state==="idle"?t("Save Automatic Activity"):t("Saving…")}
         </button>
       </fetcher.Form>
-      {fetcher.data&&<p role="status" style={{fontSize:13,color:fetcher.data.success?"#166534":"#b91c1c"}}>{fetcher.data.success?fetcher.data.message:fetcher.data.error}</p>}
-      <p style={{fontSize:12,color:"#64748b",marginTop:14}}>OFF begins at the selected time, in bounded batches over up to one hour. Switching the schedule OFF stops new requests; requests already delivered to routers are not automatically restored. Existing invoices, billing cycles and the 12:05 AM read-only preview remain unchanged.</p>
+      {fetcher.data&&<p role="status" style={{fontSize:13,color:fetcher.data.success?"#166534":"#b91c1c"}}>{t(fetcher.data.success?fetcher.data.message||"":fetcher.data.error||"")}</p>}
+      <p style={{fontSize:12,color:"#64748b",marginTop:14}}>{t("OFF begins at the selected time, in bounded batches over up to one hour. Switching the schedule OFF stops new requests; requests already delivered to routers are not automatically restored. Existing invoices, billing cycles and the 12:05 AM read-only preview remain unchanged.")}</p>
     </section>
   </main>;
 }
