@@ -47,8 +47,8 @@ export async function action({context,request}:ActionFunctionArgs){
   const encryptionKey=(context.cloudflare.env as AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string}).PAYMENT_CREDENTIAL_ENCRYPTION_KEY;
   if(!encryptionKey||!/^[0-9a-f]{64}$/i.test(encryptionKey))return response({success:false,error:"Server encryption secret is not configured. No credentials saved."},503);
   try{
-   const encrypted=await encryptMerchant({apiKey,apiSecret,apiUsername,apiPassword,merchantPrivateKey,gatewayPublicKey,storePassword},encryptionKey);
-   const result=await env.DB.prepare("INSERT INTO payment_merchant_accounts(provider,account_name,branch_id,pop_id,environment,merchant_id,api_base_url,encrypted_credentials,encryption_iv,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(provider,accountName,branch,pop,environment,merchantId,apiBase||null,encrypted.encrypted_credentials,encrypted.encryption_iv,s.staffId).run();
+   const encrypted=await encryptMerchant({merchantId,apiKey,apiSecret,apiUsername,apiPassword,merchantPrivateKey,gatewayPublicKey,storePassword},encryptionKey);
+   const result=await env.DB.prepare("INSERT INTO payment_merchant_accounts(provider,account_name,branch_id,pop_id,environment,merchant_id,api_base_url,encrypted_credentials,encryption_iv,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(provider,accountName,branch,pop,environment,"[encrypted]",apiBase||null,encrypted.encrypted_credentials,encrypted.encryption_iv,s.staffId).run();
    await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'payments.merchant.created','payments','merchant_account',?,?)").bind(s.staffId,String(result.meta?.last_row_id||""),JSON.stringify({provider,account_name:accountName,branch_id:branch,pop_id:pop,environment,status:"draft"})).run();
    return response({success:true,message:"Encrypted merchant account saved as inactive draft. Existing live payment flows unchanged."});
   }catch{return response({success:false,error:"Merchant account could not be saved"},500);}
@@ -89,7 +89,7 @@ export default function PaymentSettings(){
  const [scopeBranch,setScopeBranch]=useState("");
  const [merchantBranch,setMerchantBranch]=useState("");
  const [merchantProvider,setMerchantProvider]=useState<string>("bkash");
- const data=useLoaderData<typeof loader>() as {success:boolean;branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;merchant_id:string;status:string;created_at:string}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;error?:string;note:string};
+ const data=useLoaderData<typeof loader>() as {success:boolean;branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;error?:string;note:string};
  const actionData=useActionData<typeof action>() as {success?:boolean;message?:string;error?:string}|undefined;
  if(!data.success)return <p role="alert">{data.error}</p>;
  return <main style={{maxWidth:1050,margin:"0 auto",color:"#192a3d"}}>
