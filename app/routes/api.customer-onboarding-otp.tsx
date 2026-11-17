@@ -1,0 +1,133 @@
+import type { ActionFunctionArgs } from "react-router";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import {
+  customerOtpHmacHex,
+  getCustomerOtpSecret,
+  normalizeBangladeshMobile
+} from "../lib/customer-onboarding-otp.server";
+import { getSmsConfig, sendSms } from "../lib/sms";
+
+type OtpEnv = AuthEnv & {
+  CUSTOMER_OTP_SECRET?: string;
+  NID_ENCRYPTION_KEY?: string;
+};
+
+function json(data: Record<string, unknown>, status = 200) {
+  return Response.json(data, { status, headers: { "Cache-Control": "no-store", "Pragma": "no-cache" } });
+}
+
+async function audit(env: OtpEnv, staffId: number, action: string, challengeId: string, extra: Record<string, unknown>) {
+  await env.DB.prepare(
+    "INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)"
+  ).bind(staffId, action, "customers", "customer_onboarding_otp", challengeId, JSON.stringify(extra)).run();
+}
+
+export async function action({ request, context }: ActionFunctionArgs) {
+  if (request.method !== "POST" || !isSameOrigin(request)) return json({ success: false, error: "Same-origin POST required." }, 403);
+  const env = context.cloudflare.env as OtpEnv;
+  const staff = await getStaffSession(env, request);
+  if (!staff) return json({ success: false, error: "Staff login required." }, 401);
+  if (!hasPermission(staff, "customers.create") && !hasPermission(staff, "customers.update")) {
+    return json({ success: false, error: "Customer create or update permission required." }, 403);
+  }
+  const secret = getCustomerOtpSecret(env);
+  if (!secret) return json({ success: false, error: "OTP signing secret is not configured. Ask an administrator to configure the protected Worker secret." }, 503);
+  let input: Record<string, unknown>;
+  try {
+    const body = await request.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) return json({ success: false, error: "Invalid request body." }, 400);
+    input = body as Record<string, unknown>;
+  } catch {
+    return json({ success: false, error: "Invalid JSON request." }, 400);
+  }
+
+  const intent = String(input.intent || "");
+  const phone = normalizeBangladeshMobile(String(input.phone || ""));
+  if (!phone) return json({ success: false, error: "Enter a valid Bangladesh mobile number." }, 400);
+  const phoneHash = await customerOtpHmacHex(secret, "phone:" + phone);
+  const ip = (request.headers.get("CF-Connecting-IP") || "unknown").slice(0, 80);
+  const ipHash = await customerOtpHmacHex(secret, "ip:" + ip);
+
+  if (intent === "send") {
+    const sms = await getSmsConfig(env.DB);
+    if (!sms?.apiUrl || !sms.apiKey) {
+      return json({ success: false, error: "SMS gateway is not configured. No OTP was sent." }, 503);
+    }
+    try {
+      const url = new URL(sms.apiUrl);
+      if (url.protocol !== "https:" || url.username || url.password) {
+        return json({ success: false, error: "The configured SMS gateway must use a secure HTTPS URL." }, 503);
+      }
+    } catch {
+      return json({ success: false, error: "The configured SMS gateway URL is invalid." }, 503);
+    }
+
+    const [phoneCount, staffCount, ipCount] = await Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS n FROM customer_onboarding_otp_challenges WHERE phone_hash=? AND created_at>=datetime('now','-1 hour')").bind(phoneHash).first<{n:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM customer_onboarding_otp_challenges WHERE staff_id=? AND created_at>=datetime('now','-1 hour')").bind(staff.staffId).first<{n:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM customer_onboarding_otp_challenges WHERE ip_hash=? AND created_at>=datetime('now','-1 hour')").bind(ipHash).first<{n:number}>()
+    ]);
+    if (Number(phoneCount?.n || 0) >= 3 || Number(staffCount?.n || 0) >= 30 || Number(ipCount?.n || 0) >= 15) {
+      return json({ success: false, error: "OTP rate limit reached. Try again later." }, 429);
+    }
+
+    const challengeId = crypto.randomUUID();
+    const random = new Uint16Array(1);
+    crypto.getRandomValues(random);
+    const code = String(random[0] % 10000).padStart(4, "0");
+    const otpHash = await customerOtpHmacHex(secret, "code:" + challengeId + ":" + code);
+    await env.DB.prepare(
+      "INSERT INTO customer_onboarding_otp_challenges(challenge_id,phone_hash,ip_hash,staff_id,otp_hash,status,attempt_count,otp_expires_at) " +
+      "VALUES(?,?,?,?,?,'pending',0,datetime('now','+5 minutes'))"
+    ).bind(challengeId, phoneHash, ipHash, staff.staffId, otpHash).run();
+
+    let sent = false;
+    try {
+      const result = await sendSms(env.DB, phone, "JupiterBD e-KYC verification code: " + code + ". It expires in 5 minutes. Do not share this code.");
+      sent = result.success;
+    } catch {
+      sent = false;
+    }
+    if (!sent) {
+      await env.DB.prepare("UPDATE customer_onboarding_otp_challenges SET status='failed' WHERE challenge_id=? AND status='pending'").bind(challengeId).run();
+      await audit(env, staff.staffId, "customer.onboarding.otp.send_failed", challengeId, { phone_hash: phoneHash });
+      return json({ success: false, error: "SMS could not be sent. Check the gateway configuration and try again." }, 502);
+    }
+    await audit(env, staff.staffId, "customer.onboarding.otp.sent", challengeId, { phone_hash: phoneHash, expires_in_seconds: 300 });
+    return json({ success: true, challengeId, expiresInSeconds: 300 });
+  }
+
+  if (intent === "verify") {
+    const challengeId = String(input.challengeId || "");
+    const code = String(input.code || "");
+    if (!/^[0-9a-f-]{36}$/i.test(challengeId) || !/^[0-9]{4}$/.test(code)) {
+      return json({ success: false, error: "Enter the 4-digit OTP sent to this number." }, 400);
+    }
+    const challenge = await env.DB.prepare(
+      "SELECT challenge_id,otp_hash,status,attempt_count FROM customer_onboarding_otp_challenges " +
+      "WHERE challenge_id=? AND phone_hash=? AND staff_id=? AND otp_expires_at>datetime('now') LIMIT 1"
+    ).bind(challengeId, phoneHash, staff.staffId).first<{challenge_id:string;otp_hash:string;status:string;attempt_count:number}>();
+    if (!challenge) return json({ success: false, error: "OTP expired or could not be verified. Send a new code." }, 400);
+    if (challenge.status === "verified") return json({ success: true, challengeId, verified: true });
+    if (challenge.status !== "pending" || Number(challenge.attempt_count) >= 5) {
+      return json({ success: false, error: "OTP is no longer valid. Send a new code." }, 400);
+    }
+    const submittedHash = await customerOtpHmacHex(secret, "code:" + challengeId + ":" + code);
+    if (submittedHash !== challenge.otp_hash) {
+      const attempts = Number(challenge.attempt_count) + 1;
+      await env.DB.prepare(
+        "UPDATE customer_onboarding_otp_challenges SET attempt_count=?,status=? WHERE challenge_id=? AND status='pending'"
+      ).bind(attempts, attempts >= 5 ? "failed" : "pending", challengeId).run();
+      return json({ success: false, error: attempts >= 5 ? "Too many wrong codes. Send a new OTP." : "The OTP does not match." }, 400);
+    }
+    const updated = await env.DB.prepare(
+      "UPDATE customer_onboarding_otp_challenges SET status='verified',verified_at=datetime('now') " +
+      "WHERE challenge_id=? AND phone_hash=? AND staff_id=? AND status='pending' AND otp_expires_at>datetime('now')"
+    ).bind(challengeId, phoneHash, staff.staffId).run();
+    if (Number(updated.meta?.changes || 0) !== 1) return json({ success: false, error: "OTP expired or was already used. Send a new code." }, 409);
+    await audit(env, staff.staffId, "customer.onboarding.otp.verified", challengeId, { phone_hash: phoneHash });
+    return json({ success: true, challengeId, verified: true });
+  }
+
+  return json({ success: false, error: "Unknown OTP action." }, 400);
+}

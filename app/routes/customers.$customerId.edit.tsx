@@ -55,7 +55,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
     kycDocuments.sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at))||b.id-a.id);
     kycDocuments=kycDocuments.slice(0,200);
     try {
-      const rows=await db.prepare("SELECT id,onboarding_type,consent_version,accepted_at,signature_size_bytes,otp_status FROM customer_onboarding_consents WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 100")
+      const rows=await db.prepare("SELECT c.id,c.onboarding_type,c.consent_version,c.accepted_at,c.signature_size_bytes,CASE WHEN v.consent_id IS NOT NULL THEN 'verified' ELSE c.otp_status END AS otp_status FROM customer_onboarding_consents c LEFT JOIN customer_onboarding_phone_verifications v ON v.consent_id=c.id WHERE c.customer_id=? ORDER BY c.created_at DESC,c.id DESC LIMIT 100")
         .bind(id).all<{id:number;onboarding_type:string;consent_version:string;accepted_at:string;signature_size_bytes:number;otp_status:string}>();
       onboardingConsents=rows.results||[];
     } catch(error) { console.error("Optional onboarding consent history unavailable; customer profile remains available",error); }

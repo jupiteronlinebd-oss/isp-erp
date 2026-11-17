@@ -10,7 +10,7 @@
 - Login attempts are throttled per hashed IP/email key for 15 minutes.
 - State-changing authenticated requests require a same-origin Origin header.
 - The current release is administrator-only. Non-admin staff roles are blocked until route-specific permissions are implemented.
-- SMS sending and online payment confirmation remain disabled.
+- General/bulk SMS sending and online payment confirmation remain disabled. The separate e-KYC OTP endpoint requires an authenticated staff session, explicit Send OTP action, rate limits, HMAC-protected challenge storage and audit events.
 
 ## First-time administrator setup
 
@@ -31,7 +31,7 @@
 - The administrator migration is additive; it creates authentication tables and does not delete customer, invoice, payment, or network records.
 - The deployment workflow applies pending D1 migrations before deploying the Worker.
 - Online payment confirmation must remain disabled until bKash/Nagad server-to-server verification, callback signature checks, duplicate-event handling, and reconciliation are implemented.
-- SMS sending must remain disabled until staff authorization, provider credentials, spending limits, and audit logging are implemented.
+- The general/bulk SMS endpoint remains disabled. e-KYC OTP can send only when the existing SMS gateway URL/key and a 32-character Worker secret named CUSTOMER_OTP_SECRET (or the existing NID_ENCRYPTION_KEY fallback) are configured; sending is capped at 3 per phone/hour, 30 per staff/hour and 15 per network address/hour. No OTP is sent by page load.
 
 ## Production readiness still required
 

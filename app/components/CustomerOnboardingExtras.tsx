@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const safeFields = [
   ["name", "Customer name"],
@@ -80,9 +80,107 @@ export default function CustomerOnboardingExtras() {
   const [enabled, setEnabled] = useState(false);
   const [customerType, setCustomerType] = useState("home");
   const [hasSignature, setHasSignature] = useState(false);
+  const [termsData, setTermsData] = useState<{version:string;body:string}|null>(null);
+  const [termsLoading, setTermsLoading] = useState(false);
+  const [termsError, setTermsError] = useState("");
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpChallenge, setOtpChallenge] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [otpVerified, setOtpVerified] = useState(false);
+  const [otpMessage, setOtpMessage] = useState("");
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hiddenSignatureRef = useRef<HTMLInputElement>(null);
   const drawingRef = useRef(false);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    setTermsLoading(true);
+    setTermsData(null);
+    setTermsError("");
+    fetch("/api/customer-onboarding-terms", { credentials: "same-origin", cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || "Could not load current service terms.");
+        setTermsData(data.terms || null);
+      })
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        setTermsData(null);
+        setTermsError(error instanceof Error ? error.message : "Could not load current service terms.");
+      })
+      .finally(() => { if (!controller.signal.aborted) setTermsLoading(false); });
+    return () => controller.abort();
+  }, [enabled]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const field = document.querySelector<HTMLInputElement>('form[enctype="multipart/form-data"] input[name="phone"]');
+    if (!field) return;
+    const resetProof = () => {
+      setOtpChallenge("");
+      setOtpCode("");
+      setOtpVerified(false);
+      setOtpMessage("Phone changed. Send a fresh OTP for this number.");
+    };
+    field.addEventListener("input", resetProof);
+    return () => field.removeEventListener("input", resetProof);
+  }, [enabled]);
+
+  async function sendOnboardingOtp() {
+    const form = document.querySelector<HTMLFormElement>('form[enctype="multipart/form-data"]');
+    const field = form?.elements.namedItem("phone");
+    const phone = field instanceof HTMLInputElement ? field.value.trim() : "";
+    if (!phone) { setOtpMessage("Enter the customer phone number above first."); return; }
+    setOtpBusy(true);
+    setOtpMessage("");
+    setOtpVerified(false);
+    setOtpChallenge("");
+    try {
+      const response = await fetch("/api/customer-onboarding-otp", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ intent: "send", phone })
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || "SMS OTP could not be sent.");
+      setOtpChallenge(String(data.challengeId || ""));
+      setOtpMessage("A 4-digit code was sent. It expires in 5 minutes.");
+    } catch (error) {
+      setOtpMessage(error instanceof Error ? error.message : "SMS OTP could not be sent.");
+    } finally {
+      setOtpBusy(false);
+    }
+  }
+
+  async function verifyOnboardingOtp() {
+    const form = document.querySelector<HTMLFormElement>('form[enctype="multipart/form-data"]');
+    const field = form?.elements.namedItem("phone");
+    const phone = field instanceof HTMLInputElement ? field.value.trim() : "";
+    if (!otpChallenge || !/^[0-9]{4}$/.test(otpCode)) { setOtpMessage("Enter the 4-digit code sent to this phone."); return; }
+    setOtpBusy(true);
+    setOtpMessage("");
+    try {
+      const response = await fetch("/api/customer-onboarding-otp", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ intent: "verify", phone, challengeId: otpChallenge, code: otpCode })
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success || !data.verified) throw new Error(data.error || "OTP verification failed.");
+      setOtpVerified(true);
+      setOtpMessage("Phone number verified. মোবাইল নম্বর যাচাই হয়েছে।");
+    } catch (error) {
+      setOtpVerified(false);
+      setOtpMessage(error instanceof Error ? error.message : "OTP verification failed.");
+    } finally {
+      setOtpBusy(false);
+    }
+  }
 
   const point = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -150,12 +248,38 @@ export default function CustomerOnboardingExtras() {
             <option value="corporate_sme">Corporate / SME</option>
           </select>
         </label>
-        <div role="status" style={{ padding: 12, borderRadius: 9, background: "#fff7ed", border: "1px solid #fed7aa", color: "#9a3412", fontSize: 12, lineHeight: 1.6 }}>
-          Mobile OTP is currently unavailable: ERP SMS sending is disabled and no OTP will be generated or reported as verified. Do not treat this signed record as phone verification.
-        </div>
-        <label style={{ display: "flex", gap: 9, alignItems: "flex-start", color: "#334155", fontSize: 12, lineHeight: 1.65 }}>
-          <input name="onboarding_consent" value="1" type="checkbox" required style={{ marginTop: 3 }} />
-          I confirm that the information supplied for this internet connection is accurate, and I agree to the ISP service terms shown to me by the provider. I consent to processing these details for customer onboarding.
+        <input type="hidden" name="onboarding_terms_version" value={termsData?.version || ""} />
+        <input type="hidden" name="onboarding_otp_challenge_id" value={otpVerified ? otpChallenge : ""} />
+        <section style={{ display: "grid", gap: 9, padding: 12, border: "1px solid #dbe5ec", borderRadius: 10, background: "#f8fbfd" }}>
+          <strong style={{ fontSize: 13 }}>Mobile OTP verification · মোবাইল OTP যাচাই</strong>
+          <p style={{ margin: 0, color: "#526777", fontSize: 12, lineHeight: 1.55 }}>An SMS is sent only when staff presses the button. Limits: 3 codes per phone per hour, 30 per staff per hour, and 15 per network address per hour.</p>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "end" }}>
+            <button type="button" disabled={otpBusy || !termsData} onClick={() => void sendOnboardingOtp()} style={{ padding: "10px 13px", border: 0, borderRadius: 8, background: "#116c8c", color: "#fff", fontWeight: 700, opacity: otpBusy || !termsData ? .55 : 1 }}>{otpBusy ? "Please wait…" : "Send OTP · OTP পাঠান"}</button>
+            <label style={{ display: "grid", gap: 4, fontSize: 11, fontWeight: 700, color: "#334155" }}>4-digit code · ৪ সংখ্যার কোড
+              <input inputMode="numeric" autoComplete="one-time-code" maxLength={4} value={otpCode} onChange={event => setOtpCode(event.target.value.replace(/[^0-9]/g, "").slice(0, 4))} style={{ width: 140, padding: 10, border: "1px solid #cbd5e1", borderRadius: 8, fontSize: 16, letterSpacing: 4 }} />
+            </label>
+            <button type="button" disabled={otpBusy || !otpChallenge || otpCode.length !== 4} onClick={() => void verifyOnboardingOtp()} style={{ padding: "10px 13px", border: "1px solid #cbd5e1", borderRadius: 8, background: "#fff", color: "#183b50", fontWeight: 700, opacity: otpBusy || !otpChallenge || otpCode.length !== 4 ? .55 : 1 }}>Verify · যাচাই</button>
+          </div>
+          {otpMessage && <div role="status" style={{ color: otpVerified ? "#166534" : "#9a3412", fontSize: 12 }}>{otpMessage}</div>}
+        </section>
+        <section style={{ display: "grid", gap: 8, padding: 12, border: "1px solid #dbe5ec", borderRadius: 10 }}>
+          <strong style={{ fontSize: 13 }}>Current service terms · বর্তমান সেবার শর্ত</strong>
+          <p style={{ margin: 0, color: "#526777", fontSize: 12, lineHeight: 1.55 }}>BTRC’s ISP licensing guideline is a regulatory reference; it is not a substitute for JupiterBD’s own customer agreement. BTRC নির্দেশিকা নিয়ন্ত্রক সূত্র; এটি JupiterBD-এর নিজস্ব গ্রাহক চুক্তির বিকল্প নয়।</p>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 12 }}>
+            <a href="https://lims.btrc.gov.bd/uploads/service_guideline/Regulatory%20and%20Licensing%20Guideline%20for%20Internet%20Service%20Provider%20%28ISP%29%20in%20Bangladesh.pdf" target="_blank" rel="noreferrer">Official BTRC ISP guideline</a>
+            <a href="https://btrc.gov.bd/pages/notices/6922ed7fdbfbab28ce0c1e0c" target="_blank" rel="noreferrer">BTRC amendment notice</a>
+            <a href="/settings/customer-service-terms" target="_blank" rel="noreferrer">Admin: manage JupiterBD terms · শর্ত পরিচালনা</a>
+          </div>
+          {termsLoading && <p style={{ margin: 0, fontSize: 12 }}>Loading current terms…</p>}
+          {termsError && <p role="alert" style={{ margin: 0, color: "#9a3412", fontSize: 12 }}>{termsError}</p>}
+          {termsData ? <div style={{ maxHeight: 260, overflow: "auto", padding: 10, border: "1px solid #dbe5ec", borderRadius: 8, background: "#fbfdff" }}>
+            <strong>JupiterBD service terms · Version {termsData.version}</strong>
+            <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", font: "inherit", margin: "8px 0 0", lineHeight: 1.55 }}>{termsData.body}</pre>
+          </div> : !termsLoading && !termsError ? <p style={{ margin: 0, color: "#9a3412", fontSize: 12 }}>No approved JupiterBD service terms are published. Signed e-KYC is unavailable until an administrator publishes them. অনুমোদিত সেবার শর্ত প্রকাশ না হওয়া পর্যন্ত e-KYC সম্পন্ন হবে না।</p> : null}
+        </section>
+        <label style={{ display: "flex", gap: 9, alignItems: "flex-start", color: "#334155", fontSize: 12, lineHeight: 1.65, opacity: termsData && otpVerified ? 1 : .55 }}>
+          <input name="onboarding_consent" value="1" type="checkbox" required disabled={!termsData || !otpVerified} style={{ marginTop: 3 }} />
+          I confirm the information is accurate, have reviewed the displayed JupiterBD service terms, agree to them, and consent to processing these details for customer onboarding. আমি তথ্যের সঠিকতা নিশ্চিত করছি, দেখানো সেবার শর্ত পড়ে সম্মতি দিচ্ছি এবং গ্রাহক নিবন্ধনের জন্য তথ্য ব্যবহারে সম্মত হচ্ছি।
         </label>
         <div style={{ display: "grid", gap: 7 }}>
           <strong style={{ fontSize: 12, color: "#334155" }}>Customer signature · draw with finger or mouse</strong>

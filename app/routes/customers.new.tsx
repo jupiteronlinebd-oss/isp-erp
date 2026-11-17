@@ -8,6 +8,7 @@ import { encryptNid } from "../lib/nid-encryption.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer } from "../lib/db";
 import { getStaffSession, type AuthEnv } from "../lib/auth.server";
+import { getCustomerOtpSecret, normalizeBangladeshMobile, releaseReservedCustomerOtp, reserveVerifiedCustomerOtp } from "../lib/customer-onboarding-otp.server";
 
 export async function loader({ context }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
@@ -23,17 +24,30 @@ export async function loader({ context }: LoaderFunctionArgs) {
 export async function action({ context, request }: ActionFunctionArgs) {
   const form = await request.formData();
   const input = Object.fromEntries(form.entries()) as Record<string, unknown>;
-  const env = context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
+  const env = context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string; CUSTOMER_OTP_SECRET?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
   const bucket = env.CUSTOMER_DOCUMENTS;
   const uploaded: string[] = [];
   let customerCreated = false;
   const paperlessEkyc = String(form.get("onboarding_ekyc") || "") === "1";
   const onboardingType = String(form.get("onboarding_type") || "");
-  const consentText = "I confirm that the information supplied for this internet connection is accurate, and I agree to the ISP service terms shown to me by the provider. I consent to processing these details for customer onboarding.";
+  let consentText = "";
+  let termsVersion = "";
+  let otpReservation: { challengeId: string; phoneHash: string } | null = null;
   let signatureBytes: Uint8Array | null = null;
   if (paperlessEkyc) {
     if (onboardingType !== "home" && onboardingType !== "corporate_sme") return { error: "Choose Home User or Corporate / SME." };
     if (String(form.get("onboarding_consent") || "") !== "1") return { error: "Customer consent is required for paperless e-KYC." };
+    try {
+      const terms = await env.DB.prepare("SELECT version,body FROM customer_service_terms WHERE active=1 LIMIT 1")
+        .first<{version:string;body:string}>();
+      if (!terms) return { error: "Publish approved JupiterBD service terms before saving signed e-KYC." };
+      termsVersion = terms.version;
+      if (String(form.get("onboarding_terms_version") || "") !== termsVersion) return { error: "Service terms changed or were not loaded. Review the current version and try again." };
+      consentText = "The customer confirms that the supplied information is accurate, has reviewed and agrees to JupiterBD service terms version " +
+        termsVersion + ":\n\n" + terms.body + "\n\nThe customer consents to processing the details for ISP onboarding.";
+    } catch {
+      return { error: "The add-only service terms migration is not installed; the customer was not created." };
+    }
     const signatureData = String(form.get("onboarding_signature") || "");
     if (signatureData.length > 140000) return { error: "Signature image must be no larger than 100 KB." };
     const encodedSignature = signatureData.match(/^data:image\/webp;base64,([A-Za-z0-9+/=]+)$/);
@@ -68,6 +82,19 @@ export async function action({ context, request }: ActionFunctionArgs) {
     // Auth check before accepting any sensitive customer file.
     const session = await getStaffSession(env as AuthEnv, request);
     if (!session) throw new Error("Please sign in before creating a customer.");
+    if (paperlessEkyc) {
+      const secret = getCustomerOtpSecret(env);
+      const phone = normalizeBangladeshMobile(String(form.get("phone") || ""));
+      if (!secret || !phone) throw new Error("A configured OTP signing secret and valid customer phone are required.");
+      otpReservation = await reserveVerifiedCustomerOtp(
+        env.DB,
+        String(form.get("onboarding_otp_challenge_id") || ""),
+        phone,
+        session.staffId,
+        secret
+      );
+      if (!otpReservation) throw new Error("Verify a fresh SMS OTP for this exact phone number before saving signed e-KYC.");
+    }
     const files = [{ file: form.get("customer_photo"), kind: "photo", field: "customer_photo_key" }, { file: form.get("nid_photo"), kind: "nid", field: "nid_photo_key" }, { file: form.get("registration_form_photo"), kind: "registration", field: "registration_form_photo_key" }];
     if (files.some(x => x.file instanceof File && x.file.size > 0) && !bucket) throw new Error("Customer document storage is not configured. Please contact the system administrator.");
     for (const item of files) {
@@ -113,9 +140,22 @@ export async function action({ context, request }: ActionFunctionArgs) {
          .bind(customerId,kycKind,kycObjectKey,"image/webp",kycFile.size,kycNumberCiphertext,session.staffId).run();
       }
     }
-    if (customerId > 0 && paperlessEkyc && onboardingSignatureKey && signatureBytes) {
-      await env.DB.prepare("INSERT INTO customer_onboarding_consents(customer_id,onboarding_type,consent_version,consent_text,signature_object_key,signature_content_type,signature_size_bytes,otp_status,created_by_staff_id) VALUES(?,?,?,?,?,?,?,?,?)")
-        .bind(customerId, onboardingType, "jupiterbd-onboarding-consent-v1", consentText, onboardingSignatureKey, "image/webp", signatureBytes.length, "not_configured", session.staffId).run();
+    if (customerId > 0 && paperlessEkyc && onboardingSignatureKey && signatureBytes && otpReservation) {
+      const consent = await env.DB.prepare("INSERT INTO customer_onboarding_consents(customer_id,onboarding_type,consent_version,consent_text,signature_object_key,signature_content_type,signature_size_bytes,otp_status,created_by_staff_id) VALUES(?,?,?,?,?,?,?,?,?)")
+        .bind(customerId, onboardingType, termsVersion, consentText, onboardingSignatureKey, "image/webp", signatureBytes.length, "not_configured", session.staffId).run();
+      const consentId = Number(consent.meta?.last_row_id || 0);
+      if (!consentId) throw new Error("The customer was created, but the signed consent record could not be saved.");
+      const verification = await env.DB.batch([
+        env.DB.prepare("UPDATE customer_onboarding_otp_challenges SET status='consumed',consumed_at=datetime('now') WHERE challenge_id=? AND phone_hash=? AND status='reserved'")
+          .bind(otpReservation.challengeId, otpReservation.phoneHash),
+        env.DB.prepare("INSERT INTO customer_onboarding_phone_verifications(consent_id,customer_id,challenge_id,phone_hash,verified_at) " +
+          "SELECT ?,?,challenge_id,phone_hash,verified_at FROM customer_onboarding_otp_challenges WHERE challenge_id=? AND status='consumed'")
+          .bind(consentId, customerId, otpReservation.challengeId)
+      ]);
+      if (Number(verification[0]?.meta?.changes || 0) !== 1 || Number(verification[1]?.meta?.changes || 0) !== 1) {
+        throw new Error("The customer was created, but OTP verification could not be attached to the consent record.");
+      }
+      otpReservation = null;
     }
     if (customerId > 0) {
       await env.DB.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?, 'customer_created', ?)")
@@ -123,6 +163,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
     return redirect("/customers");
   } catch (error) {
+    if (!customerCreated && otpReservation) await releaseReservedCustomerOtp(env.DB, otpReservation.challengeId).catch(() => undefined);
     if (bucket && !customerCreated) await Promise.all(uploaded.map(key => bucket.delete(key).catch(() => undefined)));
     return { error: customerCreated ? "The customer was created, but a follow-up record failed. Do not submit again; open the saved customer from Client List and contact an administrator." : (error instanceof Error ? error.message : "Customer could not be created") };
   }
