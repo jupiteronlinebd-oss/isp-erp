@@ -136,6 +136,7 @@ export default [
   route("api/customer-documents/:customerId/:kind", "routes/api.customer-documents.$customerId.$kind.ts"),
   route("api/customer-kyc-documents/:documentId", "routes/api.customer-kyc-document.$documentId.ts"),
   route("api/customer-kyc-extra-documents/:documentId", "routes/api.customer-kyc-extra-document.$documentId.ts"),
+  route("api/customer-onboarding-consents/:recordId/signature", "routes/api.customer-onboarding-consent.$recordId.ts"),
   route("api/customers/bulk", "routes/api.customers-bulk.tsx"),
   route("api/billing-notifications", "routes/api.billing-notifications.tsx"),
   route("api/dashboard", "routes/api.dashboard.tsx"),

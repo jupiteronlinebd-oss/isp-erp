@@ -1,4 +1,5 @@
 import CustomerKycOcr from "../components/CustomerKycOcr";
+import CustomerMacScanner from "../components/CustomerMacScanner";
 import { ConnectionDuration } from "../components/connection-duration";
 import { CustomerConnectionControl } from "../components/customer-connection-control";
 import { CustomerStatusToggle } from "../components/customer-status-toggle";
@@ -39,6 +40,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
   const canViewKyc = Boolean(session && hasPermission(session,"customers.nid.view"));
   let kycDocuments:{id:number;document_type:string;size_bytes:number;created_at:string;source:"standard"|"extended"}[]=[];
+  let onboardingConsents:{id:number;onboarding_type:string;consent_version:string;accepted_at:string;signature_size_bytes:number;otp_status:string}[]=[];
   if(canViewKyc){
     try{
       const rows=await db.prepare("SELECT id,document_type,size_bytes,created_at FROM customer_kyc_documents WHERE customer_id=? AND is_archived=0 ORDER BY created_at DESC,id DESC LIMIT 200")
@@ -52,6 +54,11 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
     }catch(error){console.error("Optional extended KYC history lookup unavailable; customer profile remains available",error);}
     kycDocuments.sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at))||b.id-a.id);
     kycDocuments=kycDocuments.slice(0,200);
+    try {
+      const rows=await db.prepare("SELECT id,onboarding_type,consent_version,accepted_at,signature_size_bytes,otp_status FROM customer_onboarding_consents WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 100")
+        .bind(id).all<{id:number;onboarding_type:string;consent_version:string;accepted_at:string;signature_size_bytes:number;otp_status:string}>();
+      onboardingConsents=rows.results||[];
+    } catch(error) { console.error("Optional onboarding consent history unavailable; customer profile remains available",error); }
   }
   try { const state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>(); if(state){customer.connection_status=state.last_checked_at && Date.now()-Date.parse(String(state.last_checked_at).replace(" ","T")+"Z")<300000?state.connection_status:"unknown";customer.online_since=state.online_since;customer.offline_since=state.offline_since;} } catch(error){ console.error("Optional connection duration lookup unavailable",error); }
   const canInternet = Boolean(session && hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage"));
@@ -59,7 +66,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const routerOptions = canInternet ? await db.prepare(`SELECT r.id,r.name,r.connection_mode FROM erp_mikrotik_routers r
     WHERE r.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))
     ORDER BY r.name`).bind(isAdmin?1:0,session!.staffId).all<{id:number;name:string;connection_mode:string}>():{results:[] as {id:number;name:string;connection_mode:string}[]};
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, kycDocuments, canViewKyc, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -396,7 +403,7 @@ function SelectField({label,name,value,children}:any) {
 }
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
-  const {customer:c,packages,boxes,zones,subZones,staff,routerOptions,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,zones,subZones,staff,routerOptions,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,canToggle,canInternet}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
@@ -435,6 +442,13 @@ export default function EditCustomerPage() {
             <a href={doc.source==="extended"?`/api/customer-kyc-extra-documents/${doc.id}`:`/api/customer-kyc-documents/${doc.id}`} target="_blank" rel="noopener noreferrer" style={{color:"#941b81",fontSize:12}}>View protected scan</a>
           </div>)}
         </div>:<small>Saved scan history is protected by customers.nid.view permission.</small>}
+        {canViewKyc&&onboardingConsents.length>0?<div style={{display:"grid",gap:8,border:"1px solid #dbe3eb",borderRadius:9,padding:12}}>
+          <strong>Signed Onboarding Consent History</strong>
+          {onboardingConsents.map(record=><div key={record.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",borderTop:"1px solid #e2e8f0",paddingTop:8}}>
+            <span>{record.onboarding_type==="corporate_sme"?"Corporate / SME":"Home"} · {record.accepted_at} · OTP: {record.otp_status} · {record.consent_version}</span>
+            <a href={"/api/customer-onboarding-consents/"+record.id+"/signature"} target="_blank" rel="noopener noreferrer" style={{color:"#941b81",fontSize:12}}>View protected signature</a>
+          </div>)}
+        </div>:null}
       </Section>
       <Section title="Contact Information">
         <CustomerMapPicker initialLatitude={c.latitude} initialLongitude={c.longitude}/>
@@ -476,6 +490,7 @@ export default function EditCustomerPage() {
         <Input label="Core Color" name="core_color" value={c.core_color}/>
         <Input label="Device" name="device_type" value={c.device_type}/>
         <Input label="Device MAC / Serial No." name="device_serial" value={c.device_serial}/>
+        <CustomerMacScanner targetName="device_serial"/>
         <Input label="Vendor" name="vendor" value={c.vendor}/>
         <Input label="Purchase Date" name="purchase_date" value={c.purchase_date} type="date"/>
       </Section>
