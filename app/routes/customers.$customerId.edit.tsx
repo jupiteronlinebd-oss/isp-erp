@@ -350,6 +350,9 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 const field: React.CSSProperties = { display:"grid",gap:6,fontSize:12,color:"#475569" };
 const control: React.CSSProperties = { width:"100%",boxSizing:"border-box",padding:10,border:"1px solid #cbd5e1",borderRadius:7,fontSize:14,background:"#fff" };
 function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
+  const { t } = useUiLanguage();
+  const translateRef = useRef(t);
+  translateRef.current = t;
   const mapElement = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let cancelled = false;
@@ -374,15 +377,15 @@ function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
         const map=w.L.map(mapElement.current,{dragging:false,touchZoom:false,doubleClickZoom:false,scrollWheelZoom:false,boxZoom:false,keyboard:false,zoomControl:false,attributionControl:true}).setView([lat,lng],16);
         w.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"&copy; OpenStreetMap contributors"}).addTo(map);
         w.L.marker([lat,lng]).addTo(map);
-      } catch { if (mapElement.current) mapElement.current.textContent="Saved customer location map could not be loaded."; }
+      } catch { if (mapElement.current) mapElement.current.textContent=translateRef.current("Saved customer location map could not be loaded."); }
     };
     void loadMap();
     return () => { cancelled=true; };
   },[initialLatitude,initialLongitude]);
   return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
-    <strong style={{fontSize:12,color:"#334155"}}>Saved Customer Location Map</strong>
-    <div ref={mapElement} style={{height:280,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",background:"#e2e8f0",display:"grid",placeItems:"center"}}>{initialLatitude == null || initialLongitude == null ? "এখনও কোনো সংরক্ষিত Customer Location নেই।" : "Saved customer location loading…"}</div>
-    <small style={{fontSize:12,color:"#64748b"}}>Map-এ বর্তমান সংরক্ষিত Location দেখা যায়। নিচের Latitude ও Longitude ঘর সম্পাদনা করে Save করলে নতুন স্থানটি audit history-সহ সংরক্ষিত হবে।</small>
+    <strong style={{fontSize:12,color:"#334155"}}>{t("Saved Customer Location Map")}</strong>
+    <div ref={mapElement} style={{height:280,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",background:"#e2e8f0",display:"grid",placeItems:"center"}}>{initialLatitude == null || initialLongitude == null ? t("No saved customer location.") : t("Saved customer location loading…")}</div>
+    <small style={{fontSize:12,color:"#64748b"}}>{t("The map shows the saved location. Edit Latitude and Longitude below and save to store the new location in audit history.")}</small>
   </div>;
 }
 function PppoeSecretField(){ return <label style={field}>PPPoE Secret / Password<input name="pppoe_secret" type="text" autoComplete="new-password" maxLength={256} placeholder="Enter new password; leave blank to keep current secret" style={control}/><small style={{color:"#64748b"}}>Password is visible while entering. Leave blank to retain the saved password.</small></label>; }
@@ -414,105 +417,105 @@ export default function EditCustomerPage() {
   const filteredBoxes=(boxes as any[]).filter((x:any)=>String(x.sub_zone_id)===subZoneId);
   return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 30px",color:"#243448"}}>
     <style>{".edit-grid>*{min-width:0}@media(max-width:700px){.edit-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}@media(max-width:430px){.edit-grid{grid-template-columns:1fr!important}}"}</style>
-    <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>← Back to Profile</Link>
+    <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>{t("Back to Profile")}</Link>
     <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/> {canInternet?<><CustomerConnectionControl customerId={Number(c.id)} observedStatus={c.connection_status}/><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/></>:null}
-    <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>New Customer-এর মতো Personal, Contact, Network ও Service Information এখানে সম্পাদনা করা যাবে। Balance, payment history ও invoice amount এই ফর্মে পরিবর্তন করা যাবে না।</p>
+    <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>{t("Edit Customer form only changes personal, contact, network and service information. Balance, payment history and invoice amounts cannot be changed here.")}</p>
     <Form method="post" encType="multipart/form-data" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:14,display:"grid",gap:12}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
-      <Section title="Personal Information">
-        <Input label="Customer Name" name="name" value={c.name} required/>
-        <Input label="Occupation" name="occupation" value={c.occupation}/>
-        <Input label="Remarks / Special Note" name="special_note" value={c.special_note} multiline/>
-        <Input label="National ID Number (enter only to replace; encrypted at rest)" name="nid_number" placeholder="Leave blank to keep existing NID"/>
-        <Input label="Registration Form No." name="registration_form_no" value={c.registration_form_no}/>
-        <SelectField label="Gender" name="gender" value={c.gender}><option value="">Select</option><option value="male">Male</option><option value="female">Female</option><option value="other">Other</option></SelectField>
-        <Input label="Date of Birth" name="date_of_birth" value={c.date_of_birth} type="date"/>
-        <Input label="Father's Name" name="father_name" value={c.father_name}/>
-        <Input label="Mother's Name" name="mother_name" value={c.mother_name}/>
-        <div style={field}><Input label={c.customer_photo_key ? "Replace Customer Photo (JPG/PNG/WebP, max 5 MB)" : "Customer Photo (JPG/PNG/WebP, max 5 MB)"} name="customer_photo" type="file"/>{c.customer_photo_key&&<a href={`/api/customer-documents/${c.id}/photo`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>View current customer photo</a>}</div>
-        <div style={field}><Input label={c.nid_photo_key ? "Replace NID Photo (JPG/PNG/WebP, max 5 MB)" : "NID Photo (JPG/PNG/WebP, max 5 MB)"} name="nid_photo" type="file"/>{c.nid_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/nid`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>View current NID document</a>:<small>Saved NID document · NID view permission required</small>)}</div>
-        <div style={field}><Input label={c.registration_form_photo_key ? "Replace Registration Form Picture (JPG/PNG/WebP, max 5 MB)" : "Registration Form Picture (JPG/PNG/WebP, max 5 MB)"} name="registration_form_photo" type="file"/>{c.registration_form_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/registration`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>View current registration form</a>:<small>Saved registration form · NID view permission required</small>)}</div>
+      <Section title={t("Personal Information")}>
+        <Input label={t("Customer Name")} name="name" value={c.name} required/>
+        <Input label={t("Occupation")} name="occupation" value={c.occupation}/>
+        <Input label={t("Remarks / Special Note")} name="special_note" value={c.special_note} multiline/>
+        <Input label={t("National ID Number (enter only to replace; encrypted at rest)") } name="nid_number" placeholder={t("Leave blank to keep existing NID")}/>
+        <Input label={t("Registration Form No.")} name="registration_form_no" value={c.registration_form_no}/>
+        <SelectField label={t("Gender")} name="gender" value={c.gender}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">{t("Other")}</option></SelectField>
+        <Input label={t("Date of Birth")} name="date_of_birth" value={c.date_of_birth} type="date"/>
+        <Input label={t("Father's Name")} name="father_name" value={c.father_name}/>
+        <Input label={t("Mother's Name")} name="mother_name" value={c.mother_name}/>
+        <div style={field}><Input label={t(c.customer_photo_key ? "Replace Customer Photo (JPG/PNG/WebP, max 5 MB)" : "Customer Photo (JPG/PNG/WebP, max 5 MB)")} name="customer_photo" type="file"/>{c.customer_photo_key&&<a href={`/api/customer-documents/${c.id}/photo`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>{t("View current customer photo")}</a>}</div>
+        <div style={field}><Input label={t(c.nid_photo_key ? "Replace NID Photo (JPG/PNG/WebP, max 5 MB)" : "NID Photo (JPG/PNG/WebP, max 5 MB)")} name="nid_photo" type="file"/>{c.nid_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/nid`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>{t("View current NID document")}</a>:<small>{t("Saved NID document · NID view permission required")}</small>)}</div>
+        <div style={field}><Input label={t(c.registration_form_photo_key ? "Replace Registration Form Picture (JPG/PNG/WebP, max 5 MB)" : "Registration Form Picture (JPG/PNG/WebP, max 5 MB)")} name="registration_form_photo" type="file"/>{c.registration_form_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/registration`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>{t("View current registration form")}</a>:<small>{t("Saved registration form · NID view permission required")}</small>)}</div>
       </Section>
-      <Section id="customer-kyc" title="Existing Customer e-KYC / OCR · পুরোনো ক্লায়েন্টের e-KYC">
+      <Section id="customer-kyc" title={t("Existing Customer e-KYC / OCR · পুরোনো ক্লায়েন্টের e-KYC")}>
         <CustomerKycOcr onBusyChange={setKycBusy} allowUpdatingExisting/>
         {canViewKyc?<div style={{display:"grid",gap:8,border:"1px solid #dbe3eb",borderRadius:9,padding:12}}>
-          <strong>Saved KYC Scan History · আগের স্ক্যান</strong>
-          {kycDocuments.length===0?<small>No saved KYC scans. New scans are appended; earlier scans are retained.</small>:kycDocuments.map(doc=><div key={`${doc.source}-${doc.id}`} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",borderTop:"1px solid #e2e8f0",paddingTop:8}}>
+          <strong>{t("Saved KYC Scan History · আগের স্ক্যান")}</strong>
+          {kycDocuments.length===0?<small>{t("No saved KYC scans. New scans are appended; earlier scans are retained.")}</small>:kycDocuments.map(doc=><div key={`${doc.source}-${doc.id}`} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",borderTop:"1px solid #e2e8f0",paddingTop:8}}>
             <span>{doc.document_type.replaceAll("_"," ")} · {doc.created_at} · {Math.max(1,Math.round(doc.size_bytes/1024))} KB</span>
-            <a href={doc.source==="extended"?`/api/customer-kyc-extra-documents/${doc.id}`:`/api/customer-kyc-documents/${doc.id}`} target="_blank" rel="noopener noreferrer" style={{color:"#941b81",fontSize:12}}>View protected scan</a>
+            <a href={doc.source==="extended"?`/api/customer-kyc-extra-documents/${doc.id}`:`/api/customer-kyc-documents/${doc.id}`} target="_blank" rel="noopener noreferrer" style={{color:"#941b81",fontSize:12}}>{t("View protected scan")}</a>
           </div>)}
-        </div>:<small>Saved scan history is protected by customers.nid.view permission.</small>}
+        </div>:<small>{t("Saved scan history is protected by customers.nid.view permission.")}</small>}
         {canViewKyc&&onboardingConsents.length>0?<div style={{display:"grid",gap:8,border:"1px solid #dbe3eb",borderRadius:9,padding:12}}>
-          <strong>Signed Onboarding Consent History</strong>
+          <strong>{t("Signed Onboarding Consent History")}</strong>
           {onboardingConsents.map(record=><div key={record.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",borderTop:"1px solid #e2e8f0",paddingTop:8}}>
-            <span>{record.onboarding_type==="corporate_sme"?"Corporate / SME":"Home"} · {record.accepted_at} · OTP: {record.otp_status} · {record.consent_version}</span>
-            <a href={"/api/customer-onboarding-consents/"+record.id+"/signature"} target="_blank" rel="noopener noreferrer" style={{color:"#941b81",fontSize:12}}>View protected signature</a>
+            <span>{record.onboarding_type==="corporate_sme"?t("Corporate / SME"):t("Home")} · {record.accepted_at} · OTP: {record.otp_status} · {record.consent_version}</span>
+            <a href={"/api/customer-onboarding-consents/"+record.id+"/signature"} target="_blank" rel="noopener noreferrer" style={{color:"#941b81",fontSize:12}}>{t("View protected signature")}</a>
           </div>)}
         </div>:null}
       </Section>
-      <Section title="Contact Information">
+      <Section title={t("Contact Information")}>
         <CustomerMapPicker initialLatitude={c.latitude} initialLongitude={c.longitude}/>
-        <Input label="Map Latitude" name="latitude" value={c.latitude} type="number" step="any" placeholder="e.g. 23.8103"/>
-        <Input label="Map Longitude" name="longitude" value={c.longitude} type="number" step="any" placeholder="e.g. 90.4125"/>
-        <Input label="Mobile Number" name="mobile_number" value={c.mobile_number}/>
-        <Input label="Phone Number" name="phone" value={c.phone} required/>
-        <Input label="Email Address" name="email" value={c.email} type="email"/>
-        <Input label="District" name="district" value={c.district}/>
-        <Input label="Upazila / Thana" name="upazila" value={c.upazila}/>
-        <Input label="Road Number" name="road_number" value={c.road_number}/>
-        <Input label="House Number" name="house_number" value={c.house_number}/>
-        <Input label="Facebook URL" name="facebook_url" value={c.facebook_url}/>
-        <Input label="LinkedIn URL" name="linkedin_url" value={c.linkedin_url}/>
-        <Input label="Twitter URL" name="twitter_url" value={c.twitter_url}/>
-        <Input label="Present Address" name="present_address" value={c.present_address} multiline/>
-        <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="same_as_present" value="1"/> Same as Present Address (copy it when saved)</label>
-        <Input label="Permanent Address" name="permanent_address" value={c.permanent_address} multiline/>
-        <Input label="Address (legacy)" name="address" value={c.address} multiline/>
+        <Input label={t("Map Latitude")} name="latitude" value={c.latitude} type="number" step="any" placeholder={t("e.g. 23.8103")}/>
+        <Input label={t("Map Longitude")} name="longitude" value={c.longitude} type="number" step="any" placeholder={t("e.g. 90.4125")}/>
+        <Input label={t("Mobile Number")} name="mobile_number" value={c.mobile_number}/>
+        <Input label={t("Phone Number")} name="phone" value={c.phone} required/>
+        <Input label={t("Email Address")} name="email" value={c.email} type="email"/>
+        <Input label={t("District")} name="district" value={c.district}/>
+        <Input label={t("Upazila / Thana")} name="upazila" value={c.upazila}/>
+        <Input label={t("Road Number")} name="road_number" value={c.road_number}/>
+        <Input label={t("House Number")} name="house_number" value={c.house_number}/>
+        <Input label={t("Facebook URL")} name="facebook_url" value={c.facebook_url}/>
+        <Input label={t("LinkedIn URL")} name="linkedin_url" value={c.linkedin_url}/>
+        <Input label={t("Twitter URL")} name="twitter_url" value={c.twitter_url}/>
+        <Input label={t("Present Address")} name="present_address" value={c.present_address} multiline/>
+        <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="same_as_present" value="1"/> {t("Same as Present Address (copy it when saved)")}</label>
+        <Input label={t("Permanent Address")} name="permanent_address" value={c.permanent_address} multiline/>
+        <Input label={t("Address (legacy)")} name="address" value={c.address} multiline/>
       </Section>
-      <Section title="Network & Product Information">
-        <Input label="Server" name="server_name" value={c.server_name}/>
-        {canInternet&&<label style={field}>MikroTik Router for PPPoE ON/OFF
+      <Section title={t("Network & Product Information")}>
+        <Input label={t("Server")} name="server_name" value={c.server_name}/>
+        {canInternet&&<label style={field}>{t("MikroTik Router for PPPoE ON/OFF")}
           <select name="mikrotik_router_id" defaultValue={c.mikrotik_router_id??""} style={control}>
-            <option value="">Use Package Router (if assigned)</option>
-            {(routerOptions as any[]).map((router:any)=><option key={router.id} value={router.id}>{router.name} · {router.connection_mode==="router_agent"?"HTTPS Router Agent":"Other mode"}</option>)}
+            <option value="">{t("Use Package Router (if assigned)")}</option>
+            {(routerOptions as any[]).map((router:any)=><option key={router.id} value={router.id}>{router.name} · {router.connection_mode==="router_agent"?t("HTTPS Router Agent"):t("Other mode")}</option>)}
           </select>
-          <small style={{color:"#64748b"}}>Choose JOS-R5 only for clients actually connected to that router. Other client records are not modified.</small>
+          <small style={{color:"#64748b"}}>{t("Choose JOS-R5 only for clients actually connected to that router. Other client records are not modified.")}</small>
         </label>}
-        <SelectField label="Protocol Type" name="protocol_type" value={String(c.protocol_type||"").toLowerCase()}><option value="">Select Protocol</option>{c.protocol_type && !["pppoe","ipoe","static-ip","hotspot","dhcp"].includes(String(c.protocol_type).toLowerCase()) && <option value={String(c.protocol_type).toLowerCase()}>{c.protocol_type} (current)</option>}<option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></SelectField>
-        <label style={field}>{t("Zone")}<select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={control}><option value="">Select Zone</option>{(zones as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-        <label style={field}>{t("Sub Zone")}<select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} style={control}><option value="">Select Sub Zone</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-        <label style={field}>Box<select name="box_id" defaultValue={c.box_id??""} style={control}><option value="">{t("Unassigned")}</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
-        <SelectField label="Connection Type" name="connection_type" value={c.connection_type}><option value="">Select</option>{c.connection_type && !["Optical Fiber","Fiber","UTP","Wireless","Ethernet","Other"].includes(String(c.connection_type)) && <option value={c.connection_type}>{c.connection_type} (current)</option>}<option>Optical Fiber</option><option>Fiber</option><option>UTP</option><option>Wireless</option><option>Ethernet</option><option>Other</option></SelectField>
-        <Input label="Cable Requirement (Meter)" name="cable_requirement_m" value={c.cable_requirement_m} type="number"/>
-        <Input label="MikroTik / RADIUS Profile" name="mikrotik_profile" value={c.mikrotik_profile} placeholder="Router profile name"/>
-        <Input label="Fiber Code" name="fiber_code" value={c.fiber_code}/>
-        <Input label="Number of Core" name="core_number" value={c.core_number}/>
-        <Input label="Core Color" name="core_color" value={c.core_color}/>
-        <Input label="Device" name="device_type" value={c.device_type}/>
-        <Input label="Device MAC / Serial No." name="device_serial" value={c.device_serial}/>
+        <SelectField label={t("Protocol Type")} name="protocol_type" value={String(c.protocol_type||"").toLowerCase()}><option value="">{t("Select Protocol")}</option>{c.protocol_type && !["pppoe","ipoe","static-ip","hotspot","dhcp"].includes(String(c.protocol_type).toLowerCase()) && <option value={String(c.protocol_type).toLowerCase()}>{c.protocol_type} (current)</option>}<option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></SelectField>
+        <label style={field}>{t("Zone")}<select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={control}><option value="">{t("Select Zone")}</option>{(zones as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+        <label style={field}>{t("Sub Zone")}<select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} style={control}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+        <label style={field}>{t("Box")}<select name="box_id" defaultValue={c.box_id??""} style={control}><option value="">{t("Unassigned")}</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
+        <SelectField label={t("Connection Type")} name="connection_type" value={c.connection_type}><option value="">{t("Select")}</option>{c.connection_type && !["Optical Fiber","Fiber","UTP","Wireless","Ethernet","Other"].includes(String(c.connection_type)) && <option value={c.connection_type}>{c.connection_type} (current)</option>}<option>Optical Fiber</option><option>Fiber</option><option>UTP</option><option>Wireless</option><option>Ethernet</option><option>Other</option></SelectField>
+        <Input label={t("Cable Requirement (Meter)")} name="cable_requirement_m" value={c.cable_requirement_m} type="number"/>
+        <Input label={t("MikroTik / RADIUS Profile")} name="mikrotik_profile" value={c.mikrotik_profile} placeholder={t("Router profile name")}/>
+        <Input label={t("Fiber Code")} name="fiber_code" value={c.fiber_code}/>
+        <Input label={t("Number of Core")} name="core_number" value={c.core_number}/>
+        <Input label={t("Core Color")} name="core_color" value={c.core_color}/>
+        <Input label={t("Device")} name="device_type" value={c.device_type}/>
+        <Input label={t("Device MAC / Serial No.")} name="device_serial" value={c.device_serial}/>
         <CustomerMacScanner targetName="device_serial"/>
-        <Input label="Vendor" name="vendor" value={c.vendor}/>
-        <Input label="Purchase Date" name="purchase_date" value={c.purchase_date} type="date"/>
+        <Input label={t("Vendor")} name="vendor" value={c.vendor}/>
+        <Input label={t("Purchase Date")} name="purchase_date" value={c.purchase_date} type="date"/>
       </Section>
-      <Section title="Service Information" columns={5}>
-        <Input label="Customer Code *" name="client_code" value={c.client_code} required/>
-        <Input label="Username / IP *" name="username" value={c.username} required/>
-        <label style={field}>PPPoE Password *<input name="pppoe_secret" type="text" required={!existingPppoeSecret} autoComplete="off" maxLength={256} defaultValue={existingPppoeSecret} placeholder="PPPoE password" style={control}/></label>
-        <label style={field}>Package *<select name="package_id" defaultValue={c.package_id??""} required style={control} onChange={(event)=>{const selected=(packages as any[]).find((p:any)=>String(p.id)===event.target.value);if(selected)setMonthlyBill(String(selected.price??0));}}><option value="">No package</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></label>
-        <label style={field}>Monthly Bill (৳)<input name="monthly_bill" type="number" min="0" max="10000000" step="0.01" value={monthlyBill} onChange={(event)=>setMonthlyBill(event.target.value)} style={control}/></label>
-        <SelectField label="Profile *" name="client_profile" value={c.client_profile} required><option value="">Select Profile</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></SelectField>
-        <SelectField label="Client Type *" name="client_type" value={c.client_type} required><option value="">Select Type</option>{c.client_type && !["Regular","Home","Corporate","VIP","Free"].includes(String(c.client_type)) && <option value={c.client_type}>{c.client_type} (current)</option>}<option>Regular</option><option>Home</option><option>Corporate</option><option>VIP</option><option>Free</option></SelectField>
-        <SelectField label="Customer Status" name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
-        <SelectField label="Billing Status *" name="billing_status" value={c.billing_status} required><option value="pending">{t("Pending")}</option><option value="active">{t("Active")}</option><option value="waived">Waived</option><option value="suspended">Suspended</option></SelectField>
-        <Input label="Joining Date *" name="connection_date" value={c.connection_date} type="date" required/>
-        <Input label="Expire Date *" name="expire_date" value={c.expire_date} type="date" required/>
-        <Input label="Reference By" name="reference_by" value={c.reference_by}/>
-        <label style={field}>Connected By (select up to 10)<select name="connected_by" multiple defaultValue={selectedStaffNames(c.connected_by)} size={Math.min(5,Math.max(3,(staff as any[]).length))} style={{...control,minHeight:105}}>{selectedStaffNames(c.connected_by).filter((name:string)=>!(staff as any[]).some((s:any)=>s.name===name)).map((name:string)=><option key={`old-connected-${name}`} value={name}>{name} (inactive)</option>)}{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</select><small>Select multiple employees with Ctrl or Cmd.</small></label>
-        <label style={field}>Assign To * (select up to 10)<select name="assigned_to" multiple required defaultValue={selectedStaffNames(c.assigned_to)} size={Math.min(5,Math.max(3,(staff as any[]).length))} style={{...control,minHeight:105}}>{selectedStaffNames(c.assigned_to).filter((name:string)=>!(staff as any[]).some((s:any)=>s.name===name)).map((name:string)=><option key={`old-assigned-${name}`} value={name}>{name} (inactive)</option>)}{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</select><small>Select multiple employees with Ctrl or Cmd.</small></label>
-        <Input label="Affiliate ID" name="affiliate_id" value={c.affiliate_id}/>
-        <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1" defaultChecked={!!c.is_vip}/> VIP Client</label>
+      <Section title={t("Service Information")} columns={5}>
+        <Input label={t("Customer Code *")} name="client_code" value={c.client_code} required/>
+        <Input label={t("Username / IP *")} name="username" value={c.username} required/>
+        <label style={field}>{t("PPPoE Password *")}<input name="pppoe_secret" type="text" required={!existingPppoeSecret} autoComplete="off" maxLength={256} defaultValue={existingPppoeSecret} placeholder={t("PPPoE password")} style={control}/></label>
+        <label style={field}>{t("Package *")}<select name="package_id" defaultValue={c.package_id??""} required style={control} onChange={(event)=>{const selected=(packages as any[]).find((p:any)=>String(p.id)===event.target.value);if(selected)setMonthlyBill(String(selected.price??0));}}><option value="">{t("No package")}</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></label>
+        <label style={field}>{t("Monthly Bill (৳)")}<input name="monthly_bill" type="number" min="0" max="10000000" step="0.01" value={monthlyBill} onChange={(event)=>setMonthlyBill(event.target.value)} style={control}/></label>
+        <SelectField label={t("Profile *")} name="client_profile" value={c.client_profile} required><option value="">{t("Select Profile")}</option><option value="Home">{t("Home")}</option><option value="Corporate">{t("Corporate")}</option><option value="SME">{t("SME")}</option><option value="Reseller">{t("Reseller")}</option></SelectField>
+        <SelectField label={t("Client Type *")} name="client_type" value={c.client_type} required><option value="">{t("Select Type")}</option>{c.client_type && !["Regular","Home","Corporate","VIP","Free"].includes(String(c.client_type)) && <option value={c.client_type}>{c.client_type} (current)</option>}<option value="Regular">{t("Regular")}</option><option value="Home">{t("Home")}</option><option value="Corporate">{t("Corporate")}</option><option value="VIP">{t("VIP")}</option><option value="Free">{t("Free")}</option></SelectField>
+        <SelectField label={t("Customer Status")} name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
+        <SelectField label={t("Billing Status *")} name="billing_status" value={c.billing_status} required><option value="pending">{t("Pending")}</option><option value="active">{t("Active")}</option><option value="waived">{t("Waived")}</option><option value="suspended">{t("Suspended")}</option></SelectField>
+        <Input label={t("Joining Date *")} name="connection_date" value={c.connection_date} type="date" required/>
+        <Input label={t("Expire Date *")} name="expire_date" value={c.expire_date} type="date" required/>
+        <Input label={t("Reference By")} name="reference_by" value={c.reference_by}/>
+        <label style={field}>{t("Connected By (select up to 10)")}<select name="connected_by" multiple defaultValue={selectedStaffNames(c.connected_by)} size={Math.min(5,Math.max(3,(staff as any[]).length))} style={{...control,minHeight:105}}>{selectedStaffNames(c.connected_by).filter((name:string)=>!(staff as any[]).some((s:any)=>s.name===name)).map((name:string)=><option key={`old-connected-${name}`} value={name}>{name} (inactive)</option>)}{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</select><small>{t("Select multiple employees with Ctrl or Cmd.")}</small></label>
+        <label style={field}>{t("Assign To * (select up to 10)")}<select name="assigned_to" multiple required defaultValue={selectedStaffNames(c.assigned_to)} size={Math.min(5,Math.max(3,(staff as any[]).length))} style={{...control,minHeight:105}}>{selectedStaffNames(c.assigned_to).filter((name:string)=>!(staff as any[]).some((s:any)=>s.name===name)).map((name:string)=><option key={`old-assigned-${name}`} value={name}>{name} (inactive)</option>)}{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</select><small>{t("Select multiple employees with Ctrl or Cmd.")}</small></label>
+        <Input label={t("Affiliate ID")} name="affiliate_id" value={c.affiliate_id}/>
+        <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1" defaultChecked={!!c.is_vip}/> {t("VIP Client")}</label>
       </Section>
-      <div style={{display:"flex",justifyContent:"flex-end",gap:9,marginTop:8}}><Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:7}}>Cancel</Link><button type="submit" disabled={kycBusy} style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:7,fontWeight:700,opacity:kycBusy?.65:1}}>Save Changes</button></div>
+      <div style={{display:"flex",justifyContent:"flex-end",gap:9,marginTop:8}}><Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:7}}>{t("Cancel")}</Link><button type="submit" disabled={kycBusy} style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:7,fontWeight:700,opacity:kycBusy?.65:1}}>{t("Save Changes")}</button></div>
     </Form>
   </main>;
 }
