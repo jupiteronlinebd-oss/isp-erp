@@ -1,3 +1,4 @@
+import { useUiLanguage } from "../lib/use-ui-language";
 import {useEffect,useState} from "react";
 
 type WeeklyRow={
@@ -17,6 +18,7 @@ const section:React.CSSProperties={padding:16,background:"white",border:"1px sol
 const stat:React.CSSProperties={border:"1px solid #dce8f0",borderRadius:9,padding:10,background:"#f6faff"};
 
 export default function HrmWeeklyOffs(){
+  const { t } = useUiLanguage();
  const [month,setMonth]=useState(monthNow),[effective,setEffective]=useState(currentMonthStart);
  const [draftDays,setDraftDays]=useState<Record<number,string>>({});
  const [data,setData]=useState<Data|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
@@ -51,7 +53,7 @@ export default function HrmWeeklyOffs(){
  };
  const daySelect=(r:WeeklyRow)=><select aria-label={"Weekly off weekday for "+r.staff_name} disabled={busy||!data?.canManage}
   value={selected(r)} onChange={e=>setDraftDays(v=>({...v,[r.staff_id]:e.target.value}))} style={{...input,width:"100%"}}>
-   <option value="">Choose weekday</option>{weekdays.map((w,i)=><option key={w} value={String(i)}>{w}</option>)}
+   <option value="">{t("Choose weekday")}</option>{weekdays.map((w,i)=><option key={w} value={String(i)}>{w}</option>)}
   </select>;
  const approve=(r:WeeklyRow)=><>{data?.canManage?r.pending_dates.map(date=><button key={date} type="button" disabled={busy}
   style={{...button,padding:"7px 10px",background:"#087443"}} onClick={()=>void change({operation:"approve_comp_off",staff_id:r.staff_id,work_date:date})}>Approve Comp Off · {date}</button>):null}</>;
@@ -74,11 +76,11 @@ export default function HrmWeeklyOffs(){
   {notice?<div role="status" style={{...section,color:"#087443",borderColor:"#aedfca"}}>{notice}</div>:null}
   <section style={{...section,display:"grid",gap:13}}>
    <div className="hrm-weekly-off-month-row" style={{display:"flex",alignItems:"end",gap:12,flexWrap:"wrap"}}>
-    <label style={{display:"grid",gap:5,fontSize:12,fontWeight:700}}>Reporting month
-     <input aria-label="Reporting month" type="month" value={month} onChange={e=>changeMonth(e.target.value)} style={input}/>
+    <label style={{display:"grid",gap:5,fontSize:12,fontWeight:700}}>{t("Reporting month")}
+     <input aria-label={t("Reporting month")} type="month" value={month} onChange={e=>changeMonth(e.target.value)} style={input}/>
     </label>
-    {data?.canManage?<label style={{display:"grid",gap:5,fontSize:12,fontWeight:700}}>Roster effective date
-     <input aria-label="Roster effective date" type="date" min={currentMonthStart()} value={effective}
+    {data?.canManage?<label style={{display:"grid",gap:5,fontSize:12,fontWeight:700}}>{t("Roster effective date")}
+     <input aria-label={t("Roster effective date")} type="date" min={currentMonthStart()} value={effective}
       onChange={e=>setEffective(e.target.value)} style={input}/>
     </label>:null}
    </div>
@@ -86,9 +88,9 @@ export default function HrmWeeklyOffs(){
     Historical correction: choose an employee's actual weekly-off weekday, then Save Roster. This can classify earlier missing days as Absent; do not backdate without checking their previous duty schedule. Payroll months already generated are protected.
    </p>:null}
    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))",gap:9}}>
-    <div style={stat}><div style={{fontSize:12}}>Staff</div><strong style={{fontSize:22}}>{data?.rows.length??"—"}</strong></div>
-    <div style={stat}><div style={{fontSize:12}}>Full-month rosters</div><strong style={{fontSize:22}}>{configured}</strong></div>
-    <div style={{...stat,background:pending?"#fffbeb":"#ecfdf5"}}><div style={{fontSize:12}}>Needs Roster days</div><strong style={{fontSize:22}}>{pending}</strong><div style={{fontSize:11,color:"#64748b"}}>Not confirmed Absent</div></div>
+    <div style={stat}><div style={{fontSize:12}}>{t("Staff")}</div><strong style={{fontSize:22}}>{data?.rows.length??"—"}</strong></div>
+    <div style={stat}><div style={{fontSize:12}}>{t("Full-month rosters")}</div><strong style={{fontSize:22}}>{configured}</strong></div>
+    <div style={{...stat,background:pending?"#fffbeb":"#ecfdf5"}}><div style={{fontSize:12}}>{t("Needs Roster days")}</div><strong style={{fontSize:22}}>{pending}</strong><div style={{fontSize:11,color:"#64748b"}}>{t("Not confirmed Absent")}</div></div>
    </div>
    {pending>0?<p style={{fontSize:13,color:"#92400e",margin:0}}>
      {pending} past date(s) need roster review. Assign each staff member's real weekly-off day and effective date below to resolve them.
@@ -106,16 +108,16 @@ export default function HrmWeeklyOffs(){
        </div>)}
      </div>
      {data?.canManage?<div style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) auto",gap:8,alignItems:"center"}}>
-      {daySelect(r)}<button type="button" disabled={busy||!selected(r)} onClick={()=>saveRoster(r)} style={button}>Save Roster</button>
+      {daySelect(r)}<button type="button" disabled={busy||!selected(r)} onClick={()=>saveRoster(r)} style={button}>{t("Save Roster")}</button>
      </div>:<p>{r.weekday===null?"Not configured":weekdays[r.weekday]}</p>}
      <div style={{fontSize:12,color:"#64748b"}}>
       Effective: {r.effective_from||"Not set"} · Scheduled off: {r.off_dates.join(", ")||"—"}
      </div>
      <div style={{fontSize:12,color:r.can_self_punch?"#087443":"#a32626"}}>
-       Dashboard GPS attendance: <strong>{r.can_self_punch?"Permission enabled":"Permission not granted"}</strong>
+       {t("Dashboard GPS attendance:")} <strong>{r.can_self_punch?"Permission enabled":"Permission not granted"}</strong>
        {!r.can_self_punch?<span> · <a href="/staff-permissions">Staff &amp; Permissions</a></span>:null}
      </div>
-     {r.worked_dates.length>0?<div style={{fontSize:12}}>Worked on weekly off: <b>{r.worked_dates.length}</b></div>:null}
+     {r.worked_dates.length>0?<div style={{fontSize:12}}>{t("Worked on weekly off:")} <b>{r.worked_dates.length}</b></div>:null}
      {r.partial_dates.length>0?<div style={{fontSize:12,color:"#92400e"}}>Partial off-day shifts pending review: {r.partial_dates.length}</div>:null}
      <div style={{fontSize:12}}>Comp Off: Earned {r.earned} · Used {r.used} · Available <strong>{r.balance}</strong></div>
      {r.pending_dates.length?<div style={{display:"flex",gap:8,flexWrap:"wrap"}}>{approve(r)}</div>:null}
@@ -132,21 +134,21 @@ export default function HrmWeeklyOffs(){
       <td style={{padding:10}}>{r.effective_from||"Not set"}<div style={{fontSize:11,color:"#64748b"}}>{r.off_dates.join(", ")||"—"}</div></td>
       <td style={{padding:10}}>{r.present_dates}</td><td style={{padding:10}}>{r.absent_days}</td>
       <td style={{padding:10,color:r.needs_roster_days?"#92400e":"#087443",fontWeight:800}}>{r.needs_roster_days}</td>
-      <td style={{padding:10,color:r.can_self_punch?"#087443":"#a32626",fontWeight:700}}>{r.can_self_punch?"Enabled":<a href="/staff-permissions">Grant access</a>}</td>
+      <td style={{padding:10,color:r.can_self_punch?"#087443":"#a32626",fontWeight:700}}>{r.can_self_punch?"Enabled":<a href="/staff-permissions">{t("Grant access")}</a>}</td>
       <td style={{padding:10}}>{r.worked_dates.length}</td><td style={{padding:10}}>{r.balance}</td>
       <td style={{padding:10,minWidth:135,display:"grid",gap:7}}>
-       {data?.canManage?<button type="button" disabled={busy||!selected(r)} onClick={()=>saveRoster(r)} style={button}>Save Roster</button>:null}
+       {data?.canManage?<button type="button" disabled={busy||!selected(r)} onClick={()=>saveRoster(r)} style={button}>{t("Save Roster")}</button>:null}
        {approve(r)}
       </td>
      </tr>)}</tbody>
     </table>
    </div>
-   {data&&!data.rows.length?<p style={{fontSize:13,color:"#64748b"}}>No employees in your authorized Branch / POP scope.</p>:null}
+   {data&&!data.rows.length?<p style={{fontSize:13,color:"#64748b"}}>{t("No employees in your authorized Branch / POP scope.")}</p>:null}
    <p style={{fontSize:12,color:"#64748b",margin:0}}>{data?.note}</p>
   </section>
   <section style={section}>
-   <strong>Attendance and compensatory leave</strong>
-   <p style={{fontSize:13}}>Only verified full-day work on a scheduled off can earn Comp Off after HR approval. For attendance calculations, see <a href="/modules/hrm-attendance-report">Attendance Report</a>. Staff can request earned Comp Off from <a href="/modules/leave">Leave Management</a>. No automatic cash payout or payroll history rewrite.</p>
+   <strong>{t("Attendance and compensatory leave")}</strong>
+   <p style={{fontSize:13}}>{t("Only verified full-day work on a scheduled off can earn Comp Off after HR approval. For attendance calculations, see")} <a href="/modules/hrm-attendance-report">{t("Attendance Report")}</a>. Staff can request earned Comp Off from <a href="/modules/leave">{t("Leave Management")}</a>. No automatic cash payout or payroll history rewrite.</p>
   </section>
  </main>;
 }
