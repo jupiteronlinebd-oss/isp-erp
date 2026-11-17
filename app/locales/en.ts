@@ -2969,4 +2969,6 @@ export const en = {
   "GPS Check-out saved.": "GPS Check-out saved.",
   "Lunch Out saved.": "Lunch Out saved.",
   "Lunch In saved. Break time recorded.": "Lunch In saved. Break time recorded.",
+  "Today’s Mobile GPS punch is already recorded. The device punch remains in separate history.": "Today’s Mobile GPS punch is already recorded. The device punch remains in separate history.",
+  "My attendance unavailable": "My attendance unavailable",
 } as const;
