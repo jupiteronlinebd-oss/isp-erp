@@ -104,6 +104,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
         { to: "/network/traffic-graphs", label: "Traffic Graph" },
       ] },
       { to: "/network/ip-management", label: "IP Management" },
+      { to: "/network/online-clients", label: "Online Clients Monitoring" },
       { to: "/modules/mikrotik", label: "MikroTik Server", children: [
         { to: "/modules/mikrotik", label: "Router Agent Create / Manage" },
         { to: "/modules/mikrotik/telemetry/setup#mikrotik-agent-setup", label: "Router Telemetry Setup" },
@@ -302,6 +303,7 @@ export default function App() {
                 >
                   <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.filter(child=>{
+                      if(item.label==="Network"&&child.to==="/network/online-clients")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view")||sessionPermissions.includes("customers.list");
                       if(item.label==="Network"&&child.to==="/network/nms")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.nms.view");if(item.label==="Network"&&(child.to==="/network/olt-dashboard"||child.to==="/network/olt-router-discovery"))return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view");
                       if(item.label==="Network"&&child.to==="/modules/olts"&&!child.children)return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage");
                       if(item.label==="Settings"&&child.to==="/settings/payments")
@@ -402,7 +404,7 @@ export default function App() {
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage"))&&
                 <NavLink to="/modules/olts" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>⚙ OLT Settings &amp; Devices</NavLink>}
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view")||sessionPermissions.includes("customers.list"))&&
-                <NavLink to="/customers" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>◉ Client Online / Offline</NavLink>}
+                <NavLink to="/network/online-clients" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>◉ Client Online / Offline</NavLink>}
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
                 <NavLink to="/network/traffic-graphs" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>▥ OLT Traffic Graphs</NavLink>}
             </div>

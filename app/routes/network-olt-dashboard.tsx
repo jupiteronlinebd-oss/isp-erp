@@ -276,7 +276,7 @@ export default function OltDashboard(){
     <section style={card}>
       <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",flexWrap:"wrap"}}>
         <div><h2 style={heading}><UiText value={"Connections needing attention"} /></h2><p style={subText}><UiText value={"Recorded ONU status, optical power and fresh customer PPPoE monitoring"} /></p></div>
-        <Link to="/network" style={{color:"#0a7767",fontSize:13,fontWeight:700}}><UiText value={"Online Client Monitoring →"} /></Link>
+        <Link to={canCustomerDetails?"/network/online-clients":"/network"} style={{color:"#0a7767",fontSize:13,fontWeight:700}}><UiText value={"Online Client Monitoring →"} /></Link>
       </div>
       <Form method="get" style={{display:"flex",gap:8,margin:"15px 0 10px",flexWrap:"wrap"}}>
         <input type="hidden" name="filter" value={filter}/>
