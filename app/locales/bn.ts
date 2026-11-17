@@ -2159,4 +2159,6 @@ export const bn = {
   "review.localization.backup_inventory.080": "মজুত",
   "review.localization.backup_inventory.081": "মূল্য",
   "review.localization.backup_inventory.082": "গুদাম",
+  "review.localization.backup_inventory.2200": "Cloudflare স্টোরেজ ব্যবস্থাপনা",
+  "review.localization.backup_inventory.2201": "D1 ধারণক্ষমতা",
 } as const;
