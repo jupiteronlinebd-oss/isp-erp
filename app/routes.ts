@@ -93,6 +93,7 @@ export default [
   route("modules/hrm-staff", "routes/hrm-staff.tsx"),
   route("modules/mikrotik/telemetry/:section", "routes/modules-mikrotik-telemetry.tsx"),
   route("modules/:module", "routes/module-placeholder.tsx"),
+  route("internet-expired", "routes/expiry-information.tsx"),
   route("login", "routes/login.tsx"),
   route("forgot-password", "routes/forgot-password.tsx"),
   route("client/login", "routes/client-login.tsx"),
