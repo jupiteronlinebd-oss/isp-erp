@@ -1,5 +1,8 @@
 import type { LoaderFunctionArgs } from "react-router";
 import { Form, Link, redirect, useLoaderData, useRevalidator } from "react-router";
+import { useContext } from "react";
+import { translateText } from "../locales";
+import { UiLanguageContext } from "../lib/ui-language-context";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 type Option={id:number;name:string;parent_id?:number|null};
@@ -89,47 +92,49 @@ function statusColor(status:string):React.CSSProperties{
   background:status==="online"?"#defaea":status==="offline"?"#ffe5e7":"#edf1f5"};
 }
 export default function OnlineClientMonitoring(){
+ const language=useContext(UiLanguageContext);
+ const tr=(text:string)=>translateText(text,language);
  const {clients,stats,options,f,matching,currentPage,totalPages,canOlt}=useLoaderData<typeof loader>();
  const revalidator=useRevalidator();
  const pageLink=(page:number,status=f.status)=>{const p=new URLSearchParams();
    for(const [k,v] of Object.entries(f))if(v&&k!=="status")p.set(k,v);
    if(status)p.set("status",status);p.set("page",String(page));return "/network/online-clients?"+p.toString();};
- const select=(name:string,values:{value:string;label:string}[],all:string)=><select name={name} style={input} defaultValue={String(f[name as keyof typeof f]||"")} key={name+":"+f[name as keyof typeof f]}>
-   <option value="">{all}</option>{values.map(v=><option key={v.value} value={v.value}>{v.label}</option>)}
+ const select=(name:string,values:{value:string;label:string}[],all:string,translateValues=false)=><select name={name} style={input} defaultValue={String(f[name as keyof typeof f]||"")} key={name+":"+f[name as keyof typeof f]}>
+   <option value="">{tr(all)}</option>{values.map(v=><option key={v.value} value={v.value}>{translateValues?tr(v.label):v.label}</option>)}
  </select>;
  const nameOpt=(items:Option[])=>items.map(i=>({value:String(i.id),label:i.name}));
  const stringOpt=(items:string[])=>items.map(i=>({value:i,label:i}));
  return <div style={{maxWidth:1300,margin:"0 auto",display:"grid",gap:14}}>
   <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}>
-   <div><div style={{fontSize:12,color:"#6c7b8c"}}>Network / Client Monitoring</div><h1 style={{fontSize:25,color:"#18364d",margin:"5px 0"}}>Online Clients Monitoring</h1><p style={{margin:0,fontSize:12,color:"#657588"}}>MikroTik PPPoE monitoring · ERP data</p></div>
-   <div style={{display:"flex",gap:8}}>{canOlt&&<Link to="/network/olt-dashboard" style={{...button,background:"#0d7f75"}}>OLT Dashboard</Link>}<button style={button} onClick={()=>revalidator.revalidate()} disabled={revalidator.state!=="idle"} type="button">{revalidator.state==="idle"?"↻ Refresh":"Refreshing…"}</button></div>
+   <div><div style={{fontSize:12,color:"#6c7b8c"}}>{tr("Network / Client Monitoring")}</div><h1 style={{fontSize:25,color:"#18364d",margin:"5px 0"}}>{tr("Online Clients Monitoring")}</h1><p style={{margin:0,fontSize:12,color:"#657588"}}>{tr("MikroTik PPPoE monitoring · ERP data")}</p></div>
+   <div style={{display:"flex",gap:8}}>{canOlt&&<Link to="/network/olt-dashboard" style={{...button,background:"#0d7f75"}}>{tr("OLT Dashboard")}</Link>}<button style={button} onClick={()=>revalidator.revalidate()} disabled={revalidator.state!=="idle"} type="button">{revalidator.state==="idle"?tr("↻ Refresh"):tr("Refreshing…")}</button></div>
   </header>
-  <div style={{background:"#eef7fd",border:"1px solid #c9dff1",borderRadius:9,padding:12,color:"#24516d",fontSize:12}}>Counts use verified ERP client checks from the last 5 minutes. The separate portal.jupiterbd.net monitoring database is not connected. Stale status is shown as Unknown, not Offline.</div>
+  <div style={{background:"#eef7fd",border:"1px solid #c9dff1",borderRadius:9,padding:12,color:"#24516d",fontSize:12}}>{tr("Counts use verified ERP client checks from the last 5 minutes. The separate portal.jupiterbd.net monitoring database is not connected. Stale status is shown as Unknown, not Offline.")}</div>
   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:10}}>
-   {([["Total Users",stats.total,"#0988b8"],["Online Users",stats.online,"#0c9a94"],["Offline Users",stats.offline,"#50616c"],["Unknown / Stale",stats.unknown,"#b58219"]] as const).map(([name,value,color])=><div key={name} style={{...card,border:0,background:color,color:"#fff"}}><div style={{fontSize:12,fontWeight:700}}>{name}</div><strong style={{fontSize:28}}>{Number(value).toLocaleString("en-BD")}</strong></div>)}
+   {([["Total Users",stats.total,"#0988b8"],["Online Users",stats.online,"#0c9a94"],["Offline Users",stats.offline,"#50616c"],["Unknown / Stale",stats.unknown,"#b58219"]] as const).map(([name,value,color])=><div key={name} style={{...card,border:0,background:color,color:"#fff"}}><div style={{fontSize:12,fontWeight:700}}>{tr(name)}</div><strong style={{fontSize:28}}>{Number(value).toLocaleString("en-BD")}</strong></div>)}
   </div>
   <section style={card}>
    <Form method="get" style={{display:"grid",gap:12}}>
     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10}}>
-     <label style={label}>SERVER{select("server",stringOpt(options.servers),"All Servers")}</label>
-     <label style={label}>PROTOCOL{select("protocol",stringOpt(options.protocols),"All Protocols")}</label>
-     <label style={label}>STATUS{select("status",stringOpt(["online","offline","unknown"]),"All Statuses")}</label>
-     <label style={label}>ZONE{select("zone",nameOpt(options.zones),"All Zones")}</label>
-     <label style={label}>SUB ZONE{select("sub_zone",nameOpt(options.subZones),"All Sub Zones")}</label>
-     <label style={label}>BOX{select("box",nameOpt(options.boxes),"All Boxes")}</label>
-     <label style={label}>CONNECTION TYPE{select("connection_type",stringOpt(options.types),"All Connection Types")}</label>
-     {canOlt&&<label style={label}>OLT{select("olt",nameOpt(options.olts),"All OLTs")}</label>}
-     <label style={label}>CLIENT / PPPoE<input name="q" style={input} maxLength={80} defaultValue={f.q} placeholder="Code / PPPoE / name / phone"/></label>
+     <label style={label}>{tr("SERVER")}{select("server",stringOpt(options.servers),"All Servers")}</label>
+     <label style={label}>{tr("PROTOCOL")}{select("protocol",stringOpt(options.protocols),"All Protocols")}</label>
+     <label style={label}>{tr("STATUS")}{select("status",stringOpt(["online","offline","unknown"]),"All Statuses",true)}</label>
+     <label style={label}>{tr("ZONE")}{select("zone",nameOpt(options.zones),"All Zones")}</label>
+     <label style={label}>{tr("SUB ZONE")}{select("sub_zone",nameOpt(options.subZones),"All Sub Zones")}</label>
+     <label style={label}>{tr("BOX")}{select("box",nameOpt(options.boxes),"All Boxes")}</label>
+     <label style={label}>{tr("CONNECTION TYPE")}{select("connection_type",stringOpt(options.types),"All Connection Types")}</label>
+     {canOlt&&<label style={label}>{tr("OLT")}{select("olt",nameOpt(options.olts),"All OLTs")}</label>}
+     <label style={label}>{tr("CLIENT / PPPoE")}<input name="q" style={input} maxLength={80} defaultValue={f.q} placeholder={tr("Code / PPPoE / name / phone")}/></label>
     </div>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:10}}>
-     <small style={{color:"#748295"}}>Showing {clients.length} of {matching.toLocaleString("en-BD")} clients</small>
-     <div style={{display:"flex",gap:8}}><Link to="/network/online-clients" style={{...button,background:"#edf2f5",color:"#23435b"}}>Reset</Link><button type="submit" style={button}>Apply Filters</button></div>
+     <small style={{color:"#748295"}}>{tr("Showing {shown} of {total} clients").replace("{shown}",clients.length.toLocaleString("en-BD")).replace("{total}",matching.toLocaleString("en-BD"))}</small>
+     <div style={{display:"flex",gap:8}}><Link to="/network/online-clients" style={{...button,background:"#edf2f5",color:"#23435b"}}>{tr("Reset")}</Link><button type="submit" style={button}>{tr("Apply Filters")}</button></div>
     </div>
    </Form>
   </section>
   <section style={{...card,padding:0,overflow:"hidden"}}>
    <div style={{overflowX:"auto"}}><table style={{borderCollapse:"collapse",fontSize:12,minWidth:1020,width:"100%"}}>
-    <thead><tr style={{background:"#23445b",color:"#fff",textAlign:"left"}}>{["Code / PPPoE","Client","Zone / Sub Zone / Box","Server / Protocol","Profile / Package","Connection Type","Status","OLT Mapping","Duration","Last Checked"].map(t=><th key={t} style={{padding:"11px 9px",whiteSpace:"nowrap"}}>{t}</th>)}</tr></thead>
+    <thead><tr style={{background:"#23445b",color:"#fff",textAlign:"left"}}>{["Code / PPPoE","Client","Zone / Sub Zone / Box","Server / Protocol","Profile / Package","Connection Type","Status","OLT Mapping","Duration","Last Checked"].map(t=><th key={t} style={{padding:"11px 9px",whiteSpace:"nowrap"}}>{tr(t)}</th>)}</tr></thead>
     <tbody>{clients.map(c=><tr key={c.id} style={{borderBottom:"1px solid #e5edf3"}}>
      <td style={{padding:9}}><strong>{c.client_code||"—"}</strong><div>{c.username||"—"}</div></td>
      <td style={{padding:9}}><Link to={"/customers/"+c.id} style={{color:"#116597",fontWeight:700}}>{c.name}</Link><div style={{color:"#68798a"}}>{c.phone||"—"}</div></td>
@@ -137,17 +142,17 @@ export default function OnlineClientMonitoring(){
      <td style={{padding:9}}>{c.server_name||"—"}<div style={{color:"#68798a"}}>{c.protocol_type||"—"}</div></td>
      <td style={{padding:9}}>{c.mikrotik_profile||c.package_name||"—"}</td>
      <td style={{padding:9}}>{c.connection_type||"—"}</td>
-     <td style={{padding:9}}><span style={statusColor(c.live_status)}>{c.live_status==="online"?"Connected":c.live_status==="offline"?"Offline":"Unknown"}</span></td>
-     <td style={{padding:9}}>{canOlt?(c.olt_name||"Unmapped"):"—"}</td>
+     <td style={{padding:9}}><span style={statusColor(c.live_status)}>{tr(c.live_status==="online"?"Connected":c.live_status==="offline"?"Offline":"Unknown")}</span></td>
+     <td style={{padding:9}}>{canOlt?(c.olt_name?c.olt_name:tr("Unmapped")):"—"}</td>
      <td style={{padding:9,whiteSpace:"nowrap"}}>{duration(c.live_status==="online"?c.online_since:c.offline_since,c.live_status)}</td>
      <td style={{padding:9,whiteSpace:"nowrap"}}>{bd(c.last_checked_at)}</td>
     </tr>)}
-    {!clients.length&&<tr><td colSpan={10} style={{padding:22,textAlign:"center",color:"#6b7789"}}>No matching clients.</td></tr>}
+    {!clients.length&&<tr><td colSpan={10} style={{padding:22,textAlign:"center",color:"#6b7789"}}>{tr("No matching clients.")}</td></tr>}
     </tbody></table></div>
    <div style={{padding:12,display:"flex",justifyContent:"space-between",alignItems:"center",gap:9,fontSize:12}}>
-    <span>Page {currentPage} / {totalPages}</span><div style={{display:"flex",gap:7}}>{currentPage>1&&<Link style={button} to={pageLink(currentPage-1)}>Previous</Link>}{currentPage<totalPages&&<Link style={button} to={pageLink(currentPage+1)}>Next</Link>}</div>
+    <span>{tr("Page {current} / {total}").replace("{current}",String(currentPage)).replace("{total}",String(totalPages))}</span><div style={{display:"flex",gap:7}}>{currentPage>1&&<Link style={button} to={pageLink(currentPage-1)}>{tr("Previous")}</Link>}{currentPage<totalPages&&<Link style={button} to={pageLink(currentPage+1)}>{tr("Next")}</Link>}</div>
    </div>
   </section>
-  <p style={{fontSize:11,color:"#708297",margin:0}}>Read-only view. PPPoE status is not optical LOS, RX or TX verification. No router configuration, billing, or scheduler changes are made.</p>
+  <p style={{fontSize:11,color:"#708297",margin:0}}>{tr("Read-only view. PPPoE status is not optical LOS, RX or TX verification. No router configuration, billing, or scheduler changes are made.")}</p>
  </div>;
 }
