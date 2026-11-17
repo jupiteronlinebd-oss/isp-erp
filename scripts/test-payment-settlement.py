@@ -89,3 +89,28 @@ db.execute("INSERT INTO payment_merchant_accounts(provider,account_name,branch_i
 assert db.execute("SELECT status FROM payment_merchant_accounts").fetchone()[0]=='draft'
 assert db.execute("SELECT payment_status FROM payments WHERE id=1").fetchone()[0]=='pending'
 print("PASS: PR #472 migrations idempotent; legacy data intact; scopes disabled; merchants draft; duplicate branch scopes rejected")
+
+# Future checkout tables are additive, idempotent, and cannot post a payment.
+checkout=(ROOT/"migrations"/"0140_payment_checkout_attempts.sql").read_text("utf8")
+for forbidden in ("drop table","truncate table","update payments","update invoices","delete from payments"):
+    assert forbidden not in checkout.lower(),forbidden
+db.executescript(checkout)
+db.executescript(checkout)
+for table in protected_tables:
+    assert db.execute("SELECT * FROM "+table).fetchall()==before[table],table
+assert db.execute("SELECT COUNT(*) FROM payment_checkout_attempts").fetchone()[0]==0
+assert db.execute("SELECT COUNT(*) FROM payment_checkout_events").fetchone()[0]==0
+db.execute("INSERT INTO payment_checkout_attempts(internal_order_id,merchant_account_id,gateway,customer_id,invoice_id,amount_minor,environment) VALUES('order-001',1,'bkash',1,1,100000,'sandbox')")
+try:
+    db.execute("INSERT INTO payment_checkout_attempts(internal_order_id,merchant_account_id,gateway,customer_id,invoice_id,amount_minor,environment) VALUES('order-001',1,'bkash',1,1,100000,'sandbox')")
+    raise AssertionError("Duplicate order accepted")
+except sqlite3.IntegrityError:
+    pass
+db.execute("INSERT INTO payment_checkout_events(attempt_id,event_key,event_type) VALUES(1,'callback-001','received')")
+try:
+    db.execute("INSERT INTO payment_checkout_events(attempt_id,event_key,event_type) VALUES(1,'callback-001','received')")
+    raise AssertionError("Duplicate callback accepted")
+except sqlite3.IntegrityError:
+    pass
+assert db.execute("SELECT payment_status FROM payments WHERE id=1").fetchone()[0]=="pending"
+print("PASS: inert checkout migration; unique orders/events; legacy payments unchanged")
