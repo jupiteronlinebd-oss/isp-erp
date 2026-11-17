@@ -275,6 +275,15 @@ export default function DashboardPage() {
   // User-local presentation preferences; permissions remain enforced by visibleCards.
   const [hiddenDashboardCards,setHiddenDashboardCards]=useState<string[]>([]);
   const [customizeDashboard,setCustomizeDashboard]=useState(false);
+  const [dashboardTheme,setDashboardTheme]=useState<"light"|"dark">("light");
+  useEffect(()=>{
+    try { if(window.localStorage.getItem("jupiter-dashboard-theme")==="dark")setDashboardTheme("dark"); } catch {}
+  },[]);
+  const toggleDashboardTheme=()=>{
+    const next=dashboardTheme==="light"?"dark":"light";
+    setDashboardTheme(next);
+    try {window.localStorage.setItem("jupiter-dashboard-theme",next);} catch {}
+  };
   const [dashboardView,setDashboardView]=useState<"cards"|"table">("cards");
   useEffect(()=>{
     try { if(window.localStorage.getItem("jupiter-dashboard-view")==="table")setDashboardView("table"); } catch {}
@@ -361,7 +370,7 @@ export default function DashboardPage() {
   const trafficMax=Math.max(1,...trafficSamples.map((sample:any)=>Math.max(Number(sample.rx_bps||0),Number(sample.tx_bps||0))));
   const formatRate=(bps:number)=>bps>=1e9?(bps/1e9).toFixed(2)+" Gbps":bps>=1e6?(bps/1e6).toFixed(2)+" Mbps":bps>=1e3?(bps/1e3).toFixed(1)+" Kbps":Math.round(bps)+" bps";
   const recentTickets = (tickets as any[]).slice(0, 3);
-  return <div className="jbd-dashboard">
+  return <div data-theme={dashboardTheme} className="jbd-dashboard">
     <style>{`
       .jbd-dashboard{--navy:#082d63;--blue:#0877d5;--purple:#7842bd;--cyan:#00aeef;--ink:#142b49;--muted:#64748b;--line:#dce5ef;background:#eef4fb;color:var(--ink);padding:10px 8px 24px;font-family:inherit}
       .jbd-hero{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;min-height:112px;margin:0 0 12px;padding:18px 22px;border-radius:16px;color:white;background:linear-gradient(110deg,#64105f 0%,#7e176f 56%,#079ed0 100%);box-shadow:0 7px 18px #0b37651c}
@@ -443,6 +452,16 @@ export default function DashboardPage() {
         .j-shell:has(.jbd-dashboard) .j-content{padding:8px 6px 18px}
       }
 
+      /* Dashboard-only dark mode: never change the shared ERP shell or login. */
+      .jbd-dashboard[data-theme="dark"]{background:#0b1426;color:#e2e8f0}
+      .jbd-dashboard[data-theme="dark"] .jbd-panel,
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi[data-tone],
+      .jbd-dashboard[data-theme="dark"] .jbd-finance{background:#17243a!important;border-color:#334155!important;color:#e2e8f0!important}
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi-label,
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi-value,
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi-note,
+      .jbd-dashboard[data-theme="dark"] .jbd-panel h2{color:#e2e8f0!important}
+      .jbd-dashboard[data-theme="dark"] .jbd-role-heading{color:#cbd5e1}
     `}</style>
     <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
     {canPunchAttendance?<div style={{margin:"0 0 12px",minWidth:0}}>
@@ -452,6 +471,10 @@ export default function DashboardPage() {
       <button type="button" onClick={()=>setCustomizeDashboard(v=>!v)} aria-expanded={customizeDashboard}
         style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",fontWeight:700,cursor:"pointer"}}>
         {customizeDashboard?"Done":"Customize Cards"}
+      </button>
+      <button type="button" onClick={toggleDashboardTheme} aria-label={dashboardTheme==="light"?"Enable dark dashboard":"Enable light dashboard"}
+        style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",fontWeight:700,cursor:"pointer"}}>
+        {dashboardTheme==="light"?"Dark Theme":"Light Theme"}
       </button>
       <button type="button" onClick={()=>chooseDashboardView(dashboardView==="cards"?"table":"cards")}
         aria-label={dashboardView==="cards"?"Switch to table view":"Switch to card view"}
