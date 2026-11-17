@@ -98,6 +98,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   ]);
   const session = await getStaffSession(env, request);
   const canNotify = Boolean(session && hasPermission(session,"billing.create_invoice"));
+  const canPay = Boolean(session && hasPermission(session,"payments.create"));
   const smsConfig = canNotify ? await getSmsConfig(db) : null;
   const integrationEnv = env as Env & { RESEND_API_KEY?: string; INVOICE_FROM_EMAIL?: string };
   const [staffRows, boxRows, zoneRows, subZoneRows, packageRows, serverRows, protocolRows, profileRows, clientTypeRows, connectionRows, billingRows] = await Promise.all([
@@ -134,6 +135,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     canBulk: Boolean(session && hasPermission(session,"customers.update")),
     canSync: Boolean(session && hasPermission(session,"network.mikrotik.manage")),
     canNotify,
+    canPay,
     canBillingView: Boolean(session && hasPermission(session,"billing.view")),
     smsConfigured: Boolean(smsConfig?.apiUrl),
     emailConfigured: Boolean(integrationEnv.RESEND_API_KEY?.trim() && integrationEnv.INVOICE_FROM_EMAIL?.trim()),
@@ -149,7 +151,7 @@ export default function CustomersPage() {
     const labels: Record<string,string> = { active:"Active", inactive:"Inactive", left:"Left", blocked:"Blocked", online:"Online", offline:"Offline", unknown:"Unknown", pending:"Pending", paid:"Paid", unpaid:"Unpaid", overdue:"Overdue", partial:"Partially Paid", completed:"Completed", failed:"Failed", disabled:"Disabled", enabled:"Enabled", expired:"Expired", cancelled:"Cancelled" };
     return labels[key] ? t(labels[key]) : raw || t("Unknown");
   };
-const { data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canBillingView, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
+const { data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
     useLoaderData<typeof loader>();
   const revalidator = useRevalidator();
   useEffect(() => {
@@ -709,7 +711,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                     <td>{customer.server_name || "—"}</td>
                     <td><CustomerConnectionControl customerId={Number(customer.id)} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact/><ConnectionDuration status={customer.observed_connection_status} since={customer.observed_connection_status==="online"?customer.online_since:customer.offline_since}/></td>
                     <td><span className="customer-status">{localizedKnownStatus(customer.billing_status || "pending")}</span></td>
-                    <td><details><summary style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:130}}><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to={`/customers/${customer.id}/edit`}>{t("Edit")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoice Management")}</Link></div></details></td>
+                    <td><details className="customer-row-menu"><summary aria-label={t("More actions")} title={t("More actions")} style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:165,padding:8,background:"#fff",border:"1px solid #dbe2ea",borderRadius:8,boxShadow:"0 8px 24px #0f172a22"}}><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link>{canBulk&&<><Link to={`/customers/${customer.id}/edit`}>{t("Edit")}</Link><Link to={`/customers/${customer.id}/edit#customer-kyc`}>{t("Edit KYC")}</Link></>}<Link to={`/customers/${customer.id}?tab=monitoring`}>{t("Monitoring")}</Link><Link to={`/customers/${customer.id}?tab=devices`}>{t("Connected Devices")}</Link><Link to={`/customers/${customer.id}?tab=usage`}>{t("Usage & Sessions")}</Link>{canBillingView&&<><Link to={`/customers/${customer.id}?tab=payments`}>{t("Received Bill History")}</Link><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code||customer.username||customer.name||"")}`}>{t("Billing List")}</Link><Link to={`/billing?customer_id=${customer.id}`}>{t("Invoice Management")}</Link></>}{canPay&&Number(customer.due)>0&&<Link to={`/billing/collections?customer_id=${customer.id}`}>{t("Pay Due")}</Link>}</div></details></td>
                   </tr>
                 ))
               ) : (
@@ -737,7 +739,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                 <div><small>{t("Billing Status")}</small><strong>{localizedKnownStatus(customer.billing_status || "pending")}</strong></div>
                 <div><small>{t("Zone / Sub Zone / Box")}</small><strong>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || t("Not assigned")}</strong></div>
               </div>
-              <div className="customer-mobile-actions"><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code || customer.username || customer.name || "")}`}>{t("Billing Details / On-Off")}</Link><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link><Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoices")}</Link></div>
+              <div className="customer-mobile-actions"><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code || customer.username || customer.name || "")}`}>{t("Billing Details / On-Off")}</Link><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link>{canPay&&Number(customer.due)>0&&<Link to={`/billing/collections?customer_id=${customer.id}`}>{t("Pay Due")}</Link>}<Link to="/billing/list">{t("Billing List")}</Link><Link to="/billing">{t("Invoices")}</Link></div>
             </article>
           )) : <div className="customer-muted" style={{padding:18,textAlign:"center"}}>{t("No customers found.")}</div>}
         </div>

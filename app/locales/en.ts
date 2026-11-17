@@ -136,6 +136,9 @@ export const en = {
   "Advance": "Advance",
   "Payment Date": "Payment Date",
   "Pay": "Pay",
+  "Pay Due": "Pay Due",
+  "More actions": "More actions",
+  "Edit KYC": "Edit KYC",
   
   "View": "View",
   "Generate Excel": "Generate Excel",
