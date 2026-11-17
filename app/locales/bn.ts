@@ -2996,6 +2996,8 @@ export const bn = {
   "Internet Service Information": "ইন্টারনেট সেবা-সংক্রান্ত তথ্য",
   "Creation Date/Time is system-generated and cannot be edited from Customer Portal. Joining Date is the service activation date.": "তৈরির তারিখ ও সময় সিস্টেম থেকে তৈরি হয়, Customer Portal থেকে সম্পাদনা করা যায় না। Joining Date হলো সেবা চালুর তারিখ।",
   "Customer Change Log": "গ্রাহকের পরিবর্তনের ইতিহাস",
+  "Customer Enable/Disable Log": "গ্রাহক চালু/বন্ধের ইতিহাস",
+  "Billing Details / On-Off": "বিলের তথ্য / চালু-বন্ধ",
   "No change history available.": "কোনো পরিবর্তনের ইতিহাস নেই।",
   "Ask Jos AI for help with bills and general use of the Customer Portal.": "বিল ও Customer Portal ব্যবহারের নিয়ম জানতে Jos AI-কে প্রশ্ন করুন।",
   "Open Jos AI": "Jos AI খুলুন",
