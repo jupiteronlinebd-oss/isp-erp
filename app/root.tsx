@@ -72,6 +72,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-shell .j-nav a.active{box-shadow:inset 3px 0 var(--erp-accent,#1689d5)}
           .j-shell .j-content :is(a,button):focus-visible{outline:2px solid var(--erp-accent,#1689d5);outline-offset:2px}
           .j-shell[data-theme="dark"] .j-nav a.active{box-shadow:inset 3px 0 var(--erp-accent,#1689d5)}
+          /* Make the chosen accent visible beyond the focus outline. Keep status semantics unchanged. */
+          .j-shell .j-nav a.active{color:var(--erp-accent,#1689d5);background:color-mix(in srgb,var(--erp-accent,#1689d5) 12%,transparent);font-weight:800}
+          .j-shell .j-sidebar{border-right:3px solid var(--erp-accent,#1689d5)}
+          .j-shell .j-topbar{border-bottom:2px solid var(--erp-accent,#1689d5)}
+          .j-shell .j-content :is(input,select,textarea):focus-visible{outline:2px solid var(--erp-accent,#1689d5);outline-offset:1px}
+          .j-shell[data-theme="dark"] .j-nav a.active{color:color-mix(in srgb,var(--erp-accent,#1689d5) 75%,white);background:color-mix(in srgb,var(--erp-accent,#1689d5) 20%,transparent)}
+
           .j-shell{min-height:100vh;display:flex;background:#f3f6fa}
           .j-sidebar{width:205px;background:#fff;color:#173047;display:flex;flex-direction:column;flex-shrink:0;min-height:100vh;position:sticky;top:0;height:100vh;border:0!important;border-right:0!important;box-shadow:none!important;outline:0!important;box-sizing:border-box}
           .j-brand{height:62px;min-height:62px;flex:0 0 62px;padding:2px 8px;display:flex;align-items:center;justify-content:center;gap:0;background:#12344a;border:0!important;border-bottom:3px solid #079bd3!important;border-radius:0!important;box-shadow:none!important;outline:0!important;overflow:hidden;box-sizing:border-box}
