@@ -532,12 +532,34 @@ export default function DashboardPage() {
         .jbd-dashboard .jbd-kpi-note{font-size:12px}
       }
       .jbd-dashboard[data-theme="dark"] .jbd-role-heading{color:#cbd5e1}
+      /* Mobile readability: larger, heavier metric rows and tap targets. */
+      .jbd-metrics-table table{font-size:15px!important;line-height:1.5}
+      .jbd-metrics-table th{font-size:14px;font-weight:850!important;letter-spacing:.1px}
+      .jbd-metrics-table td{font-size:14px;font-weight:550}
+      .jbd-metrics-table td:first-child{font-weight:750}
+      .jbd-metrics-table td:nth-child(2){font-size:16px;font-weight:900!important;font-variant-numeric:tabular-nums}
+      .jbd-metrics-table td a{text-decoration:none;font-weight:750}
+      .jbd-metrics-table tr{height:48px}
+      .jbd-dashboard .jbd-view-controls button,.jbd-dashboard .jbd-view-controls select{font-size:14px!important;font-weight:750!important;min-height:40px}
+      @media(max-width:560px){
+        .jbd-metrics-table table{font-size:14px!important;min-width:440px}
+        .jbd-metrics-table th{font-size:14px}
+        .jbd-metrics-table td{font-size:13px}
+        .jbd-metrics-table td:first-child{font-size:14px}
+        .jbd-metrics-table td:nth-child(2){font-size:16px}
+        .jbd-metrics-table tr{height:50px}
+        .jbd-dashboard .jbd-view-controls button,.jbd-dashboard .jbd-view-controls select{min-height:42px;font-size:14px!important}
+        .jbd-kpi-label{font-size:14px!important}
+        .jbd-kpi-value{font-size:24px!important}
+        .jbd-kpi-note{font-size:12px!important}
+      }
+
     `}</style>
     <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
     {canPunchAttendance?<div style={{margin:"0 0 12px",minWidth:0}}>
       <MyMobileAttendance compact staffKey={String(attendanceStaffId||"staff")} onRecorded={()=>window.dispatchEvent(new Event("jbd-attendance-updated"))}/>
     </div>:null}
-    <div style={{display:"flex",justifyContent:"flex-end",gap:8,marginBottom:10,flexWrap:"wrap"}}>
+    <div className="jbd-view-controls" style={{display:"flex",justifyContent:"flex-end",gap:8,marginBottom:10,flexWrap:"wrap"}}>
       <button type="button" onClick={()=>setCustomizeDashboard(v=>!v)} aria-expanded={customizeDashboard}
         style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",fontWeight:700,cursor:"pointer"}}>
         {customizeDashboard?"Done":"Customize Cards"}
