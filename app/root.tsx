@@ -41,6 +41,24 @@ export function Layout({ children }: { children: React.ReactNode }) {
           :root{font-family:'Inter','Hind Siliguri',Arial,Tahoma,sans-serif;color:#172033;background:#f5f7fb;font-synthesis:none;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
           *{box-sizing:border-box}html,body{margin:0;min-height:100%;}body{font-size:15px;line-height:1.45}a{color:inherit;text-decoration:none}button,input{font:inherit}
           :root{--navy:#12344a;--navy2:#1b526e;--blue:#079bd3;--muted:#68758a;--line:#dce6ed;--surface:#fff;--brand-accent:#8d278f;--jupiter-purple:#8d278f;--jupiter-purple-dark:#65216f;--jupiter-cyan:#079bd3;--jupiter-cyan-soft:#e8f8ff}
+          /* Shared ERP theme: dashboard, sidebar, header, content and common controls. */
+          .j-shell[data-theme="dark"]{background:#0b1426;color:#e2e8f0;--surface:#17243a;--line:#334155;--muted:#cbd5e1;color-scheme:dark}
+          .j-shell[data-theme="dark"] .j-sidebar{background:#101e32!important;color:#e2e8f0!important}
+          .j-shell[data-theme="dark"] .j-nav a,
+          .j-shell[data-theme="dark"] .j-nav summary{color:#e2e8f0}
+          .j-shell[data-theme="dark"] .j-nav-label{color:#a9bdd4}
+          .j-shell[data-theme="dark"] .j-nav a:hover,
+          .j-shell[data-theme="dark"] .j-nav summary:hover{background:#233650;color:#fff}
+          .j-shell[data-theme="dark"] .j-nav a.active{background:#342b55;color:#f5c8f3}
+          .j-shell[data-theme="dark"] .j-content,
+          .j-shell[data-theme="dark"] .j-main{background:#0b1426;color:#e2e8f0}
+          .j-shell[data-theme="dark"] .j-topbar{background:#0c233d}
+          .j-shell[data-theme="dark"] .j-menu-toggle,
+          .j-shell[data-theme="dark"] .j-mobile-logout button{background:#17243a;color:#e2e8f0;border-color:#334155}
+          .j-shell[data-theme="dark"] .j-content :is(input,select,textarea){background:#17243a;color:#e2e8f0;border-color:#475569}
+          .j-shell[data-theme="dark"] .j-content :is(table,th,td){border-color:#334155}
+          .j-shell[data-theme="dark"] .j-content :is(th){background:#243550;color:#e2e8f0}
+          .j-shell[data-theme="dark"] .j-content :is(a,button):focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
           .j-shell{min-height:100vh;display:flex;background:#f3f6fa}
           .j-sidebar{width:205px;background:#fff;color:#173047;display:flex;flex-direction:column;flex-shrink:0;min-height:100vh;position:sticky;top:0;height:100vh;border:0!important;border-right:0!important;box-shadow:none!important;outline:0!important;box-sizing:border-box}
           .j-brand{height:62px;min-height:62px;flex:0 0 62px;padding:2px 8px;display:flex;align-items:center;justify-content:center;gap:0;background:#12344a;border:0!important;border-bottom:3px solid #079bd3!important;border-radius:0!important;box-shadow:none!important;outline:0!important;overflow:hidden;box-sizing:border-box}
@@ -186,6 +204,17 @@ export default function App() {
   const { stats, nextBillDate, sessionRole, sessionPermissions } = useLoaderData<typeof loader>();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [erpTheme,setErpTheme]=useState<"light"|"dark">("light");
+  useEffect(()=>{
+    const read=()=>{
+      try {setErpTheme(window.localStorage.getItem("jupiter-dashboard-theme")==="dark"?"dark":"light");} catch {}
+    };
+    read();
+    window.addEventListener("jupiter-theme-change",read);
+    window.addEventListener("storage",read);
+    return ()=>{window.removeEventListener("jupiter-theme-change",read);window.removeEventListener("storage",read);};
+  },[]);
+
   const [customerQuery, setCustomerQuery] = useState("");
   const [customerMatches, setCustomerMatches] = useState<any[]>([]);
   const [customerSearchState, setCustomerSearchState] = useState<"idle"|"loading"|"ready"|"error">("idle");
@@ -252,7 +281,7 @@ export default function App() {
   }, [customerQuery]);
   if (location.pathname === "/login" || location.pathname === "/forgot-password" || location.pathname === "/client/login") return <Outlet context={{ stats }} />;
   return (
-    <div className="j-shell">
+    <div className="j-shell" data-theme={erpTheme}>
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
       {sessionRole && <StaffErpPageAudit />}
       <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
