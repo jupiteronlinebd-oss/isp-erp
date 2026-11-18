@@ -59,6 +59,19 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-shell[data-theme="dark"] .j-content :is(table,th,td){border-color:#334155}
           .j-shell[data-theme="dark"] .j-content :is(th){background:#243550;color:#e2e8f0}
           .j-shell[data-theme="dark"] .j-content :is(a,button):focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
+
+          /* User-selected accent affects navigation and focus, not semantic status colors. */
+          .j-shell[data-accent="blue"]{--erp-accent:#1689d5}
+          .j-shell[data-accent="green"]{--erp-accent:#159c75}
+          .j-shell[data-accent="purple"]{--erp-accent:#8857d9}
+          .j-shell[data-accent="gold"]{--erp-accent:#d7a13d}
+          .j-shell[data-accent="teal"]{--erp-accent:#0a9eac}
+          .j-shell[data-accent="pink"]{--erp-accent:#d85c8b}
+          .j-shell[data-accent="amber"]{--erp-accent:#d78b27}
+          .j-shell[data-accent="gray"]{--erp-accent:#708199}
+          .j-shell .j-nav a.active{box-shadow:inset 3px 0 var(--erp-accent,#1689d5)}
+          .j-shell .j-content :is(a,button):focus-visible{outline:2px solid var(--erp-accent,#1689d5);outline-offset:2px}
+          .j-shell[data-theme="dark"] .j-nav a.active{box-shadow:inset 3px 0 var(--erp-accent,#1689d5)}
           .j-shell{min-height:100vh;display:flex;background:#f3f6fa}
           .j-sidebar{width:205px;background:#fff;color:#173047;display:flex;flex-direction:column;flex-shrink:0;min-height:100vh;position:sticky;top:0;height:100vh;border:0!important;border-right:0!important;box-shadow:none!important;outline:0!important;box-sizing:border-box}
           .j-brand{height:62px;min-height:62px;flex:0 0 62px;padding:2px 8px;display:flex;align-items:center;justify-content:center;gap:0;background:#12344a;border:0!important;border-bottom:3px solid #079bd3!important;border-radius:0!important;box-shadow:none!important;outline:0!important;overflow:hidden;box-sizing:border-box}
@@ -205,14 +218,22 @@ export default function App() {
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [erpTheme,setErpTheme]=useState<"light"|"dark">("light");
+  const [erpAccent,setErpAccent]=useState("blue");
   useEffect(()=>{
     const read=()=>{
-      try {setErpTheme(window.localStorage.getItem("jupiter-dashboard-theme")==="dark"?"dark":"light");} catch {}
+      try {
+        const mode=window.localStorage.getItem("jupiter-dashboard-theme");
+        setErpTheme(mode==="dark"||(mode==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light");
+        const accent=window.localStorage.getItem("jupiter-erp-accent")||"blue";
+        setErpAccent(["blue","green","purple","gold","teal","pink","amber","gray"].includes(accent)?accent:"blue");
+      } catch {}
     };
     read();
+    const media=window.matchMedia("(prefers-color-scheme: dark)");
+    media.addEventListener?.("change",read);
     window.addEventListener("jupiter-theme-change",read);
     window.addEventListener("storage",read);
-    return ()=>{window.removeEventListener("jupiter-theme-change",read);window.removeEventListener("storage",read);};
+    return ()=>{media.removeEventListener?.("change",read);window.removeEventListener("jupiter-theme-change",read);window.removeEventListener("storage",read);};
   },[]);
 
   const [customerQuery, setCustomerQuery] = useState("");
@@ -281,7 +302,7 @@ export default function App() {
   }, [customerQuery]);
   if (location.pathname === "/login" || location.pathname === "/forgot-password" || location.pathname === "/client/login") return <Outlet context={{ stats }} />;
   return (
-    <div className="j-shell" data-theme={erpTheme}>
+    <div className="j-shell" data-theme={erpTheme} data-accent={erpAccent}>
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
       {sessionRole && <StaffErpPageAudit />}
       <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
