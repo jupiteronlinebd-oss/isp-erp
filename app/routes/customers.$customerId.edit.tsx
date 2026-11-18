@@ -415,8 +415,8 @@ export default function EditCustomerPage() {
   const [kycBusy,setKycBusy]=useState(false);
   const filteredSubZones=(subZones as any[]).filter((x:any)=>String(x.parent_id)===zoneId);
   const filteredBoxes=(boxes as any[]).filter((x:any)=>String(x.sub_zone_id)===subZoneId);
-  return <main style={{maxWidth:1280,margin:"0 auto",padding:"8px 10px 30px",color:"#243448"}}>
-    <style>{".edit-grid>*{min-width:0}@media(max-width:700px){.edit-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}@media(max-width:430px){.edit-grid{grid-template-columns:1fr!important}}"}</style>
+  return <main style={{maxWidth:1280,margin:"0 auto",padding:"8px 10px 112px",color:"#243448"}}>
+    <style>{".edit-grid>*{min-width:0}@media(max-width:767px){.edit-grid{grid-template-columns:1fr!important;gap:16px!important}.edit-grid>*{grid-column:1/-1!important}.edit-grid input,.edit-grid select,.edit-grid textarea{font-size:16px!important;max-width:100%;min-width:0}}"}</style>
     <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>{t("Back to Profile")}</Link>
     <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/> {canInternet?<><CustomerConnectionControl customerId={Number(c.id)} observedStatus={c.connection_status}/><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/></>:null}
     <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>{t("Edit Customer form only changes personal, contact, network and service information. Balance, payment history and invoice amounts cannot be changed here.")}</p>
