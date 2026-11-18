@@ -3806,11 +3806,14 @@ export const bn = {
   "No saved customer location.": "গ্রাহকের কোনো অবস্থান সংরক্ষিত নেই।",
   "Saved customer location map could not be loaded.": "গ্রাহকের সংরক্ষিত অবস্থানের মানচিত্র লোড করা যায়নি।",
   "The map shows the saved location. Edit Latitude and Longitude below and save to store the new location in audit history.": "মানচিত্রে সংরক্ষিত বর্তমান অবস্থান দেখা যায়। নিচের Latitude ও Longitude সম্পাদনা করে Save করলে নতুন অবস্থানটি audit history-সহ সংরক্ষিত হবে।",
-  "Edit Customer form only changes personal, contact, network and service information. Balance, payment history and invoice amounts cannot be changed here.": "এই form-এ শুধু ব্যক্তিগত, যোগাযোগ, নেটওয়ার্ক ও সেবার তথ্য বদলানো যায়। Balance, payment history এবং invoice amount এখানে বদলানো যাবে না।",  "Pending · waiting for router": "অপেক্ষমাণ · রাউটারের নিশ্চিতকরণের অপেক্ষায়",
+  "Edit Customer form only changes personal, contact, network and service information. Balance, payment history and invoice amounts cannot be changed here.": "এই form-এ শুধু ব্যক্তিগত, যোগাযোগ, নেটওয়ার্ক ও সেবার তথ্য বদলানো যায়। Balance, payment history এবং invoice amount এখানে বদলানো যাবে না।",
+  "Pending · waiting for router": "অপেক্ষমাণ · রাউটারের নিশ্চিতকরণের অপেক্ষায়",
   "Sync failed · check router error": "সিঙ্ক ব্যর্থ · রাউটারের ত্রুটি দেখুন",
   "Router mapping missing or conflicting. Assign this client to its MikroTik router before ON/OFF.": "রাউটার ম্যাপিং নেই বা একাধিক রাউটারের সঙ্গে মিলে গেছে। ON/OFF করার আগে ক্লায়েন্টকে সঠিক MikroTik রাউটারে যুক্ত করুন।",
   "PPPoE username missing or duplicated. ON/OFF is blocked.": "PPPoE ইউজারনেম নেই বা একাধিক ক্লায়েন্টে আছে। ON/OFF বন্ধ রাখা হয়েছে।",
   "You do not have permission to change Internet ON/OFF.": "ইন্টারনেট ON/OFF পরিবর্তনের অনুমতি আপনার নেই।",
   "Agent offline": "এজেন্ট অফলাইন",
+  "Retry Sync": "সিঙ্ক আবার চেষ্টা করুন",
+  "Router command failed": "রাউটারের কমান্ড ব্যর্থ হয়েছে",
 
 } as const;
