@@ -587,6 +587,30 @@ export default function DashboardPage() {
         .jbd-kpi-note{font-size:12px!important}
       }
 
+      /* JupiterBD approved navy/white palette: scoped to dashboard presentation only. */
+      .jbd-dashboard{background:#f2f6fc;color:#152d4c}
+      .jbd-dashboard .jbd-hero{background:linear-gradient(110deg,#071f49,#103c77 65%,#075b9b)!important;color:#fff}
+      .jbd-dashboard .jbd-panel{background:#fff;border-color:#dce6f1;border-top-color:#1478bd;box-shadow:0 5px 20px rgba(10,39,80,.065)}
+      .jbd-dashboard .jbd-panel-head h2{color:#102b4e;border-left-color:#1478bd}
+      .jbd-dashboard .jbd-pill{background:#eaf3fd;color:#17528a;border-color:#cfe2f5}
+      .jbd-dashboard .jbd-finance,.jbd-dashboard .jbd-kpi,.jbd-dashboard .jbd-network-item,.jbd-dashboard .jbd-monthly-client-stat{background:#fff;color:#152d4c;border-color:#dce6f1}
+      .jbd-dashboard .jbd-fin-label,.jbd-dashboard .jbd-kpi-label,.jbd-dashboard .jbd-network-title{color:#263e59!important}
+      .jbd-dashboard .jbd-fin-value,.jbd-dashboard .jbd-kpi-value,.jbd-dashboard .jbd-network-count{color:#102b4e!important}
+      .jbd-dashboard .jbd-fin-note,.jbd-dashboard .jbd-kpi-note{color:#60758c!important}
+      .jbd-dashboard .jbd-finance:nth-child(8n+1) .jbd-fin-icon{background:#e7f2ff;color:#086dc2}
+      .jbd-dashboard .jbd-finance:nth-child(8n+2) .jbd-fin-icon{background:#e5f8ef;color:#138558}
+      .jbd-dashboard .jbd-finance:nth-child(8n+3) .jbd-fin-icon{background:#fff0eb;color:#d8583c}
+      .jbd-dashboard .jbd-finance:nth-child(8n+4) .jbd-fin-icon{background:#f2eafd;color:#8145c0}
+      .jbd-dashboard .jbd-finance:nth-child(8n+5) .jbd-fin-icon{background:#fff3de;color:#b87b12}
+      .jbd-dashboard .jbd-finance:nth-child(8n+6) .jbd-fin-icon{background:#e6f4fc;color:#0b7dba}
+      .jbd-dashboard .jbd-finance:nth-child(8n+7) .jbd-fin-icon{background:#e4f8f5;color:#0d8d83}
+      .jbd-dashboard .jbd-finance:nth-child(8n+8) .jbd-fin-icon{background:#edf1f8;color:#566b89}
+      .jbd-dashboard[data-theme="dark"]{background:#0d1727;color:#e5edf8}
+      .jbd-dashboard[data-theme="dark"] .jbd-panel{background:#17263d;border-color:#36516e;border-top-color:#54a8ef}
+      .jbd-dashboard[data-theme="dark"] .jbd-panel-head h2,.jbd-dashboard[data-theme="dark"] .jbd-fin-label,.jbd-dashboard[data-theme="dark"] .jbd-fin-value,.jbd-dashboard[data-theme="dark"] .jbd-kpi-label,.jbd-dashboard[data-theme="dark"] .jbd-kpi-value,.jbd-dashboard[data-theme="dark"] .jbd-network-title,.jbd-dashboard[data-theme="dark"] .jbd-network-count{color:#f0f6ff!important}
+      .jbd-dashboard[data-theme="dark"] .jbd-finance,.jbd-dashboard[data-theme="dark"] .jbd-kpi,.jbd-dashboard[data-theme="dark"] .jbd-network-item,.jbd-dashboard[data-theme="dark"] .jbd-monthly-client-stat{background:#203550;color:#f0f6ff;border-color:#41648d}
+      .jbd-dashboard[data-theme="dark"] .jbd-fin-note,.jbd-dashboard[data-theme="dark"] .jbd-kpi-note{color:#b8cbe0!important}
+      .jbd-dashboard[data-theme="dark"] .jbd-pill{background:#25466c;color:#e6f3ff;border-color:#466a92}
     `}</style>
     <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
     {canPunchAttendance?<div style={{margin:"0 0 12px",minWidth:0}}>
