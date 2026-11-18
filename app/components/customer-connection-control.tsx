@@ -96,6 +96,12 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    ?t("Pending · waiting for router")
    :control?.sync_state==="failed"
    ?t("Sync failed · check router error"):"";
+ const commandStatusMessage=control?.sync_state==="pending"&&agent
+   ?agent.command_status==="pending"?t("Router command queued")
+   :agent.command_status==="claimed"?t("Router claimed command; waiting for acknowledgement")
+   :agent.command_status==="completed"?t("Router command completed, but this ON/OFF request is still pending")
+   :!agent.command_status?t("No Router command found. Use Retry Sync."):""
+   :"";
  return <div aria-label="Internet connection ON/OFF" style={{display:"inline-flex",flexDirection:"column",gap:4,maxWidth:235}}>
   <button type="button" role="switch" aria-label={`Internet ${displayed==="on"?"ON":"OFF"}; click to request ${displayed==="on"?"OFF":"ON"}`}
    aria-checked={displayed==="on"} disabled={!switchable}
@@ -114,6 +120,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
   {agent&&(!compact||control?.sync_state==="pending"||control?.sync_state==="failed")&&<small style={{fontSize:compact?10:11,color:agent.agent_online===1?"#166534":"#b42318"}}>
    {agent.router_name}: {agent.agent_online===1?t("Agent Online"):t("Agent offline")} · v{agent.agent_version||"unknown"}
   </small>}
+  {commandStatusMessage&&<small role="status" style={{fontSize:compact?10:11,color:"#92400e"}}>{commandStatusMessage}</small>}
   {agent?.agent_error&&control?.sync_state!=="synced"&&agent.command_status!=="failed"&&<small role="alert" style={{fontSize:compact?10:11,color:"#b42318"}}>{agent.agent_error}</small>}
   {agent?.command_status==="failed"&&<small role="alert" style={{fontSize:compact?10:11,color:"#b42318"}}>{t("Router command failed")}: {agent.command_error||agent.agent_error||"Unknown RouterOS error"}</small>}
   {control&&control.sync_state!=="synced"&&mapped&&unique&&
