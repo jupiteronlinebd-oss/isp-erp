@@ -3815,5 +3815,9 @@ export const bn = {
   "Agent offline": "এজেন্ট অফলাইন",
   "Retry Sync": "সিঙ্ক আবার চেষ্টা করুন",
   "Router command failed": "রাউটারের কমান্ড ব্যর্থ হয়েছে",
+  "Router command queued": "রাউটারের জন্য কমান্ড queue হয়েছে",
+  "Router claimed command; waiting for acknowledgement": "রাউটার কমান্ড নিয়েছে; নিশ্চিতকরণের অপেক্ষায়",
+  "Router command completed, but this ON/OFF request is still pending": "রাউটারের কমান্ড শেষ হয়েছে, তবে ON/OFF অনুরোধ এখনো অপেক্ষমাণ",
+  "No Router command found. Use Retry Sync.": "রাউটারের জন্য কোনো কমান্ড পাওয়া যায়নি। Retry Sync চাপুন।",
 
 } as const;

@@ -3618,5 +3618,9 @@ export const en = {
   "Agent offline": "Agent offline",
   "Retry Sync": "Retry Sync",
   "Router command failed": "Router command failed",
+  "Router command queued": "Router command queued",
+  "Router claimed command; waiting for acknowledgement": "Router claimed command; waiting for acknowledgement",
+  "Router command completed, but this ON/OFF request is still pending": "Router command completed, but this ON/OFF request is still pending",
+  "No Router command found. Use Retry Sync.": "No Router command found. Use Retry Sync.",
 
 } as const;
