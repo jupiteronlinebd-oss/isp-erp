@@ -88,7 +88,7 @@ export async function action({request,context}:ActionFunctionArgs){
    else if(row.punch_type==="break_end"){if(!breakOpen||hasOut){invalid="Lunch In needs one earlier open Lunch Out.";break;}breakOpen=false;}
    else if(row.punch_type==="check_out"){if(!hasIn||breakOpen||hasOut){invalid="Check-out must follow check-in and any Lunch In.";break;}hasOut=true;}
   }
-  if(invalid)return json({success:false,error:invalid+" Resolve the event sequence before approving."},409);
+  if(invalid)return json({success:false,error:invalid},409);
   if(!hasIn)return json({success:false,error:"A verified or previously approved Check In is required before approving this punch."},409);
  }
  let previous:any={};try{const parsed=event.raw_payload_json?JSON.parse(event.raw_payload_json):{};if(parsed&&typeof parsed==="object"&&!Array.isArray(parsed))previous=parsed;else previous={original_metadata:parsed};}catch{previous={unparsed_original_metadata:event.raw_payload_json};}
