@@ -515,7 +515,7 @@ export default function EditCustomerPage() {
         <Input label={t("Affiliate ID")} name="affiliate_id" value={c.affiliate_id}/>
         <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1" defaultChecked={!!c.is_vip}/> {t("VIP Client")}</label>
       </Section>
-      <div style={{display:"flex",justifyContent:"flex-end",gap:9,marginTop:8}}><Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:7}}>{t("Cancel")}</Link><button type="submit" disabled={kycBusy} style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:7,fontWeight:700,opacity:kycBusy?.65:1}}>{t("Save Changes")}</button></div>
+      <div style={{display:"flex",justifyContent:"flex-end",gap:9,marginTop:8,position:"sticky",bottom:0,zIndex:20,padding:"14px 12px",background:"var(--surface, #ffffff)",borderTop:"1px solid var(--border, #dbe4ef)",boxShadow:"0 -6px 22px rgba(15,23,42,.08)",borderRadius:12,flexWrap:"wrap"}}><Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:7}}>{t("Cancel")}</Link><button type="submit" disabled={kycBusy} style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:7,fontWeight:700,opacity:kycBusy?.65:1}}>{t("Save Changes")}</button></div>
     </Form>
   </main>;
 }
