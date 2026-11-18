@@ -665,6 +665,7 @@ export default function DashboardPage() {
       .jbd-billing-bars{height:154px;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));align-items:end;gap:12px;border-bottom:1px solid #cddbed;margin:10px 0 20px}.jbd-billing-month{display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;min-width:0}.jbd-billing-columns{display:flex;align-items:flex-end;justify-content:center;gap:4px;width:100%;height:calc(100% - 24px)}.jbd-billing-columns div{width:34%;min-height:2px;background:#2385ed;border-radius:5px 5px 0 0}.jbd-billing-columns div:nth-child(2){background:#eea13d}.jbd-billing-month>span{font-size:11px;color:#6c7d92}
       .jbd-zone-bars{display:grid;gap:9px;margin:12px 0}.jbd-zone-row>div:first-child{display:flex;justify-content:space-between;gap:8px;font-size:12px;margin-bottom:4px}.jbd-zone-row strong{font-size:11px}.jbd-zone-track{height:9px;background:#e1eaf5;border-radius:10px;overflow:hidden}.jbd-zone-track span{display:block;height:100%;background:linear-gradient(90deg,#2e80ea,#6e55d9);border-radius:10px}
       @media(max-width:750px){.jbd-command-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.jbd-command-actions a{min-width:0;justify-content:center;text-align:center;white-space:normal;min-height:38px}.jbd-operations-panels{grid-template-columns:1fr!important}.jbd-reference-tables{grid-template-columns:1fr}.jbd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-finance-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-billing-bars{gap:5px}}@media(max-width:420px){.jbd-executive-card{min-height:118px}.jbd-executive-card strong{font-size:21px}.jbd-mini-card strong{font-size:22px}}
+      .jbd-legacy-details{margin:12px 0;border:1px solid #dce5ef;border-radius:13px;background:#fff;overflow:hidden}.jbd-legacy-details>summary{cursor:pointer;list-style:none;display:flex;justify-content:space-between;gap:12px;align-items:center;padding:15px 17px;font-weight:800;color:#14365d}.jbd-legacy-details>summary::-webkit-details-marker{display:none}.jbd-legacy-details>summary span{font-size:12px;color:#527293;font-weight:600}.jbd-legacy-details[open]>summary{border-bottom:1px solid #dce5ef}.jbd-legacy-details>.jbd-kpis,.jbd-legacy-details>.jbd-metrics-table{margin:12px}.jbd-dashboard[data-theme="dark"] .jbd-legacy-details{background:#203550;border-color:#41648d}.jbd-dashboard[data-theme="dark"] .jbd-legacy-details>summary{color:#f0f6ff}
     `}</style>
     <header className="jbd-command-bar" aria-label="JupiterBD Command Center">
       <div className="jbd-command-brand"><span className="jbd-command-mark">◉</span><span><strong>Jupiter<span>BD</span> Command Center</strong><small>ISP Operations &amp; Business Overview</small></span></div>
@@ -744,6 +745,7 @@ export default function DashboardPage() {
         {(isSuperUser||canViewModule("settings"))&&<article className="jbd-ops-panel"><div className="jbd-ops-heading"><span>▦</span><strong>Additional Dashboard Modules</strong></div><div className="jbd-ops-item"><span>Role-based Cards</span><b>Enabled</b></div><div className="jbd-ops-item"><span>Permission Scoping</span><b>Active</b></div><small>Use Customize Cards above to manage visibility</small></article>}
       </div>
     </section>
+    <details className="jbd-legacy-details"><summary>All customer and billing KPI cards <span>Expand full metrics ▾</span></summary>
     {dashboardView==="table"&&<div className="jbd-metrics-table" style={{overflowX:"auto",marginBottom:12,background:"#fff",borderRadius:12,border:"1px solid #dce5ef"}}>
       <table style={{width:"100%",borderCollapse:"collapse",fontSize:15}}>
         <thead><tr><th scope="col">Metric</th><th scope="col" style={{textAlign:"right"}}>Value</th><th scope="col">Details</th></tr></thead>
@@ -760,6 +762,7 @@ export default function DashboardPage() {
         <span className="jbd-kpi-icon">{icon}</span><span><span className="jbd-kpi-label">{tr(String(label))}</span><span className="jbd-kpi-value">{typeof value==="number"?value.toLocaleString("en-BD"):value}</span><span className="jbd-kpi-note">{tr(String(note))}</span></span>
       </Link>)}
     </section>}
+    </details>
     {showNetwork&&<section className="jbd-panel" style={{marginBottom:12}}>
       <div style={{borderTop:"1px solid #e6edf5",marginTop:14,paddingTop:12}}>
         <div className="jbd-panel-head"><h2>{tr("📡 Live Ping Monitor")}</h2><span className="jbd-pill">{tr("Router-originated · 30s refresh")}</span></div>
