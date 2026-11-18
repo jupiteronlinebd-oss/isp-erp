@@ -29,9 +29,9 @@ export default function HrmAttendanceHistory({embedded=false,reportMonth}:{embed
    const response=await fetch("/api/hrm/events",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({event_id:e.id,decision,note:note.trim()})});
    const result=await response.json();
    if(!response.ok||!result.success)throw new Error(result.error||tr("Attendance review failed."));
-   setNotice(result.message||tr("Attendance review saved."));
+   setNotice(tr(result.message||"Attendance review saved."));
    setData(previous=>previous?{...previous,records:previous.records.map(row=>row.id===e.id?{...row,processing_status:result.processing_status}:row),summary:{...previous.summary,pendingReview:Math.max(0,previous.summary.pendingReview-1),processedEvents:previous.summary.processedEvents+(decision==="approve"?1:0)}}:previous);
-  }catch(error){setError(error instanceof Error?error.message:tr("Attendance review failed."));}
+  }catch(error){setError(error instanceof Error?tr(error.message):tr("Attendance review failed."));}
   finally{setReviewing(null);}
  };
  return <div style={{maxWidth:1250,width:"100%",minWidth:0,display:"grid",gap:embedded?12:16,color:"#18364d",margin:"0 auto"}}>
