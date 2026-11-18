@@ -283,6 +283,7 @@ export default function DashboardPage() {
     const next=dashboardTheme==="light"?"dark":"light";
     setDashboardTheme(next);
     try {window.localStorage.setItem("jupiter-dashboard-theme",next);} catch {}
+    window.dispatchEvent(new Event("jupiter-theme-change"));
   };
   const [dashboardView,setDashboardView]=useState<"cards"|"table">("cards");
   useEffect(()=>{
