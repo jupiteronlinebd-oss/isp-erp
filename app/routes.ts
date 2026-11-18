@@ -20,6 +20,7 @@ export default [
   route("support", "routes/support.tsx"),
   route("backup-settings", "routes/backup-settings.tsx"),
   route("storage-governance", "routes/storage-governance.tsx"),
+  route("api/mobile/unified-login", "routes/api.mobile.unified-login.tsx"),
   route("api/backup-settings", "routes/api.backup-settings.tsx"),
   route("api/backup-preflight", "routes/api.backup-preflight.tsx"),
   route("inventory/items", "routes/inventory-items.tsx"),
