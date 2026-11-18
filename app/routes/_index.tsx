@@ -276,14 +276,35 @@ export default function DashboardPage() {
   // User-local presentation preferences; permissions remain enforced by visibleCards.
   const [hiddenDashboardCards,setHiddenDashboardCards]=useState<string[]>([]);
   const [customizeDashboard,setCustomizeDashboard]=useState(false);
+  const [themeMode,setThemeMode]=useState<"light"|"dark"|"system">("light");
   const [dashboardTheme,setDashboardTheme]=useState<"light"|"dark">("light");
+  const [dashboardAccent,setDashboardAccent]=useState("blue");
   useEffect(()=>{
-    try { if(window.localStorage.getItem("jupiter-dashboard-theme")==="dark")setDashboardTheme("dark"); } catch {}
+    const read=()=>{
+      try {
+        const mode=window.localStorage.getItem("jupiter-dashboard-theme");
+        const next=mode==="dark"||mode==="system"?mode:"light";
+        setThemeMode(next);
+        setDashboardTheme(next==="system"?(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):next);
+        setDashboardAccent(window.localStorage.getItem("jupiter-erp-accent")||"blue");
+      } catch {}
+    };
+    read();
+    const media=window.matchMedia("(prefers-color-scheme: dark)");
+    media.addEventListener?.("change",read);
+    window.addEventListener("storage",read);
+    return ()=>{media.removeEventListener?.("change",read);window.removeEventListener("storage",read);};
   },[]);
-  const toggleDashboardTheme=()=>{
-    const next=dashboardTheme==="light"?"dark":"light";
-    setDashboardTheme(next);
+  const changeThemeMode=(next:"light"|"dark"|"system")=>{
+    setThemeMode(next);
+    setDashboardTheme(next==="system"?(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):next);
     try {window.localStorage.setItem("jupiter-dashboard-theme",next);} catch {}
+    window.dispatchEvent(new Event("jupiter-theme-change"));
+  };
+  const changeAccent=(next:string)=>{
+    setDashboardAccent(next);
+    try {window.localStorage.setItem("jupiter-erp-accent",next);} catch {}
+    window.dispatchEvent(new Event("jupiter-theme-change"));
   };
   const [dashboardView,setDashboardView]=useState<"cards"|"table">("cards");
   useEffect(()=>{
@@ -371,7 +392,7 @@ export default function DashboardPage() {
   const trafficMax=Math.max(1,...trafficSamples.map((sample:any)=>Math.max(Number(sample.rx_bps||0),Number(sample.tx_bps||0))));
   const formatRate=(bps:number)=>bps>=1e9?(bps/1e9).toFixed(2)+" Gbps":bps>=1e6?(bps/1e6).toFixed(2)+" Mbps":bps>=1e3?(bps/1e3).toFixed(1)+" Kbps":Math.round(bps)+" bps";
   const recentTickets = (tickets as any[]).slice(0, 3);
-  return <div data-theme={dashboardTheme} className="jbd-dashboard">
+  return <div data-theme={dashboardTheme} data-accent={dashboardAccent} className="jbd-dashboard">
     <style>{`
       .jbd-dashboard{--navy:#082d63;--blue:#0877d5;--purple:#7842bd;--cyan:#00aeef;--ink:#142b49;--muted:#64748b;--line:#dce5ef;background:#eef4fb;color:var(--ink);padding:10px 8px 24px;font-family:inherit}
       .jbd-hero{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;min-height:112px;margin:0 0 12px;padding:18px 22px;border-radius:16px;color:white;background:linear-gradient(110deg,#64105f 0%,#7e176f 56%,#079ed0 100%);box-shadow:0 7px 18px #0b37651c}
@@ -453,15 +474,36 @@ export default function DashboardPage() {
         .j-shell:has(.jbd-dashboard) .j-content{padding:8px 6px 18px}
       }
 
+
+      .jbd-dashboard[data-accent="blue"]{--dashboard-accent:#1689d5}
+      .jbd-dashboard[data-accent="green"]{--dashboard-accent:#159c75}
+      .jbd-dashboard[data-accent="purple"]{--dashboard-accent:#8857d9}
+      .jbd-dashboard[data-accent="gold"]{--dashboard-accent:#d7a13d}
+      .jbd-dashboard[data-accent="teal"]{--dashboard-accent:#0a9eac}
+      .jbd-dashboard[data-accent="pink"]{--dashboard-accent:#d85c8b}
+      .jbd-dashboard[data-accent="amber"]{--dashboard-accent:#d78b27}
+      .jbd-dashboard[data-accent="gray"]{--dashboard-accent:#708199}
+      .jbd-dashboard .jbd-pill{border-color:var(--dashboard-accent,#1689d5)}
+      .jbd-dashboard .jbd-kpi:focus-visible{outline:3px solid var(--dashboard-accent,#1689d5);outline-offset:2px}
       /* Dashboard-only dark mode: never change the shared ERP shell or login. */
       .jbd-dashboard[data-theme="dark"]{background:#0b1426;color:#e2e8f0}
       .jbd-dashboard[data-theme="dark"] .jbd-panel,
-      .jbd-dashboard[data-theme="dark"] .jbd-kpi[data-tone],
       .jbd-dashboard[data-theme="dark"] .jbd-finance{background:#17243a!important;border-color:#334155!important;color:#e2e8f0!important}
+      /* Keep semantic KPI gradients saturated in both themes. The old dark
+         selector replaced every KPI with a flat pale-looking surface. */
+      .jbd-dashboard .jbd-kpi[data-tone="blue"]{background:linear-gradient(135deg,#087fc4,#07518c)}
+      .jbd-dashboard .jbd-kpi[data-tone="green"]{background:linear-gradient(135deg,#168b60,#096441)}
+      .jbd-dashboard .jbd-kpi[data-tone="red"]{background:linear-gradient(135deg,#d44856,#982637)}
+      .jbd-dashboard .jbd-kpi[data-tone="amber"]{background:linear-gradient(135deg,#c07815,#92500b)}
+      .jbd-dashboard .jbd-kpi[data-tone="slate"]{background:linear-gradient(135deg,#536982,#33465e)}
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi{border-color:#ffffff35;box-shadow:0 5px 18px #0005}
       .jbd-dashboard[data-theme="dark"] .jbd-kpi-label,
-      .jbd-dashboard[data-theme="dark"] .jbd-kpi-value,
-      .jbd-dashboard[data-theme="dark"] .jbd-kpi-note,
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi-value{color:#fff!important}
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi-note{color:#e8f4ff!important}
       .jbd-dashboard[data-theme="dark"] .jbd-panel h2{color:#e2e8f0!important}
+      .jbd-dashboard[data-theme="dark"] .jbd-metrics-table{background:#17243a!important;color:#e2e8f0;border-color:#334155!important}
+      .jbd-dashboard[data-theme="dark"] .jbd-metrics-table a{color:#93c5fd}
+      .jbd-dashboard[data-theme="dark"] .jbd-metrics-table tr{border-color:#334155!important}
       .jbd-dashboard[data-theme="dark"] .jbd-role-heading{color:#cbd5e1}
     `}</style>
     <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
@@ -473,10 +515,20 @@ export default function DashboardPage() {
         style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",fontWeight:700,cursor:"pointer"}}>
         {customizeDashboard?"Done":"Customize Cards"}
       </button>
-      <button type="button" onClick={toggleDashboardTheme} aria-label={dashboardTheme==="light"?"Enable dark dashboard":"Enable light dashboard"}
-        style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",fontWeight:700,cursor:"pointer"}}>
-        {dashboardTheme==="light"?"Dark Theme":"Light Theme"}
-      </button>
+      <label style={{display:"inline-flex",alignItems:"center",gap:5,fontSize:12,fontWeight:700}}>
+        Appearance
+        <select aria-label="ERP appearance" value={themeMode} onChange={e=>changeThemeMode(e.target.value as "light"|"dark"|"system")}
+          style={{padding:"7px",border:"1px solid #94a3b8",borderRadius:9,background:dashboardTheme==="dark"?"#17243a":"#fff",color:dashboardTheme==="dark"?"#fff":"#17365d"}}>
+          <option value="light">Light</option><option value="dark">Dark</option><option value="system">System Auto</option>
+        </select>
+      </label>
+      <label style={{display:"inline-flex",alignItems:"center",gap:5,fontSize:12,fontWeight:700}}>
+        Theme Color
+        <select aria-label="ERP theme color" value={dashboardAccent} onChange={e=>changeAccent(e.target.value)}
+          style={{padding:"7px",border:"1px solid #94a3b8",borderRadius:9,background:dashboardTheme==="dark"?"#17243a":"#fff",color:dashboardTheme==="dark"?"#fff":"#17365d"}}>
+          <option value="blue">Ocean Blue</option><option value="green">Emerald Green</option><option value="purple">Royal Purple</option><option value="gold">Midnight Gold</option><option value="teal">Cyber Teal</option><option value="pink">Rose Pink</option><option value="amber">Sunset Amber</option><option value="gray">Graphite Gray</option>
+        </select>
+      </label>
       <button type="button" onClick={()=>chooseDashboardView(dashboardView==="cards"?"table":"cards")}
         aria-label={dashboardView==="cards"?"Switch to table view":"Switch to card view"}
         style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",fontWeight:700,cursor:"pointer"}}>
@@ -491,7 +543,7 @@ export default function DashboardPage() {
         {tr(String(label))}
       </label>)}
     </div>}
-    {dashboardView==="table"&&<div style={{overflowX:"auto",marginBottom:12,background:"#fff",borderRadius:12,border:"1px solid #dce5ef"}}>
+    {dashboardView==="table"&&<div className="jbd-metrics-table" style={{overflowX:"auto",marginBottom:12,background:"#fff",borderRadius:12,border:"1px solid #dce5ef"}}>
       <table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}>
         <thead><tr><th scope="col" style={{padding:12,textAlign:"left"}}>Metric</th><th scope="col" style={{padding:12,textAlign:"right"}}>Value</th><th scope="col" style={{padding:12,textAlign:"left"}}>Details</th></tr></thead>
         <tbody>{primaryCards.filter(([label]:any)=>!hiddenDashboardCards.includes(String(label))).map(([label,value,note,,,to]:any)=>
