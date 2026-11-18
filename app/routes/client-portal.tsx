@@ -1,8 +1,8 @@
 import { useUiLanguage } from "../lib/use-ui-language";
 import { useEffect, useState } from "react";
-import { redirect, useLoaderData } from "react-router";
-import type { LoaderFunctionArgs } from "react-router";
-import { type AuthEnv } from "../lib/auth.server";
+import { redirect, useFetcher, useLoaderData, useRevalidator } from "react-router";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { getClientSession } from "../lib/client-auth.server";
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
@@ -29,11 +29,55 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   const hasCreated=audit.some((a:any)=>a.action==="customer_created");
   if(!hasCreated && customer.created_at) audit.unshift({id:"created-fallback",action:"customer_created",created_at:customer.created_at,staff_name:null,changes_json:"{}"});
   const graphAccess=await env.DB.prepare("SELECT is_enabled FROM customer_usage_graph_access WHERE customer_id=?").bind(session.customerId).first<{is_enabled:number}>();
-  return {customer,audit,canViewUsageGraph:!graphAccess||Number(graphAccess.is_enabled)===1};
+  const safeRows=async (label:string,sql:string,values:unknown[]=[])=>{
+    try{const result=await env.DB.prepare(sql).bind(...values).all();return Array.isArray(result.results)?result.results:[];}
+    catch(error){console.error("Customer portal optional data unavailable",{label,error});return [];}
+  };
+  const [announcements,tickets,ticketMessages]=await Promise.all([
+    safeRows("announcements",`SELECT a.id,a.title,a.body,a.severity,a.scope_type,a.created_at
+      FROM customer_portal_announcements a
+      JOIN customers c ON c.id=?
+      LEFT JOIN config_options b ON b.id=c.box_id AND lower(b.category)='box'
+      LEFT JOIN config_options sz ON sz.id=b.parent_id AND lower(sz.category)='sub-zone'
+      LEFT JOIN config_options z ON z.id=sz.parent_id AND lower(z.category)='zone'
+      WHERE a.is_active=1 AND (a.starts_at IS NULL OR julianday(a.starts_at)<=julianday('now'))
+        AND (a.ends_at IS NULL OR julianday(a.ends_at)>=julianday('now'))
+        AND (a.scope_type='global' OR (a.scope_type='zone' AND a.scope_id=z.id)
+          OR (a.scope_type='sub-zone' AND a.scope_id=sz.id) OR (a.scope_type='box' AND a.scope_id=b.id))
+      ORDER BY CASE a.severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,a.created_at DESC LIMIT 20`,[session.customerId]),
+    safeRows("active tickets","SELECT id,ticket_number,subject,status,created_at,updated_at FROM tickets WHERE customer_id=? AND lower(status) IN ('open','in_progress','pending') ORDER BY created_at DESC,id DESC LIMIT 30",[session.customerId]),
+    safeRows("ticket messages",`SELECT m.id,m.ticket_id,m.sender_type,m.sender_name,m.body,m.created_at
+      FROM customer_ticket_messages m JOIN tickets t ON t.id=m.ticket_id
+      WHERE m.customer_id=? AND t.customer_id=? AND lower(t.status) IN ('open','in_progress','pending')
+      ORDER BY m.created_at DESC,m.id DESC LIMIT 300`,[session.customerId,session.customerId]),
+  ]);
+  return {customer,audit,canViewUsageGraph:!graphAccess||Number(graphAccess.is_enabled)===1,announcements,tickets,ticketMessages};
+}
+export async function action({request,context}:ActionFunctionArgs){
+  const headers={"Cache-Control":"no-store"};
+  if(request.method!=="POST"||!isSameOrigin(request))return Response.json({success:false,error:"Invalid request"},{status:403,headers});
+  const env=context.cloudflare.env as AuthEnv;
+  const session=await getClientSession(env,request);
+  if(!session)return Response.json({success:false,error:"Customer login required"},{status:401,headers});
+  let form:FormData;try{form=await request.formData();}catch{return Response.json({success:false,error:"Invalid request body"},{status:400,headers});}
+  const ticketId=Number(form.get("ticket_id"));
+  const message=String(form.get("message")||"").trim();
+  if(form.get("intent")!=="reply"||!Number.isSafeInteger(ticketId)||ticketId<=0||!message||message.length>2000)return Response.json({success:false,error:"Enter a reply under 2,000 characters"},{status:400,headers});
+  const inserted=await env.DB.prepare(`INSERT INTO customer_ticket_messages(ticket_id,customer_id,sender_type,sender_staff_id,sender_name,body)
+    SELECT ?,?,'customer',NULL,?,? WHERE EXISTS(SELECT 1 FROM tickets WHERE id=? AND customer_id=? AND lower(status) IN ('open','in_progress','pending'))`).bind(ticketId,session.customerId,session.name,message,ticketId,session.customerId).run();
+  if(Number(inserted.meta?.changes||0)!==1)return Response.json({success:false,error:"Active ticket not found"},{status:404,headers});
+  try{await env.DB.batch([
+    env.DB.prepare("UPDATE tickets SET updated_at=datetime('now') WHERE id=? AND customer_id=?").bind(ticketId,session.customerId),
+    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'customer.ticket.reply','support','ticket',?,?)").bind(String(ticketId),JSON.stringify({customer_id:session.customerId,sender_type:"customer",message_length:message.length})),
+  ]);}catch(error){console.error("Customer ticket reply audit/update failed",{ticketId,error});}
+  return Response.json({success:true,message:"Your reply was added to the ticket"},{headers});
 }
 export default function ClientPortalPage() {
     const { t } = useUiLanguage();
-const {customer,audit,canViewUsageGraph}=useLoaderData<typeof loader>();
+const {customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=useLoaderData<typeof loader>();
+  const chatFetcher=useFetcher<any>();
+  const revalidator=useRevalidator();
+  const [drafts,setDrafts]=useState<Record<number,string>>({});
   const [busy,setBusy]=useState(false);
   const [nid,setNid]=useState("Loading…");
   const [nidAvailable,setNidAvailable]=useState(false);
@@ -42,6 +86,9 @@ const {customer,audit,canViewUsageGraph}=useLoaderData<typeof loader>();
   const [nidError,setNidError]=useState("");
   const [locationStatus,setLocationStatus]=useState("");
   const [locationBusy,setLocationBusy]=useState(false);
+  useEffect(()=>{if(chatFetcher.data?.success){setDrafts({});revalidator.revalidate();}},[chatFetcher.data]);
+  const messagesByTicket=(ticketMessages as any[]).reduce((map:Record<number,any[]>,item:any)=>{(map[Number(item.ticket_id)]??=[]).push(item);return map;},{});
+  for(const items of Object.values(messagesByTicket))items.reverse();
   useEffect(()=>{
     let active=true;
     fetch("/api/client/nid",{credentials:"same-origin",cache:"no-store"})
@@ -85,6 +132,7 @@ const {customer,audit,canViewUsageGraph}=useLoaderData<typeof loader>();
     finally{setBusy(false);}
   }
   return <main style={{maxWidth:900,margin:"40px auto",padding:20,color:"#243448"}}>
+    {announcements.length?<section aria-label={t("Service announcements")} style={{marginTop:16,padding:16,border:"1px solid #f3d17a",borderRadius:10,background:"#fff9e7",display:"grid",gap:9}}><h2 style={{fontSize:16,margin:0}}>{t("Service & Maintenance Notices")}</h2>{announcements.map((notice:any)=><article key={notice.id} style={{borderLeft:`4px solid ${notice.severity==="critical"?"#c62828":notice.severity==="warning"?"#df8b00":"#2582a5"}`,padding:"7px 10px",background:"#fff",borderRadius:5}}><strong>{notice.title}</strong><div style={{fontSize:13,whiteSpace:"pre-wrap",marginTop:4}}>{notice.body}</div><small style={{color:"#64748b"}}>{t(String(notice.severity))} · {String(notice.created_at||"").replace("T"," ").slice(0,19)}</small></article>)}</section>:null}
     <header style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",flexWrap:"wrap"}}>
       <div><h1 style={{fontSize:24,margin:0}}>{t("Customer Portal")}</h1><p style={{color:"#64748b"}}>Welcome, {customer.name}</p></div>
       <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}><a href="/mobile-app/android.apk" style={{padding:"9px 14px",borderRadius:6,background:"#e8f3f8",color:"#21465e",fontWeight:700,textDecoration:"none"}}>{t("Download Android App")}</a><button onClick={logout} disabled={busy} style={{padding:"9px 14px",border:0,borderRadius:6,background:"#21465e",color:"#fff"}}>{busy?"Please wait…":"Logout"}</button></div>
@@ -112,6 +160,10 @@ const {customer,audit,canViewUsageGraph}=useLoaderData<typeof loader>();
             ].map(([label,value],i)=><div key={label} style={{padding:"12px 14px",background:i%4<2?"#f0f3f6":"#fff",borderBottom:"1px solid #e7ebef",fontSize:12,minWidth:0}}><div style={{color:"#64748b",marginBottom:4}}>{label}</div><b style={{overflowWrap:"anywhere"}}>{value?String(value):"—"}</b></div>)}
           </div>
           <p style={{fontSize:11,color:"#64748b",padding:"0 14px"}}>{t("Creation Date/Time is system-generated and cannot be edited from Customer Portal. Joining Date is the service activation date.")}</p>
+        </section>
+        <section style={{background:"#fff",border:"1px solid #dbe3eb",borderRadius:10,padding:16,overflow:"hidden"}}>
+          <h2 style={{fontSize:16,margin:"0 0 5px"}}>{t("Support Chat")}</h2><p style={{fontSize:12,color:"#64748b",margin:"0 0 12px"}}>{t("Reply to your currently open support tickets. Messages are visible to you and authorized support staff.")}</p>
+          {tickets.length?(tickets as any[]).map((ticket:any)=>{const conversation=messagesByTicket[Number(ticket.id)]||[];return <article key={ticket.id} style={{border:"1px solid #e3eaf0",borderRadius:9,padding:11,marginTop:9}}><div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}><strong>{ticket.ticket_number||`Ticket #${ticket.id}`} · {ticket.subject}</strong><span style={{fontSize:11,color:"#64748b"}}>{t(String(ticket.status))}</span></div><div style={{display:"grid",gap:7,margin:"10px 0"}}>{conversation.length?conversation.map((entry:any)=><div key={entry.id} style={{padding:8,borderRadius:7,background:entry.sender_type==="customer"?"#edf7fc":"#f3f5f8",fontSize:12}}><b>{entry.sender_name}</b><small style={{float:"right",color:"#718096"}}>{String(entry.created_at||"").replace("T"," ").slice(0,16)}</small><div style={{whiteSpace:"pre-wrap",marginTop:4}}>{entry.body}</div></div>):<div style={{fontSize:12,color:"#718096"}}>{t("No replies yet.")}</div>}</div><chatFetcher.Form method="post" action="/client" style={{display:"flex",gap:8,flexWrap:"wrap"}}><input type="hidden" name="intent" value="reply"/><input type="hidden" name="ticket_id" value={ticket.id}/><textarea aria-label={t("Message to support")} name="message" maxLength={2000} required value={drafts[Number(ticket.id)]||""} onChange={event=>setDrafts(current=>({...current,[Number(ticket.id)]:event.target.value}))} placeholder={t("Write a message")} style={{flex:"1 1 220px",minWidth:0,padding:10,border:"1px solid #cbd5e1",borderRadius:7}}/><button disabled={chatFetcher.state!=="idle"} style={{padding:"9px 12px",border:0,borderRadius:7,background:"#21465e",color:"#fff",fontWeight:700}}>{chatFetcher.state!=="idle"?t("Sending…"):t("Send reply")}</button></chatFetcher.Form>{chatFetcher.data?.error&&<p role="alert" style={{fontSize:12,color:"#b42318"}}>{t(chatFetcher.data.error)}</p>}</article>;}):<div style={{padding:10,background:"#f8fafc",borderRadius:7,fontSize:12,color:"#64748b"}}>{t("There are no active tickets. Contact support to open a ticket.")}</div>}
         </section>
         <section style={{background:"#fff",border:"1px solid #dbe3eb",borderRadius:10,overflow:"hidden"}}>
           <h2 style={{margin:0,padding:"12px 15px",background:"#21465e",color:"#fff",fontSize:14}}>{t("Customer Change Log")}</h2>
