@@ -78,7 +78,10 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
  function coords():Promise<GeolocationPosition>{
   return new Promise((resolve,reject)=>{
    if(!navigator.geolocation){reject(Error(t("Mobile GPS is unavailable.")));return;}
-   navigator.geolocation.getCurrentPosition(resolve,reject,{enableHighAccuracy:true,maximumAge:0,timeout:15000});
+   navigator.geolocation.getCurrentPosition(resolve,error=>{
+    if(error.code===error.PERMISSION_DENIED){reject(error);return;}
+    navigator.geolocation.getCurrentPosition(resolve,reject,{enableHighAccuracy:false,maximumAge:60000,timeout:20000});
+   },{enableHighAccuracy:true,maximumAge:0,timeout:15000});
   });
  }
  async function submit(punch:HrmPunchName){
