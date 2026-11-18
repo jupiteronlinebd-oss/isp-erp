@@ -483,6 +483,12 @@ export default function DashboardPage() {
       .jbd-dashboard[data-accent="pink"]{--dashboard-accent:#d85c8b}
       .jbd-dashboard[data-accent="amber"]{--dashboard-accent:#d78b27}
       .jbd-dashboard[data-accent="gray"]{--dashboard-accent:#708199}
+      /* The accent selector must visibly recolor the dashboard, not only its outlines. */
+      .jbd-dashboard .jbd-hero{background:linear-gradient(110deg,color-mix(in srgb,var(--dashboard-accent,#1689d5) 76%,#10274b),var(--dashboard-accent,#1689d5))!important}
+      .jbd-dashboard .jbd-panel{border-top:3px solid var(--dashboard-accent,#1689d5)}
+      .jbd-dashboard .jbd-kpi{border-bottom:3px solid var(--dashboard-accent,#1689d5)}
+      .jbd-dashboard .jbd-panel-head h2{border-left:3px solid var(--dashboard-accent,#1689d5);padding-left:8px}
+      .jbd-dashboard .jbd-view-controls :is(button,select){accent-color:var(--dashboard-accent,#1689d5)}
       .jbd-dashboard .jbd-pill{border-color:var(--dashboard-accent,#1689d5)}
       .jbd-dashboard .jbd-kpi:focus-visible{outline:3px solid var(--dashboard-accent,#1689d5);outline-offset:2px}
       /* Dashboard-only dark mode: never change the shared ERP shell or login. */
@@ -504,6 +510,27 @@ export default function DashboardPage() {
       .jbd-dashboard[data-theme="dark"] .jbd-metrics-table{background:#17243a!important;color:#e2e8f0;border-color:#334155!important}
       .jbd-dashboard[data-theme="dark"] .jbd-metrics-table a{color:#93c5fd}
       .jbd-dashboard[data-theme="dark"] .jbd-metrics-table tr{border-color:#334155!important}
+      /* Large, clearly interactive metric links with keyboard focus and touch targets. */
+      .jbd-metrics-table th{padding:15px 12px;font-size:14px;font-weight:900}
+      .jbd-metric-row{border-top:1px solid #dce5ef;transition:background .15s ease}
+      .jbd-metric-row:hover,.jbd-metric-row:focus-within{background:#e8f4ff}
+      .jbd-metric-row td{padding:0;font-size:14px;line-height:1.45}
+      .jbd-metric-link{display:block;min-height:48px;padding:14px 12px;color:#164f91;text-decoration:none;font-weight:650}
+      .jbd-metric-link:hover{text-decoration:underline}
+      .jbd-metric-link:focus-visible{outline:3px solid var(--dashboard-accent,#1689d5);outline-offset:-3px;border-radius:4px}
+      .jbd-metric-arrow{font-size:15px;font-weight:900}
+      .jbd-dashboard[data-theme="dark"] .jbd-metric-row:hover,
+      .jbd-dashboard[data-theme="dark"] .jbd-metric-row:focus-within{background:#253d5a}
+      .jbd-dashboard[data-theme="dark"] .jbd-metric-link{color:#bfdbfe}
+      @media(max-width:560px){
+        .jbd-metrics-table th{padding:13px 10px;font-size:13px}
+        .jbd-metric-row td{font-size:13px}
+        .jbd-metric-link{padding:13px 10px;min-height:48px}
+        .jbd-dashboard .jbd-kpi{min-height:112px;padding:14px}
+        .jbd-dashboard .jbd-kpi-label{font-size:14px}
+        .jbd-dashboard .jbd-kpi-value{font-size:25px}
+        .jbd-dashboard .jbd-kpi-note{font-size:12px}
+      }
       .jbd-dashboard[data-theme="dark"] .jbd-role-heading{color:#cbd5e1}
     `}</style>
     <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
@@ -544,17 +571,17 @@ export default function DashboardPage() {
       </label>)}
     </div>}
     {dashboardView==="table"&&<div className="jbd-metrics-table" style={{overflowX:"auto",marginBottom:12,background:"#fff",borderRadius:12,border:"1px solid #dce5ef"}}>
-      <table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}>
-        <thead><tr><th scope="col" style={{padding:12,textAlign:"left"}}>Metric</th><th scope="col" style={{padding:12,textAlign:"right"}}>Value</th><th scope="col" style={{padding:12,textAlign:"left"}}>Details</th></tr></thead>
+      <table style={{width:"100%",borderCollapse:"collapse",fontSize:15}}>
+        <thead><tr><th scope="col">Metric</th><th scope="col" style={{textAlign:"right"}}>Value</th><th scope="col">Details</th></tr></thead>
         <tbody>{primaryCards.filter(([label]:any)=>!hiddenDashboardCards.includes(String(label))).map(([label,value,note,,,to]:any)=>
-          <tr key={String(label)} style={{borderTop:"1px solid #e2e8f0"}}>
-            <td style={{padding:12}}><Link to={String(to)}>{tr(String(label))}</Link></td>
-            <td style={{padding:12,textAlign:"right",fontWeight:700}}>{typeof value==="number"?value.toLocaleString("en-BD"):value}</td>
-            <td style={{padding:12}}>{tr(String(note))}</td>
+          <tr className="jbd-metric-row" key={String(label)}>
+            <td><Link className="jbd-metric-link" to={String(to)} aria-label={`View ${tr(String(label))} details`}>{tr(String(label))}<span aria-hidden="true" className="jbd-metric-arrow"> ↗</span></Link></td>
+            <td style={{textAlign:"right",fontWeight:900}}><Link className="jbd-metric-link" to={String(to)} aria-label={`View ${tr(String(label))}: ${value}`}>{typeof value==="number"?value.toLocaleString("en-BD"):value}</Link></td>
+            <td><Link className="jbd-metric-link" to={String(to)} aria-label={`View ${tr(String(label))} details`}>{tr(String(note))}</Link></td>
           </tr>)}</tbody>
       </table>
     </div>}
-    {dashboardView==="cards"&&<section className="jbd-kpis">
+        {dashboardView==="cards"&&<section className="jbd-kpis">
       {primaryCards.filter(([label]:any)=>!hiddenDashboardCards.includes(String(label))).map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" data-tone={cardTones[String(label)]||"blue"} key={String(label)}>
         <span className="jbd-kpi-icon">{icon}</span><span><span className="jbd-kpi-label">{tr(String(label))}</span><span className="jbd-kpi-value">{typeof value==="number"?value.toLocaleString("en-BD"):value}</span><span className="jbd-kpi-note">{tr(String(note))}</span></span>
       </Link>)}
