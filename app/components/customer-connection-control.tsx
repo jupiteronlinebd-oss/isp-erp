@@ -114,6 +114,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
   {agent&&(!compact||control?.sync_state==="pending"||control?.sync_state==="failed")&&<small style={{fontSize:compact?10:11,color:agent.agent_online===1?"#166534":"#b42318"}}>
    {agent.router_name}: {agent.agent_online===1?t("Agent Online"):t("Agent offline")} · v{agent.agent_version||"unknown"}
   </small>}
+  {agent?.agent_error&&control?.sync_state!=="synced"&&agent.command_status!=="failed"&&<small role="alert" style={{fontSize:compact?10:11,color:"#b42318"}}>{agent.agent_error}</small>}
   {agent?.command_status==="failed"&&<small role="alert" style={{fontSize:compact?10:11,color:"#b42318"}}>{t("Router command failed")}: {agent.command_error||agent.agent_error||"Unknown RouterOS error"}</small>}
   {control&&control.sync_state!=="synced"&&mapped&&unique&&
    <button type="button" onClick={()=>void requestState(control.desired_state)} disabled={busy} style={{alignSelf:"start",padding:"3px 8px",fontSize:compact?10:11,border:"1px solid #94a3b8",borderRadius:5,background:"#fff",color:"#334155"}}>{t("Retry Sync")}</button>}
