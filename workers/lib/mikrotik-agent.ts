@@ -884,6 +884,19 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
       const error = String(result?.error || "RouterOS agent could not apply the requested PPPoE state.").slice(0, 240);
       statements.push(env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error=? WHERE id=? AND status='claimed'").bind(error, id));
       statements.push(env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_error=? WHERE router_id=?").bind(error, identity.routerId));
+      // Keep the customer switch honest when RouterOS explicitly rejects a
+      // command. A negative ACK must not leave the desired state Pending forever.
+      const controlVersion = Number(result?.control_version);
+      const controlUsername = String(result?.username || "").trim().slice(0, 128);
+      if (Number.isSafeInteger(controlVersion) && controlVersion > 0 && controlUsername) {
+        statements.push(env.DB.prepare(`UPDATE customer_connection_control SET sync_state='failed',
+          last_attempt_at=datetime('now'),last_attempt_router_id=(
+            SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1 ORDER BY id LIMIT 1),
+          last_error=?,retry_count=retry_count+1,next_retry_at=datetime('now','+60 seconds')
+          WHERE customer_id=? AND version=? AND requested_pppoe_username=?
+            AND sync_state IN ('pending','failed')`)
+          .bind(identity.routerId,error,command.customer_id,controlVersion,controlUsername));
+      }
       failed++;
     }
   }
