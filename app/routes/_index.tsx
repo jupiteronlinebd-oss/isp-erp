@@ -272,14 +272,53 @@ export default function DashboardPage() {
     ["Cash On Hand","—","Daily account","/modules/daily-account","daily_account"]
   ] as const;
   const visibleFinanceCards=financeCards.filter(([, , , , module])=>canViewModule(module));
+  // User-local presentation preferences; permissions remain enforced by visibleCards.
+  const [hiddenDashboardCards,setHiddenDashboardCards]=useState<string[]>([]);
+  const [customizeDashboard,setCustomizeDashboard]=useState(false);
+  const [dashboardTheme,setDashboardTheme]=useState<"light"|"dark">("light");
+  useEffect(()=>{
+    try { if(window.localStorage.getItem("jupiter-dashboard-theme")==="dark")setDashboardTheme("dark"); } catch {}
+  },[]);
+  const toggleDashboardTheme=()=>{
+    const next=dashboardTheme==="light"?"dark":"light";
+    setDashboardTheme(next);
+    try {window.localStorage.setItem("jupiter-dashboard-theme",next);} catch {}
+  };
+  const [dashboardView,setDashboardView]=useState<"cards"|"table">("cards");
+  useEffect(()=>{
+    try { if(window.localStorage.getItem("jupiter-dashboard-view")==="table")setDashboardView("table"); } catch {}
+  },[]);
+  const chooseDashboardView=(view:"cards"|"table")=>{
+    setDashboardView(view);
+    try {window.localStorage.setItem("jupiter-dashboard-view",view);} catch {}
+  };
+  useEffect(()=>{
+    try {
+      const saved=JSON.parse(window.localStorage.getItem("jupiter-dashboard-hidden-cards")||"[]");
+      if(Array.isArray(saved))setHiddenDashboardCards(saved.filter((v):v is string=>typeof v==="string"));
+    } catch { setHiddenDashboardCards([]); }
+  },[]);
+  const toggleDashboardCard=(label:string)=>{
+    const next=hiddenDashboardCards.includes(label)
+      ? hiddenDashboardCards.filter(v=>v!==label)
+      : [...hiddenDashboardCards,label];
+    setHiddenDashboardCards(next);
+    try { window.localStorage.setItem("jupiter-dashboard-hidden-cards",JSON.stringify(next)); } catch {}
+  };
   const maxMonth=Math.max(1,...monthly.map((m:any)=>Number(m.total)));
   const fmtMonth=(m:string)=>{const [y,mo]=m.split("-");return new Date(Number(y),Number(mo)-1,1).toLocaleString(lang==="bn"?"bn-BD":"en",{month:"short"});};
   // Preserve the four original summary cards and add truthful PPPoE presence.
   // Online/Offline require verified fresh customer observations; stale is NOT offline.
-  const primaryCards = [cards[0], cards[1], cards[5],
-    ["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "amber", "৳", "/billing/list?payment_status=due"],
-    ...(canViewModule("billing") ? [["Expiring Clients",expiringClients,"Expiry today through next 3 days","amber","◷","/billing/daily-operations"]] : []),
-    ...(showCustomers ? [cards[2],cards[3],cards[4]] : [])
+  // Render every card permitted for this role; do not silently truncate the
+  // dashboard to the initial summary subset.
+  const primaryCards = [
+    ...visibleCards,
+    ...(showBilling && (isSuperUser || allowedCards.has(dashboardKey("Overdue Clients")))
+      ? [["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "amber", "৳", "/billing/list?payment_status=due"]]
+      : []),
+    ...(showBilling && (isSuperUser || allowedCards.has(dashboardKey("Expiring Clients")))
+      ? [["Expiring Clients", expiringClients, "Expiry today through next 3 days", "amber", "◷", "/billing/daily-operations"]]
+      : [])
   ];
   // Status colors follow semantic labels, never card positions or role filters.
   const cardTones: Record<string,string> = {
@@ -287,7 +326,7 @@ export default function DashboardPage() {
     "Overdue Clients":"amber","Expiring Clients":"amber","Online Clients":"green","Offline Clients":"red",
     "Unknown / Stale Clients":"slate"
   };
-  const financePreview = visibleFinanceCards.slice(0, 8);
+  const financePreview = visibleFinanceCards;
   // Router inventory and HTTPS telemetry are different registration systems.
   // Show HTTPS identity counts explicitly without implying inventory synchronization.
   const offlineCount = Number(network.offline || 0);
@@ -331,7 +370,7 @@ export default function DashboardPage() {
   const trafficMax=Math.max(1,...trafficSamples.map((sample:any)=>Math.max(Number(sample.rx_bps||0),Number(sample.tx_bps||0))));
   const formatRate=(bps:number)=>bps>=1e9?(bps/1e9).toFixed(2)+" Gbps":bps>=1e6?(bps/1e6).toFixed(2)+" Mbps":bps>=1e3?(bps/1e3).toFixed(1)+" Kbps":Math.round(bps)+" bps";
   const recentTickets = (tickets as any[]).slice(0, 3);
-  return <div className="jbd-dashboard">
+  return <div data-theme={dashboardTheme} className="jbd-dashboard">
     <style>{`
       .jbd-dashboard{--navy:#082d63;--blue:#0877d5;--purple:#7842bd;--cyan:#00aeef;--ink:#142b49;--muted:#64748b;--line:#dce5ef;background:#eef4fb;color:var(--ink);padding:10px 8px 24px;font-family:inherit}
       .jbd-hero{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;min-height:112px;margin:0 0 12px;padding:18px 22px;border-radius:16px;color:white;background:linear-gradient(110deg,#64105f 0%,#7e176f 56%,#079ed0 100%);box-shadow:0 7px 18px #0b37651c}
@@ -413,16 +452,60 @@ export default function DashboardPage() {
         .j-shell:has(.jbd-dashboard) .j-content{padding:8px 6px 18px}
       }
 
+      /* Dashboard-only dark mode: never change the shared ERP shell or login. */
+      .jbd-dashboard[data-theme="dark"]{background:#0b1426;color:#e2e8f0}
+      .jbd-dashboard[data-theme="dark"] .jbd-panel,
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi[data-tone],
+      .jbd-dashboard[data-theme="dark"] .jbd-finance{background:#17243a!important;border-color:#334155!important;color:#e2e8f0!important}
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi-label,
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi-value,
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi-note,
+      .jbd-dashboard[data-theme="dark"] .jbd-panel h2{color:#e2e8f0!important}
+      .jbd-dashboard[data-theme="dark"] .jbd-role-heading{color:#cbd5e1}
     `}</style>
     <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
     {canPunchAttendance?<div style={{margin:"0 0 12px",minWidth:0}}>
       <MyMobileAttendance compact staffKey={String(attendanceStaffId||"staff")} onRecorded={()=>window.dispatchEvent(new Event("jbd-attendance-updated"))}/>
     </div>:null}
-    <section className="jbd-kpis">
-      {primaryCards.map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" data-tone={cardTones[String(label)]||"blue"} key={String(label)}>
+    <div style={{display:"flex",justifyContent:"flex-end",gap:8,marginBottom:10,flexWrap:"wrap"}}>
+      <button type="button" onClick={()=>setCustomizeDashboard(v=>!v)} aria-expanded={customizeDashboard}
+        style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",fontWeight:700,cursor:"pointer"}}>
+        {customizeDashboard?"Done":"Customize Cards"}
+      </button>
+      <button type="button" onClick={toggleDashboardTheme} aria-label={dashboardTheme==="light"?"Enable dark dashboard":"Enable light dashboard"}
+        style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",fontWeight:700,cursor:"pointer"}}>
+        {dashboardTheme==="light"?"Dark Theme":"Light Theme"}
+      </button>
+      <button type="button" onClick={()=>chooseDashboardView(dashboardView==="cards"?"table":"cards")}
+        aria-label={dashboardView==="cards"?"Switch to table view":"Switch to card view"}
+        style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",fontWeight:700,cursor:"pointer"}}>
+        {dashboardView==="cards"?"Table View":"Card View"}
+      </button>
+      {customizeDashboard&&<button type="button" onClick={()=>{setHiddenDashboardCards([]);try{window.localStorage.removeItem("jupiter-dashboard-hidden-cards");}catch{}}}
+        style={{padding:"7px 12px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#17365d",cursor:"pointer"}}>Show All</button>}
+    </div>
+    {customizeDashboard&&<div aria-label="Dashboard card visibility" style={{display:"flex",flexWrap:"wrap",gap:10,marginBottom:12}}>
+      {primaryCards.map(([label]:any)=><label key={String(label)} style={{display:"inline-flex",alignItems:"center",gap:5,fontSize:12}}>
+        <input type="checkbox" checked={!hiddenDashboardCards.includes(String(label))} onChange={()=>toggleDashboardCard(String(label))}/>
+        {tr(String(label))}
+      </label>)}
+    </div>}
+    {dashboardView==="table"&&<div style={{overflowX:"auto",marginBottom:12,background:"#fff",borderRadius:12,border:"1px solid #dce5ef"}}>
+      <table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}>
+        <thead><tr><th scope="col" style={{padding:12,textAlign:"left"}}>Metric</th><th scope="col" style={{padding:12,textAlign:"right"}}>Value</th><th scope="col" style={{padding:12,textAlign:"left"}}>Details</th></tr></thead>
+        <tbody>{primaryCards.filter(([label]:any)=>!hiddenDashboardCards.includes(String(label))).map(([label,value,note,,,to]:any)=>
+          <tr key={String(label)} style={{borderTop:"1px solid #e2e8f0"}}>
+            <td style={{padding:12}}><Link to={String(to)}>{tr(String(label))}</Link></td>
+            <td style={{padding:12,textAlign:"right",fontWeight:700}}>{typeof value==="number"?value.toLocaleString("en-BD"):value}</td>
+            <td style={{padding:12}}>{tr(String(note))}</td>
+          </tr>)}</tbody>
+      </table>
+    </div>}
+    {dashboardView==="cards"&&<section className="jbd-kpis">
+      {primaryCards.filter(([label]:any)=>!hiddenDashboardCards.includes(String(label))).map(([label,value,note,color,icon,to]:any)=><Link to={String(to)} className="jbd-kpi" data-tone={cardTones[String(label)]||"blue"} key={String(label)}>
         <span className="jbd-kpi-icon">{icon}</span><span><span className="jbd-kpi-label">{tr(String(label))}</span><span className="jbd-kpi-value">{typeof value==="number"?value.toLocaleString("en-BD"):value}</span><span className="jbd-kpi-note">{tr(String(note))}</span></span>
       </Link>)}
-    </section>
+    </section>}
     {showNetwork&&<section className="jbd-panel" style={{marginBottom:12}}>
       <div style={{borderTop:"1px solid #e6edf5",marginTop:14,paddingTop:12}}>
         <div className="jbd-panel-head"><h2>{tr("📡 Live Ping Monitor")}</h2><span className="jbd-pill">{tr("Router-originated · 30s refresh")}</span></div>

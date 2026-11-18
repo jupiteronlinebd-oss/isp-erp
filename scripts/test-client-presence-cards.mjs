@@ -62,7 +62,12 @@ for (const [label,tone] of [["Online Clients","green"],["Offline Clients","red"]
 assert.ok(dashboard.includes('data-tone={cardTones[String(label)]||"blue"}'));
 assert.ok(dashboard.includes("HTTPS Stale") && !dashboard.includes('dashboardRouterOffline'), "stale HTTPS does not prove RouterOS offline");
 assert.ok(dashboard.includes("PPPoE Agent status is separate"));
-assert.match(dashboard, /showCustomers \? \[cards\[2\],cards\[3\],cards\[4\]\] : \[\]/);
+// The dashboard now renders all authorized cards rather than a fixed primary subset.
+assert.match(dashboard, /const visibleCards=/);
+assert.match(dashboard, /\.\.\.visibleCards,/);
+assert.match(dashboard, /primaryCards\.filter\(/);
+assert.ok(dashboard.includes("Customize Cards") && dashboard.includes("Show All"));
+assert.ok(!dashboard.includes("visibleFinanceCards.slice(0,8)"), "do not cap authorized finance cards");
 assert.match(directory, /stats\.presence\.available\?stats\.presence\.online/);
 assert.match(directory, /stats\.presence\.available\?stats\.presence\.offline/);
 assert.match(directory, /stats\.presence\.available\?stats\.presence\.unknown/);
