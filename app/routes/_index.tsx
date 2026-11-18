@@ -455,12 +455,22 @@ export default function DashboardPage() {
       /* Dashboard-only dark mode: never change the shared ERP shell or login. */
       .jbd-dashboard[data-theme="dark"]{background:#0b1426;color:#e2e8f0}
       .jbd-dashboard[data-theme="dark"] .jbd-panel,
-      .jbd-dashboard[data-theme="dark"] .jbd-kpi[data-tone],
       .jbd-dashboard[data-theme="dark"] .jbd-finance{background:#17243a!important;border-color:#334155!important;color:#e2e8f0!important}
+      /* Keep semantic KPI gradients saturated in both themes. The old dark
+         selector replaced every KPI with a flat pale-looking surface. */
+      .jbd-dashboard .jbd-kpi[data-tone="blue"]{background:linear-gradient(135deg,#087fc4,#07518c)}
+      .jbd-dashboard .jbd-kpi[data-tone="green"]{background:linear-gradient(135deg,#168b60,#096441)}
+      .jbd-dashboard .jbd-kpi[data-tone="red"]{background:linear-gradient(135deg,#d44856,#982637)}
+      .jbd-dashboard .jbd-kpi[data-tone="amber"]{background:linear-gradient(135deg,#c07815,#92500b)}
+      .jbd-dashboard .jbd-kpi[data-tone="slate"]{background:linear-gradient(135deg,#536982,#33465e)}
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi{border-color:#ffffff35;box-shadow:0 5px 18px #0005}
       .jbd-dashboard[data-theme="dark"] .jbd-kpi-label,
-      .jbd-dashboard[data-theme="dark"] .jbd-kpi-value,
-      .jbd-dashboard[data-theme="dark"] .jbd-kpi-note,
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi-value{color:#fff!important}
+      .jbd-dashboard[data-theme="dark"] .jbd-kpi-note{color:#e8f4ff!important}
       .jbd-dashboard[data-theme="dark"] .jbd-panel h2{color:#e2e8f0!important}
+      .jbd-dashboard[data-theme="dark"] .jbd-metrics-table{background:#17243a!important;color:#e2e8f0;border-color:#334155!important}
+      .jbd-dashboard[data-theme="dark"] .jbd-metrics-table a{color:#93c5fd}
+      .jbd-dashboard[data-theme="dark"] .jbd-metrics-table tr{border-color:#334155!important}
       .jbd-dashboard[data-theme="dark"] .jbd-role-heading{color:#cbd5e1}
     `}</style>
     <div className="jbd-role-heading">{tr(dashboardRoleLabel)}</div>
@@ -490,7 +500,7 @@ export default function DashboardPage() {
         {tr(String(label))}
       </label>)}
     </div>}
-    {dashboardView==="table"&&<div style={{overflowX:"auto",marginBottom:12,background:"#fff",borderRadius:12,border:"1px solid #dce5ef"}}>
+    {dashboardView==="table"&&<div className="jbd-metrics-table" style={{overflowX:"auto",marginBottom:12,background:"#fff",borderRadius:12,border:"1px solid #dce5ef"}}>
       <table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}>
         <thead><tr><th scope="col" style={{padding:12,textAlign:"left"}}>Metric</th><th scope="col" style={{padding:12,textAlign:"right"}}>Value</th><th scope="col" style={{padding:12,textAlign:"left"}}>Details</th></tr></thead>
         <tbody>{primaryCards.filter(([label]:any)=>!hiddenDashboardCards.includes(String(label))).map(([label,value,note,,,to]:any)=>
