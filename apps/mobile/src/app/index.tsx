@@ -22,6 +22,7 @@ export default function HomeScreen() {
   const { identity, loading, login, logout } = useAuth();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [language, setLanguage] = useState<'en'|'bn'>('en');
@@ -29,6 +30,7 @@ export default function HomeScreen() {
   const openModule=(key:string)=>{if(key==='hrm'){router.push('/attendance');return;}const target=`${ERP_ORIGIN}${modulePaths[key]||'/'}`;if(Platform.OS==='web'&&typeof window!=='undefined')window.location.assign(target);else void Linking.openURL(target);};
   const submit=async()=>{if(busy)return;setMessage('');if(!identifier.trim()){setMessage(t('Identity is required'));return;}if(!password){setMessage(t('Password is required'));return;}setBusy(true);try{await login({identifier,password});setPassword('');}catch(e){setMessage(e instanceof Error?e.message:'Unable to connect.');}finally{setBusy(false);}};
   if(loading)return <SafeAreaView style={styles.center}><ActivityIndicator color="#0685b5"/><Text style={styles.muted}>{t('Connecting securely…')}</Text></SafeAreaView>;
+  if(identity?.kind==='client')return <SafeAreaView style={styles.safe}><Pressable onPress={()=>void logout()} style={styles.outline}><Text style={styles.outlineText}>{t('Sign out')}</Text></Pressable><Pressable onPress={()=>router.push('/client')} style={styles.notice}><Text style={styles.noticeTitle}>{t('Client self-service portal')} →</Text></Pressable></SafeAreaView>;
   if(identity)return <SafeAreaView style={styles.safe}><ScrollView contentContainerStyle={styles.page}>
     <View style={styles.header}><View><Text style={styles.kicker}>JUPITERBD ERP</Text><Text style={styles.title}>{t('Welcome')}, {identity.name}</Text><Text style={styles.muted}>{identity.kind==='client'?t('Client self-service portal'):identity.role}</Text></View><Pressable onPress={()=>void logout()} style={styles.outline}><Text style={styles.outlineText}>{t('Sign out')}</Text></Pressable></View>
     {identity.kind==='staff'?<>
@@ -41,7 +43,7 @@ export default function HomeScreen() {
   return <SafeAreaView style={styles.safe}><KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}><ScrollView contentContainerStyle={styles.loginPage} keyboardShouldPersistTaps="handled">
     <View style={styles.brand}><View style={styles.brandMark}><Text style={styles.brandGlyph}>J</Text></View><Text style={styles.brandTitle}>{t('JupiterBD Mobile')}</Text><Text style={styles.muted}>{t('Secure access to JupiterBD ERP')}</Text></View>
     <View style={styles.card}><Text style={styles.label}>{t('Login ID')}</Text><TextInput value={identifier} onChangeText={setIdentifier} autoCapitalize="none" autoCorrect={false} style={styles.input} accessibilityLabel={t('Login ID')}/>
-      <Text style={styles.label}>{t('Password')}</Text><TextInput value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" style={styles.input} onSubmitEditing={()=>void submit()} accessibilityLabel={t('Password')}/>
+      <Text style={styles.label}>{t('Password')}</Text><View style={{flexDirection:'row',alignItems:'center',gap:8}}><TextInput value={password} onChangeText={setPassword} secureTextEntry={!showPassword} autoCapitalize="none" style={[styles.input,{flex:1}]} onSubmitEditing={()=>void submit()} accessibilityLabel={t('Password')}/><Pressable accessibilityRole="button" accessibilityLabel={showPassword?'Hide password':'Show password'} onPress={()=>setShowPassword(!showPassword)} style={styles.outline}><Text style={styles.outlineText}>{showPassword?'Hide':'Show'}</Text></Pressable></View>
       {!!message&&<Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
       <Pressable onPress={()=>void submit()} disabled={busy} style={[styles.primary,busy&&{opacity:.7}]}><Text style={styles.primaryText}>{busy?t('Signing in…'):t('Sign in')}</Text>{busy&&<ActivityIndicator color="#fff"/>}</Pressable>
     </View><Text style={styles.foot}>JupiterBD · Secure ERP access</Text><InstallPwaButton/><Pressable onPress={()=>setLanguage(language==='en'?'bn':'en')} style={styles.language}><Text style={styles.outlineText}>{language==='en'?'বাংলা':'English'}</Text></Pressable>
