@@ -3609,5 +3609,11 @@ export const en = {
   "Client Usage History": "Client Usage History",
   "Destination IP / Port Flow Logs": "Destination IP / Port Flow Logs",
   "Public IP / NAT Mapping Logs": "Public IP / NAT Mapping Logs",
-  "DNS Domain Activity": "DNS Domain Activity",
+  "DNS Domain Activity": "DNS Domain Activity",  "Pending · waiting for router": "Pending · waiting for router",
+  "Sync failed · check router error": "Sync failed · check router error",
+  "Router mapping missing or conflicting. Assign this client to its MikroTik router before ON/OFF.": "Router mapping missing or conflicting. Assign this client to its MikroTik router before ON/OFF.",
+  "PPPoE username missing or duplicated. ON/OFF is blocked.": "PPPoE username missing or duplicated. ON/OFF is blocked.",
+  "You do not have permission to change Internet ON/OFF.": "You do not have permission to change Internet ON/OFF.",
+  "Agent offline": "Agent offline",
+
 } as const;
