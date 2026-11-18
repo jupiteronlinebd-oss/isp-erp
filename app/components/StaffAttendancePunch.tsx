@@ -68,7 +68,7 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
    if(!context)throw Error(t("Camera capture is unavailable."));
    context.drawImage(video,0,0,canvas.width,canvas.height);
    const blob=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(value=>value?resolve(value):reject(Error(t("Could not take a selfie."))),"image/jpeg",0.75));
-   if(blob.size<3000||blob.size>650000)throw Error(t("Selfie image must be a valid JPEG under 650 KB. Please try again."));
+   if(blob.size<1000||blob.size>650000)throw Error(t("Selfie image must be a valid JPEG between 1 KB and 650 KB. Please try again."));
    return {blob,capturedAt:Date.now()};
   }finally{
    stream?.getTracks().forEach(track=>track.stop());
