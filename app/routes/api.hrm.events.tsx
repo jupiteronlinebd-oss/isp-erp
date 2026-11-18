@@ -33,6 +33,8 @@ export async function loader({request,context}:LoaderFunctionArgs){
   return {id:r.id,staff_id:r.staff_id,staff_name:r.staff_name,occurred_at:r.occurred_at,punch_type:r.punch_type,source:r.source,processing_status:r.processing_status,
    latitude:r.latitude,longitude:r.longitude,accuracy_m:r.location_accuracy,device_name:r.device_name,device_uid:r.device_uid,branch_name:r.branch_name,location_name:r.location_name,
    attendance_site:typeof note?.attendance_location==="string"?note.attendance_location:null,
+   location_verification:typeof note?.location_verification==="string"?note.location_verification:null,
+   gps_review_reason:typeof note?.gps_review_reason==="string"?note.gps_review_reason:null,
    external_employee_id:typeof note?.external_employee_id==="string"?note.external_employee_id:null,selfie_url:r.selfie_r2_key?"/api/hrm/selfie/"+r.id:null};
  });
  const totals={mobile:0,device:0,pending:0,accepted:0,uniqueDays:new Set<string>(),uniqueEmployees:new Set<number>()};
