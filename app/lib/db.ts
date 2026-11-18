@@ -44,7 +44,7 @@ export async function getCustomersPaginated(
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
   const safePageSize = Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(Number(pageSize) || 20)));
   const term = search.trim().slice(0, 100);
-  const allowedStatuses = new Set(["active", "inactive", "left", "blocked"]);
+  const allowedStatuses = new Set(["active", "inactive", "left", "blocked", "deactivated", "waiver"]);
   const safeStatus = allowedStatuses.has(status) ? status : "";
   const conditions: string[] = ["c.archived_at IS NULL"];
   const searchParams: (string | number)[] = [];
