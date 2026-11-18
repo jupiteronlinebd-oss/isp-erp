@@ -20,7 +20,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
   const search = url.searchParams.get("q") || "";
   const requestedStatus = (url.searchParams.get("status") || "").toLowerCase();
-  const status = ["active", "inactive", "left", "blocked"].includes(requestedStatus) ? requestedStatus : "";
+  const status = ["active", "inactive", "left", "blocked", "deactivated", "waiver"].includes(requestedStatus) ? requestedStatus : "";
   const limitParam = (url.searchParams.get("limit") || "100").toLowerCase();
   const pageSize = limitParam === "all" ? Number.MAX_SAFE_INTEGER : [10,25,50,100,250,500,1000].includes(Number(limitParam)) ? Number(limitParam) : 100;
   const sortParam = url.searchParams.get("sort") || "default";
@@ -573,7 +573,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
         <Form method="get" action="/customers" style={{display:"grid",gap:12}}>
           <div className="customer-search">
             <input type="search" name="q" defaultValue={search} placeholder={t("Search code, name, mobile, PPPoE, package, address, server...")} />
-            <select name="status" defaultValue={status} aria-label={t("Filter customer status")}><option value="">{t("All client statuses")}</option><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></select>
+            <select name="status" defaultValue={status} aria-label={t("Filter customer status")}><option value="">{t("All client statuses")}</option><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option><option value="deactivated">{t("Deactivated")}</option><option value="waiver">{t("Waiver")}</option></select>
             <label style={{display:"flex",alignItems:"center",gap:7,fontSize:12,color:"#526777"}}>{t("Show entries")}<select name="limit" defaultValue={limit} aria-label={t("Show client entries")} onChange={e=>e.currentTarget.form?.requestSubmit()} style={{padding:10,border:"1px solid #d4e0e7",borderRadius:9,background:"white"}}>{[10,25,50,100,250,500,1000].map(n=><option key={n} value={n}>{n}</option>)}<option value="all">{t("All")}</option></select></label>
             <button type="submit">{t("Apply Filters")}</button>
             {(search||status||Object.values(filters).some(Boolean))&&<Link className="customer-btn" to="/customers">{t("Clear")}</Link>}

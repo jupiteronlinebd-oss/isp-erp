@@ -44,7 +44,7 @@ export async function getCustomersPaginated(
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
   const safePageSize = Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(Number(pageSize) || 20)));
   const term = search.trim().slice(0, 100);
-  const allowedStatuses = new Set(["active", "inactive", "left", "blocked"]);
+  const allowedStatuses = new Set(["active", "inactive", "left", "blocked", "deactivated", "waiver"]);
   const safeStatus = allowedStatuses.has(status) ? status : "";
   const conditions: string[] = ["c.archived_at IS NULL"];
   const searchParams: (string | number)[] = [];
@@ -68,7 +68,7 @@ export async function getCustomersPaginated(
     )`);
     searchParams.push(...Array(27).fill(pattern));
   }
-  if (safeStatus) { conditions.push("c.status = ?"); searchParams.push(safeStatus); }
+  if (safeStatus) { conditions.push("lower(trim(COALESCE(c.status,''))) = ?"); searchParams.push(safeStatus); }
 
   const exactTextFilters: Array<[keyof CustomerDirectoryFilters, string]> = [
     ["server", "c.server_name"], ["protocol", "c.protocol_type"],
@@ -77,7 +77,7 @@ export async function getCustomersPaginated(
   ];
   for (const [key, column] of exactTextFilters) {
     const value = String(filters[key] || "").trim().slice(0, 100);
-    if (value) { conditions.push(`${column} = ?`); searchParams.push(value); }
+    if (value) { conditions.push(key==="protocol"?`lower(trim(COALESCE(${column},''))) = lower(?)`:`${column} = ?`); searchParams.push(value); }
   }
   const idFilters: Array<[keyof CustomerDirectoryFilters, string]> = [
     ["zone", "z.id"], ["subZone", "sz.id"], ["box", "b.id"], ["packageId", "c.package_id"],
