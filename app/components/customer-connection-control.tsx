@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useUiLanguage } from "../lib/use-ui-language";
 
 type State = "on" | "off";
 type Control = {
@@ -12,6 +13,7 @@ type Read = {success:boolean; data:Control|null; router_mapped:boolean; pppoe_un
 
 /** Internet control: never calls the customer Active/Inactive billing lifecycle API. */
 export function CustomerConnectionControl({customerId,lazy=false,allowed=true,observedStatus,compact=false}:{customerId:number;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;compact?:boolean}){
+ const {t}=useUiLanguage();
  const [control,setControl]=useState<Control|null>(null);
  const [loaded,setLoaded]=useState(false);
  const [mapped,setMapped]=useState(false);
@@ -90,6 +92,10 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    ?`Requested ${desired?.toUpperCase()} · Sync failed`
    :control?.sync_state==="synced"
    ?`Requested ${desired?.toUpperCase()} · Synced`:"";
+ const compactSyncMessage=control?.sync_state==="pending"
+   ?t("Pending · waiting for router")
+   :control?.sync_state==="failed"
+   ?t("Sync failed · check router error"):"";
  return <div aria-label="Internet connection ON/OFF" style={{display:"inline-flex",flexDirection:"column",gap:4,maxWidth:235}}>
   <button type="button" role="switch" aria-label={`Internet ${displayed==="on"?"ON":"OFF"}; click to request ${displayed==="on"?"OFF":"ON"}`}
    aria-checked={displayed==="on"} disabled={!switchable}
@@ -101,11 +107,12 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    {!loaded?"…":displayed==="on"?"ON":"OFF"}
   </button>
   {busy&&<small aria-live="polite" style={{fontSize:11,color:"#92400e"}}>Saving…</small>}
-  {!compact&&!busy&&stateDescription&&<small aria-live="polite" style={{fontSize:11,color:control?.sync_state==="synced"?"#166534":"#92400e"}}>{stateDescription}</small>}
-  {!compact&&loaded&&!mapped&&<small role="status" style={{fontSize:11,color:"#b42318"}}>Router mapping missing or conflicting. Set the client's MikroTik router before ON/OFF.</small>}
-  {!compact&&loaded&&mapped&&!unique&&<small role="status" style={{fontSize:11,color:"#b42318"}}>PPPoE username missing or duplicated. ON/OFF blocked.</small>}
-  {!compact&&agent&&<small style={{fontSize:11,color:agent.agent_online===1?"#166534":"#b42318"}}>
-   {agent.router_name}: Agent {agent.agent_online===1?"Online":"Offline"} · v{agent.agent_version||"unknown"}
+  {!busy&&(compact?compactSyncMessage:stateDescription)&&<small aria-live="polite" style={{fontSize:compact?10:11,color:control?.sync_state==="failed"?"#b42318":control?.sync_state==="synced"?"#166534":"#92400e"}}>{compact?compactSyncMessage:stateDescription}</small>}
+  {loaded&&!mapped&&<small role="status" style={{fontSize:compact?10:11,color:"#b42318"}}>{t("Router mapping missing or conflicting. Assign this client to its MikroTik router before ON/OFF.")}</small>}
+  {loaded&&mapped&&!unique&&<small role="status" style={{fontSize:compact?10:11,color:"#b42318"}}>{t("PPPoE username missing or duplicated. ON/OFF is blocked.")}</small>}
+  {!allowed&&<small role="status" style={{fontSize:compact?10:11,color:"#b42318"}}>{t("You do not have permission to change Internet ON/OFF.")}</small>}
+  {agent&&(!compact||control?.sync_state==="pending"||control?.sync_state==="failed")&&<small style={{fontSize:compact?10:11,color:agent.agent_online===1?"#166534":"#b42318"}}>
+   {agent.router_name}: {agent.agent_online===1?t("Agent Online"):t("Agent offline")} · v{agent.agent_version||"unknown"}
   </small>}
   {!compact&&agent?.command_status==="failed"&&<small role="alert" style={{fontSize:11,color:"#b42318"}}>Router command failed: {agent.command_error||agent.agent_error||"Unknown RouterOS error"}</small>}
   {!compact&&control&&control.sync_state!=="synced"&&mapped&&unique&&
