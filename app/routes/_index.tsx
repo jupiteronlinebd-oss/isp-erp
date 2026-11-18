@@ -212,7 +212,7 @@ export default function DashboardPage() {
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
   const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions,presence,expiringClients}=useLoaderData<typeof loader>();
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
-  const dashboardDhakaDate=new Date(Date.now()+6*60*60*1000).toISOString().slice(0,10);
+  const dashboardExpiredThrough=new Date(Date.now()-24*60*60*1000).toISOString().slice(0,10);
   const cards=[
     ["Total Client",stats.customers,"All registered clients","blue","♙","/customers"],
     ["Running Clients",stats.activeCustomers,"Active subscriptions","teal","✓","/customers?status=active"],
@@ -231,7 +231,7 @@ export default function DashboardPage() {
     ["Unpaid Clients",unpaidClientCount,"Clients with an outstanding balance","dark","৳","/billing/list?payment_status=due"],
     ["Online Devices",Number(stats.onlineDevices||0),"Online registered network devices","blue","▥","/network"],
     ["Blocked Clients",customerStatusCount("blocked"),"Clients marked as blocked","teal","⊘","/customers?status=blocked"],
-    ["Bill Date Expire",Number(operations[7]?.total||0),"Active clients past expiry date","purple","◷","/customers?status=active&protocol=pppoe&expire_to="+dashboardDhakaDate],
+    ["Bill Date Expire",Number(operations[7]?.total||0),"Active clients past expiry date","purple","◷","/customers?status=active&expire_to="+dashboardExpiredThrough],
     ["Unpaid Extension","—","Extension metrics unavailable","dark","◷","/billing/list?payment_status=due"],
     ["Total POP",Number(network.pops||0),"Registered POP locations","blue","⌖","/pop/list"],
     ["Total POP Clients",Number(operations[1]?.total||0),"Customer records linked to PON ports","teal","♧","/network/olt-dashboard"],
