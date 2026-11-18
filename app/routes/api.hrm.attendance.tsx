@@ -30,7 +30,7 @@ export async function action({request,context}:ActionFunctionArgs){
  let body:FormData;try{body=await request.formData();}catch{return Response.json({success:false,error:"Invalid attendance form"},{status:400});}
  const get=(name:string)=>body.get(name);
  const selfie=get("selfie");
- if(!(selfie instanceof File)||selfie.type!=="image/jpeg"||selfie.size<3000||selfie.size>650000)return Response.json({success:false,error:"Take a fresh JPEG selfie, maximum 650 KB."},{status:400});
+ if(!(selfie instanceof File)||selfie.type!=="image/jpeg"||selfie.size<1000||selfie.size>650000)return Response.json({success:false,error:"Take a fresh JPEG selfie between 1 KB and 650 KB."},{status:400});
  const photoBytes=new Uint8Array(await selfie.arrayBuffer());
  if(photoBytes[0]!==0xff||photoBytes[1]!==0xd8||photoBytes[2]!==0xff||photoBytes[photoBytes.length-2]!==0xff||photoBytes[photoBytes.length-1]!==0xd9)return Response.json({success:false,error:"Selfie file is not a valid JPEG image"},{status:400});
  const capturedAt=Number(get("selfie_captured_at"));
