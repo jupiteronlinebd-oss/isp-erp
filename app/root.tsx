@@ -212,6 +212,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       ]},
       {to:"/modules/vas",label:"VAS"},
       {to:"/modules/sms",label:"SMS Service"},
+      {to:"/portal-notices",label:"Customer Portal Notices"},
       {to:"/staff-permissions",label:"Staff & Permissions"},
       {to:"/security-activity",label:"Security Activity"},
       {to:"/security-geofence",label:"Employee Geo Security"}
