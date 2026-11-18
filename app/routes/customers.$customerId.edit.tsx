@@ -404,6 +404,11 @@ function Section({title,children,columns=4}:any) {
 function SelectField({label,name,value,children}:any) {
   return <label style={field}>{label}<select name={name} defaultValue={value??""} style={control}>{children}</select></label>;
 }
+function CustomerAgeField({initialValue="",label="Date of Birth"}:{initialValue?:string|null;label?:string}) {
+  const [dob,setDob]=useState(String(initialValue??"").slice(0,10));
+  const age=(()=>{if(!/^\d{4}-\d{2}-\d{2}$/.test(dob))return null;const date=new Date(dob+"T00:00:00");const today=new Date();if(Number.isNaN(date.getTime())||date>today)return null;let years=today.getFullYear()-date.getFullYear();if(today.getMonth()<date.getMonth()||(today.getMonth()===date.getMonth()&&today.getDate()<date.getDate()))years--;return years>=0&&years<=130?years:null;})();
+  return <label style={{display:"grid",gap:6,minWidth:0,fontSize:12}}>{label}<input type="date" name="date_of_birth" value={dob} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}</label>;
+}
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
   const {customer:c,packages,boxes,zones,subZones,staff,routerOptions,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,canToggle,canInternet}=useLoaderData<typeof loader>();
@@ -429,7 +434,7 @@ export default function EditCustomerPage() {
         <Input label={t("National ID Number (enter only to replace; encrypted at rest)") } name="nid_number" placeholder={t("Leave blank to keep existing NID")}/>
         <Input label={t("Registration Form No.")} name="registration_form_no" value={c.registration_form_no}/>
         <SelectField label={t("Gender")} name="gender" value={c.gender}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">{t("Other")}</option></SelectField>
-        <Input label={t("Date of Birth")} name="date_of_birth" value={c.date_of_birth} type="date"/>
+        <CustomerAgeField initialValue={c.date_of_birth} label={t("Date of Birth")}/>
         <Input label={t("Father's Name")} name="father_name" value={c.father_name}/>
         <Input label={t("Mother's Name")} name="mother_name" value={c.mother_name}/>
         <div style={field}><Input label={t(c.customer_photo_key ? "Replace Customer Photo (JPG/PNG/WebP, max 5 MB)" : "Customer Photo (JPG/PNG/WebP, max 5 MB)")} name="customer_photo" type="file"/>{c.customer_photo_key&&<a href={`/api/customer-documents/${c.id}/photo`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>{t("View current customer photo")}</a>}</div>
