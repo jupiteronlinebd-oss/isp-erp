@@ -161,6 +161,26 @@ export async function action({ context, request }: ActionFunctionArgs) {
       await env.DB.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?, 'customer_created', ?)")
         .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role })).run();
     }
+    // Newly created PPPoE customers need a RouterOS provisioning command.
+    // Reuse the existing outbound agent; do not alter telemetry or billing.
+    if (customerId > 0) {
+      try {
+        const target = await env.DB.prepare(`SELECT COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS router_id,
+          r.connection_mode,c.protocol_type FROM customers c
+          LEFT JOIN packages p ON p.id=c.package_id
+          LEFT JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AND r.is_active=1
+          WHERE c.id=?`).bind(customerId).first<{router_id:number|null;connection_mode:string|null;protocol_type:string|null}>();
+        if (target?.connection_mode === "router_agent" && String(target.protocol_type||"").toLowerCase() === "pppoe") {
+          await env.DB.prepare("INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,status) VALUES(?,?,'sync','pending')")
+            .bind(target.router_id,customerId).run();
+        }
+      } catch (error) {
+        console.error("New PPPoE customer created but router sync enqueue failed", {
+          customerId,message:error instanceof Error?error.message:String(error)
+        });
+        return {error:"Customer created but MikroTik provisioning could not be queued. Do not create a duplicate customer; retry sync from the saved profile."};
+      }
+    }
     return redirect("/customers");
   } catch (error) {
     if (!customerCreated && otpReservation) await releaseReservedCustomerOtp(env.DB, otpReservation.challengeId).catch(() => undefined);
