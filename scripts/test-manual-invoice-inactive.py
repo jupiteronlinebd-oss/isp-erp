@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Isolated manual invoice lifecycle, audit rollback and history safety tests.
+
+No production credentials, remote database, or live payments are used.
+"""
+import pathlib
+import re
+import sqlite3
+import unittest
+
+SOURCE = (pathlib.Path(__file__).resolve().parent.parent / "app/routes/api.invoices.tsx").read_text(encoding="utf-8")
+INVOICE_SQL_MATCH = re.search(
+    r"INSERT INTO invoices \(invoice_number, customer_id, package_id, amount, status, due_date, notes\)"
+    r"\s*SELECT \?, c\.id, \?, \?, 'unpaid', \?, \?\s*FROM customers c\s*"
+    r"WHERE c\.id=\? AND c\.archived_at IS NULL AND lower\(trim\(c\.status\)\)='active'",
+    SOURCE, re.S)
+AUDIT_SQL_MATCH = re.search(
+    r"INSERT INTO erp_audit_logs\(actor_staff_id,action,module,entity_type,entity_id,after_json\)"
+    r"\s*SELECT \?, 'invoice\.manual\.create', 'billing', 'invoice', CAST\(i\.id AS TEXT\), \?\s*"
+    r"FROM invoices i WHERE i\.invoice_number=\?",
+    SOURCE, re.S)
+
+
+class InvoiceLifecycleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not INVOICE_SQL_MATCH or not AUDIT_SQL_MATCH:
+            raise AssertionError("Server-side conditional INSERT or atomic manual-invoice audit SQL missing")
+        if "await env.DB.batch([" not in SOURCE:
+            raise AssertionError("Expected invoice INSERT and audit to be D1 batch atomic")
+        cls.invoice_sql = INVOICE_SQL_MATCH.group(0)
+        cls.audit_sql = AUDIT_SQL_MATCH.group(0)
+
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.executescript("""
+          CREATE TABLE customers (
+            id INTEGER PRIMARY KEY, status TEXT NOT NULL, archived_at TEXT);
+          CREATE TABLE invoices (
+            id INTEGER PRIMARY KEY, invoice_number TEXT NOT NULL UNIQUE,
+            customer_id INTEGER, package_id INTEGER, amount REAL, status TEXT,
+            due_date TEXT, notes TEXT);
+          CREATE TABLE erp_audit_logs (
+            id INTEGER PRIMARY KEY, actor_staff_id INTEGER, action TEXT,
+            module TEXT, entity_type TEXT, entity_id TEXT, after_json TEXT);
+          INSERT INTO customers VALUES
+            (1,'active',NULL),(2,'inactive',NULL),(3,'blocked',NULL),
+            (4,'active','2026-11-10 00:00:00'),(5,' Active ',NULL);
+          INSERT INTO invoices(invoice_number,customer_id,amount,status)
+            VALUES ('EXISTING-OLD',2,300,'unpaid');
+        """)
+        self.db.commit()
+
+    def tearDown(self):
+        self.db.close()
+
+    def create_invoice(self, customer_id, invoice_number):
+        with self.db:
+            invoice = self.db.execute(self.invoice_sql, (
+                invoice_number, None, 250, "2026-11-30", None, customer_id))
+            audit = self.db.execute(self.audit_sql, (1, '{"source":"manual"}', invoice_number))
+            return invoice.rowcount, audit.rowcount
+
+    def test_active_and_case_whitespace_normalization(self):
+        for customer, number in [(1, "NEW-1"), (5, "NEW-5")]:
+            self.assertEqual(self.create_invoice(customer, number), (1, 1))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM invoices").fetchone()[0], 3)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM erp_audit_logs").fetchone()[0], 2)
+
+    def test_inactive_blocked_and_archived_not_invoiced(self):
+        for customer, number in [(2, "INACTIVE"), (3, "BLOCKED"), (4, "ARCHIVED")]:
+            self.assertEqual(self.create_invoice(customer, number), (0, 0))
+        self.assertEqual(self.db.execute("SELECT invoice_number FROM invoices").fetchall(),
+                         [("EXISTING-OLD",)])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM erp_audit_logs").fetchone()[0], 0)
+
+    def test_state_change_after_preflight_prevents_creation(self):
+        # Simulate a lifecycle change after an earlier (valid) customer SELECT.
+        self.db.execute("UPDATE customers SET status='inactive' WHERE id=1")
+        self.db.commit()
+        self.assertEqual(self.create_invoice(1, "RACE-SAFE"), (0, 0))
+
+    def test_reactivation_resumes_future_invoices_without_backbilling(self):
+        self.assertEqual(self.create_invoice(2, "PRE-REACTIVATE"), (0, 0))
+        self.db.execute("UPDATE customers SET status='active' WHERE id=2")
+        self.db.commit()
+        self.assertEqual(self.create_invoice(2, "POST-REACTIVATE"), (1, 1))
+        existing = self.db.execute("SELECT amount,status FROM invoices WHERE invoice_number='EXISTING-OLD'").fetchone()
+        self.assertEqual(existing, (300, "unpaid"))
+
+    def test_audit_failure_rolls_back_invoice_and_preserves_history(self):
+        self.db.execute("""
+          CREATE TRIGGER fail_audit BEFORE INSERT ON erp_audit_logs
+          BEGIN SELECT RAISE(ABORT,'test audit unavailable'); END;
+        """)
+        self.db.commit()
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "test audit unavailable"):
+            self.create_invoice(1, "NO-ORPHAN")
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM invoices WHERE invoice_number='NO-ORPHAN'").fetchone()[0], 0)
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM invoices WHERE invoice_number='EXISTING-OLD'").fetchone()[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
