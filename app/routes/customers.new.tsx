@@ -360,7 +360,7 @@ export default function NewCustomerPage() {
   const [kycBusy,setKycBusy] = useState(false);
   const filteredSubZones = subZones.filter((item:any)=>String(item.parent_id)===zoneId);
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
-  return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 22px",color:"#243448"}}>
+  return <main style={{maxWidth:1280,margin:"0 auto",padding:"8px 10px 22px",color:"#243448"}}>
     <style>{`
       .registration-grid>*{min-width:0}
       .registration-grid .wide{grid-column:span 2}
@@ -386,9 +386,10 @@ export default function NewCustomerPage() {
         <Field label="Mother's Name" name="mother_name"/>
         <Field label="Customer Photo (JPG/PNG/WebP, max 5 MB)" name="customer_photo" type="file"/>
         <Field label="NID Photo (JPG/PNG/WebP, max 5 MB)" name="nid_photo" type="file"/>
-        <CustomerKycOcr onBusyChange={setKycBusy}/>
+        
         <Field label="Registration Form Picture (JPG/PNG/WebP, max 5 MB)" name="registration_form_photo" type="file"/>
       </Section>
+      <Section title="Smart KYC (NID / ID Card)" subtitle="Document scanning and onboarding"><CustomerKycOcr onBusyChange={setKycBusy}/><CustomerOnboardingExtras/></Section>
       <Section title="Contact Information" subtitle="Phone, address and contact details">
         <CustomerMapPicker/>
         <Field label="Mobile Number" name="mobile_number"/>
@@ -437,8 +438,7 @@ export default function NewCustomerPage() {
         <Field label="Affiliate ID" name="affiliate_id"/>
         <label style={{...labelStyle,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1"/> {t("VIP Client")}</label>
       </Section>
-      <CustomerOnboardingExtras/>
-      <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",padding:"8px 12px 24px"}}>
+      <div style={{position:"sticky",bottom:0,zIndex:20,background:"#fff",borderTop:"1px solid #e2e8f0",boxShadow:"0 -5px 20px rgba(15,23,42,.08)",display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",padding:"8px 12px 24px"}}>
         <Link to="/customers" style={{padding:"11px 18px",border:"1px solid #cbd5e1",borderRadius:9,color:"#475569",fontSize:13}}>{t("Go To List")}</Link>
         <button type="submit" disabled={kycBusy} style={{padding:"11px 22px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":t("Save Client")}</button>
       </div>
