@@ -259,35 +259,17 @@ export default function App() {
   const toggleUiLanguage = () => setUiLanguage(current => current === "bn" ? "en" : "bn");
   const t = (value: string) => translateText(value, uiLanguage);
     useEffect(() => { setSidebarOpen(false); setCustomerQuery(""); setCustomerMatches([]); }, [location.pathname]);
+  // No inactivity logout; server revocation and location verification remain enforced.
   useEffect(() => {
     if (["/login", "/forgot-password", "/client/login"].includes(location.pathname)) return;
-    let idleTimer: number;
-    let activitySinceHeartbeat = true;
-    const expire = async () => {
-      try { await fetch("/api/logout?reason=idle_timeout", { method: "POST", credentials: "same-origin" }); }
-      finally { window.location.assign("/login?reason=idle"); }
-    };
-    const resetIdle = () => {
-      activitySinceHeartbeat = true;
-      window.clearTimeout(idleTimer);
-      idleTimer = window.setTimeout(() => { void expire(); }, 10 * 60 * 1000);
-    };
-    const events: Array<keyof WindowEventMap> = ["pointerdown", "keydown", "touchstart", "scroll", "mousemove"];
-    events.forEach(event => window.addEventListener(event, resetIdle, { passive: true }));
-    resetIdle();
     const heartbeat = window.setInterval(async () => {
-      if (!activitySinceHeartbeat) return;
-      activitySinceHeartbeat = false;
+      if (document.visibilityState !== "visible") return;
       try {
         const response = await fetch("/api/session-heartbeat", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
         if (response.status === 401) window.location.assign("/login?reason=expired");
-      } catch { /* transient network failure; idle timer remains authoritative */ }
+      } catch { /* transient connectivity loss must not force logout */ }
     }, 60 * 1000);
-    return () => {
-      window.clearTimeout(idleTimer);
-      window.clearInterval(heartbeat);
-      events.forEach(event => window.removeEventListener(event, resetIdle));
-    };
+    return () => window.clearInterval(heartbeat);
   }, [location.pathname]);
   useEffect(() => {
     const query = customerQuery.trim();
