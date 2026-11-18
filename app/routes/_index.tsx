@@ -483,6 +483,12 @@ export default function DashboardPage() {
       .jbd-dashboard[data-accent="pink"]{--dashboard-accent:#d85c8b}
       .jbd-dashboard[data-accent="amber"]{--dashboard-accent:#d78b27}
       .jbd-dashboard[data-accent="gray"]{--dashboard-accent:#708199}
+      /* The accent selector must visibly recolor the dashboard, not only its outlines. */
+      .jbd-dashboard .jbd-hero{background:linear-gradient(110deg,color-mix(in srgb,var(--dashboard-accent,#1689d5) 76%,#10274b),var(--dashboard-accent,#1689d5))!important}
+      .jbd-dashboard .jbd-panel{border-top:3px solid var(--dashboard-accent,#1689d5)}
+      .jbd-dashboard .jbd-kpi{border-bottom:3px solid var(--dashboard-accent,#1689d5)}
+      .jbd-dashboard .jbd-panel-head h2{border-left:3px solid var(--dashboard-accent,#1689d5);padding-left:8px}
+      .jbd-dashboard .jbd-view-controls :is(button,select){accent-color:var(--dashboard-accent,#1689d5)}
       .jbd-dashboard .jbd-pill{border-color:var(--dashboard-accent,#1689d5)}
       .jbd-dashboard .jbd-kpi:focus-visible{outline:3px solid var(--dashboard-accent,#1689d5);outline-offset:2px}
       /* Dashboard-only dark mode: never change the shared ERP shell or login. */
