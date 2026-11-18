@@ -3820,4 +3820,14 @@ export const bn = {
   "Router command completed, but this ON/OFF request is still pending": "রাউটারের কমান্ড শেষ হয়েছে, তবে ON/OFF অনুরোধ এখনো অপেক্ষমাণ",
   "No Router command found. Use Retry Sync.": "রাউটারের জন্য কোনো কমান্ড পাওয়া যায়নি। Retry Sync চাপুন।",
 
+  "Monthly client summary": "মাসিক গ্রাহক সারসংক্ষেপ",
+  "View client list for new customers this month": "এই মাসের নতুন গ্রাহকদের তালিকা দেখুন",
+  "New clients this month": "এই মাসের নতুন গ্রাহক",
+  "Registered this month": "এই মাসে নিবন্ধিত",
+  "Inactive clients currently": "বর্তমানে নিষ্ক্রিয় গ্রাহক",
+  "Left clients currently": "বর্তমানে সংযোগ ছেড়েছেন",
+  "View current inactive clients": "বর্তমানে নিষ্ক্রিয় গ্রাহকদের দেখুন",
+  "View current left clients": "বর্তমানে সংযোগ ছেড়ে যাওয়া গ্রাহকদের দেখুন",
+  "Current status only; not monthly transition count": "শুধু বর্তমান অবস্থা; মাসিক অবস্থার পরিবর্তনের সংখ্যা নয়",
+  "Monthly inactive/left status transitions require dated verified status history. The cards above show current status counts.": "নিষ্ক্রিয় বা সংযোগ ছেড়েছেন—এমন অবস্থার মাসিক পরিবর্তন দেখাতে যাচাইকৃত তারিখভিত্তিক ইতিহাস দরকার। কার্ডগুলো বর্তমান অবস্থার সংখ্যা দেখায়।",
 } as const;
