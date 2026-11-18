@@ -3845,4 +3845,7 @@ export const bn = {
   "processed": "যাচাইকৃত",
   "Approve punch": "পাঞ্চ অনুমোদন",
   "Reject punch": "পাঞ্চ বাতিল",
+  "verified": "যাচাইকৃত",
+  "approximate": "আনুমানিক",
+  "unverified": "যাচাই হয়নি",
 } as const;
