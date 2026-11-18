@@ -17,12 +17,12 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
  const clickStorageKey=`jbd-attendance-last-clicks:${staffKey}`;
  useEffect(()=>{if(!compact)return;try{const saved=localStorage.getItem(clickStorageKey);if(saved){const parsed=JSON.parse(saved);if(parsed&&typeof parsed==="object")setLastClicks(parsed);}}catch{}},[compact,clickStorageKey]);
  async function reload(){
-  setLoading(true);setReady(false);
+  setLoading(true);setReady(false);setError("");
   try{
-   const r=await fetch("/api/hrm/attendance?month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"});
-   const data=await r.json();
-   if(!r.ok||!data.success)throw Error(r.status===403?t("HRM Attendance permission is not enabled for your Staff role. Ask Admin to grant hrm.attendance.self."):data.error||t("Could not load attendance"));
-   setAttendance(data.attendance||[]);setPunches(data.punches||[]);setReady(true);
+   const r=await fetch("/api/hrm/attendance?month="+encodeURIComponent(month),{headers:{Accept:"application/json"},credentials:"same-origin",cache:"no-store"});
+   const data=await r.json().catch(()=>null);
+   if(!r.ok||!data?.success)throw Error(r.status===403?t("HRM Attendance permission is not enabled for your Staff role. Ask Admin to grant hrm.attendance.self."):data?.error||t("Could not load attendance"));
+   setAttendance(data.attendance||[]);setPunches(data.punches||[]);setReady(true);setError("");
   }catch(e){setError(e instanceof Error?e.message:t("Could not load attendance"));setAttendance([]);setPunches([]);setReady(false);}
   finally{setLoading(false);}
  }
@@ -95,10 +95,12 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
    body.set("punch_type",punch);body.set("latitude",String(fix.coords.latitude));body.set("longitude",String(fix.coords.longitude));
    body.set("accuracy",String(fix.coords.accuracy));body.set("position_timestamp",String(fix.timestamp));
    body.set("selfie_captured_at",String(capturedAt));body.set("selfie",new File([blob],"attendance-selfie.jpg",{type:"image/jpeg"}));
-   const r=await fetch("/api/hrm/attendance",{method:"POST",credentials:"same-origin",body});
-   const data=await r.json();
+   const r=await fetch("/api/hrm/attendance",{method:"POST",headers:{Accept:"application/json"},credentials:"same-origin",cache:"no-store",body});
+   const data=await r.json().catch(()=>null);
+   if(!data||typeof data!=="object")throw Error(r.redirected?t("Your staff session may have expired. Sign in again and retry."):t("Attendance server returned an unreadable response. Try again."));
    if(!r.ok||!data.success){const message=String(data.error||"");if(message.startsWith("আজকের Mobile GPS "))throw Error("Today’s Mobile GPS punch is already recorded. The device punch remains in separate history.");throw Error(message||"Attendance was not recorded");}
-   setNotice(t(data.message||"Attendance recorded")+" · "+(data.location||t("Approved Site"))+" · "+(data.requires_review?t("HR review pending"):t("Saved")));
+   const punchLabel=punch==="check_in"?t("Check In"):punch==="check_out"?t("Check Out"):punch==="break_start"?t("Lunch Out"):t("Lunch In");
+   setNotice((data.requires_review?punchLabel+" · "+t("HR review pending"):punchLabel+" · "+t("Saved"))+(data.location?" · "+data.location:""));
    await reload();onRecorded?.();
   }catch(e){setError(e instanceof Error?e.message:t("Camera/GPS verification failed. Allow access and retry."));}
   finally{setBusy(false);setActivePunch(null);}
@@ -115,8 +117,6 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
  ];
  return <main style={{maxWidth:1050,width:"100%",margin:compact?"0":"0 auto",display:"grid",gap:compact?10:15,color:"#173047"}}>
    {!compact?<header><div style={{fontSize:12,color:"#64748b"}}>JupiterBD ERP / {t("HR & Payroll")} / {t("Staff Self Service")}</div><h1 style={{fontSize:25,margin:"5px 0"}}>{t("My Mobile Attendance")}</h1></header>:null}
-   {!compact&&error?<p role="alert" style={{...pane,color:"#a12626",borderColor:"#edb7b7"}}>{t(error)}</p>:null}
-   {!compact&&notice?<p role="status" style={{...pane,color:"#087443",borderColor:"#aedfca"}}>{t(notice)}</p>:null}
    <section aria-label={t("My daily attendance punches")} style={{...pane,padding:compact?12:18}}>
     {!compact?<h2 style={{fontSize:18,margin:"0 0 10px"}}>{t("My Attendance")}</h2>:null}
     <div style={{display:"grid",gridTemplateColumns:compact?"repeat(auto-fit,minmax(120px,1fr))":"repeat(2,minmax(0,1fr))",gap:9}}>
@@ -128,12 +128,16 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
        disabled={!enabled} aria-disabled={!enabled} onClick={()=>void submit(control.name)}
        style={{...btn,background:control.color,opacity:enabled?1:0.68,cursor:enabled?"pointer":"not-allowed",minHeight:74,padding:"10px 8px",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3,textAlign:"center"}}>
        <span style={{fontSize:14,fontWeight:800,lineHeight:1.15}}>{busy&&activePunch===control.name?t("Verifying…"):t(control.label)}</span>
-       {compact?<span style={{fontSize:11,fontWeight:800,lineHeight:1.2,opacity:0.97}}>{t("Last:")} {lastClicks[control.name]?new Date(lastClicks[control.name]!).toLocaleString(language==="bn"?"bn-BD":"en-GB",{hour:"2-digit",minute:"2-digit",day:"2-digit",month:"short"}):recordedTime||"—"}</span>:<span aria-live="polite" style={{fontSize:10.5,fontWeight:status.kind==="done"?800:600,letterSpacing:".01em",lineHeight:1.2,opacity:0.94}}>{busy&&activePunch===control.name?t("Verifying GPS & Camera"):t(status.label)}</span>}
+       {compact?<span aria-live="polite" style={{fontSize:10.5,fontWeight:status.kind==="done"?800:600,letterSpacing:".01em",lineHeight:1.2,opacity:0.97}}>{busy&&activePunch===control.name?t("Verifying…"):t(status.label)}</span>:<span aria-live="polite" style={{fontSize:10.5,fontWeight:status.kind==="done"?800:600,letterSpacing:".01em",lineHeight:1.2,opacity:0.94}}>{busy&&activePunch===control.name?t("Verifying…"):t(status.label)}</span>}
+       {compact?<span style={{fontSize:10.5,fontWeight:750,lineHeight:1.2,opacity:0.97}}>{t("Last:")} {lastClicks[control.name]?new Date(lastClicks[control.name]!).toLocaleString(language==="bn"?"bn-BD":"en-GB",{hour:"2-digit",minute:"2-digit",day:"2-digit",month:"short"}):recordedTime||"—"}</span>:null}
        {!compact&&recordedTime?<span style={{fontSize:11,fontWeight:800,lineHeight:1.2,opacity:0.97}}>{recordedTime}</span>:null}
       </button>;
      })}
     </div>
-    {!compact&&loading?<p role="status" style={{fontSize:12,color:"#64748b"}}>{t("Loading today's attendance…")}</p>:null}
+    {error?<p role="alert" style={{margin:"8px 0 0",padding:compact?9:12,border:"1px solid #edb7b7",borderRadius:8,background:"#fff7f7",color:"#a12626",fontSize:12,lineHeight:1.45,overflowWrap:"anywhere"}}>{t(error)}</p>:null}
+    {!compact&&notice?<p role="status" style={{margin:"8px 0 0",padding:compact?9:12,border:"1px solid #aedfca",borderRadius:8,background:"#f3fff8",color:"#087443",fontSize:12,lineHeight:1.45,overflowWrap:"anywhere"}}>{t(notice)}</p>:null}
+    {loading?<p role="status" style={{fontSize:12,color:"#64748b",margin:"8px 0 0"}}>{t("Loading today's attendance…")}</p>:null}
+    {!loading&&!ready?<button type="button" onClick={()=>void reload()} style={{...btn,marginTop:8,padding:"8px 12px",background:"#234963",fontSize:12}}>{language==="bn"?"আবার চেষ্টা করুন":"Retry"}</button>:null}
     {!compact&&!loading&&month!==localMonth()?<p role="status" style={{fontSize:12,color:"#64748b"}}>{t("Select the current month to record today's punch. Buttons are disabled when viewing a past month.")}</p>:null}
     {!compact&&!loading&&todayRow?.check_out?<p role="status" style={{fontSize:12,color:"#087443",margin:"8px 0 0"}}>{t("Today's check-out is complete. All four buttons remain disabled.")}</p>:null}
     {!compact&&!loading&&!todayRow?.check_out&&todaysEvents.some(p=>p.processing_status==="pending")?<p role="status" style={{fontSize:12,color:"#a16207",margin:"8px 0 0"}}>{t("Previous punch is pending HR review. New punches stay disabled until it is approved.")}</p>:null}
