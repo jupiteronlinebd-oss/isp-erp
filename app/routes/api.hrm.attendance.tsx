@@ -30,7 +30,7 @@ export async function action({request,context}:ActionFunctionArgs){
  let body:FormData;try{body=await request.formData();}catch{return Response.json({success:false,error:"Invalid attendance form"},{status:400});}
  const get=(name:string)=>body.get(name);
  const selfie=get("selfie");
- if(!(selfie instanceof File)||selfie.type!=="image/jpeg"||selfie.size<3000||selfie.size>650000)return Response.json({success:false,error:"Take a fresh JPEG selfie, maximum 650 KB."},{status:400});
+ if(!(selfie instanceof File)||selfie.type!=="image/jpeg"||selfie.size<1000||selfie.size>650000)return Response.json({success:false,error:"Take a fresh JPEG selfie between 1 KB and 650 KB."},{status:400});
  const photoBytes=new Uint8Array(await selfie.arrayBuffer());
  if(photoBytes[0]!==0xff||photoBytes[1]!==0xd8||photoBytes[2]!==0xff||photoBytes[photoBytes.length-2]!==0xff||photoBytes[photoBytes.length-1]!==0xd9)return Response.json({success:false,error:"Selfie file is not a valid JPEG image"},{status:400});
  const capturedAt=Number(get("selfie_captured_at"));
@@ -44,8 +44,14 @@ export async function action({request,context}:ActionFunctionArgs){
   return Response.json({success:false,error:"A fresh GPS fix from the past two minutes is required. Enable location and retry."},{status:400});
  const sites=await env.DB.prepare("SELECT id,name,latitude,longitude,radius_m FROM hrm_attendance_locations l WHERE is_active=1 AND (?=1 OR l.branch_id IS NULL OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=l.branch_id)) ORDER BY radius_m ASC,id LIMIT 300").bind(admin(session)?1:0,session.staffId).all<{id:number;name:string;latitude:number;longitude:number;radius_m:number}>();
  if(!sites.results.length)return Response.json({success:false,error:"No approved attendance location is configured for your branch. Ask HR to register a site."},{status:409});
- const matched=sites.results.find(site=>accuracy<=Math.min(150,site.radius_m)&&haversineMeters(lat,lon,Number(site.latitude),Number(site.longitude))+accuracy<=Number(site.radius_m));
- if(!matched)return Response.json({success:false,error:"You are outside your approved attendance location, or GPS accuracy is too low. Move closer and retry."},{status:403});
+ const siteChecks=(sites.results||[]).map(site=>({...site,distance:haversineMeters(lat,lon,Number(site.latitude),Number(site.longitude))}));
+ const verifiedSite=siteChecks.find(site=>accuracy<=Math.min(150,site.radius_m)&&site.distance+accuracy<=Number(site.radius_m));
+ const approximateSite=verifiedSite?null:siteChecks
+  .filter(site=>site.distance<=Number(site.radius_m)+Math.min(accuracy,250))
+  .sort((a,b)=>a.distance-b.distance)[0];
+ const matched=verifiedSite||approximateSite;
+ if(!matched)return Response.json({success:false,error:"GPS location is outside the approved attendance area. Move to the office or ask HR to correct the approved site pin and radius."},{status:403});
+ const locationVerification=verifiedSite?"verified":"approximate";
  const now=new Date();const localBangladesh=new Date(now.getTime()+6*60*60*1000).toISOString();const date=localBangladesh.slice(0,10);const stamp=localBangladesh.replace("Z","+06:00");const ip=request.headers.get("CF-Connecting-IP")||"unknown";const ua=(request.headers.get("User-Agent")||"").slice(0,512);
  const prior=await env.DB.prepare("SELECT check_in FROM employee_attendance WHERE staff_id=? AND date=? LIMIT 1").bind(session.staffId,date).first<{check_in:string|null}>();
  if(punch==="check_in"&&prior?.check_in)return Response.json({success:false,error:"আজ Check In আগেই রেকর্ড হয়েছে। আবার Check In করা যাবে না।"},{status:409});
@@ -67,7 +73,7 @@ export async function action({request,context}:ActionFunctionArgs){
  const locked=await env.DB.prepare("SELECT id FROM payroll WHERE staff_id=? AND month=? AND status IN ('approved','paid') LIMIT 1").bind(session.staffId,date.slice(0,7)).first();
  const manualConflict=await env.DB.prepare("SELECT id FROM employee_attendance WHERE staff_id=? AND date=? AND lower(status) IN ('absent','leave','on_leave') LIMIT 1").bind(session.staffId,date).first();
  const status=locked||manualConflict?"pending":"processed";
- const metadata=JSON.stringify({attendance_location_id:matched.id,attendance_location:matched.name,gps_fix_age_ms:ageMs,origin:"browser_geolocation",client_user_agent:ua,selfie_required:true});
+ const metadata=JSON.stringify({attendance_location_id:matched.id,attendance_location:matched.name,location_verification:locationVerification,gps_accuracy_m:accuracy,site_distance_m:Number(matched.distance.toFixed(1)),site_radius_m:Number(matched.radius_m),gps_fix_age_ms:ageMs,origin:"browser_geolocation",client_user_agent:ua,selfie_required:true});
  const digestBytes=new Uint8Array(await crypto.subtle.digest("SHA-256",photoBytes));
  const sha256=Array.from(digestBytes,b=>b.toString(16).padStart(2,"0")).join("");
  const suffix=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -87,6 +93,6 @@ export async function action({request,context}:ActionFunctionArgs){
   return Response.json({success:false,error:"আজকের Mobile GPS "+punch+" আগেই রেকর্ড হয়েছে। Device-এর Punch আলাদা History-তে থাকবে।"},{status:409});
  }
  const result=status==="processed"?await reconcileAttendanceDay(env.DB,session.staffId,date):{reconciled:false,needsReview:true};
- await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(session.staffId,punch,"hrm","employee_attendance",String(session.staffId)+":"+date,JSON.stringify({punch_type:punch,at:stamp,latitude:lat,longitude:lon,accuracy,attendance_location_id:matched.id,attendance_location:matched.name,gps_age_ms:ageMs,ip,user_agent:ua,source:"Mobile GPS",status,reconciled:result.reconciled,selfie_sha256:sha256,selfie_stored:true})).run();
- return Response.json({success:true,message:status==="pending"?"GPS Punch saved for HR review; finalized payroll and prior attendance were unchanged.":punch==="check_in"?"GPS Check-in saved.":punch==="check_out"?"GPS Check-out saved.":punch==="break_start"?"Lunch Out saved.":"Lunch In saved. Break time recorded.",at:stamp,location:matched.name,source:"Mobile GPS",reconciled:result.reconciled,selfie_saved:true,requires_review:status==="pending"},{status:status==="pending"?202:200,headers:{"Cache-Control":"no-store"}});
+ await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(session.staffId,punch,"hrm","employee_attendance",String(session.staffId)+":"+date,JSON.stringify({punch_type:punch,at:stamp,latitude:lat,longitude:lon,accuracy,attendance_location_id:matched.id,attendance_location:matched.name,location_verification:locationVerification,site_distance_m:Number(matched.distance.toFixed(1)),site_radius_m:Number(matched.radius_m),gps_age_ms:ageMs,ip,user_agent:ua,source:"Mobile GPS",status,reconciled:result.reconciled,selfie_sha256:sha256,selfie_stored:true})).run();
+ return Response.json({success:true,message:status==="pending"?"GPS Punch saved for HR review; finalized payroll and prior attendance were unchanged.":punch==="check_in"?"GPS Check-in saved.":punch==="check_out"?"GPS Check-out saved.":punch==="break_start"?"Lunch Out saved.":"Lunch In saved. Break time recorded.",at:stamp,location:matched.name,location_verification:locationVerification,gps_accuracy_m:accuracy,site_distance_m:Number(matched.distance.toFixed(1)),site_radius_m:Number(matched.radius_m),source:"Mobile GPS",reconciled:result.reconciled,selfie_saved:true,requires_review:status==="pending"},{status:status==="pending"?202:200,headers:{"Cache-Control":"no-store"}});
 }
