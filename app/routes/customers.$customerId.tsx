@@ -174,6 +174,20 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,from,from,to,to,id
  for(const row of legacyUsage) usageByDate.set(String(row.date),row);
  for(const row of agentUsage) usageByDate.set(String(row.date),row);
  const usage=[...usageByDate.values()].sort((a:any,b:any)=>String(b.date).localeCompare(String(a.date))).slice(0,500);
+ const liveTrafficSamples=await safeRows("liveTrafficSamples",db.prepare(`WITH recent AS (
+ SELECT id,router_id,session_id,sampled_at,download_bytes_total,upload_bytes_total
+ FROM network_pppoe_usage_samples WHERE customer_id=? ORDER BY sampled_at DESC,id DESC LIMIT 120
+ ), deltas AS (
+ SELECT sampled_at,download_bytes_total,upload_bytes_total,
+ LAG(sampled_at) OVER(PARTITION BY router_id,session_id ORDER BY sampled_at,id) AS prev_at,
+ LAG(download_bytes_total) OVER(PARTITION BY router_id,session_id ORDER BY sampled_at,id) AS prev_down,
+ LAG(upload_bytes_total) OVER(PARTITION BY router_id,session_id ORDER BY sampled_at,id) AS prev_up
+ FROM recent
+ )
+ SELECT sampled_at,
+ CASE WHEN (julianday(sampled_at)-julianday(prev_at))*86400 BETWEEN 1 AND 180 AND download_bytes_total>=prev_down THEN (download_bytes_total-prev_down)*8.0/((julianday(sampled_at)-julianday(prev_at))*86400) END AS download_bps,
+ CASE WHEN (julianday(sampled_at)-julianday(prev_at))*86400 BETWEEN 1 AND 180 AND upload_bytes_total>=prev_up THEN (upload_bytes_total-prev_up)*8.0/((julianday(sampled_at)-julianday(prev_at))*86400) END AS upload_bps
+ FROM deltas ORDER BY sampled_at DESC LIMIT 60`).bind(id).all());
  const sessionsByKey=new Map<string,any>();
  for(const row of legacySessions) sessionsByKey.set(String(row.session_start)+"|"+String(row.ip_address||""),row);
  for(const row of agentSessions) sessionsByKey.set(String(row.session_start)+"|"+String(row.ip_address||""),row);
@@ -194,7 +208,7 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,from,from,to,to,id
    .bind(id).first<any>().catch(() => null);
  const lastPppoeCommand = await db.prepare("SELECT status,last_error,completed_at FROM mikrotik_agent_commands WHERE customer_id=? ORDER BY id DESC LIMIT 1")
    .bind(id).first<any>().catch(() => null);
- return {customer,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
+ return {customer,invoices,payments,tickets,usage,liveTrafficSamples,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
 }
 const money=(v:any)=>"৳"+Number(v||0).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
@@ -208,7 +222,7 @@ function profileStatus(value:any,t:(source:string)=>string){if(typeof value!=="s
 function Table({headers,rows,empty}:any){const {t}=useUiLanguage();return <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:600,borderCollapse:"collapse"}}><thead><tr>{headers.map((x:string)=><th key={x} style={th}>{t(x)}</th>)}</tr></thead><tbody>{rows.length?rows.map((r:any)=><tr key={r.id}>{r.cells.map((v:any,i:number)=><td key={i} style={td}>{v==null?"—":headers[i]==="Status"||headers[i]==="Connection Status"?profileStatus(v,t):v}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",color:"#64748b"}}>{t(empty||"No records found.")}</td></tr>}</tbody></table></div>}
 export default function CustomerProfile(){
    const { t } = useUiLanguage();
-const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,canToggle,canInternet}=useLoaderData<typeof loader>();
+const {customer:c,invoices,payments,tickets,usage,liveTrafficSamples,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,canToggle,canInternet}=useLoaderData<typeof loader>();
  const revalidator=useRevalidator();
  const [params,setParams]=useSearchParams();
  const tabs=[["service","Service Information"],["network","Network & Product Information"],["devices","Connected Devices"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["remarks","Remarks History"],["messages","Message History"],["changelog","Customer Change Log"],["statuslog","Customer Enable/Disable Log"],["sales","Product & Service Sales Invoices"],["usage","Usage & Sessions"],["monitoring","Monitoring"]];
@@ -228,6 +242,32 @@ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,device
  const formatPeakMbps=(value:any)=>{if(value==null||value==="")return "—";const n=Number(value);return Number.isFinite(n)?n.toFixed(2):"—";};
  const formatOnlineHours=(value:any)=>{if(value==null||value==="")return "—";const n=Number(value);return Number.isFinite(n)?formatDuration(Math.round(Math.max(0,n)*60)*60):"—";};
  const usageRows=usage.map((u:any)=>({id:u.date,cells:[u.date,bytes(u.download_bytes),bytes(u.upload_bytes),bytes(u.total_bytes),formatPeakMbps(u.peak_download_mbps),formatOnlineHours(u.online_hours),u.ip_address]}));
+
+  // Totals are calculated only from recorded daily rows; missing samples remain unknown.
+  const usagePeriodTotals=(()=>{
+    const bdNow=new Date(Date.now()+6*3600000);
+    const today=bdNow.toISOString().slice(0,10);
+    const weekStart=new Date(bdNow.getTime()-6*86400000).toISOString().slice(0,10);
+    const month=today.slice(0,7);
+    const lastMonth=new Date(Date.UTC(bdNow.getUTCFullYear(),bdNow.getUTCMonth()-1,1)).toISOString().slice(0,7);
+    const periods=[{label:"Today",match:(d:string)=>d===today},{label:"Last 7 Days",match:(d:string)=>d>=weekStart&&d<=today},{label:"This Month",match:(d:string)=>d.startsWith(month)},{label:"Last Month",match:(d:string)=>d.startsWith(lastMonth)}];
+    return periods.map(period=>{
+      const rows=usage.filter((u:any)=>period.match(String(u.date||"")));
+      return {label:period.label,days:rows.length,download:rows.reduce((sum:number,u:any)=>sum+Math.max(0,Number(u.download_bytes)||0),0),upload:rows.reduce((sum:number,u:any)=>sum+Math.max(0,Number(u.upload_bytes)||0),0)};
+    });
+  })();
+  const usageSummary=<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:10,marginBottom:16}}>{usagePeriodTotals.map(p=><div key={p.label} style={{padding:12,border:"1px solid #dfe5eb",borderRadius:9,background:"#f8fafc"}}><strong style={{fontSize:12}}>{t(p.label)}</strong><div style={{fontSize:17,fontWeight:800,marginTop:8}}>{p.days?bytes(p.download+p.upload):"—"}</div><small style={{display:"block",color:"#64748b",marginTop:4}}>{p.days?`↓ ${bytes(p.download)} · ↑ ${bytes(p.upload)}`:t("No recorded usage")}</small><small style={{color:"#64748b"}}>{p.days} {t("recorded days")}</small></div>)}</div>;
+
+  const trafficPoints=[...liveTrafficSamples].reverse().filter((p:any)=>p.download_bps!=null&&p.upload_bps!=null&&Number.isFinite(Number(p.download_bps))&&Number.isFinite(Number(p.upload_bps)));
+  const trafficMax=Math.max(1,...trafficPoints.flatMap((p:any)=>[Number(p.download_bps),Number(p.upload_bps)]));
+  const trafficLine=(field:"download_bps"|"upload_bps")=>trafficPoints.map((p:any,i:number)=>`${(i/Math.max(1,trafficPoints.length-1)*760).toFixed(1)},${(160-Number(p[field])/trafficMax*150).toFixed(1)}`).join(" ");
+  const latestTraffic=trafficPoints.length?trafficPoints[trafficPoints.length-1]:null;
+  const trafficFresh=latestTraffic&&freshCustomerObservation(latestTraffic.sampled_at)&&c.connection_status==="online";
+  const trafficGraph=<div style={{padding:12,border:"1px solid #dfe5eb",borderRadius:9,marginBottom:16}}>
+   <div style={{display:"flex",gap:14,flexWrap:"wrap",fontSize:12}}><strong>{t("PPPoE Traffic Graph")}</strong><span>{t("Download")}: {trafficFresh?(Number(latestTraffic.download_bps)/1e6).toFixed(2)+" Mbps":"—"}</span><span>{t("Upload")}: {trafficFresh?(Number(latestTraffic.upload_bps)/1e6).toFixed(2)+" Mbps":"—"}</span></div>
+   {trafficPoints.length>1?<svg viewBox="0 0 760 175" role="img" aria-label="Recorded subscriber download and upload speeds" style={{width:"100%",maxHeight:220}}><polyline points={trafficLine("download_bps")} fill="none" stroke="#0284c7" strokeWidth="2.5"/><polyline points={trafficLine("upload_bps")} fill="none" stroke="#7c3aed" strokeWidth="2.5"/></svg>:<p className="cp-muted">{t("Waiting for consecutive PPPoE accounting samples.")}</p>}
+   <small className="cp-muted">{trafficPoints.length} {t("measured intervals")} · {latestTraffic?date(latestTraffic.sampled_at):t("No sample")} · {trafficFresh?t("Fresh"):t("Historical / stale")}</small>
+  </div>;
  const monitoringSessionStatus=(s:any)=>{
   const stored=String(s.status||"unknown").toLowerCase();
   if(stored==="active"||stored==="online"){
@@ -292,7 +332,7 @@ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,device
  {active==="invoices"&&section("Generated & Updated Bill / Invoices",<><div className="cp-invoice-filter"><label htmlFor="cp-invoice-status">{t("Invoice status")}</label><select id="cp-invoice-status" value={invoiceStatusFilter} onChange={e=>{const next=new URLSearchParams(params);if(e.target.value==="all")next.delete("invoice_status");else next.set("invoice_status",e.target.value);setParams(next);}}><option value="all">{t("All statuses")}</option>{Array.from(new Set(invoices.map((i:any)=>String(i.status||"unknown").toLowerCase()))).sort().map(status=><option key={status} value={status}>{profileStatus(status,t)}</option>)}</select><form method="get" className="cp-invoice-search"><input type="hidden" name="tab" value="invoices"/><input type="hidden" name="from" value={from||""}/><input type="hidden" name="to" value={to||""}/>{invoiceStatusFilter!=="all"&&<input type="hidden" name="invoice_status" value={invoiceStatusFilter}/>}<input name="invoice_q" type="search" aria-label={t("Search invoice number")} placeholder={t("Search invoice number")} defaultValue={params.get("invoice_q")||""}/><button type="submit">{t("Search")}</button>{invoiceSearch&&<Link to={`/customers/${c.id}?tab=invoices${invoiceStatusFilter!=="all"?`&invoice_status=${encodeURIComponent(invoiceStatusFilter)}`:""}`}>{t("Clear")}</Link>}</form><span>{filteredInvoices.length} / {invoices.length} {t("loaded invoices")}</span></div><Table headers={["Invoice","Amount","Status","Issue Date","Due Date","Paid Date"]} rows={invoiceRows}/></>)}
  {active==="payments"&&section("Received Bill History",<Table headers={["Payment Date","Entry Time","Amount","Method","Transaction ID","Invoice ID","Entry By","Received By","Approved By","Status"]} rows={paymentRows}/>)}
  {active==="tickets"&&section("Complain History",<Table headers={["Ticket","Subject","Priority","Status","Created","Updated"]} rows={ticketRows}/>)}
- {active==="usage"&&<>{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
+ {active==="usage"&&<>{trafficGraph}{usageSummary}{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows}/>)}{section("Session History",<Table headers={["Start","End","Duration","Download","Upload","IP","Status"]} rows={sessionRows}/>)}</>}
  {active==="monitoring"&&<>  <div className="cp-premium-head"><div><h2>{t("Network Monitoring")}</h2><p>{t("Verified current PPPoE state and historical sessions, usage, devices and location")}</p></div><button type="button" onClick={()=>revalidator.revalidate()} disabled={revalidator.state!=="idle"} style={{padding:"9px 12px",border:"1px solid #d4ddf5",borderRadius:8,background:"#fff",color:"#193c70",fontWeight:700,cursor:"pointer"}}>{revalidator.state==="idle"?t("Refresh Monitoring"):t("Refreshing…")}</button></div>
   {section("Monitoring Data Sources",info([
     ["Mapped Router",monitoringSources.routerName||t("Not mapped / unavailable")],
@@ -305,7 +345,7 @@ const {customer:c,invoices,payments,tickets,usage,sessions,audit,messages,device
     ["OLT Optical", t("Separate verified read-only LAN SNMP collector required")],
    ]))}
   <p className="cp-muted">{t("Router Agent Online means the router authenticated with ERP; it does not confirm this customer’s active session or usage. If accounting is disabled or optional D1 tables are missing, no new usage is claimed. Never rotate a working token to refresh this view.")}</p>
-  {section("Monitoring Summary",info([["PPPoE Username",c.username],["Current PPPoE Status",c.connection_status==="online"?t("Online (recent Router Agent observation)"):c.connection_status==="offline"?t("Offline (recent Router Agent observation)"):t("Unknown — no fresh verified session observation")],["Last Verified Check",date(c.connection_checked_at)],["Package",c.package_name],["Speed (Mbps)",c.speed_mbps],["Latest Recorded Session",sessions.length?date(sessions[0].session_start):t("No session data")],["Latest Usage Date",usage.length?usage[0].date:t("No usage data")],["Device Records (may be historical)",devices.length],["Latitude",c.latitude],["Longitude",c.longitude]]))}
+  {section("Live Client Traffic",trafficGraph)}{section("Recorded Traffic Usage",usageSummary)}{section("Monitoring Summary",info([["PPPoE Username",c.username],["Current PPPoE Status",c.connection_status==="online"?t("Online (recent Router Agent observation)"):c.connection_status==="offline"?t("Offline (recent Router Agent observation)"):t("Unknown — no fresh verified session observation")],["Last Verified Check",date(c.connection_checked_at)],["Package",c.package_name],["Speed (Mbps)",c.speed_mbps],["Latest Recorded Session",sessions.length?date(sessions[0].session_start):t("No session data")],["Latest Usage Date",usage.length?usage[0].date:t("No usage data")],["Device Records (may be historical)",devices.length],["Latitude",c.latitude],["Longitude",c.longitude]]))}
   {(c.connection_status==="online"||c.connection_status==="offline")&&<div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",padding:"10px 12px",marginBottom:14,border:"1px solid #dce6ef",borderRadius:8,background:"#f8fbff"}}><strong style={{fontSize:12}}>{t("Verified")} {profileStatus(c.connection_status,t)} {t("Duration")}</strong><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/><small style={{color:"#64748b"}}>{(c.connection_status==="online"?c.online_since:c.offline_since)?t("Router Agent observation — duration begins at first verified transition"):t("Awaiting the first verified transition timestamp")}</small></div>}
   <p className="cp-muted">{t("Internet ON/Synced is the requested service configuration, not proof of a live PPPoE connection. Current online/offline status needs a Router Agent observation from the last 5 minutes. Older usage, session and device records are historical; no live speed or session uptime is inferred from them.")}</p>
   {section("Data Usage — Last 30 Records",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows} empty="No usage telemetry recorded for this customer."/>)}
