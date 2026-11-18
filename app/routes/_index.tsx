@@ -532,6 +532,16 @@ export default function DashboardPage() {
         .jbd-dashboard .jbd-kpi-note{font-size:12px}
       }
       .jbd-dashboard[data-theme="dark"] .jbd-role-heading{color:#cbd5e1}
+      .jbd-monthly-client-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:8px 0 16px}
+      .jbd-monthly-client-stat{display:flex;flex-direction:column;gap:6px;min-height:114px;padding:14px;border:2px solid #bdd8f2;border-radius:12px;background:#eff7ff;color:#17365d;text-decoration:none;transition:background .15s ease,transform .15s ease}
+      .jbd-monthly-client-stat strong{font-size:14px;font-weight:900}.jbd-monthly-client-stat b{font-size:26px;font-weight:950}.jbd-monthly-client-stat small{font-size:12px;font-weight:650}
+      .jbd-monthly-client-stat:hover,.jbd-monthly-client-stat:focus-visible{background:#dbeeff;transform:translateY(-1px);outline:2px solid var(--dashboard-accent,#1689d5)}
+      .jbd-monthly-history-note{font-size:12px;font-weight:650;color:#7c4a0b;margin:12px 0 0;line-height:1.5}
+      .jbd-dashboard[data-theme="dark"] .jbd-monthly-client-stat{background:#203550;color:#e2e8f0;border-color:#41648d}
+      .jbd-dashboard[data-theme="dark"] .jbd-monthly-client-stat:hover{background:#294665}
+      .jbd-dashboard[data-theme="dark"] .jbd-monthly-history-note{color:#f5d38b}
+      @media(max-width:560px){.jbd-monthly-client-summary{grid-template-columns:1fr;gap:8px}.jbd-monthly-client-stat{min-height:90px;padding:12px}.jbd-monthly-client-stat strong{font-size:15px}.jbd-monthly-client-stat b{font-size:25px}}
+
       /* Mobile readability: larger, heavier metric rows and tap targets. */
       .jbd-metrics-table table{font-size:15px!important;line-height:1.5}
       .jbd-metrics-table th{font-size:14px;font-weight:850!important;letter-spacing:.1px}
@@ -643,9 +653,22 @@ export default function DashboardPage() {
         </div>
         {!Number(network.total||0)&&<div className="jbd-empty">{hasTelemetryRouters?"HTTPS Router is registered, but no matching Network Inventory record exists. Link the existing router in Network settings to avoid duplicate records.":tr("No network inventory records yet. Add OLTs and network devices from Network configuration.")}</div>}
       </section>}
-      {showCustomers&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>👥 {tr("Monthly New Client")}</h2><span className="jbd-pill">{tr("Total")}: {monthly.reduce((n:number,m:any)=>n+Number(m.total||0),0)}</span></div>
+      {showCustomers&&<section className="jbd-panel" aria-label={tr("Monthly client summary")}>
+        <div className="jbd-panel-head"><h2>👥 {tr("Monthly New Client")}</h2><span className="jbd-pill">{tr("Total")}: {monthly.reduce((n:number,m:any)=>n+Number(m.total||0),0)}</span></div>
+        <div className="jbd-monthly-client-summary">
+          <Link to="/customers" className="jbd-monthly-client-stat" aria-label={tr("View client list for new customers this month")}>
+            <strong>{tr("New clients this month")} ↗</strong><b>{Number(monthly.find((m:any)=>String(m.month)===new Date(Date.now()+6*60*60*1000).toISOString().slice(0,7))?.total||0)}</b><small>{tr("Registered this month")} · {tr("View all")}</small>
+          </Link>
+          <Link to="/customers?status=inactive" className="jbd-monthly-client-stat" aria-label={tr("View current inactive clients")}>
+            <strong>{tr("Inactive clients currently")} ↗</strong><b>{customerStatusCount("inactive")}</b><small>{tr("Current status only; not monthly transition count")}</small>
+          </Link>
+          <Link to="/customers?status=left" className="jbd-monthly-client-stat" aria-label={tr("View current left clients")}>
+            <strong>{tr("Left clients currently")} ↗</strong><b>{customerStatusCount("left")}</b><small>{tr("Current status only; not monthly transition count")}</small>
+          </Link>
+        </div>
         <div className="jbd-bars">{monthly.slice(-6).map((m:any)=><div className="jbd-bar-col" key={m.month}><span className="jbd-bar-value">{m.total}</span><div className="jbd-bar" style={{height:(Number(m.total)/Math.max(1,...monthly.map((x:any)=>Number(x.total)))*82)+"%"}}/><span className="jbd-bar-label">{fmtMonth(m.month)}</span></div>)}</div>
         {!monthly.length&&<div className="jbd-empty">{tr("No monthly customer data.")}</div>}
+        <p className="jbd-monthly-history-note">{tr("Monthly inactive/left status transitions require dated verified status history. The cards above show current status counts.")}</p>
       </section>}
     </div>
     {visibleFinanceCards.length>0&&<section className="jbd-panel">

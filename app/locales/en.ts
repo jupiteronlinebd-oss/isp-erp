@@ -3623,4 +3623,14 @@ export const en = {
   "Router command completed, but this ON/OFF request is still pending": "Router command completed, but this ON/OFF request is still pending",
   "No Router command found. Use Retry Sync.": "No Router command found. Use Retry Sync.",
 
+  "Monthly client summary": "Monthly client summary",
+  "View client list for new customers this month": "View client list for new customers this month",
+  "New clients this month": "New clients this month",
+  "Registered this month": "Registered this month",
+  "Inactive clients currently": "Inactive clients currently",
+  "Left clients currently": "Left clients currently",
+  "View current inactive clients": "View current inactive clients",
+  "View current left clients": "View current left clients",
+  "Current status only; not monthly transition count": "Current status only; not monthly transition count",
+  "Monthly inactive/left status transitions require dated verified status history. The cards above show current status counts.": "Monthly inactive/left status transitions require dated verified status history. The cards above show current status counts.",
 } as const;
