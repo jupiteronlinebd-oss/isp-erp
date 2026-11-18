@@ -95,6 +95,29 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     if([10,11,12,13].includes(index))return readSupport?value:[];
     return value;
   });
+  // Read-only executive chart data. Queries fail closed on older D1 schemas.
+  const [billingHistory, zoneSummary, recentCollections] = await Promise.all([
+    readBilling?db.prepare(`SELECT month, SUM(billed) AS billed, SUM(collected) AS collected FROM (
+      SELECT substr(i.created_at,1,7) AS month, COALESCE(SUM(i.amount),0) AS billed, 0 AS collected
+      FROM invoices i WHERE i.archived_at IS NULL AND i.created_at >= date('now','-5 months','start of month')
+      GROUP BY substr(i.created_at,1,7)
+      UNION ALL
+      SELECT substr(p.payment_date,1,7) AS month, 0 AS billed, COALESCE(SUM(p.amount),0) AS collected
+      FROM payments p WHERE lower(p.payment_status)='completed' AND p.payment_date >= date('now','-5 months','start of month')
+      GROUP BY substr(p.payment_date,1,7)
+    ) GROUP BY month ORDER BY month`).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
+    readCustomers?db.prepare(`SELECT COALESCE(z.name,'Unassigned') AS name,
+      COUNT(*) AS total, SUM(CASE WHEN lower(c.status)='active' THEN 1 ELSE 0 END) AS active
+      FROM customers c LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box'
+      LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone'
+      LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'
+      WHERE c.archived_at IS NULL GROUP BY z.name ORDER BY total DESC LIMIT 6`).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
+    readBilling?db.prepare(`SELECT p.id,p.amount,p.payment_date,c.name AS customer_name
+      FROM payments p LEFT JOIN invoices i ON i.id=p.invoice_id
+      LEFT JOIN customers c ON c.id=i.customer_id
+      WHERE lower(p.payment_status)='completed'
+      ORDER BY p.payment_date DESC LIMIT 5`).all().then(r=>r.results).catch(()=>[]):Promise.resolve([])
+  ]);
   // Expiry in the coming three Dhaka calendar days, read-only and role-scoped.
   const todayDhaka=dhakaCalendarDate(new Date());
   const lastDay=addUtcCalendarDays(todayDhaka,3);
@@ -109,6 +132,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const expiringClients=Number(expiryResult?.total||0);
   return {
     expiringClients,
+    billingHistory,
+    zoneSummary,
+    recentCollections,
     stats:scopedStats,
     tickets:readSupport?tickets:[],
     unpaid:readBilling?unpaid:[],
@@ -210,7 +236,7 @@ export default function DashboardPage() {
   }, []);
   useEffect(() => { const sync=()=>{const saved=window.localStorage.getItem("jupiter-ui-language"); if(saved==="bn"||saved==="en") setLang(saved);}; sync(); window.addEventListener("jupiter-language-change",sync); return ()=>window.removeEventListener("jupiter-language-change",sync); }, []);
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
-  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions,presence,expiringClients}=useLoaderData<typeof loader>();
+  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions,presence,expiringClients,billingHistory,zoneSummary,recentCollections}=useLoaderData<typeof loader>();
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
   const dashboardExpiredThrough=new Date(Date.now()-24*60*60*1000).toISOString().slice(0,10);
   const cards=[
