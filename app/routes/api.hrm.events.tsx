@@ -1,5 +1,6 @@
-import type {LoaderFunctionArgs} from "react-router";
-import {getStaffSession,hasPermission,type AuthEnv,type StaffSession} from "../lib/auth.server";
+import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
+import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "../lib/auth.server";
+import {reconcileAttendanceDay} from "../lib/hrm-attendance-reconcile.server";
 const json=(d:unknown,status=200)=>Response.json(d,{status,headers:{"Cache-Control":"no-store"}});
 const admin=(s:StaffSession)=>s.role==="admin"||s.role==="super_admin";
 const monthValid=(s:string)=>/^20\d{2}-(0[1-9]|1[0-2])$/.test(s);
@@ -46,7 +47,62 @@ export async function loader({request,context}:LoaderFunctionArgs){
   await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'hrm.attendance.events.export','hrm','attendance_month',?,?)").bind(s.staffId,month,JSON.stringify({scope:team?"team":"self",count:records.length,source:sourceFilter})).run();
   return new Response(csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-Attendance-Origin-'+month+'.csv"',"Cache-Control":"private, no-store"}});
  }
- return json({success:true,month,scope:team?"team":"self",canManage:manage,canExport:admin(s)||hasPermission(s,"hrm.attendance.export"),records,
+ return json({success:true,month,scope:team?"team":"self",canManage:manage,canReview:admin(s),canExport:admin(s)||hasPermission(s,"hrm.attendance.export"),records,
   summary:{totalEvents:records.length,mobileEvents:totals.mobile,deviceEvents:totals.device,processedEvents:totals.accepted,pendingReview:totals.pending,uniqueStaffDays:totals.uniqueDays.size,uniqueStaff:totals.uniqueEmployees.size},
   note:"Both sources retain individual punch events; the daily attendance record counts staff/day once. Device events require an enrolled trusted connector. Reports show only authentic received records."});
+}
+
+export async function action({request,context}:ActionFunctionArgs){
+ if(request.method!=="POST"||!isSameOrigin(request))return json({success:false,error:"Invalid request"},403);
+ const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
+ if(!s)return json({success:false,error:"Authentication required"},401);
+ if(!admin(s))return json({success:false,error:"Only an administrator may review mobile attendance punches."},403);
+ let payload:unknown;try{payload=await request.json();}catch{return json({success:false,error:"Invalid review request"},400);}
+ if(!payload||typeof payload!=="object")return json({success:false,error:"Invalid review request"},400);
+ const input=payload as Record<string,unknown>,eventId=Number(input.event_id),decision=input.decision,note=String(input.note||"").trim();
+ if(!Number.isSafeInteger(eventId)||eventId<=0||!["approve","reject"].includes(String(decision)))return json({success:false,error:"Choose a valid pending punch and review action."},400);
+ if(!note||note.length>500)return json({success:false,error:"Enter a review note of 1–500 characters."},400);
+ const event=await env.DB.prepare("SELECT id,staff_id,occurred_at,punch_type,source,processing_status,latitude,longitude,location_accuracy,raw_payload_json FROM hrm_attendance_events WHERE id=? LIMIT 1").bind(eventId).first<{id:number;staff_id:number;occurred_at:string;punch_type:string;source:string;processing_status:string;latitude:number|null;longitude:number|null;location_accuracy:number|null;raw_payload_json:string|null}>();
+ if(!event)return json({success:false,error:"Attendance punch not found."},404);
+ if(event.source!=="Mobile GPS")return json({success:false,error:"This review action is only for Mobile GPS punches."},400);
+ if(event.processing_status!=="pending")return json({success:false,error:"This punch has already been reviewed or is no longer pending."},409);
+ const day=String(event.occurred_at).slice(0,10),nextStatus=decision==="approve"?"processed":"rejected";
+ let reconciliation:{reconciled?:boolean;needsReview?:boolean;reason?:string;locked?:boolean}={reconciled:false};
+ if(decision==="approve"){
+  const locked=await env.DB.prepare("SELECT id FROM payroll WHERE staff_id=? AND month=? AND status IN ('approved','paid') LIMIT 1").bind(event.staff_id,day.slice(0,7)).first();
+  if(locked)return json({success:false,error:"Approved or paid payroll is locked. Reject this uncertain punch or ask Payroll to follow its locked-period procedure."},409);
+  const conflict=await env.DB.prepare("SELECT id FROM employee_attendance WHERE staff_id=? AND date=? AND lower(status) IN ('absent','leave','on_leave') LIMIT 1").bind(event.staff_id,day).first();
+  if(conflict)return json({success:false,error:"An existing leave/absence record blocks approval. Resolve it through the HR attendance workflow first."},409);
+  const dayData=await env.DB.prepare("SELECT check_in,check_out FROM employee_attendance WHERE staff_id=? AND date=? LIMIT 1").bind(event.staff_id,day).first<{check_in:string|null;check_out:string|null}>();
+  const events=await env.DB.prepare("SELECT id,occurred_at,punch_type FROM hrm_attendance_events WHERE staff_id=? AND substr(occurred_at,1,10)=? AND (processing_status='processed' OR id=?) ORDER BY occurred_at,id").bind(event.staff_id,day,event.id).all<{id:number;occurred_at:string;punch_type:string}>();
+  const sequence=[...(events.results||[])];
+  if(dayData?.check_in&&!sequence.some(row=>row.punch_type==="check_in"))sequence.push({id:-1,occurred_at:dayData.check_in,punch_type:"check_in"});
+  if(dayData?.check_out&&!sequence.some(row=>row.punch_type==="check_out"))sequence.push({id:-2,occurred_at:dayData.check_out,punch_type:"check_out"});
+  sequence.sort((a,b)=>String(a.occurred_at).localeCompare(String(b.occurred_at))||a.id-b.id);
+  let hasIn=false,breakOpen=false,hasOut=false,invalid="";
+  for(const row of sequence){
+   if(row.punch_type==="check_in"){if(hasIn||hasOut){invalid="A check-in already exists for this day." ;break;}hasIn=true;}
+   else if(row.punch_type==="break_start"){if(!hasIn||breakOpen||hasOut){invalid="Lunch Out must follow one check-in and must not repeat.";break;}breakOpen=true;}
+   else if(row.punch_type==="break_end"){if(!breakOpen||hasOut){invalid="Lunch In needs one earlier open Lunch Out.";break;}breakOpen=false;}
+   else if(row.punch_type==="check_out"){if(!hasIn||breakOpen||hasOut){invalid="Check-out must follow check-in and any Lunch In.";break;}hasOut=true;}
+  }
+  if(invalid)return json({success:false,error:invalid+" Resolve the event sequence before approving."},409);
+  if(!hasIn)return json({success:false,error:"A verified or previously approved Check In is required before approving this punch."},409);
+ }
+ let previous:any={};try{const parsed=event.raw_payload_json?JSON.parse(event.raw_payload_json):{};if(parsed&&typeof parsed==="object"&&!Array.isArray(parsed))previous=parsed;else previous={original_metadata:parsed};}catch{previous={unparsed_original_metadata:event.raw_payload_json};}
+ const reviewedAt=new Date().toISOString();
+ const review={decision:String(decision),note,reviewed_by_staff_id:s.staffId,reviewed_at:reviewedAt};
+ const nextPayload=JSON.stringify({...previous,attendance_review:review});
+ const actionName=decision==="approve"?"hrm.attendance.event.approve":"hrm.attendance.event.reject";
+ const after=JSON.stringify({event_id:event.id,staff_id:event.staff_id,punch_type:event.punch_type,occurred_at:event.occurred_at,source:event.source,previous_status:event.processing_status,processing_status:nextStatus,location_accuracy_m:event.location_accuracy,note,reviewed_at:reviewedAt});
+ const committed=await env.DB.batch([
+  env.DB.prepare("UPDATE hrm_attendance_events SET processing_status=?,raw_payload_json=? WHERE id=? AND processing_status='pending'").bind(nextStatus,nextPayload,event.id),
+  env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,'hrm','attendance_event',?,? WHERE EXISTS(SELECT 1 FROM hrm_attendance_events WHERE id=? AND processing_status=? AND raw_payload_json=?)").bind(s.staffId,actionName,String(event.id),after,event.id,nextStatus,nextPayload)
+ ]);
+ if(Number(committed[0]?.meta?.changes||0)!==1)return json({success:false,error:"The punch changed while this page was open. Refresh and review its latest status."},409);
+ if(decision==="approve"){
+  try{reconciliation=await reconcileAttendanceDay(env.DB,event.staff_id,day);}
+  catch{reconciliation={reconciled:false,needsReview:true,reason:"Daily attendance could not be refreshed after approval."};}
+ }
+ return json({success:true,event_id:event.id,processing_status:nextStatus,reconciled:Boolean(reconciliation.reconciled),requires_follow_up:Boolean(reconciliation.needsReview),message:decision==="approve"?"Punch approved. Daily attendance was recalculated from verified events.":"Punch rejected; it will not affect payroll attendance."});
 }
