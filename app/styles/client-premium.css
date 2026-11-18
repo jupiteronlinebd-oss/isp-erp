@@ -217,3 +217,15 @@
  .customer-profile .cp-content form[method="get"]:not(.cp-invoice-search)>button,
  .customer-profile .cp-content form[method="get"]:not(.cp-invoice-search)>a{width:100%;box-sizing:border-box}
 }
+
+/* Non-destructive customer profile polish: no form, API or handler changes. */
+.customer-profile .cp-actions{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px!important}
+.customer-profile .cp-actions a,.customer-profile .cp-actions button{
+  box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;
+  min-height:44px;padding:10px 12px!important;border-radius:11px!important;
+  box-shadow:0 2px 8px rgba(15,23,42,.05);transition:box-shadow .15s ease,transform .15s ease;
+}
+.customer-profile .cp-actions a:hover,.customer-profile .cp-actions button:hover{box-shadow:0 5px 16px rgba(15,23,42,.12);transform:translateY(-1px)}
+.customer-profile .cp-actions a:focus-visible,.customer-profile .cp-actions button:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}
+.customer-profile .cp-content,.customer-profile .cp-summary{border-radius:12px!important}
+@media(max-width:600px){.customer-profile .cp-actions{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important}}
