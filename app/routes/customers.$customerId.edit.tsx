@@ -395,10 +395,10 @@ function Input({label,name,value,type="text",required=false,placeholder="",multi
     : <input style={control} name={name} type={type} step={step} defaultValue={value??""} required={required} placeholder={placeholder}/>}
   </label>;
 }
-function Section({title,children,columns=3}:any) {
-  return <section style={{gridColumn:"1/-1",border:"1px solid #e2e8f0",borderRadius:10,overflow:"hidden",marginBottom:4}}>
-    <h2 style={{margin:0,padding:"11px 14px",background:"#21465e",color:"#fff",fontSize:14}}>{title}</h2>
-    <div className="edit-grid" style={{padding:14,display:"grid",gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`,gap:12}}>{children}</div>
+function Section({title,children,columns=3,id}:any) {
+  return <section id={id} style={{gridColumn:"1/-1",background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,boxShadow:"0 8px 24px rgba(15,23,42,.06)",overflow:"hidden",marginBottom:4}}>
+    <h2 style={{margin:0,padding:"14px 18px",background:"#f8fafc",color:"#1e293b",fontSize:15,borderBottom:"1px solid #e2e8f0"}}>{title}</h2>
+    <div className="edit-grid" style={{padding:18,display:"grid",gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`,gap:16}}>{children}</div>
   </section>;
 }
 function SelectField({label,name,value,children}:any) {
@@ -413,31 +413,57 @@ export default function EditCustomerPage() {
   const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
   const [monthlyBill,setMonthlyBill]=useState(String(c.monthly_bill??0));
   const [kycBusy,setKycBusy]=useState(false);
-  const filteredSubZones=(subZones as any[]).filter((x:any)=>String(x.parent_id)===zoneId);
-  const filteredBoxes=(boxes as any[]).filter((x:any)=>String(x.sub_zone_id)===subZoneId);
-  return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 30px",color:"#243448"}}>
-    <style>{".edit-grid>*{min-width:0}@media(max-width:700px){.edit-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}@media(max-width:430px){.edit-grid{grid-template-columns:1fr!important}}"}</style>
-    <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>{t("Back to Profile")}</Link>
-    <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/> {canInternet?<><CustomerConnectionControl customerId={Number(c.id)} observedStatus={c.connection_status}/><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/></>:null}
-    <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>{t("Edit Customer form only changes personal, contact, network and service information. Balance, payment history and invoice amounts cannot be changed here.")}</p>
-    <Form method="post" encType="multipart/form-data" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:14,display:"grid",gap:12}}>
+  const [activeTab,setActiveTab]=useState("personal");
+  const [zoneSearch,setZoneSearch]=useState("");
+  const [subZoneSearch,setSubZoneSearch]=useState("");
+  const [boxSearch,setBoxSearch]=useState("");
+  const [routerSearch,setRouterSearch]=useState("");
+  const [packageSearch,setPackageSearch]=useState("");
+  const filteredZones=(zones as any[]).filter((x:any)=>(String(x.id)===zoneId||String(x.name).toLowerCase().includes(zoneSearch.toLowerCase())));
+  const filteredSubZones=(subZones as any[]).filter((x:any)=>String(x.parent_id)===zoneId&&(String(x.id)===subZoneId||String(x.name).toLowerCase().includes(subZoneSearch.toLowerCase())));
+  const filteredBoxes=(boxes as any[]).filter((x:any)=>String(x.sub_zone_id)===subZoneId&&(String(x.id)===String(c.box_id??"")||String(x.name).toLowerCase().includes(boxSearch.toLowerCase())));
+  const filteredRouters=(routerOptions as any[]).filter((x:any)=>(String(x.id)===String(c.mikrotik_router_id??"")||String(x.name).toLowerCase().includes(routerSearch.toLowerCase())));
+  const filteredPackages=(packages as any[]).filter((x:any)=>(String(x.id)===String(c.package_id??"")||String(x.name).toLowerCase().includes(packageSearch.toLowerCase())));
+  const validateBeforeSubmit=(event:React.FormEvent<HTMLFormElement>)=>{
+    const form=event.currentTarget;
+    const invalid=form.querySelector<HTMLElement>(":invalid");
+    if(!invalid)return;
+    event.preventDefault();
+    const panel=invalid.closest<HTMLElement>("[data-edit-tab-panel]");
+    if(panel&&panel.dataset.editTabPanel){
+      setActiveTab(panel.dataset.editTabPanel);
+      window.setTimeout(()=>{invalid.focus();(invalid as HTMLInputElement).reportValidity?.();},0);
+    } else {
+      (invalid as HTMLInputElement).reportValidity?.();
+    }
+  };
+  const formOpen=<Form method="post" encType="multipart/form-data" noValidate onSubmit={validateBeforeSubmit} style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:16,padding:14,display:"grid",gap:12,paddingBottom:100}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
-      <Section title={t("Personal Information")}>
+      <div role="tablist" aria-label={t("Customer edit sections")} className="customer-edit-tabs" style={{position:"sticky",top:0,zIndex:15,display:"flex",gap:8,overflowX:"auto",padding:"10px 0",background:"#f8fafc",borderBottom:"1px solid #e2e8f0"}}>
+        {[["personal","Personal Info"],["kyc","e-KYC & Documents"],["contact","Contact & Location"],["network","Network & Product"],["service","Service & Billing"]].map(([id,label])=><button key={id} id={`edit-tab-${id}`} type="button" role="tab" aria-selected={activeTab===id} aria-controls={`edit-panel-${id}`} onClick={()=>setActiveTab(id)} style={{whiteSpace:"nowrap",padding:"10px 14px",borderRadius:999,border:activeTab===id?"1px solid #21465e":"1px solid #cbd5e1",background:activeTab===id?"#21465e":"#fff",color:activeTab===id?"#fff":"#334155",fontWeight:700,cursor:"pointer"}}>{t(label)}</button>)}
+      </div>
+      <div id="edit-panel-personal" role="tabpanel" aria-labelledby="edit-tab-personal" data-edit-tab-panel="personal" style={{display:activeTab==="personal"?"block":"none"}}>
+<Section title={t("Personal Information")}>
+
         <Input label={t("Customer Name")} name="name" value={c.name} required/>
         <Input label={t("Occupation")} name="occupation" value={c.occupation}/>
         <Input label={t("Remarks / Special Note")} name="special_note" value={c.special_note} multiline/>
-        <Input label={t("National ID Number (enter only to replace; encrypted at rest)") } name="nid_number" placeholder={t("Leave blank to keep existing NID")}/>
+        <div style={field}><Input label={t(c.customer_photo_key ? "Replace Customer Photo (JPG/PNG/WebP, max 5 MB)" : "Customer Photo (JPG/PNG/WebP, max 5 MB)")} name="customer_photo" type="file"/>{c.customer_photo_key&&<a href={`/api/customer-documents/${c.id}/photo`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>{t("View current customer photo")}</a>}</div>
+      
+      </Section>
+      </div>
+      <div id="edit-panel-kyc" role="tabpanel" aria-labelledby="edit-tab-kyc" data-edit-tab-panel="kyc" style={{display:activeTab==="kyc"?"block":"none"}}>
+<Section id="customer-kyc" title={t("Existing Customer e-KYC / OCR · পুরোনো ক্লায়েন্টের e-KYC")}>
+
+                <Input label={t("National ID Number (enter only to replace; encrypted at rest)") } name="nid_number" placeholder={t("Leave blank to keep existing NID")}/>
         <Input label={t("Registration Form No.")} name="registration_form_no" value={c.registration_form_no}/>
         <SelectField label={t("Gender")} name="gender" value={c.gender}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">{t("Other")}</option></SelectField>
         <Input label={t("Date of Birth")} name="date_of_birth" value={c.date_of_birth} type="date"/>
         <Input label={t("Father's Name")} name="father_name" value={c.father_name}/>
         <Input label={t("Mother's Name")} name="mother_name" value={c.mother_name}/>
-        <div style={field}><Input label={t(c.customer_photo_key ? "Replace Customer Photo (JPG/PNG/WebP, max 5 MB)" : "Customer Photo (JPG/PNG/WebP, max 5 MB)")} name="customer_photo" type="file"/>{c.customer_photo_key&&<a href={`/api/customer-documents/${c.id}/photo`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>{t("View current customer photo")}</a>}</div>
         <div style={field}><Input label={t(c.nid_photo_key ? "Replace NID Photo (JPG/PNG/WebP, max 5 MB)" : "NID Photo (JPG/PNG/WebP, max 5 MB)")} name="nid_photo" type="file"/>{c.nid_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/nid`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>{t("View current NID document")}</a>:<small>{t("Saved NID document · NID view permission required")}</small>)}</div>
         <div style={field}><Input label={t(c.registration_form_photo_key ? "Replace Registration Form Picture (JPG/PNG/WebP, max 5 MB)" : "Registration Form Picture (JPG/PNG/WebP, max 5 MB)")} name="registration_form_photo" type="file"/>{c.registration_form_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/registration`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>{t("View current registration form")}</a>:<small>{t("Saved registration form · NID view permission required")}</small>)}</div>
-      </Section>
-      <Section id="customer-kyc" title={t("Existing Customer e-KYC / OCR · পুরোনো ক্লায়েন্টের e-KYC")}>
-        <CustomerKycOcr onBusyChange={setKycBusy} allowUpdatingExisting/>
+<CustomerKycOcr onBusyChange={setKycBusy} allowUpdatingExisting/>
         {canViewKyc?<div style={{display:"grid",gap:8,border:"1px solid #dbe3eb",borderRadius:9,padding:12}}>
           <strong>{t("Saved KYC Scan History · আগের স্ক্যান")}</strong>
           {kycDocuments.length===0?<small>{t("No saved KYC scans. New scans are appended; earlier scans are retained.")}</small>:kycDocuments.map(doc=><div key={`${doc.source}-${doc.id}`} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",borderTop:"1px solid #e2e8f0",paddingTop:8}}>
@@ -452,8 +478,12 @@ export default function EditCustomerPage() {
             <a href={"/api/customer-onboarding-consents/"+record.id+"/signature"} target="_blank" rel="noopener noreferrer" style={{color:"#941b81",fontSize:12}}>{t("View protected signature")}</a>
           </div>)}
         </div>:null}
+      
       </Section>
-      <Section title={t("Contact Information")}>
+      </div>
+      <div id="edit-panel-contact" role="tabpanel" aria-labelledby="edit-tab-contact" data-edit-tab-panel="contact" style={{display:activeTab==="contact"?"block":"none"}}>
+<Section title={t("Contact Information")}>
+
         <CustomerMapPicker initialLatitude={c.latitude} initialLongitude={c.longitude}/>
         <Input label={t("Map Latitude")} name="latitude" value={c.latitude} type="number" step="any" placeholder={t("e.g. 23.8103")}/>
         <Input label={t("Map Longitude")} name="longitude" value={c.longitude} type="number" step="any" placeholder={t("e.g. 90.4125")}/>
@@ -471,20 +501,24 @@ export default function EditCustomerPage() {
         <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="same_as_present" value="1"/> {t("Same as Present Address (copy it when saved)")}</label>
         <Input label={t("Permanent Address")} name="permanent_address" value={c.permanent_address} multiline/>
         <Input label={t("Address (legacy)")} name="address" value={c.address} multiline/>
+      
       </Section>
-      <Section title={t("Network & Product Information")}>
+      </div>
+      <div id="edit-panel-network" role="tabpanel" aria-labelledby="edit-tab-network" data-edit-tab-panel="network" style={{display:activeTab==="network"?"block":"none"}}>
+<Section title={t("Network & Product Information")}>
+
         <Input label={t("Server")} name="server_name" value={c.server_name}/>
         {canInternet&&<label style={field}>{t("MikroTik Router for PPPoE ON/OFF")}
-          <select name="mikrotik_router_id" defaultValue={c.mikrotik_router_id??""} style={control}>
+          <input aria-label={t("Search routers")} type="search" value={routerSearch} onChange={e=>setRouterSearch(e.target.value)} placeholder={t("Search routers")} style={control}/><select name="mikrotik_router_id" defaultValue={c.mikrotik_router_id??""} style={control}>
             <option value="">{t("Use Package Router (if assigned)")}</option>
             {(routerOptions as any[]).map((router:any)=><option key={router.id} value={router.id}>{router.name} · {router.connection_mode==="router_agent"?t("HTTPS Router Agent"):t("Other mode")}</option>)}
           </select>
           <small style={{color:"#64748b"}}>{t("Choose JOS-R5 only for clients actually connected to that router. Other client records are not modified.")}</small>
         </label>}
         <SelectField label={t("Protocol Type")} name="protocol_type" value={String(c.protocol_type||"").toLowerCase()}><option value="">{t("Select Protocol")}</option>{c.protocol_type && !["pppoe","ipoe","static-ip","hotspot","dhcp"].includes(String(c.protocol_type).toLowerCase()) && <option value={String(c.protocol_type).toLowerCase()}>{c.protocol_type} (current)</option>}<option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></SelectField>
-        <label style={field}>{t("Zone")}<select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={control}><option value="">{t("Select Zone")}</option>{(zones as any[]).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-        <label style={field}>{t("Sub Zone")}<select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} style={control}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-        <label style={field}>{t("Box")}<select name="box_id" defaultValue={c.box_id??""} style={control}><option value="">{t("Unassigned")}</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
+        <label style={field}>{t("Zone")}<input aria-label={t("Search zones")} type="search" value={zoneSearch} onChange={e=>setZoneSearch(e.target.value)} placeholder={t("Search zones")} style={control}/><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={control}><option value="">{t("Select Zone")}</option>{filteredZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+        <label style={field}>{t("Sub Zone")}<input aria-label={t("Search sub-zones")} type="search" value={subZoneSearch} onChange={e=>setSubZoneSearch(e.target.value)} placeholder={t("Search sub-zones")} style={control}/><select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} style={control}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+        <label style={field}>{t("Box")}<input aria-label={t("Search boxes")} type="search" value={boxSearch} onChange={e=>setBoxSearch(e.target.value)} placeholder={t("Search boxes")} style={control}/><select name="box_id" defaultValue={c.box_id??""} style={control}><option value="">{t("Unassigned")}</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
         <SelectField label={t("Connection Type")} name="connection_type" value={c.connection_type}><option value="">{t("Select")}</option>{c.connection_type && !["Optical Fiber","Fiber","UTP","Wireless","Ethernet","Other"].includes(String(c.connection_type)) && <option value={c.connection_type}>{c.connection_type} (current)</option>}<option>Optical Fiber</option><option>Fiber</option><option>UTP</option><option>Wireless</option><option>Ethernet</option><option>Other</option></SelectField>
         <Input label={t("Cable Requirement (Meter)")} name="cable_requirement_m" value={c.cable_requirement_m} type="number"/>
         <Input label={t("MikroTik / RADIUS Profile")} name="mikrotik_profile" value={c.mikrotik_profile} placeholder={t("Router profile name")}/>
@@ -496,12 +530,16 @@ export default function EditCustomerPage() {
         <CustomerMacScanner targetName="device_serial"/>
         <Input label={t("Vendor")} name="vendor" value={c.vendor}/>
         <Input label={t("Purchase Date")} name="purchase_date" value={c.purchase_date} type="date"/>
+        <label style={field}>{t("Package *")}<input aria-label={t("Search packages")} type="search" value={packageSearch} onChange={e=>setPackageSearch(e.target.value)} placeholder={t("Search packages")} style={control}/><select name="package_id" defaultValue={c.package_id??""} required style={control} onChange={(event)=>{const selected=(packages as any[]).find((p:any)=>String(p.id)===event.target.value);if(selected)setMonthlyBill(String(selected.price??0));}}><option value="">{t("No package")}</option>{filteredPackages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></label>
+      
       </Section>
-      <Section title={t("Service Information")} columns={5}>
+      </div>
+      <div id="edit-panel-service" role="tabpanel" aria-labelledby="edit-tab-service" data-edit-tab-panel="service" style={{display:activeTab==="service"?"block":"none"}}>
+<Section title={t("Service Information")} columns={5}>
+
         <Input label={t("Customer Code *")} name="client_code" value={c.client_code} required/>
         <Input label={t("Username / IP *")} name="username" value={c.username} required/>
         <label style={field}>{t("PPPoE Password *")}<input name="pppoe_secret" type="text" required={!existingPppoeSecret} autoComplete="off" maxLength={256} defaultValue={existingPppoeSecret} placeholder={t("PPPoE password")} style={control}/></label>
-        <label style={field}>{t("Package *")}<select name="package_id" defaultValue={c.package_id??""} required style={control} onChange={(event)=>{const selected=(packages as any[]).find((p:any)=>String(p.id)===event.target.value);if(selected)setMonthlyBill(String(selected.price??0));}}><option value="">{t("No package")}</option>{(packages as any[]).map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></label>
         <label style={field}>{t("Monthly Bill (৳)")}<input name="monthly_bill" type="number" min="0" max="10000000" step="0.01" value={monthlyBill} onChange={(event)=>setMonthlyBill(event.target.value)} style={control}/></label>
         <SelectField label={t("Profile *")} name="client_profile" value={c.client_profile} required><option value="">{t("Select Profile")}</option><option value="Home">{t("Home")}</option><option value="Corporate">{t("Corporate")}</option><option value="SME">{t("SME")}</option><option value="Reseller">{t("Reseller")}</option></SelectField>
         <SelectField label={t("Client Type *")} name="client_type" value={c.client_type} required><option value="">{t("Select Type")}</option>{c.client_type && !["Regular","Home","Corporate","VIP","Free"].includes(String(c.client_type)) && <option value={c.client_type}>{c.client_type} (current)</option>}<option value="Regular">{t("Regular")}</option><option value="Home">{t("Home")}</option><option value="Corporate">{t("Corporate")}</option><option value="VIP">{t("VIP")}</option><option value="Free">{t("Free")}</option></SelectField>
@@ -514,8 +552,21 @@ export default function EditCustomerPage() {
         <label style={field}>{t("Assign To * (select up to 10)")}<select name="assigned_to" multiple required defaultValue={selectedStaffNames(c.assigned_to)} size={Math.min(5,Math.max(3,(staff as any[]).length))} style={{...control,minHeight:105}}>{selectedStaffNames(c.assigned_to).filter((name:string)=>!(staff as any[]).some((s:any)=>s.name===name)).map((name:string)=><option key={`old-assigned-${name}`} value={name}>{name} (inactive)</option>)}{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</select><small>{t("Select multiple employees with Ctrl or Cmd.")}</small></label>
         <Input label={t("Affiliate ID")} name="affiliate_id" value={c.affiliate_id}/>
         <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1" defaultChecked={!!c.is_vip}/> {t("VIP Client")}</label>
+      
       </Section>
-      <div style={{display:"flex",justifyContent:"flex-end",gap:9,marginTop:8,position:"sticky",bottom:0,zIndex:20,padding:"14px 12px",background:"var(--surface, #ffffff)",borderTop:"1px solid var(--border, #dbe4ef)",boxShadow:"0 -6px 22px rgba(15,23,42,.08)",borderRadius:12,flexWrap:"wrap"}}><Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:7}}>{t("Cancel")}</Link><button type="submit" disabled={kycBusy} style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:7,fontWeight:700,opacity:kycBusy?.65:1}}>{t("Save Changes")}</button></div>
-    </Form>
+      </div>
+      <div className="customer-edit-action-bar" style={{position:"fixed",left:0,right:0,bottom:0,zIndex:50,padding:"10px 14px calc(10px + env(safe-area-inset-bottom))",background:"rgba(255,255,255,.96)",backdropFilter:"blur(10px)",borderTop:"1px solid #e2e8f0",boxShadow:"0 -8px 24px rgba(15,23,42,.10)"}}>
+        <div style={{maxWidth:1180,margin:"0 auto",display:"flex",justifyContent:"flex-end",gap:10,flexWrap:"wrap"}}>
+          <Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#334155",textDecoration:"none"}}>{t("Cancel")}</Link>
+          <button type="submit" disabled={kycBusy} style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:9,fontWeight:700,opacity:kycBusy?.65:1}}>{t("Save Changes")}</button>
+        </div>
+      </div>
+    </Form>;
+  return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 120px",color:"#243448"}}>
+    <style>{".edit-grid>*{min-width:0}.customer-edit-tabs button:focus-visible{outline:3px solid #93c5fd;outline-offset:2px}@media(max-width:700px){.edit-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}.customer-edit-tabs{margin-inline:-4px}}@media(max-width:430px){.edit-grid{grid-template-columns:1fr!important}.customer-edit-action-bar>div{justify-content:stretch}.customer-edit-action-bar a,.customer-edit-action-bar button{flex:1;text-align:center}}"}</style>
+    <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>{t("Back to Profile")}</Link>
+    <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/> {canInternet?<><CustomerConnectionControl customerId={Number(c.id)} observedStatus={c.connection_status}/><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/></>:null}
+    <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>{t("Edit Customer form only changes personal, contact, network and service information. Balance, payment history and invoice amounts cannot be changed here.")}</p>
+    {formOpen}
   </main>;
 }
