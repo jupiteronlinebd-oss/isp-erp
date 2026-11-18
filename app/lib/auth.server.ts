@@ -1,7 +1,8 @@
 export type AuthEnv = { DB:D1Database; CACHE:KVNamespace; ADMIN_SETUP_TOKEN?:string };
 export type StaffSession = { staffId:number; name:string; email:string; role:string; permissions:string[] };
 export type AdminSession = StaffSession;
-export const SESSION_TTL_SECONDS=600;
+// Finite, revocable session; no ten-minute inactivity expiry.
+export const SESSION_TTL_SECONDS=30*24*60*60;
 export const REMEMBER_SESSION_TTL_SECONDS=30*24*60*60;
 const PASSWORD_ITERATIONS=100_000;
 function bytesToHex(bytes:Uint8Array):string{return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");}
