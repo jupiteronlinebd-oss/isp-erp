@@ -3648,4 +3648,7 @@ export const en = {
   "processed": "processed",
   "Approve punch": "Approve punch",
   "Reject punch": "Reject punch",
+  "verified": "verified",
+  "approximate": "approximate",
+  "unverified": "unverified",
 } as const;
