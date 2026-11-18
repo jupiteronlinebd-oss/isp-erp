@@ -602,6 +602,20 @@ export default function DashboardPage() {
         {tr(String(label))}
       </label>)}
     </div>}
+    {/* V3 operational navigation: retain all original cards and loader bindings. */}
+    <section id="operations-overview" className="jbd-panel" aria-label="Operations, Finance and Team Overview" style={{marginBottom:12}}>
+      <div className="jbd-panel-head"><h2>Operations, Finance &amp; Team Overview</h2><span className="jbd-pill">Permission-scoped</span></div>
+      <div className="jbd-finance-grid">
+        {canViewModule("payments","billing")&&<Link to="/payments-approvals" className="jbd-finance"><span className="jbd-fin-icon">৳</span><span><span className="jbd-fin-label">Pending Payment Approvals</span><span className="jbd-fin-value">—</span><span className="jbd-fin-note">View approval queue · Count unavailable</span></span></Link>}
+        {canViewModule("payments","billing")&&<Link to="/payment-matching" className="jbd-finance"><span className="jbd-fin-icon">↔</span><span><span className="jbd-fin-label">Unmatched Webhooks</span><span className="jbd-fin-value">—</span><span className="jbd-fin-note">Review unmatched payments</span></span></Link>}
+        {canViewModule("customers")&&<Link to="/customer-requests" className="jbd-finance"><span className="jbd-fin-icon">＋</span><span><span className="jbd-fin-label">New Connection Requests</span><span className="jbd-fin-value">—</span><span className="jbd-fin-note">Open customer requests</span></span></Link>}
+        {canViewModule("customers")&&<Link to="/customer-change-requests" className="jbd-finance"><span className="jbd-fin-icon">⇄</span><span><span className="jbd-fin-label">Customer Change Requests</span><span className="jbd-fin-value">—</span><span className="jbd-fin-note">Package and profile changes</span></span></Link>}
+        {canViewModule("hrm","payroll")&&<Link to="/hrm-attendance-history" className="jbd-finance"><span className="jbd-fin-icon">◷</span><span><span className="jbd-fin-label">Staff Attendance</span><span className="jbd-fin-value">—</span><span className="jbd-fin-note">Open attendance history · Live counts unavailable here</span></span></Link>}
+        {canViewModule("inventory")&&<Link to="/jos-inventory" className="jbd-finance"><span className="jbd-fin-icon">▣</span><span><span className="jbd-fin-label">Inventory &amp; Stock Alerts</span><span className="jbd-fin-value">{Number(operations[3]?.total||0)}</span><span className="jbd-fin-note">Items at or below minimum quantity</span></span></Link>}
+        {showNetwork&&<Link to="/network/packet-loss" className="jbd-finance"><span className="jbd-fin-icon">⌁</span><span><span className="jbd-fin-label">Switches &amp; Packet Loss</span><span className="jbd-fin-value">{Number(network.switches||0)} switches</span><span className="jbd-fin-note">{Number(network.offlineSwitches||0)} saved offline · Open network health</span></span></Link>}
+        {showNetwork&&<Link to="/network-olt-dashboard" className="jbd-finance"><span className="jbd-fin-icon">◇</span><span><span className="jbd-fin-label">OLT &amp; Optical Health</span><span className="jbd-fin-value">{Number(network.olts||0)} OLTs</span><span className="jbd-fin-note">Weak ONU count unavailable · Open monitoring</span></span></Link>}
+      </div>
+    </section>
     {dashboardView==="table"&&<div className="jbd-metrics-table" style={{overflowX:"auto",marginBottom:12,background:"#fff",borderRadius:12,border:"1px solid #dce5ef"}}>
       <table style={{width:"100%",borderCollapse:"collapse",fontSize:15}}>
         <thead><tr><th scope="col">Metric</th><th scope="col" style={{textAlign:"right"}}>Value</th><th scope="col">Details</th></tr></thead>
@@ -671,20 +685,6 @@ export default function DashboardPage() {
         <p className="jbd-monthly-history-note">{tr("Monthly inactive/left status transitions require dated verified status history. The cards above show current status counts.")}</p>
       </section>}
     </div>
-    {/* V3 operational navigation: retain all original cards and loader bindings. */}
-    <section className="jbd-panel" aria-label="Operations, Finance and Team Overview" style={{marginBottom:12}}>
-      <div className="jbd-panel-head"><h2>Operations, Finance &amp; Team Overview</h2><span className="jbd-pill">Permission-scoped</span></div>
-      <div className="jbd-finance-grid">
-        {canViewModule("payments","billing")&&<Link to="/payments-approvals" className="jbd-finance"><span className="jbd-fin-icon">৳</span><span><span className="jbd-fin-label">Pending Payment Approvals</span><span className="jbd-fin-value">—</span><span className="jbd-fin-note">View approval queue · Count unavailable</span></span></Link>}
-        {canViewModule("payments","billing")&&<Link to="/payment-matching" className="jbd-finance"><span className="jbd-fin-icon">↔</span><span><span className="jbd-fin-label">Unmatched Webhooks</span><span className="jbd-fin-value">—</span><span className="jbd-fin-note">Review unmatched payments</span></span></Link>}
-        {canViewModule("customers")&&<Link to="/customer-requests" className="jbd-finance"><span className="jbd-fin-icon">＋</span><span><span className="jbd-fin-label">New Connection Requests</span><span className="jbd-fin-value">—</span><span className="jbd-fin-note">Open customer requests</span></span></Link>}
-        {canViewModule("customers")&&<Link to="/customer-change-requests" className="jbd-finance"><span className="jbd-fin-icon">⇄</span><span><span className="jbd-fin-label">Customer Change Requests</span><span className="jbd-fin-value">—</span><span className="jbd-fin-note">Package and profile changes</span></span></Link>}
-        {canViewModule("hrm","payroll")&&<Link to="/hrm-attendance-history" className="jbd-finance"><span className="jbd-fin-icon">◷</span><span><span className="jbd-fin-label">Staff Attendance</span><span className="jbd-fin-value">—</span><span className="jbd-fin-note">Open attendance history · Live counts unavailable here</span></span></Link>}
-        {canViewModule("inventory")&&<Link to="/jos-inventory" className="jbd-finance"><span className="jbd-fin-icon">▣</span><span><span className="jbd-fin-label">Inventory &amp; Stock Alerts</span><span className="jbd-fin-value">{Number(operations[3]?.total||0)}</span><span className="jbd-fin-note">Items at or below minimum quantity</span></span></Link>}
-        {showNetwork&&<Link to="/network/packet-loss" className="jbd-finance"><span className="jbd-fin-icon">⌁</span><span><span className="jbd-fin-label">Switches &amp; Packet Loss</span><span className="jbd-fin-value">{Number(network.switches||0)} switches</span><span className="jbd-fin-note">{Number(network.offlineSwitches||0)} saved offline · Open network health</span></span></Link>}
-        {showNetwork&&<Link to="/network-olt-dashboard" className="jbd-finance"><span className="jbd-fin-icon">◇</span><span><span className="jbd-fin-label">OLT &amp; Optical Health</span><span className="jbd-fin-value">{Number(network.olts||0)} OLTs</span><span className="jbd-fin-note">Weak ONU count unavailable · Open monitoring</span></span></Link>}
-      </div>
-    </section>
     {visibleFinanceCards.length>0&&<section className="jbd-panel">
       <div className="jbd-panel-head"><h2>▰ {tr("Monthly Account Summary")}</h2><span style={{display:"flex",alignItems:"center",gap:6}}><span className="jbd-pill">{tr("This month")}</span></span></div>
       <div className="jbd-finance-grid">{financePreview.map(([label,value,note,to]:any,i:number)=><Link to={to} className="jbd-finance" key={label}><span className="jbd-fin-icon">{["▤","✓","◷","%","🛒","◇","↗","↘"][i]}</span><span><span className="jbd-fin-label">{tr(String(label))}</span><span className="jbd-fin-value">{financeValue(String(label),String(value))}</span><span className="jbd-fin-note">{tr(String(note))}</span></span></Link>)}</div>
