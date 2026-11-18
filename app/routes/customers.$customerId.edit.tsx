@@ -395,7 +395,7 @@ function Input({label,name,value,type="text",required=false,placeholder="",multi
     : <input style={control} name={name} type={type} step={step} defaultValue={value??""} required={required} placeholder={placeholder}/>}
   </label>;
 }
-function Section({title,children,columns=3}:any) {
+function Section({title,children,columns=4}:any) {
   return <section style={{gridColumn:"1/-1",border:"1px solid #e2e8f0",borderRadius:10,overflow:"hidden",marginBottom:4}}>
     <h2 style={{margin:0,padding:"11px 14px",background:"#21465e",color:"#fff",fontSize:14}}>{title}</h2>
     <div className="edit-grid" style={{padding:14,display:"grid",gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`,gap:12}}>{children}</div>
@@ -415,7 +415,7 @@ export default function EditCustomerPage() {
   const [kycBusy,setKycBusy]=useState(false);
   const filteredSubZones=(subZones as any[]).filter((x:any)=>String(x.parent_id)===zoneId);
   const filteredBoxes=(boxes as any[]).filter((x:any)=>String(x.sub_zone_id)===subZoneId);
-  return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 30px",color:"#243448"}}>
+  return <main style={{maxWidth:1280,margin:"0 auto",padding:"8px 10px 30px",color:"#243448"}}>
     <style>{".edit-grid>*{min-width:0}@media(max-width:700px){.edit-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}@media(max-width:430px){.edit-grid{grid-template-columns:1fr!important}}"}</style>
     <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>{t("Back to Profile")}</Link>
     <h1 style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/> {canInternet?<><CustomerConnectionControl customerId={Number(c.id)} observedStatus={c.connection_status}/><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/></>:null}
@@ -497,7 +497,7 @@ export default function EditCustomerPage() {
         <Input label={t("Vendor")} name="vendor" value={c.vendor}/>
         <Input label={t("Purchase Date")} name="purchase_date" value={c.purchase_date} type="date"/>
       </Section>
-      <Section title={t("Service Information")} columns={5}>
+      <Section title={t("Service Information")} columns={4}>
         <Input label={t("Customer Code *")} name="client_code" value={c.client_code} required/>
         <Input label={t("Username / IP *")} name="username" value={c.username} required/>
         <label style={field}>{t("PPPoE Password *")}<input name="pppoe_secret" type="text" required={!existingPppoeSecret} autoComplete="off" maxLength={256} defaultValue={existingPppoeSecret} placeholder={t("PPPoE password")} style={control}/></label>
@@ -515,7 +515,7 @@ export default function EditCustomerPage() {
         <Input label={t("Affiliate ID")} name="affiliate_id" value={c.affiliate_id}/>
         <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1" defaultChecked={!!c.is_vip}/> {t("VIP Client")}</label>
       </Section>
-      <div style={{display:"flex",justifyContent:"flex-end",gap:9,marginTop:8}}><Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:7}}>{t("Cancel")}</Link><button type="submit" disabled={kycBusy} style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:7,fontWeight:700,opacity:kycBusy?.65:1}}>{t("Save Changes")}</button></div>
+      <div style={{position:"sticky",bottom:0,zIndex:20,background:"#fff",borderTop:"1px solid #e2e8f0",boxShadow:"0 -5px 20px rgba(15,23,42,.08)",padding:"14px 10px",display:"flex",justifyContent:"flex-end",gap:9,marginTop:8}}><Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:7}}>{t("Cancel")}</Link><button type="submit" disabled={kycBusy} style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:7,fontWeight:700,opacity:kycBusy?.65:1}}>{t("Save Changes")}</button></div>
     </Form>
   </main>;
 }
