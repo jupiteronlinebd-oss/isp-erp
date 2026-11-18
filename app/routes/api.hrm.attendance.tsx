@@ -37,7 +37,7 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!Number.isFinite(capturedAt)||Date.now()-capturedAt>120000||capturedAt>Date.now()+30000)return Response.json({success:false,error:"Please take a new selfie within two minutes of attendance."},{status:400});
  const punch=get("punch_type");if(!["check_in","check_out","break_start","break_end"].includes(punch))return Response.json({success:false,error:"Choose Check-in, Lunch Out, Lunch In or Check-out."},{status:400});
  const lat=Number(get("latitude")),lon=Number(get("longitude")),accuracy=Number(get("accuracy"));
- if(!Number.isFinite(lat)||lat < -90||lat>90||!Number.isFinite(lon)||lon < -180||lon>180||!Number.isFinite(accuracy)||accuracy<=0||accuracy>1000)return Response.json({success:false,error:"Fresh precise location is required for attendance."},{status:400});
+ if(!Number.isFinite(lat)||lat < -90||lat>90||!Number.isFinite(lon)||lon < -180||lon>180||!Number.isFinite(accuracy)||accuracy<=0||accuracy>10000)return Response.json({success:false,error:"A fresh GPS reading is required; readings too weak to locate your phone cannot be saved."},{status:400});
  const fixTime=Number(get("position_timestamp"));
  const ageMs=Date.now()-fixTime;
  if(!Number.isFinite(fixTime)||!Number.isFinite(ageMs)||ageMs < -30000||ageMs > 120000)
