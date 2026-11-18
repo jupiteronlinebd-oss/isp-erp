@@ -349,6 +349,11 @@ function CustomerMapPicker() {
   </div>;
 }
 
+function CustomerAgeField({initialValue="",label="Date of Birth"}:{initialValue?:string|null;label?:string}) {
+  const [dob,setDob]=useState(String(initialValue??"").slice(0,10));
+  const age=(()=>{if(!/^\d{4}-\d{2}-\d{2}$/.test(dob))return null;const date=new Date(dob+"T00:00:00");const today=new Date();if(Number.isNaN(date.getTime())||date>today)return null;let years=today.getFullYear()-date.getFullYear();if(today.getMonth()<date.getMonth()||(today.getMonth()===date.getMonth()&&today.getDate()<date.getDate()))years--;return years>=0&&years<=130?years:null;})();
+  return <label style={{display:"grid",gap:6,minWidth:0,fontSize:12}}>{label}<input type="date" name="date_of_birth" value={dob} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}</label>;
+}
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
   const { packages,zones,subZones,boxes } = useLoaderData<typeof loader>();
@@ -381,7 +386,7 @@ export default function NewCustomerPage() {
         <Field label="National ID Number" name="nid_number"/>
         <Field label="Registration Form No." name="registration_form_no"/>
         <Field label={t("Gender")} name="gender"><select name="gender" style={inputStyle}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">Other</option></select></Field>
-        <Field label="Date of Birth" name="date_of_birth" type="date"/>
+        <CustomerAgeField/>
         <Field label="Father's Name" name="father_name"/>
         <Field label="Mother's Name" name="mother_name"/>
         <Field label="Customer Photo (JPG/PNG/WebP, max 5 MB)" name="customer_photo" type="file"/>
