@@ -1,0 +1,56 @@
+name: Oracle runner host read-only preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Configure pinned SSH key
+        shell: bash
+        env:
+          SSH_KEY: ${{ secrets.ORACLE_DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$SSH_KEY" && test -n "$SSH_KNOWN_HOSTS"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/oracle_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/oracle_key ~/.ssh/known_hosts
+      - name: Inspect host capacity and runner isolation without changes
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ vars.ORACLE_DEPLOY_HOST }}
+        run: |
+          set -euo pipefail
+          test -n "$ORACLE_HOST"
+          ssh -i ~/.ssh/oracle_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes "ubuntu@$ORACLE_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          echo "== OS / architecture =="
+          uname -sm
+          . /etc/os-release; echo "$PRETTY_NAME"
+          echo "== CPU / memory / free disk =="
+          nproc
+          free -h
+          df -h / /tmp
+          echo "== unprivileged user namespace availability =="
+          sysctl -n kernel.unprivileged_userns_clone 2>/dev/null || true
+          echo "== receiver status (read only) =="
+          curl -fsS --max-time 5 http://127.0.0.1:18080/health
+          echo
+          echo "== existing runner account? =="
+          if id ghrunner >/dev/null 2>&1; then echo "ghrunner exists"; else echo "ghrunner not yet created"; fi
+          echo "== existing runner directories? =="
+          for d in /opt/jupiterbd-gh-runner /home/ghrunner/actions-runner; do
+            if test -e "$d"; then echo "$d exists"; else echo "$d absent"; fi
+          done
+          echo "== disk free inodes =="
+          df -i /
+          echo "Read-only preflight complete. No installation or receiver modification."
+          REMOTE
