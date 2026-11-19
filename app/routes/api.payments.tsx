@@ -1,4 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { getPaymentSettlementScope, adminSession } from "../lib/payment-settlement.server";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 const PAGE_SIZE = 25;
@@ -8,6 +9,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as AuthEnv;
   const session = await getStaffSession(env, request);
   if (!session || !hasPermission(session, "payments.view")) return Response.json({success:false,error:"Payment view permission required"},{status:403});
+  // This legacy list aggregates every branch. Until its queries are scoped, deny non-admin reads.
+  if (!adminSession(session)) return Response.json({success:false,error:"Branch-scoped payment listing is not available"},{status:403});
   const db = env.DB;
   const url = new URL(request.url);
   const rawPage = url.searchParams.get("page") || "1";
@@ -77,6 +80,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if(!Number.isSafeInteger(paymentId)||paymentId<=0)return Response.json({success:false,error:"Invalid payment"},{status:400});
     const old=await env.DB.prepare("SELECT id,invoice_id,amount,discount_amount,payment_method,reference,notes,payment_date,received_by,payment_status FROM payments WHERE id=?").bind(paymentId).first<any>();
     if(!old)return Response.json({success:false,error:"Payment not found"},{status:404});
+    if(!(await getPaymentSettlementScope(env.DB,Number((await env.DB.prepare("SELECT customer_id FROM payments WHERE id=?").bind(paymentId).first<{customer_id:number}>())?.customer_id),session)).allowed)return Response.json({success:false,error:"Payment outside assigned Branch/POP"},{status:403});
     const updates:Array<[string,unknown,unknown]>=[];
     if(typeof input.notes==="string"&&input.notes.trim().slice(0,500)!==(old.notes||"")){if(!hasPermission(session,"payments.remarks.edit"))return Response.json({success:false,error:"Remarks edit permission required"},{status:403});updates.push(["notes",old.notes||null,input.notes.trim().slice(0,500)||null]);}
     if(input.received_by!==undefined){const next=input.received_by===""||input.received_by===null?null:Number(input.received_by);if(!hasPermission(session,"payments.assign_receiver"))return Response.json({success:false,error:"Receiver edit permission required"},{status:403});if(next!==null&&(!Number.isSafeInteger(next)||next<=0))return Response.json({success:false,error:"Invalid receiver"},{status:400});if(next!==Number(old.received_by))updates.push(["received_by",old.received_by,next]);}
@@ -117,6 +121,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const customer = await db.prepare("SELECT id,client_code FROM customers WHERE lower(trim(client_code))=lower(trim(?)) AND archived_at IS NULL LIMIT 1").bind(customerCode)
     .first<{id:number;client_code:string}>();
   if (!customer) {
+    // Unmatched receipts have no provable branch ownership; reserve them for administrators.
+    if (!adminSession(session)) return Response.json({success:false,error:"Unmatched payment requires administrator review"},{status:403});
     if (reference) {
       const exists = await db.prepare("SELECT id FROM payment_reference_registry WHERE normalized_reference=lower(trim(?))").bind(reference).first();
       if (exists) return Response.json({success:false,error:"This transaction reference has already been recorded"},{status:409});
@@ -137,6 +143,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     return Response.json({success:true,unmatched:true,message:"Customer Code not found. Payment safely saved as Unmatched; no invoice was settled.",receipt_id:receipt,remaining:null},{status:201,headers:{"Cache-Control":"no-store"}});
   }
 
+  if (!(await getPaymentSettlementScope(db,customer.id,session)).allowed) return Response.json({success:false,error:"Customer outside assigned Branch/POP"},{status:403});
   if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) return Response.json({success:false,error:"Select an invoice belonging to the Customer Code"},{status:400});
   const invoice = await db.prepare("SELECT id,customer_id,amount,status FROM invoices WHERE id=? AND archived_at IS NULL").bind(invoiceId)
     .first<{id:number;customer_id:number;amount:number;status:string}>();
