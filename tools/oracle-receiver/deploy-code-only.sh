@@ -19,25 +19,25 @@ python3 -m py_compile "$STAGE/receiver.py" "$STAGE/backup.py"
 curl --fail --silent --show-error --max-time 5 http://127.0.0.1:18080/health | grep -q '"status": "ok"'
 
 BACKUP_DIR="$ROOT/backups/code"
-mkdir -p "$BACKUP_DIR"
+sudo -n mkdir -p "$BACKUP_DIR"
 BACKUP="$BACKUP_DIR/receiver-deploy-$(date -u +%Y%m%dT%H%M%SZ)-$$.tar.gz"
-tar -C "$ROOT" -czf "$BACKUP" app/receiver.py app/backup.py
-chmod 600 "$BACKUP"
+sudo -n tar -C "$ROOT" -czf "$BACKUP" app/receiver.py app/backup.py
+sudo -n chmod 600 "$BACKUP"
 echo "Code-only rollback archive: $BACKUP"
 
 rollback() {
   local result=$?
   trap - ERR
   echo "Deployment failed (exit $result); restoring previous source"
-  tar -C "$ROOT" -xzf "$BACKUP"
+  sudo -n tar -C "$ROOT" -xzf "$BACKUP"
   sudo -n docker compose -f "$ROOT/compose.yaml" --project-directory "$ROOT" up -d --no-deps --force-recreate receiver || true
   curl --fail --silent --show-error --max-time 15 http://127.0.0.1:18080/health || true
   exit "$result"
 }
 trap rollback ERR
 
-install -m 0644 "$STAGE/receiver.py" "$APP/receiver.py"
-install -m 0644 "$STAGE/backup.py" "$APP/backup.py"
+sudo -n install -m 0644 "$STAGE/receiver.py" "$APP/receiver.py"
+sudo -n install -m 0644 "$STAGE/backup.py" "$APP/backup.py"
 sudo -n docker compose -f "$ROOT/compose.yaml" --project-directory "$ROOT" up -d --no-deps --force-recreate receiver
 ok=0
 for i in $(seq 1 20); do
