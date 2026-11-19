@@ -46,9 +46,9 @@ const lines = [
   ':local free [/system resource get free-memory]',
   ':local total [/system resource get total-memory]',
   ':local meta ("{\\"event_id\\":\\"meta-" . $eventBase . "\\",\\"event_type\\":\\"router_snapshot\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"identity\\":\\"" . $identity . "\\",\\"board_name\\":\\"" . $board . "\\",\\"routeros_version\\":\\"" . $version . "\\",\\"uptime\\":\\"" . $uptime . "\\",\\"cpu_load\\":" . $cpu . ",\\"free_memory\\":" . $free . ",\\"total_memory\\":" . $total . "}")',
-  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$meta check-certificate=yes output=none',
+  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$meta check-certificate=yes output=none',
   ':local hb ("{\\"event_id\\":\\"hb-" . $eventBase . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")',
-  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$hb check-certificate=yes output=none'
+  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$hb check-certificate=yes output=none'
 ];
 // Resolve the active default route once so every ping sample carries the actual egress metadata.
 // Prefer the route's configured preferred source; otherwise use an address assigned to its WAN interface.
@@ -145,7 +145,7 @@ pingTargets.forEach((target, index) => {
     // Unresolved hostnames must not be reported as 100% packet loss.
     `:if ($addr${n} != "") do={`,
     `:local pg${n} ("{\\\"event_id\\\":\\\"pg-${target.key}-" . $eventBase . "\\\",\\\"event_type\\\":\\\"ping_sample\\\",\\\"timestamp\\\":\\\"" . $stamp . "\\\",\\\"target_key\\\":\\\"${target.key}\\\",\\\"target_address\\\":\\\"" . $addr${n} . "\\\",\\\"source_ip\\\":\\\"" . $sourceIp . "\\\",\\\"destination_ip\\\":\\\"" . $addr${n} . "\\\",\\\"wan_interface\\\":\\\"" . $wanIf . "\\\",\\\"gateway_ip\\\":\\\"" . $gateway . "\\\",\\\"status\\\":\\\"" . $state${n} . "\\\",\\\"latency_ms\\\":" . $latency${n} . ",\\\"packet_loss\\\":" . $loss${n} . "}")`,
-    `/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$pg${n} check-certificate=yes output=none`,
+    `/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$pg${n} check-certificate=yes output=none`,
     `}`,
   );
 });
@@ -155,7 +155,7 @@ lines.push(
   ':if ([:len $wanIds] > 0) do={ :if ([/interface get [:pick $wanIds 0] running] = true) do={ :set wanState "up" } }',
   ':if ($wanIf != "") do={',
   ':local wanEvent ("{\\"event_id\\":\\"wan-" . $eventBase . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $wanIf . "\\",\\"link_type\\":\\"wan\\",\\"status\\":\\"" . $wanState . "\\"}")',
-  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$wanEvent check-certificate=yes output=none',
+  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$wanEvent check-certificate=yes output=none',
   '}',
   ':local gwResult [:toarray ""]',
   ':local gwProbeOk true',
@@ -173,9 +173,9 @@ lines.push(
   // Never invent a gateway outage if no active gateway was identified or the probe failed.
   ':if ($gwProbeOk) do={',
   ':local gwPing ("{\\\"event_id\\\":\\\"pg-gateway-" . $eventBase . "\\\",\\\"event_type\\\":\\\"ping_sample\\\",\\\"timestamp\\\":\\\"" . $stamp . "\\\",\\\"target_key\\\":\\\"gateway\\\",\\\"target_address\\\":\\\"" . $gateway . "\\\",\\\"source_ip\\\":\\\"" . $sourceIp . "\\\",\\\"destination_ip\\\":\\\"" . $gateway . "\\\",\\\"wan_interface\\\":\\\"" . $wanIf . "\\\",\\\"gateway_ip\\\":\\\"" . $gateway . "\\\",\\\"status\\\":\\\"" . $gwPingState . "\\\",\\\"latency_ms\\\":" . $gwLatency . ",\\\"packet_loss\\\":" . $gwLoss . "}")',
-  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$gwPing check-certificate=yes output=none',
+  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$gwPing check-certificate=yes output=none',
   ':local gwEvent ("{\\"event_id\\":\\"gw-" . $eventBase . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"default-gateway\\",\\"link_type\\":\\"gateway\\",\\"status\\":\\"" . $gwState . "\\"}")',
-  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$gwEvent check-certificate=yes output=none',
+  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$gwEvent check-certificate=yes output=none',
   '}'
 );
 lines.push(
@@ -188,7 +188,7 @@ lines.push(
   ':local ifState "down"',
   ':if ($ifRunning = true) do={ :set ifState "up" }',
   ':local ifPayload ("{\\"event_id\\":\\"if-" . $eventBase . "-" . $ifIndex . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $ifName . "\\",\\"link_type\\":\\"interface\\",\\"status\\":\\"" . $ifState . "\\"}")',
-  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$ifPayload check-certificate=yes output=none',
+  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$ifPayload check-certificate=yes output=none',
   '}',
   '}'
 );
@@ -201,7 +201,7 @@ lines.push(
   ':local trafficRx [:tonum $jupiterTrafficRx]',
   ':local trafficTx [:tonum $jupiterTrafficTx]',
   ':local trafficEvent ("{\\"event_id\\":\\"traffic-" . $eventBase . "\\",\\"event_type\\":\\"traffic_sample\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"aggregate\\",\\"rx_bps\\":" . $trafficRx . ",\\"tx_bps\\":" . $trafficTx . "}")',
-  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$trafficEvent check-certificate=yes output=none'
+  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$trafficEvent check-certificate=yes output=none'
 );
 // Dynamic custom targets are polled only by the updated RouterOS v7 script.
 // Appended after built-in pings and traffic: errors must not interrupt telemetry.
@@ -242,7 +242,7 @@ if (ingestRosVersion === "7") {
 :if ($got > 0) do={ :set state "online" }
 :local loss ((3 - $got) * 100 / 3)
 :local event ("{\"event_id\":\"pg-" . $siteKey . "-" . $eventBase . "\",\"event_type\":\"ping_sample\",\"timestamp\":\"" . $stamp . "\",\"target_key\":\"" . $siteKey . "\",\"target_address\":\"" . $probeAddr . "\",\"configured_address\":\"" . $siteAddress . "\",\"source_ip\":\"" . $sourceIp . "\",\"destination_ip\":\"" . $probeAddr . "\",\"wan_interface\":\"" . $wanIf . "\",\"gateway_ip\":\"" . $gateway . "\",\"status\":\"" . $state . "\",\"latency_ms\":" . $latency . ",\"packet_loss\":" . $loss . "}")
-/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json") http-data=$event check-certificate=yes output=none
+/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$event check-certificate=yes output=none
    }
   }
  }
