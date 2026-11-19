@@ -33,6 +33,12 @@ Any AI agent (ChatGPT, Cline, Lovable, Bolt.new, Copilot, Cursor, Windsurf) modi
 - Preserve the Branch -> POP -> Devices (Router / Switch / OLT) hierarchy and Tariff Config (mapping Branch/POP packages to live MikroTik PPPoE Profiles).
 - Enforce Role-Based Access Control (RBAC) and Branch/POP data isolation across all UI pages and API endpoints so non-Super-Admin staff can only access their assigned Branch/POP and permitted actions.
 
+### POP is the reseller (business terminology)
+- In JupiterBD ERP, **Reseller means POP**. A reseller is NOT a separate business entity, account owner, or wallet identity: use the existing `pops.id` as the single canonical POP/reseller identifier and preserve `pops.branch_id` ownership.
+- Existing reseller-facing route names, fields and historical data must remain backward compatible. UI may display “POP (Reseller)” where clarity is needed, but never duplicate POP records in a new reseller table.
+- POP credit, commission, sub-POP relationships, branding and notices (if added) must extend the existing POP and Branch/POP finance, scope, audit and notification systems. Do not install the pasted standalone `reseller_wallets`, `wallet_transactions`, `branch_devices` or `branch_inventory` schema without a schema-by-schema reconciliation.
+- Never deduct POP balances or renew customers through a separate unauthenticated API. Use authenticated, branch/POP-scoped, idempotent, atomic ledger and existing verified invoice settlement flows; do not alter live merchant webhooks.
+
 ## 7. Payments (Auto & Manual Settlement), Notifications & Portals
 - Preserve Settings > Payments supporting both Auto Settlement (instant webhook activation) and Manual Settlement (admin/manager approval queue) across bKash, Nagad, Rocket, SSLCommerz, Manual Send Money, and Cash.
 - Preserve Settings > SMS & WhatsApp dynamic notifications, Reseller Panel (/reseller), Public Quick-Pay (/pay), Customer Portal (/portal), Staff Field Tracking, and External Inventory Sales (for walk-in customers outside regular ISP clients).
