@@ -38,7 +38,7 @@ export default function BtrcSettings(){
  </div>
  <div style={{display:"flex",justifyContent:"flex-end",marginTop:12}}><button disabled={saving===row.router_id} onClick={()=>save(row)} style={{padding:"9px 16px",border:0,borderRadius:8,background:"#1d4ed8",color:"#fff",fontWeight:700}}>{saving===row.router_id?t("Saving…"):t("Save Router Settings")}</button></div>
  </section>)}</div>}
- {haAdmin&&<><DＮSBCollectorDraft/><HaBackupConfiguration/></>}
+ {haAdmin&&<><DNSBCollectorDraft/><HaBackupConfiguration/></>}
  </main>;
 }
 
@@ -135,7 +135,7 @@ function HaBackupConfiguration(){
 
 type CollectorDraft={name:string;host:string;port:number;auth_type:"password"|"token";username:string;tls:true;primary_requested:boolean};
 const defaultCollector:CollectorDraft={name:"Local DNSB-LOG",host:"",port:443,auth_type:"password",username:"",tls:true,primary_requested:true};
-function DＮSBCollectorDraft(){
+function DNSBCollectorDraft(){
  const [form,setForm]=useState<CollectorDraft>(defaultCollector);
  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
  useEffect(()=>{let live=true;fetch("/api/dnsb-collectors",{cache:"no-store"}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Unable to load");if(live)setForm(j.config||defaultCollector)}).catch(e=>{if(live)setError(String(e.message||e))});return()=>{live=false}},[]);
