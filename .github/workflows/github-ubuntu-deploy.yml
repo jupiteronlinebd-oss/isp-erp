@@ -1,0 +1,66 @@
+name: Emergency Cloudflare deploy (GitHub Ubuntu)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/github-ubuntu-deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isp-erp-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install dependencies
+        run: npm install --include=optional
+      - name: Run compatibility and safety tests
+        run: |
+          npm run test:hrm-weekly-off
+          npm run test:hrm-login-geofence
+          npm run test:hrm-staff-audit
+          python3 scripts/test-customer-connection-queue.py
+          python3 scripts/test-pppoe-control-bridge.py
+          python3 scripts/test-jos-r5-pppoe-control.py
+          python3 scripts/test-mikrotik-pppoe-agent-migration.py
+          python3 scripts/test-storage-kyc-preservation.py
+          python3 scripts/test-manual-invoice-inactive.py
+          python3 scripts/test-olt-router-discovery.py
+          python3 scripts/test-olt-four-vendor-profiles.py
+          python3 scripts/test-payment-settlement.py
+          python3 scripts/test-network-discovery-switch-fifo.py
+          node scripts/test-router-agent-schema-compat.mjs
+          node scripts/test-customer-monitoring-freshness.mjs
+          node scripts/test-pppoe-agent-online-duration.mjs
+          node scripts/test-monitoring-source-diagnostics.mjs
+          node scripts/test-client-presence-cards.mjs
+          node scripts/test-daily-billing-preflight.mjs
+          node scripts/test-btrc-ha-kit.mjs
+          node scripts/test-btrc-accounting-source-status.mjs
+      - name: Build ERP
+        run: npm run build
+      - name: Install mobile dependencies
+        run: npm ci --prefix apps/mobile --include=optional
+      - name: Build mobile PWA
+        run: npm run build:mobile
+      - name: Deploy Cloudflare Worker (no D1 migrations)
+        run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
