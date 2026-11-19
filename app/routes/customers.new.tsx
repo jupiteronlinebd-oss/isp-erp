@@ -365,6 +365,9 @@ export default function NewCustomerPage() {
   return <main className="new-customer-page" style={{maxWidth:1500,margin:"0 auto",padding:"8px 14px 24px",color:"#17233b"}}>
     <style>{`
       .new-customer-page{font-family:inherit}
+      .new-customer-kyc{min-width:0}
+      .new-customer-page .registration-grid input[type="file"]{font-size:11px;padding:9px;border:1px dashed #93c5fd!important;min-height:62px}
+      @media(max-width:700px){.new-customer-page .registration-grid>.wide>div{min-width:0}.new-customer-page .registration-grid .wide[style*="repeat(3"]{grid-template-columns:1fr!important}}
       .new-customer-page .registration-grid>*{min-width:0}
       .new-customer-page .registration-grid input:not([type="checkbox"]):not([type="radio"]),.new-customer-page .registration-grid select,.new-customer-page .registration-grid textarea{max-width:100%;border-radius:7px!important;background:#fff!important;border-color:#cbd5e1!important}
       .new-customer-page .registration-grid input:focus,.new-customer-page .registration-grid select:focus,.new-customer-page .registration-grid textarea:focus{outline:2px solid #93c5fd!important;outline-offset:1px}
@@ -382,20 +385,25 @@ export default function NewCustomerPage() {
     <Form method="post" encType="multipart/form-data" onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <Section title="Personal Information" subtitle="Fill in customer identity details">
-        <Field label="Customer Name" name="name" required/>
-        <Field label="Occupation" name="occupation"/>
-        <Field label="Remarks / Special Note" name="special_note" multiline/>
-        <Field label="National ID Number" name="nid_number"/>
-        <Field label="Registration Form No." name="registration_form_no"/>
-        <Field label={t("Gender")} name="gender"><select name="gender" style={inputStyle}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">Other</option></select></Field>
-        <Field label="Date of Birth" name="date_of_birth" type="date"/>
+        <Field label="Full Name" name="name" required/>
         <Field label="Father's Name" name="father_name"/>
         <Field label="Mother's Name" name="mother_name"/>
-        <Field label="Customer Photo (JPG/PNG/WebP, max 5 MB)" name="customer_photo" type="file"/>
-        <Field label="NID Photo (JPG/PNG/WebP, max 5 MB)" name="nid_photo" type="file"/>
-        <CustomerKycOcr onBusyChange={setKycBusy}/>
-        <Field label="Registration Form Picture (JPG/PNG/WebP, max 5 MB)" name="registration_form_photo" type="file"/>
+        <Field label={t("Gender")} name="gender"><select name="gender" style={inputStyle}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">Other</option></select></Field>
+        <Field label="Date of Birth" name="date_of_birth" type="date"/>
+        <Field label="Occupation" name="occupation"/>
+        <Field label="NID / Passport / Birth Cert No." name="nid_number"/>
+        <Field label="Reg. Form No." name="registration_form_no"/>
+        <div className="wide" style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:10}}>
+          <Field label="Profile Photo" name="customer_photo" type="file"/>
+          <Field label="NID / ID Card" name="nid_photo" type="file"/>
+          <Field label="Reg. Form / Other" name="registration_form_photo" type="file"/>
+        </div>
+        <div className="wide"><Field label="Remarks / Special Note" name="special_note" multiline/></div>
       </Section>
+      <section className="new-customer-card" style={{background:"#fff",border:"1px solid #dce4f0",borderRadius:10,marginBottom:12,padding:"14px 18px",boxShadow:"0 1px 3px rgba(15,35,55,.045)"}}>
+        <header style={{display:"flex",alignItems:"center",gap:10,marginBottom:12,color:"#0f172a"}}><span aria-hidden="true" style={{color:"#2563eb",fontSize:20}}>▧</span><strong style={{fontSize:15}}>Smart KYC (NID / ID Card)</strong><span style={{fontSize:11,color:"#6d28d9",background:"#f3e8ff",borderRadius:20,padding:"3px 9px"}}>✨ Smart OCR</span></header>
+        <div className="new-customer-kyc"><CustomerKycOcr onBusyChange={setKycBusy}/></div>
+      </section>
       <Section title="Contact & Address" subtitle="Phone, address and contact details">
         <CustomerMapPicker/>
         <Field label="Mobile Number" name="mobile_number"/>
