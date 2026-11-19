@@ -161,3 +161,33 @@ function DNSBCollectorDraft(){
   <button type="button" disabled={busy} onClick={save} style={{padding:"10px 16px",background:"#164e91",color:"white",border:0,borderRadius:8}}>{busy?"Saving…":"Save Collector Draft"}</button>
  </section>
 }
+
+function DnsbCollectorDraft(){
+ const [form,setForm]=useState({name:"Local DNSB-LOG",host:"",port:443,auth_type:"password",username:"",tls:true,primary_requested:true});
+ const [busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
+ useEffect(()=>{let active=true;fetch("/api/dnsb-collectors",{cache:"no-store"}).then(r=>r.json()).then(j=>{if(active&&j.success)setForm(j.config)}).catch(()=>{if(active)setError("Collector draft unavailable")});return()=>{active=false}},[]);
+ const update=(key:string,value:string|number|boolean)=>setForm(old=>({...old,[key]:value}));
+ const save=async()=>{setBusy(true);setError("");setNotice("");try{
+  const r=await fetch("/api/dnsb-collectors",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});
+  const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setNotice(j.message);
+ }catch(e){setError(e instanceof Error?e.message:"Save failed")}finally{setBusy(false)}};
+ const field=(title:string,value:string,onChange:(v:string)=>void,placeholder:string)=><label style={{display:"grid",gap:5,fontSize:12,fontWeight:600}}>{title}<input style={input} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder} autoComplete="off"/></label>;
+ return <section style={{...card,marginTop:18}} aria-label="DNSB-LOG Collector Management">
+  <h2 style={{fontSize:20,margin:"0 0 6px"}}>DNSB-LOG · Collector Management</h2>
+  <p style={{fontSize:12,color:"#475569"}}>Add a Local Collector like an email server. This is a safe configuration draft, not a live connection. No passwords or API tokens are accepted here.</p>
+  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12}}>
+   {field("Collector Name",form.name,v=>update("name",v),"Local DNSB-LOG")}
+   {field("IP Address or Domain (port optional)",form.host,v=>update("host",v),"logs.example.com or 192.168.1.10")}
+   <label style={{display:"grid",gap:5,fontSize:12,fontWeight:600}}>HTTPS Port (default 443)<input style={input} type="number" min={1} max={65535} value={form.port} onChange={e=>update("port",e.target.value?Number(e.target.value):443)}/></label>
+   {field("Username (optional until configured)",form.username,v=>update("username",v),"Collector username")}
+   <label style={{display:"grid",gap:5,fontSize:12,fontWeight:600}}>Authentication type<select style={input} value={form.auth_type} onChange={e=>update("auth_type",e.target.value)}><option value="password">Username / Password</option><option value="token">API Token</option></select></label>
+  </div>
+  <div style={{display:"flex",gap:16,flexWrap:"wrap",marginTop:14,fontSize:12}}>
+   <label><input type="checkbox" checked={form.tls} disabled readOnly/> HTTPS / TLS required</label>
+   <label><input type="checkbox" checked={form.primary_requested} onChange={e=>update("primary_requested",e.target.checked)}/> Request Local as Primary</label>
+  </div>
+  <p style={{fontSize:12,color:"#92400e"}}>Password / token: configure through a dedicated encrypted secret-management integration when available. No credentials are stored in this draft. Connection status: Not verified. Primary routing: Unchanged.</p>
+  {error?<p role="alert" style={{color:"#b91c1c"}}>{error}</p>:null}{notice?<p role="status" style={{color:"#166534"}}>{notice}</p>:null}
+  <button type="button" disabled={busy} onClick={save} style={{background:"#164e91",color:"white",padding:"10px 15px",border:0,borderRadius:8,fontWeight:700}}>{busy?"Saving…":"Save Collector Draft"}</button>
+ </section>;
+}
