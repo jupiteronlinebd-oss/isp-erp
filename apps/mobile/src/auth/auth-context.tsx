@@ -42,7 +42,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       if (AppState.currentState !== 'active') return;
       try {
         const response=await apiRequest('/api/session-heartbeat',{method:'POST'});
-        if (!response.ok) { await clearMobileSession(); setIdentity(null); }
+        if (response.status === 401 || response.status === 403) { await clearMobileSession(); setIdentity(null); }
       } catch { /* transient connectivity loss does not erase the local session */ }
     };
     const timer=setInterval(()=>void heartbeat(),4*60*1000);
