@@ -1,0 +1,39 @@
+name: Verify Oracle receiver SSH (read only)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/oracle-receiver-ssh-check.yml'
+      - 'tools/oracle-receiver/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ssh-check:
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number == 526)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate required configuration and authenticate (no deploy)
+        env:
+          ORACLE_DEPLOY_SSH_KEY: ${{ secrets.ORACLE_DEPLOY_SSH_KEY }}
+          ORACLE_SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
+          ORACLE_DEPLOY_HOST: ${{ vars.ORACLE_DEPLOY_HOST }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$ORACLE_DEPLOY_SSH_KEY" || -z "$ORACLE_SSH_KNOWN_HOSTS" || -z "$ORACLE_DEPLOY_HOST" ]]; then
+            echo "::error::Missing ORACLE_DEPLOY_SSH_KEY, ORACLE_SSH_KNOWN_HOSTS, or ORACLE_DEPLOY_HOST"
+            exit 1
+          fi
+          mkdir -m 700 -p ~/.ssh
+          printf '%s\n' "$ORACLE_DEPLOY_SSH_KEY" > ~/.ssh/oracle_deploy_key
+          printf '%s\n' "$ORACLE_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/oracle_deploy_key ~/.ssh/known_hosts
+          ssh-keygen -y -f ~/.ssh/oracle_deploy_key >/dev/null
+          ssh -i ~/.ssh/oracle_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" \
+            'test "$(whoami)" = ubuntu && curl --fail --silent --show-error --max-time 5 http://127.0.0.1:18080/health'
+          echo 'Oracle SSH key and read-only receiver health check succeeded'
