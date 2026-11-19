@@ -33,6 +33,7 @@ const dateBlock = ingestRosVersion === "7" ? [
   ':local stamp ($isoDate . "T" . $t . "+06:00")'
 ].join("\n");
 const lines = [
+  ':if ([:len [/system script job find where script="jos-erp-telemetry-heartbeat"]] > 1) do={ :return }',
   `:local endpoint "${endpoint}"`,
   `:local token "${token}"`,
   dateBlock,
