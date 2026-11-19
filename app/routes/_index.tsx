@@ -568,9 +568,20 @@ export default function DashboardPage() {
       .jbd-dashboard[data-theme="dark"] .jbd-monthly-history-note{color:#f5d38b}
       @media(max-width:560px){.jbd-monthly-client-summary{grid-template-columns:1fr;gap:8px}.jbd-monthly-client-stat{min-height:90px;padding:12px}.jbd-monthly-client-stat strong{font-size:15px}.jbd-monthly-client-stat b{font-size:25px}}
 
+      /* Reference palette: scoped to Dashboard only; shared sidebar and shell untouched. */
+      .jbd-dashboard{background:linear-gradient(145deg,#edf4ff 0%,#f3f7fd 48%,#e9f2ff 100%)!important;color:#172b4a}
+      .jbd-dashboard .jbd-command-bar{background:linear-gradient(110deg,#142b61 0%,#203d82 60%,#2c326e 100%)!important;color:#fff}
+      .jbd-dashboard .jbd-executive-card{border:1px solid #d7e2f3!important;box-shadow:0 4px 12px #23477c16!important}
+      .jbd-dashboard .jbd-exec-purple{background:linear-gradient(135deg,#f4f0ff 0%,#fff 64%,#e9e2ff 100%)!important}
+      .jbd-dashboard .jbd-exec-green{background:linear-gradient(135deg,#e9f9f0 0%,#fff 65%,#d9f4eb 100%)!important}
+      .jbd-dashboard .jbd-exec-blue{background:linear-gradient(135deg,#eaf5ff 0%,#fff 64%,#dcecff 100%)!important}
+      .jbd-dashboard .jbd-exec-red{background:linear-gradient(135deg,#fff0f2 0%,#fff 64%,#ffe0e8 100%)!important}
+      .jbd-dashboard .jbd-mini-card{border:1px solid #dbe5f3!important;background:linear-gradient(135deg,#fff 0%,#f3f7ff 100%)!important;box-shadow:0 3px 10px #23477c12!important}
+      .jbd-dashboard .jbd-panel{background:#fff;border:1px solid #dbe5f1;box-shadow:0 4px 14px #23477c12}
+      @media(max-width:720px){.jbd-dashboard{padding:10px 8px 22px!important}.jbd-dashboard .jbd-command-bar{padding:12px!important}}
       /* Screenshot fidelity pass: layout/typography only; all existing loader data and permission guards retained. */
       .jbd-dashboard{background:#f4f6fc!important;padding:12px 14px 30px}
-      .jbd-dashboard .jbd-command-bar{background:linear-gradient(105deg,#172c5c 0%,#243a77 62%,#432a7b 100%);border-radius:13px;padding:16px 20px;box-shadow:0 5px 20px #172d591a}
+      .jbd-dashboard .jbd-command-bar{background:linear-gradient(105deg,#102856 0%,#183a7a 62%,#14356e 100%);border-radius:13px;padding:16px 20px;box-shadow:0 5px 20px #172d591a}
       .jbd-dashboard .jbd-command-intro{margin:8px 3px 18px}
       .jbd-dashboard .jbd-command-intro strong{font-size:26px;letter-spacing:-.65px}
       .jbd-dashboard .jbd-executive-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:16px}
