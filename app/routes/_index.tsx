@@ -570,7 +570,7 @@ export default function DashboardPage() {
 
       /* Screenshot fidelity pass: layout/typography only; all existing loader data and permission guards retained. */
       .jbd-dashboard{background:#f4f6fc!important;padding:12px 14px 30px}
-      .jbd-dashboard .jbd-command-bar{background:linear-gradient(105deg,#172c5c 0%,#243a77 62%,#432a7b 100%);border-radius:13px;padding:16px 20px;box-shadow:0 5px 20px #172d591a}
+      .jbd-dashboard .jbd-command-bar{background:linear-gradient(105deg,#102856 0%,#183a7a 62%,#14356e 100%);border-radius:13px;padding:16px 20px;box-shadow:0 5px 20px #172d591a}
       .jbd-dashboard .jbd-command-intro{margin:8px 3px 18px}
       .jbd-dashboard .jbd-command-intro strong{font-size:26px;letter-spacing:-.65px}
       .jbd-dashboard .jbd-executive-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:16px}
