@@ -697,7 +697,7 @@ export default function DashboardPage() {
         {showSupport&&<Link to="/tickets" className="jbd-action-white">🎫 Open Ticket</Link>}
       </div>
     </header>
-    <div className="jbd-command-intro"><strong>JupiterBD Command Center</strong><span>Real-time ISP Operations, Billing, Network &amp; Team Overview</span></div>
+    <div className="jbd-command-intro"><span>Real-time ISP Operations, Billing, Network &amp; Team Overview</span></div>
     <section className="jbd-executive-grid" aria-label="Executive KPI overview">
       {showCustomers&&<Link to="/customers?status=active" className="jbd-executive-card jbd-exec-purple"><span className="jbd-exec-label">♟ Total Active Clients</span><strong>{Number(stats.activeCustomers||0).toLocaleString("en-BD")}</strong><small>{presence.available?`${Number(presence.online||0).toLocaleString("en-BD")} online · ${Number(presence.offline||0).toLocaleString("en-BD")} offline`:"PPPoE presence not verified"}</small></Link>}
       {showBilling&&<Link to="/billing/collections" className="jbd-executive-card jbd-exec-green"><span className="jbd-exec-label">৳ Monthly Collected</span><strong>{money(operations[9]?.total)}</strong><small>Verified month-to-date collections</small></Link>}
