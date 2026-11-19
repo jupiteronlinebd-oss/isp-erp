@@ -7,6 +7,7 @@ on:
       - '.github/workflows/github-ubuntu-deploy.yml'
   workflow_dispatch:
   # Main-branch recovery deploy: run compatibility tests and build before publishing.
+  # Recovery 2026-11-20: trigger GitHub-hosted Ubuntu code-only deployment after MikroTik PR #555; no D1 migrations.
 
 permissions:
   contents: read
