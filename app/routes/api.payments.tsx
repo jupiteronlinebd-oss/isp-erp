@@ -67,7 +67,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     SELECT i.id,i.invoice_number,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,
       COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND p.payment_status IN ('completed','pending')),0) AS received
     FROM invoices i JOIN customers c ON c.id=i.customer_id
-    WHERE i.status IN ('unpaid','partial','overdue')\n    ${adminSession(session)?'':'AND '+scopeSql.replaceAll('p.customer_id','i.customer_id')}
+    WHERE i.status IN ('unpaid','partial','overdue')
+    ${adminSession(session)?'':'AND '+scopeSql.replaceAll('p.customer_id','i.customer_id')}
     ORDER BY i.due_date ASC,i.id DESC LIMIT 500
   `).bind(...(adminSession(session)?[]:[session.staffId])).all();
   const {results:staff}=await db.prepare(adminSession(session)?"SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300":"SELECT id,name FROM staff WHERE is_active=1 AND (id=? OR EXISTS(SELECT 1 FROM staff_branch_scopes x JOIN staff_branch_scopes y ON y.branch_id=x.branch_id AND (x.pop_id IS NULL OR y.pop_id IS NULL OR x.pop_id=y.pop_id) WHERE x.staff_id=? AND y.staff_id=staff.id)) ORDER BY name LIMIT 300").bind(...(adminSession(session)?[]:[session.staffId,session.staffId])).all();
