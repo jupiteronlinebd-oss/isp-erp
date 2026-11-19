@@ -11,7 +11,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: isp-erp-production
+  # Keep the GitHub-hosted fallback from waiting behind offline Windows runners.
+  # Do not manually run both production deployment workflows simultaneously.
+  group: isp-erp-github-ubuntu-fallback
   cancel-in-progress: false
 
 jobs:
