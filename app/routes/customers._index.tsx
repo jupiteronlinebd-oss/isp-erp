@@ -670,9 +670,9 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
             ))}
           </div>
         </details>
-        <style>{optionalCustomerColumns.filter(column => hiddenCustomerColumns.includes(column.key)).map(column => `.customer-table th:nth-child(${column.index + (canSelect ? 1 : 0)}), .customer-table td:nth-child(${column.index + (canSelect ? 1 : 0)}) { display: none !important; }`).join("\n")}</style>
+        <style>{optionalCustomerColumns.filter(column => hiddenCustomerColumns.includes(column.key)).map(column => `#customer-list-table th:nth-child(${column.index + (canSelect ? 1 : 0)}), #customer-list-table td:nth-child(${column.index + (canSelect ? 1 : 0)}) { display: none !important; }`).join("\n")}</style>
         <div className="customer-table-wrap">
-          <table className="customer-table">
+          <table id="customer-list-table" className="customer-table">
             <thead>
               <tr>
                 {canSelect && <th><input type="checkbox" aria-label={t("Select up to 100 clients on this page")} title={t("Selection is limited to 100 clients at a time")} checked={allSelected} onChange={e=>togglePageSelection(e.target.checked)}/></th>}
