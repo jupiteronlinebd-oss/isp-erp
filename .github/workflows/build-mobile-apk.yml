@@ -38,7 +38,7 @@ jobs:
       - name: Build Android test APK
         working-directory: apps/mobile/android
         run: .\gradlew.bat assembleDebug --no-daemon
-      - name: Publish test APK artifact
+      - name: Record APK checksum\n        working-directory: apps/mobile/android/app/build/outputs/apk/debug\n        run: |\n          Get-FileHash app-debug.apk -Algorithm SHA256 | Format-List\n          Get-Item app-debug.apk | Select-Object Name,Length,LastWriteTime | Format-List\n      - name: Publish test APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: JupiterBD-Android-test-APK
