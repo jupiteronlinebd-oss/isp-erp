@@ -25,7 +25,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
+          # No root npm lockfile exists; npm caching would fail before install.
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
