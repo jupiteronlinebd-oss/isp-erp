@@ -161,6 +161,15 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
     return () => window.clearInterval(timer);
   }, [revalidator]);
   const canSelect = canBulk || canSync || canNotify || canBillingView;
+  // Presentation-only column visibility: no changes to data, form inputs, or actions.
+  const [hiddenCustomerColumns, setHiddenCustomerColumns] = useState<string[]>([]);
+  const optionalCustomerColumns = [
+    { key: "connection", label: "Connection Type", index: 8 },
+    { key: "address", label: "Registered Address", index: 9 },
+    { key: "profile", label: "MikroTik Profile", index: 11 },
+  ];
+  const toggleCustomerColumn = (key: string) =>
+    setHiddenCustomerColumns(previous => previous.includes(key) ? previous.filter(value => value !== key) : [...previous, key]);
   const [selected, setSelected] = useState<number[]>([]);
   const [bulkAction, setBulkAction] = useState("set-status");
   const [bulkValue, setBulkValue] = useState("inactive");
@@ -650,6 +659,18 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
           <span className="customer-muted">{t("MikroTik status is shown as unknown if its last check is older than 5 minutes.")}</span>
         </div>
 
+        <details style={{margin:"12px 0",padding:"10px 12px",border:"1px solid #dbe4ef",borderRadius:10}}>
+          <summary style={{cursor:"pointer",fontWeight:700}}>{t("Column Visibility")}</summary>
+          <div style={{display:"flex",flexWrap:"wrap",gap:14,marginTop:10}}>
+            {optionalCustomerColumns.map(column => (
+              <label key={column.key} style={{display:"inline-flex",alignItems:"center",gap:6,cursor:"pointer"}}>
+                <input type="checkbox" checked={!hiddenCustomerColumns.includes(column.key)} onChange={() => toggleCustomerColumn(column.key)} />
+                {t(column.label)}
+              </label>
+            ))}
+          </div>
+        </details>
+        <style>{optionalCustomerColumns.filter(column => hiddenCustomerColumns.includes(column.key)).map(column => `.customer-table th:nth-child(${column.index + (canSelect ? 1 : 0)}), .customer-table td:nth-child(${column.index + (canSelect ? 1 : 0)}) { display: none !important; }`).join("\n")}</style>
         <div className="customer-table-wrap">
           <table className="customer-table">
             <thead>
