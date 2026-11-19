@@ -9,6 +9,13 @@ export async function action({request,context}:ActionFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;if(request.method!=="POST")return json({success:false,error:"Method not allowed"},405);
  const auth=request.headers.get("Authorization")||"",token=auth.startsWith("Bearer ")?auth.slice(7).trim():"";
  if(!/^[0-9a-f]{64}$/i.test(token))return json({success:false,error:"Bearer token required"},401);
+ const contentType=request.headers.get("Content-Type")||"";
+ if(!/^application\/json(?:\s*;|\s*$)/i.test(contentType))return json({success:false,error:"JSON content type required"},415);
+ const length=Number(request.headers.get("Content-Length")||0);
+ if(!Number.isFinite(length)||length>1048576)return json({success:false,error:"Payload too large"},413);
+ // Authenticate before parsing potentially expensive untrusted telemetry.
+ const tokenHash=await digestHex(token),agent=await env.DB.prepare("SELECT id,token_hash,is_active FROM nms_agent_registrations WHERE token_hash=?").bind(tokenHash).first<any>();
+ if(!agent||Number(agent.is_active)!==1||!safeSecretEqual(tokenHash,String(agent.token_hash)))return json({success:false,error:"Invalid agent token"},401);
  let body:any;try{body=await request.json();}catch{return json({success:false,error:"Malformed JSON"},400);}
  const eventId=key(body?.event_id,160),type=key(body?.event_type,30),stamp=body?.timestamp,deviceId=Number(body?.device_id);
  if(!eventId||!validStamp(stamp)||!Number.isSafeInteger(deviceId)||deviceId<1||!["heartbeat","inventory","metric","onu_snapshot","pppoe_snapshot","alert"].includes(type||""))return json({success:false,error:"Invalid event envelope"},400);
