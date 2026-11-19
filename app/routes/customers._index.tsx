@@ -164,9 +164,9 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
   // Presentation-only column visibility: no changes to data, form inputs, or actions.
   const [hiddenCustomerColumns, setHiddenCustomerColumns] = useState<string[]>([]);
   const optionalCustomerColumns = [
-    { key: "connection", label: "Connection Type", index: 8 },
-    { key: "address", label: "Registered Address", index: 9 },
-    { key: "profile", label: "MikroTik Profile", index: 11 },
+    { key: "connection", label: "Connection Type", index: 7 },
+    { key: "address", label: "Registered Address", index: 8 },
+    { key: "profile", label: "MikroTik Profile", index: 10 },
   ];
   const toggleCustomerColumn = (key: string) =>
     setHiddenCustomerColumns(previous => previous.includes(key) ? previous.filter(value => value !== key) : [...previous, key]);
