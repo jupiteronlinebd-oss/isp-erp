@@ -16,8 +16,11 @@ const sections = [
   { key: 'network', label: 'Network monitoring', permissions: ['network.view','network.mikrotik.view','network.olt.view'], icon: '⌁' },
   { key: 'hrm', label: 'Attendance & field work', permissions: ['hrm.attendance.self','hrm.view'], icon: '◷' },
   { key: 'branches', label: 'Branch / POP', permissions: ['branches.view','branches.manage'], icon: '⌖' },
+  { key: 'reports', label: 'Reports', permissions: ['reports.view'], icon: '▤' },
+  { key: 'btrc', label: 'BTRC Reports', permissions: ['btrc.view','reports.btrc.view'], icon: '▥' },
+  { key: 'olt', label: 'OLT Monitoring', permissions: ['network.olt.view'], icon: '◉' },
 ];
-const modulePaths:Record<string,string>={customers:'/customers',billing:'/billing/list',support:'/support',network:'/network',hrm:'/modules/hrm-my-attendance',branches:'/branches'};
+const modulePaths:Record<string,string>={customers:'/customers',billing:'/billing/list',support:'/support',network:'/network',hrm:'/modules/hrm-my-attendance',branches:'/branches',reports:'/reports',btrc:'/btrc-dis-report',olt:'/network-olt-snmp-monitoring'};
 export default function HomeScreen() {
   const { identity, loading, login, logout } = useAuth();
   const [kind, setKind] = useState<ActorKind>('staff');
