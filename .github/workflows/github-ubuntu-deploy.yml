@@ -1,20 +1,19 @@
-name: Emergency Cloudflare deploy (GitHub Ubuntu)
+name: Build and deploy ISP ERP (GitHub Ubuntu)
 
 on:
   push:
     branches: [main]
-    paths:
-      - '.github/workflows/github-ubuntu-deploy.yml'
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   workflow_dispatch:
-  # Main-branch recovery deploy: run compatibility tests and build before publishing.
-  # Recovery 2026-11-20: trigger GitHub-hosted Ubuntu code-only deployment after MikroTik PR #555; no D1 migrations.
+  # Default production workflow: GitHub-hosted Ubuntu, tests and build before deploy.
 
 permissions:
   contents: read
 
 concurrency:
-  # Keep the GitHub-hosted fallback from waiting behind offline Windows runners.
-  # Do not manually run both production deployment workflows simultaneously.
+  # Serialize GitHub-hosted production deploys; do not cancel in-progress deploys.
   group: isp-erp-github-ubuntu-fallback
   cancel-in-progress: false
 
