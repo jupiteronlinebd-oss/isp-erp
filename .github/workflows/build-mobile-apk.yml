@@ -8,45 +8,40 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: jupiterbd-mobile-apk
+  group: jupiterbd-mobile-eas-production
   cancel-in-progress: false
 jobs:
-  android-apk:
-    runs-on: [self-hosted, Windows]
-    timeout-minutes: 120
+  android-eas-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: apps/mobile
-        shell: pwsh
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      CI: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Verify Expo token is configured
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::EXPO_TOKEN repository secret is missing"
+            exit 1
+          fi
       - name: Install dependencies
         run: npm install --include=dev --no-audit --no-fund
-      - name: Typecheck
+      - name: Typecheck mobile app
         run: npm run typecheck
-      - name: Generate Android project (Expo prebuild)
-        run: npx expo prebuild --platform android --no-install
-      - name: Build Android test APK
-        working-directory: apps/mobile/android
-        run: .\gradlew.bat assembleDebug --no-daemon
-      - name: Record APK checksum
-        working-directory: apps/mobile/android/app/build/outputs/apk/debug
+      - name: Verify Expo project and APK configuration
         run: |
-          Get-FileHash app-debug.apk -Algorithm SHA256 | Format-List
-          Get-Item app-debug.apk | Select-Object Name,Length,LastWriteTime | Format-List
-      - name: Publish test APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: JupiterBD-Android-test-APK
-          path: apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
+          node -e 'const a=require("./app.json").expo; const e=require("./eas.json"); if(a.owner!=="jupiterbd" || a.extra?.eas?.projectId!=="2a22ea50-2904-4f62-8171-57a399d4d454" || a.android?.package!=="bd.jupiter.erp.mobile" || e.build?.production?.android?.buildType!=="apk" || e.build?.production?.autoIncrement!==true) process.exit(1); console.log("Existing JupiterBD Expo project, Android package and production APK profile verified");'
+      - name: Authenticate with existing Expo account
+        run: npx --yes eas-cli@27.10.0 whoami --non-interactive
+      - name: Build signed production APK using existing EAS credentials
+        run: npx --yes eas-cli@27.10.0 build --platform android --profile production --non-interactive --wait
+      - name: Expo build location
+        if: always()
+        run: echo "View signed APK and build logs at https://expo.dev/accounts/jupiterbd/projects/jupiterbd-erp-mobile/builds"
