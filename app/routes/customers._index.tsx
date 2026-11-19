@@ -476,27 +476,6 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
         .customers-page .customer-mobile-actions a { border-radius:999px; box-shadow:0 2px 5px #12344a12; }
         .customers-page .customer-mobile-grid > div { border:1px solid #dce7ee; }
         .customers-page .customer-mobile-item { border:1px solid #cbdde8; }
-        /* Compact billing-style customer rows on phones and tablets. */
-        @media screen and (max-width:1024px), screen and (max-device-width:760px) {
-          .customers-page .customer-table-wrap { display:none !important; }
-          .customers-page .customer-mobile-list { display:block !important; }
-          .customers-page .customer-mobile-item { padding:10px 12px !important; margin-top:7px !important; border-radius:9px !important; box-shadow:none !important; }
-          .customers-page .customer-mobile-head { margin-bottom:3px !important; align-items:center; }
-          .customers-page .customer-mobile-code { font-size:12px !important; margin-bottom:0 !important; }
-          .customers-page .customer-mobile-name { font-size:15px !important; line-height:1.2 !important; }
-          .customers-page .customer-mobile-item > .customer-muted { font-size:11px !important; }
-          .customers-page .customer-mobile-grid { grid-template-columns:repeat(3,minmax(0,1fr)) !important; gap:5px !important; margin-top:7px !important; }
-          .customers-page .customer-mobile-grid > div { padding:6px 7px !important; border-radius:5px !important; background:#f7fafc !important; }
-          .customers-page .customer-mobile-grid small { font-size:10px !important; font-weight:650 !important; margin-bottom:1px !important; }
-          .customers-page .customer-mobile-grid strong { font-size:12px !important; line-height:1.3 !important; }
-          .customers-page .customer-mobile-actions { display:flex !important; flex-wrap:wrap !important; gap:5px !important; margin-top:7px !important; padding-top:7px !important; }
-          .customers-page .customer-mobile-actions a { min-height:30px !important; padding:5px 9px !important; font-size:11px !important; border-radius:7px !important; flex:1 1 auto; box-shadow:none !important; }
-          .customers-page .customer-status { font-size:11px !important; padding:3px 7px !important; }
-          .customers-page .customer-card { padding:10px !important; margin-bottom:10px !important; }
-        }
-        @media screen and (max-width:380px), screen and (max-device-width:380px) {
-          .customers-page .customer-mobile-grid { grid-template-columns:repeat(2,minmax(0,1fr)) !important; }
-        }
         /* Mobile-first directory: readable cards even when a phone browser uses a wide CSS viewport. */
         @media(max-width:1024px) {
           .customers-page { width:100%; min-width:0; }
