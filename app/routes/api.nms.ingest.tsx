@@ -19,8 +19,6 @@ export async function action({request,context}:ActionFunctionArgs){
  let body:any;try{body=await request.json();}catch{return json({success:false,error:"Malformed JSON"},400);}
  const eventId=key(body?.event_id,160),type=key(body?.event_type,30),stamp=body?.timestamp,deviceId=Number(body?.device_id);
  if(!eventId||!validStamp(stamp)||!Number.isSafeInteger(deviceId)||deviceId<1||!["heartbeat","inventory","metric","onu_snapshot","pppoe_snapshot","alert"].includes(type||""))return json({success:false,error:"Invalid event envelope"},400);
- const tokenHash=await digestHex(token),agent=await env.DB.prepare("SELECT id,token_hash,is_active FROM nms_agent_registrations WHERE token_hash=?").bind(tokenHash).first<any>();
- if(!agent||Number(agent.is_active)!==1||!safeSecretEqual(tokenHash,String(agent.token_hash)))return json({success:false,error:"Invalid agent token"},401);
  const mapped=await env.DB.prepare("SELECT 1 FROM nms_agent_device_map WHERE agent_id=? AND device_id=?").bind(agent.id,deviceId).first();if(!mapped)return json({success:false,error:"Device is not assigned to this agent"},403);
  const payloadHash=await digestHex(JSON.stringify(body));
  try{await env.DB.prepare("INSERT INTO nms_ingest_events(event_id,agent_id,event_type,source_timestamp,payload_hash) VALUES(?,?,?,?,?)").bind(eventId,agent.id,type,stamp,payloadHash).run();}catch{return json({success:true,duplicate:true});}
