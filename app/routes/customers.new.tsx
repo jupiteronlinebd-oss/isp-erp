@@ -189,19 +189,21 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 }
 
-const inputStyle: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"border-box",padding:"11px 13px",border:"1px solid #d8dce1",borderRadius:22,background:"#f8f8f8",fontSize:13,color:"#263548",minHeight:42,outlineColor:"#21465e" };
-const labelStyle: React.CSSProperties = { display:"grid",gap:6,fontSize:10,color:"#84909a",fontWeight:500,minWidth:0,textTransform:"uppercase",letterSpacing:".15px" };
+const inputStyle: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"border-box",padding:"11px 13px",border:"1px solid #d8dce1",borderRadius:7,background:"#fff",fontSize:12,color:"#17233b",minHeight:38,outlineColor:"#2563eb" };
+const labelStyle: React.CSSProperties = { display:"grid",gap:6,fontSize:11,color:"#17233b",fontWeight:650,minWidth:0 };
 function Field({label,name,type="text",required=false,placeholder="",multiline=false,children}:any) {
   return <label style={labelStyle}>{label}{required&&<span style={{color:"#dc2626",display:"inline"}}> *</span>}
     {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={3} style={{...inputStyle,borderRadius:12,resize:"vertical",minHeight:76}}/> : <input name={name} type={type} required={required} placeholder={placeholder} style={inputStyle}/>)}
   </label>;
 }
 function Section({title,subtitle,children}:any) {
-  return <section style={{background:"#fff",border:"1px solid #e6e8eb",borderRadius:15,overflow:"hidden",marginBottom:16,boxShadow:"0 1px 3px rgba(15,35,55,.04)"}}>
-    <header style={{background:"#21465e",color:"#fff",padding:"12px 16px"}}>
-      <strong style={{fontSize:13}}>▣ {title}</strong><div style={{fontSize:10,opacity:.85,marginTop:3}}>{subtitle}</div>
+  const sectionIcon = title.startsWith("Personal") ? "♙" : title.startsWith("Contact") ? "♧" : title.startsWith("Network") ? "◉" : "⚙";
+  return <section className="new-customer-card" style={{background:"#fff",border:"1px solid #dce4f0",borderRadius:10,overflow:"hidden",marginBottom:12,boxShadow:"0 1px 3px rgba(15,35,55,.045)"}}>
+    <header style={{background:"#fff",color:"#0f172a",padding:"12px 18px 4px",display:"flex",alignItems:"center",gap:10}}>
+      <span aria-hidden="true" style={{color:"#2563eb",fontSize:22,fontWeight:800}}>{sectionIcon}</span>
+      <strong style={{fontSize:15,fontWeight:800}}>{title}</strong>
     </header>
-    <div className="registration-grid" style={{padding:15,display:"grid",gridTemplateColumns:"repeat(4,minmax(0,1fr))",gap:14}}>{children}</div>
+    <div className="registration-grid" style={{padding:"8px 18px 18px",display:"grid",gridTemplateColumns:"repeat(4,minmax(0,1fr))",gap:12}}>{children}</div>
   </section>;
 }
 
@@ -360,8 +362,13 @@ export default function NewCustomerPage() {
   const [kycBusy,setKycBusy] = useState(false);
   const filteredSubZones = subZones.filter((item:any)=>String(item.parent_id)===zoneId);
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
-  return <main style={{maxWidth:1180,margin:"0 auto",padding:"8px 10px 22px",color:"#243448"}}>
+  return <main className="new-customer-page" style={{maxWidth:1500,margin:"0 auto",padding:"8px 14px 24px",color:"#17233b"}}>
     <style>{`
+      .new-customer-page{font-family:inherit}
+      .new-customer-page .registration-grid>*{min-width:0}
+      .new-customer-page .registration-grid input:not([type="checkbox"]):not([type="radio"]),.new-customer-page .registration-grid select,.new-customer-page .registration-grid textarea{max-width:100%;border-radius:7px!important;background:#fff!important;border-color:#cbd5e1!important}
+      .new-customer-page .registration-grid input:focus,.new-customer-page .registration-grid select:focus,.new-customer-page .registration-grid textarea:focus{outline:2px solid #93c5fd!important;outline-offset:1px}
+      .new-customer-page .new-customer-card:focus-within{border-color:#bfdbfe}
       .registration-grid>*{min-width:0}
       .registration-grid .wide{grid-column:span 2}
       .registration-grid .full{grid-column:1/-1}
@@ -369,10 +376,10 @@ export default function NewCustomerPage() {
       @media(max-width:420px){.registration-grid{grid-template-columns:1fr!important}.registration-grid .wide{grid-column:span 1}}
     `}</style>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:16}}>
-      <div><Link to="/customers" style={{color:"#941b81",fontSize:12}}>← Client List</Link><h1 style={{fontSize:22,fontWeight:700,margin:"7px 0 3px",color:"#21465e"}}>{t("Add New Client")}</h1><div style={{fontSize:12,color:"#748196"}}>{t("Customer profile, network location and service information")}</div></div>
+      <div><div style={{display:"flex",alignItems:"center",gap:8,fontSize:12,marginBottom:10}}><Link to="/customers" style={{color:"#64748b"}}>Customers</Link><span aria-hidden="true">›</span><strong>New Customer</strong></div><div style={{display:"flex",alignItems:"center",gap:12}}><span aria-hidden="true" style={{fontSize:25,color:"#2563eb"}}>♙</span><div><h1 style={{fontSize:23,fontWeight:800,margin:"0 0 3px",color:"#0f172a"}}>New Customer</h1><div style={{fontSize:12,color:"#475569"}}>Add a new customer with personal, KYC, contact, network and billing information.</div></div></div></div>
       <span style={{fontSize:11,color:"#64748b"}}>* Required fields</span>
     </div>
-    <Form method="post" encType="multipart/form-data" onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"#f1f2f3",borderRadius:18,padding:0}}>
+    <Form method="post" encType="multipart/form-data" onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <Section title="Personal Information" subtitle="Fill in customer identity details">
         <Field label="Customer Name" name="name" required/>
@@ -389,7 +396,7 @@ export default function NewCustomerPage() {
         <CustomerKycOcr onBusyChange={setKycBusy}/>
         <Field label="Registration Form Picture (JPG/PNG/WebP, max 5 MB)" name="registration_form_photo" type="file"/>
       </Section>
-      <Section title="Contact Information" subtitle="Phone, address and contact details">
+      <Section title="Contact & Address" subtitle="Phone, address and contact details">
         <CustomerMapPicker/>
         <Field label="Mobile Number" name="mobile_number"/>
         <Field label="Phone Number" name="phone" required/>
@@ -404,7 +411,7 @@ export default function NewCustomerPage() {
         <Field label="Present Address" name="present_address" multiline/>
         <Field label="Permanent Address" name="permanent_address" multiline/>
       </Section>
-      <Section title="Network & Product Information" subtitle="Assign the customer to the physical network">
+      <Section title="Network & Product" subtitle="Assign the customer to the physical network">
         <Field label={t("Zone")} name="zone"><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={inputStyle}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
         <Field label={t("Sub Zone")} name="sub_zone"><select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} disabled={!zoneId} style={inputStyle}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
         <Field label={t("Box")} name="box_id"><select name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
@@ -438,10 +445,10 @@ export default function NewCustomerPage() {
         <label style={{...labelStyle,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1"/> {t("VIP Client")}</label>
       </Section>
       <CustomerOnboardingExtras/>
-      <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",padding:"8px 12px 24px"}}>
-        <Link to="/customers" style={{padding:"11px 18px",border:"1px solid #cbd5e1",borderRadius:9,color:"#475569",fontSize:13}}>{t("Go To List")}</Link>
-        <button type="submit" disabled={kycBusy} style={{padding:"11px 22px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":t("Save Client")}</button>
-      </div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",alignItems:"center",gap:10,fontSize:12,color:"#475569"}}><span aria-hidden="true" style={{fontSize:22,color:"#2563eb"}}>▣</span><strong style={{fontSize:14,color:"#0f172a"}}>Ready to save?</strong><span>All customer information will be saved using the existing onboarding process.</span></div><div style={{display:"flex",gap:10,alignItems:"center"}}>
+        <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Cancel</Link>
+        <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save Changes"}</button>
+      </div></div>
     </Form>
   </main>;
 }
