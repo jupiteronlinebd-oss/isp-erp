@@ -9,8 +9,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as AuthEnv;
   const session = await getStaffSession(env, request);
   if (!session || !hasPermission(session, "payments.view")) return Response.json({success:false,error:"Payment view permission required"},{status:403});
-  // This legacy list aggregates every branch. Until its queries are scoped, deny non-admin reads.
-  if (!adminSession(session)) return Response.json({success:false,error:"Branch-scoped payment listing is not available"},{status:403});
+
   const db = env.DB;
   const url = new URL(request.url);
   const rawPage = url.searchParams.get("page") || "1";
@@ -21,6 +20,18 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const q = (url.searchParams.get("q") || "").trim().slice(0, 80);
   const where: string[] = [];
   const args: (string | number)[] = [];
+  // Fail closed: customer router and active device binding must agree, and staff scope must match.
+  // Unmapped/ambiguous customers are excluded for non-admin staff.
+  const scopeSql = `EXISTS (SELECT 1 FROM customers sc
+    LEFT JOIN packages sp ON sp.id=sc.package_id
+    JOIN erp_mikrotik_routers sr ON sr.id=COALESCE(sc.mikrotik_router_id,sp.mikrotik_router_id,
+      (SELECT MIN(nd.router_id) FROM customer_network_devices nd WHERE nd.customer_id=sc.id AND nd.router_id IS NOT NULL AND nd.status!='retired')) AND sr.is_active=1
+    JOIN staff_branch_scopes ss ON ss.staff_id=? AND ss.branch_id=sr.branch_id AND (ss.pop_id IS NULL OR ss.pop_id=sr.pop_id)
+    WHERE sc.id=p.customer_id AND sc.archived_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM customer_network_devices nd WHERE nd.customer_id=sc.id AND nd.router_id IS NOT NULL AND nd.status!='retired'
+        AND nd.router_id<>sr.id)
+      AND (SELECT COUNT(DISTINCT nd.router_id) FROM customer_network_devices nd WHERE nd.customer_id=sc.id AND nd.router_id IS NOT NULL AND nd.status!='retired')<=1)`;
+  if (!adminSession(session)) { where.push(scopeSql); args.push(session.staffId); }
   if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) { where.push("date(p.payment_date) >= date(?)"); args.push(from); }
   if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) { where.push("date(p.payment_date) <= date(?)"); args.push(to); }
   if (METHODS.has(method)) { where.push("lower(p.payment_method) = ?"); args.push(method); }
@@ -48,17 +59,18 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     ORDER BY p.payment_date DESC,p.id DESC LIMIT ? OFFSET ?
   `).bind(...args, PAGE_SIZE, (current - 1) * PAGE_SIZE).all();
   const summary = await db.prepare(`
-    SELECT COUNT(*) AS transactions, COALESCE(SUM(amount),0) AS collected
-    FROM payments WHERE payment_status='completed' AND date(payment_date)=date('now')
-  `).first();
+    SELECT COUNT(*) AS transactions, COALESCE(SUM(p.amount),0) AS collected
+    FROM payments p WHERE p.payment_status='completed' AND date(p.payment_date)=date('now')
+    ${adminSession(session)?"":"AND "+scopeSql}
+  `).bind(...(adminSession(session)?[]:[session.staffId])).first();
   const { results: invoices } = await db.prepare(`
     SELECT i.id,i.invoice_number,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,
       COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND p.payment_status IN ('completed','pending')),0) AS received
     FROM invoices i JOIN customers c ON c.id=i.customer_id
-    WHERE i.status IN ('unpaid','partial','overdue')
+    WHERE i.status IN ('unpaid','partial','overdue')\n    ${adminSession(session)?'':'AND '+scopeSql.replaceAll('p.customer_id','i.customer_id')}
     ORDER BY i.due_date ASC,i.id DESC LIMIT 500
-  `).all();
-  const {results:staff}=await db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300").all();
+  `).bind(...(adminSession(session)?[]:[session.staffId])).all();
+  const {results:staff}=await db.prepare(adminSession(session)?"SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300":"SELECT id,name FROM staff WHERE is_active=1 AND (id=? OR EXISTS(SELECT 1 FROM staff_branch_scopes x JOIN staff_branch_scopes y ON y.branch_id=x.branch_id AND (x.pop_id IS NULL OR y.pop_id IS NULL OR x.pop_id=y.pop_id) WHERE x.staff_id=? AND y.staff_id=staff.id)) ORDER BY name LIMIT 300").bind(...(adminSession(session)?[]:[session.staffId,session.staffId])).all();
   return { payments: results, invoices, staff, summary, total, page: current, pages, from, to, method, q };
 }
 
