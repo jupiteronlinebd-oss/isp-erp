@@ -79,6 +79,21 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-shell .j-content :is(input,select,textarea):focus-visible{outline:2px solid var(--erp-accent,#1689d5);outline-offset:1px}
           .j-shell[data-theme="dark"] .j-nav a.active{color:color-mix(in srgb,var(--erp-accent,#1689d5) 75%,white);background:color-mix(in srgb,var(--erp-accent,#1689d5) 20%,transparent)}
 
+          /* Reference-matched Command Center sidebar: visual-only; keep navigation, RBAC and handlers intact. */
+          .j-shell:not([data-theme="dark"]) .j-sidebar{background:linear-gradient(180deg,#192a53 0%,#28245b 52%,#342266 100%);color:#e9eafa;border-right:1px solid #554b8c!important;box-shadow:3px 0 18px #14234718!important}
+          .j-shell:not([data-theme="dark"]) .j-brand{background:#16264b;border-bottom:1px solid #425b8a!important}
+          .j-shell:not([data-theme="dark"]) .j-nav-label{color:#9fb2e4;font-size:10px;letter-spacing:1.1px}
+          .j-shell:not([data-theme="dark"]) .j-nav a,.j-shell:not([data-theme="dark"]) .j-nav summary{color:#e3e9fc;border-radius:9px;margin:2px 5px;padding:10px 11px}
+          .j-shell:not([data-theme="dark"]) .j-nav a:hover,.j-shell:not([data-theme="dark"]) .j-nav summary:hover{background:#ffffff1a;color:#fff}
+          .j-shell:not([data-theme="dark"]) .j-nav a.active{background:linear-gradient(100deg,#7058e9,#4c65d9);color:#fff;box-shadow:0 4px 14px #090c3638,inset 3px 0 #bcb0ff;font-weight:800}
+          .j-shell:not([data-theme="dark"]) .j-side-foot{background:#251e53;color:#aebde3;border-color:#534881}
+          .j-shell:not([data-theme="dark"]) .j-nav .j-subnav{border-left:1px solid #7063a2;margin-left:19px;padding-left:8px}
+          .j-shell:not([data-theme="dark"]) .j-nav .j-subnav a{color:#cbd5f4}
+          .j-shell:not([data-theme="dark"]) .j-nav .j-subnav a.active{color:#fff}
+          .j-shell:not([data-theme="dark"]) .j-topbar{background:linear-gradient(100deg,#15264a,#233a70);border-bottom:1px solid #3c5891}
+          .j-shell:not([data-theme="dark"]) .j-content{background:#f4f6fc}
+          .j-shell:not([data-theme="dark"]) .j-sidebar .j-mobile-logout{background:#251e53;border-color:#534881}
+          @media(max-width:1100px){.j-shell:not([data-theme="dark"]) .j-sidebar{box-shadow:12px 0 35px #07142c55!important}}
           .j-shell{min-height:100vh;display:flex;background:#f3f6fa}
           .j-sidebar{width:205px;background:#fff;color:#173047;display:flex;flex-direction:column;flex-shrink:0;min-height:100vh;position:sticky;top:0;height:100vh;border:0!important;border-right:0!important;box-shadow:none!important;outline:0!important;box-sizing:border-box}
           .j-brand{height:62px;min-height:62px;flex:0 0 62px;padding:2px 8px;display:flex;align-items:center;justify-content:center;gap:0;background:#12344a;border:0!important;border-bottom:3px solid #079bd3!important;border-radius:0!important;box-shadow:none!important;outline:0!important;overflow:hidden;box-sizing:border-box}

@@ -568,6 +568,25 @@ export default function DashboardPage() {
       .jbd-dashboard[data-theme="dark"] .jbd-monthly-history-note{color:#f5d38b}
       @media(max-width:560px){.jbd-monthly-client-summary{grid-template-columns:1fr;gap:8px}.jbd-monthly-client-stat{min-height:90px;padding:12px}.jbd-monthly-client-stat strong{font-size:15px}.jbd-monthly-client-stat b{font-size:25px}}
 
+      /* Screenshot fidelity pass: layout/typography only; all existing loader data and permission guards retained. */
+      .jbd-dashboard{background:#f4f6fc!important;padding:12px 14px 30px}
+      .jbd-dashboard .jbd-command-bar{background:linear-gradient(105deg,#172c5c 0%,#243a77 62%,#432a7b 100%);border-radius:13px;padding:16px 20px;box-shadow:0 5px 20px #172d591a}
+      .jbd-dashboard .jbd-command-intro{margin:8px 3px 18px}
+      .jbd-dashboard .jbd-command-intro strong{font-size:26px;letter-spacing:-.65px}
+      .jbd-dashboard .jbd-executive-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:16px}
+      .jbd-dashboard .jbd-executive-card{min-height:164px;border-radius:15px;padding:19px 20px;border:1px solid #e0e5f0;box-shadow:0 4px 14px #20345b0b;transition:transform .16s,box-shadow .16s}
+      .jbd-dashboard .jbd-executive-card:hover,.jbd-dashboard .jbd-executive-card:focus-visible{transform:translateY(-2px);box-shadow:0 9px 23px #20345b1c}
+      .jbd-dashboard .jbd-command-mini{grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:17px}
+      .jbd-dashboard .jbd-mini-card{min-height:100px;border-radius:12px;padding:13px 12px;box-shadow:0 3px 11px #20345b0a}
+      .jbd-dashboard .jbd-mini-card strong{font-size:clamp(20px,2vw,27px)}
+      .jbd-dashboard .jbd-reference-row{grid-template-columns:minmax(0,1.8fr) minmax(0,1fr);gap:16px;margin-bottom:17px}
+      .jbd-dashboard .jbd-panel{border-radius:15px;box-shadow:0 4px 16px #20345b0c}
+      .jbd-dashboard .jbd-reference-chart{min-height:260px}
+      .jbd-dashboard .jbd-reference-tables{gap:16px}
+      .jbd-dashboard .jbd-operations-panels{gap:12px}
+      @media(max-width:1350px){.jbd-dashboard .jbd-command-mini{grid-template-columns:repeat(3,minmax(0,1fr))}}
+      @media(max-width:1100px){.jbd-dashboard .jbd-executive-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.jbd-dashboard .jbd-reference-row{grid-template-columns:1fr}}
+      @media(max-width:650px){.jbd-dashboard{padding:8px 6px 24px}.jbd-dashboard .jbd-command-mini{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.jbd-dashboard .jbd-executive-grid{gap:9px}.jbd-dashboard .jbd-executive-card{min-height:135px;padding:12px}.jbd-dashboard .jbd-command-intro strong{font-size:21px}}
       /* Premium SaaS dashboard polish: presentation-only, retain all data and permissions. */
       .jbd-dashboard{max-width:1600px;margin:0 auto}
       .jbd-dashboard .jbd-panel{border:1px solid #d9e5f1;border-top:3px solid var(--dashboard-accent,#1689d5);border-radius:17px;padding:18px;box-shadow:0 6px 24px rgba(16,45,84,.065)}
