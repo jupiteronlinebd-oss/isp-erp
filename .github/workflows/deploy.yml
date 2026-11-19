@@ -1,18 +1,8 @@
 name: Build and deploy ISP ERP
 
+# Optional legacy Windows deployment, manually dispatched only.
+# GitHub-hosted Ubuntu is the default production deploy on main pushes.
 on:
-  pull_request:
-    branches:
-      - main
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
   workflow_dispatch:
 
 permissions:
