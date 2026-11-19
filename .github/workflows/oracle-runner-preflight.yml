@@ -55,6 +55,14 @@ jobs:
           for d in /opt/jupiterbd-gh-runner /home/ghrunner/actions-runner; do
             if test -e "$d"; then echo "$d exists"; else echo "$d absent"; fi
           done
+          echo "== existing /opt/actions-runner installation (read-only) =="
+          if test -d /opt/actions-runner; then echo "/opt/actions-runner exists"; else echo "/opt/actions-runner absent"; fi
+          if test -f /opt/actions-runner/.runner; then echo "runner registration file exists"; else echo "runner registration file absent"; fi
+          if test -f /opt/actions-runner/svc.sh; then echo "runner service installer exists"; else echo "runner service installer absent"; fi
+          echo "== runner systemd units (read-only) =="
+          systemctl list-units --all --type=service --no-pager --plain 'actions.runner.*' || true
+          echo "== runner process (read-only) =="
+          pgrep -af '[R]unner.Listener|[r]unsvc.sh' || true
           echo "== disk free inodes =="
           df -i /
           echo "Read-only preflight complete. No installation or receiver modification."
