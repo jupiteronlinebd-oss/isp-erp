@@ -4,7 +4,7 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
   const lines = [
     ':local token "' + token + '"',
     ':local api "' + api + '"',
-    ':local headers ("Authorization: Bearer " . $token . ",Content-Type: application/json")',
+    ':local headers ("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)")',
     ':local profileRows [/ppp profile print as-value proplist=name,rate-limit,local-address,remote-address]',
     ':local profileJson [:serialize to=json value=$profileRows options=json.no-string-conversion]',
     ':local activeRows [:toarray ""]',
