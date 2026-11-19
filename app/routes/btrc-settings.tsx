@@ -38,7 +38,7 @@ export default function BtrcSettings(){
  </div>
  <div style={{display:"flex",justifyContent:"flex-end",marginTop:12}}><button disabled={saving===row.router_id} onClick={()=>save(row)} style={{padding:"9px 16px",border:0,borderRadius:8,background:"#1d4ed8",color:"#fff",fontWeight:700}}>{saving===row.router_id?t("Saving…"):t("Save Router Settings")}</button></div>
  </section>)}</div>}
- {haAdmin&&<HaBackupConfiguration/>}
+ {haAdmin&&<><DＮSBCollectorDraft/><HaBackupConfiguration/></>}
  </main>;
 }
 
@@ -131,4 +131,33 @@ function HaBackupConfiguration(){
      </a>
    </div>}
  </section>;
+}
+
+type CollectorDraft={name:string;host:string;port:number;auth_type:"password"|"token";username:string;tls:true;primary_requested:boolean};
+const defaultCollector:CollectorDraft={name:"Local DNSB-LOG",host:"",port:443,auth_type:"password",username:"",tls:true,primary_requested:true};
+function DＮSBCollectorDraft(){
+ const [form,setForm]=useState<CollectorDraft>(defaultCollector);
+ const [busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
+ useEffect(()=>{let live=true;fetch("/api/dnsb-collectors",{cache:"no-store"}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Unable to load");if(live)setForm(j.config||defaultCollector)}).catch(e=>{if(live)setError(String(e.message||e))});return()=>{live=false}},[]);
+ const change=<K extends keyof CollectorDraft>(key:K,value:CollectorDraft[K])=>setForm(old=>({...old,[key]:value}));
+ const save=async()=>{setBusy(true);setError("");setMessage("");try{const r=await fetch("/api/dnsb-collectors",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Save failed");setMessage("Draft saved. Local collector is NOT connected and Primary has NOT been activated.")}catch(e){setError(e instanceof Error?e.message:"Save failed")}finally{setBusy(false)}};
+ return <section style={{...card,marginTop:18}} aria-label="DNSB-LOG Collector Management">
+  <h2 style={{fontSize:20,margin:"0 0 5px"}}>DNSB-LOG · Collector Management</h2>
+  <p style={{fontSize:12,color:"#92400e"}}>Registration draft only · Status: Not configured / Not verified. No password or API token is accepted here. Existing Oracle receiver and backup remain unchanged.</p>
+  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12}}>
+   <label style={label}>Collector Name<input style={input} value={form.name} maxLength={80} onChange={e=>change("name",e.target.value)}/></label>
+   <label style={label}>Server IP / Domain<input style={input} placeholder="collector.example.com" value={form.host} maxLength={253} onChange={e=>change("host",e.target.value)}/></label>
+   <label style={label}>HTTPS Port<input style={input} type="number" min={1} max={65535} value={form.port} onChange={e=>change("port",Number(e.target.value))}/></label>
+   <label style={label}>Authentication Type<select style={input} value={form.auth_type} onChange={e=>change("auth_type",e.target.value as CollectorDraft["auth_type"])}><option value="password">Username / Password (pending secure setup)</option><option value="token">API Token (pending secure setup)</option></select></label>
+   <label style={label}>Username<input style={input} autoComplete="off" value={form.username} maxLength={100} onChange={e=>change("username",e.target.value)}/></label>
+  </div>
+  <div style={{display:"flex",gap:18,flexWrap:"wrap",marginTop:12,fontSize:13}}>
+   <label><input type="checkbox" checked readOnly/> TLS required</label>
+   <label><input type="checkbox" checked={form.primary_requested} onChange={e=>change("primary_requested",e.target.checked)}/> Request Local as Primary (not active)</label>
+  </div>
+  <p style={{fontSize:12,color:"#64748b"}}>Connection testing, secure credential provisioning, online/offline heartbeat and failover will become available only after an authenticated collector API and secret-storage integration are implemented and verified. Saving cannot switch production log routing.</p>
+  {error&&<p role="alert" style={{color:"#b91c1c"}}>{error}</p>}
+  {message&&<p role="status" style={{color:"#166534"}}>{message}</p>}
+  <button type="button" disabled={busy} onClick={save} style={{padding:"10px 16px",background:"#164e91",color:"white",border:0,borderRadius:8}}>{busy?"Saving…":"Save Collector Draft"}</button>
+ </section>
 }
