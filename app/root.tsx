@@ -437,7 +437,7 @@ export default function App() {
             <NavLink to="/modules/tutorials"><span className="j-nav-icon">▶</span>{t("Tutorials")}</NavLink>
           </section>
         </nav>
-        <form className="j-mobile-logout" action="/api/logout" method="post"><button type="submit">↪ &nbsp; {t("Logout")}</button></form>
+        <form className="j-mobile-logout" action="/api/logout" method="post" onSubmit={async (event) => { event.preventDefault(); try { await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" }); } finally { window.location.replace("/login"); } }}><button type="submit">↪ &nbsp; {t("Logout")}</button></form>
         <div className="j-side-foot">JupiterBD ISP ERP · Control Center</div>
       </aside>
       <section className="j-main">
@@ -463,7 +463,7 @@ export default function App() {
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
                 <NavLink to="/network/traffic-graphs" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>▥ OLT Traffic Graphs</NavLink>}
             </div>
-          </details>}<NavLink className="j-top-icon" to="/support" aria-label="Open tickets">♧<small>{Number(stats?.openTickets||0)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">ⓘ<small>{Number(stats?.unpaidInvoices||0)}</small></NavLink>{location.pathname !== "/login" && <form className="j-logout" action="/api/logout" method="post" style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}} title="Logout" aria-label={t("Logout")}>↪</button></form>}</div>
+          </details>}<NavLink className="j-top-icon" to="/support" aria-label="Open tickets">♧<small>{Number(stats?.openTickets||0)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">ⓘ<small>{Number(stats?.unpaidInvoices||0)}</small></NavLink>{location.pathname !== "/login" && <form className="j-logout" action="/api/logout" method="post" onSubmit={async (event) => { event.preventDefault(); try { await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" }); } finally { window.location.replace("/login"); } }} style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}} title="Logout" aria-label={t("Logout")}>↪</button></form>}</div>
         </header>
         <main className="j-content"><UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats }} /></UiLanguageContext.Provider></main>
       </section>
