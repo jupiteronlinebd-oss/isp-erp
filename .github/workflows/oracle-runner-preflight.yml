@@ -2,6 +2,11 @@ name: Oracle runner host read-only preflight
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - chore/oracle-runner-isolated-setup-20261119
+    paths:
+      - .github/workflows/oracle-runner-preflight.yml
 
 permissions:
   contents: read
