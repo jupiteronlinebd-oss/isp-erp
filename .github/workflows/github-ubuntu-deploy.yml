@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/github-ubuntu-deploy.yml'
   workflow_dispatch:
+  # Main-branch recovery deploy: run compatibility tests and build before publishing.
 
 permissions:
   contents: read
