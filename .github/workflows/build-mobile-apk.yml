@@ -12,35 +12,36 @@ concurrency:
   cancel-in-progress: false
 jobs:
   android-apk:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows]
     timeout-minutes: 120
     defaults:
       run:
         working-directory: apps/mobile
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Verify Expo credentials are configured
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-        run: |
-          if [ -z "$EXPO_TOKEN" ]; then
-            echo "::error::Add EXPO_TOKEN in GitHub repository Actions secrets to enable authenticated EAS builds."
-            exit 1
-          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
       - name: Install dependencies
         run: npm install --include=dev --no-audit --no-fund
       - name: Typecheck
         run: npm run typecheck
-      - name: Setup EAS CLI
-        uses: expo/expo-github-action@v8
+      - name: Generate Android project (Expo prebuild)
+        run: npx expo prebuild --platform android --no-install
+      - name: Build Android test APK
+        working-directory: apps/mobile/android
+        run: .\gradlew.bat assembleDebug --no-daemon
+      - name: Publish test APK artifact
+        uses: actions/upload-artifact@v4
         with:
-          eas-version: latest
-          token: ${{ secrets.EXPO_TOKEN }}
-      - name: Build signed Android APK on Expo EAS
-        run: eas build --platform android --profile production --non-interactive --wait
-      - name: Show latest Android build
-        if: success()
-        run: eas build:list --platform android --limit 1 --non-interactive
+          name: JupiterBD-Android-test-APK
+          path: apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
