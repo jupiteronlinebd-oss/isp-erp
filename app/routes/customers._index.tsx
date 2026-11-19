@@ -497,17 +497,6 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
         @media screen and (max-width:380px), screen and (max-device-width:380px) {
           .customers-page .customer-mobile-grid { grid-template-columns:repeat(2,minmax(0,1fr)) !important; }
         }
-        /* Requested legacy Billing List layout: dense, horizontally scrollable table on phones. */
-        @media screen and (max-width:1024px), screen and (max-device-width:760px) {
-          .customers-page .customer-mobile-list { display:none !important; }
-          .customers-page .customer-table-wrap { display:block !important; overflow-x:auto !important; overflow-y:hidden; max-width:100%; -webkit-overflow-scrolling:touch; scrollbar-width:thin; }
-          .customers-page .customer-table { min-width:1180px !important; width:max-content !important; border-collapse:collapse !important; font-size:13px !important; }
-          .customers-page .customer-table th { background:#21445e !important; color:#fff !important; font-size:12px !important; padding:10px 9px !important; border:1px solid #49677b !important; }
-          .customers-page .customer-table td { font-size:13px !important; line-height:1.4 !important; padding:10px 9px !important; border:1px solid #e1e8ee !important; }
-          .customers-page .customer-table td a { font-size:13px !important; }
-          .customers-page .customer-table td .customer-muted { font-size:11px !important; }
-          .customers-page .customer-card { min-width:0; }
-        }
         /* Mobile-first directory: readable cards even when a phone browser uses a wide CSS viewport. */
         @media(max-width:1024px) {
           .customers-page { width:100%; min-width:0; }
