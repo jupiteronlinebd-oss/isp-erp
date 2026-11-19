@@ -1,0 +1,46 @@
+name: Build JupiterBD Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-mobile-apk.yml'
+permissions:
+  contents: read
+concurrency:
+  group: jupiterbd-mobile-apk
+  cancel-in-progress: false
+jobs:
+  android-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify Expo credentials are configured
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::Add EXPO_TOKEN in GitHub repository Actions secrets to enable authenticated EAS builds."
+            exit 1
+          fi
+      - name: Install dependencies
+        run: npm install --include=dev --no-audit --no-fund
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Setup EAS CLI
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+      - name: Build signed Android APK on Expo EAS
+        run: eas build --platform android --profile production --non-interactive --wait
+      - name: Show latest Android build
+        if: success()
+        run: eas build:list --platform android --limit 1 --non-interactive
