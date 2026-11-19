@@ -2,6 +2,7 @@ import { buildMikrotikTelemetrySource } from "./mikrotik-telemetry-source";
 
 function routerAgentSourceLines(token: string, api: string, includePing: boolean): string[] {
   const lines = [
+    ':if ([:len [/system script job find where script="jos-erp-router-agent"]] > 1) do={ :return }',
     ':local token "' + token + '"',
     ':local api "' + api + '"',
     ':local headers ("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)")',
