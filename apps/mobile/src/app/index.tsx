@@ -20,7 +20,7 @@ const sections = [
   { key: 'btrc', label: 'BTRC Reports', permissions: ['btrc.view','reports.btrc.view'], icon: '▥' },
   { key: 'olt', label: 'OLT Monitoring', permissions: ['network.olt.view'], icon: '◉' },
 ];
-const modulePaths:Record<string,string>={customers:'/customers',billing:'/billing/list',support:'/support',network:'/network',hrm:'/modules/hrm-my-attendance',branches:'/branches',reports:'/reports',btrc:'/btrc-dis-report',olt:'/network-olt-snmp-monitoring'};
+const modulePaths:Record<string,string>={customers:'/customers',billing:'/billing/list',support:'/support',network:'/network',hrm:'/modules/hrm-my-attendance',branches:'/branches',reports:'/modules/reports',btrc:'/reports/btrc-dis',olt:'/network/olt-snmp-monitoring'};
 export default function HomeScreen() {
   const { identity, loading, login, logout } = useAuth();
   const [kind, setKind] = useState<ActorKind>('staff');
