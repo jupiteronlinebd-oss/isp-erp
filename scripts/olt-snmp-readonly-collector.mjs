@@ -87,7 +87,7 @@ async function sampleTable(session, type, fields) {
       if (column.field === "status") {
         // Status mappings are vendor/model-specific. Unrecognized values remain unknown.
         const mapped = String(column.value_map[value] || "unknown").toLowerCase();
-        const allowed = type === "pon" ? ["up", "down", "unknown"] : ["online", "offline", "los", "unknown"];
+        const allowed = type === "pon" ? ["up", "down", "degraded", "unknown"] : ["online", "offline", "los", "unknown"];
         if (!allowed.includes(mapped)) throw new Error("Invalid verified " + type + " status mapping: " + mapped);
         row.status = mapped;
       } else if (column.field === "rx_power_dbm" || column.field === "tx_power_dbm") {
