@@ -86,7 +86,10 @@ async function sampleTable(session, type, fields) {
       const value = rawText(entry.value, column.encoding);
       if (column.field === "status") {
         // Status mappings are vendor/model-specific. Unrecognized values remain unknown.
-        row.status = String(column.value_map[value] || "unknown").toLowerCase();
+        const mapped = String(column.value_map[value] || "unknown").toLowerCase();
+        const allowed = type === "pon" ? ["up", "down", "unknown"] : ["online", "offline", "los", "unknown"];
+        if (!allowed.includes(mapped)) throw new Error("Invalid verified " + type + " status mapping: " + mapped);
+        row.status = mapped;
       } else if (column.field === "rx_power_dbm" || column.field === "tx_power_dbm") {
         const multiplier = column.scale === undefined ? 1 : Number(column.scale);
         const reading = Number(value) * multiplier;
