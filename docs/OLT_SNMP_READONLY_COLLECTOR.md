@@ -73,3 +73,14 @@ template; committing it does **not** install or start the service remotely.
 
 **Do not start the service with placeholder OIDs, device IDs, or credentials.**
 No inbound public SNMP port needs to be opened on Oracle Ubuntu.
+
+## Oracle Ubuntu read-only readiness check
+
+After placing the approved files on Oracle Ubuntu, run
+`bash scripts/oracle-ubuntu-olt-preflight.sh` from the repository checkout.
+This checks local Node.js, installed collector/dependency, protected
+configuration-file presence, and the systemd unit. Exit code 2 means one or
+more installation prerequisites remain pending. It does not print credentials,
+probe OLTs, modify the host, or prove the collector is online. Private network
+reachability, vendor MIB mappings, Cloudflare secret and production D1 schema
+must still be verified separately.
