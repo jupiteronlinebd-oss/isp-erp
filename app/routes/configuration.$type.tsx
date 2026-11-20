@@ -48,7 +48,7 @@ export async function loader({context,params}:LoaderFunctionArgs){
      const allowed=["Left","Free","Personal","Inactive","Active"];
      items=allowed.map((name,index)=>{
        const stored=items.find((row:any)=>String(row.code||row.name).toLowerCase()===name.toLowerCase());
-       return {...(stored||{}),id:-(index+1),name:stored?.name||name,code:name.toLowerCase(),description:stored?.description||"",status:"active",builtin:true};
+       return {...(stored||{}),id:-(index+1),name:stored?.name||name,code:name.toLowerCase(),description:stored?.description||"",status:stored?.status||"active",builtin:true};
      });
    }
  }
