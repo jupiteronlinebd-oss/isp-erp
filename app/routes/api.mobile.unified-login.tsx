@@ -22,7 +22,7 @@ export async function action(args: ActionFunctionArgs) {
     env.DB.prepare("SELECT c.id FROM customers c JOIN customer_portal_auth a ON a.customer_id=c.id WHERE upper(c.client_code)=upper(?) AND c.status='active' AND a.is_enabled=1 LIMIT 1").bind(identifier).first()
   ]);
   // Do not choose an account when identifiers collide across user types.
-  if (staff && client) return Response.json({success:false,error:"This login ID is ambiguous. Contact your administrator."},{status:409,headers:{"Cache-Control":"no-store"}});
+  if (staff && client) return Response.json({success:false,error:"Unable to sign in with these credentials. Contact support if needed."},{status:401,headers:{"Cache-Control":"no-store"}});
   // Unknown identifiers follow the staff handler so failed attempts are audited and throttled.
   const kind = client ? "client" : "staff";
   const body = JSON.stringify({ ...input, ...(kind === "client" ? {customerCode:identifier} : {email:identifier}) });
