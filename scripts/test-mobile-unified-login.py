@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Static regression checks for the mobile role-neutral sign-in contract."""
+from pathlib import Path
+
+routes = Path("app/routes.ts").read_text()
+handler = Path("app/routes/api.mobile.unified-login.tsx").read_text()
+auth = Path("apps/mobile/src/auth/auth-context.tsx").read_text()
+home = Path("apps/mobile/src/app/index.tsx").read_text()
+
+assert 'route("api/mobile/unified-login", "routes/api.mobile.unified-login.tsx")' in routes
+assert 'if (staff && client)' in handler, "Ambiguous identifiers must not select a role"
+assert 'safeSecretEqual' not in handler or 'staffLogin' in handler
+assert 'staffLogin' in handler and 'clientLogin' in handler, "Reuse existing audited login handlers"
+assert "apiRequest('/api/mobile/unified-login'" in auth
+assert "body.kind !== 'staff' && body.kind !== 'client'" in auth
+assert 'login({identifier,password})' in home
+assert 'setAccountType(' not in home and 'setLoginType(' not in home
+print("Mobile unified-login contract checks passed")
