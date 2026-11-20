@@ -54,3 +54,23 @@ jobs:
         run: node scripts/test-router-agent-schema-compat.mjs
       - name: Monitoring freshness
         run: node scripts/test-customer-monitoring-freshness.mjs
+
+  dashboard-and-billing-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Client online and stale status cards
+        run: node scripts/test-client-presence-cards.mjs
+      - name: Safe daily billing preflight
+        run: node scripts/test-daily-billing-preflight.mjs
+      - name: Customer connection queue
+        run: python scripts/test-customer-connection-queue.py
+      - name: Monitoring source diagnostics
+        run: node scripts/test-monitoring-source-diagnostics.mjs
