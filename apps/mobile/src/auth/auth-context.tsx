@@ -60,7 +60,16 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     if (body.kind !== 'staff' && body.kind !== 'client') throw new Error('ERP returned an invalid account type.');
     const kind: ActorKind = body.kind;
     await saveMobileSession(kind, body.mobileToken);
-    setIdentity(await loadIdentity(kind));
+    try {
+      const verifiedIdentity = await loadIdentity(kind);
+      setIdentity(verifiedIdentity);
+    } catch (error) {
+      // A successful login response is not enough: never retain an unusable
+      // token if the follow-up authenticated identity check fails.
+      await clearMobileSession();
+      setIdentity(null);
+      throw error;
+    }
   }, []);
   const logout = useCallback(async () => {
     const kind = identity?.kind;
