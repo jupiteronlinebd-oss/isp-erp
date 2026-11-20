@@ -1,6 +1,11 @@
 # Independent fast verification lane; no secrets, deployments or D1 writes.
 name: Fast ERP checks (GitHub hosted)
 on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   pull_request:
     branches: [main]
   workflow_dispatch:
