@@ -13,6 +13,8 @@ assert 'safeSecretEqual' not in handler or 'staffLogin' in handler
 assert 'staffLogin' in handler and 'clientLogin' in handler, "Reuse existing audited login handlers"
 assert "apiRequest('/api/mobile/unified-login'" in auth
 assert "body.kind !== 'staff' && body.kind !== 'client'" in auth
+assert 'const verifiedIdentity = await loadIdentity(kind)' in auth
+assert 'await clearMobileSession();' in auth.split('const verifiedIdentity = await loadIdentity(kind)', 1)[1].split('const logout', 1)[0], "Failed identity verification must clear stored token"
 assert 'login({identifier,password})' in home
 assert 'setAccountType(' not in home and 'setLoginType(' not in home
 print("Mobile unified-login contract checks passed")
