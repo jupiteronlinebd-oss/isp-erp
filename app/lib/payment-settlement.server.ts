@@ -46,6 +46,47 @@ async function ensurePayment(db:D1Database,paymentId:number){
  ).bind(paymentId).first<PaymentRow>();
  return p;
 }
+/**
+ * Read-only PayBill customer-code resolution. Never settles from a customer
+ * code alone: the provider order and payment must be verified separately.
+ * A missing, archived or ambiguous code is treated as unmatched.
+ */
+export async function resolvePaybillCustomerCode(db:D1Database,rawCode:string){
+ const code=rawCode.trim();
+ if(!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(code))
+  return {matched:false as const,reason:"invalid_code" as const};
+ const rows=await db.prepare(
+  "SELECT id,client_code FROM customers WHERE client_code=? COLLATE NOCASE AND archived_at IS NULL LIMIT 2"
+ ).bind(code).all<{id:number;client_code:string}>();
+ const matches=rows.results||[];
+ if(matches.length!==1)
+  return {matched:false as const,reason:matches.length?"ambiguous_code" as const:"unknown_code" as const};
+ return {matched:true as const,customerId:matches[0].id,customerCode:matches[0].client_code};
+}
+
+
+/**
+ * Resolve an outstanding invoice for a PayBill customer code without posting
+ * funds. A verified provider transaction must still bind the selected invoice
+ * and amount before the settlement engine can be invoked.
+ */
+export async function resolvePaybillOutstandingInvoices(db:D1Database,rawCode:string){
+ const customer=await resolvePaybillCustomerCode(db,rawCode);
+ if(!customer.matched)return {...customer,invoices:[]};
+ const rows=await db.prepare(
+  "SELECT i.id,i.invoice_number,i.amount,i.status,"+
+  "COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p "+
+  "WHERE p.invoice_id=i.id AND p.customer_id=i.customer_id AND p.payment_status='completed'),0) AS paid "+
+  "FROM invoices i WHERE i.customer_id=? AND i.archived_at IS NULL "+
+  "ORDER BY i.id DESC LIMIT 100"
+ ).bind(customer.customerId).all<{id:number;invoice_number:string;amount:number;status:string;paid:number}>();
+ const invoices=(rows.results||[]).map(i=>({
+  invoiceId:i.id,invoiceNumber:i.invoice_number,
+  outstandingAmount:Math.max(0,Math.round((i.amount-i.paid)*100)/100)
+ })).filter(i=>i.outstandingAmount>0);
+ return {...customer,invoices};
+}
+
 export class SettlementError extends Error{
  constructor(message:string,readonly status=400){super(message);}
 }
