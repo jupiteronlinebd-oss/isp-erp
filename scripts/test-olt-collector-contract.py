@@ -11,6 +11,7 @@ assert 'endpoint.pathname !== "/api/olt/collector"' in collector
 assert 'OLT_COLLECTOR_TOKEN' in collector and 'OLT_COLLECTOR_TOKEN' in receiver
 assert 'snmp.createSession' in collector and 'snmp.createV3Session' in collector
 assert 'snmp.set(' not in collector and 'session.set(' not in collector
+assert 'process.on("SIGTERM"' in collector and 'process.on("SIGINT"' in collector
 assert '["up", "down", "degraded", "unknown"]' in collector
 assert '["up", "down", "degraded", "unknown"]' in receiver
 assert '["online", "offline", "los", "unknown"]' in collector
