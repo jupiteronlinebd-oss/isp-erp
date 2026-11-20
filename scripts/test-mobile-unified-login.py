@@ -16,6 +16,8 @@ assert "body.kind !== 'staff' && body.kind !== 'client'" in auth
 assert 'const verifiedIdentity = await loadIdentity(kind)' in auth
 assert 'await clearMobileSession();' in auth.split('const verifiedIdentity = await loadIdentity(kind)', 1)[1].split('throw error;', 1)[0], "Failed identity verification must clear stored token"
 assert "value?.kind === 'staff' || value?.kind === 'client'" in api, 'Stored mobile sessions must reject unknown actor kinds'
+assert "if (kind !== 'staff' && kind !== 'client')" in api, 'Session writes must validate actor kind'
+assert 'await SecureStore.deleteItemAsync(SESSION_KEY); return null;' in api, 'Invalid stored sessions must be removed'
 assert 'login({identifier,password})' in home
 assert 'setAccountType(' not in home and 'setLoginType(' not in home
 print("Mobile unified-login contract checks passed")
