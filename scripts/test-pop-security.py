@@ -13,6 +13,7 @@ checks = {
     "scoped writes": 'POP outside assigned branch scope',
     "invoice ownership": 'SELECT id FROM invoices WHERE id=? AND customer_id=?',
     "invoice customer required": 'Select a customer when linking an invoice.',
+    "positive integer identifiers": 'Customer and invoice IDs must be positive integers.',
 }
 missing = [name for name, fragment in checks.items() if fragment not in source]
 if missing:
