@@ -432,6 +432,7 @@ export default function NewCustomerPage() {
         <Field label="Twitter URL" name="twitter_url"/>
         <Field label="Present Address" name="present_address" multiline/>
         <Field label="Permanent Address" name="permanent_address" multiline/>
+        <Field label="Address (legacy)" name="address" multiline/>
       </Section>
       <Section title="Network & Product" subtitle="Assign the customer to the physical network">
         <Field label={t("Zone")} name="zone"><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={inputStyle}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
