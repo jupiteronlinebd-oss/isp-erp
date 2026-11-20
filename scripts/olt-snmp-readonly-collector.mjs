@@ -24,6 +24,7 @@ const snmp = library.default || library;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let running = true;
 process.on("SIGINT", () => { running = false; });
+process.on("SIGTERM", () => { running = false; });
 
 function fromEnv(name) {
   if (typeof name !== "string" || !/^[A-Z][A-Z0-9_]+$/.test(name) || !process.env[name]) {
