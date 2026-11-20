@@ -103,7 +103,15 @@ async function sampleTable(session, type, fields) {
       rows.set(entry.suffix, row);
     }
   }
-  return Array.from(rows.values());
+  // Match the receiver's item-key contract before batching: a malformed
+  // vendor-provided key must not block every other valid ONU/PON reading.
+  const validKey = value => typeof value === "string" && value.length > 0 &&
+    value.length <= 96 && /^[a-zA-Z0-9_.:/@+-]+$/.test(value);
+  return Array.from(rows.values()).filter(row => {
+    const ok = validKey(row.key) && (row.pon_key == null || validKey(row.pon_key));
+    if (!ok) console.warn("Skipping invalid vendor SNMP item key", type);
+    return ok;
+  });
 }
 async function submit(olt, rows, timestamp) {
   // Bounded D1 requests; all chunks of one poll share a timestamp for idempotency.
