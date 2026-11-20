@@ -3,11 +3,11 @@ import { router } from 'expo-router';
 import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '@/auth/auth-context';
-import { ERP_ORIGIN, type ActorKind } from '@/lib/api';
+import { ERP_ORIGIN } from '@/lib/api';
 import { InstallPwaButton } from '@/components/install-pwa';
 
 const bn = {
-  'JupiterBD Mobile':'JupiterBD মোবাইল','Secure access to JupiterBD ERP':'JupiterBD ERP-তে নিরাপদ প্রবেশ','Staff':'স্টাফ','Customer':'গ্রাহক','Work email':'কর্মস্থলের ইমেইল','Customer code':'ক্লায়েন্ট কোড','Password':'পাসওয়ার্ড','Sign in':'লগ ইন','Signing in…':'লগ ইন হচ্ছে…','Sign out':'লগ আউট','Network required for sign in':'লগ ইন করতে ইন্টারনেট লাগবে','English':'English','বাংলা':'বাংলা','Welcome':'স্বাগতম','Your account':'আপনার অ্যাকাউন্ট','Assigned ERP permissions will control available mobile features.':'ERP-তে দেওয়া অনুমতি অনুযায়ী মোবাইল ফিচার দেখানো হবে।','Client self-service portal':'ক্লায়েন্ট সেলফ-সার্ভিস পোর্টাল','Staff operations':'স্টাফ অপারেশনস','Change account':'অন্য অ্যাকাউন্ট','Connecting securely…':'নিরাপদে সংযোগ হচ্ছে…','Password is required':'পাসওয়ার্ড লিখুন','Identity is required':'ইমেইল বা ক্লায়েন্ট কোড লিখুন'
+  'JupiterBD Mobile':'JupiterBD মোবাইল','Secure access to JupiterBD ERP':'JupiterBD ERP-তে নিরাপদ প্রবেশ','Staff':'স্টাফ','Customer':'গ্রাহক','Work email':'কর্মস্থলের ইমেইল','Customer code':'ক্লায়েন্ট কোড','Password':'পাসওয়ার্ড','Sign in':'লগ ইন','Signing in…':'লগ ইন হচ্ছে…','Sign out':'লগ আউট','Network required for sign in':'লগ ইন করতে ইন্টারনেট লাগবে','English':'English','বাংলা':'বাংলা','Welcome':'স্বাগতম','Your account':'আপনার অ্যাকাউন্ট','Assigned ERP permissions will control available mobile features.':'ERP-তে দেওয়া অনুমতি অনুযায়ী মোবাইল ফিচার দেখানো হবে।','Client self-service portal':'ক্লায়েন্ট সেলফ-সার্ভিস পোর্টাল','Staff operations':'স্টাফ অপারেশনস','Change account':'অন্য অ্যাকাউন্ট','Connecting securely…':'নিরাপদে সংযোগ হচ্ছে…','Password is required':'পাসওয়ার্ড লিখুন','Identity is required':'লগইন আইডি বা ক্লায়েন্ট কোড লিখুন'
 } as Record<string,string>;
 const sections = [
   { key: 'customers', label: 'Clients', permissions: ['customers.view','customers.list'], icon: '♙' },
@@ -20,7 +20,6 @@ const sections = [
 const modulePaths:Record<string,string>={customers:'/customers',billing:'/billing/list',support:'/support',network:'/network',hrm:'/modules/hrm-my-attendance',branches:'/branches'};
 export default function HomeScreen() {
   const { identity, loading, login, logout } = useAuth();
-  const [kind, setKind] = useState<ActorKind>('staff');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -30,7 +29,7 @@ export default function HomeScreen() {
   const [language, setLanguage] = useState<'en'|'bn'>('en');
   const t=(v:string)=>language==='bn'?(bn[v]||v):v;
   const openModule=(key:string)=>{if(key==='hrm'){router.push('/attendance');return;}const target=`${ERP_ORIGIN}${modulePaths[key]||'/'}`;if(Platform.OS==='web'&&typeof window!=='undefined')window.location.assign(target);else void Linking.openURL(target);};
-  const submit=async()=>{if(busy)return;setMessage('');if(!identifier.trim()){setMessage(t('Identity is required'));return;}if(!password){setMessage(t('Password is required'));return;}setBusy(true);try{await login({kind,identifier,password});setPassword('');}catch(e){setMessage(e instanceof Error?e.message:'Unable to connect.');}finally{setBusy(false);}};
+  const submit=async()=>{if(busy)return;setMessage('');if(!identifier.trim()){setMessage(t('Identity is required'));return;}if(!password){setMessage(t('Password is required'));return;}setBusy(true);try{await login({identifier,password});setPassword('');}catch(e){setMessage(e instanceof Error?e.message:'Unable to connect.');}finally{setBusy(false);}};
   if(loading)return <SafeAreaView style={styles.center}><ActivityIndicator color="#0685b5"/><Text style={styles.muted}>{t('Connecting securely…')}</Text></SafeAreaView>;
   if(identity)return <SafeAreaView style={styles.safe}><ScrollView contentContainerStyle={styles.page}>
     <View style={styles.header}><View><Text style={styles.kicker}>JUPITERBD ERP</Text><Text style={styles.title}>{t('Welcome')}, {identity.name}</Text><Text style={styles.muted}>{identity.kind==='client'?t('Client self-service portal'):identity.role}</Text></View><Pressable onPress={()=>void logout()} style={styles.outline}><Text style={styles.outlineText}>{t('Sign out')}</Text></Pressable></View>
@@ -52,7 +51,6 @@ export default function HomeScreen() {
       <TextInput value={identifier} onChangeText={setIdentifier} placeholder={language==='bn'?'ক্লায়েন্ট কোড / ইউজার নেম':'Client Code / User Name'} placeholderTextColor="#687589" autoCapitalize="none" autoCorrect={false} style={styles.premiumInput} accessibilityLabel="Client Code or User Name"/>
       <View style={styles.passwordRow}><TextInput value={password} onChangeText={setPassword} placeholder={t('Password')} placeholderTextColor="#687589" secureTextEntry={!showPassword} autoCapitalize="none" style={styles.passwordInput} onSubmitEditing={()=>void submit()} accessibilityLabel={t('Password')}/><Pressable accessibilityRole="button" accessibilityLabel={showPassword?'Hide password':'Show password'} onPress={()=>setShowPassword(!showPassword)} style={styles.eyeButton}><Text style={styles.eyeText}>{showPassword?'◉':'◎'}</Text></Pressable></View>
       <View style={styles.optionsRow}><Pressable onPress={()=>setRememberMe(!rememberMe)} accessibilityRole="checkbox" accessibilityState={{checked:rememberMe}} style={styles.rememberRow}><Text style={styles.checkIcon}>{rememberMe?'☑':'□'}</Text><Text style={styles.optionText}>{language==='bn'?'মনে রাখুন':'Remember me?'}</Text></Pressable><Text style={styles.forgotText}>{language==='bn'?'পাসওয়ার্ড ভুলে গেছেন?':'Forgot Password?'}</Text></View>
-      <View style={styles.accountChoice}><Text style={styles.accountCaption}>{language==='bn'?'অ্যাকাউন্টের ধরন':'Account type'}</Text><View style={styles.accountButtons}><Pressable onPress={()=>setKind('staff')} style={[styles.accountButton,kind==='staff'&&styles.accountActive]}><Text style={[styles.accountText,kind==='staff'&&styles.accountTextActive]}>{t('Staff')}</Text></Pressable><Pressable onPress={()=>setKind('client')} style={[styles.accountButton,kind==='client'&&styles.accountActive]}><Text style={[styles.accountText,kind==='client'&&styles.accountTextActive]}>{t('Customer')}</Text></Pressable></View></View>
       {!!message&&<Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
       <Pressable onPress={()=>void submit()} disabled={busy} accessibilityRole="button" style={[styles.premiumButton,busy&&{opacity:.7}]}><Text style={styles.premiumButtonText}>{busy?t('Signing in…'):language==='bn'?'লগ ইন':'➜  Log In'}</Text>{busy&&<ActivityIndicator color="#fff"/>}</Pressable>
     </View>

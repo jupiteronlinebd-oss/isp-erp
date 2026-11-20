@@ -3,7 +3,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { AppState, Platform } from 'react-native';
 import { apiRequest, clearMobileSession, saveMobileSession, storedActorKind, type ActorKind, type MobileIdentity } from '@/lib/api';
 
-type LoginInput = { kind: ActorKind; identifier: string; password: string };
+type LoginInput = { identifier: string; password: string };
 type AuthValue = { identity: MobileIdentity | null; loading: boolean; error: string; login(input: LoginInput): Promise<void>; logout(): Promise<void> };
 const AuthContext = createContext<AuthValue | null>(null);
 const asJson = async (response: Response) => response.json().catch(() => ({})) as Promise<any>;
@@ -48,16 +48,17 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     const timer=setInterval(()=>void heartbeat(),4*60*1000);
     return ()=>clearInterval(timer);
   },[identity?.kind]);
-  const login = useCallback(async ({ kind, identifier, password }: LoginInput) => {
+  const login = useCallback(async ({ identifier, password }: LoginInput) => {
     setError('');
     const location = await locationPayload();
-    const path = kind === 'staff' ? '/api/login' : '/api/client/login';
-    const payload = kind === 'staff'
-      ? { email: identifier.trim(), password, rememberMe: false, ...location }
-      : { customerCode: identifier.trim(), password, ...location };
-    const response = await apiRequest(path, { method: 'POST', body: JSON.stringify(payload) });
+    const response = await apiRequest('/api/mobile/unified-login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier: identifier.trim(), password, ...location }),
+    });
     const body = await asJson(response);
     if (!response.ok || !body.success) throw new Error(body.error || 'Sign in failed.');
+    if (body.kind !== 'staff' && body.kind !== 'client') throw new Error('ERP returned an invalid account type.');
+    const kind: ActorKind = body.kind;
     await saveMobileSession(kind, body.mobileToken);
     setIdentity(await loadIdentity(kind));
   }, []);
