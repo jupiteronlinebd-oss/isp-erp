@@ -132,6 +132,17 @@ export async function action({context,params,request}:ActionFunctionArgs){
    "connection-type":"connection_type",
    "protocol-type":"protocol_type"
   };
+  // A rename would orphan text-based customer references; keep the original
+  // identifier stable until a transactional migration is designed.
+  if(intent==="update" && customerColumns[type]){
+   const oldOption=await db.prepare("SELECT name FROM config_options WHERE id=? AND category=?").bind(id,type).first<{name:string}>();
+   const proposedName=String(form.get("name")||"").trim();
+   if(oldOption && oldOption.name!==proposedName){
+    const col=customerColumns[type];
+    const linked=await db.prepare(`SELECT id FROM customers WHERE lower(trim(coalesce(${col},'')))=lower(trim(?)) LIMIT 1`).bind(oldOption.name).first();
+    if(linked)return Response.json({error:"This label is linked to customers. Rename requires a coordinated customer-data migration; edit its description or status instead."},{status:409});
+   }
+  }
   const customerColumn=customerColumns[type];
   if(customerColumn){
    const used=await db.prepare(`SELECT id FROM customers WHERE lower(trim(coalesce(${customerColumn},'')))=lower(trim(?)) LIMIT 1`).bind(item.name).first();
