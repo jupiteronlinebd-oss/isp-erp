@@ -38,3 +38,38 @@ JupiterBD ERP adds measured PON/ONU status without using an OLT API or changing 
 - Confirm no changes to existing JOS-R5 schedulers, MikroTik credentials, customer billing records or PON inventory/history.
 
 GitHub changes alone do not deploy the Worker, configure its token, provision an independent LAN reader or verify vendor OIDs. Those prerequisites must be completed before live ONU optical readings can appear.
+## Oracle Ubuntu host deployment (selected target)
+
+The approved collector host is the **Oracle Ubuntu Server**, not Proxmox. The
+repository includes a hardened systemd unit at
+`scripts/systemd/jupiterbd-olt-collector.service`. This is a deployment
+template; committing it does **not** install or start the service remotely.
+
+1. Verify Oracle Ubuntu can reach each OLT management IP on UDP/161, through an
+   authorized private route/VPN when needed. Public Internet access alone is
+   insufficient for private OLT IPs. Confirm outbound HTTPS to
+   `erp.jupiterbd.net`.
+2. Install Node.js 20+ and `net-snmp` on Oracle Ubuntu. Create a dedicated
+   unprivileged `jupiter-olt` service account, and place the collector script
+   and its Node dependencies under `/opt/jupiterbd-olt`.
+3. Put a **private** JSON configuration at
+   `/etc/jupiterbd/olt-collector.json` based on the example, using actual ERP
+   device IDs and vendor-verified read-only OIDs. Place
+   `OLT_COLLECTOR_TOKEN` and SNMP credential environment variables in
+   `/etc/jupiterbd/olt-collector.env`, readable only by the service account
+   and administrators. Never commit those values.
+4. Provision the matching `OLT_COLLECTOR_TOKEN` as a Cloudflare Worker secret
+   through the approved deployment credentials, and confirm the required
+   existing D1 schema is present **before** enabling delivery. Do not run
+   general migrations automatically.
+5. Copy the systemd unit to
+   `/etc/systemd/system/jupiterbd-olt-collector.service`, run
+   `sudo systemctl daemon-reload`, then enable/start it only after the
+   connectivity, secrets, schema, and MIB checks succeed:
+   `sudo systemctl enable --now jupiterbd-olt-collector`.
+6. Inspect `sudo systemctl status jupiterbd-olt-collector` and
+   `sudo journalctl -u jupiterbd-olt-collector -n 100 --no-pager`.
+   Verify received samples and timestamps in the ERP OLT Monitoring page.
+
+**Do not start the service with placeholder OIDs, device IDs, or credentials.**
+No inbound public SNMP port needs to be opened on Oracle Ubuntu.
