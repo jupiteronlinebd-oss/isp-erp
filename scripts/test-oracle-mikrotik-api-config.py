@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Offline preflight for optional Oracle Ubuntu MikroTik API-SSL config.
+
+Does not connect to devices, read credentials, or modify the ERP.
+"""
+import ipaddress
+import json
+import sys
+from pathlib import Path
+
+def fail(message):
+    raise SystemExit("CONFIG ERROR: " + message)
+
+path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("scripts/mikrotik/oracle-api-ssl.optional.example.json")
+try:
+    data = json.loads(path.read_text(encoding="utf-8"))
+except (OSError, ValueError) as exc:
+    fail(str(exc))
+if data.get("enabled") is not False:
+    fail("template must remain disabled until explicitly activated")
+if data.get("mode") != "read-only" or data.get("transport") != "api-ssl":
+    fail("only read-only API-SSL is supported by this template")
+if data.get("tls_verify") is not True:
+    fail("TLS certificate verification must remain enabled")
+port = data.get("default_port")
+if type(port) is not int or not 1 <= port <= 65535:
+    fail("invalid default_port")
+interval = data.get("poll_interval_seconds")
+if type(interval) is not int or not 30 <= interval <= 3600:
+    fail("poll_interval_seconds must be 30–3600")
+if data.get("routers") != []:
+    fail("no router should be activated in the disabled example")
+example = data.get("_router_example")
+if not isinstance(example, dict) or example.get("enabled") is not False:
+    fail("router example must be disabled")
+if example.get("allow_pppoe_changes") is not False:
+    fail("PPPoE writes must remain disabled")
+if example.get("password_env") != "JUPITER_MIKROTIK_API_PASSWORD":
+    fail("password must be referenced by environment variable, not embedded")
+if example.get("username_env") != "JUPITER_MIKROTIK_API_USER":
+    fail("username must be referenced by environment variable, not embedded")
+if example.get("management_host") != "PRIVATE_ROUTER_IP":
+    fail("example must not embed a real management IP")
+print("Oracle MikroTik API-SSL optional config preflight passed (disabled; no network calls)")
