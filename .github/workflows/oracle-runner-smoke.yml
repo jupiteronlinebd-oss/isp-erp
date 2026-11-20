@@ -21,7 +21,6 @@ jobs:
           . /etc/os-release
           echo "$PRETTY_NAME"
           echo "== installed runtimes =="
-          node --version
           python3 --version
           echo "== BTRC receiver health =="
           curl --fail --silent --show-error --max-time 5 http://127.0.0.1:18080/health
