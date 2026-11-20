@@ -123,7 +123,11 @@ export async function action({context,params,request}:ActionFunctionArgs){
   const gateway=str("gateway",40),trx=str("transaction_ref",100),amount=Number(f.get("amount")),date=str("payment_date",10),customer=num("customer_id")||null,invoice=num("invoice_id")||null;
   if(!popId||!gateway||!trx||!Number.isFinite(amount)||amount<=0||!/^\d{4}-\d{2}-\d{2}$/.test(date))return Response.json({error:"Enter valid POP, gateway reference, amount and date."},{status:400});
   if(customer&&!await db.prepare("SELECT id FROM customers WHERE id=?").bind(customer).first())return Response.json({error:"Customer not found."},{status:400});
-  if(invoice&&!await db.prepare("SELECT id FROM invoices WHERE id=?").bind(invoice).first())return Response.json({error:"Invoice not found."},{status:400});
+  if(invoice){
+   if(!customer)return Response.json({error:"Select a customer when linking an invoice."},{status:400});
+   const linked=await db.prepare("SELECT id FROM invoices WHERE id=? AND customer_id=?").bind(invoice,customer).first();
+   if(!linked)return Response.json({error:"Invoice does not belong to the selected customer."},{status:400});
+  }
   try{const result=await db.prepare("INSERT INTO client_pgw_payments(pop_id,customer_id,invoice_id,gateway,transaction_ref,amount,payment_date,notes) VALUES(?,?,?,?,?,?,?,?)").bind(popId,customer,invoice,gateway,trx,amount,date,str("notes",500)||null).run();await audit("pop.payment.create","payment",String(result.meta?.last_row_id||""),{pop_id:popId});}catch{return Response.json({error:"Duplicate gateway transaction reference or invalid record."},{status:409});}
  }else if(section==="settlement"){
   const gateway=str("gateway",40),ref=str("settlement_ref",100),gross=Number(f.get("gross_amount")),fee=Number(f.get("fee_amount")||0),net=Number(f.get("net_amount")),date=str("settlement_date",10);
