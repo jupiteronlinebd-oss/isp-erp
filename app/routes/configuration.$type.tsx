@@ -47,8 +47,8 @@ export async function loader({context,params}:LoaderFunctionArgs){
    if(type==="billing-status"){
      const allowed=["Left","Free","Personal","Inactive","Active"];
      items=allowed.map((name,index)=>{
-       const stored=items.find((row:any)=>String(row.name).toLowerCase()===name.toLowerCase());
-       return stored||{id:-(index+1),name,code:name.toLowerCase(),description:"Built-in billing status",status:"active",builtin:true};
+       const stored=items.find((row:any)=>String(row.code||row.name).toLowerCase()===name.toLowerCase());
+       return {...(stored||{}),id:-(index+1),name:stored?.name||name,code:name.toLowerCase(),description:stored?.description||"",status:"active",builtin:true};
      });
    }
  }
@@ -104,7 +104,21 @@ export async function action({context,params,request}:ActionFunctionArgs){
    if(!name||!Number.isSafeInteger(speed)||speed<1||speed>100000||!Number.isFinite(price)||price<0||price>100000000||!Number.isSafeInteger(duration)||duration<1||duration>3650||!["active","inactive"].includes(status))
      return Response.json({error:"Enter a valid name, speed, price, duration and status."},{status:400});
    try{
-     if(intent==="delete"){
+     if(type==="billing-status"){
+    if(intent!=="update") return Response.json({error:"Only editing built-in billing status labels is allowed."},{status:400});
+    const keys=["left","free","personal","inactive","active"];
+    const key=String(form.get("code")||"").trim().toLowerCase();
+    const label=String(form.get("name")||"").trim().slice(0,120);
+    const description=String(form.get("description")||"").trim().slice(0,500);
+    if(!keys.includes(key)||!label) return Response.json({error:"Invalid status or empty label"},{status:400});
+    const existing=await db.prepare("SELECT id FROM config_options WHERE category='billing-status' AND lower(coalesce(code,name))=? LIMIT 1").bind(key).first<{id:number}>();
+    try{
+      if(existing) await db.prepare("UPDATE config_options SET name=?,description=?,code=?,status='active',updated_at=datetime('now') WHERE id=?").bind(label,description||null,key,existing.id).run();
+      else await db.prepare("INSERT INTO config_options(category,name,code,description,status) VALUES('billing-status',?,?,?,'active')").bind(label,key,description||null).run();
+    }catch{return Response.json({error:"Label could not be saved; check for duplicate names."},{status:409});}
+    return Response.redirect(new URL("/configuration/billing-status",request.url).toString(),303);
+  }
+  if(intent==="delete"){
        if(!Number.isSafeInteger(id)||id<1) return Response.json({error:"Invalid package"},{status:400});
        const used=await db.prepare("SELECT id FROM customers WHERE package_id=? UNION ALL SELECT id FROM invoices WHERE package_id=? LIMIT 1").bind(id,id).first();
        if(used) return Response.json({error:"Cannot delete: this package is used by customers or invoices. Set it inactive instead."},{status:409});
