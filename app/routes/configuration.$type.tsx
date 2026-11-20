@@ -124,6 +124,30 @@ export async function action({context,params,request}:ActionFunctionArgs){
   if(!item) return Response.json({error:"Record not found"},{status:404});
   const child=await db.prepare("SELECT id FROM config_options WHERE parent_id=? LIMIT 1").bind(id).first();
   if(child) return Response.json({error:"Cannot delete: child Sub Zone or Box records still depend on this record"},{status:409});
+  // Configurations used by customers are references, not disposable labels.
+  // Preserve legacy values and require deactivation instead of deleting in-use options.
+  const customerColumns: Record<string,string> = {
+   "billing-status":"billing_status",
+   "client-type":"client_type",
+   "connection-type":"connection_type",
+   "protocol-type":"protocol_type"
+  };
+  // A rename would orphan text-based customer references; keep the original
+  // identifier stable until a transactional migration is designed.
+  if(intent==="update" && customerColumns[type]){
+   const oldOption=await db.prepare("SELECT name FROM config_options WHERE id=? AND category=?").bind(id,type).first<{name:string}>();
+   const proposedName=String(form.get("name")||"").trim();
+   if(oldOption && oldOption.name!==proposedName){
+    const col=customerColumns[type];
+    const linked=await db.prepare(`SELECT id FROM customers WHERE lower(trim(coalesce(${col},'')))=lower(trim(?)) LIMIT 1`).bind(oldOption.name).first();
+    if(linked)return Response.json({error:"This label is linked to customers. Rename requires a coordinated customer-data migration; edit its description or status instead."},{status:409});
+   }
+  }
+  const customerColumn=customerColumns[type];
+  if(customerColumn){
+   const used=await db.prepare(`SELECT id FROM customers WHERE lower(trim(coalesce(${customerColumn},'')))=lower(trim(?)) LIMIT 1`).bind(item.name).first();
+   if(used)return Response.json({error:"This configuration is used by customers. Set it inactive instead of deleting it."},{status:409});
+  }
   if(type==="box"){
    const customer=await db.prepare("SELECT id FROM customers WHERE box_id=? LIMIT 1").bind(id).first();
    if(customer) return Response.json({error:"Cannot delete: customers are assigned to this Box"},{status:409});

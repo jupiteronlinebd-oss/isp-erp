@@ -12,13 +12,14 @@ import { getCustomerOtpSecret, normalizeBangladeshMobile, releaseReservedCustome
 
 export async function loader({ context }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
-  const [pkg, zoneRows, subZoneRows, boxRows] = await Promise.all([
+  const [pkg, zoneRows, subZoneRows, boxRows, configRows] = await Promise.all([
     env.DB.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY price ASC").all(),
     env.DB.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
     env.DB.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
-    env.DB.prepare("SELECT id,name,parent_id FROM config_options WHERE category='box' AND status='active' ORDER BY name").all()
+    env.DB.prepare("SELECT id,name,parent_id FROM config_options WHERE category='box' AND status='active' ORDER BY name").all(),
+    env.DB.prepare("SELECT category,name FROM config_options WHERE category IN ('billing-status','client-type','connection-type') AND status='active' ORDER BY name").all()
   ]);
-  return { packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results };
+  return { packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results };
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
@@ -353,7 +354,8 @@ function CustomerMapPicker() {
 
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
-  const { packages,zones,subZones,boxes } = useLoaderData<typeof loader>();
+  const { packages,zones,subZones,boxes,configOptions } = useLoaderData<typeof loader>();
+  const choices=(category:string,fallback:string[])=>{const names=(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name));return names.length?names:fallback;};
   const result = useActionData<typeof action>();
   const [zoneId,setZoneId] = useState("");
   const [subZoneId,setSubZoneId] = useState("");
@@ -423,7 +425,7 @@ export default function NewCustomerPage() {
         <Field label={t("Zone")} name="zone"><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={inputStyle}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
         <Field label={t("Sub Zone")} name="sub_zone"><select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} disabled={!zoneId} style={inputStyle}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
         <Field label={t("Box")} name="box_id"><select name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-        <Field label={t("Connection Type")} name="connection_type"><select name="connection_type" style={inputStyle}><option value="">Select</option><option>Fiber</option><option>Wireless</option><option>Ethernet</option><option>Other</option></select></Field>
+        <Field label={t("Connection Type")} name="connection_type"><select name="connection_type" style={inputStyle}><option value="">Select</option>{choices("connection-type",["Fiber","Wireless","Ethernet","Other"]).map((name:string)=><option key={name} value={name}>{name}</option>)}</select></Field>
         <Field label="Cable Requirement (Meter)" name="cable_requirement_m" type="number"/>
         <Field label="MikroTik / RADIUS Profile" name="mikrotik_profile" placeholder="Router profile name"/>
         <Field label="Fiber Code" name="fiber_code"/>
@@ -439,8 +441,8 @@ export default function NewCustomerPage() {
         <Field label="Customer Code (leave blank for auto-generate)" name="client_code" placeholder="e.g. JBD-000123"/>
         <Field label={t("Package")} name="package_id"><select name="package_id" style={inputStyle}><option value="">{t("Select Package")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field>
         <Field label={t("Client Profile")} name="client_profile"><select name="client_profile" style={inputStyle}><option value="">{t("Select Profile")}</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></select></Field>
-        <Field label={t("Client Type")} name="client_type"><select name="client_type" style={inputStyle}><option value="">{t("Select Type")}</option><option>Regular</option><option>Corporate</option><option>VIP</option><option>Free</option></select></Field>
-        <Field label="Billing Status" name="billing_status"><select name="billing_status" style={inputStyle}><option value="pending">{t("Pending")}</option><option value="active">{t("Active")}</option><option value="waived">{t("Waived")}</option><option value="suspended">{t("Suspended")}</option></select></Field>
+        <Field label={t("Client Type")} name="client_type"><select name="client_type" style={inputStyle}><option value="">{t("Select Type")}</option>{choices("client-type",["Regular","Corporate","VIP","Free"]).map((name:string)=><option key={name} value={name}>{name}</option>)}</select></Field>
+        <Field label="Billing Status" name="billing_status"><select name="billing_status" style={inputStyle}>{[...new Set(["pending","active","waived","suspended",...choices("billing-status",["Left","Free","Personal","Inactive","Active"]).map((name:string)=>name.toLowerCase())])].map((value:string)=><option key={value} value={value}>{t(value.charAt(0).toUpperCase()+value.slice(1))}</option>)}</select></Field>
         <Field label="PPPoE Username" name="username" placeholder="PPPoE login username"/>
         <label style={labelStyle}>PPPoE Secret / Password<div style={{display:"flex",gap:6}}><input name="pppoe_secret" type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder={t("Enter PPPoE password")} style={{...inputStyle,flex:1}}/><button type="button" onClick={()=>setShowPppoeSecret(v=>!v)} aria-label={showPppoeSecret?"Hide PPPoE Secret":"Show PPPoE Secret"} style={{border:"1px solid #d8dce1",borderRadius:10,padding:"0 10px",background:"#fff",color:"#21465e"}}>{showPppoeSecret?"Hide":"Show"}</button></div></label>
 

@@ -19,13 +19,14 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const id = Number(params.customerId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
   const db = (context.cloudflare.env as Env).DB;
-  const [customer, packages, boxes, zones, subZones, staff] = await Promise.all([
+  const [customer, packages, boxes, zones, subZones, staff, configRows] = await Promise.all([
     db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>(),
     db.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY price").all(),
     db.prepare("SELECT b.id,b.name,b.parent_id AS sub_zone_id,sz.parent_id AS zone_id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY b.name").all(),
     db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
     db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
-    db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 500").all()
+    db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 500").all(),
+    db.prepare("SELECT category,name FROM config_options WHERE category IN ('billing-status','client-type','connection-type','protocol-type') AND status='active' ORDER BY name").all()
   ]);
   if (!customer) throw new Response("Customer not found", { status: 404 });
   const session = await getStaffSession(context.cloudflare.env as AuthEnv, request);
@@ -66,7 +67,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const routerOptions = canInternet ? await db.prepare(`SELECT r.id,r.name,r.connection_mode FROM erp_mikrotik_routers r
     WHERE r.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))
     ORDER BY r.name`).bind(isAdmin?1:0,session!.staffId).all<{id:number;name:string;connection_mode:string}>():{results:[] as {id:number;name:string;connection_mode:string}[]};
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -145,7 +146,10 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (input.billing_start_month && !/^\d{4}-\d{2}$/.test(input.billing_start_month)) return { error: "Invalid billing start month." };
   if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
   if (!["active","inactive","left","blocked"].includes(input.status)) return { error: "Invalid customer status." };
-  if (!["pending","active","waived","suspended"].includes(input.billing_status)) return { error: "Invalid billing status." };
+  const legacyBillingStatuses=["pending","active","waived","suspended"];
+  const configuredBilling=await db.prepare("SELECT name FROM config_options WHERE category='billing-status' AND status='active'").all<{name:string}>();
+  const allowedBilling=new Set([...legacyBillingStatuses,...(configuredBilling.results||[]).map(row=>row.name.toLowerCase()),"left","free","personal","inactive"]);
+  if (!allowedBilling.has(input.billing_status.toLowerCase()) && input.billing_status!==String(current.billing_status||"")) return { error: "Invalid billing status." };
 
   const duplicateCode = await db.prepare("SELECT id FROM customers WHERE lower(client_code)=lower(?) AND id<>? LIMIT 1").bind(input.client_code,id).first();
   if (input.client_code && duplicateCode) return { error: "Customer Code already exists." };
@@ -406,7 +410,8 @@ function SelectField({label,name,value,children}:any) {
 }
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
-  const {customer:c,packages,boxes,zones,subZones,staff,routerOptions,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const configChoices=(category:string,fallback:string[],current:unknown)=>[...new Set([...((configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)).length?(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)):fallback),...(current?[String(current)]:[])])];
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
@@ -515,11 +520,11 @@ export default function EditCustomerPage() {
           </select>
           <small style={{color:"#64748b"}}>{t("Choose JOS-R5 only for clients actually connected to that router. Other client records are not modified.")}</small>
         </label>}
-        <SelectField label={t("Protocol Type")} name="protocol_type" value={String(c.protocol_type||"").toLowerCase()}><option value="">{t("Select Protocol")}</option>{c.protocol_type && !["pppoe","ipoe","static-ip","hotspot","dhcp"].includes(String(c.protocol_type).toLowerCase()) && <option value={String(c.protocol_type).toLowerCase()}>{c.protocol_type} (current)</option>}<option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></SelectField>
+        <SelectField label={t("Protocol Type")} name="protocol_type" value={String(c.protocol_type||"").toLowerCase()}><option value="">{t("Select Protocol")}</option>{configChoices("protocol-type",["pppoe","ipoe","static-ip","hotspot","dhcp"],String(c.protocol_type||"").toLowerCase()).map((v:string)=><option key={v.toLowerCase()} value={v.toLowerCase()}>{v}</option>)}</SelectField>
         <label style={field}>{t("Zone")}<input aria-label={t("Search zones")} type="search" value={zoneSearch} onChange={e=>setZoneSearch(e.target.value)} placeholder={t("Search zones")} style={control}/><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={control}><option value="">{t("Select Zone")}</option>{filteredZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
         <label style={field}>{t("Sub Zone")}<input aria-label={t("Search sub-zones")} type="search" value={subZoneSearch} onChange={e=>setSubZoneSearch(e.target.value)} placeholder={t("Search sub-zones")} style={control}/><select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} style={control}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
         <label style={field}>{t("Box")}<input aria-label={t("Search boxes")} type="search" value={boxSearch} onChange={e=>setBoxSearch(e.target.value)} placeholder={t("Search boxes")} style={control}/><select name="box_id" defaultValue={c.box_id??""} style={control}><option value="">{t("Unassigned")}</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
-        <SelectField label={t("Connection Type")} name="connection_type" value={c.connection_type}><option value="">{t("Select")}</option>{c.connection_type && !["Optical Fiber","Fiber","UTP","Wireless","Ethernet","Other"].includes(String(c.connection_type)) && <option value={c.connection_type}>{c.connection_type} (current)</option>}<option>Optical Fiber</option><option>Fiber</option><option>UTP</option><option>Wireless</option><option>Ethernet</option><option>Other</option></SelectField>
+        <SelectField label={t("Connection Type")} name="connection_type" value={c.connection_type}><option value="">{t("Select")}</option>{configChoices("connection-type",["Optical Fiber","Fiber","UTP","Wireless","Ethernet","Other"],c.connection_type).map((v:string)=><option key={v} value={v}>{v}</option>)}</SelectField>
         <Input label={t("Cable Requirement (Meter)")} name="cable_requirement_m" value={c.cable_requirement_m} type="number"/>
         <Input label={t("MikroTik / RADIUS Profile")} name="mikrotik_profile" value={c.mikrotik_profile} placeholder={t("Router profile name")}/>
         <Input label={t("Fiber Code")} name="fiber_code" value={c.fiber_code}/>
@@ -542,9 +547,9 @@ export default function EditCustomerPage() {
         <label style={field}>{t("PPPoE Password *")}<input name="pppoe_secret" type="text" required={!existingPppoeSecret} autoComplete="off" maxLength={256} defaultValue={existingPppoeSecret} placeholder={t("PPPoE password")} style={control}/></label>
         <label style={field}>{t("Monthly Bill (৳)")}<input name="monthly_bill" type="number" min="0" max="10000000" step="0.01" value={monthlyBill} onChange={(event)=>setMonthlyBill(event.target.value)} style={control}/></label>
         <SelectField label={t("Profile *")} name="client_profile" value={c.client_profile} required><option value="">{t("Select Profile")}</option><option value="Home">{t("Home")}</option><option value="Corporate">{t("Corporate")}</option><option value="SME">{t("SME")}</option><option value="Reseller">{t("Reseller")}</option></SelectField>
-        <SelectField label={t("Client Type *")} name="client_type" value={c.client_type} required><option value="">{t("Select Type")}</option>{c.client_type && !["Regular","Home","Corporate","VIP","Free"].includes(String(c.client_type)) && <option value={c.client_type}>{c.client_type} (current)</option>}<option value="Regular">{t("Regular")}</option><option value="Home">{t("Home")}</option><option value="Corporate">{t("Corporate")}</option><option value="VIP">{t("VIP")}</option><option value="Free">{t("Free")}</option></SelectField>
+        <SelectField label={t("Client Type *")} name="client_type" value={c.client_type} required><option value="">{t("Select Type")}</option>{configChoices("client-type",["Regular","Home","Corporate","VIP","Free"],c.client_type).map((v:string)=><option key={v} value={v}>{t(v)}</option>)}</SelectField>
         <SelectField label={t("Customer Status")} name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
-        <SelectField label={t("Billing Status *")} name="billing_status" value={c.billing_status} required><option value="pending">{t("Pending")}</option><option value="active">{t("Active")}</option><option value="waived">{t("Waived")}</option><option value="suspended">{t("Suspended")}</option></SelectField>
+        <SelectField label={t("Billing Status *")} name="billing_status" value={c.billing_status} required>{[...new Set(["pending","active","waived","suspended","left","free","personal","inactive",...configChoices("billing-status",[],c.billing_status).map((x:string)=>x.toLowerCase())])].map((v:string)=><option key={v} value={v}>{t(v.charAt(0).toUpperCase()+v.slice(1))}</option>)}</SelectField>
         <Input label={t("Joining Date *")} name="connection_date" value={c.connection_date} type="date" required/>
         <Input label={t("Expire Date *")} name="expire_date" value={c.expire_date} type="date" required/>
         <Input label={t("Reference By")} name="reference_by" value={c.reference_by}/>
