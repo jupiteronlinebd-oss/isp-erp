@@ -48,6 +48,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Install root test dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
       - name: Mobile unified login
         run: python scripts/test-mobile-unified-login.py
       - name: Mobile authenticated optional dashboard data
@@ -72,6 +74,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Install root test dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
       - name: Client online and stale status cards
         run: node scripts/test-client-presence-cards.mjs
       - name: Safe daily billing preflight
