@@ -573,7 +573,7 @@ export default function EditCustomerPage() {
       </Section>
       </div>
       <div className="customer-edit-action-bar" style={{position:"fixed",left:0,right:0,bottom:0,zIndex:50,padding:"10px 14px calc(10px + env(safe-area-inset-bottom))",background:"rgba(255,255,255,.96)",backdropFilter:"blur(10px)",borderTop:"1px solid #e2e8f0",boxShadow:"0 -8px 24px rgba(15,23,42,.10)"}}>
-        <div style={{maxWidth:1180,margin:"0 auto",display:"flex",justifyContent:"flex-end",gap:10,flexWrap:"wrap"}}>
+        <div style={{maxWidth:1500,margin:"0 auto",display:"flex",justifyContent:"flex-end",gap:10,flexWrap:"wrap"}}>
           <Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#334155",textDecoration:"none"}}>{t("Cancel")}</Link>
           <button type="submit" disabled={kycBusy} style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:9,fontWeight:700,opacity:kycBusy?.65:1}}>{t("Save Changes")}</button>
         </div>
