@@ -11,4 +11,7 @@ assert "npm ci --omit=dev --ignore-scripts" in installer
 assert "systemctl enable --now" in installer.split('echo "Then explicitly run:')[-1], "activation must be an instruction only"
 assert "systemctl daemon-reload" in installer
 assert 'refusing overwrite' in installer
-print("Oracle OLT installer fail-closed static checks passed")
+preflight = Path("scripts/oracle-ubuntu-olt-preflight.sh").read_text()
+assert "validate-oracle-olt-config.py" in preflight
+assert "passes offline structure validation" in preflight
+print("Oracle OLT installer and host preflight fail-closed static checks passed")
