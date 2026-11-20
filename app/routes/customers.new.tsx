@@ -375,7 +375,7 @@ export default function NewCustomerPage() {
       .registration-grid>*{min-width:0}
       .registration-grid .wide{grid-column:span 2}
       .registration-grid .full{grid-column:1/-1}
-      @media(max-width:700px){.registration-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:11px!important;padding:12px!important}.registration-grid .wide{grid-column:span 2}}
+      @media(max-width:767px){.registration-grid{grid-template-columns:1fr!important;gap:16px!important;padding:16px!important}.registration-grid .wide,.registration-grid .full{grid-column:1/-1!important}.registration-grid input,.registration-grid select,.registration-grid textarea{font-size:16px!important;max-width:100%;min-width:0}}
       @media(max-width:420px){.registration-grid{grid-template-columns:1fr!important}.registration-grid .wide{grid-column:span 1}}
     `}</style>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:16}}>
