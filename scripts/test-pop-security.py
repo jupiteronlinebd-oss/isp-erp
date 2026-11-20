@@ -25,6 +25,7 @@ checks = {
     "zone must exist": "Selected Zone does not exist.",
     "hierarchy zone parent": "Select a Zone before Sub Zone or Box.",
     "hierarchy sub-zone parent": "Select a Sub Zone before Box.",
+    "raw location identifier validation": "Location IDs must be positive whole numbers.",
 }
 missing = [name for name, fragment in checks.items() if fragment not in source]
 if missing:
