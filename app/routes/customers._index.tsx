@@ -99,7 +99,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         AND i.archived_at IS NULL
         AND i.status IN ('unpaid','partial','overdue')
         AND MAX(i.amount - COALESCE((
-          SELECT SUM(py.amount + py.discount_amount)
+          SELECT SUM(COALESCE(py.amount, 0) + COALESCE(py.discount_amount, 0))
           FROM payments py
           WHERE py.invoice_id = i.id
             AND lower(py.payment_status) = 'completed'
