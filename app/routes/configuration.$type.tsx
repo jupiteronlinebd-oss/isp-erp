@@ -124,6 +124,19 @@ export async function action({context,params,request}:ActionFunctionArgs){
   if(!item) return Response.json({error:"Record not found"},{status:404});
   const child=await db.prepare("SELECT id FROM config_options WHERE parent_id=? LIMIT 1").bind(id).first();
   if(child) return Response.json({error:"Cannot delete: child Sub Zone or Box records still depend on this record"},{status:409});
+  // Configurations used by customers are references, not disposable labels.
+  // Preserve legacy values and require deactivation instead of deleting in-use options.
+  const customerColumns: Record<string,string> = {
+   "billing-status":"billing_status",
+   "client-type":"client_type",
+   "connection-type":"connection_type",
+   "protocol-type":"protocol_type"
+  };
+  const customerColumn=customerColumns[type];
+  if(customerColumn){
+   const used=await db.prepare(`SELECT id FROM customers WHERE lower(trim(coalesce(${customerColumn},'')))=lower(trim(?)) LIMIT 1`).bind(item.name).first();
+   if(used)return Response.json({error:"This configuration is used by customers. Set it inactive instead of deleting it."},{status:409});
+  }
   if(type==="box"){
    const customer=await db.prepare("SELECT id FROM customers WHERE box_id=? LIMIT 1").bind(id).first();
    if(customer) return Response.json({error:"Cannot delete: customers are assigned to this Box"},{status:409});
