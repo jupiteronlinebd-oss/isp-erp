@@ -363,12 +363,31 @@ function PackageConfiguration({items,routers,profiles,clientTypes,vasServices}:{
  </main>;
 }
 
+function ProtocolTypeConfiguration({items}:{items:any[]}){
+ const [search,setSearch]=useState("");
+ const [modal,setModal]=useState(false);
+ const [editing,setEditing]=useState<any|null>(null);
+ const filtered=items.filter((item:any)=>String(item.name||"").toLowerCase().includes(search.toLowerCase()));
+ const cell={padding:"12px 16px",borderBottom:"1px solid #e5e7eb",textAlign:"center" as const};
+ const open=(item:any|null)=>{setEditing(item);setModal(true);};
+ return <main style={{background:"#f4f6f9",padding:24,fontSize:12,color:"#374151"}}>
+ <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:10,marginBottom:16}}><div style={{display:"flex",gap:10,alignItems:"center"}}><span style={{color:"#233e58",fontSize:20}}>⬡</span><h1 style={{fontSize:20,margin:0}}>Protocol Type</h1><span style={{color:"#9ca3af"}}>Configure Protocol Type</span></div><span>Configuration &gt; Protocol Type</span></header>
+ <div style={{background:"#fff",padding:12,border:"1px solid #e5e7eb",display:"flex",justifyContent:"flex-end",borderRadius:"6px 6px 0 0"}}><button type="button" onClick={()=>open(null)} style={{...button,background:"#233e58"}}>＋ Protocol Type</button></div>
+ <section style={{background:"#fff",padding:20,border:"1px solid #e5e7eb",borderTop:0,borderRadius:"0 0 6px 6px"}}>
+ <div style={{display:"flex",justifyContent:"flex-end",gap:8,alignItems:"center",marginBottom:16}}><label htmlFor="protocol-search">SEARCH:</label><input id="protocol-search" value={search} onChange={e=>setSearch(e.target.value)} style={{...input,width:190}}/></div>
+ <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:580,borderCollapse:"collapse"}}><thead style={{background:"#233e58",color:"#fff"}}><tr>{["Serial","Protocol Type","Details","Action"].map(h=><th key={h} style={cell}>{h}</th>)}</tr></thead><tbody>{filtered.map((item:any,i:number)=><tr key={item.id}><td style={cell}>{i+1}</td><td style={{...cell,fontWeight:600}}>{item.name}</td><td style={cell}>{item.description||"—"}</td><td style={cell}><div style={{display:"flex",alignItems:"center",justifyContent:"center",gap:12}}><button type="button" aria-label={"Edit "+item.name} onClick={()=>open(item)} style={{border:0,background:"transparent",color:"#059669",fontSize:18,cursor:"pointer"}}>✎</button><Form method="post"><input type="hidden" name="intent" value="update"/><input type="hidden" name="id" value={item.id}/><input type="hidden" name="name" value={item.name}/><input type="hidden" name="code" value={item.code||""}/><input type="hidden" name="description" value={item.description||""}/><input type="hidden" name="status" value={item.status==="active"?"inactive":"active"}/><button type="submit" aria-label={"Toggle "+item.name} style={{border:0,width:36,height:20,borderRadius:20,padding:3,background:item.status==="active"?"#1e40af":"#cbd5e1",display:"flex",justifyContent:item.status==="active"?"flex-end":"flex-start",cursor:"pointer"}}><span style={{width:14,height:14,borderRadius:"50%",background:"white"}}/></button></Form></div></td></tr>)}{filtered.length===0&&<tr><td colSpan={4} style={{...cell,padding:24}}>No matching protocol type found.</td></tr>}</tbody></table></div>
+ </section>
+ {modal&&<div role="presentation" onMouseDown={e=>{if(e.target===e.currentTarget)setModal(false)}} style={modalBackdrop}><section role="dialog" aria-modal="true" aria-labelledby="protocol-modal-title" style={{...modalPanel,width:"min(460px,100%)"}}><header style={modalHeader}><h2 id="protocol-modal-title" style={{margin:0,fontSize:15,color:"#233e58"}}>{editing?"Edit Protocol Type":"Add Protocol Type"}</h2><button type="button" onClick={()=>setModal(false)} style={modalClose}>×</button></header><Form method="post" key={editing?.id||"new"} style={{padding:20,display:"grid",gap:12}}>{editing&&<><input type="hidden" name="intent" value="update"/><input type="hidden" name="id" value={editing.id}/><input type="hidden" name="code" value={editing.code||""}/><input type="hidden" name="status" value={editing.status}/></>}<label style={{display:"grid",gap:6,fontWeight:600}}>Protocol Type *<input name="name" required maxLength={120} defaultValue={editing?.name||""} style={input}/></label><label style={{display:"grid",gap:6,fontWeight:600}}>Details<textarea name="description" rows={2} maxLength={500} defaultValue={editing?.description||""} style={input}/></label><footer style={{display:"flex",justifyContent:"flex-end",gap:8}}><button type="button" onClick={()=>setModal(false)} style={pageButton}>Cancel</button><button type="submit" style={{...button,background:"#233e58"}}>✓ Save</button></footer></Form></section></div>}
+ </main>;
+}
+
 export default function ConfigurationPage(){
   const { t } = useUiLanguage();
  const {type,category,items,parents,routers,profiles,clientTypes,vasServices}=useLoaderData<typeof loader>();
  const hasParent=type==="sub-zone"||type==="box";
  const isPackage=type==="package";
  const parentLabel=type==="sub-zone"?t("Parent Zone"):t("Parent Sub Zone");
+ if(type==="protocol-type") return <ProtocolTypeConfiguration items={items}/>;
  if(type==="box") return <BoxConfiguration items={items} parents={parents}/>;
  if(isPackage)return <PackageConfiguration items={items as PackageRecord[]} routers={routers} profiles={profiles} clientTypes={clientTypes} vasServices={vasServices}/>;
  return <div style={{maxWidth:1100,fontSize:13}}>
