@@ -93,7 +93,12 @@ async function sampleTable(session, type, fields) {
       } else if (column.field === "rx_power_dbm" || column.field === "tx_power_dbm") {
         const multiplier = column.scale === undefined ? 1 : Number(column.scale);
         const reading = Number(value) * multiplier;
-        if (value && Number.isFinite(reading)) row[column.field] = Math.round(reading * 1000) / 1000;
+        if (value && Number.isFinite(reading) && reading >= -80 && reading <= 25) {
+          row[column.field] = Math.round(reading * 1000) / 1000;
+        } else if (value) {
+          // Ignore invalid vendor sentinel/scale values instead of rejecting an entire batch.
+          console.warn("OLT optical value outside accepted dBm range; omitting", type, column.field, entry.suffix);
+        }
       } else if (value) row[column.field] = value;
       rows.set(entry.suffix, row);
     }
