@@ -44,6 +44,13 @@ export async function loader({context,params}:LoaderFunctionArgs){
      WHERE c.category=? ORDER BY c.name
    `).bind(type).all();
    items=r.results as any[];
+   if(type==="billing-status"){
+     const allowed=["Left","Free","Personal","Inactive","Active"];
+     items=allowed.map((name,index)=>{
+       const stored=items.find((row:any)=>String(row.code||row.name).toLowerCase()===name.toLowerCase());
+       return {...(stored||{}),id:-(index+1),name:stored?.name||name,code:name.toLowerCase(),description:stored?.description||"",status:"active",builtin:true};
+     });
+   }
  }
  let parents:any[]=[];
  if(type==="sub-zone") {
@@ -97,7 +104,21 @@ export async function action({context,params,request}:ActionFunctionArgs){
    if(!name||!Number.isSafeInteger(speed)||speed<1||speed>100000||!Number.isFinite(price)||price<0||price>100000000||!Number.isSafeInteger(duration)||duration<1||duration>3650||!["active","inactive"].includes(status))
      return Response.json({error:"Enter a valid name, speed, price, duration and status."},{status:400});
    try{
-     if(intent==="delete"){
+     if(type==="billing-status"){
+    if(intent!=="update") return Response.json({error:"Only editing built-in billing status labels is allowed."},{status:400});
+    const keys=["left","free","personal","inactive","active"];
+    const key=String(form.get("code")||"").trim().toLowerCase();
+    const label=String(form.get("name")||"").trim().slice(0,120);
+    const description=String(form.get("description")||"").trim().slice(0,500);
+    if(!keys.includes(key)||!label) return Response.json({error:"Invalid status or empty label"},{status:400});
+    const existing=await db.prepare("SELECT id FROM config_options WHERE category='billing-status' AND lower(coalesce(code,name))=? LIMIT 1").bind(key).first<{id:number}>();
+    try{
+      if(existing) await db.prepare("UPDATE config_options SET name=?,description=?,code=?,status='active',updated_at=datetime('now') WHERE id=?").bind(label,description||null,key,existing.id).run();
+      else await db.prepare("INSERT INTO config_options(category,name,code,description,status) VALUES('billing-status',?,?,?,'active')").bind(label,key,description||null).run();
+    }catch{return Response.json({error:"Label could not be saved; check for duplicate names."},{status:409});}
+    return Response.redirect(new URL("/configuration/billing-status",request.url).toString(),303);
+  }
+  if(intent==="delete"){
        if(!Number.isSafeInteger(id)||id<1) return Response.json({error:"Invalid package"},{status:400});
        const used=await db.prepare("SELECT id FROM customers WHERE package_id=? UNION ALL SELECT id FROM invoices WHERE package_id=? LIMIT 1").bind(id,id).first();
        if(used) return Response.json({error:"Cannot delete: this package is used by customers or invoices. Set it inactive instead."},{status:409});
@@ -369,7 +390,7 @@ export default function ConfigurationPage(){
    <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",minWidth:760}}><thead><tr>{(isPackage?["Name","Speed","Price (BDT)","Duration","Description","Status","Actions"]:["Name","Parent","Code","Description","Status","Actions"]).map(x=><th key={x} style={th}>{t(x)}</th>)}</tr></thead><tbody>
     {items.map((item:any)=><tr key={item.id||item.operational_id}>
      {isPackage?<><td style={td}><strong>{item.name}</strong></td><td style={td}>{item.speed_mbps} Mbps</td><td style={td}>৳{item.price}</td><td style={td}>{item.duration_days} days</td><td style={td}>{item.description||"—"}</td><td style={td}>{item.status}</td></>:<><td style={td}><strong>{item.name}</strong></td><td style={td}>{item.parent_name||"—"}</td><td style={td}>{item.code||"—"}</td><td style={td}>{item.description||"—"}</td><td style={td}>{item.status}</td></>}
-     <td style={td}><Form method="post" style={{display:"inline-flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
+     <td style={td}>{type==="billing-status"?<Form method="post" style={{display:"flex",gap:6,flexWrap:"wrap"}}><input type="hidden" name="intent" value="update"/><input type="hidden" name="code" value={item.code}/><input name="name" defaultValue={item.name} required maxLength={120} aria-label={t("Display label")} style={{...input,width:140}}/><input name="description" defaultValue={item.description||""} maxLength={500} aria-label={t("Description")} style={{...input,width:180}}/><button style={button}>{t("Save")}</button></Form>:<><Form method="post" style={{display:"inline-flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
       <input type="hidden" name="intent" value="update"/><input type="hidden" name="id" value={isPackage?item.operational_id:item.id}/>
       <input name="name" defaultValue={item.name} required aria-label={t("Edit name")} style={{...input,width:125}}/>
       {isPackage?<><input name="speed_mbps" type="number" min="1" defaultValue={item.speed_mbps} required aria-label={t("Speed Mbps")} style={{...input,width:90}}/><input name="price" type="number" min="0" step="0.01" defaultValue={item.price} required aria-label={t("Price BDT")} style={{...input,width:95}}/><input name="duration_days" type="number" min="1" defaultValue={item.duration_days||30} required aria-label={t("Duration days")} style={{...input,width:85}}/><PackageMikrotikProfileFields routers={routers} profiles={profiles} defaultRouterId={item.mikrotik_router_id||""} defaultProfileName={item.mikrotik_profile_name||""}/></>:<><input name="code" defaultValue={item.code||""} aria-label={t("Edit code")} style={{...input,width:85}}/>{hasParent&&<select name="parent_id" defaultValue={String(item.parent_id||"")} required aria-label={parentLabel} style={{...input,width:145}}>{parents.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}</>}
@@ -377,7 +398,7 @@ export default function ConfigurationPage(){
       <select name="status" defaultValue={item.status} style={{...input,width:95}}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select>
       <button style={button}>{t("Update")}</button>
      </Form>
-     <Form method="post" style={{display:"inline"}}><input type="hidden" name="intent" value="delete"/><input type="hidden" name="id" value={isPackage?item.operational_id:item.id}/><input type="hidden" name="name" value={item.name}/><input type="hidden" name="speed_mbps" value={item.speed_mbps||1}/><input type="hidden" name="price" value={item.price||0}/><input type="hidden" name="duration_days" value={item.duration_days||30}/><button style={danger}>{t("Delete")}</button></Form></td>
+     <Form method="post" style={{display:"inline"}}><input type="hidden" name="intent" value="delete"/><input type="hidden" name="id" value={isPackage?item.operational_id:item.id}/><input type="hidden" name="name" value={item.name}/><input type="hidden" name="speed_mbps" value={item.speed_mbps||1}/><input type="hidden" name="price" value={item.price||0}/><input type="hidden" name="duration_days" value={item.duration_days||30}/><button style={danger}>{t("Delete")}</button></Form></>}</td>
     </tr>)}
     {items.length===0&&<tr><td colSpan={7} style={{...td,textAlign:"center",padding:28,color:"#64748b"}}>{t("No records yet. Add the first record above.")}</td></tr>}
    </tbody></table></div>

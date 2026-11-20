@@ -83,7 +83,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
     db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='box' AND status='active' ORDER BY name").all(),
     db.prepare("SELECT id,name FROM packages WHERE is_active=1 ORDER BY name").all(),
-    db.prepare("SELECT value FROM (SELECT 'left' AS value UNION ALL SELECT 'free' UNION ALL SELECT 'personal' UNION ALL SELECT 'inactive' UNION ALL SELECT 'active')").all(),
+    db.prepare("SELECT v.value, COALESCE(c.name,upper(substr(v.value,1,1))||substr(v.value,2)) AS label FROM (SELECT 'left' AS value UNION ALL SELECT 'free' UNION ALL SELECT 'personal' UNION ALL SELECT 'inactive' UNION ALL SELECT 'active') v LEFT JOIN config_options c ON c.id=(SELECT id FROM config_options WHERE category='billing-status' AND lower(coalesce(code,name))=v.value ORDER BY id LIMIT 1)").all(),
     db.prepare("SELECT DISTINCT connection_type value FROM customers WHERE connection_type IS NOT NULL AND trim(connection_type)<>'' ORDER BY value").all(),
     db.prepare("SELECT DISTINCT client_type value FROM customers WHERE client_type IS NOT NULL AND trim(client_type)<>'' ORDER BY value").all(),
     db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name").all()
@@ -255,7 +255,7 @@ export default function BillingListPage(){
     {expanded&&<Form method="get" action="/billing/list" style={{marginTop:12}}>
       <input type="hidden" name="limit" value={d.showAll?"all":String(d.limit)}/>
       <div className="bl-fields">
-        <div className="bl-field"><label>{t("Server")}</label><select name="server" defaultValue={d.f.server}><option value="">{t("All Servers")}</option>{(d.servers as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
+        <div className="bl-field"><label>{t("Server")}</label><select name="server" defaultValue={d.f.server}><option value="">{t("All Servers")}</option>{(d.servers as any[]).map(x=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></div>
         <div className="bl-field"><label>{t("Protocol Type")}</label><select name="protocol" defaultValue={d.f.protocol}><option value="">{t("All Protocols")}</option>{(d.protocols as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
         <div className="bl-field"><label>{t("Zone")}</label><select name="zone" defaultValue={d.f.zone}><option value="">{t("All Zones")}</option>{(d.zones as any[]).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
         <div className="bl-field"><label>{t("Sub Zone")}</label><select name="sub_zone" defaultValue={d.f.sub}><option value="">{t("All Sub Zones")}</option>{(d.subs as any[]).filter((x:any)=>!d.f.zone||String(x.parent_id)===d.f.zone).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
