@@ -11,6 +11,8 @@ checks = {
     "branch scope query": "staff_branch_scopes",
     "fail-closed scoped reads": 'POP query missing scope anchor',
     "scoped writes": 'POP outside assigned branch scope',
+    "invoice ownership": 'SELECT id FROM invoices WHERE id=? AND customer_id=?',
+    "invoice customer required": 'Select a customer when linking an invoice.',
 }
 missing = [name for name, fragment in checks.items() if fragment not in source]
 if missing:
