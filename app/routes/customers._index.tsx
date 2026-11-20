@@ -92,7 +92,18 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const data = customerRows.map((row: any) => ({ ...row, live_traffic: liveTrafficByCustomer.get(Number(row.id)) || null }));
   const [activeCount, dueCount, newCount, presence] = await Promise.all([
     db.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND status = 'active'").first<any>(),
-    db.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND COALESCE(balance, 0) > 0").first<any>(),
+    db.prepare(`SELECT COUNT(DISTINCT c.id) AS n
+      FROM customers c
+      JOIN invoices i ON i.customer_id = c.id
+      WHERE c.archived_at IS NULL
+        AND i.archived_at IS NULL
+        AND i.status IN ('unpaid','partial','overdue')
+        AND MAX(i.amount - COALESCE((
+          SELECT SUM(py.amount + py.discount_amount)
+          FROM payments py
+          WHERE py.invoice_id = i.id
+            AND lower(py.payment_status) = 'completed'
+        ), 0), 0) > 0`).first<any>(),
     db.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND date(created_at) >= date('now', 'start of month')").first<any>(),
     getCustomerPresenceCounts(db)
   ]);
