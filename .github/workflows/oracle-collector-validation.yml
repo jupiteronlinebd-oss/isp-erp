@@ -1,0 +1,38 @@
+# Oracle Linux self-hosted runner: optional read-only verification lane.
+# Manual until runner labels, connectivity, and successful executions are confirmed.
+name: Oracle collector validation (manual)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oracle-collector-validation
+  cancel-in-progress: true
+
+jobs:
+  oracle-collector-checks:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm Oracle validation environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          python3 --version
+          node --version
+      - name: Check Oracle OLT configuration gate
+        run: python3 scripts/test-oracle-olt-config-validator.py
+      - name: Check Oracle OLT installer fail-closed behavior
+        run: python3 scripts/test-oracle-olt-installer.py
+      - name: Check optional MikroTik API-SSL safe defaults
+        run: python3 scripts/test-oracle-mikrotik-api-config.py
+      - name: Check OLT collector/Worker contract
+        run: python3 scripts/test-olt-collector-contract.py
+      - name: Check isolated BTRC failover kit
+        run: node scripts/test-btrc-ha-kit.mjs
