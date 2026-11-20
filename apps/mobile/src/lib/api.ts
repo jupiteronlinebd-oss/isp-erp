@@ -10,7 +10,7 @@ async function readSession(): Promise<StoredSession | null> {
   if (Platform.OS === 'web') return null;
   const raw = await SecureStore.getItemAsync(SESSION_KEY);
   if (!raw) return null;
-  try { const value=JSON.parse(raw) as StoredSession; return (value?.kind === 'staff' || value?.kind === 'client') && typeof value.token === 'string' && /^[0-9a-f]{64}$/i.test(value.token) ? value : null; }
+  try { const value=JSON.parse(raw) as StoredSession; if ((value?.kind === 'staff' || value?.kind === 'client') && typeof value.token === 'string' && /^[0-9a-f]{64}$/i.test(value.token)) return value; await SecureStore.deleteItemAsync(SESSION_KEY); return null; }
   catch { await SecureStore.deleteItemAsync(SESSION_KEY); return null; }
 }
 export async function clearMobileSession() { if (Platform.OS !== 'web') await SecureStore.deleteItemAsync(SESSION_KEY); }
@@ -27,6 +27,7 @@ export async function apiRequest(path: string, init: RequestInit = {}) {
 }
 export async function saveMobileSession(kind: ActorKind, token: unknown) {
   if (Platform.OS === 'web') return;
+  if (kind !== 'staff' && kind !== 'client') throw new Error('ERP returned an invalid account type.');
   if (typeof token !== 'string' || !/^[0-9a-f]{64}$/i.test(token)) throw new Error('ERP did not establish a secure mobile session.');
   await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify({ kind, token } satisfies StoredSession));
 }
