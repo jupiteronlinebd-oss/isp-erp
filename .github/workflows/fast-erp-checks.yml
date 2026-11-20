@@ -1,0 +1,51 @@
+# Independent fast verification lane; no secrets, deployments or D1 writes.
+name: Fast ERP checks (GitHub hosted)
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fast-erp-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-and-billing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: POP authorization and scope
+        run: python scripts/test-pop-security.py
+      - name: Invoice ledger due KPI
+        run: python scripts/test-customer-due-kpi.py
+      - name: Inactive customer invoice protection
+        run: python scripts/test-manual-invoice-inactive.py
+      - name: Payment settlement RBAC
+        run: python scripts/test-payment-settlement.py
+
+  network-and-mobile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Mobile unified login
+        run: python scripts/test-mobile-unified-login.py
+      - name: PPPoE control bridge
+        run: python scripts/test-pppoe-control-bridge.py
+      - name: Router Agent schema
+        run: node scripts/test-router-agent-schema-compat.mjs
+      - name: Monitoring freshness
+        run: node scripts/test-customer-monitoring-freshness.mjs
