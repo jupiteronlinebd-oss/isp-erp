@@ -23,6 +23,8 @@ checks = {
     "admin status update POP ID": 'if(!Number.isSafeInteger(id)||id<=0||!["active","inactive","maintenance"].includes(status))',
     "POP location hierarchy IDs": "Zone, Sub Zone and Box IDs must be positive integers.",
     "zone must exist": "Selected Zone does not exist.",
+    "hierarchy zone parent": "Select a Zone before Sub Zone or Box.",
+    "hierarchy sub-zone parent": "Select a Sub Zone before Box.",
 }
 missing = [name for name, fragment in checks.items() if fragment not in source]
 if missing:
