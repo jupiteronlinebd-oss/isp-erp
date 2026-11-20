@@ -26,7 +26,11 @@ else
   warn "net-snmp dependency not installed"
 fi
 if [[ -f /etc/jupiterbd/olt-collector.json ]]; then
-  ok "private OLT configuration exists (content not displayed)"
+  if command -v python3 >/dev/null 2>&1 && python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/validate-oracle-olt-config.py" /etc/jupiterbd/olt-collector.json >/dev/null 2>&1; then
+    ok "private OLT configuration passes offline structure validation"
+  else
+    warn "OLT configuration is placeholder, invalid, or not readable (run validator separately)"
+  fi
 else
   warn "private OLT configuration not present"
 fi
