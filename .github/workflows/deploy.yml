@@ -64,6 +64,8 @@ jobs:
 
       - name: Verify mobile unified login contract
         run: '"%LOCALAPPDATA%\\Programs\\Python\\JOS-ERP-3.13\\python.exe" scripts/test-mobile-unified-login.py'
+      - name: Verify OLT collector and Worker receiver contract
+        run: '"%LOCALAPPDATA%\\Programs\\Python\\JOS-ERP-3.13\\python.exe" scripts/test-olt-collector-contract.py'
       - name: Verify invoice-ledger customer due KPI (isolated SQLite)
         run: '"%LOCALAPPDATA%\\Programs\\Python\\JOS-ERP-3.13\\python.exe" scripts/test-customer-due-kpi.py'
       - name: Verify HRM weekly-off calendar and isolated migration
