@@ -48,6 +48,8 @@ jobs:
           python-version: '3.13'
       - name: Mobile unified login
         run: python scripts/test-mobile-unified-login.py
+      - name: Mobile authenticated optional dashboard data
+        run: node scripts/test-mobile-client-optional-data.mjs
       - name: PPPoE control bridge
         run: python scripts/test-pppoe-control-bridge.py
       - name: Router Agent schema
