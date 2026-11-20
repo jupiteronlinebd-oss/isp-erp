@@ -118,7 +118,7 @@ export default function OltSnmpMonitoring() {
       </div>
     </header>
     {olts.some(o => /ecom/i.test([o.vendor, o.model, o.name].join(" "))) && <section style={{ ...pane, background: "#fff7ed", fontSize: 12 }}>
-      <strong>ECOM OLT monitoring policy</strong>: {ECOM_OLT_POLICY.primaryTransport} primary, {ECOM_OLT_POLICY.fallbackTransport} fallback, {ECOM_OLT_POLICY.onuSyncIntervalMs / 60000}-minute intended sync. This page shows authenticated collector samples only; policy configuration does not establish a live Telnet connection. Stale readings are not live status.
+      <strong>ECOM OLT monitoring policy</strong>: {ECOM_OLT_POLICY.primaryTransport} primary, {ECOM_OLT_POLICY.fallbackTransport} fallback, {ECOM_OLT_POLICY.onuSyncIntervalMs / 60000}-minute intended sync. This page shows authenticated collector samples only; policy configuration does not establish a live Telnet connection. Stale readings are not live status. For live SNMP fallback, configure the existing <code>/api/olt/collector</code> receiver and verify vendor-specific OIDs; without a configured collector and actual samples, no live connection is established.
     </section>}
     <section style={{ ...pane, background: "#f0f7fc", fontSize: 12 }}>
       <UiText value={"Only authenticated collector measurements from the last 5 minutes are marked current. Old readings are shown as stale, never treated as live online/offline. Router discovery proves only the recorded neighbor observation; it does not auto-assign a physical uplink."} leadingSpace trailingSpace /></section>
