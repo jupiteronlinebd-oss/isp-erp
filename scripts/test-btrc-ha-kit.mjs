@@ -63,7 +63,7 @@ assert.ok(existingBtrcPage.includes('Save BTRC HA Draft'));
 assert.ok(existingBtrcPage.includes('Local receiver · WireGuard IPv4'));
 assert.ok(existingBtrcPage.includes('Oracle receiver · WireGuard IPv4'));
 assert.ok(existingBtrcPage.includes('Private R2 BTRC bucket name'));
-assert.ok(existingBtrcPage.includes('haAdmin&&<HaBackupConfiguration/>'),"Restricted to admin UI");
+assert.ok(/\{haAdmin\s*&&\s*<(?:HaBackupConfiguration\s*\/|>\s*<DNSBCollectorDraft\s*\/\s*>\s*<HaBackupConfiguration\s*\/)/.test(existingBtrcPage),"Restricted to admin UI");
 assert.ok(receiverExample.includes('REPLACE_LOCALLY')&&receiverExample.includes('NEVER commit'));
 assert.ok(receiverPreflight.includes('zero configuration changes'));
 assert.ok(!/\/tool fetch|\/ppp secret|\/ip firewall nat add/i.test(draftApi+existingBtrcPage+receiverPreflight));
