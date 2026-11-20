@@ -84,3 +84,25 @@ more installation prerequisites remain pending. It does not print credentials,
 probe OLTs, modify the host, or prove the collector is online. Private network
 reachability, vendor MIB mappings, Cloudflare secret and production D1 schema
 must still be verified separately.
+
+## Oracle Ubuntu guarded installer
+
+From a complete repository checkout **on the authorized Oracle Ubuntu host**:
+
+```bash
+sudo bash scripts/install-oracle-ubuntu-olt.sh
+bash scripts/oracle-ubuntu-olt-preflight.sh
+```
+
+The installer requires Node.js 20+, npm, and systemd; creates a dedicated
+`jupiter-olt` service user; installs the script and isolated `net-snmp`
+dependency; creates private configuration placeholders only when absent; and
+installs the systemd unit without enabling or starting it. It refuses to
+overwrite a different existing systemd unit. The package dependency is
+resolved during installation; review and lock the resolved dependency version
+before production use.
+
+**Not automatic:** OLT vendor MIBs, secrets, Cloudflare D1 schema, private
+network routing, and production service activation require authorized
+operator verification. Placeholder configuration must never be treated as
+working live monitoring.
