@@ -98,9 +98,7 @@ The installer requires Node.js 20+, npm, and systemd; creates a dedicated
 `jupiter-olt` service user; installs the script and isolated `net-snmp`
 dependency; creates private configuration placeholders only when absent; and
 installs the systemd unit without enabling or starting it. It refuses to
-overwrite a different existing systemd unit. The package dependency is
-resolved during installation; review and lock the resolved dependency version
-before production use.
+overwrite a different existing systemd unit. The installer **requires** an existing, operator-reviewed\n`/opt/jupiterbd-olt/package-lock.json` before running `npm ci`; it fails closed\nif no lockfile exists. Prepare and review the lockfile for the isolated\n`/opt/jupiterbd-olt/package.json` first. Do not use an unreviewed dependency\nresolution in production.
 
 **Not automatic:** OLT vendor MIBs, secrets, Cloudflare D1 schema, private
 network routing, and production service activation require authorized
