@@ -44,6 +44,13 @@ export async function loader({context,params}:LoaderFunctionArgs){
      WHERE c.category=? ORDER BY c.name
    `).bind(type).all();
    items=r.results as any[];
+   if(type==="billing-status"){
+     const allowed=["Left","Free","Personal","Inactive","Active"];
+     items=allowed.map((name,index)=>{
+       const stored=items.find((row:any)=>String(row.name).toLowerCase()===name.toLowerCase());
+       return stored||{id:-(index+1),name,code:name.toLowerCase(),description:"Built-in billing status",status:"active",builtin:true};
+     });
+   }
  }
  let parents:any[]=[];
  if(type==="sub-zone") {
@@ -377,7 +384,7 @@ export default function ConfigurationPage(){
       <select name="status" defaultValue={item.status} style={{...input,width:95}}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select>
       <button style={button}>{t("Update")}</button>
      </Form>
-     <Form method="post" style={{display:"inline"}}><input type="hidden" name="intent" value="delete"/><input type="hidden" name="id" value={isPackage?item.operational_id:item.id}/><input type="hidden" name="name" value={item.name}/><input type="hidden" name="speed_mbps" value={item.speed_mbps||1}/><input type="hidden" name="price" value={item.price||0}/><input type="hidden" name="duration_days" value={item.duration_days||30}/><button style={danger}>{t("Delete")}</button></Form></td>
+     <Form method="post" style={{display:"inline"}}><input type="hidden" name="intent" value="delete"/><input type="hidden" name="id" value={isPackage?item.operational_id:item.id}/><input type="hidden" name="name" value={item.name}/><input type="hidden" name="speed_mbps" value={item.speed_mbps||1}/><input type="hidden" name="price" value={item.price||0}/><input type="hidden" name="duration_days" value={item.duration_days||30}/><button style={danger}>{t("Delete")}</button></Form></>}</td>
     </tr>)}
     {items.length===0&&<tr><td colSpan={7} style={{...td,textAlign:"center",padding:28,color:"#64748b"}}>{t("No records yet. Add the first record above.")}</td></tr>}
    </tbody></table></div>
