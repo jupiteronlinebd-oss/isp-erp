@@ -6,6 +6,7 @@ routes = Path("app/routes.ts").read_text()
 handler = Path("app/routes/api.mobile.unified-login.tsx").read_text()
 auth = Path("apps/mobile/src/auth/auth-context.tsx").read_text()
 home = Path("apps/mobile/src/app/index.tsx").read_text()
+api = Path("apps/mobile/src/lib/api.ts").read_text()
 
 assert 'route("api/mobile/unified-login", "routes/api.mobile.unified-login.tsx")' in routes
 assert 'if (staff && client)' in handler, "Ambiguous identifiers must not select a role"
@@ -14,6 +15,7 @@ assert "apiRequest('/api/mobile/unified-login'" in auth
 assert "body.kind !== 'staff' && body.kind !== 'client'" in auth
 assert 'const verifiedIdentity = await loadIdentity(kind)' in auth
 assert 'await clearMobileSession();' in auth.split('const verifiedIdentity = await loadIdentity(kind)', 1)[1].split('throw error;', 1)[0], "Failed identity verification must clear stored token"
+assert "value?.kind === 'staff' || value?.kind === 'client'" in api, 'Stored mobile sessions must reject unknown actor kinds'
 assert 'login({identifier,password})' in home
 assert 'setAccountType(' not in home and 'setLoginType(' not in home
 print("Mobile unified-login contract checks passed")
