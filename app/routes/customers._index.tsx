@@ -112,7 +112,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare("SELECT DISTINCT mikrotik_profile AS value FROM customers WHERE archived_at IS NULL AND trim(COALESCE(mikrotik_profile,''))<>'' ORDER BY value").all<any>(),
     db.prepare("SELECT DISTINCT client_type AS value FROM customers WHERE archived_at IS NULL AND trim(COALESCE(client_type,''))<>'' ORDER BY value").all<any>(),
     db.prepare("SELECT DISTINCT connection_type AS value FROM customers WHERE archived_at IS NULL AND trim(COALESCE(connection_type,''))<>'' ORDER BY value").all<any>(),
-    db.prepare("SELECT value FROM (SELECT 'left' AS value UNION ALL SELECT 'free' UNION ALL SELECT 'personal' UNION ALL SELECT 'inactive' UNION ALL SELECT 'active')").all<any>(),
+    db.prepare("SELECT v.value, COALESCE(c.name,upper(substr(v.value,1,1))||substr(v.value,2)) AS label FROM (SELECT 'left' AS value UNION ALL SELECT 'free' UNION ALL SELECT 'personal' UNION ALL SELECT 'inactive' UNION ALL SELECT 'active') v LEFT JOIN config_options c ON c.id=(SELECT id FROM config_options WHERE category='billing-status' AND lower(coalesce(code,name))=v.value ORDER BY id LIMIT 1)").all<any>(),
   ]);
 
   return {
@@ -589,7 +589,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
           <details>
             <summary style={{cursor:"pointer",color:"#21465e",fontWeight:700,fontSize:13}}>{t("Advanced Filters")}</summary>
             <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10,marginTop:12}}>
-              <label style={filterLabel}>{t("Server")}<select name="server" defaultValue={filters.server} style={filterControl}><option value="">{t("All Servers")}</option>{filterOptions.servers.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
+              <label style={filterLabel}>{t("Server")}<select name="server" defaultValue={filters.server} style={filterControl}><option value="">{t("All Servers")}</option>{filterOptions.servers.map((x:any)=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Protocol Type")}<select name="protocol" defaultValue={filters.protocol} style={filterControl}><option value="">{t("All Protocols")}</option>{filterOptions.protocols.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Profile")}<select name="profile" defaultValue={filters.profile} style={filterControl}><option value="">{t("All Profiles")}</option>{filterOptions.profiles.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Zone")}<select name="zone" defaultValue={filters.zone} style={filterControl}><option value="">{t("All Zones")}</option>{filterOptions.zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
