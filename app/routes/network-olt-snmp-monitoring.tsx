@@ -1,4 +1,5 @@
 import { UiText } from "../components/UiText";
+import { ECOM_OLT_POLICY } from "../lib/ecom-olt-policy";
 import { Form, Link, redirect, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
@@ -116,6 +117,9 @@ export default function OltSnmpMonitoring() {
         <Link to="/modules/olts"><UiText value={"OLT Settings"} /></Link>
       </div>
     </header>
+    {olts.some(o => /ecom/i.test([o.vendor, o.model, o.name].join(" "))) && <section style={{ ...pane, background: "#fff7ed", fontSize: 12 }}>
+      <strong>ECOM OLT monitoring policy</strong>: {ECOM_OLT_POLICY.primaryTransport} primary, {ECOM_OLT_POLICY.fallbackTransport} fallback, {ECOM_OLT_POLICY.onuSyncIntervalMs / 60000}-minute intended sync. This page shows authenticated collector samples only; policy configuration does not establish a live Telnet connection. Stale readings are not live status.
+    </section>}
     <section style={{ ...pane, background: "#f0f7fc", fontSize: 12 }}>
       <UiText value={"Only authenticated collector measurements from the last 5 minutes are marked current. Old readings are shown as stale, never treated as live online/offline. Router discovery proves only the recorded neighbor observation; it does not auto-assign a physical uplink."} leadingSpace trailingSpace /></section>
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10 }}>
