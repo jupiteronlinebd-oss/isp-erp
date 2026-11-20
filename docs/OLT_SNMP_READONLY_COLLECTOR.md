@@ -104,3 +104,19 @@ overwrite a different existing systemd unit. The installer **requires** an exist
 network routing, and production service activation require authorized
 operator verification. Placeholder configuration must never be treated as
 working live monitoring.
+
+## Validate OLT configuration before service activation
+
+On Oracle Ubuntu, after installing the repository scripts and filling in the
+private configuration, run:
+
+```bash
+python3 scripts/validate-oracle-olt-config.py /etc/jupiterbd/olt-collector.json
+```
+
+The validator rejects example management IPs, missing OLT IDs, empty vendor
+columns, invalid SNMP ports, unverified/placeholder OID syntax, and invalid
+status maps or environment-variable references. It does **not** establish that
+the chosen vendor OIDs actually mean the stated status or optical units.
+Confirm these using read-only SNMP walks against the exact firmware. Keep the
+service disabled until the secret, D1 schema and private network are ready.
