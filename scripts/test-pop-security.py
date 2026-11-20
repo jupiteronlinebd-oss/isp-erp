@@ -17,6 +17,8 @@ checks = {
     "calendar-valid payment date": "validPaymentDate",
     "calendar-valid settlement date": "validSettlementDate",
     "calendar-valid funding date": "validFundingDate",
+    "tariff date validation": "validTariffDate(from)",
+    "tariff date order": "from&&to&&from>to",
 }
 missing = [name for name, fragment in checks.items() if fragment not in source]
 if missing:
