@@ -134,7 +134,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
  }else if(section==="payments"){
   const gateway=str("gateway",40),trx=str("transaction_ref",100),amount=Number(f.get("amount")),date=str("payment_date",10),customer=num("customer_id")||null,invoice=num("invoice_id")||null;
   const parsedDate=/^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
-  const validPaymentDate=!!parsedDate&&Number(parsedDate[1])>=1&&Number(parsedDate[1])<=9999&&new Date(Date.UTC(Number(parsedDate[1]),Number(parsedDate[2])-1,Number(parsedDate[3]))).toISOString().slice(0,10)===date;
+  const validPaymentDate=!!parsedDate&&Number(parsedDate[1])>=100&&Number(parsedDate[1])<=9999&&new Date(Date.UTC(Number(parsedDate[1]),Number(parsedDate[2])-1,Number(parsedDate[3]))).toISOString().slice(0,10)===date;
   if(!popId||!gateway||!trx||!Number.isFinite(amount)||amount<=0||!validPaymentDate)return Response.json({error:"Enter valid POP, gateway reference, amount and date."},{status:400});
   if((customer!==null&&(!Number.isSafeInteger(customer)||customer<=0))||(invoice!==null&&(!Number.isSafeInteger(invoice)||invoice<=0)))return Response.json({error:"Customer and invoice IDs must be positive integers."},{status:400});
   if(customer&&!await db.prepare("SELECT id FROM customers WHERE id=?").bind(customer).first())return Response.json({error:"Customer not found."},{status:400});
