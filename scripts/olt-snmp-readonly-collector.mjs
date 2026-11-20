@@ -33,7 +33,11 @@ function fromEnv(name) {
   return process.env[name];
 }
 function sessionFor(olt) {
-  const options = { port: Number(olt.port || 161), retries: 1, timeout: 4000, transport: "udp4" };
+  const port = olt.port === undefined ? 161 : Number(olt.port);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw new Error("Invalid SNMP UDP port for OLT " + olt.device_id);
+  }
+  const options = { port, retries: 1, timeout: 4000, transport: "udp4" };
   if (olt.snmp_version === "v2c") {
     return snmp.createSession(olt.host, fromEnv(olt.community_env), { ...options, version: snmp.Version2c });
   }
