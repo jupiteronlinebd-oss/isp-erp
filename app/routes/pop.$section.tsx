@@ -41,9 +41,9 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
   if(unrestricted)return db.prepare(sql).all();
   // All scoped POP queries must contain the POP alias and a deterministic ORDER BY.
   // Fail closed if a future query cannot be scoped, rather than leaking cross-branch rows.
-  if(!/\\b(?:FROM|JOIN)\\s+pops\\s+p\\b/i.test(sql)||!/\\sORDER BY\\s/i.test(sql))
+  if(!/\b(?:FROM|JOIN)\s+pops\s+p\b/i.test(sql)||!/\sORDER BY\s/i.test(sql))
    throw new Response("POP query missing scope anchor",{status:500});
-  return db.prepare(sql.replace(/\\sORDER BY\\s/i," WHERE "+scope+" ORDER BY ")).bind(actor.staffId).all();
+  return db.prepare(sql.replace(/\sORDER BY\s/i," WHERE "+scope+" ORDER BY ")).bind(actor.staffId).all();
  };
  const [pops,packages,zones,subzones,boxes]=await Promise.all([
   read("SELECT p.*,z.name AS zone_name,sz.name AS sub_zone_name,b.name AS box_name FROM pops p LEFT JOIN config_options z ON z.id=p.zone_id LEFT JOIN config_options sz ON sz.id=p.sub_zone_id LEFT JOIN config_options b ON b.id=p.box_id ORDER BY p.name"),
