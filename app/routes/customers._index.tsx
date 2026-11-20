@@ -112,7 +112,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare("SELECT DISTINCT mikrotik_profile AS value FROM customers WHERE archived_at IS NULL AND trim(COALESCE(mikrotik_profile,''))<>'' ORDER BY value").all<any>(),
     db.prepare("SELECT DISTINCT client_type AS value FROM customers WHERE archived_at IS NULL AND trim(COALESCE(client_type,''))<>'' ORDER BY value").all<any>(),
     db.prepare("SELECT DISTINCT connection_type AS value FROM customers WHERE archived_at IS NULL AND trim(COALESCE(connection_type,''))<>'' ORDER BY value").all<any>(),
-    db.prepare("SELECT value FROM (SELECT DISTINCT billing_status AS value FROM customers WHERE billing_status IS NOT NULL AND trim(billing_status)<>'' UNION SELECT lower(name) AS value FROM config_options WHERE category='billing-status' AND status='active') ORDER BY value").all<any>(),
+    db.prepare("SELECT value FROM (SELECT 'left' AS value UNION ALL SELECT 'free' UNION ALL SELECT 'personal' UNION ALL SELECT 'inactive' UNION ALL SELECT 'active')").all<any>(),
   ]);
 
   return {

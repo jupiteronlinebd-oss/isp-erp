@@ -83,7 +83,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
     db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='box' AND status='active' ORDER BY name").all(),
     db.prepare("SELECT id,name FROM packages WHERE is_active=1 ORDER BY name").all(),
-    db.prepare("SELECT value FROM (SELECT DISTINCT billing_status AS value FROM customers WHERE billing_status IS NOT NULL AND trim(billing_status)<>'' UNION SELECT lower(name) AS value FROM config_options WHERE category='billing-status' AND status='active') ORDER BY value").all(),
+    db.prepare("SELECT value FROM (SELECT 'left' AS value UNION ALL SELECT 'free' UNION ALL SELECT 'personal' UNION ALL SELECT 'inactive' UNION ALL SELECT 'active')").all(),
     db.prepare("SELECT DISTINCT connection_type value FROM customers WHERE connection_type IS NOT NULL AND trim(connection_type)<>'' ORDER BY value").all(),
     db.prepare("SELECT DISTINCT client_type value FROM customers WHERE client_type IS NOT NULL AND trim(client_type)<>'' ORDER BY value").all(),
     db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name").all()
