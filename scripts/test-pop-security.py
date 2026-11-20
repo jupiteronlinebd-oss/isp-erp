@@ -21,7 +21,7 @@ checks = {
     "tariff date validation": "validTariffDate(from)",
     "tariff date order": "from&&to&&from>to",
     "tariff and notice POP IDs": "Number.isSafeInteger(popId)||popId<=0",
-    "admin status update POP ID": 'if(!Number.isSafeInteger(id)||id<=0||!["active","inactive","maintenance"].includes(status))',
+    "admin status update POP ID": 'rawId===null||!/^[0-9]+$/.test(String(rawId).trim())||!Number.isSafeInteger(id)||id<=0||!["active","inactive","maintenance"].includes(status)',
     "POP location hierarchy IDs": "Zone, Sub Zone and Box IDs must be positive integers.",
     "zone must exist": "Selected Zone does not exist.",
     "hierarchy zone parent": "Select a Zone before Sub Zone or Box.",
