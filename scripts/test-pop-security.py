@@ -16,6 +16,7 @@ checks = {
     "positive integer identifiers": 'Customer and invoice IDs must be positive integers.',
     "calendar-valid payment date": "validPaymentDate",
     "calendar-valid settlement date": "validSettlementDate",
+    "calendar-valid funding date": "validFundingDate",
 }
 missing = [name for name, fragment in checks.items() if fragment not in source]
 if missing:
