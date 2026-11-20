@@ -27,7 +27,7 @@ permissions:
 jobs:
   snmp-identity-read-only:
     name: Inspect one OLT via SNMP GET only
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: windows-latest
     timeout-minutes: 6
     defaults:
       run:
