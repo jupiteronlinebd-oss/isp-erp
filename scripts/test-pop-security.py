@@ -19,6 +19,7 @@ checks = {
     "calendar-valid funding date": "validFundingDate",
     "tariff date validation": "validTariffDate(from)",
     "tariff date order": "from&&to&&from>to",
+    "tariff and notice POP IDs": "Number.isSafeInteger(popId)||popId<=0",
 }
 missing = [name for name, fragment in checks.items() if fragment not in source]
 if missing:
