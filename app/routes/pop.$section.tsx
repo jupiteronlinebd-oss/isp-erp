@@ -70,7 +70,9 @@ export async function action({context,params,request}:ActionFunctionArgs){
  const audit=async(action:string,entityType:string,entityId:string,details:unknown)=>db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(actor.staffId,action,"pop",entityType,entityId,JSON.stringify(details)).run();
  const f=await request.formData();const intent=String(f.get("intent")||"create");
  const num=(k:string)=>Number(f.get(k)||0);const str=(k:string,max=500)=>String(f.get(k)||"").trim().slice(0,max);
+ const rawPopId=f.get("pop_id");
  const popId=num("pop_id");
+ if(section!=="add"&&section!=="list"&&(rawPopId===null||!/^\d+$/.test(String(rawPopId).trim())||!Number.isSafeInteger(popId)||popId<=0))return Response.json({error:"Select a valid positive whole-number POP ID."},{status:400});
  // Reject writes to missing or unassigned POPs before touching financial registers.
  if(FINANCIAL_SECTIONS.has(section)){
   if(!Number.isSafeInteger(popId)||popId<=0)return Response.json({error:"Select a valid POP."},{status:400});
