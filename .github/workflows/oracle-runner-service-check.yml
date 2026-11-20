@@ -6,6 +6,15 @@ on:
     paths:
       - .github/workflows/oracle-runner-service-check.yml
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Inspect the host or start the registered Oracle runner
+        required: true
+        type: choice
+        default: start
+        options:
+          - inspect
+          - start
 
 permissions:
   contents: read
@@ -18,8 +27,8 @@ jobs:
       - name: Configure pinned SSH credentials
         shell: bash
         env:
-          SSH_KEY: ${{ secrets.ORACLE_DEPLOY_SSH_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
+          SSH_KEY: \${{ secrets.ORACLE_DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: \${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
           test -n "$SSH_KEY" && test -n "$SSH_KNOWN_HOSTS"
@@ -27,29 +36,66 @@ jobs:
           printf '%s\n' "$SSH_KEY" > ~/.ssh/oracle_key
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/oracle_key ~/.ssh/known_hosts
-      - name: Inspect existing runner without modifying production
+      - name: Inspect or start the registered runner
         shell: bash
         env:
-          ORACLE_HOST: ${{ vars.ORACLE_DEPLOY_HOST }}
+          ORACLE_HOST: \${{ vars.ORACLE_DEPLOY_HOST }}
+          OPERATION: \${{ inputs.operation }}
         run: |
           set -euo pipefail
           test -n "$ORACLE_HOST"
-          ssh -i ~/.ssh/oracle_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes "ubuntu@$ORACLE_HOST" 'bash -s' <<'REMOTE'
+          case "$OPERATION" in inspect|start) ;; *) echo "Unsupported operation"; exit 2 ;; esac
+          ssh -i ~/.ssh/oracle_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes "ubuntu@$ORACLE_HOST" "bash -s -- '$OPERATION'" <<'REMOTE'
           set -euo pipefail
-          echo '== host =='
+          OPERATION="$1"
+          RUNNER_DIR=/opt/actions-runner
+          echo "== host =="
           uname -sm
-          echo '== runner account =='
-          if id ghrunner >/dev/null 2>&1; then echo 'ghrunner exists'; else echo 'ghrunner absent'; fi
-          echo '== runner registration files (no contents) =='
-          for f in /opt/actions-runner/.runner /opt/actions-runner/svc.sh /opt/actions-runner/runsvc.sh; do
-            if test -e "$f"; then echo "$f exists"; else echo "$f absent"; fi
-          done
-          echo '== runner processes =='
-          pgrep -af '[R]unner.Listener|[r]unsvc.sh' || true
-          echo '== runner systemd units =='
-          systemctl list-units --all --type=service --no-pager --plain 'actions.runner.*' || true
-          echo '== receiver health =='
+          . /etc/os-release; echo "$PRETTY_NAME"
+          echo "== receiver health =="
           curl -fsS --max-time 5 http://127.0.0.1:18080/health
           echo
-          echo 'Read-only runner diagnostic complete.'
+          echo "== registered runner files =="
+          for f in "$RUNNER_DIR/.runner" "$RUNNER_DIR/run.sh" "$RUNNER_DIR/runsvc.sh"; do
+            if test -e "$f"; then echo "$f exists"; else echo "$f absent"; fi
+          done
+          if [[ "$OPERATION" == "inspect" ]]; then
+            echo "== service and process state =="
+            systemctl list-units --all --type=service --no-pager --plain 'jupiterbd-oracle-runner.service' || true
+            pgrep -af '[R]unner.Listener|[r]unsvc.sh' || true
+            exit 0
+          fi
+          test -f "$RUNNER_DIR/.runner" || { echo "Runner registration file missing"; exit 10; }
+          test -x "$RUNNER_DIR/run.sh" || { echo "Runner run.sh missing or not executable; refusing to create service"; exit 11; }
+          id ghrunner >/dev/null 2>&1 || { echo "ghrunner account missing"; exit 12; }
+          sudo -n -u ghrunner test -r "$RUNNER_DIR/.runner" || { echo "ghrunner cannot read runner registration"; exit 13; }
+          sudo -n -u ghrunner test -x "$RUNNER_DIR/run.sh" || { echo "ghrunner cannot execute runner"; exit 14; }
+          if pgrep -u ghrunner -f '[R]unner.Listener' >/dev/null 2>&1; then
+            echo "Runner process is already active."
+            systemctl show jupiterbd-oracle-runner.service -p ActiveState -p SubState --no-pager || true
+            exit 0
+          fi
+          sudo -n tee /etc/systemd/system/jupiterbd-oracle-runner.service >/dev/null <<'UNIT'
+          [Unit]
+          Description=GitHub Actions runner jupiterbd-oracle
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          Type=simple
+          User=ghrunner
+          WorkingDirectory=/opt/actions-runner
+          ExecStart=/opt/actions-runner/run.sh
+          Restart=on-failure
+          RestartSec=10
+
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          sudo -n systemctl daemon-reload
+          sudo -n systemctl enable --now jupiterbd-oracle-runner.service
+          sleep 5
+          sudo -n systemctl is-active --quiet jupiterbd-oracle-runner.service
+          sudo -n systemctl show jupiterbd-oracle-runner.service -p ActiveState -p SubState -p MainPID --no-pager
+          echo "Runner service started."
           REMOTE
