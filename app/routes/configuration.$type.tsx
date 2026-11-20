@@ -415,6 +415,38 @@ function SimpleConfigTable({type,items,parents}:{type:string;items:any[];parents
  </main>;
 }
 
+function BillingStatusConfiguration({items}:{items:any[]}){
+ const {t}=useUiLanguage();
+ const [editing,setEditing]=useState<any|null>(null);
+ const [search,setSearch]=useState("");
+ const [limit,setLimit]=useState(10);
+ const filtered=items.filter((item:any)=>[item.name,item.description||""].some(v=>String(v).toLowerCase().includes(search.toLowerCase())));
+ const visible=filtered.slice(0,limit);
+ return <main style={{maxWidth:1100,fontSize:13}}>
+  <div style={{marginBottom:18}}><div style={{fontSize:11,color:"#718096"}}>{t("JupiterBD ERP / Configuration")}</div><h1 style={{fontSize:22,margin:"5px 0"}}>{t("Billing Status")}</h1><p style={{color:"#64748b",margin:0}}>{t("Manage display labels for the five built-in billing statuses.")}</p></div>
+  <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:16}}>
+   <div style={{display:"flex",justifyContent:"space-between",gap:12,marginBottom:16,flexWrap:"wrap"}}><label>SHOW <select value={limit} onChange={e=>setLimit(Number(e.target.value))}><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option></select> ENTRIES</label><label>SEARCH: <input value={search} onChange={e=>setSearch(e.target.value)} style={{...input,width:180,marginLeft:8}}/></label></div>
+   <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",minWidth:480}}>
+    <thead style={{background:"#233e58",color:"#fff"}}><tr>{["Serial","Customer Billing Status","Details","Action"].map(x=><th key={x} style={th}>{t(x)}</th>)}</tr></thead>
+    <tbody>{visible.map((item,index)=><tr key={item.code}><td style={td}>{index+1}</td><td style={td}><strong>{item.name}</strong></td><td style={td}>{item.description||"—"}</td><td style={td}><div style={{display:"flex",alignItems:"center",justifyContent:"center",gap:12}}><button type="button" onClick={()=>setEditing(item)} style={{border:0,background:"none",color:"#059669",cursor:"pointer",fontSize:18}}>✎</button><Form method="post"><input type="hidden" name="intent" value="update"/><input type="hidden" name="code" value={item.code}/><input type="hidden" name="name" value={item.name}/><input type="hidden" name="description" value={item.description||""}/><input type="hidden" name="status" value={item.status==="inactive"?"active":"inactive"}/><button type="submit" title={item.status==="inactive"?"Inactive":"Active"} style={{width:38,height:20,border:0,borderRadius:20,padding:3,background:item.status==="inactive"?"#cbd5e1":"#1e40af",display:"flex",alignItems:"center",justifyContent:item.status==="inactive"?"flex-start":"flex-end",cursor:"pointer"}}><span style={{width:14,height:14,background:"#fff",borderRadius:"50%"}}/></button></Form></div></td></tr>)}</tbody>
+   </table></div><footer style={{display:"flex",justifyContent:"space-between",marginTop:16}}><span>Showing {visible.length?1:0} to {visible.length} of {filtered.length} entries</span><span>Previous　1　Next</span></footer>
+   <p style={{fontSize:12,color:"#64748b",marginBottom:0}}>{t("Status codes are fixed to protect existing customer and billing records.")}</p>
+  </section>
+  {editing&&<div role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setEditing(null);}} style={modalBackdrop}>
+   <section role="dialog" aria-modal="true" aria-labelledby="billing-status-edit-title" style={{...modalPanel,width:"min(520px,100%)"}}>
+    <header style={modalHeader}><h2 id="billing-status-edit-title" style={{fontSize:16,margin:0}}>{t("Edit Customer Billing Status")}</h2><button type="button" onClick={()=>setEditing(null)} style={modalClose} aria-label={t("Close")}>×</button></header>
+    <Form method="post" key={editing.code} style={{padding:18,display:"grid",gap:14}}>
+     <input type="hidden" name="intent" value="update"/><input type="hidden" name="code" value={editing.code}/><input type="hidden" name="status" value={editing.status||"active"}/>
+     <label style={fieldLabel}>Customer Billing Status *<input name="name" defaultValue={editing.name} required maxLength={120} style={fieldInput}/></label>
+     <label style={fieldLabel}>Details *<textarea name="description" defaultValue={editing.description||""} maxLength={500} required rows={3} style={fieldInput}/></label>
+     <div style={{fontSize:12,color:"#64748b"}}>{t("Internal status code remains unchanged.")}</div>
+     <footer style={{display:"flex",justifyContent:"flex-end",gap:10}}><button type="button" onClick={()=>setEditing(null)} style={pageButton}>{t("Cancel")}</button><button type="submit" style={button}>Update</button></footer>
+    </Form>
+   </section>
+  </div>}
+ </main>;
+}
+
 export default function ConfigurationPage(){
   const { t } = useUiLanguage();
  const {type,category,items,parents,routers,profiles,clientTypes,vasServices}=useLoaderData<typeof loader>();
@@ -425,6 +457,7 @@ export default function ConfigurationPage(){
  if(type==="protocol-type") return <ProtocolTypeConfiguration items={items}/>;
  if(type==="connection-type") return <ConnectionTypeConfiguration items={items}/>;
  if(type==="box") return <BoxConfiguration items={items} parents={parents}/>;
+ if(type==="billing-status")return <BillingStatusConfiguration items={items}/>;
  if(isPackage)return <PackageConfiguration items={items as PackageRecord[]} routers={routers} profiles={profiles} clientTypes={clientTypes} vasServices={vasServices}/>;
  return <div style={{maxWidth:1100,fontSize:13}}>
   <div style={{marginBottom:14}}><div style={{fontSize:11,color:"#718096"}}>{t("JupiterBD ERP / Configuration")}</div><h1 style={{fontSize:20,margin:"5px 0"}}>{t(category.title)}</h1><p style={{fontSize:12,color:"#64748b",margin:"0 0 12px"}}>{t(category.description)}</p></div>
