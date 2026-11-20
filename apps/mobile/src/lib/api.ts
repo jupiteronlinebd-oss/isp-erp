@@ -10,7 +10,7 @@ async function readSession(): Promise<StoredSession | null> {
   if (Platform.OS === 'web') return null;
   const raw = await SecureStore.getItemAsync(SESSION_KEY);
   if (!raw) return null;
-  try { const value=JSON.parse(raw) as StoredSession; return value?.token&&/^[0-9a-f]{64}$/i.test(value.token)?value:null; }
+  try { const value=JSON.parse(raw) as StoredSession; return (value?.kind === 'staff' || value?.kind === 'client') && typeof value.token === 'string' && /^[0-9a-f]{64}$/i.test(value.token) ? value : null; }
   catch { await SecureStore.deleteItemAsync(SESSION_KEY); return null; }
 }
 export async function clearMobileSession() { if (Platform.OS !== 'web') await SecureStore.deleteItemAsync(SESSION_KEY); }
