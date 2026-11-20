@@ -30,14 +30,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   ]);
   if (!customer) throw new Response("Customer not found", { status: 404 });
   const session = await getStaffSession(context.cloudflare.env as AuthEnv, request);
-  let existingPppoeSecret = "";
-  if (session && customer.pppoe_secret_ciphertext) {
-    try {
-      existingPppoeSecret = await decryptPppoeSecret(customer.pppoe_secret_ciphertext, (context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string }).PPPOE_ENCRYPTION_KEY);
-      await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
-        .bind(session.staffId, "customer.secret.view", "customers", "customer", String(id), JSON.stringify({ access: "edit_form_load", role: session.role })).run();
-    } catch { existingPppoeSecret = ""; }
-  }
+  const hasPppoeSecret = Boolean(customer.pppoe_secret_ciphertext);
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
   const canViewKyc = Boolean(session && hasPermission(session,"customers.nid.view"));
   let kycDocuments:{id:number;document_type:string;size_bytes:number;created_at:string;source:"standard"|"extended"}[]=[];
@@ -67,7 +60,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const routerOptions = canInternet ? await db.prepare(`SELECT r.id,r.name,r.connection_mode FROM erp_mikrotik_routers r
     WHERE r.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))
     ORDER BY r.name`).bind(isAdmin?1:0,session!.staffId).all<{id:number;name:string;connection_mode:string}>():{results:[] as {id:number;name:string;connection_mode:string}[]};
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", existingPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -80,7 +73,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (String(form.get("intent") || "") === "reveal-secret") {
     if (!isSameOrigin(request)) return { error: "Invalid request origin." };
     const session = await getStaffSession(env, request);
-    if (!session) return { error: "Please sign in to view this customer secret." };
+    if (!session || !(session.role === "admin" || session.role === "super_admin")) return { error: "Administrator permission required to reveal this PPPoE secret." };
     const row = await db.prepare("SELECT pppoe_secret_ciphertext FROM customers WHERE id=?").bind(id).first<{pppoe_secret_ciphertext:string|null}>();
     if (!row) throw new Response("Customer not found", { status: 404 });
     if (!row.pppoe_secret_ciphertext) return { error: "No PPPoE Secret is saved for this customer." };
@@ -422,7 +415,7 @@ function CustomerAgeField({initialValue="",label="Date of Birth"}:{initialValue?
 }
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
-  const {customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,existingPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,canToggle,canInternet}=useLoaderData<typeof loader>();
   const configChoices=(category:string,fallback:string[],current:unknown)=>[...new Set([...((configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)).length?(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)):fallback),...(current?[String(current)]:[])])];
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
@@ -556,7 +549,7 @@ export default function EditCustomerPage() {
 
         <Input label={t("Customer Code *")} name="client_code" value={c.client_code} required/>
         <Input label={t("Username / IP *")} name="username" value={c.username} required/>
-        <label style={field}>{t("PPPoE Password *")}<input name="pppoe_secret" type="text" required={!existingPppoeSecret} autoComplete="off" maxLength={256} defaultValue={existingPppoeSecret} placeholder={t("PPPoE password")} style={control}/></label>
+        <label style={field}>{t("PPPoE Password *")}<input name="pppoe_secret" type="password" required={!hasPppoeSecret} autoComplete="new-password" maxLength={256} defaultValue="" placeholder={t(hasPppoeSecret ? "Leave blank to keep existing PPPoE password" : "PPPoE password")} style={control}/></label>
         <label style={field}>{t("Monthly Bill (৳)")}<input name="monthly_bill" type="number" min="0" max="10000000" step="0.01" value={monthlyBill} onChange={(event)=>setMonthlyBill(event.target.value)} style={control}/></label>
         <SelectField label={t("Profile *")} name="client_profile" value={c.client_profile} required><option value="">{t("Select Profile")}</option><option value="Home">{t("Home")}</option><option value="Corporate">{t("Corporate")}</option><option value="SME">{t("SME")}</option><option value="Reseller">{t("Reseller")}</option></SelectField>
         <SelectField label={t("Client Type *")} name="client_type" value={c.client_type} required><option value="">{t("Select Type")}</option>{configChoices("client-type",["Regular","Home","Corporate","VIP","Free"],c.client_type).map((v:string)=><option key={v} value={v}>{t(v)}</option>)}</SelectField>
