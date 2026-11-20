@@ -112,7 +112,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
  }
  if(section==="tariff-config"){
   const name=str("name",120),charge=Number(f.get("monthly_charge")),from=str("effective_from",10),to=str("effective_to",10);
-  if(!popId||!name||!Number.isFinite(charge)||charge<0)return Response.json({error:"Select POP, tariff name and a valid charge."},{status:400});
+  if(!Number.isSafeInteger(popId)||popId<=0||!name||!Number.isFinite(charge)||charge<0)return Response.json({error:"Select POP, tariff name and a valid charge."},{status:400});
   const validTariffDate=(value:string)=>{if(!value)return true;const match=/^(\d{4})-(\d{2})-(\d{2})$/.exec(value);return !!match&&Number(match[1])>=100&&new Date(Date.UTC(Number(match[1]),Number(match[2])-1,Number(match[3]))).toISOString().slice(0,10)===value;};
   if(!validTariffDate(from)||!validTariffDate(to)||(from&&to&&from>to))return Response.json({error:"Enter valid tariff dates with effective end on or after start."},{status:400});
 
@@ -145,7 +145,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
   try{const result=await db.prepare("INSERT INTO pgw_settlements(pop_id,gateway,settlement_ref,gross_amount,fee_amount,net_amount,settlement_date,notes) VALUES(?,?,?,?,?,?,?,?)").bind(popId,gateway,ref,gross,fee,net,date,str("notes",500)||null).run();await audit("pop.settlement.create","settlement",String(result.meta?.last_row_id||""),{pop_id:popId});}catch{return Response.json({error:"Settlement reference must be unique."},{status:409});}
  }else if(section==="notice"){
   const title=str("title",150),message=str("message",3000),status=str("status",20);
-  if(!popId||!title||!message)return Response.json({error:"Select POP and enter notice title and message."},{status:400});
+  if(!Number.isSafeInteger(popId)||popId<=0||!title||!message)return Response.json({error:"Select POP and enter notice title and message."},{status:400});
   const isAdmin=actor.role==="admin"||actor.role==="super_admin";const result=await db.prepare(isAdmin?"INSERT INTO pop_notices(pop_id,title,message,starts_at,ends_at,status) VALUES(?,?,?,?,?,?)":"INSERT INTO pop_notices(pop_id,title,message,starts_at,ends_at,status) SELECT p.id,?,?,?,?,? FROM pops p WHERE p.id=? AND EXISTS (SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id))").bind(...(isAdmin?[popId,title,message,str("starts_at",30)||null,str("ends_at",30)||null,["draft","published"].includes(status)?status:"draft"]:[title,message,str("starts_at",30)||null,str("ends_at",30)||null,["draft","published"].includes(status)?status:"draft",popId,actor.staffId])).run();if(!result.meta?.changes)return Response.json({error:"POP outside assigned branch scope"},{status:403});await audit("pop.notice.create","notice",String(result.meta?.last_row_id||""),{pop_id:popId});
  }else{return Response.json({error:"This section is read-only."},{status:400});}
  return Response.redirect(new URL("/pop/"+section,request.url),303);
