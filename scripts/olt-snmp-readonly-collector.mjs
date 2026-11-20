@@ -138,7 +138,11 @@ async function submit(olt, rows, timestamp) {
   }
 }
 async function poll(olt) {
-  if (!Number.isSafeInteger(olt.device_id) || olt.device_id < 1 || !olt.host) throw new Error("Invalid OLT device_id/host");
+  if (!Number.isSafeInteger(olt.device_id) || olt.device_id < 1 ||
+      typeof olt.host !== "string" || !olt.host.trim() ||
+      /[\\s/:@]/.test(olt.host)) {
+    throw new Error("Invalid OLT device_id/host");
+  }
   if (!olt.columns || (!Array.isArray(olt.columns.pon) && !Array.isArray(olt.columns.onu))) {
     throw new Error("Vendor-specific PON/ONU MIB columns not configured for device " + olt.device_id);
   }
