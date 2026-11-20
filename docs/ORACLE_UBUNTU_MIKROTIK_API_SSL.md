@@ -63,3 +63,18 @@ plan, **not a running connector or proof of live PPPoE data**.
 **Important:** The existing `scripts/systemd/jupiterbd-olt-collector.service`
 starts only the OLT SNMP reader. It does not open MikroTik API-SSL or deploy
 an unreviewed PPPoE control service.
+
+## Offline optional-configuration check
+
+The repository includes a disabled, credential-free template at
+`scripts/mikrotik/oracle-api-ssl.optional.example.json` and a no-network
+preflight check:
+
+```bash
+python3 scripts/test-oracle-mikrotik-api-config.py
+```
+
+This validates safe template defaults only. It does not establish an API-SSL
+session, authenticate a router, install a collector, or activate monitoring.
+A production connector must be implemented and reviewed separately; do not
+treat the optional JSON template as a working service.
