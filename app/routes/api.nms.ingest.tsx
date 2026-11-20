@@ -9,11 +9,15 @@ export async function action({request,context}:ActionFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;if(request.method!=="POST")return json({success:false,error:"Method not allowed"},405);
  const auth=request.headers.get("Authorization")||"",token=auth.startsWith("Bearer ")?auth.slice(7).trim():"";
  if(!/^[0-9a-f]{64}$/i.test(token))return json({success:false,error:"Bearer token required"},401);
+ const contentType=request.headers.get("Content-Type")||"";
+ if(!/^application\/json(?:\s*;|\s*$)/i.test(contentType))return json({success:false,error:"JSON content type required"},415);
+ const lengthHeader=request.headers.get("Content-Length");
+ if(lengthHeader!==null&&(!/^\d+$/.test(lengthHeader)||Number(lengthHeader)>1048576))return json({success:false,error:"Payload too large"},413);
+ const tokenHash=await digestHex(token),agent=await env.DB.prepare("SELECT id,token_hash,is_active FROM nms_agent_registrations WHERE token_hash=?").bind(tokenHash).first<any>();
+ if(!agent||Number(agent.is_active)!==1||!safeSecretEqual(tokenHash,String(agent.token_hash)))return json({success:false,error:"Invalid agent token"},401);
  let body:any;try{body=await request.json();}catch{return json({success:false,error:"Malformed JSON"},400);}
  const eventId=key(body?.event_id,160),type=key(body?.event_type,30),stamp=body?.timestamp,deviceId=Number(body?.device_id);
  if(!eventId||!validStamp(stamp)||!Number.isSafeInteger(deviceId)||deviceId<1||!["heartbeat","inventory","metric","onu_snapshot","pppoe_snapshot","alert"].includes(type||""))return json({success:false,error:"Invalid event envelope"},400);
- const tokenHash=await digestHex(token),agent=await env.DB.prepare("SELECT id,token_hash,is_active FROM nms_agent_registrations WHERE token_hash=?").bind(tokenHash).first<any>();
- if(!agent||Number(agent.is_active)!==1||!safeSecretEqual(tokenHash,String(agent.token_hash)))return json({success:false,error:"Invalid agent token"},401);
  const mapped=await env.DB.prepare("SELECT 1 FROM nms_agent_device_map WHERE agent_id=? AND device_id=?").bind(agent.id,deviceId).first();if(!mapped)return json({success:false,error:"Device is not assigned to this agent"},403);
  const payloadHash=await digestHex(JSON.stringify(body));
  try{await env.DB.prepare("INSERT INTO nms_ingest_events(event_id,agent_id,event_type,source_timestamp,payload_hash) VALUES(?,?,?,?,?)").bind(eventId,agent.id,type,stamp,payloadHash).run();}catch{return json({success:true,duplicate:true});}
