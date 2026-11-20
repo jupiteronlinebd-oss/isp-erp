@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+# Windows Python defaults to cp1252; regression files include Bangla/Unicode.
+env:
+  PYTHONUTF8: '1'
+
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('isp-erp-pr-{0}', github.ref) || 'isp-erp-production' }}
   # Cancel superseded PR builds, but never interrupt a production deployment.
