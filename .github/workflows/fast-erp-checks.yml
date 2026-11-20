@@ -50,6 +50,8 @@ jobs:
         run: python scripts/test-mobile-unified-login.py
       - name: Mobile authenticated optional dashboard data
         run: node scripts/test-mobile-client-optional-data.mjs
+      - name: Native role and permission navigation
+        run: node scripts/test-mobile-native-role-navigation.mjs
       - name: PPPoE control bridge
         run: python scripts/test-pppoe-control-bridge.py
       - name: Router Agent schema
