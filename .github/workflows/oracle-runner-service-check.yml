@@ -27,8 +27,8 @@ jobs:
       - name: Configure pinned SSH credentials
         shell: bash
         env:
-          SSH_KEY: \${{ secrets.ORACLE_DEPLOY_SSH_KEY }}
-          SSH_KNOWN_HOSTS: \${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
+          SSH_KEY: ${{ secrets.ORACLE_DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
           test -n "$SSH_KEY" && test -n "$SSH_KNOWN_HOSTS"
@@ -39,8 +39,8 @@ jobs:
       - name: Inspect or start the registered runner
         shell: bash
         env:
-          ORACLE_HOST: \${{ vars.ORACLE_DEPLOY_HOST }}
-          OPERATION: \${{ inputs.operation }}
+          ORACLE_HOST: ${{ vars.ORACLE_DEPLOY_HOST }}
+          OPERATION: ${{ inputs.operation }}
         run: |
           set -euo pipefail
           test -n "$ORACLE_HOST"
