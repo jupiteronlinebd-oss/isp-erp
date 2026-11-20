@@ -1,3 +1,4 @@
+# Production recheck requested 2026-11-21; no D1 migration authorization.
 name: Build and deploy ISP ERP
 
 # Deploy on main pushes using GitHub-hosted Windows; manual dispatch remains available.
