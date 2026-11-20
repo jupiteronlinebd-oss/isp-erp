@@ -62,6 +62,8 @@ jobs:
       - name: Install Expo mobile dependencies
         run: npm ci --prefix apps/mobile --include=optional
 
+      - name: Verify invoice-ledger customer due KPI (isolated SQLite)
+        run: '"%LOCALAPPDATA%\\Programs\\Python\\JOS-ERP-3.13\\python.exe" scripts/test-customer-due-kpi.py'
       - name: Verify HRM weekly-off calendar and isolated migration
         run: npm run test:hrm-weekly-off
       - name: Verify geo-login policy, 60s session location schema and migration
