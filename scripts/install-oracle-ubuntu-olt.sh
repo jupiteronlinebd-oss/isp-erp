@@ -20,7 +20,13 @@ install -m 0644 -o root -g root "$src/scripts/olt-snmp-readonly-collector.mjs" /
 if [[ ! -f /opt/jupiterbd-olt/package.json ]]; then
   printf '%s\n' '{"private":true,"type":"module","dependencies":{"net-snmp":"^3.0.0"}}' >/opt/jupiterbd-olt/package.json
 fi
-(cd /opt/jupiterbd-olt && npm install --omit=dev --ignore-scripts --no-audit --no-fund)
+# Require an operator-reviewed lockfile for reproducible production installs.
+if [[ ! -f /opt/jupiterbd-olt/package-lock.json ]]; then
+  echo "Missing reviewed /opt/jupiterbd-olt/package-lock.json; generate and review it before installation." >&2
+  echo "Example (review before use): cd /opt/jupiterbd-olt && npm install --package-lock-only --ignore-scripts" >&2
+  exit 2
+fi
+(cd /opt/jupiterbd-olt && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
 # Never overwrite operator-managed credentials, OIDs or configuration.
 if [[ ! -e /etc/jupiterbd/olt-collector.json ]]; then
   install -m 0640 -o root -g jupiter-olt "$src/scripts/olt-snmp-readonly.example.json" /etc/jupiterbd/olt-collector.json
