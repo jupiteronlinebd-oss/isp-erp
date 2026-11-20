@@ -1,0 +1,65 @@
+# Oracle Ubuntu: optional MikroTik API-SSL alongside OLT SNMP
+
+## Deployment decision
+Run the existing **OLT read-only SNMP collector** on Oracle Ubuntu. A separate,
+opt-in MikroTik RouterOS API-SSL connector may share this host **only if the
+Oracle instance has authorized private routing to each MikroTik management IP**.
+Do not expose TCP/8729 to the public Internet. This document is a deployment
+plan, **not a running connector or proof of live PPPoE data**.
+
+## Preserve the existing production integration
+- Do **not** replace or disable the working JOS-R5 HTTPS push telemetry script,
+  existing 30-second scheduler, existing token, /api/network-ingest,
+  /api/mikrotik/agent or PPPoE agent command/ACK routes.
+- Do not assume the API-SSL inventory router ID equals the telemetry router ID.
+  Confirm the explicit mapping and branch/POP scope before reading or acting.
+- Do not add database migrations, change billing, or rotate any credentials.
+- Keep API-SSL polling **read-only by default**. PPPoE enable/disable,
+  disconnect, password changes, and any other mutations must use the existing
+  permissioned desired-state queue and audited command/ACK flow, not a new
+  parallel direct-write path.
+
+## Oracle Ubuntu prerequisites
+1. Verify a **private** route/VPN from Oracle Ubuntu to the MikroTik management
+   address; test TCP 8729 without opening it globally. CGNAT cannot be bypassed
+   merely by placing the collector on Oracle Cloud.
+2. Verify RouterOS API-SSL is already enabled on the router, using a valid TLS
+   certificate and a dedicated least-privilege account. Prefer certificate
+   verification; never disable TLS verification in production.
+3. Keep credentials outside GitHub and out of command lines, process listings,
+   logs, and the OLT collector JSON. Store each router's secrets in protected
+   service environment or an approved secrets manager.
+4. Permit only required Oracle egress: authorized router management addresses
+   TCP/8729 and ERP HTTPS TCP/443. Restrict router-side API-SSL sources to the
+   approved private connector address.
+5. Confirm the existing ERP router inventory and telemetry registration
+   association. A router may be active on HTTPS push while API-SSL is
+   unreachable; report these states separately.
+
+## Read-only monitoring contract (future connector)
+- Router: identity, uptime, CPU/memory, interface traffic counters, link
+  status, PPPoE active session username/remote address/uptime.
+- Poll intervals and bounded request concurrency must be configurable; avoid
+  full-table bursts on routers with many PPPoE sessions.
+- Never log PPPoE passwords, API credentials, raw auth tokens, or customer NID.
+- Normalize device time and attach source timestamps; show stale data as stale,
+  not offline. Ensure scoped, authenticated HTTPS ingestion with replay
+  protection, rate limits, and stable router identity.
+- Before adding a new endpoint, reuse existing permissioned telemetry and
+  ingestion APIs wherever their schemas actually support the data. Do not
+  invent an ingestion route or assume an unauthenticated endpoint is safe.
+- Never count an API-SSL poll as proof that the existing HTTPS agent is online.
+
+## Activation gates
+- [ ] Oracle-to-router private connectivity and certificate verified
+- [ ] Dedicated read-only RouterOS account approved
+- [ ] Existing ERP router mapping and Branch/POP scope verified
+- [ ] Ingest schema and authentication reviewed in current repository
+- [ ] No duplicate collector/telemetry records on repeated polls
+- [ ] Failed router API-SSL polling cannot interrupt OLT SNMP collector
+- [ ] Existing JOS-R5 push, ping, bandwidth and PPPoE agent remain functional
+- [ ] Only then enable a separately supervised connector service
+
+**Important:** The existing `scripts/systemd/jupiterbd-olt-collector.service`
+starts only the OLT SNMP reader. It does not open MikroTik API-SSL or deploy
+an unreviewed PPPoE control service.
