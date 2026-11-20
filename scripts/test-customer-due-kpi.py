@@ -25,6 +25,9 @@ INSERT INTO payments VALUES
  (4,12,70,30,'completed');
 """)
 assert db.execute(query).fetchone()[0] == 1, "Only customer 1 has verified outstanding invoices"
+# NULL discount is valid in legacy payment records; the amount must still count.
+db.execute("UPDATE payments SET discount_amount=NULL WHERE id=2")
+assert db.execute(query).fetchone()[0] == 1, "NULL discount must not erase a completed payment"
 db.execute("INSERT INTO payments VALUES (5,11,150,0,'completed')")
 assert db.execute(query).fetchone()[0] == 0, "Fully settled invoices must not count as due"
 print("Customer due KPI SQL regression passed")
