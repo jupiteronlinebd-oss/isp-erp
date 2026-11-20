@@ -23,6 +23,10 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const id=Number(params.customerId);
  if(!Number.isSafeInteger(id)||id<=0) throw new Response("Customer not found",{status:404});
  const env=context.cloudflare.env as Env & { NID_ENCRYPTION_KEY?: string };
+ // Authenticate before querying any private customer data, including optional history.
+ const staff=await getStaffSession(env as AuthEnv,request);
+ if(!staff) throw new Response("Authentication required",{status:401});
+ if(!hasPermission(staff,"customers.view")) throw new Response("Customer view permission required",{status:403});
  const db=env.DB;
  const url=new URL(request.url);
  const validDate=(value:string|null)=>value&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&!Number.isNaN(Date.parse(value))?value:null;
@@ -63,8 +67,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
    customer.offline_since=state.offline_since;
   }
  } catch(error){ console.error("Optional connection duration lookup unavailable",error); }
- const staff=await getStaffSession(env as AuthEnv,request);
- let canViewNid=Boolean(staff&&hasPermission(staff,"customers.nid.view"));
+ let canViewNid=hasPermission(staff,"customers.nid.view");
  if(canViewNid && (customer.nid_number_ciphertext || customer.nid_number)){
   try {
    await db.prepare("INSERT INTO customer_nid_staff_access_logs(customer_id,staff_id,access_type) VALUES(?,?,'staff_view')").bind(id,staff!.staffId).run();
