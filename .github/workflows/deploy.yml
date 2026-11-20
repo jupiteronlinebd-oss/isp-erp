@@ -67,6 +67,8 @@ jobs:
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-pop-security.py'
       - name: Verify mobile unified login contract
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-mobile-unified-login.py'
+      - name: Verify authenticated mobile customer optional data fallback
+        run: node scripts/test-mobile-client-optional-data.mjs
       - name: Verify Oracle Ubuntu OLT configuration activation gate
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-oracle-olt-config-validator.py'
       - name: Verify Oracle Ubuntu OLT installer fail-closed behavior
