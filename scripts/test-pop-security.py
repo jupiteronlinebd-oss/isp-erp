@@ -15,6 +15,7 @@ checks = {
     "invoice customer required": 'Select a customer when linking an invoice.',
     "positive integer identifiers": 'Customer and invoice IDs must be positive integers.',
     "calendar-valid payment date": "validPaymentDate",
+    "payment date year guard": "Number(parsedDate[1])>=100",
     "calendar-valid settlement date": "validSettlementDate",
     "calendar-valid funding date": "validFundingDate",
     "tariff date validation": "validTariffDate(from)",
