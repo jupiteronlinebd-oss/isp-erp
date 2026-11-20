@@ -22,10 +22,11 @@ export async function action({context,request}:ActionFunctionArgs){
  if(Number(target.amount)-Number(reserved?.total||0)+0.00001<Number(p.amount)+Number(p.discount_amount||0))return Response.json({success:false,error:"Target invoice balance is insufficient for this payment and its discount"},{status:409});
  const requestNumber="PRA-"+crypto.randomUUID().slice(0,12).toUpperCase();
  try{
-  await env.DB.batch([
+  const results=await env.DB.batch([
    env.DB.prepare("INSERT INTO payment_reassignment_requests(request_number,payment_id,source_customer_id,source_invoice_id,target_customer_id,target_invoice_id,amount,reason,requested_by) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed') AND NOT EXISTS(SELECT 1 FROM payment_reassignment_requests WHERE payment_id=? AND status='pending')").bind(requestNumber,paymentId,p.customer_id,p.invoice_id,target.customer_id,targetInvoiceId,p.amount,reason,s.staffId,paymentId,paymentId),
    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM payment_reassignment_requests WHERE request_number=? AND status='pending')").bind(s.staffId,"payment.reassignment.requested","payments","payment_reassignment",requestNumber,JSON.stringify({payment_id:paymentId,source_invoice_id:p.invoice_id,target_invoice_id:targetInvoiceId,amount:p.amount,reason}),requestNumber)
   ]);
+  if(Number(results[0]?.meta?.changes||0)!==1)return Response.json({success:false,error:"A pending reassignment already exists or the payment changed. No request was created."},{status:409});
   return Response.json({success:true,request_number:requestNumber,message:"Reassignment request submitted for independent approval"},{status:201});
  }catch{return Response.json({success:false,error:"Reassignment request could not be saved"},{status:409})}
 }
