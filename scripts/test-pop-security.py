@@ -28,6 +28,7 @@ checks = {
     "hierarchy sub-zone parent": "Select a Sub Zone before Box.",
     "raw location identifier validation": "Location IDs must be positive whole numbers.",
     "raw POP identifier validation": "Select a valid positive whole-number POP ID.",
+    "status ID coercion guard": 'rawId===null||!/^[0-9]+$/.test(String(rawId).trim())',
 }
 missing = [name for name, fragment in checks.items() if fragment not in source]
 if missing:
