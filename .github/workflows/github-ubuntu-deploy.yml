@@ -18,7 +18,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test-oracle:
+    # Only run trusted main-branch code on the persistent Oracle host.
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install dependencies
+        run: npm install --include=optional
+      - name: Run compatibility and safety tests (Oracle shard)
+        run: |
+          npm run test:hrm-weekly-off
+          npm run test:hrm-login-geofence
+          npm run test:hrm-staff-audit
+          python3 scripts/test-customer-connection-queue.py
+          python3 scripts/test-pppoe-control-bridge.py
+          python3 scripts/test-jos-r5-pppoe-control.py
+          python3 scripts/test-mikrotik-pppoe-agent-migration.py
+          python3 scripts/test-storage-kyc-preservation.py
+          python3 scripts/test-manual-invoice-inactive.py
+          python3 scripts/test-olt-router-discovery.py
+          python3 scripts/test-olt-four-vendor-profiles.py
+          python3 scripts/test-payment-settlement.py
+
   deploy:
+    needs: test-oracle
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -33,20 +67,8 @@ jobs:
           python-version: '3.13'
       - name: Install dependencies
         run: npm install --include=optional
-      - name: Run compatibility and safety tests
+      - name: Run compatibility and safety tests (GitHub shard)
         run: |
-          npm run test:hrm-weekly-off
-          npm run test:hrm-login-geofence
-          npm run test:hrm-staff-audit
-          python3 scripts/test-customer-connection-queue.py
-          python3 scripts/test-pppoe-control-bridge.py
-          python3 scripts/test-jos-r5-pppoe-control.py
-          python3 scripts/test-mikrotik-pppoe-agent-migration.py
-          python3 scripts/test-storage-kyc-preservation.py
-          python3 scripts/test-manual-invoice-inactive.py
-          python3 scripts/test-olt-router-discovery.py
-          python3 scripts/test-olt-four-vendor-profiles.py
-          python3 scripts/test-payment-settlement.py
           python3 scripts/test-network-discovery-switch-fifo.py
           node scripts/test-router-agent-schema-compat.mjs
           node scripts/test-customer-monitoring-freshness.mjs

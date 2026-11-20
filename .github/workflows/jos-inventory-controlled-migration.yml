@@ -1,9 +1,5 @@
 name: JOS Inventory Phase 1 Controlled D1 Migration
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/jos-inventory-controlled-migration.yml'
   workflow_dispatch:
     inputs:
       confirmation:
@@ -19,7 +15,7 @@ concurrency:
 jobs:
   inventory-migration:
     if: github.event_name == 'push' || inputs.confirmation == 'APPLY-JOS-INVENTORY'
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: windows-latest
     defaults:
       run:
         shell: cmd
