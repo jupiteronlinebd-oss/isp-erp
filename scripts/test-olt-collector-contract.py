@@ -13,6 +13,7 @@ assert 'snmp.createSession' in collector and 'snmp.createV3Session' in collector
 assert 'snmp.set(' not in collector and 'session.set(' not in collector
 assert 'process.on("SIGTERM"' in collector and 'process.on("SIGINT"' in collector
 assert 'Number.isSafeInteger(port) || port < 1 || port > 65535' in collector
+assert 'typeof olt.host !== "string"' in collector
 assert '["up", "down", "degraded", "unknown"]' in collector
 assert '["up", "down", "degraded", "unknown"]' in receiver
 assert '["online", "offline", "los", "unknown"]' in collector
