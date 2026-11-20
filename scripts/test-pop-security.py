@@ -20,6 +20,7 @@ checks = {
     "tariff date validation": "validTariffDate(from)",
     "tariff date order": "from&&to&&from>to",
     "tariff and notice POP IDs": "Number.isSafeInteger(popId)||popId<=0",
+    "admin status update POP ID": 'if(!Number.isSafeInteger(id)||id<=0||!["active","inactive","maintenance"].includes(status))',
 }
 missing = [name for name, fragment in checks.items() if fragment not in source]
 if missing:
