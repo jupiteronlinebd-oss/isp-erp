@@ -1,0 +1,45 @@
+name: Validate Oracle BTRC receiver source
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/oracle-receiver/**'
+      - '.github/workflows/oracle-receiver-validate.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/oracle-receiver/**'
+      - '.github/workflows/oracle-receiver-validate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oracle-receiver-validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Validate receiver Python syntax
+        run: |
+          python3 -m py_compile tools/oracle-receiver/app/receiver.py
+          if [ -f tools/oracle-receiver/app/backup.py ]; then
+            python3 -m py_compile tools/oracle-receiver/app/backup.py
+          fi
+      - name: Validate Compose syntax without starting services
+        run: docker compose -f tools/oracle-receiver/compose.yaml config --quiet --no-interpolate
+      - name: Check no secrets or database files are versioned
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git ls-files tools/oracle-receiver | grep -E '(^|/)(receiver\.env|\.env|[^/]*\.db|[^/]*\.sqlite|[^/]*\.sqlite3|id_(rsa|ed25519))$'; then
+            echo 'Sensitive runtime files must not be committed'
+            exit 1
+          fi
+          echo 'No runtime credentials or SQLite databases tracked'
