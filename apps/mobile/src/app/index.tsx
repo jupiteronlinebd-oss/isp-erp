@@ -19,8 +19,10 @@ const sections = [
   { key: 'reports', label: 'Reports', permissions: ['reports.view'], icon: '▤' },
   { key: 'btrc', label: 'BTRC Reports', permissions: ['btrc.view','reports.btrc.view'], icon: '▥' },
   { key: 'olt', label: 'OLT Monitoring', permissions: ['network.olt.view'], icon: '◉' },
+  { key: 'accounting', label: 'Network Accounting', permissions: ['network.accounting.view'], icon: '▦' },
+  { key: 'paymentSettings', label: 'Payment Settings', permissions: ['settings.payments.view'], icon: '৳' },
 ];
-const modulePaths:Record<string,string>={customers:'/customers',billing:'/billing/list',support:'/support',network:'/network',hrm:'/modules/hrm-my-attendance',branches:'/branches',reports:'/modules/reports',btrc:'/reports/btrc-dis',olt:'/network/olt-snmp-monitoring'};
+const modulePaths:Record<string,string>={customers:'/customers',billing:'/billing/list',support:'/support',network:'/network',hrm:'/modules/hrm-my-attendance',branches:'/branches',reports:'/modules/reports',btrc:'/reports/btrc-dis',olt:'/network/olt-snmp-monitoring',accounting:'/network-accounting',paymentSettings:'/settings/payments'};
 export default function HomeScreen() {
   const { identity, loading, login, logout } = useAuth();
   const [identifier, setIdentifier] = useState('');
