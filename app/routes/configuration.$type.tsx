@@ -363,6 +363,34 @@ function PackageConfiguration({items,routers,profiles,clientTypes,vasServices}:{
  </main>;
 }
 
+function BillingStatusConfiguration({items}:{items:any[]}){
+ const {t}=useUiLanguage();
+ const [editing,setEditing]=useState<any|null>(null);
+ return <main style={{maxWidth:1100,fontSize:13}}>
+  <div style={{marginBottom:18}}><div style={{fontSize:11,color:"#718096"}}>{t("JupiterBD ERP / Configuration")}</div><h1 style={{fontSize:22,margin:"5px 0"}}>{t("Billing Status")}</h1><p style={{color:"#64748b",margin:0}}>{t("Manage display labels for the five built-in billing statuses.")}</p></div>
+  <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:16}}>
+   <h2 style={{fontSize:15,margin:"0 0 14px"}}>{t("Billing Status")} ({items.length})</h2>
+   <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",minWidth:480}}>
+    <thead><tr>{["Status Name","Description","Action"].map(x=><th key={x} style={th}>{t(x)}</th>)}</tr></thead>
+    <tbody>{items.map(item=><tr key={item.code}><td style={td}><strong>{item.name}</strong></td><td style={td}>{item.description||"—"}</td><td style={td}><button type="button" onClick={()=>setEditing(item)} style={editButton}>✎ {t("Edit")}</button></td></tr>)}</tbody>
+   </table></div>
+   <p style={{fontSize:12,color:"#64748b",marginBottom:0}}>{t("Status codes are fixed to protect existing customer and billing records.")}</p>
+  </section>
+  {editing&&<div role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setEditing(null);}} style={modalBackdrop}>
+   <section role="dialog" aria-modal="true" aria-labelledby="billing-status-edit-title" style={{...modalPanel,width:"min(520px,100%)"}}>
+    <header style={modalHeader}><h2 id="billing-status-edit-title" style={{fontSize:16,margin:0}}>{t("Edit Billing Status")}</h2><button type="button" onClick={()=>setEditing(null)} style={modalClose} aria-label={t("Close")}>×</button></header>
+    <Form method="post" key={editing.code} style={{padding:18,display:"grid",gap:14}}>
+     <input type="hidden" name="intent" value="update"/><input type="hidden" name="code" value={editing.code}/>
+     <label style={fieldLabel}>{t("Status Name")}<input name="name" defaultValue={editing.name} required maxLength={120} style={fieldInput}/></label>
+     <label style={fieldLabel}>{t("Description")}<textarea name="description" defaultValue={editing.description||""} maxLength={500} rows={3} style={fieldInput}/></label>
+     <div style={{fontSize:12,color:"#64748b"}}>{t("Internal status code remains unchanged.")}</div>
+     <footer style={{display:"flex",justifyContent:"flex-end",gap:10}}><button type="button" onClick={()=>setEditing(null)} style={pageButton}>{t("Cancel")}</button><button type="submit" style={button}>{t("Save Changes")}</button></footer>
+    </Form>
+   </section>
+  </div>}
+ </main>;
+}
+
 export default function ConfigurationPage(){
   const { t } = useUiLanguage();
  const {type,category,items,parents,routers,profiles,clientTypes,vasServices}=useLoaderData<typeof loader>();
