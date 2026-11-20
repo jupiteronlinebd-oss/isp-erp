@@ -63,6 +63,8 @@ jobs:
       - name: Install Expo mobile dependencies
         run: npm ci --prefix apps/mobile --include=optional
 
+      - name: Verify POP authorization and branch scope static guards
+        run: '"%LOCALAPPDATA%\\Programs\\Python\\JOS-ERP-3.13\\python.exe" scripts/test-pop-security.py'
       - name: Verify mobile unified login contract
         run: '"%LOCALAPPDATA%\\Programs\\Python\\JOS-ERP-3.13\\python.exe" scripts/test-mobile-unified-login.py'
       - name: Verify Oracle Ubuntu OLT configuration activation gate
