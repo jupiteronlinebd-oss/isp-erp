@@ -86,7 +86,19 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const readPayroll=canRead("hrm","payroll");
   // Scope the serialized loader payload by the staff member's read permissions.
   // A hidden card must never be the only protection for sensitive dashboard data.
-  const scopedStats={...(stats as Record<string,unknown>),customers:readCustomers?(stats as any).customers:0,activeCustomers:readCustomers?(stats as any).activeCustomers:0,onlineDevices:readNetwork?(stats as any).onlineDevices:0};
+  // Enumerate every returned field. Spreading all stats would serialize
+  // hidden billing, support or staff totals for a dashboard-only user.
+  const scopedStats={
+    customers:readCustomers?stats.customers:0,
+    activeCustomers:readCustomers?stats.activeCustomers:0,
+    invoices:readBilling?stats.invoices:0,
+    unpaidInvoices:readBilling?stats.unpaidInvoices:0,
+    payments:readBilling?stats.payments:0,
+    openTickets:readSupport?stats.openTickets:0,
+    devices:readNetwork?stats.devices:0,
+    onlineDevices:readNetwork?stats.onlineDevices:0,
+    staff:readPayroll?stats.staff:0
+  };
   const scopedOperations=operations.map((value:any,index:number)=>{
     if([0,1,2].includes(index))return readPop?value:{total:0};
     if(index===3)return readInventory?value:{total:0};
