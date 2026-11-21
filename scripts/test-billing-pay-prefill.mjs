@@ -1,0 +1,10 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+const billing = readFileSync("app/routes/billing-list.tsx", "utf8");
+const collection = readFileSync("app/routes/daily-collection.tsx", "utf8");
+assert.match(billing, /billing\\/collections\\?customer_id=/, "Pay must use scoped collection URL");
+assert.match(collection, /Number\\(url\\.searchParams\\.get\\("customer_id"\\)\\)/, "Customer scope must come from URL");
+assert.match(collection, /c\\.id=\\? AND c\\.archived_at IS NULL/, "Customer must be resolved by DB ID");
+assert.match(collection, /useState\\(Boolean\\(data\\.initialCustomer && data\\.canCreate\\)\\)/, "Pay link should open the form only when authorized");
+assert.match(collection, /setSelectedCustomer\\(customer\\|\\|null\\)/, "Scoped customer must initialize form");
+console.log("Billing Pay scoped modal contract passed");
