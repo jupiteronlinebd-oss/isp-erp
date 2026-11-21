@@ -587,9 +587,14 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
           </div>
         </div>
 
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <Link className="customer-btn" to="/customers/bulk-import">
+            {t("Bulk Import Preview")}
+          </Link>
         <Link className="customer-btn" to="/customers/new">
           + {t("Add Customer")}
         </Link>
+        </div>
       </div>
 
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,155px),1fr))",gap:8,marginBottom:8}}>
