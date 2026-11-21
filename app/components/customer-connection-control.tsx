@@ -60,6 +60,11 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  },[allowed,loaded,control?.version,control?.sync_state,customerId]);
  async function requestState(desired:State){
   if(busy)return;
+  // Confirm a new Internet state request, but do not re-confirm an explicit retry
+  // of an already persisted pending/failed request.
+  if(control?.desired_state!==desired && !window.confirm(desired==="off"
+   ? "Request PPPoE Internet OFF for this customer? This does not change billing status. The router may apply it later when online."
+   : "Request PPPoE Internet ON for this customer? This does not change billing status. The router may apply it later when online."))return;
   setOptimistic(desired);setBusy(true);setError("");
   try{
    const current=loaded?control:await read();
