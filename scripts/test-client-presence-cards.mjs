@@ -54,6 +54,14 @@ for (const page of [dashboard, directory]) {
   }
 }
 assert.match(dashboard, /presence:readCustomers\?presence:/, "dashboard must not leak unauthorized customer totals");
+const dashboardApi = readFileSync(new URL("../app/routes/api.dashboard.tsx", import.meta.url), "utf8");
+assert.match(dashboardApi, /getStaffSession\(env, request\)/, "dashboard API must authenticate independently of Worker routing");
+assert.match(dashboardApi, /hasPermission\(session, "dashboard.view"\)/, "dashboard API must enforce RBAC");
+for (const key of ["customers", "activeCustomers", "invoices", "unpaidInvoices", "payments", "openTickets", "devices", "onlineDevices", "staff"]) {
+  assert.match(dashboardApi, new RegExp(key + ": canRead\\("), "dashboard API must redact " + key);
+}
+assert.match(dashboardApi, /"Cache-Control": "no-store"/, "dashboard API must not be cached");
+
 // Semantic colors must never depend on position, especially after permissions
 // change the visible card grid. Stale telemetry must not be called offline.
 for (const [label,tone] of [["Online Clients","green"],["Offline Clients","red"],["Unknown / Stale Clients","slate"],["Inactive Clients","red"],["Overdue Clients","amber"]]) {
