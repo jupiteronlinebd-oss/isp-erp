@@ -14,4 +14,3 @@ assert.ok(dashboard.includes('className="jbd-executive-grid"'), "Executive summa
 assert.ok(dashboard.includes('className="jbd-legacy-details"'), "Existing KPI cards remain available");
 assert.ok(dashboard.includes("const allowedCards=new Set(cardPermissions as string[]);"), "Dashboard card permissions remain enforced");
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
-
