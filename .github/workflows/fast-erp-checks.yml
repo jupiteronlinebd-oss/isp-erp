@@ -72,6 +72,8 @@ jobs:
         run: node scripts/test-customer-monitoring-freshness.mjs
       - name: Command Center routes and preservation
         run: node scripts/test-command-center-v3.mjs
+      - name: Customer audit legacy scalar and NID fail-closed
+        run: node scripts/test-customer-audit-legacy.mjs
 
   dashboard-and-billing-regressions:
     runs-on: ubuntu-latest

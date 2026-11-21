@@ -31,4 +31,8 @@ assert.ok(source.includes('profileStatus(auditValue(v,"from"),t)'),"Status histo
 assert.ok(source.includes('profileStatus(auditValue(v,"to"),t)'),"Status history must normalize to values");
 assert.ok(source.includes('auditValue(v,"from")??"—"'),"Change log must normalize from values");
 assert.ok(source.includes('auditValue(v,"to")??"—"'),"Change log must normalize to values");
+assert.ok(source.includes('hasPermission(staff,"customers.nid.view")'),"NID reveal requires the dedicated permission");
+assert.ok(source.includes("customer_nid_staff_access_logs"),"NID reveal must write its staff access audit");
+assert.ok(source.includes("canViewNid=false"),"NID reveal fails closed when its audit write fails");
+assert.ok(source.includes("customer.nid_number=canViewNid?decrypted:maskNid(decrypted)"),"Denied NID reads remain masked");
 console.log("Customer audit legacy scalar regression checks passed");
