@@ -193,6 +193,8 @@ lines.push(
   '}',
   '}'
 );
+// RouterOS v7 aggregate traffic command is not supported on RouterOS v6.
+if (ingestRosVersion === "7") {
 // RouterOS v7: send router-wide aggregate RX/TX with the same authenticated telemetry token.
 // This supplements heartbeat and is intentionally not presented as per-subscriber usage.
 lines.push(
@@ -204,6 +206,7 @@ lines.push(
   ':local trafficEvent ("{\\"event_id\\":\\"traffic-" . $eventBase . "\\",\\"event_type\\":\\"traffic_sample\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"aggregate\\",\\"rx_bps\\":" . $trafficRx . ",\\"tx_bps\\":" . $trafficTx . "}")',
   '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$trafficEvent check-certificate=yes output=none'
 );
+}
 // Dynamic custom targets are polled only by the updated RouterOS v7 script.
 // Appended after built-in pings and traffic: errors must not interrupt telemetry.
 if (ingestRosVersion === "7") {
