@@ -110,14 +110,14 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  const actualStatus=observed==="on"?"Online":observed==="off"?"Offline":"Unknown";
  const actualColor=actualStatus==="Online"?"#166534":actualStatus==="Offline"?"#b4232c":"#64748b";
  return <div aria-label="Internet connection ON/OFF" style={{display:"inline-flex",flexDirection:"column",gap:4,maxWidth:235}}>
-  <button type="button" role="switch" aria-label={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":"OFF"}; ${t("Actual connection")}: ${t(actualStatus)}; ${t("click to request")} ${displayed==="on"?"OFF":"ON"}`}
+  <button type="button" role="switch" aria-label={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}; ${t("Actual connection")}: ${t(actualStatus)}; ${t("click to request")} ${displayed==="on"?"OFF":"ON"}`}
    aria-checked={displayed==="on"} disabled={!switchable}
-   title={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":"OFF"} · ${t("Actual connection")}: ${t(actualStatus)}`}
+   title={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"} · ${t("Actual connection")}: ${t(actualStatus)}`}
    onClick={()=>void requestState(displayed==="on"?"off":"on")}
    style={{minWidth:68,height:30,border:0,borderRadius:18,padding:"4px 12px",
     background:"#334155",
     color:"#fff",fontSize:13,fontWeight:800,cursor:switchable?"pointer":"default"}}>
-   {!loaded?"…":`${t("PPPoE")}: ${displayed==="on"?"ON":"OFF"}`}
+   {!loaded?"…":`${t("PPPoE")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}`}
   </button>
   <small role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} style={{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{t("Actual connection")}: {t(actualStatus)}</small>
   {busy&&<small aria-live="polite" style={{fontSize:11,color:"#92400e"}}>Saving…</small>}
