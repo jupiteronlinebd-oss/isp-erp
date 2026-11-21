@@ -20,4 +20,7 @@ assert "if (kind !== 'staff' && kind !== 'client')" in api, 'Session writes must
 assert 'await SecureStore.deleteItemAsync(SESSION_KEY); return null;' in api, 'Invalid stored sessions must be removed'
 assert 'login({identifier,password})' in home
 assert 'setAccountType(' not in home and 'setLoginType(' not in home
+assert 'setRememberMe' not in home and 'Remember me?' not in home, 'Do not advertise a remember-me option without secure persistence semantics'
+assert 'onPress={openPasswordRecovery}' in home and '`${ERP_ORIGIN}/forgot-password`' in home, 'Staff recovery control must open the existing password reset flow'
+assert 'Customers: contact your ISP' in home and 'অনুমোদিত সহায়তায় যোগাযোগ করুন' in home, 'Explain that customer portal recovery requires authorized support'
 print("Mobile unified-login contract checks passed")
