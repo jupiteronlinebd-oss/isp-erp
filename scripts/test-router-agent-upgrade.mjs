@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("../app/lib/mikrotik-router-agent-installer.ts", import.meta.url), "utf8");
 const between = (start, end) => {
-  const i = source.indexOf(start);
+  const i = source.lastIndexOf(start);
   assert.ok(i >= 0, `Missing installer section: ${start}`);
   const j = source.indexOf(end, i + start.length);
   assert.ok(j > i, `Missing installer section terminator: ${end}`);
