@@ -79,6 +79,7 @@ jobs:
           node scripts/test-btrc-ha-kit.mjs
           node scripts/test-btrc-accounting-source-status.mjs
           python3 scripts/test-client-billing-date-modes.py
+          python3 scripts/test-nms-onu-pppoe-mapping.py
       - name: Build ERP
         env:
           VITE_JUPITERBD_RELEASE_SHA: ${{ github.sha }}
