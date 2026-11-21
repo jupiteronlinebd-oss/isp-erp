@@ -119,7 +119,7 @@ export default function DailyCollection(){
  const [paymentDate,setPaymentDate]=useState(todayDhaka); const [receiverId,setReceiverId]=useState(String(data.staffId)); const [discount,setDiscount]=useState("");
  const [notes,setNotes]=useState(""); const [payerName,setPayerName]=useState(data.initialCustomer?.name||""); const [payerPhone,setPayerPhone]=useState(""); const [notice,setNotice]=useState("");
  const [collectionTab,setCollectionTab]=useState<"collected"|"webhook"|"paybill">("collected");
- const [customerModal,setCustomerModal]=useState(Boolean(data.initialCustomer&&data.canCreate)); const [customerQuery,setCustomerQuery]=useState("");
+ const [customerModal,setCustomerModal]=useState(false); const [customerQuery,setCustomerQuery]=useState("");
  const [customerResults,setCustomerResults]=useState<any[]>([]); const [customerLoading,setCustomerLoading]=useState(false);
  const [selectedCustomer,setSelectedCustomer]=useState<any>(data.initialCustomer||null);
  const [selectedPaymentIds,setSelectedPaymentIds]=useState<number[]>([]);
@@ -128,7 +128,7 @@ export default function DailyCollection(){
  const [rejectReason,setRejectReason]=useState("");
  const [bulkBusy,setBulkBusy]=useState(false);
  const [bulkNotice,setBulkNotice]=useState("");
- useEffect(()=>{const customer=data.initialCustomer;setSelectedCustomer(customer||null);setEntryCustomerCode(customer?.client_code||"");setPayerName(customer?.name||"");setInvoiceId("");setAmount("");if(customer&&data.canCreate)setCustomerModal(true);},[data.initialCustomer?.id]);
+ useEffect(()=>{const customer=data.initialCustomer;setSelectedCustomer(customer||null);setEntryCustomerCode(customer?.client_code||"");setPayerName(customer?.name||"");setPayerPhone(customer?.phone||"");const firstInvoice=customer?(data.invoices||[]).find((row:any)=>Number(row.customer_id)===Number(customer.id)&&Number(row.amount)>Number(row.received||0)):null;setInvoiceId(firstInvoice?String(firstInvoice.id):"");setAmount(firstInvoice?String(Math.max(0,Number(firstInvoice.amount)-Number(firstInvoice.received||0)).toFixed(2)):"");setCustomerModal(false);},[data.initialCustomer?.id,data.invoices]);
  const customerInvoices=(data.invoices||[]).filter((x:any)=>selectedCustomer&&Number(x.customer_id)===Number(selectedCustomer.id)&&Number(x.amount)>Number(x.received||0));
  const selected=data.invoices?.find((x:any)=>String(x.id)===invoiceId);
  const pendingPageIds=(data.payments||[]).filter((p:any)=>p.payment_status==="pending").map((p:any)=>Number(p.id));
