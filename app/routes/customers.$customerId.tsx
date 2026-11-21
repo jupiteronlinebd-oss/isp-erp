@@ -217,7 +217,7 @@ const money=(v:any)=>"৳"+Number(v||0).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
 const safeChanges=(value:any)=>{try{const parsed=JSON.parse(String(value||"{}"));return parsed&&typeof parsed==="object"&&!Array.isArray(parsed)?parsed:{}}catch{return {}};};
 // Historical audit entries may contain either {from,to} objects or legacy scalar values.
-const auditValue=(value:any,side:"from"|"to")=>value!==null&&typeof value==="object"&&!Array.isArray(value)?value[side]:side==="to"?value:undefined;
+const auditValue=(value:any,side:"from"|"to")=>{const selected=value!==null&&typeof value==="object"&&!Array.isArray(value)?value[side]:side==="to"?value:undefined;return selected===null||selected===undefined||typeof selected==="string"||typeof selected==="number"||typeof selected==="boolean"?selected:undefined;};
 const bytes=(v:any)=>{let n=Number(v||0);if(n<1024)return n+" B";const u=["KB","MB","GB","TB"];let i=0;n/=1024;while(n>=1024&&i<3){n/=1024;i++;}return n.toFixed(2)+" "+u[i];};
 const formatDuration=(value:any)=>{let seconds=Math.max(0,Math.floor(Number(value)||0));const days=Math.floor(seconds/86400),hours=Math.floor(seconds%86400/3600),minutes=Math.floor(seconds%3600/60);seconds%=60;if(days)return `${days}d ${hours}h ${minutes}m`;if(hours)return `${hours}h ${minutes}m`;if(minutes)return `${minutes}m ${seconds}s`;return `${seconds}s`;};
 const th:any={padding:10,background:"#24465e",color:"#fff",fontSize:11,textAlign:"left",whiteSpace:"nowrap"};
