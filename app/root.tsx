@@ -259,6 +259,43 @@ export default function App() {
     return ()=>{media.removeEventListener?.("change",read);window.removeEventListener("jupiter-theme-change",read);window.removeEventListener("storage",read);};
   },[]);
 
+  useEffect(() => {
+    // Refresh staff geofence verification only with previously granted location access.
+    // Never prompt for permission in the background or modify idle-session handling.
+    if (!sessionRole || typeof navigator === "undefined" || !navigator.geolocation || !navigator.permissions?.query) return;
+    let disposed = false;
+    let lastAttempt = 0;
+    const refresh = async () => {
+      if (disposed || document.visibilityState !== "visible" || Date.now() - lastAttempt < 5 * 60_000) return;
+      try {
+        const permission = await navigator.permissions.query({ name: "geolocation" });
+        if (disposed || permission.state !== "granted") return;
+        lastAttempt = Date.now();
+        navigator.geolocation.getCurrentPosition(position => {
+          if (disposed || document.visibilityState !== "visible") return;
+          void fetch("/api/session-location", {
+            method: "POST", credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              latitude: position.coords.latitude, longitude: position.coords.longitude,
+              accuracy: position.coords.accuracy, captured_at: Date.now()
+            })
+          }).then(response => {
+            if ((response.status === 401 || response.status === 403) && !disposed) {
+              // Let the existing session/login flow handle reauthentication.
+              window.dispatchEvent(new Event("focus"));
+            }
+          }).catch(() => {});
+        }, () => {}, { enableHighAccuracy: false, maximumAge: 0, timeout: 10000 });
+      } catch { /* Unsupported permission API: leave existing login verification unchanged. */ }
+    };
+    void refresh();
+    const timer = window.setInterval(() => { void refresh(); }, 60_000);
+    const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { disposed = true; window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
+  }, [sessionRole]);
+
   const [customerQuery, setCustomerQuery] = useState("");
   const [customerMatches, setCustomerMatches] = useState<any[]>([]);
   const [customerSearchState, setCustomerSearchState] = useState<"idle"|"loading"|"ready"|"error">("idle");
