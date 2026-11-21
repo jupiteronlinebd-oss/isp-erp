@@ -23,3 +23,18 @@ test("Dhaka calendar uses Bangladesh local date", () => {
   const p = dhakaCalendarParts(new Date("2026-11-09T20:00:00Z"));
   assert.deepEqual([p.year, p.month, p.day, p.hour], [2026, 11, 10, 2]);
 });
+
+test("invalid invoice schedule inputs fail closed", () => {
+  assert.throws(() => effectiveBillingDay(2026, 11, 0), RangeError);
+  assert.throws(() => effectiveBillingDay(2026, 11, 32), RangeError);
+  assert.throws(() => effectiveBillingDay(2026, 13, 15), RangeError);
+  assert.throws(() => effectiveBillingDay(2026, 11, 1.5), RangeError);
+  assert.equal(isInvoiceDueOnDate("monthly_fixed_date", 2026, 2, 29, 1, 1), false);
+  assert.equal(isInvoiceDueOnDate("client_billing_date", 2028, 2, 29, 1, 31), true);
+  assert.throws(() => isInvoiceDueOnDate("invalid" as never, 2026, 11, 1, 1, 1), RangeError);
+});
+
+test("Dhaka calendar handles UTC year rollover", () => {
+  const p = dhakaCalendarParts(new Date("2026-12-31T19:00:00Z"));
+  assert.deepEqual([p.year, p.month, p.day, p.hour, p.minute], [2027, 1, 1, 1, 0]);
+});
