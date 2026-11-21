@@ -11,7 +11,7 @@ type HourSlot={hour:number;samples:number;loss_events:number;average_loss:number
 type MetadataCoverage={records:number;source_ips:number;gateway_ips:number;destination_ips:number;wan_interfaces:number};
 export default function PacketLossReport(){
  const [showAdd,setShowAdd]=useState(false),[editingSiteId,setEditingSiteId]=useState<number|null>(null),[siteName,setSiteName]=useState(""),[siteAddress,setSiteAddress]=useState(""),[savedSites,setSavedSites]=useState<SavedSite[]>([]),[siteMessage,setSiteMessage]=useState(""),[siteSaveError,setSiteSaveError]=useState(false),[saving,setSaving]=useState(false);
- const loadSites=async()=>{try{const response=await fetch("/api/network-ingest/ping-targets",{cache:"no-store"});const data=await response.json();if(response.ok&&data.success)setSavedSites(data.targets||[]);}catch{}};
+ const loadSites=async()=>{try{const response=await fetch("/api/network-ingest/ping-targets",{cache:"no-store"});const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||"Unable to load saved sites");if(!Array.isArray(data.targets))throw new Error("Invalid saved sites response");setSavedSites(data.targets);setSiteSaveError(false);}catch(error){setSiteSaveError(true);setSiteMessage(error instanceof Error?error.message:"Unable to load saved sites");}};
  useEffect(()=>{loadSites();const timer=setInterval(loadSites,30000);return()=>clearInterval(timer)},[]);
 
  const beginSiteEdit=(site:SavedSite)=>{setEditingSiteId(site.id);setSiteName(site.name);setSiteAddress(site.address);setSiteMessage("");setSiteSaveError(false);setShowAdd(true);};
