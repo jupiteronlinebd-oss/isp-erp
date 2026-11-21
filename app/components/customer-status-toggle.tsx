@@ -9,6 +9,11 @@ export function CustomerStatusToggle({ id, status, allowed }: { id: number; stat
   const active = status === "active";
   const toggle = async () => {
     if (busy) return;
+    // This is a billing/customer lifecycle change, NOT the PPPoE ON/OFF switch.
+    // Require explicit operator confirmation before changing invoice eligibility.
+    if (!window.confirm(active
+      ? "Set this customer to Inactive? This affects future invoice eligibility; it does not switch off the MikroTik connection."
+      : "Set this customer to Active? This affects future invoice eligibility; it does not switch on the MikroTik connection.")) return;
     setBusy(true); setMessage("");
     try {
       const response = await fetch("/api/customers/bulk", {
