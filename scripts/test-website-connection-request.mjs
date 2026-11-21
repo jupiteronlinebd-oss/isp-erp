@@ -15,5 +15,5 @@ for (const invalid of ["abc", "123", "01712@34567"]) assert.ok(!phone.test(inval
 for (const valid of ["test@example.com", "a.b@example.org"]) assert.ok(email.test(valid), "Valid email: " + valid);
 for (const invalid of ["bad-email", "a @example.com", "a@example"]) assert.ok(!email.test(invalid), "Invalid email: " + invalid);
 assert.ok(source.includes("await request.text()"), "Read request body for explicit length check");
-assert.ok(source.includes("raw.length>10000"), "Reject oversized body regardless of Content-Length");
+assert.ok(source.includes("new TextEncoder().encode(raw).byteLength>10000"), "Reject oversized UTF-8 body regardless of Content-Length");
 console.log("Website connection request validation regression checks passed");
