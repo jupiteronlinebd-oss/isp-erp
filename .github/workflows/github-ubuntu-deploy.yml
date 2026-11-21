@@ -74,6 +74,7 @@ jobs:
           node scripts/test-customer-monitoring-freshness.mjs
           node scripts/test-pppoe-agent-online-duration.mjs
           node scripts/test-monitoring-source-diagnostics.mjs
+          node --experimental-strip-types scripts/test-packet-loss-custom-targets.mjs
           node scripts/test-client-presence-cards.mjs
           node scripts/test-daily-billing-preflight.mjs
           node scripts/test-btrc-ha-kit.mjs
