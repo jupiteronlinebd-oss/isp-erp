@@ -11,6 +11,7 @@ import { handleHrmDeviceIngest } from "../app/lib/hrm-device-ingest.server";
 import { getClientSession } from "../app/lib/client-auth.server";
 import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
 import { readDailyBillingPreflight } from "../app/lib/daily-billing-preflight";
+import { runMonthEndCustomerInactivity } from "../app/lib/customer-month-end-inactivity.server.mjs";
 import { sendSms } from "../app/lib/sms";
 import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
@@ -1367,6 +1368,15 @@ export default {
     }
     if (event.cron === "*/5 * * * *") {
       try { await detectNmsDeviceOutages(env.DB); } catch (error) { console.error("Scheduled NMS outage detection failed", error); }
+      try {
+        const transition = await runMonthEndCustomerInactivity(env.DB, new Date(event.scheduledTime));
+        if (transition.mode === "verified_snapshot" && transition.checked > 0) {
+          console.info("JupiterBD month-end inactive customer transitions", transition);
+        }
+      } catch (error) {
+        console.error("JupiterBD month-end status transition failed; invoice and payment records remain unchanged",
+          error instanceof Error ? error.message : String(error));
+      }
       try {
         await runScheduledMonthlyBilling(env.DB, new Date(event.scheduledTime));
       } catch (error) {
