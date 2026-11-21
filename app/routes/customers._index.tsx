@@ -1,3 +1,15 @@
+const customerRemainingDays = (value: string | null | undefined): string => {
+  if (!value) return "—";
+  const day = String(value).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return "—";
+  const expiry = Date.parse(day + "T00:00:00Z");
+  if (!Number.isFinite(expiry)) return "—";
+  const now = new Date();
+  const bdToday = new Date(now.getTime() + 6 * 3600000).toISOString().slice(0, 10);
+  const remaining = Math.round((expiry - Date.parse(bdToday + "T00:00:00Z")) / 86400000);
+  return remaining < 0 ? `Expired ${Math.abs(remaining)}d` : `${remaining}d`;
+};
+
 import { ConnectionDuration } from "../components/connection-duration";
 import { CustomerConnectionControl } from "../components/customer-connection-control";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -718,6 +730,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                 <th>{t("Payment Date")}</th>
                 <th>{t("Server")}</th>
                 <th>{t("M.Status / Last Seen")}</th>
+                <th>C.Status</th><th>R.Days</th>
                 <th>{t("B.Status")}</th>
                 <th>{t("Action")}</th>
               </tr>
@@ -753,6 +766,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                     <td>{customer.last_payment || "—"}</td>
                     <td>{customer.server_name || "—"}</td>
                     <td><CustomerConnectionControl customerId={Number(customer.id)} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact/><ConnectionDuration status={customer.observed_connection_status} since={customer.observed_connection_status==="online"?customer.online_since:customer.offline_since}/></td>
+                    <td>{localizedKnownStatus(customer.connection_status || "unknown")}</td><td>{customerRemainingDays(customer.expire_date)}</td>
                     <td><span className="customer-status">{localizedKnownStatus(customer.billing_status || "pending")}</span></td>
                     <td><details className="customer-row-menu"><summary aria-label={t("More actions")} title={t("More actions")} style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:165,padding:8,background:"#fff",border:"1px solid #dbe2ea",borderRadius:8,boxShadow:"0 8px 24px #0f172a22"}}><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link>{canBulk&&<><Link to={`/customers/${customer.id}/edit`}>{t("Edit")}</Link><Link to={`/customers/${customer.id}/edit#customer-kyc`}>{t("Edit KYC")}</Link></>}<Link to={`/customers/${customer.id}?tab=monitoring`}>{t("Monitoring")}</Link><Link to={`/customers/${customer.id}?tab=devices`}>{t("Connected Devices")}</Link><Link to={`/customers/${customer.id}?tab=usage`}>{t("Usage & Sessions")}</Link>{canBillingView&&<><Link to={`/customers/${customer.id}?tab=payments`}>{t("Received Bill History")}</Link><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code||customer.username||customer.name||"")}`}>{t("Billing List")}</Link><Link to={`/billing?customer_id=${customer.id}`}>{t("Invoice Management")}</Link></>}{canPay&&Number(customer.due)>0&&<Link to={`/billing/collections?customer_id=${customer.id}`}>{t("Pay Due")}</Link>}</div></details></td>
                   </tr>
@@ -775,6 +789,8 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
               <div className="customer-muted">{t("PPPoE")}: {customer.username || "—"}</div>
               <div style={{marginTop:5,fontSize:12,fontWeight:700,color:customer.live_traffic?.is_fresh&&customer.connection_status==="online"?"#166534":"#64748b"}}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.download_bps):"—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.upload_bps):"—"}{customer.connection_status==="online"&&customer.live_traffic?.online_seconds!=null?` · ${t("Online")} ${formatStatusDuration(customer.live_traffic.online_seconds)}`:customer.connection_status==="offline"&&customer.live_traffic?.offline_seconds!=null?` · ${t("Offline")} ${formatStatusDuration(customer.live_traffic.offline_seconds)}`:` · ${localizedKnownStatus(customer.connection_status||"unknown")}`}</div>
               <div className="customer-mobile-grid">
+                <div><small>C.Status</small><strong>{localizedKnownStatus(customer.connection_status || "unknown")}</strong></div>
+                <div><small>R.Days</small><strong>{customerRemainingDays(customer.expire_date)}</strong></div>
                 <div><small>{t("Mobile")}</small><strong>{customer.mobile_number || customer.phone || "—"}</strong></div>
                 <div><small>{t("Package")}</small><strong>{customer.package_name || t("No package")}</strong></div>
                 <div><small>{t("Monthly Bill")}</small><strong>{money(customer.monthly_bill)}</strong></div>
