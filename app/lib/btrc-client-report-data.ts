@@ -1,13 +1,15 @@
 // Shared BTRC subscriber report fields and read-only query helpers.
 export const PAGE_SIZE = 50;
 export const headers = ["Client Code","PPPoE Username","Client Name","Client Type","Connection Type","Server / POP","Distributed Point","Status","Activation Date","Bandwidth (Mbps)","Allocated IP","Division","District","Thana","Address","Mobile","Email","Monthly Bill (BDT)"] as const;
-export type Filters = { q:string; clientType:string; connectionType:string; status:string; zone:string; subZone:string; box:string; server:string; ipType:string; from:string; to:string; page:number };
+export type Filters = { q:string; clientType:string; connectionType:string; status:string; zone:string; subZone:string; box:string; server:string; ipType:string; month:string; from:string; to:string; page:number };
+export const validMonth = (v:string) => !v || /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
+export function bdMonthWindow(month:string){const [year,m]=month.split("-").map(Number);const start=`${month}-01 00:00:00`;const end=`${new Date(Date.UTC(year,m,1)).toISOString().slice(0,10)} 00:00:00`;return {start,end};}
 export const validDate = (v:string) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v);
 export function csvCell(value:unknown){let s=String(value??"");if(/^\s*[=+@-]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
 export function readFilters(url:URL):Filters {
  const p=url.searchParams;
  const n=(v:string)=>/^\d+$/.test(v)?Number(v):0;
- return {q:(p.get("q")||"").trim().slice(0,100),clientType:(p.get("clientType")||"").slice(0,40),connectionType:(p.get("connectionType")||"").slice(0,40),status:(p.get("status")||"").slice(0,20),zone:(p.get("zone")||"").slice(0,12),subZone:(p.get("subZone")||"").slice(0,12),box:(p.get("box")||"").slice(0,12),server:(p.get("server")||"").slice(0,100),ipType:(p.get("ipType")||"").slice(0,20),from:(p.get("from")||"").slice(0,10),to:(p.get("to")||"").slice(0,10),page:Math.max(1,Math.min(100000,n(p.get("page")||"1")||1))};
+ return {q:(p.get("q")||"").trim().slice(0,100),clientType:(p.get("clientType")||"").slice(0,40),connectionType:(p.get("connectionType")||"").slice(0,40),status:(p.get("status")||"").slice(0,20),zone:(p.get("zone")||"").slice(0,12),subZone:(p.get("subZone")||"").slice(0,12),box:(p.get("box")||"").slice(0,12),server:(p.get("server")||"").slice(0,100),ipType:(p.get("ipType")||"").slice(0,20),month:(p.get("month")||"").slice(0,7),from:(p.get("from")||"").slice(0,10),to:(p.get("to")||"").slice(0,10),page:Math.max(1,Math.min(100000,n(p.get("page")||"1")||1))};
 }
 export function whereFor(f:Filters){
  const clauses=["c.archived_at IS NULL"], values:unknown[]=[];
@@ -22,6 +24,7 @@ export function whereFor(f:Filters){
  if(f.server)add("c.server_name=? ",f.server);
  if(f.from&&validDate(f.from))add("date(c.connection_date)>=date(?)",f.from);
  if(f.to&&validDate(f.to))add("date(c.connection_date)<=date(?)",f.to);
+ if(f.month&&validMonth(f.month)){const w=bdMonthWindow(f.month);clauses.push("EXISTS(SELECT 1 FROM network_pppoe_sessions ms WHERE ms.customer_id=c.id AND ms.started_at < ? AND COALESCE(ms.ended_at,ms.last_seen_at,ms.started_at) >= ?)");values.push(w.end,w.start);}
  if(f.ipType==="assigned")clauses.push("EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.ip_address IS NOT NULL AND d.ip_address!='')");
  if(f.ipType==="unassigned")clauses.push("NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.ip_address IS NOT NULL AND d.ip_address!='') AND NOT EXISTS(SELECT 1 FROM ip_address_allocations a WHERE a.customer_id=c.id AND a.status='allocated')");
  return {sql:" WHERE "+clauses.join(" AND "),values};
