@@ -529,6 +529,7 @@ export default function NewCustomerPage() {
 
         <Field label="Joining Date" name="connection_date" type="date"/>
         <Field label="Expire Date" name="expire_date" type="date"/>
+        <Field label={t("Monthly Billing Day (1–31; defaults to Expire Date)")} name="billing_day" type="number" placeholder="1–31"/>
         <Field label="Reference By" name="reference_by"/>
         <Field label="Connected By" name="connected_by"/>
         <Field label="Assign To" name="assigned_to"/>

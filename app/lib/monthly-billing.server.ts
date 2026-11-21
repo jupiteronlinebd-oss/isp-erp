@@ -7,31 +7,46 @@ type MonthlyBillingInput = {
   source: "manual" | "scheduled";
   notifySms: boolean;
   notifyEmail: boolean;
+  generationMode: "monthly_fixed_date" | "client_billing_date";
+  fixedBillingDay: number;
+  dueDay: number;
+  asOfDate: string;
 };
 
 export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBillingInput) {
   const issueDate = `${input.period}-01`;
   const runId = crypto.randomUUID();
+  const effectiveCustomerBillingDay = "min(coalesce(c.billing_day, cycle.fixed_billing_day), CAST(strftime('%d', date(cycle.period || '-01', '+1 month', '-1 day')) AS INTEGER))";
+  const clientIssueDate = `cycle.period || '-' || printf('%02d', ${effectiveCustomerBillingDay})`;
+  const clientDuePeriod = `CASE WHEN cycle.due_day >= ${effectiveCustomerBillingDay} THEN cycle.period ELSE strftime('%Y-%m', date(cycle.period || '-01', '+1 month')) END`;
+  const clientDueDate = `(${clientDuePeriod} || '-' || printf('%02d', min(cycle.due_day, CAST(strftime('%d', date(${clientDuePeriod} || '-01', '+1 month', '-1 day')) AS INTEGER))))`;
+  const issueDateExpr = input.generationMode === "client_billing_date" ? clientIssueDate : "cycle.issue_date";
+  const dueDateExpr = input.generationMode === "client_billing_date" ? clientDueDate : "cycle.due_date";
+  const clientDueFilter = input.generationMode === "client_billing_date"
+    ? `AND (c.billing_start_month IS NULL OR c.billing_start_month <= cycle.period) AND ${clientIssueDate} <= ?`
+    : "";
   const statements = [
     db.prepare(`
       INSERT OR IGNORE INTO invoices
         (invoice_number, customer_id, package_id, amount, status, issue_date, due_date, notes, billing_period, billing_run_id)
       SELECT
         'JBD-' || replace(cycle.period, '-', '') || '-' || upper(hex(randomblob(8))),
-        c.id, c.package_id, round(c.monthly_bill, 2), 'unpaid', cycle.issue_date, cycle.due_date,
+        c.id, c.package_id, round(c.monthly_bill, 2), 'unpaid', ${issueDateExpr}, ${dueDateExpr},
         'Monthly bill for ' || cycle.period, cycle.period, cycle.run_id
       FROM customers c
-      CROSS JOIN (SELECT ? AS period, ? AS issue_date, ? AS due_date, ? AS run_id) cycle
+      CROSS JOIN (SELECT ? AS period, ? AS issue_date, ? AS due_date, ? AS run_id, ? AS due_day, ? AS fixed_billing_day) cycle
       WHERE c.archived_at IS NULL
         AND lower(c.status) = 'active'
         AND round(coalesce(c.monthly_bill, 0), 2) > 0
+        ${clientDueFilter}
         AND NOT EXISTS (
           SELECT 1 FROM invoices existing
           WHERE existing.customer_id = c.id
             AND (existing.billing_period = cycle.period
               OR (existing.billing_period IS NULL AND substr(existing.issue_date, 1, 7) = cycle.period))
         )
-    `).bind(input.period, issueDate, input.dueDate, runId),
+    `).bind(input.period, issueDate, input.dueDate, runId, input.dueDay, input.fixedBillingDay,
+      ...(input.generationMode === "client_billing_date" ? [input.asOfDate] : [])),
     db.prepare(`
       INSERT OR IGNORE INTO invoice_notification_queue (invoice_id, channel)
       SELECT i.id, 'sms' FROM invoices i JOIN customers c ON c.id=i.customer_id
@@ -70,21 +85,34 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
 
 export async function runScheduledMonthlyBilling(db: D1Database, now: Date) {
   const settings = await db.prepare(`
-    SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email
+    SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email,
+      generation_mode,fixed_billing_day,invoice_due_day
     FROM monthly_billing_settings WHERE id=1
-  `).first<{enabled:number;billing_day:number;billing_hour:number;billing_minute:number;due_day:number;notify_sms:number;notify_email:number}>();
+  `).first<{enabled:number;billing_day:number;billing_hour:number;billing_minute:number;due_day:number;notify_sms:number;notify_email:number;generation_mode:"monthly_fixed_date"|"client_billing_date";fixed_billing_day:number;invoice_due_day:number}>();
   if (!settings?.enabled) return null;
 
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Dhaka", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
   }).formatToParts(now).reduce<Record<string,string>>((out, part) => { out[part.type] = part.value; return out; }, {});
-  if (Number(parts.day) !== Number(settings.billing_day) || Number(parts.hour) !== Number(settings.billing_hour) || Number(parts.minute) !== Number(settings.billing_minute)) return null;
+  const mode = settings.generation_mode === "client_billing_date" ? "client_billing_date" : "monthly_fixed_date";
+  const fixedDay = Number(settings.fixed_billing_day || settings.billing_day || 1);
+  if (Number(parts.hour) !== Number(settings.billing_hour) || Number(parts.minute) !== Number(settings.billing_minute)) return null;
+  if (mode === "monthly_fixed_date" && Number(parts.day) !== Math.min(fixedDay, new Date(Date.UTC(Number(parts.year), Number(parts.month), 0)).getUTCDate())) return null;
   const period = `${parts.year}-${parts.month}`;
-  const dueDate = `${period}-${String(settings.due_day).padStart(2,"0")}`;
+  const dueDay = Number(settings.invoice_due_day || settings.due_day || 10);
+  const lastDay = new Date(Date.UTC(Number(parts.year), Number(parts.month), 0)).getUTCDate();
+  const effectiveFixedDay = Math.min(fixedDay,lastDay);
+  const invoiceDuePeriod = dueDay < effectiveFixedDay
+    ? new Date(Date.UTC(Number(parts.year),Number(parts.month),1)).toISOString().slice(0,7)
+    : period;
+  const [dueYear,dueMonth] = invoiceDuePeriod.split("-").map(Number);
+  const dueDate = `${invoiceDuePeriod}-${String(Math.min(dueDay,new Date(Date.UTC(dueYear,dueMonth,0)).getUTCDate())).padStart(2,"0")}`;
   return generateMonthlyInvoices(db, {
     period, dueDate, initiatedBy: null, initiatedByName: "Monthly billing scheduler",
     initiatedByEmail: "system@jupiterbd.net", source: "scheduled",
-    notifySms: Boolean(settings.notify_sms), notifyEmail: Boolean(settings.notify_email)
+    notifySms: Boolean(settings.notify_sms), notifyEmail: Boolean(settings.notify_email),
+    generationMode: mode, fixedBillingDay: fixedDay, dueDay,
+    asOfDate: `${parts.year}-${parts.month}-${parts.day}`
   });
 }
 
