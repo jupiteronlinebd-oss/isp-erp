@@ -1,5 +1,4 @@
-# Oracle Linux self-hosted runner: optional read-only verification lane.
-# Manual until runner labels, connectivity, and successful executions are confirmed.
+# Read-only validation lane on the registered Oracle ARM64 runner.
 name: Oracle collector validation (manual)
 on:
   workflow_dispatch:
@@ -13,12 +12,15 @@ concurrency:
 
 jobs:
   oracle-collector-checks:
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     timeout-minutes: 20
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Confirm Oracle validation environment
         shell: bash
         run: |
