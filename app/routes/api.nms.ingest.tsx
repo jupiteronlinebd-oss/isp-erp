@@ -1,5 +1,6 @@
 import type { ActionFunctionArgs } from "react-router";
 import { digestHex, safeSecretEqual, type AuthEnv } from "../lib/auth.server";
+import { readNmsIngestBody } from "../lib/nms-ingest-body.server.mjs";
 import { deliverNmsAlerts, evaluateNmsAlerts } from "../../workers/lib/nms-alerts";
 const json=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 const validStamp=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v));
@@ -15,7 +16,9 @@ export async function action({request,context}:ActionFunctionArgs){
  if(lengthHeader!==null&&(!/^\d+$/.test(lengthHeader)||Number(lengthHeader)>1048576))return json({success:false,error:"Payload too large"},413);
  const tokenHash=await digestHex(token),agent=await env.DB.prepare("SELECT id,token_hash,is_active FROM nms_agent_registrations WHERE token_hash=?").bind(tokenHash).first<any>();
  if(!agent||Number(agent.is_active)!==1||!safeSecretEqual(tokenHash,String(agent.token_hash)))return json({success:false,error:"Invalid agent token"},401);
- let body:any;try{body=await request.json();}catch{return json({success:false,error:"Malformed JSON"},400);}
+ const parsed=await readNmsIngestBody(request);
+ if(!parsed.ok)return json({success:false,error:parsed.reason==="too_large"?"Payload too large":"Malformed JSON"},parsed.reason==="too_large"?413:400);
+ const body:any=parsed.body;
  const eventId=key(body?.event_id,160),type=key(body?.event_type,30),stamp=body?.timestamp,deviceId=Number(body?.device_id);
  if(!eventId||!validStamp(stamp)||!Number.isSafeInteger(deviceId)||deviceId<1||!["heartbeat","inventory","metric","onu_snapshot","pppoe_snapshot","alert"].includes(type||""))return json({success:false,error:"Invalid event envelope"},400);
  const mapped=await env.DB.prepare("SELECT 1 FROM nms_agent_device_map WHERE agent_id=? AND device_id=?").bind(agent.id,deviceId).first();if(!mapped)return json({success:false,error:"Device is not assigned to this agent"},403);
