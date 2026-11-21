@@ -12,3 +12,11 @@ test("RouterOS v6 excludes v7-only aggregate bandwidth syntax", () => {
   assert.doesNotMatch(script, /\/interface monitor-traffic aggregate once/);
   assert.doesNotMatch(script, /interface_name.*aggregate/);
 });
+
+test("RouterOS v6 uses flood-ping for built-in targets and gateway", () => {
+  const script = buildMikrotikTelemetrySource("https://example.com/api/network-ingest/3","test-token","6");
+  assert.equal((script.match(/\\/tool flood-ping address=/g) || []).length, 7);
+  assert.doesNotMatch(script, /\\/ping address=.*as-value/);
+  assert.match(script, /->"avg-rtt"/);
+  assert.match(script, /latency_ms/);
+});
