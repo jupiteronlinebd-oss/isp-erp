@@ -11,7 +11,7 @@ type HourSlot={hour:number;samples:number;loss_events:number;average_loss:number
 type MetadataCoverage={records:number;source_ips:number;gateway_ips:number;destination_ips:number;wan_interfaces:number};
 export default function PacketLossReport(){
  const [showAdd,setShowAdd]=useState(false),[editingSiteId,setEditingSiteId]=useState<number|null>(null),[siteName,setSiteName]=useState(""),[siteAddress,setSiteAddress]=useState(""),[savedSites,setSavedSites]=useState<SavedSite[]>([]),[siteMessage,setSiteMessage]=useState(""),[siteSaveError,setSiteSaveError]=useState(false),[saving,setSaving]=useState(false);
- const loadSites=async()=>{try{const response=await fetch("/api/network-ingest/ping-targets",{cache:"no-store"});const data=await response.json();if(response.ok&&data.success)setSavedSites(data.targets||[]);}catch{}};
+ const loadSites=async()=>{try{const response=await fetch("/api/network-ingest/ping-targets",{cache:"no-store"});const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||"Unable to load saved sites");if(!Array.isArray(data.targets))throw new Error("Invalid saved sites response");setSavedSites(data.targets);setSiteSaveError(false);setSiteMessage("");}catch(error){setSiteSaveError(true);setSiteMessage(error instanceof Error?error.message:"Unable to load saved sites");}};
  useEffect(()=>{loadSites();const timer=setInterval(loadSites,30000);return()=>clearInterval(timer)},[]);
 
  const beginSiteEdit=(site:SavedSite)=>{setEditingSiteId(site.id);setSiteName(site.name);setSiteAddress(site.address);setSiteMessage("");setSiteSaveError(false);setShowAdd(true);};
@@ -123,6 +123,7 @@ useEffect(()=>{let active=true;async function load(){try{const params=new URLSea
   {(from||to)?<button type="button" onClick={()=>{setFrom("");setTo("");setOffset(0)}}><UiText value={"Clear Dates"} /></button>:null}
   <button onClick={exportPdf} disabled={!rows.length}><UiText value={"Export current page PDF"} /></button>
  </div>
+ {!showAdd&&siteSaveError&&siteMessage?<p role="alert" style={{padding:12,border:"1px solid #fecaca",borderRadius:9,color:"#991b1b",background:"#fff7f7"}}>{siteMessage} <button type="button" onClick={()=>void loadSites()} style={{marginLeft:10,padding:"5px 10px",border:"1px solid #fca5a5",borderRadius:6}}>Retry loading sites</button></p>:null}
  {showAdd?<section style={{padding:14,border:"1px solid #cbd5e1",borderRadius:10,marginBottom:16,background:"#f8fafc"}}>
   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
    <strong>{editingSiteId!==null?"Edit Ping Site":"Add Ping Site"}</strong>
