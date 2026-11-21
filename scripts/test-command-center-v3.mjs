@@ -10,6 +10,12 @@ assert.match(dashboard, /showBilling&&<Link to="\/billing\/list" className="jbd-
 assert.match(dashboard, /showSupport&&<Link to="\/support" className="jbd-action-white">[^<]*Open Ticket<\/Link>/, "Command Center ticket action uses the registered support route");
 assert.match(dashboard, /const activeSupportTickets = \(tickets as any\[\]\)\.filter\(\(ticket:any\)=>\["open","pending","in_progress"\]\.includes\(String\(ticket\.status\|\|""\)\.trim\(\)\.toLowerCase\(\)\)\)/, "Active Support Tickets excludes resolved and closed tickets");
 assert.match(dashboard, /Active Support Tickets<\/h2>[\s\S]*?activeSupportTickets\.map/, "Active Support Tickets renders only the filtered active list");
+assert.match(dashboard, /SELECT p\.id,p\.amount,p\.payment_date,p\.payment_method/, "Recent collections include recorded payment method");
+assert.ok(dashboard.includes("COALESCE(sr.name,se.name) AS collector_name"), "Collector only comes from recorded staff");
+assert.ok(dashboard.includes("Some existing production databases may not yet have entry_by"), "Legacy D1 query fallback remains available");
+assert.ok(dashboard.includes('<th scope="col">Method</th><th scope="col">Collected by</th>'), "Collections table exposes method and collector with scoped column headers");
+assert.ok(dashboard.includes('String(p.payment_method||"—")'), "UI does not invent missing payment methods");
+assert.ok(dashboard.includes('String(p.collector_name||"—")'), "UI does not invent missing receiving staff");
 assert.ok(dashboard.includes('className="jbd-executive-grid"'), "Executive summary remains present");
 assert.ok(dashboard.includes('className="jbd-legacy-details"'), "Existing KPI cards remain available");
 assert.ok(dashboard.includes("const allowedCards=new Set(cardPermissions as string[]);"), "Dashboard card permissions remain enforced");

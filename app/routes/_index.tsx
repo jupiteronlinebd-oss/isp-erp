@@ -112,11 +112,21 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone'
       LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'
       WHERE c.archived_at IS NULL GROUP BY z.name ORDER BY total DESC LIMIT 6`).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
-    readBilling?db.prepare(`SELECT p.id,p.amount,p.payment_date,c.name AS customer_name
+    readBilling?db.prepare(`SELECT p.id,p.amount,p.payment_date,p.payment_method,
+      COALESCE(sr.name,se.name) AS collector_name,c.name AS customer_name
       FROM payments p LEFT JOIN invoices i ON i.id=p.invoice_id
       LEFT JOIN customers c ON c.id=i.customer_id
+      LEFT JOIN staff sr ON sr.id=p.received_by
+      LEFT JOIN staff se ON se.id=p.entry_by
       WHERE lower(p.payment_status)='completed'
-      ORDER BY p.payment_date DESC LIMIT 5`).all().then(r=>r.results).catch(()=>[]):Promise.resolve([])
+      ORDER BY p.payment_date DESC LIMIT 5`).all().then(r=>r.results)
+      // Some existing production databases may not yet have entry_by;
+      // retain the previous read-only query instead of hiding collections.
+      .catch(()=>db.prepare(`SELECT p.id,p.amount,p.payment_date,c.name AS customer_name
+        FROM payments p LEFT JOIN invoices i ON i.id=p.invoice_id
+        LEFT JOIN customers c ON c.id=i.customer_id
+        WHERE lower(p.payment_status)='completed'
+        ORDER BY p.payment_date DESC LIMIT 5`).all().then(r=>r.results).catch(()=>[])):Promise.resolve([])
   ]);
   // Expiry in the coming three Dhaka calendar days, read-only and role-scoped.
   const todayDhaka=dhakaCalendarDate(new Date());
@@ -882,7 +892,7 @@ export default function DashboardPage() {
       </div>:<div className="jbd-empty">{tr("No unpaid invoice records.")}</div>}
     </section>}
     <div className="jbd-reference-tables">
-      {showBilling&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>▤ Recent Bill Collections</h2><Link className="jbd-pill" to="/billing/collections">View All →</Link></div>{recentCollections.length?<div className="jbd-reference-table-scroll"><table className="jbd-table" aria-label="Five most recent verified bill collections"><thead><tr><th scope="col">Customer</th><th scope="col">Amount</th><th scope="col">Date</th></tr></thead><tbody>{recentCollections.map((p:any,i:number)=><tr key={p.id||i}><td>{String(p.customer_name||"—")}</td><td>{money(p.amount)}</td><td>{String(p.payment_date||"—").slice(0,16)}</td></tr>)}</tbody></table></div>:<div className="jbd-empty">No verified recent collection records available.</div>}</section>}
+      {showBilling&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>▤ Recent Bill Collections</h2><Link className="jbd-pill" to="/billing/collections">View All →</Link></div>{recentCollections.length?<div className="jbd-reference-table-scroll"><table className="jbd-table" aria-label="Five most recent verified bill collections with payment method and collector when recorded"><thead><tr><th scope="col">Customer</th><th scope="col">Method</th><th scope="col">Collected by</th><th scope="col">Amount</th><th scope="col">Date</th></tr></thead><tbody>{recentCollections.map((p:any,i:number)=><tr key={p.id||i}><td>{String(p.customer_name||"—")}</td><td>{String(p.payment_method||"—")}</td><td>{String(p.collector_name||"—")}</td><td>{money(p.amount)}</td><td>{String(p.payment_date||"—").slice(0,16)}</td></tr>)}</tbody></table></div>:<div className="jbd-empty">No verified recent collection records available.</div>}</section>}
       {showSupport&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>🎫 Active Support Tickets</h2><Link className="jbd-pill" to="/support">View All →</Link></div>{activeSupportTickets.length?<div className="jbd-reference-table-scroll"><table className="jbd-table"><thead><tr><th>Issue / Ticket</th><th>Customer</th><th>Status</th></tr></thead><tbody>{activeSupportTickets.map((ticket:any,i:number)=><tr key={ticket.id||i}><td>{String(ticket.subject||ticket.title||"Support ticket")}</td><td>{String(ticket.customer_name||ticket.customerName||"—")}</td><td>{String(ticket.status||"—")}</td></tr>)}</tbody></table></div>:<div className="jbd-empty">No active support ticket records available.</div>}</section>}
     </div>
     <div className="jbd-lower">
