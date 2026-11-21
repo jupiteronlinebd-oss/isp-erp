@@ -11,7 +11,7 @@ import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../l
 import { Form, Link, redirect, useActionData, useFetcher, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
-const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","server_name","protocol_type","mikrotik_profile","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","reference_by","connected_by","assigned_to","affiliate_id"] as const;
+const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","billing_day","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","server_name","protocol_type","mikrotik_profile","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","reference_by","connected_by","assigned_to","affiliate_id"] as const;
 
 const selectedStaffNames = (value: unknown) => String(value || "").split(/\s*(?:\|\||[;,])\s*/).map((name) => name.trim()).filter(Boolean);
 
@@ -116,6 +116,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (connectedNames.length > 10 || assignedNames.length > 10) return { error: "Select no more than 10 staff members for each assignment." };
   input.connected_by = connectedNames.join("; ");
   input.assigned_to = assignedNames.join("; ");
+  if (!input.billing_day) input.billing_day = String(current.billing_day ?? String(input.expire_date || "").slice(8,10));
   if (input.connected_by.length > 150 || input.assigned_to.length > 150) return { error: "The combined employee assignments are too long. Select fewer staff members." };
   if (form.get("same_as_present") === "1") input.permanent_address = input.present_address;
   const rawLatitude = String(form.get("latitude") ?? "").trim();
@@ -137,6 +138,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (assignedNames.some((name) => !activeStaffNames.has(name))) return { error: "Select only active employees for Assign To." };
   for (const key of ["connection_date","expire_date","date_of_birth","purchase_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replaceAll("_"," ") + "." };
   if (input.billing_start_month && !/^\d{4}-\d{2}$/.test(input.billing_start_month)) return { error: "Invalid billing start month." };
+  if (input.billing_day && (!/^\d{1,2}$/.test(input.billing_day) || Number(input.billing_day) < 1 || Number(input.billing_day) > 31)) return { error: "Billing day must be between 1 and 31." };
   if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
   if (!["active","inactive","left","blocked"].includes(input.status)) return { error: "Invalid customer status." };
   const legacyBillingStatuses=["pending","active","waived","suspended"];
@@ -267,7 +269,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   }
   const changes: Record<string,{from:unknown,to:unknown}> = {};
   for (const key of editable) {
-    const next = key === "package_id" || key === "box_id" ? (input[key] ? Number(input[key]) : null) : (input[key] || null);
+    const next = key === "package_id" || key === "box_id" || key === "billing_day" ? (input[key] ? Number(input[key]) : null) : (input[key] || null);
     const old = current[key] ?? null;
     if (String(old ?? "") !== String(next ?? "")) changes[key] = { from: old, to: next };
   }
@@ -284,7 +286,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (Object.keys(changes).length === 0 && !encryptedSecret && !encryptedNid && !hasKycImage) return redirect(`/customers/${id}`);
 
   const profileColumns = editable.filter((key) => !["package_id","box_id"].includes(key));
-  const profileValues = profileColumns.map((key) => input[key] || null);
+  const profileValues = profileColumns.map((key) => key === "billing_day" ? (input[key] ? Number(input[key]) : null) : (input[key] || null));
   const assignments = profileColumns.map((key) => `${key}=?`).join(",");
   await db.batch([
     db.prepare(`UPDATE customers SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
@@ -558,6 +560,7 @@ export default function EditCustomerPage() {
         <SelectField label={t("Billing Status *")} name="billing_status" value={c.billing_status} required>{!["left","free","personal","inactive","active"].includes(String(c.billing_status||"").toLowerCase()) && <option value={String(c.billing_status||"")} hidden>{t("Current legacy status")}</option>}{["left","free","personal","inactive","active"].map((v:string)=><option key={v} value={v}>{t(String((configOptions||[]).find((o:any)=>o.category==="billing-status" && String(o.code||o.name).toLowerCase()===v)?.name||v.charAt(0).toUpperCase()+v.slice(1)))}</option>)}</SelectField>
         <Input label={t("Joining Date *")} name="connection_date" value={c.connection_date} type="date" required/>
         <Input label={t("Expire Date *")} name="expire_date" value={c.expire_date} type="date" required/>
+        <Input label={t("Monthly Billing Day (1–31; defaults to Expire Date)")} name="billing_day" value={c.billing_day ?? String(c.expire_date || "").slice(8,10)} type="number"/>
         <Input label={t("Reference By")} name="reference_by" value={c.reference_by}/>
         <label style={field}>{t("Connected By (select up to 10)")}<select name="connected_by" multiple defaultValue={selectedStaffNames(c.connected_by)} size={Math.min(5,Math.max(3,(staff as any[]).length))} style={{...control,minHeight:105}}>{selectedStaffNames(c.connected_by).filter((name:string)=>!(staff as any[]).some((s:any)=>s.name===name)).map((name:string)=><option key={`old-connected-${name}`} value={name}>{name} (inactive)</option>)}{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</select><small>{t("Select multiple employees with Ctrl or Cmd.")}</small></label>
         <label style={field}>{t("Assign To * (select up to 10)")}<select name="assigned_to" multiple required defaultValue={selectedStaffNames(c.assigned_to)} size={Math.min(5,Math.max(3,(staff as any[]).length))} style={{...control,minHeight:105}}>{selectedStaffNames(c.assigned_to).filter((name:string)=>!(staff as any[]).some((s:any)=>s.name===name)).map((name:string)=><option key={`old-assigned-${name}`} value={name}>{name} (inactive)</option>)}{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</select><small>{t("Select multiple employees with Ctrl or Cmd.")}</small></label>

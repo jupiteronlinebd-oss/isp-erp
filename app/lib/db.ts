@@ -158,11 +158,15 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   const rawBoxId = input.box_id;
   const boxId = rawBoxId == null || rawBoxId === "" ? null : Number(rawBoxId);
   const connectionDate = typeof input.connection_date === "string" ? input.connection_date.trim() : "";
+  const expireDate = typeof input.expire_date === "string" ? input.expire_date.trim() : "";
+  const rawBillingDay = input.billing_day == null || input.billing_day === "" ? "" : Number(input.billing_day);
+  const billingDay = rawBillingDay === "" ? (/^\d{4}-\d{2}-\d{2}$/.test(expireDate) ? Number(expireDate.slice(8,10)) : null) : rawBillingDay;
   if (!name || !phone) throw new Error("Customer name and phone are required");
   if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) throw new Error("Invalid package");
   if (boxId !== null && (!Number.isSafeInteger(boxId) || boxId <= 0)) throw new Error("Invalid Box");
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Invalid email");
   if (connectionDate && !/^\d{4}-\d{2}-\d{2}$/.test(connectionDate)) throw new Error("Invalid connection date");
+  if (billingDay !== null && (!Number.isSafeInteger(billingDay) || billingDay < 1 || billingDay > 31)) throw new Error("Billing day must be between 1 and 31");
 
   let monthlyBill = 0;
   if (packageId !== null) {
@@ -205,7 +209,7 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     "latitude","longitude","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number",
       "facebook_url","linkedin_url","twitter_url","server_name","protocol_type","mikrotik_profile","connection_type","cable_requirement_m","fiber_code",
     "core_number","core_color","device_type","device_serial","vendor","purchase_date","client_code","client_profile","client_type","username","billing_status",
-    "billing_start_month","expire_date","reference_by","is_vip","connected_by","assigned_to","affiliate_id","pppoe_secret_ciphertext","customer_photo_key","nid_photo_key","registration_form_photo_key"
+    "billing_start_month","expire_date","billing_day","reference_by","is_vip","connected_by","assigned_to","affiliate_id","pppoe_secret_ciphertext","customer_photo_key","nid_photo_key","registration_form_photo_key"
   ];
   const values = [
     name,phone,email||null,address||null,packageId,boxId,connectionDate||null,"active",monthlyBill,0,
@@ -216,7 +220,7 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     value("server_name",100),value("protocol_type",40),value("mikrotik_profile",100),value("connection_type",60),cableMeters,value("fiber_code",80),
     value("core_number",40),value("core_color",40),value("device_type",80),value("device_serial",120),value("vendor",100),
     value("purchase_date",10),clientCode,value("client_profile",60),value("client_type",60),pppoeUsername,value("billing_status",30)||"pending",
-    value("billing_start_month",10),value("expire_date",10),value("reference_by",150),isVip,value("connected_by",150),
+    value("billing_start_month",10),value("expire_date",10),billingDay,value("reference_by",150),isVip,value("connected_by",150),
     value("assigned_to",150),value("affiliate_id",60),encryptedSecret,value("customer_photo_key",500),value("nid_photo_key",500),value("registration_form_photo_key",500)
   ];
   const duplicate = await db.prepare(`

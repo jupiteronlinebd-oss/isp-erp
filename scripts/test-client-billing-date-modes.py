@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Isolated regression checks for client billing dates and mode migration."""
+from pathlib import Path
+import sqlite3
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+MIGRATION = (ROOT / "migrations/0142_client_billing_date_modes.sql").read_text(encoding="utf-8")
+GENERATOR = (ROOT / "app/lib/monthly-billing.server.ts").read_text(encoding="utf-8")
+SETTINGS_API = (ROOT / "app/routes/api.monthly-billing-settings.tsx").read_text(encoding="utf-8")
+MANUAL_API = (ROOT / "app/routes/api.billing-runs.tsx").read_text(encoding="utf-8")
+BILLING_UI = (ROOT / "app/routes/billing-run.tsx").read_text(encoding="utf-8")
+CUSTOMER_DB = (ROOT / "app/lib/db.ts").read_text(encoding="utf-8")
+CUSTOMER_EDIT = (ROOT / "app/routes/customers.$customerId.edit.tsx").read_text(encoding="utf-8")
+CUSTOMER_NEW = (ROOT / "app/routes/customers.new.tsx").read_text(encoding="utf-8")
+DEPLOY = (ROOT / ".github/workflows/github-ubuntu-deploy.yml").read_text(encoding="utf-8")
+EFFECTIVE_BILLING_DAY = re.search(r'const effectiveCustomerBillingDay = "([^"]+)";', GENERATOR).group(1)
+CLIENT_ISSUE_DATE = re.search(r"const clientIssueDate = `([^`]+)`;", GENERATOR).group(1)
+CLIENT_DUE_PERIOD = re.search(r"const clientDuePeriod = `([^`]+)`;", GENERATOR).group(1)
+CLIENT_DUE_DATE = re.search(r"const clientDueDate = `([^`]+)`;", GENERATOR).group(1)
+INSERT_TEMPLATE = re.search(r"db\.prepare\(`(.*?)`\)\.bind\(input\.period", GENERATOR, re.S).group(1)
+
+
+def invoice_insert_sql(mode):
+    effective_day = EFFECTIVE_BILLING_DAY
+    issue_expr = CLIENT_ISSUE_DATE.replace("${effectiveCustomerBillingDay}", effective_day)
+    due_period = CLIENT_DUE_PERIOD.replace("${effectiveCustomerBillingDay}", effective_day)
+    due_expr = CLIENT_DUE_DATE.replace("${clientDuePeriod}", due_period)
+    due_expr = due_expr.replace("${effectiveCustomerBillingDay}", effective_day)
+    return INSERT_TEMPLATE.replace(
+        "${issueDateExpr}", issue_expr if mode == "client_billing_date" else "cycle.issue_date"
+    ).replace(
+        "${dueDateExpr}", due_expr if mode == "client_billing_date" else "cycle.due_date"
+    ).replace(
+        "${clientDueFilter}",
+        f"AND (c.billing_start_month IS NULL OR c.billing_start_month <= cycle.period) AND {issue_expr} <= ?"
+        if mode == "client_billing_date" else "",
+    )
+
+
+def invoice_dates(period, billing_day, fallback_day, due_day):
+    db = sqlite3.connect(":memory:")
+    issue_expression = CLIENT_ISSUE_DATE.replace("${effectiveCustomerBillingDay}", EFFECTIVE_BILLING_DAY)
+    due_expression = CLIENT_DUE_DATE
+    due_expression = due_expression.replace("${clientDuePeriod}", CLIENT_DUE_PERIOD)
+    due_expression = due_expression.replace("${effectiveCustomerBillingDay}", EFFECTIVE_BILLING_DAY)
+    sql = f"""WITH cycle AS (SELECT ? AS period,? AS due_day,? AS fixed_billing_day),
+      c AS (SELECT ? AS billing_day)
+      SELECT {issue_expression},{due_expression} FROM c CROSS JOIN cycle"""
+    return db.execute(sql, (period,due_day,fallback_day,billing_day)).fetchone()
+
+
+class ClientBillingDateTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.executescript("""
+          CREATE TABLE customers(id INTEGER PRIMARY KEY,expire_date TEXT,monthly_bill REAL,status TEXT,archived_at TEXT);
+          CREATE TABLE monthly_billing_settings(
+            id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL DEFAULT 0,
+            billing_day INTEGER NOT NULL DEFAULT 1 CHECK(billing_day BETWEEN 1 AND 28),
+            billing_hour INTEGER NOT NULL DEFAULT 8,billing_minute INTEGER NOT NULL DEFAULT 0,
+            due_day INTEGER NOT NULL DEFAULT 10 CHECK(due_day BETWEEN 1 AND 28),
+            notify_sms INTEGER NOT NULL DEFAULT 0,notify_email INTEGER NOT NULL DEFAULT 0,
+            updated_by INTEGER,updated_by_name TEXT NOT NULL DEFAULT 'System');
+          INSERT INTO monthly_billing_settings(id,enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms)
+            VALUES(1,1,17,9,25,24,1);
+          INSERT INTO customers VALUES(1,'2026-11-05',500,'active',NULL);
+          INSERT INTO customers VALUES(2,'2026-11-31',600,'active',NULL);
+          INSERT INTO customers VALUES(3,NULL,700,'active',NULL);
+          CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,billing_period TEXT);
+          INSERT INTO invoices(customer_id,billing_period) VALUES(1,'2026-10');
+        """)
+        self.db.executescript(MIGRATION)
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_migration_preserves_saved_schedule_and_backfills_only_billing_days(self):
+        self.assertEqual(self.db.execute(
+            "SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,generation_mode,fixed_billing_day,invoice_due_day FROM monthly_billing_settings WHERE id=1"
+        ).fetchone(), (1,17,9,25,24,1,"monthly_fixed_date",17,24))
+        self.assertEqual(self.db.execute("SELECT id,billing_day FROM customers ORDER BY id").fetchall(),
+                         [(1,5),(2,31),(3,None)])
+        self.assertEqual(self.db.execute("SELECT customer_id,billing_period FROM invoices").fetchall(), [(1,"2026-10")])
+
+    def test_billing_day_and_mode_constraints(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE customers SET billing_day=32 WHERE id=1")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE monthly_billing_settings SET generation_mode='unknown' WHERE id=1")
+        self.db.execute("UPDATE customers SET billing_day=NULL WHERE id=1")
+        self.db.execute("UPDATE monthly_billing_settings SET generation_mode='client_billing_date' WHERE id=1")
+        self.assertEqual(self.db.execute("SELECT billing_day FROM customers WHERE id=1").fetchone()[0], None)
+
+    def test_untouched_new_schedule_defaults_to_client_billing_mode(self):
+        db = sqlite3.connect(":memory:")
+        db.executescript("""
+          CREATE TABLE customers(id INTEGER PRIMARY KEY,expire_date TEXT);
+          CREATE TABLE monthly_billing_settings(
+            id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL DEFAULT 0,
+            billing_day INTEGER NOT NULL DEFAULT 1,billing_hour INTEGER NOT NULL DEFAULT 8,
+            billing_minute INTEGER NOT NULL DEFAULT 0,due_day INTEGER NOT NULL DEFAULT 10,
+            notify_sms INTEGER NOT NULL DEFAULT 0,notify_email INTEGER NOT NULL DEFAULT 0,
+            updated_by INTEGER,updated_by_name TEXT NOT NULL DEFAULT 'System');
+          INSERT INTO monthly_billing_settings(id) VALUES(1);
+        """)
+        db.executescript(MIGRATION)
+        self.assertEqual(db.execute("SELECT generation_mode,fixed_billing_day,invoice_due_day FROM monthly_billing_settings WHERE id=1").fetchone(),
+                         ("client_billing_date",1,10))
+        db.close()
+
+    def test_calendar_clamps_month_ends_and_leap_year(self):
+        self.assertEqual(invoice_dates("2026-02",31,1,31), ("2026-02-28","2026-02-28"))
+        self.assertEqual(invoice_dates("2024-02",31,1,31), ("2024-02-29","2024-02-29"))
+        self.assertEqual(invoice_dates("2026-04",30,1,30), ("2026-04-30","2026-04-30"))
+        self.assertEqual(invoice_dates("2026-01",5,1,10), ("2026-01-05","2026-01-10"))
+        self.assertEqual(invoice_dates("2026-01",None,15,20), ("2026-01-15","2026-01-20"))
+
+    def test_due_date_follows_invoice_even_when_due_day_is_earlier(self):
+        self.assertEqual(invoice_dates("2026-11",25,1,10), ("2026-11-25","2026-12-10"))
+        self.assertEqual(invoice_dates("2026-11",10,1,10), ("2026-11-10","2026-11-10"))
+        self.assertEqual(invoice_dates("2026-02",31,1,31), ("2026-02-28","2026-02-28"))
+        self.assertEqual(invoice_dates("2024-02",31,1,31), ("2024-02-29","2024-02-29"))
+
+    def test_existing_invoice_period_remains_unique_and_idempotent(self):
+        self.db.execute("CREATE UNIQUE INDEX uq_client_period ON invoices(customer_id,billing_period)")
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO invoices(customer_id,billing_period) VALUES(1,'2026-10')")
+            self.db.execute("INSERT OR IGNORE INTO invoices(customer_id,billing_period) VALUES(1,'2026-11')")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM invoices WHERE customer_id=1").fetchone()[0],2)
+
+    def test_actual_client_mode_insert_filters_early_and_ineligible_customers(self):
+        db = sqlite3.connect(":memory:")
+        db.executescript("""
+          CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,monthly_bill REAL,status TEXT,archived_at TEXT,billing_day INTEGER,billing_start_month TEXT);
+          CREATE TABLE invoices(invoice_number TEXT UNIQUE,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,notes TEXT,billing_period TEXT,billing_run_id TEXT,UNIQUE(customer_id,billing_period));
+          INSERT INTO customers VALUES
+            (1,1,100,'active',NULL,5,'2026-11'),
+            (2,1,200,'active',NULL,15,'2026-11'),
+            (3,1,300,'active',NULL,25,'2026-11'),
+            (4,1,400,'active',NULL,NULL,'2026-11'),
+            (5,1,500,'active',NULL,10,'2026-12'),
+            (6,1,600,'inactive',NULL,5,'2026-11'),
+            (7,1,700,'active','2026-11-01',5,'2026-11');
+        """)
+        sql = invoice_insert_sql("client_billing_date")
+        args = ("2026-11","2026-11-01","2026-11-30","run-1",10,10,"2026-11-14")
+        db.execute(sql,args)
+        self.assertEqual(db.execute("SELECT customer_id,issue_date,due_date FROM invoices ORDER BY customer_id").fetchall(),
+                         [(1,"2026-11-05","2026-11-10"),(4,"2026-11-10","2026-11-10")])
+        db.execute(sql,("2026-11","2026-11-01","2026-11-30","run-2",10,10,"2026-11-25"))
+        self.assertEqual(db.execute("SELECT customer_id,issue_date,due_date FROM invoices ORDER BY customer_id").fetchall(),
+                         [(1,"2026-11-05","2026-11-10"),(2,"2026-11-15","2026-12-10"),
+                          (3,"2026-11-25","2026-12-10"),(4,"2026-11-10","2026-11-10")])
+        db.close()
+
+    def test_fixed_mode_insert_preserves_legacy_all_active_behavior(self):
+        db = sqlite3.connect(":memory:")
+        db.executescript("""
+          CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,monthly_bill REAL,status TEXT,archived_at TEXT,billing_day INTEGER,billing_start_month TEXT);
+          CREATE TABLE invoices(invoice_number TEXT UNIQUE,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,notes TEXT,billing_period TEXT,billing_run_id TEXT,UNIQUE(customer_id,billing_period));
+          INSERT INTO customers VALUES(1,1,100,'active',NULL,31,'2026-12'),(2,1,200,'inactive',NULL,5,'2026-11');
+        """)
+        db.execute(invoice_insert_sql("monthly_fixed_date"),
+                   ("2026-11","2026-11-01","2026-11-30","fixed-1",10,1))
+        self.assertEqual(db.execute("SELECT customer_id,issue_date,due_date FROM invoices").fetchall(),
+                         [(1,"2026-11-01","2026-11-30")])
+        db.close()
+
+    def test_server_paths_enforce_due_dates_and_audit_mode_changes(self):
+        self.assertIn("AND lower(c.status) = 'active'", GENERATOR)
+        self.assertIn("INSERT OR IGNORE INTO invoices", GENERATOR)
+        self.assertIn("existing.billing_period = cycle.period", GENERATOR)
+        self.assertIn("coalesce(c.billing_day, cycle.fixed_billing_day)", GENERATOR)
+        self.assertIn("c.billing_start_month IS NULL OR c.billing_start_month <= cycle.period", GENERATOR)
+        self.assertNotIn("c.billing_day IS NOT NULL", GENERATOR)
+        self.assertIn("clientIssueDate} <= ?", GENERATOR)
+        self.assertIn("dhakaCalendarParts(new Date())", MANUAL_API)
+        self.assertIn("hasPermission(session, \"billing.create_invoice\")", SETTINGS_API)
+        self.assertIn("monthly_billing_settings.updated", SETTINGS_API)
+        self.assertIn("erp_audit_logs", SETTINGS_API)
+        self.assertIn('"billing_day"', CUSTOMER_DB)
+        self.assertIn('name="billing_day"', CUSTOMER_NEW)
+        self.assertIn('name="billing_day"', CUSTOMER_EDIT)
+        self.assertIn('value={generationMode}', BILLING_UI)
+        self.assertIn("[client-billing-modes-only]", DEPLOY)
+
+
+if __name__ == "__main__":
+    unittest.main()

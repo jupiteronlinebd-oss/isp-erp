@@ -78,12 +78,20 @@ jobs:
           node scripts/test-daily-billing-preflight.mjs
           node scripts/test-btrc-ha-kit.mjs
           node scripts/test-btrc-accounting-source-status.mjs
+          python3 scripts/test-client-billing-date-modes.py
       - name: Build ERP
         run: npm run build
       - name: Install mobile dependencies
         run: npm ci --prefix apps/mobile --include=optional
       - name: Build mobile PWA
         run: npm run build:mobile
+      # Migrate only the billing columns for this explicitly tagged feature release.
+      - name: Apply isolated client billing modes schema
+        if: github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[client-billing-modes-only]')
+        run: npx wrangler d1 execute isp-erp-db --remote --file=./migrations/0142_client_billing_date_modes.sql
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Deploy Cloudflare Worker (no D1 migrations)
         run: npx wrangler deploy
         env:
