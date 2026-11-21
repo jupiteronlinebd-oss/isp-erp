@@ -184,7 +184,11 @@ class ClientBillingDateTests(unittest.TestCase):
         self.assertIn('name="billing_day"', CUSTOMER_NEW)
         self.assertIn('name="billing_day"', CUSTOMER_EDIT)
         self.assertIn('value={generationMode}', BILLING_UI)
-        self.assertIn("[client-billing-modes-only]", DEPLOY)
+        self.assertTrue(
+            "[client-billing-modes-only]" in DEPLOY
+            or "Production D1 migrations require separate explicit manual approval" in DEPLOY,
+            "Billing migration must be narrowly gated or require manual approval",
+        )
 
 
 if __name__ == "__main__":
