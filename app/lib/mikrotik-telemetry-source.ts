@@ -142,11 +142,9 @@ pingTargets.forEach((target, index) => {
       `:local latency${n} "null"`,
       `:if ($received${n} > 0) do={ :local avgUs${n} (($totalNs${n} / $received${n}) / 1000); :local wholeMs${n} ($avgUs${n} / 1000); :local fracMs${n} ($avgUs${n} % 1000); :local fracText${n} [:tostr $fracMs${n}]; :if ([:len $fracText${n}] = 1) do={ :set fracText${n} ("00" . $fracText${n}) }; :if ([:len $fracText${n}] = 2) do={ :set fracText${n} ("0" . $fracText${n}) }; :set latency${n} [:tostr ($wholeMs${n} . "." . $fracText${n})] }`
     ] : [
-      `:local flood${n} [:toarray ""]`,
-      `:if ($addr${n} != "") do={ :do { :set flood${n} [/tool flood-ping address=$addr${n} count=3 as-value] } on-error={ :set addr${n} ""; :log warning "JupiterBD: ${target.key} flood-ping failed" } }`,
       `:local received${n} 0`,
       `:local latency${n} "null"`,
-      `:if ($addr${n} != "") do={ :set received${n} [:tonum ($flood${n}->"received")]; :if ($received${n} > 0) do={ :set latency${n} [:tonum ($flood${n}->"avg-rtt")] } }`
+      `:if ($addr${n} != "") do={ :do { /tool flood-ping address=$addr${n} count=3 do={ :if ($sent = 3) do={ :set received${n} $received; :if ($received${n} > 0) do={ :set latency${n} $"avg-rtt" } } } } on-error={ :set addr${n} ""; :log warning "JupiterBD: ${target.key} flood-ping failed" } }`
     ]),
     `:local state${n} "offline"`,
     `:if ($received${n} > 0) do={ :set state${n} "online" }`,
@@ -176,12 +174,10 @@ lines.push(
     ':local gwLatency "null"',
     ':if ($gwReceived > 0) do={ :local gwAvgUs (($gwTotalNs / $gwReceived) / 1000); :local gwWholeMs ($gwAvgUs / 1000); :local gwFracMs ($gwAvgUs % 1000); :local gwFracText [:tostr $gwFracMs]; :if ([:len $gwFracText] = 1) do={ :set gwFracText ("00" . $gwFracText) }; :if ([:len $gwFracText] = 2) do={ :set gwFracText ("0" . $gwFracText) }; :set gwLatency [:tostr ($gwWholeMs . "." . $gwFracText)] }'
   ] : [
-    ':local gwFlood [:toarray ""]',
     ':local gwProbeOk true',
-    ':if ($gateway != "") do={ :do { :set gwFlood [/tool flood-ping address=$gateway count=3 as-value] } on-error={ :set gwProbeOk false; :log warning "JupiterBD: gateway flood-ping failed" } } else={ :set gwProbeOk false }',
     ':local gwReceived 0',
     ':local gwLatency "null"',
-    ':if ($gwProbeOk && [:len $gwFlood] > 0) do={ :set gwReceived [:tonum ($gwFlood->"received")]; :if ($gwReceived > 0) do={ :set gwLatency [:tonum ($gwFlood->"avg-rtt")] } }'
+    ':if ($gateway != "") do={ :do { /tool flood-ping address=$gateway count=3 do={ :if ($sent = 3) do={ :set gwReceived $received; :if ($gwReceived > 0) do={ :set gwLatency $"avg-rtt" } } } } on-error={ :set gwProbeOk false; :log warning "JupiterBD: gateway flood-ping failed" } } else={ :set gwProbeOk false }'
   ]),
   ':local gwState "down"',
   ':if ($gwReceived > 0) do={ :set gwState "up" }',
