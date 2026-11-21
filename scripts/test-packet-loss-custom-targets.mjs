@@ -23,4 +23,10 @@ assert.ok(page.includes("Domain, IPv4, or IPv6 address"));
 assert.ok(page.includes("sample.wan_interface||\"Not recorded\""));
 assert.ok(page.includes("p.wan_interface||\"Not Recorded\""));
 assert.ok(page.includes("\"WAN interface\""));
+// Failed saves must never look like a successful, router-synced target.
+assert.ok(page.includes('[siteSaveError,setSiteSaveError]=useState(false)'));
+assert.ok(page.includes('setSiteSaveError(true);setSiteMessage(e.message||"Save failed")'));
+assert.ok(page.includes('role={siteSaveError?"alert":"status"}'));
+assert.ok(page.includes('color:siteSaveError?"#b91c1c":"#14532d"'));
+assert.ok(page.includes('Router sync is pending until acknowledged'));
 console.log("Packet loss custom target IPv4/IPv6 and WAN metadata regressions passed");
