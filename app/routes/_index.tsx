@@ -713,8 +713,9 @@ export default function DashboardPage() {
       <div className="jbd-command-actions">
         {showNetwork&&<Link to="/modules/mikrotik" className="jbd-router-live">● {dashboardRouterOnline} Routers Online · {latestTraffic?formatRate(Number(latestTraffic.rx_bps||0)+Number(latestTraffic.tx_bps||0)):"Traffic unavailable"}</Link>}
         {showCustomers&&<Link to="/customers/new" className="jbd-action-blue">＋ New Client</Link>}
+        {showBilling&&<Link to="/billing/list" className="jbd-action-white">▤ Billing List</Link>}
         {showBilling&&<Link to="/billing/collections" className="jbd-action-white">৳ Quick Receive</Link>}
-        {showSupport&&<Link to="/tickets" className="jbd-action-white">🎫 Open Ticket</Link>}
+        {showSupport&&<Link to="/support" className="jbd-action-white">🎫 Open Ticket</Link>}
       </div>
     </header>
     <div className="jbd-command-intro"><span>Real-time ISP Operations, Billing, Network &amp; Team Overview</span></div>
