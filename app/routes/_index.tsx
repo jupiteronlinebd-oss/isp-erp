@@ -728,7 +728,7 @@ export default function DashboardPage() {
       {showBilling&&<Link to="/billing/list?payment_status=due" className="jbd-executive-card jbd-exec-red"><span className="jbd-exec-label">⚠ Total Overdue Amount</span><strong>{money(finance.due)}</strong><small>{unpaidClientCount} clients with outstanding balances</small></Link>}
     </section>
     <section className="jbd-command-mini" aria-label="Quick operational indicators">
-      {showCustomers&&<Link to="/customers/new" className="jbd-mini-card"><span>＋ New This Month</span><strong>{Number(monthly.find((m:any)=>String(m.month)===new Date(Date.now()+6*3600000).toISOString().slice(0,7))?.total||0)}</strong></Link>}
+      {showCustomers&&<Link to="/customers" className="jbd-mini-card"><span>＋ New This Month</span><strong>{Number(monthly.find((m:any)=>String(m.month)===new Date(Date.now()+6*3600000).toISOString().slice(0,7))?.total||0)}</strong></Link>}
       {showBilling&&<Link to="/billing/daily-operations" className="jbd-mini-card"><span>◷ Expiring in 3 Days</span><strong>{expiringClients}</strong></Link>}
       {showCustomers&&<Link to="/customers?status=left" className="jbd-mini-card"><span>◉ Left Clients</span><strong>{customerStatusCount("left")}</strong></Link>}
       {showSupport&&<Link to="/tickets" className="jbd-mini-card"><span>🎫 Open Tickets</span><strong>{openTicketCount}</strong></Link>}
