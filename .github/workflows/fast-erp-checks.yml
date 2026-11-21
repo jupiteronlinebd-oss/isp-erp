@@ -84,6 +84,8 @@ jobs:
         run: node --experimental-strip-types scripts/test-packet-loss-custom-targets.mjs
       - name: Command Center routes and preservation
         run: node scripts/test-command-center-v3.mjs
+      - name: Immutable Worker release identification
+        run: node scripts/test-release-sha-header.mjs
       - name: Customer audit legacy scalar and NID fail-closed
         run: node scripts/test-customer-audit-legacy.mjs
 
