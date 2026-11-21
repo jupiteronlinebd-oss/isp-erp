@@ -1,7 +1,8 @@
-import type { LoaderFunctionArgs } from "react-router";
-import { useLoaderData } from "react-router";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { Form, redirect, useLoaderData } from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
-import { getAdminSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { generateMonthlyBtrcDisReport } from "../../workers/lib/btrc-dis-monthly";
+import { getAdminSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 const HEADERS = ["Sl","Month","Year","Client's Username","Client Type","Client Mobile No.","Client Address","Bandwidth Allocation (Mbps)","Allocated IP","Activation Date","Selling Price BDT (Excluding VAT)"] as const;
 type Row = Record<(typeof HEADERS)[number], string | number>;
@@ -11,6 +12,27 @@ function csvCell(value: unknown) {
   return '"' + text.replaceAll('"','""') + '"';
 }
 function validMonth(value: string) { return /^\d{4}-(0[1-9]|1[0-2])$/.test(value); }
+function previousCompleteBdMonth(now = new Date()) {
+  const bd = new Date(now.getTime() + 6 * 60 * 60 * 1000);
+  const prev = new Date(Date.UTC(bd.getUTCFullYear(), bd.getUTCMonth() - 1, 1));
+  return `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+export async function action({ request, context }: ActionFunctionArgs) {
+  const env = context.cloudflare.env as AuthEnv;
+  const session = await getAdminSession(env, request);
+  if (!session) throw new Response("Unauthorized", { status: 401 });
+  if (!isSameOrigin(request)) throw new Response("Invalid request origin", { status: 403 });
+  if (!hasPermission(session, "btrc.dis.view") || !hasPermission(session, "btrc.dis.export")) {
+    throw new Response("Forbidden", { status: 403 });
+  }
+  const form = await request.formData();
+  const month = String(form.get("month") || "");
+  if (!validMonth(month) || month !== previousCompleteBdMonth()) {
+    throw new Response("Only the previous completed Bangladesh month can be generated manually.", { status: 400 });
+  }
+  const result = await generateMonthlyBtrcDisReport(env.DB, month);
+  return redirect("/reports/btrc-dis?month=" + encodeURIComponent(month) + "&test=" + encodeURIComponent(result.created ? "created" : result.reason || "unchanged"));
+}
 function snapshotRows(value: string, month: string): Row[] {
   const parsed: unknown = JSON.parse(value);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid snapshot format");
