@@ -17,6 +17,8 @@ const start=worker.indexOf('if (event.cron === "5 18 * * *")');
 const next=worker.indexOf('if (event.cron === "0 2 * * *")',start);
 const dailyBranch=worker.slice(start,next);
 assert.match(dailyBranch,/readDailyBillingPreflight/);
+assert.doesNotMatch(dailyBranch,/runMonthEndCustomerInactivity/,
+  "The daily billing preflight branch must remain read-only");
 assert.doesNotMatch(dailyBranch,/\b(DELETE|UPDATE|INSERT|enqueueMikrotikAgentCommand|sendSms|runAutoSuspend|dispatchInvoiceNotificationQueue)\b/);
 const service=read("app/lib/daily-billing-preflight.ts");
 assert.ok(service.includes('timeZone: "Asia/Dhaka"'));
@@ -34,6 +36,13 @@ assert.match(sql,/coalesce\(c\.is_vip,0\)=0/);
 assert.match(sql,/c\.archived_at IS NULL/);
 assert.match(sql,/lower\(trim\(coalesce\(c\.protocol_type,''\)\)\)='pppoe'/);
 assert.doesNotMatch(sql,/\b(DELETE|UPDATE|INSERT|DROP|TRUNCATE|ALTER)\b/i);
+const lifecycle=read("app/lib/customer-month-end-inactivity.server.mjs");
+assert.ok(lifecycle.includes('timeZone: "Asia/Dhaka"'));
+assert.ok(lifecycle.includes('local.day !== "01" || (local.hour === "00" && Number(local.minute) < 5)'));
+assert.ok(lifecycle.includes('datetime(s.last_checked_at)>=datetime(?)'));
+const fiveMinuteBranch=worker.slice(worker.indexOf('if (event.cron === "*/5 * * * *")'));
+assert.ok(fiveMinuteBranch.indexOf("runMonthEndCustomerInactivity")<fiveMinuteBranch.indexOf("runScheduledMonthlyBilling"),
+  "Verified month-end transition must run before the scheduled invoice generator");
 
 const db=new DatabaseSync(":memory:");
 db.exec("CREATE TABLE customers(id INTEGER PRIMARY KEY,status TEXT,protocol_type TEXT,archived_at TEXT,expire_date TEXT,is_vip INTEGER)");

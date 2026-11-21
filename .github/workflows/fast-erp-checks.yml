@@ -86,6 +86,8 @@ jobs:
         run: node scripts/test-client-presence-cards.mjs
       - name: Safe daily billing preflight
         run: node scripts/test-daily-billing-preflight.mjs
+      - name: Verified month-end customer inactivity
+        run: node scripts/test-month-end-inactivity.mjs
       - name: Customer connection queue
         run: python scripts/test-customer-connection-queue.py
       - name: Monitoring source diagnostics
