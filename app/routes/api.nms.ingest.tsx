@@ -23,9 +23,19 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!eventId||!validStamp(stamp)||!Number.isSafeInteger(deviceId)||deviceId<1||!["heartbeat","inventory","metric","onu_snapshot","pppoe_snapshot","alert"].includes(type||""))return json({success:false,error:"Invalid event envelope"},400);
  const mapped=await env.DB.prepare("SELECT 1 FROM nms_agent_device_map WHERE agent_id=? AND device_id=?").bind(agent.id,deviceId).first();if(!mapped)return json({success:false,error:"Device is not assigned to this agent"},403);
  const payloadHash=await digestHex(JSON.stringify(body));
- try{await env.DB.prepare("INSERT INTO nms_ingest_events(event_id,agent_id,event_type,source_timestamp,payload_hash) VALUES(?,?,?,?,?)").bind(eventId,agent.id,type,stamp,payloadHash).run();}catch{return json({success:true,duplicate:true});}
+ const findEvent = () => env.DB.prepare(
+   "SELECT agent_id, payload_hash FROM nms_ingest_events WHERE event_id=?"
+ ).bind(eventId).first<{agent_id: number; payload_hash: string}>();
+ const existingEvent = await findEvent();
+ const replayResponse = (event: NonNullable<typeof existingEvent>) =>
+   event.agent_id === Number(agent.id) && event.payload_hash === payloadHash
+     ? json({success:true,duplicate:true})
+     : json({success:false,error:"Event ID conflict"},409);
+ if (existingEvent) return replayResponse(existingEvent);
  const metrics=Array.isArray(body.metrics)?body.metrics.slice(0,120):[];
- const statements: D1PreparedStatement[]=[];
+ const statements: D1PreparedStatement[] = [env.DB.prepare(
+   "INSERT INTO nms_ingest_events(event_id,agent_id,event_type,source_timestamp,payload_hash) VALUES(?,?,?,?,?)"
+ ).bind(eventId,agent.id,type,stamp,payloadHash)];
  for(const item of metrics){const kind=key(item?.entity_kind,20),entity=key(item?.entity_key,120),metric=key(item?.metric_key,80),value=item?.value==null?null:Number(item.value),txt=key(item?.text,500);if(!kind||!entity||!metric||!["device","interface","vlan","pon","onu"].includes(kind)||(value!==null&&!Number.isFinite(value)))continue;statements.push(env.DB.prepare("INSERT INTO nms_metric_samples(device_id,entity_kind,entity_key,metric_key,metric_value,metric_text,source_timestamp,agent_id) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(device_id,entity_kind,entity_key,metric_key,source_timestamp) DO UPDATE SET metric_value=excluded.metric_value,metric_text=excluded.metric_text,received_at=datetime('now')").bind(deviceId,kind,entity,metric,value,txt,stamp,agent.id));}
  const interfaces=Array.isArray(body.interfaces)?body.interfaces.slice(0,256):[];const sampleMs=Date.parse(String(stamp)),interfaceAlertMetrics:any[]=[];
  for(const item of interfaces){const index=Number(item?.if_index),name=key(item?.if_name,120),descr=key(item?.if_descr,240),inOctets=item?.rx_octets==null?null:Number(item.rx_octets),outOctets=item?.tx_octets==null?null:Number(item.tx_octets),oper=item?.oper_status==null?null:Number(item.oper_status),typeValue=item?.if_type==null?null:Number(item.if_type);if(!Number.isSafeInteger(index)||index<1||!name||(inOctets!==null&&(!Number.isFinite(inOctets)||inOctets<0))||(outOctets!==null&&(!Number.isFinite(outOctets)||outOctets<0))||(oper!==null&&(!Number.isInteger(oper)||oper<1||oper>7))||(typeValue!==null&&(!Number.isInteger(typeValue)||typeValue<1)))continue;
@@ -45,11 +55,19 @@ export async function action({request,context}:ActionFunctionArgs){
   if(prior){const snapshot={...prior,pon_port_key:pon,onu_key:onuKey,synced_at:prior.last_seen_at};delete (snapshot as any).id;statements.push(env.DB.prepare("INSERT INTO nms_olt_onu_previous_snapshots(onu_id,snapshot_at,snapshot_json) VALUES(?,?,?) ON CONFLICT(onu_id) DO UPDATE SET snapshot_at=excluded.snapshot_at,snapshot_json=excluded.snapshot_json").bind(prior.id,stamp,JSON.stringify(snapshot)));}
   statements.push(env.DB.prepare("INSERT INTO nms_olt_onus(olt_device_id,pon_port_key,onu_key,serial_number,learned_mac,status,rx_power_dbm,tx_power_dbm,last_seen_at,client_code,user_name,client_name,client_mac_address,ip_address,olt_port,last_deregister_time,distance_m,last_deregister_reason,description,olt_label) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(olt_device_id,pon_port_key,onu_key) DO UPDATE SET serial_number=COALESCE(excluded.serial_number,nms_olt_onus.serial_number),learned_mac=COALESCE(excluded.learned_mac,nms_olt_onus.learned_mac),status=excluded.status,rx_power_dbm=excluded.rx_power_dbm,tx_power_dbm=excluded.tx_power_dbm,last_seen_at=excluded.last_seen_at,client_code=COALESCE(excluded.client_code,nms_olt_onus.client_code),user_name=COALESCE(excluded.user_name,nms_olt_onus.user_name),client_name=COALESCE(excluded.client_name,nms_olt_onus.client_name),client_mac_address=COALESCE(excluded.client_mac_address,nms_olt_onus.client_mac_address),ip_address=COALESCE(excluded.ip_address,nms_olt_onus.ip_address),olt_port=COALESCE(excluded.olt_port,nms_olt_onus.olt_port),last_deregister_time=COALESCE(excluded.last_deregister_time,nms_olt_onus.last_deregister_time),distance_m=COALESCE(excluded.distance_m,nms_olt_onus.distance_m),last_deregister_reason=COALESCE(excluded.last_deregister_reason,nms_olt_onus.last_deregister_reason),description=COALESCE(excluded.description,nms_olt_onus.description),olt_label=COALESCE(excluded.olt_label,nms_olt_onus.olt_label)").bind(deviceId,pon,onuKey,values.serial_number,values.learned_mac,status,rx,tx,stamp,values.client_code,values.user_name,values.client_name,values.client_mac_address,values.ip_address,values.olt_port,values.last_deregister_time,distance,values.last_deregister_reason,values.description,values.olt_label));
  }
- if(statements.length)await env.DB.batch(statements);
+ try {
+   // Commit the receipt and its observations together so failed writes can be retried.
+   await env.DB.batch(statements);
+ } catch {
+   const committedEvent = await findEvent().catch(() => null);
+   if (committedEvent) return replayResponse(committedEvent);
+   return json({success:false,error:"Could not store observations"},503);
+ }
  // Correlate only an unambiguous active PPPoE caller-id MAC match. A manually
  // confirmed mapping is never overwritten by automatic discovery.
  for(const onu of onus){const mac=key(onu?.learned_mac,32)?.toUpperCase().replace(/[:-]/g,"");if(!mac)continue;const onuKey=key(onu?.onu_key,120),pon=key(onu?.pon_port_key,80);if(!onuKey||!pon)continue;const row=await env.DB.prepare("SELECT id FROM nms_olt_onus WHERE olt_device_id=? AND pon_port_key=? AND onu_key=?").bind(deviceId,pon,onuKey).first<any>();if(!row)continue;const matches=await env.DB.prepare("SELECT s.customer_id,s.pppoe_username,s.caller_id FROM network_pppoe_sessions s WHERE s.status='active' AND s.customer_id IS NOT NULL AND replace(replace(replace(upper(trim(s.caller_id)),':',''),'-',''),' ','')=? ORDER BY s.last_seen_at DESC LIMIT 2").bind(mac).all<any>();if(matches.results?.length===1){const m=matches.results[0];await env.DB.prepare("INSERT INTO nms_onu_pppoe_mappings(onu_id,customer_id,pppoe_username,caller_id_mac,confidence,last_confirmed_at) VALUES(?,?,?,?, 'auto_mac',datetime('now')) ON CONFLICT(onu_id) DO UPDATE SET customer_id=excluded.customer_id,pppoe_username=excluded.pppoe_username,caller_id_mac=excluded.caller_id_mac,confidence='auto_mac',last_confirmed_at=datetime('now') WHERE nms_onu_pppoe_mappings.confidence<>'manual'").bind(row.id,m.customer_id,m.pppoe_username,String(m.caller_id||"").toUpperCase()).run();}}
  const cleanMetrics=metrics.map((m:any)=>({device_id:deviceId,entity_kind:String(m?.entity_kind||""),entity_key:String(m?.entity_key||""),metric_key:String(m?.metric_key||""),metric_value:m?.value==null?null:Number(m.value),metric_text:m?.text||null})).filter((m:any)=>Number.isFinite(m.metric_value)).concat(interfaceAlertMetrics);const cleanOnus:any[]=[];for(const onu of onus){const pon=key(onu?.pon_port_key,80),onuKey=key(onu?.onu_key,120);if(!pon||!onuKey)continue;const found=await env.DB.prepare("SELECT id,olt_device_id,pon_port_key,onu_key,status,rx_power_dbm FROM nms_olt_onus WHERE olt_device_id=? AND pon_port_key=? AND onu_key=?").bind(deviceId,pon,onuKey).first<any>();if(found)cleanOnus.push(found);}await evaluateNmsAlerts(env.DB,deviceId,cleanMetrics,cleanOnus);const ctx=(context as any).cloudflare?.ctx;if(ctx?.waitUntil)ctx.waitUntil(deliverNmsAlerts(env.DB,15));
  await env.DB.prepare("UPDATE nms_agent_registrations SET last_seen_at=datetime('now'),last_error=NULL WHERE id=?").bind(agent.id).run();
- return json({success:true,accepted_metrics:statements.length});
+ return json({success:true,accepted_metrics:statements.length - 1});
 }
+
