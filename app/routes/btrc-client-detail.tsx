@@ -2,7 +2,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
 import { getAdminSession, hasPermission, type AuthEnv } from "../lib/auth.server";
-import { PAGE_SIZE, headers, readFilters, validDate, whereFor, baseSql, selectSql, toRow } from "../lib/btrc-client-report-data";
+import { PAGE_SIZE, headers, readFilters, validDate, validMonth, whereFor, baseSql, selectSql, toRow } from "../lib/btrc-client-report-data";
 
 
 export async function loader({request,context}:LoaderFunctionArgs){
@@ -10,7 +10,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  if(!session)throw new Response("Unauthorized",{status:401});
  if(!hasPermission(session,"btrc.dis.view"))throw new Response("Forbidden",{status:403});
  const url=new URL(request.url);const f=readFilters(url);
- if(!validDate(f.from)||!validDate(f.to))throw new Response("Invalid date filter",{status:400});
+ if(!validDate(f.from)||!validDate(f.to)||!validMonth(f.month))throw new Response("Invalid date filter",{status:400});
  if(url.searchParams.get("format")==="csv"){
   if(!hasPermission(session,"btrc.dis.export"))throw new Response("Forbidden",{status:403});
   const downloadUrl=new URL("/reports/btrc-client-detail.csv",url);
@@ -55,6 +55,7 @@ export default function BtrcDetailedClientReport(){
     <label style={label}>{t("Sub Zone")}{select("subZone",d.subZones,f.subZone,"All sub zones")}</label>
     <label style={label}>{t("Box")}{select("box",d.boxes,f.box,"All boxes")}</label>
     <label style={label}>{t("Allocated IP Type")}<select name="ipType" defaultValue={f.ipType} style={input}><option value="">{t("All")}</option><option value="assigned">{t("IP assigned")}</option><option value="unassigned">{t("No IP")}</option></select></label>
+    <label style={label}>{t("Report Month")}<input type="month" name="month" defaultValue={f.month} style={input}/></label>
     <label style={label}>{t("Activation From")}<input type="date" name="from" defaultValue={f.from} style={input}/></label>
     <label style={label}>{t("Activation To")}<input type="date" name="to" defaultValue={f.to} style={input}/></label>
     <div style={{display:"flex",gap:8,alignItems:"end"}}><button style={{height:39,padding:"0 17px",border:0,borderRadius:8,background:"#087eae",color:"#fff",fontWeight:750,cursor:"pointer"}}>{t("Apply Filters")}</button><a href="/reports/btrc-client-detail" style={{height:39,display:"grid",placeItems:"center",padding:"0 12px",border:"1px solid #d4e0e7",borderRadius:8}}>{t("Reset")}</a></div>
