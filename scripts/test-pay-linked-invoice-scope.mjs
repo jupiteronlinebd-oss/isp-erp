@@ -11,4 +11,9 @@ assert.match(s, /WHERE i\.customer_id=\? AND i\.archived_at IS NULL AND c\.archi
 assert.match(s, /\.bind\(initialCustomerId\)\.all\(\)/);
 assert.match(s, /const loaded=new Set\(/);
 assert.match(s, /if\(!loaded\.has\(Number\(invoice\.id\)\)\)invoices\.push\(invoice\)/);
+assert.match(s, /setSubmissionCopy\(\{receiptId:fetcher\.data\.receipt_id/);
+assert.match(s, /Pending approval/);
+assert.match(s, /This copy is not proof of an approved or settled payment\./);
+assert.match(s, /NOT A PAYMENT RECEIPT/);
+assert.match(s, /onClick=\{\(\)=>window\.print\(\)\}/);
 console.log("Pay-linked customer invoice scope checks passed");
