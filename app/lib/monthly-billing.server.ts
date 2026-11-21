@@ -14,7 +14,12 @@ type MonthlyBillingInput = {
 };
 
 export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBillingInput) {
-  const issueDate = `${input.period}-01`;
+  // The fixed-date mode must stamp the configured billing date, not the first
+  // of the month. Clamp 29–31 to the actual last day (including leap years).
+  const [billingYear, billingMonth] = input.period.split("-").map(Number);
+  const monthLastDay = new Date(Date.UTC(billingYear, billingMonth, 0)).getUTCDate();
+  const fixedIssueDay = Math.min(Math.max(1, Math.trunc(input.fixedBillingDay)), monthLastDay);
+  const issueDate = `${input.period}-${String(fixedIssueDay).padStart(2, "0")}`;
   const runId = crypto.randomUUID();
   const effectiveCustomerBillingDay = "min(coalesce(c.billing_day, cycle.fixed_billing_day), CAST(strftime('%d', date(cycle.period || '-01', '+1 month', '-1 day')) AS INTEGER))";
   const clientIssueDate = `cycle.period || '-' || printf('%02d', ${effectiveCustomerBillingDay})`;

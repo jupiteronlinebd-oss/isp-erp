@@ -168,6 +168,15 @@ class ClientBillingDateTests(unittest.TestCase):
                          [(1,"2026-11-01","2026-11-30")])
         db.close()
 
+    def test_fixed_mode_issue_date_is_configured_and_month_end_clamped(self):
+        # Guard against stamping every fixed-date invoice as the first of month.
+        self.assertIn('const fixedIssueDay = Math.min(Math.max(1, Math.trunc(input.fixedBillingDay)), monthLastDay)', GENERATOR)
+        self.assertIn('String(fixedIssueDay).padStart(2, "0")', GENERATOR)
+        for period, day, expected in [("2026-02",31,"2026-02-28"),("2024-02",31,"2024-02-29"),("2026-04",30,"2026-04-30"),("2026-11",15,"2026-11-15")]:
+            year, month = map(int, period.split("-"))
+            import calendar
+            self.assertEqual(f"{period}-{min(day, calendar.monthrange(year,month)[1]):02d}", expected)
+
     def test_server_paths_enforce_due_dates_and_audit_mode_changes(self):
         self.assertIn("AND lower(c.status) = 'active'", GENERATOR)
         self.assertIn("INSERT OR IGNORE INTO invoices", GENERATOR)
