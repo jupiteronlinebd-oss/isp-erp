@@ -419,6 +419,7 @@ export default function DashboardPage() {
   const trafficMax=Math.max(1,...trafficSamples.map((sample:any)=>Math.max(Number(sample.rx_bps||0),Number(sample.tx_bps||0))));
   const formatRate=(bps:number)=>bps>=1e9?(bps/1e9).toFixed(2)+" Gbps":bps>=1e6?(bps/1e6).toFixed(2)+" Mbps":bps>=1e3?(bps/1e3).toFixed(1)+" Kbps":Math.round(bps)+" bps";
   const recentTickets = (tickets as any[]).slice(0, 3);
+  const activeSupportTickets = (tickets as any[]).filter((ticket:any)=>["open","pending","in_progress"].includes(String(ticket.status||"").trim().toLowerCase())).slice(0,3);
   return <div data-theme={dashboardTheme} data-accent={dashboardAccent} className="jbd-dashboard">
     <style>{`
       .jbd-dashboard{--navy:#082d63;--blue:#0877d5;--purple:#7842bd;--cyan:#00aeef;--ink:#142b49;--muted:#64748b;--line:#dce5ef;background:#eef4fb;color:var(--ink);padding:10px 8px 24px;font-family:inherit}
@@ -713,8 +714,9 @@ export default function DashboardPage() {
       <div className="jbd-command-actions">
         {showNetwork&&<Link to="/modules/mikrotik" className="jbd-router-live">● {dashboardRouterOnline} Routers Online · {latestTraffic?formatRate(Number(latestTraffic.rx_bps||0)+Number(latestTraffic.tx_bps||0)):"Traffic unavailable"}</Link>}
         {showCustomers&&<Link to="/customers/new" className="jbd-action-blue">＋ New Client</Link>}
+        {showBilling&&<Link to="/billing/list" className="jbd-action-white">▤ Billing List</Link>}
         {showBilling&&<Link to="/billing/collections" className="jbd-action-white">৳ Quick Receive</Link>}
-        {showSupport&&<Link to="/tickets" className="jbd-action-white">🎫 Open Ticket</Link>}
+        {showSupport&&<Link to="/support" className="jbd-action-white">🎫 Open Ticket</Link>}
       </div>
     </header>
     <div className="jbd-command-intro"><span>Real-time ISP Operations, Billing, Network &amp; Team Overview</span></div>
@@ -880,7 +882,7 @@ export default function DashboardPage() {
     </section>}
     <div className="jbd-reference-tables">
       {showBilling&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>▤ Recent Bill Collections</h2><Link className="jbd-pill" to="/billing/collections">View All →</Link></div>{recentCollections.length?<div className="jbd-reference-table-scroll"><table className="jbd-table"><thead><tr><th>Customer</th><th>Amount</th><th>Date</th></tr></thead><tbody>{recentCollections.map((p:any,i:number)=><tr key={p.id||i}><td>{String(p.customer_name||"—")}</td><td>{money(p.amount)}</td><td>{String(p.payment_date||"—").slice(0,16)}</td></tr>)}</tbody></table></div>:<div className="jbd-empty">No verified recent collection records available.</div>}</section>}
-      {showSupport&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>🎫 Active Support Tickets</h2><Link className="jbd-pill" to="/support">View All →</Link></div>{recentTickets.length?<div className="jbd-reference-table-scroll"><table className="jbd-table"><thead><tr><th>Issue / Ticket</th><th>Customer</th><th>Status</th></tr></thead><tbody>{recentTickets.map((ticket:any,i:number)=><tr key={ticket.id||i}><td>{String(ticket.subject||ticket.title||"Support ticket")}</td><td>{String(ticket.customer_name||ticket.customerName||"—")}</td><td>{String(ticket.status||"—")}</td></tr>)}</tbody></table></div>:<div className="jbd-empty">No recent support ticket records available.</div>}</section>}
+      {showSupport&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>🎫 Active Support Tickets</h2><Link className="jbd-pill" to="/support">View All →</Link></div>{activeSupportTickets.length?<div className="jbd-reference-table-scroll"><table className="jbd-table"><thead><tr><th>Issue / Ticket</th><th>Customer</th><th>Status</th></tr></thead><tbody>{activeSupportTickets.map((ticket:any,i:number)=><tr key={ticket.id||i}><td>{String(ticket.subject||ticket.title||"Support ticket")}</td><td>{String(ticket.customer_name||ticket.customerName||"—")}</td><td>{String(ticket.status||"—")}</td></tr>)}</tbody></table></div>:<div className="jbd-empty">No active support ticket records available.</div>}</section>}
     </div>
     <div className="jbd-lower">
       {showNetwork&&<section className="jbd-panel"><div className="jbd-panel-head"><h2>⚠ {tr("Recent Link Down / Alerts")}</h2><Link className="jbd-pill" to="/network">{tr("View all")}</Link></div>
