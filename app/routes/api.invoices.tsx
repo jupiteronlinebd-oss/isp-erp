@@ -109,15 +109,26 @@ export async function action({ context, request }: ActionFunctionArgs) {
     return Response.json({ success: false, message: "Invoice and audit could not be saved; no invoice was issued" }, { status: 503 });
   }
   const invoiceId = Number(result.meta?.last_row_id || 0);
-  const tokenBytes = crypto.getRandomValues(new Uint8Array(32));
-  const accessToken = Array.from(tokenBytes, b => b.toString(16).padStart(2, "0")).join("");
-  const tokenDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(accessToken));
-  const tokenHash = Array.from(new Uint8Array(tokenDigest), b => b.toString(16).padStart(2, "0")).join("");
-  await env.DB.prepare("UPDATE invoices SET access_token_hash=?, access_expires_at=datetime('now','+90 days') WHERE id=?")
-    .bind(tokenHash, invoiceId).run();
-
-  const invoiceUrl = new URL("/invoice/view/" + accessToken, request.url).toString();
-  const smsMessage = `JupiterBD: Invoice ${invoiceNumber} for BDT ${amount.toFixed(2)} is generated. Due: ${dueDate || "Please check invoice"}. View/download: ${invoiceUrl}`;
+  // The invoice and audit are already committed. A failure issuing the private
+  // view token must not report creation as failed or encourage a duplicate retry.
+  // Never send an email/SMS with a missing or unpersisted access token.
+  let invoiceUrl: string | null = null;
+  try {
+    if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) throw new Error("Invoice ID unavailable");
+    const tokenBytes = crypto.getRandomValues(new Uint8Array(32));
+    const accessToken = Array.from(tokenBytes, b => b.toString(16).padStart(2, "0")).join("");
+    const tokenDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(accessToken));
+    const tokenHash = Array.from(new Uint8Array(tokenDigest), b => b.toString(16).padStart(2, "0")).join("");
+    const updated = await env.DB.prepare("UPDATE invoices SET access_token_hash=?, access_expires_at=datetime('now','+90 days') WHERE id=?")
+      .bind(tokenHash, invoiceId).run();
+    if (Number(updated.meta?.changes || 0) !== 1) throw new Error("Invoice link was not saved");
+    invoiceUrl = new URL("/invoice/view/" + accessToken, request.url).toString();
+  } catch {
+    console.error("Manual invoice link unavailable after commit", { invoiceId });
+  }
+  const smsMessage = invoiceUrl
+    ? `JupiterBD: Invoice ${invoiceNumber} for BDT ${amount.toFixed(2)} is generated. Due: ${dueDate || "Please check invoice"}. View/download: ${invoiceUrl}`
+    : "";
   // Invoice creation has already committed. Notification/provider failures must
   // not turn the successful creation into a 500 (and prompt duplicate retries).
   const recordNotification = async (channel: string, recipient: string, status: string, detail: string | null) => {
@@ -129,7 +140,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
   };
   let smsResult: {success:boolean;error?:string} = {success:false,error:"Customer phone missing"};
-  if (customer.phone) {
+  if (!invoiceUrl) smsResult = {success:false,error:"Invoice link unavailable; SMS not sent"};
+  if (customer.phone && invoiceUrl) {
     try { smsResult = await sendSms(env.DB, customer.phone, smsMessage); }
     catch { smsResult = {success:false,error:"SMS delivery unavailable"}; }
   }
@@ -137,7 +149,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
     smsResult.success ? "sent" : (smsResult.error === "SMS gateway not configured" ? "not_configured" : "failed"),
     smsResult.error || null);
   let emailResult: {success:boolean;error?:string} = {success:false,error:"Customer email missing"};
-  if (customer.email) {
+  if (!invoiceUrl) emailResult = {success:false,error:"Invoice link unavailable; email not sent"};
+  if (customer.email && invoiceUrl) {
     try {
       emailResult = await sendInvoiceEmail(env as Env & { RESEND_API_KEY?: string; INVOICE_FROM_EMAIL?: string; INVOICE_FROM_NAME?: string }, {
         to: customer.email, customerName: customer.name, invoiceNumber, amount,
@@ -150,7 +163,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     emailResult.error || null);
 
   return Response.json(
-    { success: true, message: "Invoice created", invoice_number: invoiceNumber, invoice_url: invoiceUrl, sms_sent: smsResult.success, email_sent: emailResult.success, email_status: emailResult.success ? "sent" : (emailResult.error?.startsWith("Email provider not configured") ? "not_configured" : "failed"), meta: result.meta },
+    { success: true, message: "Invoice created", invoice_number: invoiceNumber, invoice_url: invoiceUrl, invoice_link_ready: !!invoiceUrl, sms_sent: smsResult.success, email_sent: emailResult.success, email_status: emailResult.success ? "sent" : (emailResult.error?.startsWith("Email provider not configured") ? "not_configured" : "failed"), meta: result.meta },
     { status: 201, headers: { "Cache-Control": "no-store" } }
   );
 }
