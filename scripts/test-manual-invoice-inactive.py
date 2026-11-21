@@ -124,8 +124,8 @@ class InvoiceLifecycleTests(unittest.TestCase):
         # The response must still be 201 even if token persistence fails.
         self.assertIn("let invoiceUrl: string | null = null", SOURCE)
         self.assertRegex(SOURCE, re.compile(
-            r"try\\s*\\{[\\s\\S]*?UPDATE invoices SET access_token_hash="
-            r"[\\s\\S]*?\\} catch \\{[\\s\\S]*?Manual invoice link unavailable after commit",
+            r"try\s*\{[\s\S]*?UPDATE invoices SET access_token_hash="
+            r"[\s\S]*?\} catch \{[\s\S]*?Manual invoice link unavailable after commit",
             re.S))
         self.assertIn("if (customer.phone && invoiceUrl)", SOURCE)
         self.assertIn("if (customer.email && invoiceUrl)", SOURCE)
