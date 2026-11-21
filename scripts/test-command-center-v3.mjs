@@ -16,6 +16,9 @@ assert.ok(dashboard.includes("Some existing production databases may not yet hav
 assert.ok(dashboard.includes('<th scope="col">Method</th><th scope="col">Collected by</th>'), "Collections table exposes method and collector with scoped column headers");
 assert.ok(dashboard.includes('String(p.payment_method||"—")'), "UI does not invent missing payment methods");
 assert.ok(dashboard.includes('String(p.collector_name||"—")'), "UI does not invent missing receiving staff");
+assert.match(dashboard, /<th scope="col">Priority<\/th>/, "Active support tickets need an accessible priority column");
+assert.ok(dashboard.includes('String(ticket.priority||"—")'), "Ticket urgency is actual recorded data, not an invented priority");
+assert.ok(dashboard.includes('aria-label="Active support tickets with priority"'), "Support ticket table must have an accessible name");
 assert.ok(dashboard.includes('className="jbd-executive-grid"'), "Executive summary remains present");
 assert.ok(dashboard.includes('className="jbd-legacy-details"'), "Existing KPI cards remain available");
 assert.ok(dashboard.includes("const allowedCards=new Set(cardPermissions as string[]);"), "Dashboard card permissions remain enforced");
