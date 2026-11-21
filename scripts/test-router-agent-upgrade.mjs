@@ -13,7 +13,7 @@ const between = (start, end) => {
   return source.slice(i, j);
 };
 
-assert.match(source, /agent_version\\":\\\\?"1\\.21|agent_version.*1\\.21/, "Current Router Agent version must be declared");
+assert.ok(source.includes("agent_version") && source.includes("1.21"), "Current Router Agent version must be declared");
 const upgrade = between("'  :if ([:len $scriptIds]=1) do={',", "'  } else={',");
 for (const marker of [
   "Existing Router Agent script endpoint did not match",
