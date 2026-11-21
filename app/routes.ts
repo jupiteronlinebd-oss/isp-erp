@@ -25,6 +25,8 @@ export default [
   route("api/backup-preflight", "routes/api.backup-preflight.tsx"),
   route("inventory/items", "routes/inventory-items.tsx"),
   route("customers/new", "routes/customers.new.tsx"),
+  route("customers/bulk-import", "routes/customers.bulk-import.tsx"),
+  route("api/customers-bulk-preview", "routes/api.customers-bulk-preview.tsx"),
   route("settings/customer-service-terms", "routes/settings.customer-service-terms.tsx"),
   route("customers/left", "routes/customers-left.tsx"),
   route("customers/requests", "routes/customer-requests.tsx"),

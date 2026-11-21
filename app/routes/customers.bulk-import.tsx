@@ -1,0 +1,69 @@
+import { useState } from "react";
+import { Link } from "react-router";
+
+type PreviewRow = { row:number; client_code:string; username:string; name:string; billing_day:string|null; issues:string[] };
+type Preview = { mode:string; total:number; ready:number; review:number; rows:PreviewRow[]; notice:string };
+const aliases: Record<string,string> = {
+ "C.Code":"client_code","Customer Code":"client_code","ID/IP":"username",
+ "Name":"name","Client Name":"name","Mobile":"phone","Phone":"phone",
+ "Ex.Date":"billing_day","Billing Date":"billing_day"
+};
+function parseCsv(text:string):Record<string,string>[] {
+ const records:string[][]=[];let record:string[]=[],field="",quoted=false;
+ for(let i=0;i<text.length;i++){const ch=text[i];
+  if(ch==='"'){if(quoted&&text[i+1]==='"'){field+='"';i++;}else quoted=!quoted;}
+  else if(ch===","&&!quoted){record.push(field);field="";}
+  else if((ch==="\n"||ch==="\r")&&!quoted){if(ch==="\r"&&text[i+1]==="\n")i++;record.push(field);field="";if(record.some(Boolean))records.push(record);record=[];}
+  else field+=ch;
+ }
+ if(quoted)throw Error("CSV has an unclosed quoted value");
+ record.push(field);if(record.some(Boolean))records.push(record);
+ if(records.length<2)throw Error("CSV must contain a header and at least one customer");
+ const headers=records[0].map(x=>x.replace(/^\uFEFF/,"").trim());
+ return records.slice(1).map(values=>Object.fromEntries(headers.map((header,i)=>[aliases[header]||header,values[i]?.trim()||""])));
+}
+export default function CustomerBulkImport() {
+ const [rows,setRows]=useState<Record<string,string>[]>([]);
+ const [preview,setPreview]=useState<Preview|null>(null);
+ const [error,setError]=useState("");
+ const [loading,setLoading]=useState(false);
+ async function upload(file?:File){
+  setError("");setPreview(null);setRows([]);
+  if(!file)return;
+  if(!/\.csv$/i.test(file.name)){setError("Please export Excel as UTF-8 CSV first. XLSX upload is not enabled yet.");return;}
+  if(file.size>2_000_000){setError("File must be smaller than 2 MB.");return;}
+  try {const data=parseCsv(await file.text());if(data.length>500)throw Error("Maximum 500 rows per preview");setRows(data);}
+  catch(e){setError(e instanceof Error?e.message:"Invalid CSV");}
+ }
+ async function runPreview(){
+  setLoading(true);setError("");setPreview(null);
+  try {
+   const res=await fetch("/api/customers-bulk-preview",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"same-origin",body:JSON.stringify({rows})});
+   const data=await res.json() as Preview & {error?:string};
+   if(!res.ok)throw Error(data.error||"Preview failed");
+   setPreview(data);
+  }catch(e){setError(e instanceof Error?e.message:"Preview failed");}
+  finally{setLoading(false);}
+ }
+ return <main style={{maxWidth:1100,margin:"auto",padding:24,color:"#1e293b"}}>
+  <Link to="/customers">← Client List</Link>
+  <h1>Client Bulk Import — Preview</h1>
+  <p>Upload a UTF-8 CSV exported from Excel. This stage checks customer codes, PPPoE IDs and billing days. It does not create clients, invoices or payments.</p>
+  <section style={{background:"#fff",padding:20,border:"1px solid #dbe3ec",borderRadius:12}}>
+   <label htmlFor="customer-csv" style={{fontWeight:700,display:"block",marginBottom:12}}>Choose CSV file (up to 500 rows)</label>
+   <input id="customer-csv" type="file" accept=".csv,text/csv" onChange={e=>void upload(e.target.files?.[0])}/>
+   <p>{rows.length} rows loaded locally.</p>
+   <button type="button" disabled={!rows.length||loading} onClick={()=>void runPreview()} style={{padding:"11px 20px",border:0,borderRadius:8,background:"#21465e",color:"white",fontWeight:700,cursor:"pointer"}}>{loading?"Checking…":"Check duplicates and preview"}</button>
+   {error&&<p role="alert" style={{color:"#b91c1c"}}>{error}</p>}
+  </section>
+  {preview&&<section style={{marginTop:20,background:"#fff",padding:20,border:"1px solid #dbe3ec",borderRadius:12}}>
+   <h2>Validation result</h2>
+   <p>Total: <b>{preview.total}</b> · Ready for further review: <b>{preview.ready}</b> · Needs attention: <b>{preview.review}</b></p>
+   <p style={{fontWeight:700}}>Preview only — no import has been performed.</p>
+   <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",minWidth:680}}>
+    <thead><tr>{["Row","Customer Code","PPPoE Username","Name","Billing Day","Issues"].map(x=><th key={x} style={{padding:10,textAlign:"left",borderBottom:"2px solid #ddd"}}>{x}</th>)}</tr></thead>
+    <tbody>{preview.rows.map(r=><tr key={r.row}><td style={{padding:8}}>{r.row}</td><td>{r.client_code}</td><td>{r.username}</td><td>{r.name}</td><td>{r.billing_day||"—"}</td><td style={{color:r.issues.length?"#b91c1c":"#15803d"}}>{r.issues.join("; ")||"No basic issues"}</td></tr>)}</tbody>
+   </table></div>
+  </section>}
+ </main>;
+}
