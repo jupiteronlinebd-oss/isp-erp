@@ -12,11 +12,11 @@ export async function action({request,context}:ActionFunctionArgs) {
  const env=context.cloudflare.env as Env & { WEBSITE_TURNSTILE_SECRET?:string };
  if(!env.WEBSITE_TURNSTILE_SECRET) return reply({success:false,error:"Request service is not configured"},503);
  let b:Record<string,unknown>;
- try {const v=await request.json();if(!v||typeof v!=="object"||Array.isArray(v))throw Error();b=v as Record<string,unknown>;}catch{return reply({success:false,error:"Invalid JSON"},400)}
+ try {const raw=await request.text();if(raw.length>10000)return reply({success:false,error:"Too large"},413);const v=JSON.parse(raw);if(!v||typeof v!=="object"||Array.isArray(v))throw Error();b=v as Record<string,unknown>;}catch{return reply({success:false,error:"Invalid JSON"},400)}
  if(clean(b.website,100)) return reply({success:true,message:"Request received"},202);
  const name=clean(b.name,150),phone=clean(b.phone,30),address=clean(b.address,500);
  const email=clean(b.email,150),pkg=clean(b.package,120),notes=clean(b.notes,1000);
- if(name.length<2||!/^\\+?[0-9][0-9\\s-]{5,24}$/.test(phone)||address.length<5||email&&!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email))return reply({success:false,error:"Please enter valid name, phone and address"},400);
+ if(name.length<2||!/^\+?[0-9][0-9\s-]{5,24}$/.test(phone)||address.length<5||email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return reply({success:false,error:"Please enter valid name, phone and address"},400);
  const ip=clean(request.headers.get("CF-Connecting-IP"),64);
  const token=clean(b.turnstileToken,2048);
  if(!token)return reply({success:false,error:"Verification required"},400);
