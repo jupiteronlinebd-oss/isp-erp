@@ -170,8 +170,10 @@ def verify_single_onoff_control():
     component = (ROOT / "app" / "components" / "customer-connection-control.tsx").read_text(encoding="utf-8")
     assert 'role="switch"' in component
     assert component.count('role="switch"') == 1, "Exactly one Internet switch required"
-    assert '{displayed==="on"?"ON":"OFF"}' in component, "ON/OFF text must be inside button"
-    assert "· Unknown" not in component, "Do not show adjacent Unknown label"
+    assert '`${t("PPPoE")}: ${displayed==="on"?"ON":"OFF"}`' in component, "Requested PPPoE ON/OFF state must be visible inside button"
+    assert 't("Actual connection")' in component and 'observed==="off"?"Offline":"Unknown"' in component, "Show live connectivity separately, including Unknown"
+    assert 'background:"#334155"' in component, "Desired PPPoE state must not use live connectivity colors"
+    assert 't(actualStatus)' in component and '#166534' in component and '#b4232c' in component and '#64748b' in component, "Live Online/Offline/Unknown use green/red/neutral"
     assert "Pending Sync" in component and "Sync failed" in component and "Synced" in component
     assert 'observedStatus' in component, "Preserve original switch and live status"
     assert 'const switchable=Boolean(allowed&&!busy&&loaded&&mapped&&unique);' in component, "Block actions without verified router mapping and unique PPPoE login"

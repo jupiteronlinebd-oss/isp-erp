@@ -102,18 +102,21 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    :agent.command_status==="completed"?t("Router command completed, but this ON/OFF request is still pending")
    :!agent.command_status?t("No Router command found. Use Retry Sync."):""
    :"";
+ const actualStatus=observed==="on"?"Online":observed==="off"?"Offline":"Unknown";
+ const actualColor=actualStatus==="Online"?"#166534":actualStatus==="Offline"?"#b4232c":"#64748b";
  return <div aria-label="Internet connection ON/OFF" style={{display:"inline-flex",flexDirection:"column",gap:4,maxWidth:235}}>
-  <button type="button" role="switch" aria-label={`Internet ${displayed==="on"?"ON":"OFF"}; click to request ${displayed==="on"?"OFF":"ON"}`}
+  <button type="button" role="switch" aria-label={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":"OFF"}; ${t("Actual connection")}: ${t(actualStatus)}; ${t("click to request")} ${displayed==="on"?"OFF":"ON"}`}
    aria-checked={displayed==="on"} disabled={!switchable}
-   title={`Request Internet ${displayed==="on"?"OFF":"ON"}`}
+   title={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":"OFF"} · ${t("Actual connection")}: ${t(actualStatus)}`}
    onClick={()=>void requestState(displayed==="on"?"off":"on")}
    style={{minWidth:68,height:30,border:0,borderRadius:18,padding:"4px 12px",
-    background:displayed==="on"?"#16a34a":displayed==="off"?"#dc2626":"#64748b",
+    background:"#334155",
     color:"#fff",fontSize:13,fontWeight:800,cursor:switchable?"pointer":"default"}}>
-   {!loaded?"…":displayed==="on"?"ON":"OFF"}
+   {!loaded?"…":`${t("PPPoE")}: ${displayed==="on"?"ON":"OFF"}`}
   </button>
+  <small role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} style={{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{t("Actual connection")}: {t(actualStatus)}</small>
   {busy&&<small aria-live="polite" style={{fontSize:11,color:"#92400e"}}>Saving…</small>}
-  {!busy&&(compact?compactSyncMessage:stateDescription)&&<small aria-live="polite" style={{fontSize:compact?10:11,color:control?.sync_state==="failed"?"#b42318":control?.sync_state==="synced"?"#166534":"#92400e"}}>{compact?compactSyncMessage:stateDescription}</small>}
+  {!busy&&(compact?compactSyncMessage:stateDescription)&&<small aria-live="polite" style={{fontSize:compact?10:11,color:control?.sync_state==="failed"?"#b42318":control?.sync_state==="synced"?"#166534":"#64748b"}}>{compact?compactSyncMessage:stateDescription}</small>}
   {loaded&&!mapped&&<small role="status" style={{fontSize:compact?10:11,color:"#b42318"}}>{t("Router mapping missing or conflicting. Assign this client to its MikroTik router before ON/OFF.")}</small>}
   {loaded&&mapped&&!unique&&<small role="status" style={{fontSize:compact?10:11,color:"#b42318"}}>{t("PPPoE username missing or duplicated. ON/OFF is blocked.")}</small>}
   {!allowed&&<small role="status" style={{fontSize:compact?10:11,color:"#b42318"}}>{t("You do not have permission to change Internet ON/OFF.")}</small>}
