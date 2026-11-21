@@ -10,7 +10,7 @@ type Port={
 type Switch={id:number;name:string;vendor:string|null;model:string|null;management_host:string|null;branch_name:string|null;pop_name:string|null};
 const bps=(value:number|null)=>value==null?"No data":value>=1e9?(value/1e9).toFixed(2)+" Gbps":value>=1e6?(value/1e6).toFixed(2)+" Mbps":value>=1e3?(value/1e3).toFixed(1)+" Kbps":value+" bps";
 const speed=(n:number|null)=>n==null?"—":n>=10e9?(n/1e9).toFixed(0)+"G":n>=1e9?(n/1e9).toFixed(0)+"G":n>=1e6?(n/1e6).toFixed(0)+"M":bps(n);
-const fresh=(t:string)=>Number.isFinite(Date.parse(t))&&Date.now()-Date.parse(t)<5*60*1000;
+const fresh=(t:string)=>{const age=Date.now()-Date.parse(t);return Number.isFinite(age)&&age>=0&&age<5*60*1000;};
 const moment=(t:string)=>new Date(t).toLocaleString("en-GB",{timeZone:"Asia/Dhaka",hour12:false});
 export async function loader({context,params,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv & {SWITCH_COLLECTOR_TOKEN?:string};
