@@ -1,5 +1,5 @@
 import { useUiLanguage } from "../lib/use-ui-language";
-import { Form, Link, redirect, useLoaderData, useActionData } from "react-router";
+import { Form, Link, redirect, useLoaderData, useActionData, useFetcher } from "react-router";
 import { useEffect, useRef, useState } from "react";
 import CustomerKycOcr from "../components/CustomerKycOcr";
 import CustomerOnboardingExtras from "../components/CustomerOnboardingExtras";
@@ -7,10 +7,10 @@ import CustomerMacScanner from "../components/CustomerMacScanner";
 import { encryptNid } from "../lib/nid-encryption.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer } from "../lib/db";
-import { getStaffSession, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { getCustomerOtpSecret, normalizeBangladeshMobile, releaseReservedCustomerOtp, reserveVerifiedCustomerOtp } from "../lib/customer-onboarding-otp.server";
 
-export async function loader({ context }: LoaderFunctionArgs) {
+export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const [pkg, zoneRows, subZoneRows, boxRows, configRows] = await Promise.all([
     env.DB.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY price ASC").all(),
@@ -19,11 +19,65 @@ export async function loader({ context }: LoaderFunctionArgs) {
     env.DB.prepare("SELECT id,name,parent_id FROM config_options WHERE category='box' AND status='active' ORDER BY name").all(),
     env.DB.prepare("SELECT category,name,code FROM config_options WHERE category IN ('billing-status','client-type','connection-type') AND status='active' ORDER BY name").all()
   ]);
-  return { packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results };
+  const session = await getStaffSession(env as AuthEnv, request);
+  const canManageLocations = !!session && (session.role === "admin" || session.role === "super_admin");
+  return { packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
   const form = await request.formData();
+  const intent = String(form.get("intent") || "create");
+  const locationEnv = context.cloudflare.env as Env;
+  if (intent === "quick-add-location") {
+    if (!isSameOrigin(request)) return Response.json({error:"Invalid request origin."},{status:403});
+    const session = await getStaffSession(locationEnv as AuthEnv, request);
+    if (!session || (session.role !== "admin" && session.role !== "super_admin")) {
+      return Response.json({error:"Only Admin or Super Admin can create locations."},{status:403});
+    }
+    const category = String(form.get("category") || "");
+    const name = String(form.get("location_name") || "").trim().slice(0,120);
+    const rawParent = String(form.get("parent_id") || "");
+    const parentId = rawParent ? Number(rawParent) : null;
+    if (!["zone","sub-zone","box"].includes(category) || !name) {
+      return Response.json({error:"Choose a valid location type and enter its name."},{status:400});
+    }
+    if (category === "zone" && parentId !== null) return Response.json({error:"Zone cannot have a parent."},{status:400});
+    if (category !== "zone") {
+      const parentCategory = category === "sub-zone" ? "zone" : "sub-zone";
+      if (!parentId || !Number.isSafeInteger(parentId) || parentId < 1) return Response.json({error:"Select the parent location first."},{status:400});
+      const parent = await locationEnv.DB.prepare("SELECT id FROM config_options WHERE id=? AND category=? AND status='active'").bind(parentId,parentCategory).first();
+      if (!parent) return Response.json({error:"Selected parent is invalid or inactive."},{status:400});
+    }
+    const duplicate = await locationEnv.DB.prepare(
+      "SELECT id FROM config_options WHERE category=? AND lower(trim(name))=lower(trim(?)) AND COALESCE(parent_id,0)=COALESCE(?,0) LIMIT 1"
+    ).bind(category,name,parentId).first();
+    if (duplicate) return Response.json({error:"This location already exists under the selected parent."},{status:409});
+    let createdZoneId = 0;
+    try {
+      if (category === "zone") {
+        const duplicateZone = await locationEnv.DB.prepare("SELECT id FROM zones WHERE lower(trim(name))=lower(trim(?)) LIMIT 1").bind(name).first();
+        if (duplicateZone) return Response.json({error:"This Zone already exists."},{status:409});
+        const zone = await locationEnv.DB.prepare("INSERT INTO zones(name,status) VALUES(?,'active')").bind(name).run();
+        createdZoneId = Number(zone.meta?.last_row_id || 0);
+        if (!Number.isSafeInteger(createdZoneId) || createdZoneId < 1) throw new Error("Zone ID was not returned.");
+        await locationEnv.DB.batch([
+          locationEnv.DB.prepare("INSERT INTO config_options(category,name,status,parent_id,operational_id) VALUES('zone',?,'active',NULL,?)").bind(name,createdZoneId),
+          locationEnv.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,after_json) VALUES(?,'location_created','configuration','zone',?)").bind(session.staffId,JSON.stringify({name}))
+        ]);
+      } else {
+        await locationEnv.DB.batch([
+          locationEnv.DB.prepare("INSERT INTO config_options(category,name,status,parent_id) VALUES(?,?,'active',?)").bind(category,name,parentId),
+          locationEnv.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,after_json) VALUES(?,'location_created','configuration',?,?)").bind(session.staffId,category,JSON.stringify({name,parentId}))
+        ]);
+      }
+      return redirect(new URL("/customers/new",request.url).toString());
+    } catch {
+      if (createdZoneId) {
+        try { await locationEnv.DB.prepare("DELETE FROM zones WHERE id=? AND NOT EXISTS (SELECT 1 FROM config_options WHERE operational_id=?)").bind(createdZoneId,createdZoneId).run(); } catch {}
+      }
+      return Response.json({error:"Could not add location. Check whether the name already exists."},{status:409});
+    }
+  }
   const input = Object.fromEntries(form.entries()) as Record<string, unknown>;
   const env = context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string; CUSTOMER_OTP_SECRET?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
   const bucket = env.CUSTOMER_DOCUMENTS;
@@ -366,9 +420,13 @@ function CustomerAgeField() {
 }
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
-  const { packages,zones,subZones,boxes,configOptions } = useLoaderData<typeof loader>();
+  const { packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
   const choices=(category:string,fallback:string[])=>{const names=(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name));return names.length?names:fallback;};
   const result = useActionData<typeof action>();
+  const locationFetcher = useFetcher();
+  const [quickZoneName,setQuickZoneName] = useState("");
+  const [quickSubZoneName,setQuickSubZoneName] = useState("");
+  const [quickBoxName,setQuickBoxName] = useState("");
   const [zoneId,setZoneId] = useState("");
   const [subZoneId,setSubZoneId] = useState("");
   const [sameAddress,setSameAddress] = useState(false);
@@ -397,6 +455,7 @@ export default function NewCustomerPage() {
       <span style={{fontSize:11,color:"#64748b"}}>* Required fields</span>
     </div>
     <Form method="post" encType="multipart/form-data" onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
+      {locationFetcher.data?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:9,borderRadius:8,fontSize:12}}>{locationFetcher.data.error}</div>}
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <Section title="Personal Information" subtitle="Fill in customer identity details">
         <Field label="Full Name" name="name" required/>
@@ -435,9 +494,18 @@ export default function NewCustomerPage() {
         <Field label="Address (legacy)" name="address" multiline/>
       </Section>
       <Section title="Network & Product" subtitle="Assign the customer to the physical network">
-        <Field label={t("Zone")} name="zone"><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={inputStyle}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-        <Field label={t("Sub Zone")} name="sub_zone"><select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} disabled={!zoneId} style={inputStyle}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-        <Field label={t("Box")} name="box_id"><select name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+        <div style={{display:"grid",gap:6,minWidth:0}}>
+          <Field label={t("Zone")} name="zone"><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={inputStyle}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+          {canManageLocations && <details><summary style={{fontSize:11,color:"#21465e",fontWeight:700,cursor:"pointer"}}>＋ Add Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickZoneName} onChange={e=>setQuickZoneName(e.target.value)} maxLength={120} placeholder="New Zone name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={locationFetcher.state!=="idle"} onClick={()=>{if(quickZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"zone",location_name:quickZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px"}}>Add</button></div></details>}
+        </div>
+        <div style={{display:"grid",gap:6,minWidth:0}}>
+          <Field label={t("Sub Zone")} name="sub_zone"><select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} disabled={!zoneId} style={inputStyle}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+          {canManageLocations && <details><summary style={{fontSize:11,color:zoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:zoneId?"pointer":"not-allowed"}}>＋ Add Sub Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickSubZoneName} onChange={e=>setQuickSubZoneName(e.target.value)} disabled={!zoneId} maxLength={120} placeholder="New Sub Zone" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={!zoneId||locationFetcher.state!=="idle"} onClick={()=>{if(quickSubZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"sub-zone",parent_id:zoneId,location_name:quickSubZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:zoneId?1:.5}}>Add</button></div></details>}
+        </div>
+        <div style={{display:"grid",gap:6,minWidth:0}}>
+          <Field label={t("Box")} name="box_id"><select name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+          {canManageLocations && <details><summary style={{fontSize:11,color:subZoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:subZoneId?"pointer":"not-allowed"}}>＋ Add Box</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickBoxName} onChange={e=>setQuickBoxName(e.target.value)} disabled={!subZoneId} maxLength={120} placeholder="New Box name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={!subZoneId||locationFetcher.state!=="idle"} onClick={()=>{if(quickBoxName.trim())locationFetcher.submit({intent:"quick-add-location",category:"box",parent_id:subZoneId,location_name:quickBoxName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:subZoneId?1:.5}}>Add</button></div></details>}
+        </div>
         <Field label={t("Connection Type")} name="connection_type"><select name="connection_type" style={inputStyle}><option value="">Select</option>{choices("connection-type",["Fiber","Wireless","Ethernet","Other"]).map((name:string)=><option key={name} value={name}>{name}</option>)}</select></Field>
         <Field label="Cable Requirement (Meter)" name="cable_requirement_m" type="number"/>
         <Field label="MikroTik / RADIUS Profile" name="mikrotik_profile" placeholder="Router profile name"/>
