@@ -71,7 +71,7 @@ jobs:
       - name: Monitoring freshness
         run: node scripts/test-customer-monitoring-freshness.mjs
       - name: Packet loss custom target IPv6 and WAN metadata
-        run: node scripts/test-packet-loss-custom-targets.mjs
+        run: node --experimental-strip-types scripts/test-packet-loss-custom-targets.mjs
 
   dashboard-and-billing-regressions:
     runs-on: ubuntu-latest

@@ -1,14 +1,9 @@
 // Regression coverage for saved ping target address normalization and metadata reporting.
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {runInNewContext} from "node:vm";
-import ts from "typescript";
+import {normalizePingTargetAddress} from "../app/lib/network-ping-target-address.ts";
 
-const helperSource=readFileSync(new URL("../app/lib/network-ping-target-address.ts",import.meta.url),"utf8");
-const helperJs=ts.transpileModule(helperSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
-const helperExports={};
-runInNewContext(helperJs,{exports:helperExports,module:{exports:helperExports},URL},{timeout:1000});
-const normalize=helperExports.normalizePingTargetAddress;
+const normalize=normalizePingTargetAddress;
 assert.equal(normalize(" EXAMPLE.COM "),"example.com");
 assert.equal(normalize("198.51.100.42"),"198.51.100.42");
 assert.equal(normalize("2001:0DB8:0000:0000:0000:0000:0000:0001"),"2001:db8::1");
