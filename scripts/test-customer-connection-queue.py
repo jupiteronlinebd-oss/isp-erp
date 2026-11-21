@@ -179,7 +179,8 @@ def verify_single_onoff_control():
     assert 'const switchable=Boolean(allowed&&!busy&&loaded&&mapped&&unique);' in component, "Block actions without verified router mapping and unique PPPoE login"
     assert 'onClick={()=>void requestState(displayed==="on"?"off":"on")}' in component, "Unknown switch should request Internet ON"
     assert "if(!allowed)return;" in component and "if(lazy||!allowed)return;" not in component, "Hydrate saved ON/OFF even for lazy rows"
-    assert "desired??(loaded?observed:null)" in component, "Do not flash OFF before reading queued state"
+    assert "const displayed:State|null=optimistic??desired;" in component, "Do not infer configured PPPoE state from observed connectivity"
+    assert 'aria-checked={displayed===null?"mixed":displayed==="on"}' in component, "Unknown configured state must be accessible and indeterminate"
     pages = {
         "customers._index.tsx": "observedStatus={customer.connection_status}",
         "billing-list.tsx": "observedStatus={r.connection_status}",
