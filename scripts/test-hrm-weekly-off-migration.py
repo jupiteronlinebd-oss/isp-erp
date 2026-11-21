@@ -26,4 +26,23 @@ try:
  raise AssertionError("Invalid weekday allowed")
 except sqlite3.IntegrityError: pass
 assert db.execute("SELECT COUNT(*) FROM role_permissions WHERE allowed=1").fetchone()[0]==6
+review_sql = Path("migrations/2026-11-21-hrm-attendance-day-review.sql").read_text()
+db.executescript(review_sql)
+db.executescript(review_sql)
+db.execute("INSERT INTO hrm_attendance_day_reviews(staff_id,work_date,decision,reason,reviewed_by) VALUES(1,'2026-11-13','present','Confirmed with field supervisor',2)")
+assert db.execute("SELECT COUNT(*) FROM hrm_attendance_day_reviews").fetchone()[0]==1
+try:
+ db.execute("INSERT INTO hrm_attendance_day_reviews(staff_id,work_date,decision,reason,reviewed_by) VALUES(1,'2026-11-13','absent','No punch',2)")
+ raise AssertionError("A second conflicting decision for the same staff/day was allowed")
+except sqlite3.IntegrityError: pass
+try:
+ db.execute("INSERT INTO hrm_attendance_day_reviews(staff_id,work_date,decision,reason,reviewed_by) VALUES(1,'2026-11-14','unknown','Short',2)")
+ raise AssertionError("Invalid review decision was allowed")
+except sqlite3.IntegrityError: pass
+db.executescript("CREATE TABLE payroll_test(staff_id INTEGER,month TEXT,status TEXT,PRIMARY KEY(staff_id,month)); CREATE TABLE audit_test(action TEXT);")
+for _ in range(2):
+ db.execute("INSERT OR IGNORE INTO payroll_test(staff_id,month,status) VALUES(1,'2026-11','pending')")
+ db.execute("INSERT INTO audit_test(action) SELECT 'hrm.payroll.draft.generated' WHERE changes()=1")
+assert db.execute("SELECT COUNT(*) FROM payroll_test").fetchone()[0]==1
+assert db.execute("SELECT COUNT(*) FROM audit_test").fetchone()[0]==1, "Only newly inserted payroll drafts receive generation audit entries"
 print("HRM additive migration tests: PASS")
