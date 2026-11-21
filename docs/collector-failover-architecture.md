@@ -13,6 +13,24 @@ Provide continuous replication to multiple destinations with automated failover.
 - Introduce versioned modules and additive schema changes only after tests and review.
 - Do not expose SNMP, router management, or Oracle collector ports to the public Internet.
 
+## Verified source inventory
+
+Snapshot checked against current `main` commit `667297c703a987c2764f17bb59c3e38c589396ab` on 2026-11-22. This is a source-tree inventory only; no Cloudflare D1, R2, Oracle host, or router was queried.
+
+| Tracked source | What it establishes | Boundary / missing evidence |
+|---|---|---|
+| `migrations/0027_cloudflare_network_ingest.sql` and `migrations/0039_mikrotik_live_telemetry.sql` | Existing authenticated network-ingest tables and Router telemetry, ping-sample, and link-state tables. | These are existing ERP telemetry paths; they are not the proposed append-only LAN spool or dual-destination BTRC archive. |
+| `migrations/0048_client_usage_btrc_accounting.sql`, `migrations/0054_btrc_monthly_dis_snapshots.sql`, and `migrations/0056_btrc_upstream_reports.sql` | Existing PPPoE session/usage, flow/NAT mapping, monthly DIS snapshot, and upstream-report schemas. | The source inventory does not prove production schema parity, BTRC reporting completeness, or current retention compliance. |
+| `app/routes/api.nms.ingest.tsx` and `workers/lib/nms-alerts.ts` | Current NMS ingestion writes `nms_ingest_events`, `nms_metric_samples`, discovered interfaces, ONU snapshots, and alert state in D1. | A repository-wide search of tracked SQL found no `CREATE TABLE` migration for the `nms_*` tables used by these paths. This is a tracked-source schema gap, not evidence that those tables are absent from live D1. Reconcile the migration history with a read-only production schema inventory before any deployment or migration. |
+| `app/routes/api.btrc-ha-config.tsx` | Saves audited receiver metadata as `draft_only`; responses explicitly say receivers and R2 are unverified and the configuration is not activated. | Saving this draft does not provision a host/VPN, change router logging, configure credentials, or establish replication. |
+| `wrangler.jsonc` | Current R2 bindings are customer documents, ERP backups, and mobile downloads. | There is no dedicated BTRC archive bucket binding in the current Worker config. The BTRC backup scripts use a separate host-side S3-compatible upload path. |
+| `tools/oracle-receiver/` and `.github/workflows/oracle-receiver-deploy.yml` | A manual, environment-gated code-only deployment path and a small SQLite JSON receiver exist. Compose publishes its health/ingest port on host loopback (`127.0.0.1:18080`). | This receiver is not the proposed BTRC syslog listener or a complete signed, sequenced, replay-protected replication protocol. No remote reachability, Oracle deployment, dual-destination ingest, or durable cross-destination ACK/reconciliation was verified. |
+| `tools/btrc-ha/`, `docs/BTRC_HA_LOG_CAPTURE.md`, and `.github/workflows/oracle-runner-smoke.yml` | Read-only preflight, dry-run-first host scripts, encrypted R2 archive/restore tooling, and a manual Oracle-runner health workflow are staged. The smoke workflow expects `self-hosted,Linux,ARM64,oracle-dnsb-log` and checks the local receiver health endpoint. | The BTRC guide says no host/router/Cloudflare configuration was changed. A workflow file is not evidence that the runner is online or that the receiver, WireGuard, RouterOS destinations, R2 bucket, or restore path works. The runner isolation guide separately says its setup is not installed and recommends a separate VM; reconcile this documented boundary before running untrusted repository jobs on a production receiver host. |
+
+### Inventory decision
+
+Milestone 1 is partially complete at source level: the existing endpoints, tracked telemetry/report schemas, R2 bindings, and staged Oracle/BTRC scripts are identified above. Production D1 schema parity, actual host/runner state, event volume, retention capacity, and local/Oracle/R2 connectivity remain unverified. Do not start failover or make a zero-loss claim until those evidence gaps and the runner-isolation conflict are resolved.
+
 ## Components
 1. **Primary LAN collector**: gathers OLT/ONU SNMP and permitted router metrics, writes an append-only local queue before acknowledging capture.
 2. **Secondary LAN collector**: independent host/network path, coordinates source ownership to avoid double polling and covers primary host failure.
@@ -57,3 +75,4 @@ Outbound-only private-network connections where feasible; TLS, per-source rotati
 
 ## Operational acceptance
 Document actual RPO/RTO and measured retention capacity; alert on ACK age, per-destination lag, missing sequence ranges, queue fill percentage, disk health, source silence, authentication failures, and restore test failures. Validate BTRC reporting requirements with applicable regulatory/legal counsel before asserting compliance.
+
