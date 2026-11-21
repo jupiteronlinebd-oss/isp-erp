@@ -16,7 +16,13 @@ export async function action({ request, context }: ActionFunctionArgs) {
     return Response.json({ error: "JSON required" }, { status: 415 });
   }
   let payload: unknown;
-  try { payload = await request.json(); } catch { return Response.json({ error: "Invalid JSON" }, { status: 400 }); }
+  const bodyLength = Number(request.headers.get("content-length") || 0);
+  if (bodyLength > 2_000_000) return Response.json({ error: "Preview payload exceeds 2 MB" }, { status: 413 });
+  try {
+    const body = await request.text();
+    if (body.length > 2_000_000) return Response.json({ error: "Preview payload exceeds 2 MB" }, { status: 413 });
+    payload = JSON.parse(body);
+  } catch { return Response.json({ error: "Invalid JSON" }, { status: 400 }); }
   const rows = (payload as { rows?: unknown })?.rows;
   if (!Array.isArray(rows) || rows.length < 1 || rows.length > 500) {
     return Response.json({ error: "Provide 1–500 customer rows" }, { status: 400 });
