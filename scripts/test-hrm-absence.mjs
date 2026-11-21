@@ -41,4 +41,48 @@ r=a.calculateAbsenceCalendar({...base,roster:rota,attendance:[{date:"2026-11-03"
 assert.equal(r.absentDates.length,10,"Recorded absent not double counted");
 r=a.calculateAbsenceCalendar({...base,roster:rota,attendance:[{date:"2026-11-03",status:"half_day"}]});
 assert.equal(r.absentDates.length,9,"Half day not a full absence");
+
+r=a.calculateAbsenceCalendar({...base,approvedLeaves:[
+ {start_date:"2026-11-10",end_date:"2026-11-10",leave_type:"annual",is_paid:1},
+ {start_date:"2026-11-11",end_date:"2026-11-11",leave_type:"unpaid",is_paid:0},
+]});
+assert.deepEqual(r.paidLeaveDates,["2026-11-10"],"Paid leave remains distinct");
+assert.deepEqual(r.unpaidLeaveDates,["2026-11-11"],"Unpaid leave remains distinct");
+
+r=a.calculateAbsenceCalendar({...base,roster:rota,reviews:[
+ {date:"2026-11-03",decision:"present",reason:"Verified with supervisor",reviewed_by:2,reviewed_at:"2026-11-12"},
+ {date:"2026-11-04",decision:"absent",reason:"No verified attendance",reviewed_by:2,reviewed_at:"2026-11-12"},
+]});
+assert.ok(r.presentDates.includes("2026-11-03"),"HR-reviewed Present affects classification only");
+assert.ok(!r.absentDates.includes("2026-11-03"),"Reviewed Present is not deducted as Absent");
+assert.ok(r.absentDates.includes("2026-11-04"),"HR-reviewed Absent remains in payroll absence count");
+assert.deepEqual(r.reviewedPresentDates,["2026-11-03"]);
+assert.deepEqual(r.reviewedAbsentDates,["2026-11-04"]);
+
+r=a.calculateAbsenceCalendar({...base,roster:rota,attendance:[{date:"2026-11-05",status:"leave"}]});
+assert.ok(r.unverifiedDates.includes("2026-11-05"),"Unmatched leave status requires review, not automatic absence");
+assert.ok(!r.absentDates.includes("2026-11-05"));
+r=a.calculateAbsenceCalendar({...base,roster:rota,attendance:[{date:"2026-11-05",status:"unknown"}],reviews:[
+ {date:"2026-11-05",decision:"absent",reason:"Verified no attendance",reviewed_by:2,reviewed_at:"2026-11-12"}
+]});
+assert.ok(r.absentDates.includes("2026-11-05"),"HR-reviewed unknown attendance is classified as Absent");
+assert.ok(r.reviewedAbsentDates.includes("2026-11-05"));
+
+const reviewApi=readFileSync(new URL("../app/routes/api.hrm.attendance-report.tsx",import.meta.url),"utf8");
+assert.match(reviewApi,/isSameOrigin\(request\)/,"HR review is same-origin protected");
+assert.match(reviewApi,/hrm\.weekly_off\.manage/,"HR review requires the management permission");
+assert.match(reviewApi,/payrollLock/,"Generated payroll locks attendance review");
+assert.match(reviewApi,/Number\(punches\?\.total\|\|0\)>0\|\|!!attendance\?\.check_in\|\|!!attendance\?\.check_out/,"Any stored punch evidence prevents an Absent override");
+assert.match(reviewApi,/offOnDate\(date,roster\.results\)/,"Scheduled days off cannot be marked Absent");
+assert.match(reviewApi,/env\.DB\.batch\(\[/,"Review record and audit event are written atomically");
+assert.match(reviewApi,/hrm\.attendance\.review\.created/);
+assert.doesNotMatch(reviewApi,/UPDATE employee_attendance/,"HR review must preserve original attendance evidence");
+const payrollApi=readFileSync(new URL("../app/routes/api.hrm.payroll.tsx",import.meta.url),"utf8");
+assert.match(payrollApi,/hrm\.payroll\.draft\.generated/,"New pending payroll drafts have audit events");
+assert.match(payrollApi,/WHERE changes\(\)=1/,"Duplicate draft runs do not create duplicate audit events");
+const reviewUi=readFileSync(new URL("../app/routes/hrm-attendance-report.tsx",import.meta.url),"utf8");
+assert.match(reviewUi,/saveDayReview/);
+assert.match(reviewUi,/Choose Present \/ Absent/);
+assert.match(reviewUi,/Missing \/ Unverified/);
+assert.match(reviewApi,/\["absent","unknown","missing","unverified","pending"\]\.includes\(status\)/,"Recorded missing punch days expose HR review controls");
 console.log("HRM absence calendar tests: PASS");

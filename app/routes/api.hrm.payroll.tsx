@@ -53,7 +53,10 @@ export async function action({request,context}:ActionFunctionArgs){
   const deduction=Number(rule?.absent_deduction_enabled===0?0:(salary/workingDays)*absent);
   const overtimePay=salary/(workingDays*workHours)*overtime*multiplier;
   const net=Math.max(0,salary+overtimePay-deduction);
-  const result=await env.DB.prepare("INSERT OR IGNORE INTO payroll(staff_id,month,basic_salary,overtime_pay,deductions,bonus,net_salary,status,period_start,period_end,present_days,absent_days,overtime_hours,generated_at,generated_by) VALUES(?,?,?,?,?,0,?,'pending',?,?,?,?,?,datetime('now'),?)").bind(row.id,month,salary,overtimePay,deduction,net,periodStart,periodEnd,present,absent,overtime,session.staffId).run();
+  const [result]=await env.DB.batch([
+   env.DB.prepare("INSERT OR IGNORE INTO payroll(staff_id,month,basic_salary,overtime_pay,deductions,bonus,net_salary,status,period_start,period_end,present_days,absent_days,overtime_hours,generated_at,generated_by) VALUES(?,?,?,?,?,0,?,'pending',?,?,?,?,?,datetime('now'),?)").bind(row.id,month,salary,overtimePay,deduction,net,periodStart,periodEnd,present,absent,overtime,session.staffId),
+   env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) SELECT ?,'hrm.payroll.draft.generated','hrm','payroll',?,NULL,? WHERE changes()=1").bind(session.staffId,String(row.id),JSON.stringify({month,status:"pending",basic_salary:salary,overtime_pay:overtimePay,deductions:deduction,net_salary:net,present_days:present,absent_days:absent,overtime_hours:overtime,working_days:workingDays}))
+  ]);
   if(Number(result.meta?.changes||0)>0)created++;else existing++;
  }
  return Response.json({success:true,message:"Payroll draft generated. Existing payroll rows were left unchanged. Working days use the four-off calendar, and past missed workdays count as absent after the roster starts. Employees with missing roster dates are skipped pending HR review. Existing payroll records were not modified; approval and payment are separate.",created,existing,skippedNeedsRoster,month},{headers:{"Cache-Control":"no-store"}});
