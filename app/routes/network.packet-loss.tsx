@@ -10,15 +10,15 @@ type SavedSite={id:number;name:string;address:string;target_key:string;sync_stat
 type HourSlot={hour:number;samples:number;loss_events:number;average_loss:number;peak_loss:number};
 type MetadataCoverage={records:number;source_ips:number;gateway_ips:number;destination_ips:number;wan_interfaces:number};
 export default function PacketLossReport(){
- const [showAdd,setShowAdd]=useState(false),[editingSiteId,setEditingSiteId]=useState<number|null>(null),[siteName,setSiteName]=useState(""),[siteAddress,setSiteAddress]=useState(""),[savedSites,setSavedSites]=useState<SavedSite[]>([]),[siteMessage,setSiteMessage]=useState(""),[saving,setSaving]=useState(false);
+ const [showAdd,setShowAdd]=useState(false),[editingSiteId,setEditingSiteId]=useState<number|null>(null),[siteName,setSiteName]=useState(""),[siteAddress,setSiteAddress]=useState(""),[savedSites,setSavedSites]=useState<SavedSite[]>([]),[siteMessage,setSiteMessage]=useState(""),[siteSaveError,setSiteSaveError]=useState(false),[saving,setSaving]=useState(false);
  const loadSites=async()=>{try{const response=await fetch("/api/network-ingest/ping-targets",{cache:"no-store"});const data=await response.json();if(response.ok&&data.success)setSavedSites(data.targets||[]);}catch{}};
  useEffect(()=>{loadSites();const timer=setInterval(loadSites,30000);return()=>clearInterval(timer)},[]);
 
- const beginSiteEdit=(site:SavedSite)=>{setEditingSiteId(site.id);setSiteName(site.name);setSiteAddress(site.address);setSiteMessage("");setShowAdd(true);};
+ const beginSiteEdit=(site:SavedSite)=>{setEditingSiteId(site.id);setSiteName(site.name);setSiteAddress(site.address);setSiteMessage("");setSiteSaveError(false);setShowAdd(true);};
  const beginSiteAdd=()=>{setEditingSiteId(null);setSiteName("");setSiteAddress("");setSiteMessage("");setShowAdd(true);};
  const addSite=async()=>{
   if(saving)return;
-  setSaving(true);setSiteMessage("");
+  setSaving(true);setSiteMessage("");setSiteSaveError(false);
   try{
    const isEdit=editingSiteId!==null;
    const response=await fetch("/api/network-ingest/ping-targets",{
@@ -34,7 +34,7 @@ export default function PacketLossReport(){
    setSiteName("");setSiteAddress("");setEditingSiteId(null);
    setSiteMessage(isEdit?"Site updated. Router sync is pending until acknowledged. Existing ping history is preserved.":"Site saved. Router sync is pending until acknowledged.");
    await loadSites();
-  }catch(e:any){setSiteMessage(e.message||"Save failed");}
+  }catch(e:any){setSiteSaveError(true);setSiteMessage(e.message||"Save failed");}
   finally{setSaving(false);}
  };
  // Recent built-in ping samples include 0% loss; historical coverage below does not.
@@ -135,7 +135,7 @@ useEffect(()=>{let active=true;async function load(){try{const params=new URLSea
    <button type="button" onClick={addSite} disabled={saving||!siteAddress.trim()}>{saving?"Saving…":editingSiteId!==null?"Save Changes":"Save Site"}</button>
    {editingSiteId!==null?<button type="button" onClick={beginSiteAdd} disabled={saving}><UiText value={"Cancel Edit"} /></button>:null}
   </div>
-  {siteMessage?<p role="status" style={{fontSize:12,color:"#14532d"}}>{siteMessage}</p>:null}
+  {siteMessage?<p role={siteSaveError?"alert":"status"} style={{fontSize:12,color:siteSaveError?"#b91c1c":"#14532d"}}>{siteMessage}</p>:null}
   {savedSites.length?<div style={{marginTop:14,borderTop:"1px solid #dce4ef",paddingTop:10}}>
    <strong style={{fontSize:13}}><UiText value={"Saved Ping Sites"} /></strong>
    <div style={{display:"grid",gap:7,marginTop:8}}>
