@@ -1,6 +1,7 @@
 // Regression coverage for saved ping target address normalization and metadata reporting.
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {DatabaseSync} from "node:sqlite";
 import {normalizePingTargetAddress} from "../app/lib/network-ping-target-address.ts";
 
 const normalize=normalizePingTargetAddress;
@@ -29,4 +30,49 @@ assert.ok(page.includes('setSiteSaveError(true);setSiteMessage(e.message||"Save 
 assert.ok(page.includes('role={siteSaveError?"alert":"status"}'));
 assert.ok(page.includes('color:siteSaveError?"#b91c1c":"#14532d"'));
 assert.ok(page.includes('Router sync is pending until acknowledged'));
+
+// Isolated SQLite proof: a valid event from one router cannot mark a globally
+// configured site as synced for every active router. Confirm the raw ping
+// destination and receipt time, not a DB-side fallback or stale sample.
+const bt=String.fromCharCode(96);
+const ackStart="const allRouterPingConfigAcked = "+bt;
+const ackPos=route.indexOf(ackStart);
+const ackEnd=route.indexOf(bt+";",ackPos+ackStart.length);
+assert.ok(ackPos>=0 && ackEnd>ackPos,"Shared per-router ACK predicate must exist");
+const ackPredicate=route.slice(ackPos+ackStart.length,ackEnd);
+assert.ok(route.includes("AND "+String.fromCharCode(36)+"{allRouterPingConfigAcked}"),"Update and GET must use the same verification rule");
+assert.ok(route.includes("WHEN t.sync_status='failed' THEN 'failed' ELSE 'pending'"),"Unverified targets must remain pending");
+assert.ok(!route.includes("SET sync_status='synced',updated_at=CURRENT_TIMESTAMP"),"ACK must not move config version timestamp");
+const db=new DatabaseSync(":memory:");
+try {
+  db.exec(`
+    CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,is_active INTEGER);
+    CREATE TABLE network_ping_targets(id INTEGER PRIMARY KEY,target_key TEXT,address TEXT,is_enabled INTEGER,sync_status TEXT,updated_at TEXT);
+    CREATE TABLE network_custom_ping_samples(id INTEGER PRIMARY KEY,router_id INTEGER,target_key TEXT,received_at TEXT,raw_payload TEXT);
+    INSERT INTO network_ingest_routers VALUES(1,1),(2,1),(3,0);
+    INSERT INTO network_ping_targets VALUES(1,'custom_aaaaaaaaaaaaaaaaaaaaaaaa','example.com',1,'pending','2026-11-21 10:00:00');
+  `);
+  const status=db.prepare("SELECT CASE WHEN t.is_enabled=1 AND "+ackPredicate+" THEN 'synced' ELSE 'pending' END AS state FROM network_ping_targets t");
+  const mark=db.prepare("UPDATE network_ping_targets AS t SET sync_status='synced' WHERE t.target_key=? AND t.is_enabled=1 AND t.sync_status!='synced' AND "+ackPredicate);
+  const add=db.prepare("INSERT INTO network_custom_ping_samples(router_id,target_key,received_at,raw_payload) VALUES (?,?,?,?)");
+  const target="custom_aaaaaaaaaaaaaaaaaaaaaaaa";
+  const sample=(router,received,address,configured)=>add.run(router,target,received,JSON.stringify({target_address:address,...(configured?{configured_address:configured}:{})}));
+  sample(1,"2026-11-21 10:01:00","example.com");
+  assert.equal(status.get().state,"pending","A single router cannot ACK a global config");
+  assert.equal(mark.run(target).changes,0);
+  sample(2,"2026-11-21 10:01:05","example.com","old.example.com");
+  assert.equal(status.get().state,"pending","Conflicting configured address must not count as ACK");
+  sample(2,"2026-11-21 10:01:10","example.com","example.com");
+  assert.equal(status.get().state,"synced","Both active routers actually report current address");
+  assert.equal(mark.run(target).changes,1);
+  assert.equal(db.prepare("SELECT updated_at FROM network_ping_targets").get().updated_at,"2026-11-21 10:00:00","ACK must not reset config timestamp");
+  db.exec("UPDATE network_ping_targets SET address='new.example.com',sync_status='pending',updated_at='2026-11-21 10:02:00'");
+  assert.equal(status.get().state,"pending","Editing destination invalidates historical ACK");
+  sample(1,"2026-11-21 10:02:05","new.example.com","new.example.com");
+  assert.equal(status.get().state,"pending");
+  sample(2,"2026-11-21 10:02:15","new.example.com","new.example.com");
+  assert.equal(status.get().state,"synced");
+  assert.equal(mark.run(target).changes,1);
+} finally { db.close(); }
+
 console.log("Packet loss custom target IPv4/IPv6 and WAN metadata regressions passed");

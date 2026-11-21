@@ -389,10 +389,34 @@ async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSe
   const filteredMappings=(mappings.results||[]).filter((m:any)=>visibleDeviceIds.has(Number(m.device_id)));
   return Response.json({success:true,routers:visibleRouters,devices:visibleDevices,mappings:filteredMappings,trafficSamples:traffic.results||[],telemetry:telemetry.results||[],pingSamples:pings.results||[],pingHistory:pingHistory.results||[],linkStates:links.results||[],linkEvents:linkEvents.results||[],erpRouters:visibleErp},{headers:{"Cache-Control":"no-store"}});
 }
+// A target is globally synced only when *each active telemetry router* has
+// actually reported the current destination after the target's last edit.
+// Never treat one router's successful custom ping as an ACK from other routers.
+// The raw event fields confirm the address observed by RouterOS; a DB fallback
+// target_address alone is not evidence of configuration acceptance.
+const allRouterPingConfigAcked = `
+  EXISTS(SELECT 1 FROM network_ingest_routers active WHERE active.is_active=1)
+  AND NOT EXISTS (
+    SELECT 1 FROM network_ingest_routers router
+    WHERE router.is_active=1 AND NOT EXISTS (
+      SELECT 1 FROM network_custom_ping_samples sample
+      WHERE sample.router_id=router.id
+        AND sample.target_key=t.target_key
+        AND datetime(sample.received_at)>=datetime(t.updated_at)
+        AND lower(trim(coalesce(
+          nullif(json_extract(sample.raw_payload,'$.configured_address'),''),
+          json_extract(sample.raw_payload,'$.target_address'),''
+        )))=lower(t.address)
+    )
+  )`;
 async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSession):Promise<Response>{
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"Network view permission required"},{status:403});
  if(request.method==="GET"){
-  const rows=await env.DB.prepare("SELECT id,name,address,target_key,is_enabled,sync_status,created_at,updated_at FROM network_ping_targets ORDER BY id DESC").all<any>();
+  const rows=await env.DB.prepare(`SELECT t.id,t.name,t.address,t.target_key,t.is_enabled,
+   CASE WHEN t.is_enabled=1 AND ${allRouterPingConfigAcked} THEN 'synced'
+     WHEN t.sync_status='failed' THEN 'failed' ELSE 'pending' END AS sync_status,
+   t.created_at,t.updated_at
+   FROM network_ping_targets t ORDER BY t.id DESC`).all<any>();
   return Response.json({success:true,targets:rows.results||[]},{headers:{"Cache-Control":"no-store"}});
  }
  if(request.method!=="POST"&&request.method!=="PATCH")return Response.json({success:false,error:"Method not allowed"},{status:405});
@@ -663,7 +687,11 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     // After site edits, stale router scripts can keep reporting the old destination.
     // The current configuration is synced only after an authenticated sample echoes the saved address.
     const matchesCurrentConfig=!!customTarget&&(configuredAddress===customTarget.address.toLowerCase()||(!configuredAddress&&address.toLowerCase()===customTarget.address.toLowerCase()));
-    if(matchesCurrentConfig&&Number(inserted?.meta?.changes||0)>0)await env.DB.prepare("UPDATE network_ping_targets SET sync_status='synced',updated_at=CURRENT_TIMESTAMP WHERE target_key=? AND sync_status!='synced'").bind(target).run();
+    if(matchesCurrentConfig&&Number(inserted?.meta?.changes||0)>0)await env.DB.prepare(`
+      UPDATE network_ping_targets AS t SET sync_status='synced'
+      WHERE t.target_key=? AND t.is_enabled=1 AND t.sync_status!='synced'
+        AND ${allRouterPingConfigAcked}
+    `).bind(target).run();
   }else if(eventType==="link_status"){
     const interfaceName=typeof body?.interface_name==="string"?body.interface_name.trim().slice(0,64):"";
     const linkType=String(body?.link_type||"interface").toLowerCase();
