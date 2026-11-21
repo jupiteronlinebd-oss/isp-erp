@@ -11,7 +11,7 @@ const aliases: Record<string,string> = {
 function parseCsv(text:string):Record<string,string>[] {
  const records:string[][]=[];let record:string[]=[],field="",quoted=false;
  for(let i=0;i<text.length;i++){const ch=text[i];
-  if(ch==='"'){if(quoted&&text[i+1]==='"'){field+='"';i++;}else quoted=!quoted;}
+  if(ch==='"'){if(quoted&&text[i+1]==='"'){field+='"';i++;}else if(quoted){quoted=false;}else if(field===""){quoted=true;}else throw Error("CSV contains a quote inside an unquoted field");}
   else if(ch===","&&!quoted){record.push(field);field="";}
   else if((ch==="\n"||ch==="\r")&&!quoted){if(ch==="\r"&&text[i+1]==="\n")i++;record.push(field);field="";if(record.some(Boolean))records.push(record);record=[];}
   else field+=ch;
@@ -20,6 +20,13 @@ function parseCsv(text:string):Record<string,string>[] {
  record.push(field);if(record.some(Boolean))records.push(record);
  if(records.length<2)throw Error("CSV must contain a header and at least one customer");
  const headers=records[0].map(x=>x.replace(/^\uFEFF/,"").trim());
+ const normalizedHeaders=headers.map(x=>aliases[x]||x);
+ if(headers.some(x=>!x))throw Error("CSV contains an empty column header");
+ if(new Set(normalizedHeaders.map(x=>x.toLowerCase())).size!==normalizedHeaders.length)throw Error("CSV contains duplicate column headers");
+ for(const required of ["client_code","name","phone"]){
+  if(!normalizedHeaders.includes(required))throw Error("CSV missing required column: "+required);
+ }
+ if(records.slice(1).some(values=>values.length!==headers.length))throw Error("CSV rows have inconsistent column counts");
  return records.slice(1).map(values=>Object.fromEntries(headers.map((header,i)=>[aliases[header]||header,values[i]?.trim()||""])));
 }
 export default function CustomerBulkImport() {
