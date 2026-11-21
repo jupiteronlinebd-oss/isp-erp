@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { readNmsIngestBody } from "../app/lib/nms-ingest-body.server.mjs";
 
 const LIMIT = 1_048_576;
@@ -62,4 +63,11 @@ const split = await readNmsIngestBody(streamRequest([
 ]));
 assert.deepEqual(split, { ok: true, body: { name: "বাংলা" } }, "decodes UTF-8 across chunk boundaries");
 
-console.log("PASS: NMS ingest body enforces streamed byte limit, UTF-8 and JSON validation");
+const ingestRoute = readFileSync("app/routes/api.nms.ingest.tsx", "utf8");
+const bearerValidation = ingestRoute.indexOf('if(!/^[0-9a-f]{64}$/i.test(token))');
+const tokenLookup = ingestRoute.indexOf('if(!agent||Number(agent.is_active)!==1');
+const bodyRead = ingestRoute.indexOf("readNmsIngestBody(request)");
+assert.ok(bearerValidation >= 0 && tokenLookup > bearerValidation, "requires bearer authentication and an active registered agent");
+assert.ok(bodyRead > tokenLookup, "rejects unauthorized tokens before consuming the request body");
+
+console.log("PASS: NMS ingest body limit, UTF-8/JSON validation and auth-before-body contract");
