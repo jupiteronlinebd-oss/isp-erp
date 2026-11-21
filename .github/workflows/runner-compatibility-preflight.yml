@@ -10,8 +10,7 @@ on:
         default: github-ubuntu
         options:
           - github-ubuntu
-          - self-hosted-ubuntu
-          - self-hosted-windows
+          - oracle-arm64
 
 permissions:
   contents: read
@@ -33,8 +32,7 @@ jobs:
         run: |
           case "$RUNNER_CHOICE" in
             github-ubuntu) echo 'labels="ubuntu-latest"' >> "$GITHUB_OUTPUT" ;;
-            self-hosted-ubuntu) echo 'labels=["self-hosted","Linux","X64"]' >> "$GITHUB_OUTPUT" ;;
-            self-hosted-windows) echo 'labels=["self-hosted","Windows","X64"]' >> "$GITHUB_OUTPUT" ;;
+            oracle-arm64) echo 'labels=["self-hosted","Linux","ARM64","oracle-dnsb-log"]' >> "$GITHUB_OUTPUT" ;;
             *) exit 1 ;;
           esac
 
