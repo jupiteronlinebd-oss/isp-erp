@@ -59,6 +59,17 @@ export async function action({ context, request }: ActionFunctionArgs) {
     } catch {
       // Before the additive migration is applied, preserve the legacy fixed-day mode.
     }
+    // A manually chosen due date must not precede the actual fixed billing issue
+    // date (including the 29–31 month-end clamp). Reject before any D1 writes.
+    if (generationMode === "monthly_fixed_date") {
+      const [year, month] = body.period.split("-").map(Number);
+      const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      const issueDay = Math.min(Math.max(1, Math.trunc(fixedBillingDay)), lastDay);
+      const fixedIssueDate = `${body.period}-${String(issueDay).padStart(2, "0")}`;
+      if (body.due_date < fixedIssueDate) {
+        return Response.json({ success: false, error: "Due date cannot be before the fixed billing issue date" }, { status: 400 });
+      }
+    }
     const today = dhakaCalendarParts(new Date());
     const result = await generateMonthlyInvoices(env.DB, {
       period: body.period,
