@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Exercise the additive NMS migration against a minimal SQLite D1 fixture."""
+from pathlib import Path
+import sqlite3
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SQL = (ROOT / "migrations/0144_nms_runtime_schema.sql").read_text(encoding="utf-8")
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
+db = sqlite3.connect(":memory:")
+db.execute("PRAGMA foreign_keys = ON")
+db.executescript(
+    """
+    CREATE TABLE staff(id INTEGER PRIMARY KEY);
+    CREATE TABLE branches(id INTEGER PRIMARY KEY);
+    CREATE TABLE pops(id INTEGER PRIMARY KEY);
+    CREATE TABLE network_devices(
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+      branch_id INTEGER REFERENCES branches(id), pop_id INTEGER REFERENCES pops(id)
+    );
+    CREATE TABLE customers(
+      id INTEGER PRIMARY KEY, branch_id INTEGER REFERENCES branches(id),
+      pop_id INTEGER REFERENCES pops(id), username TEXT
+    );
+    CREATE TABLE roles(id INTEGER PRIMARY KEY, role_key TEXT NOT NULL UNIQUE);
+    CREATE TABLE permissions(
+      id INTEGER PRIMARY KEY, permission_key TEXT NOT NULL UNIQUE,
+      module TEXT NOT NULL, action TEXT NOT NULL, description TEXT NOT NULL
+    );
+    CREATE TABLE role_permissions(
+      role_id INTEGER NOT NULL REFERENCES roles(id),
+      permission_id INTEGER NOT NULL REFERENCES permissions(id),
+      allowed INTEGER NOT NULL, PRIMARY KEY(role_id, permission_id)
+    );
+    INSERT INTO branches(id) VALUES (1);
+    INSERT INTO pops(id) VALUES (2);
+    INSERT INTO staff(id) VALUES (3);
+    INSERT INTO network_devices(id,name,branch_id,pop_id) VALUES (4,'kept-router',1,2);
+    INSERT INTO customers(id,branch_id,pop_id,username) VALUES (5,1,2,'kept-customer');
+    INSERT INTO roles(id,role_key) VALUES (1,'admin'),(2,'network_engineer'),(3,'manager'),(4,'support_staff');
+    """
+)
+
+for _ in range(2):
+    db.executescript(SQL)
+
+tables = {
+    row[0]
+    for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+}
+expected_tables = {
+    "nms_device_settings", "nms_agent_registrations", "nms_agent_device_map",
+    "nms_ingest_events", "nms_metric_samples", "nms_metric_hourly", "nms_metric_daily",
+    "nms_discovered_interfaces", "nms_olt_onus", "nms_olt_onu_previous_snapshots",
+    "nms_onu_pppoe_mappings", "nms_splitters", "nms_onu_paths", "nms_alert_rules",
+    "nms_alert_events", "nms_audit_logs",
+}
+require(expected_tables <= tables, f"missing NMS tables: {sorted(expected_tables - tables)}")
+
+def columns(table: str) -> set[str]:
+    return {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+
+
+require(
+    {"snmp_credential_ciphertext", "connection_mode", "polling_enabled"} <= columns("nms_device_settings"),
+    "NMS settings schema does not match current agent-config route",
+)
+require(
+    {"client_code", "user_name", "client_name", "ip_address", "olt_port", "olt_label"} <= columns("nms_olt_onus"),
+    "NMS ONU detail schema does not match current ingest route",
+)
+require({"entity_kind", "entity_key"} <= columns("nms_alert_events"), "entity-level alerts are missing")
+
+db.execute(
+    "INSERT INTO nms_device_settings(device_id,snmp_credential_ciphertext) VALUES(4,'ciphertext-only')"
+)
+agent_id = db.execute(
+    "INSERT INTO nms_agent_registrations(router_device_id,token_hash) VALUES(4,'hash-1')"
+).lastrowid
+db.execute("INSERT INTO nms_agent_device_map(agent_id,device_id) VALUES(?,4)", (agent_id,))
+db.execute(
+    "INSERT INTO nms_ingest_events(event_id,agent_id,event_type,source_timestamp,payload_hash) VALUES('event-1',?,'heartbeat','2026-11-22T00:00:00Z','hash')",
+    (agent_id,),
+)
+db.execute(
+    "INSERT INTO nms_metric_samples(device_id,entity_kind,entity_key,metric_key,metric_value,source_timestamp,agent_id) VALUES(4,'interface','wan1','rx_bps',100,'2026-11-22T00:00:00Z',?)",
+    (agent_id,),
+)
+db.execute(
+    "INSERT INTO nms_discovered_interfaces(device_id,if_index,if_name,last_sample_at) VALUES(4,1,'wan1','2026-11-22T00:00:00Z')"
+)
+onu_id = db.execute(
+    "INSERT INTO nms_olt_onus(olt_device_id,pon_port_key,onu_key,status,client_code,user_name,ip_address,olt_port) VALUES(4,'pon1','onu1','online','C1','client','192.0.2.1','1/1')"
+).lastrowid
+db.execute(
+    "INSERT INTO nms_olt_onu_previous_snapshots(onu_id,snapshot_at,snapshot_json) VALUES(?, '2026-11-22T00:00:00Z','{}')",
+    (onu_id,),
+)
+db.execute(
+    "INSERT INTO nms_onu_pppoe_mappings(onu_id,customer_id,pppoe_username,confidence) VALUES(?,5,'kept-customer','manual')",
+    (onu_id,),
+)
+splitter_id = db.execute(
+    "INSERT INTO nms_splitters(branch_id,pop_id,parent_olt_device_id,parent_pon_key,name,split_ratio) VALUES(1,2,4,'pon1','splitter-1','1:8')"
+).lastrowid
+db.execute(
+    "INSERT INTO nms_onu_paths(onu_id,leaf_splitter_id) VALUES(?,?)", (onu_id, splitter_id)
+)
+rule_id = db.execute(
+    "INSERT INTO nms_alert_rules(branch_id,pop_id,rule_type) VALUES(1,2,'device_down')"
+).lastrowid
+db.execute(
+    "INSERT INTO nms_alert_events(rule_id,device_id,entity_kind,entity_key,severity,message) VALUES(?,4,'interface','wan1','critical','down')",
+    (rule_id,),
+)
+db.execute(
+    "INSERT INTO nms_audit_logs(actor_staff_id,action,entity_type,entity_id) VALUES(3,'created','nms_splitters','1')"
+)
+
+require(db.execute("SELECT name FROM network_devices WHERE id=4").fetchone()[0] == "kept-router", "router inventory changed")
+require(db.execute("SELECT username FROM customers WHERE id=5").fetchone()[0] == "kept-customer", "customer data changed")
+require(db.execute("SELECT COUNT(*) FROM nms_ingest_events WHERE event_id='event-1'").fetchone()[0] == 1, "event round-trip failed")
+require(db.execute("SELECT COUNT(*) FROM nms_alert_events WHERE entity_key='wan1'").fetchone()[0] == 1, "entity alert round-trip failed")
+require(db.execute("SELECT COUNT(*) FROM role_permissions").fetchone()[0] > 0, "NMS role permissions were not installed")
+
+try:
+    db.execute("INSERT INTO nms_metric_samples(device_id,entity_kind,entity_key,metric_key,source_timestamp) VALUES(4,'invalid','wan1','rx_bps','2026-11-22T00:00:00Z')")
+except sqlite3.IntegrityError:
+    pass
+else:
+    raise AssertionError("NMS metric entity CHECK constraint did not reject invalid input")
+
+upper_sql = SQL.upper()
+require("DROP TABLE" not in upper_sql and "DELETE FROM" not in upper_sql and "TRUNCATE" not in upper_sql, "migration contains destructive SQL")
+print("PASS: NMS migration is repeatable, route-compatible, constrained, and preserves existing customer/router rows")
+
