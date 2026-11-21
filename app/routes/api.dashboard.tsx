@@ -1,12 +1,36 @@
 import type { LoaderFunctionArgs } from "react-router";
 import { getDashboardStats } from "../lib/db";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
-export async function loader({ context }: LoaderFunctionArgs) {
+const privateHeaders = { "Cache-Control": "no-store", "Vary": "Cookie, Authorization" };
+
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as Env & AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session) return Response.json({ success: false, error: "Authentication required" }, { status: 401, headers: privateHeaders });
+  if (!hasPermission(session, "dashboard.view")) {
+    return Response.json({ success: false, error: "Dashboard view permission required" }, { status: 403, headers: privateHeaders });
+  }
+  const isAdmin = session.role === "admin" || session.role === "super_admin";
+  const canRead = (...keys: string[]) => isAdmin || keys.some(key => hasPermission(session, key));
   try {
-    const env = context.cloudflare.env as Env;
-    return Response.json({ success: true, data: await getDashboardStats(env.DB) });
+    const stats = await getDashboardStats(env.DB);
+    // The Worker checks dashboard.view, but that does not grant permission to
+    // read every module's aggregates. Keep the API aligned with dashboard cards.
+    const scoped = {
+      customers: canRead("customers.view") ? stats.customers : 0,
+      activeCustomers: canRead("customers.view") ? stats.activeCustomers : 0,
+      invoices: canRead("billing.view") ? stats.invoices : 0,
+      unpaidInvoices: canRead("billing.view") ? stats.unpaidInvoices : 0,
+      payments: canRead("payments.view", "billing.view") ? stats.payments : 0,
+      openTickets: canRead("support.view", "tickets.view") ? stats.openTickets : 0,
+      devices: canRead("network.view", "network.devices.view") ? stats.devices : 0,
+      onlineDevices: canRead("network.view", "network.devices.view") ? stats.onlineDevices : 0,
+      staff: canRead("hrm.view", "hrm.staff.view") ? stats.staff : 0
+    };
+    return Response.json({ success: true, data: scoped }, { headers: privateHeaders });
   } catch (error) {
     console.error("Dashboard API error:", error instanceof Error ? error.message : String(error));
-    return Response.json({ success: false, error: "Internal Server Error" }, { status: 500 });
+    return Response.json({ success: false, error: "Internal Server Error" }, { status: 500, headers: privateHeaders });
   }
 }
