@@ -1082,6 +1082,9 @@ function securityHeaders(response: Response): Response {
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   headers.set("Permissions-Policy", "camera=(self), microphone=(), geolocation=(self)");
   headers.set("Cache-Control", "no-store");
+  // Release evidence: immutable GitHub commit on the custom domain; never expose tokens.
+  const releaseSha = import.meta.env.VITE_JUPITERBD_RELEASE_SHA || "";
+  if (/^[0-9a-f]{40}$/i.test(releaseSha)) headers.set("X-Jupiter-Release-SHA", releaseSha);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
