@@ -8,6 +8,7 @@ export default [
   route("billing/daily-operations", "routes/billing-daily-operations.tsx"),
   route("settings/automatic-activity", "routes/automatic-activity.tsx"),
   route("billing/list", "routes/billing-list.tsx"),
+  route("billing/payment-receipt", "routes/billing-payment-receipt.tsx"),
   route("billing/invoices/print", "routes/billing-invoices-print.tsx"),
   route("billing/collections", "routes/daily-collection.tsx"),
   route("billing/payment-matching", "routes/payment-matching.tsx"),
