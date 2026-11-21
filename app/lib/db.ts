@@ -394,12 +394,19 @@ export async function createTicket(db: D1Database, input: Record<string, unknown
 }
 
 export async function getTickets(db: D1Database) {
+  // Use verified customer geography and recorded assignment, never guessed
+  // dashboard zone/assignee values. Both joins are optional (unassigned => NULL).
   const { results } = await db.prepare(`
     SELECT t.id, t.ticket_number, t.customer_id, t.subject, t.description,
       t.priority, t.status, t.assigned_to, t.created_at, t.updated_at,
-      c.name AS customer_name, c.phone AS customer_phone
+      c.name AS customer_name, c.phone AS customer_phone,
+      z.name AS zone_name, s.name AS assigned_name
     FROM tickets t
     LEFT JOIN customers c ON c.id = t.customer_id
+    LEFT JOIN staff s ON s.id = t.assigned_to
+    LEFT JOIN config_options bx ON bx.id = c.box_id AND bx.category = 'box'
+    LEFT JOIN config_options sz ON sz.id = bx.parent_id AND sz.category = 'sub-zone'
+    LEFT JOIN config_options z ON z.id = sz.parent_id AND z.category = 'zone'
     ORDER BY
       CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
       t.created_at DESC

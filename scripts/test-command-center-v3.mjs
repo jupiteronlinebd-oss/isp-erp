@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 
 const dashboard = readFileSync("app/routes/_index.tsx", "utf8");
 const routes = readFileSync("app/routes.ts", "utf8");
@@ -18,7 +19,35 @@ assert.ok(dashboard.includes('String(p.payment_method||"—")'), "UI does not in
 assert.ok(dashboard.includes('String(p.collector_name||"—")'), "UI does not invent missing receiving staff");
 assert.match(dashboard, /<th scope="col">Priority<\/th>/, "Active support tickets need an accessible priority column");
 assert.ok(dashboard.includes('String(ticket.priority||"—")'), "Ticket urgency is actual recorded data, not an invented priority");
-assert.ok(dashboard.includes('aria-label="Active support tickets with priority"'), "Support ticket table must have an accessible name");
+assert.ok(dashboard.includes('aria-label="Active support tickets with priority, zone and assigned staff"'), "Support ticket table must have an accessible name");
+assert.ok(dashboard.includes('<th scope="col">Zone</th><th scope="col">Assigned to</th>'), "Support table must show verified zone and assigned staff");
+assert.ok(dashboard.includes('String(ticket.zone_name||"—")'), "Unassigned zone is not fabricated");
+assert.ok(dashboard.includes('String(ticket.assigned_name||"—")'), "Unassigned staff is not fabricated");
+
+// Exercise the actual read-only ticket query on an isolated SQLite database.
+// This verifies optional joins do not drop tickets or fabricate zone/assignment.
+const dbSource = readFileSync("app/lib/db.ts", "utf8");
+const ticketQuery = dbSource.match(/export async function getTickets\(db: D1Database\) \{[\s\S]*?db\.prepare\(`([\s\S]*?)`\)\.all\(\)/)?.[1];
+assert.ok(ticketQuery, "Expected the ticket listing SQL to remain extractable");
+const db = new DatabaseSync(":memory:");
+try {
+  db.exec(`
+    CREATE TABLE tickets(id INTEGER PRIMARY KEY,ticket_number TEXT,customer_id INTEGER,subject TEXT,description TEXT,priority TEXT,status TEXT,assigned_to INTEGER,created_at TEXT,updated_at TEXT);
+    CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,phone TEXT,box_id INTEGER);
+    CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT);
+    CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT);
+    INSERT INTO config_options VALUES (10,'Central Zone',NULL,'zone'),(11,'South Subzone',10,'sub-zone'),(12,'BOX-12',11,'box');
+    INSERT INTO staff VALUES(2,'Staff Member');
+    INSERT INTO customers VALUES(1,'Client One','01000',12),(2,'Client Two','02000',NULL);
+    INSERT INTO tickets VALUES(100,'T100',1,'Line down','Description','urgent','open',2,'2026-11-20',NULL),(101,'T101',2,'Check','Description','low','pending',NULL,'2026-11-21',NULL);
+  `);
+  const rows = db.prepare(ticketQuery).all();
+  assert.equal(rows.length, 2, "Existing ticket rows must be preserved");
+  assert.equal(rows[0].zone_name, "Central Zone");
+  assert.equal(rows[0].assigned_name, "Staff Member");
+  assert.equal(rows[1].zone_name, null, "Unknown zone must remain unknown");
+  assert.equal(rows[1].assigned_name, null, "Unassigned ticket must remain unassigned");
+} finally { db.close(); }
 assert.ok(dashboard.includes('className="jbd-executive-grid"'), "Executive summary remains present");
 assert.ok(dashboard.includes('className="jbd-legacy-details"'), "Existing KPI cards remain available");
 assert.ok(dashboard.includes("const allowedCards=new Set(cardPermissions as string[]);"), "Dashboard card permissions remain enforced");
