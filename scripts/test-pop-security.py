@@ -5,8 +5,9 @@ from pathlib import Path
 source = Path("app/routes/pop.$section.tsx").read_text(encoding="utf-8")
 checks = {
     "staff session": "getStaffSession(env,request)",
-    "management permission": 'hasPermission(session,"branches.manage")',
-    "finance permission": 'hasPermission(actor,"payments.manage")',
+    "shared route policy imported": 'canAccessPopSection',
+    "management policy applied after authentication": 'if(!canAccessPopSection(session,"list"))',
+    "finance policy applied after management gate": 'if(!canAccessPopSection(actor,section))',
     "same-origin POST": "if(!isSameOrigin(request))",
     "branch scope query": "staff_branch_scopes",
     "fail-closed scoped reads": 'POP query missing scope anchor',

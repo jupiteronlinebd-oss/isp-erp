@@ -1,15 +1,16 @@
 import { useUiLanguage } from "../lib/use-ui-language";
-import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import { canAccessPopSection } from "../lib/pop-authorization.server.mjs";
 
 const FINANCIAL_SECTIONS=new Set(["funding","payments","settlement"]);
 async function requirePopFinance(env:AuthEnv,request:Request,section:string){
  const actor=await requirePopManager(env,request);
- if(FINANCIAL_SECTIONS.has(section)&&actor.role!=="admin"&&actor.role!=="super_admin"&&!hasPermission(actor,"billing.manage")&&!hasPermission(actor,"payments.manage")) throw new Response("POP financial permission required",{status:403});
+ if(!canAccessPopSection(actor,section)) throw new Response("POP financial permission required",{status:403});
  return actor;
 }
 async function requirePopManager(env:AuthEnv,request:Request){
  const session=await getStaffSession(env,request);
- if(!session||(!hasPermission(session,"branches.manage")&&session.role!=="admin"&&session.role!=="super_admin")) throw new Response("Branch management permission required",{status:403});
+ if(!canAccessPopSection(session,"list")) throw new Response("Branch management permission required",{status:403});
  return session;
 }
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";

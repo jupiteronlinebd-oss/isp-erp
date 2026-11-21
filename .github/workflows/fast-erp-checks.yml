@@ -23,11 +23,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - name: POP authorization and scope
-        run: python scripts/test-pop-security.py
+        run: |
+          node scripts/test-pop-authorization.mjs
+          python scripts/test-pop-security.py
+          python scripts/test-pop-financial-scope.py
       - name: Invoice ledger due KPI
         run: python scripts/test-customer-due-kpi.py
       - name: Inactive customer invoice protection
