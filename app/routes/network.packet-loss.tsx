@@ -123,6 +123,7 @@ useEffect(()=>{let active=true;async function load(){try{const params=new URLSea
   {(from||to)?<button type="button" onClick={()=>{setFrom("");setTo("");setOffset(0)}}><UiText value={"Clear Dates"} /></button>:null}
   <button onClick={exportPdf} disabled={!rows.length}><UiText value={"Export current page PDF"} /></button>
  </div>
+ {!showAdd&&siteSaveError&&siteMessage?<p role="alert" style={{padding:12,border:"1px solid #fecaca",borderRadius:9,color:"#991b1b",background:"#fff7f7"}}>{siteMessage}</p>:null}
  {showAdd?<section style={{padding:14,border:"1px solid #cbd5e1",borderRadius:10,marginBottom:16,background:"#f8fafc"}}>
   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
    <strong>{editingSiteId!==null?"Edit Ping Site":"Add Ping Site"}</strong>
