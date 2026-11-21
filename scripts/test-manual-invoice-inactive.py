@@ -102,5 +102,37 @@ class InvoiceLifecycleTests(unittest.TestCase):
             "SELECT COUNT(*) FROM invoices WHERE invoice_number='EXISTING-OLD'").fetchone()[0], 1)
 
 
+    def test_postcommit_invoice_link_failure_cannot_erase_invoice_or_audit(self):
+        self.assertEqual(self.create_invoice(1, "LINK-COMMITTED"), (1, 1))
+        self.db.execute("ALTER TABLE invoices ADD COLUMN access_token_hash TEXT")
+        self.db.execute("""
+          CREATE TRIGGER reject_link BEFORE UPDATE OF access_token_hash ON invoices
+          BEGIN SELECT RAISE(ABORT, 'simulated token persistence outage'); END;
+        """)
+        self.db.commit()
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "simulated token persistence outage"):
+            self.db.execute(
+                "UPDATE invoices SET access_token_hash=? WHERE invoice_number=?",
+                ("test-hash", "LINK-COMMITTED"))
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM invoices WHERE invoice_number='LINK-COMMITTED'").fetchone()[0], 1)
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM erp_audit_logs WHERE action='invoice.manual.create'").fetchone()[0], 1)
+
+    def test_postcommit_link_is_guarded_and_notifications_fail_closed(self):
+        # A source regression guard complements the isolated committed-invoice test.
+        # The response must still be 201 even if token persistence fails.
+        self.assertIn("let invoiceUrl: string | null = null", SOURCE)
+        self.assertRegex(SOURCE, re.compile(
+            r"try\\s*\\{[\\s\\S]*?UPDATE invoices SET access_token_hash="
+            r"[\\s\\S]*?\\} catch \\{[\\s\\S]*?Manual invoice link unavailable after commit",
+            re.S))
+        self.assertIn("if (customer.phone && invoiceUrl)", SOURCE)
+        self.assertIn("if (customer.email && invoiceUrl)", SOURCE)
+        self.assertIn("invoice_link_ready: !!invoiceUrl", SOURCE)
+        self.assertIn('message: "Invoice created"', SOURCE)
+        self.assertIn("{ status: 201, headers:", SOURCE)
+
+
 if __name__ == "__main__":
     unittest.main()
