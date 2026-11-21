@@ -54,6 +54,7 @@ export default function CustomerBulkImport() {
  }
  return <main style={{maxWidth:1100,margin:"auto",padding:24,color:"#1e293b"}}>
   <Link to="/customers">← Client List</Link>
+  <p><a href={"data:text/csv;charset=utf-8," + encodeURIComponent("client_code,username,name,phone,billing_day\r\n")} download="jupiterbd-customer-import-template.csv" style={{color:"#1d4ed8",fontWeight:700}}>Download CSV template (headers only)</a></p>
   <h1>Client Bulk Import — Preview</h1>
   <p>Upload a UTF-8 CSV exported from Excel. This stage checks customer codes, PPPoE IDs and billing days. It does not create clients, invoices or payments.</p>
   <section style={{background:"#fff",padding:20,border:"1px solid #dbe3ec",borderRadius:12}}>
