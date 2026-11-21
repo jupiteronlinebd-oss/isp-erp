@@ -88,7 +88,8 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  // A queued request is a desired state; it is not proof that the PPPoE session changed.
  const observed:State|null=observedStatus==="online"?"on":observedStatus==="offline"?"off":null;
  const desired:State|null=control?.desired_state??null;
- const displayed:State|null=optimistic??desired??(loaded?observed:null);
+ // Never infer a RouterOS secret configuration from online/offline session telemetry.
+ const displayed:State|null=optimistic??desired;
  // When live status is Unknown/offline, the original switch still accepts an Internet ON request.
  const switchable=Boolean(allowed&&!busy&&loaded&&mapped&&unique);
  const stateDescription=control?.sync_state==="pending"
@@ -111,7 +112,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  const actualColor=actualStatus==="Online"?"#166534":actualStatus==="Offline"?"#b4232c":"#64748b";
  return <div aria-label="Internet connection ON/OFF" style={{display:"inline-flex",flexDirection:"column",gap:4,maxWidth:235}}>
   <button type="button" role="switch" aria-label={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}; ${t("Actual connection")}: ${t(actualStatus)}; ${t("click to request")} ${displayed==="on"?"OFF":"ON"}`}
-   aria-checked={displayed==="on"} disabled={!switchable}
+   aria-checked={displayed===null?"mixed":displayed==="on"} disabled={!switchable}
    title={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"} · ${t("Actual connection")}: ${t(actualStatus)}`}
    onClick={()=>void requestState(displayed==="on"?"off":"on")}
    style={{minWidth:68,height:30,border:0,borderRadius:18,padding:"4px 12px",
