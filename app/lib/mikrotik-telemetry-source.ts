@@ -195,7 +195,7 @@ lines.push(
 );
 // RouterOS v7: send router-wide aggregate RX/TX with the same authenticated telemetry token.
 // This supplements heartbeat and is intentionally not presented as per-subscriber usage.
-lines.push(
+if (ingestRosVersion === "7") lines.push(
   ':global jupiterTrafficRx 0',
   ':global jupiterTrafficTx 0',
   '/interface monitor-traffic aggregate once do={ :global jupiterTrafficRx; :global jupiterTrafficTx; :set jupiterTrafficRx $"received-bits-per-second"; :set jupiterTrafficTx $"sent-bits-per-second" }',
