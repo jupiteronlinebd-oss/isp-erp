@@ -119,7 +119,7 @@ export default function DailyCollection(){
  const [paymentDate,setPaymentDate]=useState(todayDhaka); const [receiverId,setReceiverId]=useState(String(data.staffId)); const [discount,setDiscount]=useState("");
  const [notes,setNotes]=useState(""); const [payerName,setPayerName]=useState(data.initialCustomer?.name||""); const [payerPhone,setPayerPhone]=useState(""); const [notice,setNotice]=useState("");
  const [collectionTab,setCollectionTab]=useState<"collected"|"webhook"|"paybill">("collected");
- const [customerModal,setCustomerModal]=useState(false); const [customerQuery,setCustomerQuery]=useState("");
+ const [customerModal,setCustomerModal]=useState(Boolean(data.initialCustomer && data.canCreate)); const [customerQuery,setCustomerQuery]=useState("");
  const [customerResults,setCustomerResults]=useState<any[]>([]); const [customerLoading,setCustomerLoading]=useState(false);
  const [selectedCustomer,setSelectedCustomer]=useState<any>(data.initialCustomer||null);
  const [submissionCopy,setSubmissionCopy]=useState<any>(null);
