@@ -69,7 +69,10 @@ export async function runAutoSuspend(db: D1Database): Promise<SuspendResult> {
 }
 
 export async function restoreCustomer(db: D1Database, id: number) {
-  await db.prepare("UPDATE customers SET status='active', updated_at=datetime('now') WHERE id=?").bind(id).run();
+  // Fail closed: payment recovery must never reactivate an inactive, blocked,
+  // terminated or otherwise manually managed customer.
+  const restored = await db.prepare("UPDATE customers SET status='active', updated_at=datetime('now') WHERE id=? AND status='suspended'").bind(id).run();
+  if (!restored.meta?.changes) return;
   await db.prepare(
     "INSERT INTO system_logs (level, category, message, entity_type, entity_id) VALUES ('info','billing',?, 'customer', ?)"
   ).bind("Customer restored: " + id, id).run();
