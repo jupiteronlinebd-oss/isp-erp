@@ -68,6 +68,8 @@ jobs:
         run: node scripts/test-mobile-native-role-navigation.mjs
       - name: PPPoE control bridge
         run: python scripts/test-pppoe-control-bridge.py
+      - name: MikroTik service-state migration
+        run: python scripts/test-mikrotik-service-state-schema.py
       - name: Router Agent schema
         run: node scripts/test-router-agent-schema-compat.mjs
       - name: Monitoring freshness
