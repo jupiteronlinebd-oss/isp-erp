@@ -71,3 +71,65 @@ assert.ok(bearerValidation >= 0 && tokenLookup > bearerValidation, "requires bea
 assert.ok(bodyRead > tokenLookup, "rejects unauthorized tokens before consuming the request body");
 
 console.log("PASS: NMS ingest body limit, UTF-8/JSON validation and auth-before-body contract");
+
+const { stripTypeScriptTypes } = await import("node:module");
+const { createHash } = await import("node:crypto");
+const source = stripTypeScriptTypes(ingestRoute)
+  .replace(/^import .*$/gm, "")
+  .replace("export async function action", "return async function action");
+const action = new Function("digestHex", "safeSecretEqual", "readNmsIngestBody", "evaluateNmsAlerts", source)(
+  value => createHash("sha256").update(value).digest("hex"),
+  (a, b) => a === b,
+  readNmsIngestBody,
+  async () => {},
+);
+let savedEvent;
+let failBatch = true;
+let batchCalls = 0;
+const DB = {
+  prepare(sql) {
+    return {
+      bind(...params) {
+        return {
+          sql, params,
+          async first() {
+            if (sql.includes("token_hash=?")) return { id: 1, token_hash: params[0], is_active: 1 };
+            if (sql.includes("nms_agent_device_map")) return { authorized: true };
+            if (sql.includes("FROM nms_ingest_events")) return savedEvent;
+            throw new Error("Unexpected query");
+          },
+          async run() {
+            assert.match(sql, /^UPDATE nms_agent_registrations/);
+          },
+        };
+      },
+    };
+  },
+  async batch([receipt, observation]) {
+    batchCalls++;
+    assert.match(receipt.sql, /^INSERT INTO nms_ingest_events/);
+    assert.match(observation.sql, /^INSERT INTO nms_metric_samples/);
+    if (failBatch) throw new Error("Simulated rolled back batch");
+    savedEvent = { agent_id: receipt.params[1], payload_hash: receipt.params[4] };
+  },
+};
+const submit = (value = 5) => action({
+  context: { cloudflare: { env: { DB } } },
+  request: new Request("https://example.test/api/nms/ingest", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + "a".repeat(64), "Content-Type": "application/json" },
+    body: JSON.stringify({
+      event_id: "test-event", event_type: "metric", device_id: 1, timestamp: "2026-11-22T00:00:00Z",
+      metrics: [{ entity_kind: "device", entity_key: "router", metric_key: "load", value }],
+    }),
+  }),
+});
+assert.equal((await submit()).status, 503);
+assert.equal(savedEvent, undefined);
+failBatch = false;
+assert.deepEqual(await (await submit()).json(), { success: true, accepted_metrics: 1 });
+assert.deepEqual(await (await submit()).json(), { success: true, duplicate: true });
+assert.equal((await submit(6)).status, 409);
+assert.equal(batchCalls, 2);
+console.log("PASS: NMS ingest retries failed storage and rejects conflicting event replays");
+
