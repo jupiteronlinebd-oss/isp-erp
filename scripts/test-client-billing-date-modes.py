@@ -177,6 +177,22 @@ class ClientBillingDateTests(unittest.TestCase):
             import calendar
             self.assertEqual(f"{period}-{min(day, calendar.monthrange(year,month)[1]):02d}", expected)
 
+    def test_manual_fixed_date_due_date_guard_is_before_generation(self):
+        self.assertIn('Due date cannot be before the fixed billing issue date', MANUAL_API)
+        self.assertIn('if (body.due_date < fixedIssueDate)', MANUAL_API)
+        self.assertLess(MANUAL_API.index('if (body.due_date < fixedIssueDate)'),
+                        MANUAL_API.index('const result = await generateMonthlyInvoices'))
+        import calendar
+        for period, day, due, expected in [
+            ("2026-02",31,"2026-02-27",False),
+            ("2024-02",31,"2024-02-29",True),
+            ("2026-11",25,"2026-11-24",False),
+            ("2026-11",25,"2026-12-01",True),
+        ]:
+            year, month = map(int, period.split("-"))
+            issue_date = f"{period}-{min(day, calendar.monthrange(year,month)[1]):02d}"
+            self.assertEqual(due >= issue_date, expected)
+
     def test_server_paths_enforce_due_dates_and_audit_mode_changes(self):
         self.assertIn("AND lower(c.status) = 'active'", GENERATOR)
         self.assertIn("INSERT OR IGNORE INTO invoices", GENERATOR)
