@@ -76,6 +76,8 @@ jobs:
         run: python scripts/test-mikrotik-service-state-schema.py
       - name: Router Agent schema
         run: node scripts/test-router-agent-schema-compat.mjs
+      - name: Existing Router Agent safe upgrade guards
+        run: node scripts/test-router-agent-upgrade.mjs
       - name: Monitoring freshness
         run: node scripts/test-customer-monitoring-freshness.mjs
       - name: Packet loss custom target IPv6 and WAN metadata
