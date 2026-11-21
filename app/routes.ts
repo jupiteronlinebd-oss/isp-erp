@@ -202,5 +202,6 @@ export default [
   route("api/tickets-new", "routes/api.tickets-new.tsx"),
   route("api/tickets", "routes/api.tickets.tsx"),
   route("api/zones", "routes/api.zones.tsx"),
+  route("*", "routes/$.tsx"),
 ] satisfies RouteConfig[];
 
