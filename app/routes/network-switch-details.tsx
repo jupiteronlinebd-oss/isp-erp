@@ -10,7 +10,7 @@ type Port={
 type Switch={id:number;name:string;vendor:string|null;model:string|null;management_host:string|null;branch_name:string|null;pop_name:string|null};
 const bps=(value:number|null)=>value==null?"No data":value>=1e9?(value/1e9).toFixed(2)+" Gbps":value>=1e6?(value/1e6).toFixed(2)+" Mbps":value>=1e3?(value/1e3).toFixed(1)+" Kbps":value+" bps";
 const speed=(n:number|null)=>n==null?"—":n>=10e9?(n/1e9).toFixed(0)+"G":n>=1e9?(n/1e9).toFixed(0)+"G":n>=1e6?(n/1e6).toFixed(0)+"M":bps(n);
-const fresh=(t:string)=>Number.isFinite(Date.parse(t))&&Date.now()-Date.parse(t)<5*60*1000;
+const fresh=(t:string)=>{const age=Date.now()-Date.parse(t);return Number.isFinite(age)&&age>=0&&age<5*60*1000;};
 const moment=(t:string)=>new Date(t).toLocaleString("en-GB",{timeZone:"Asia/Dhaka",hour12:false});
 export async function loader({context,params,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv & {SWITCH_COLLECTOR_TOKEN?:string};
@@ -36,7 +36,8 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
 export default function SwitchPortMatrix(){
  const {device,ports,up,down,collectorReady}=useLoaderData<typeof loader>();
  const rev=useRevalidator();
- const latest=ports.map(p=>p.source_timestamp).sort().at(-1);
+ const latest=ports.map(p=>p.source_timestamp).filter(t=>{const age=Date.now()-Date.parse(t);return Number.isFinite(age)&&age>=0;}).sort().at(-1);
+ const rejectedFutureSamples=ports.filter(p=>Date.parse(p.source_timestamp)>Date.now()).length;
  const isFresh=latest?fresh(latest):false;
  const tile:React.CSSProperties={border:"1px solid #dce5ec",borderRadius:10,background:"#fff",padding:14};
  return <main style={{maxWidth:1330,margin:"0 auto",display:"grid",gap:16,color:"#1c3c52"}}>
@@ -58,6 +59,7 @@ export default function SwitchPortMatrix(){
    <div style={{fontSize:12,color:collectorReady?"#166534":"#ad5d13",marginTop:6}}>
     <UiText value={"HTTPS collector receiver:"} leadingSpace trailingSpace />{collectorReady?"Token configured":"SWITCH_COLLECTOR_TOKEN is missing or too short"}
    </div>
+   {rejectedFutureSamples>0&&<p role="status" style={{margin:"5px 0",fontSize:12,color:"#b45309"}}>{rejectedFutureSamples} future-dated port sample(s) excluded from freshness and last-sample reporting.</p>}
    <p style={{margin:"5px 0 0",fontSize:12}}><UiText value={"Last sample:"} trailingSpace />{latest?moment(latest):"No sample received"} <UiText value={"· Read-only SNMP v2c. A Down label is displayed only for a fresh measured port; stale data is never treated as confirmed offline."} leadingSpace /></p>
   </section>
   <section style={tile}>

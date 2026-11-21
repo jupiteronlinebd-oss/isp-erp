@@ -45,4 +45,10 @@ assert "readBigUInt64BE()" in collector and "snmp.Version2c" in collector
 assert "session.set(" not in collector.lower() and "snmp.set(" not in collector.lower()
 worker=(root/"workers"/"app.ts").read_text("utf8")
 assert "source_timestamp<datetime('now','-7 days')" not in worker
+# Guard against future-dated SNMP snapshots being presented as fresh or as the
+# latest trustworthy observation. This is a source contract check, not a live poll.
+switch_view=(root/"app"/"routes"/"network-switch-details.tsx").read_text("utf8")
+assert "age>=0&&age<5*60*1000" in switch_view
+assert "filter(t=>{const age=Date.now()-Date.parse(t);return Number.isFinite(age)&&age>=0;})" in switch_view
+assert "future-dated port sample(s) excluded" in switch_view
 print("PASS: 0126/0127/0128 are additive; FIFO removes oldest only; latest status, routers and OLT remain")
