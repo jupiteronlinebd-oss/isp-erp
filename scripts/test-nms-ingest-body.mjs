@@ -48,4 +48,18 @@ assert.deepEqual(malformedJson, { ok: false, reason: "malformed" }, "rejects mal
 const missing = await readNmsIngestBody({ body: null });
 assert.deepEqual(missing, { ok: false, reason: "malformed" }, "rejects missing body");
 
+
+// A forged/missing Content-Length must not bypass the actual stream limit.
+const noHeaderOverflow = await readNmsIngestBody(streamRequest([
+  new Uint8Array(LIMIT - 1), new Uint8Array([0, 1]),
+]));
+assert.deepEqual(noHeaderOverflow, { ok: false, reason: "too_large" }, "rejects overflow without Content-Length");
+
+// UTF-8 sequences may span stream chunks without becoming malformed.
+const splitUnicode = encoder.encode('{"name":"বাংলা"}');
+const split = await readNmsIngestBody(streamRequest([
+  splitUnicode.subarray(0, 11), splitUnicode.subarray(11, 13), splitUnicode.subarray(13),
+]));
+assert.deepEqual(split, { ok: true, body: { name: "বাংলা" } }, "decodes UTF-8 across chunk boundaries");
+
 console.log("PASS: NMS ingest body enforces streamed byte limit, UTF-8 and JSON validation");
