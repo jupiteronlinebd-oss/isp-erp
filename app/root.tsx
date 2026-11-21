@@ -1,4 +1,4 @@
-import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useLocation } from "react-router";
+import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getDashboardStats } from "./lib/db";
 import { getStaffSession, type AuthEnv } from "./lib/auth.server";
@@ -237,7 +237,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
 ];
 
 export default function App() {
-  const { stats, nextBillDate, sessionRole, sessionPermissions } = useLoaderData<typeof loader>();
+  const { stats, nextBillDate, sessionRole, sessionPermissions } = useLoaderData<typeof loader>() ?? { stats: null, nextBillDate: null, sessionRole: null, sessionPermissions: [] as string[] };
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [erpTheme,setErpTheme]=useState<"light"|"dark">("light");
@@ -468,5 +468,24 @@ export default function App() {
         <main className="j-content"><UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats }} /></UiLanguageContext.Provider></main>
       </section>
     </div>
+  );
+}
+
+
+export function ErrorBoundary() {
+  const error = useRouteError();
+  const status = isRouteErrorResponse(error) ? error.status : 500;
+  useEffect(() => {
+    console.error("Route Error:", {
+      status,
+      message: error instanceof Error ? error.message : isRouteErrorResponse(error) ? error.statusText : "Unknown route error",
+    });
+  }, [error, status]);
+  return (
+    <main role="alert" style={{ maxWidth: 640, margin: "10vh auto", padding: 24, fontFamily: "sans-serif" }}>
+      <h1>{status === 404 ? "Page not found (404)" : "Unexpected Server Error"}</h1>
+      <p>{status === 404 ? "The requested page was not found." : "Please try again or contact support."}</p>
+      <a href="/">Return to Dashboard</a>
+    </main>
   );
 }
