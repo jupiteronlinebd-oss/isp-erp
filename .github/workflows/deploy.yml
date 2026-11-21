@@ -1,14 +1,10 @@
 # Safe production recheck after POP validation fixes; D1 migrations remain opt-in.
 name: Build and deploy ISP ERP
 
-# Deploy on main pushes using GitHub-hosted Windows; manual dispatch remains available.
+# Legacy Windows-hosted deployment retained for deliberate manual runs only.
+# Automatic production builds/deploys use the GitHub Ubuntu workflow.
 # General D1 migrations remain opt-in and are never applied on ordinary pushes.
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
   workflow_dispatch:
     inputs:
       apply_db_migrations:
