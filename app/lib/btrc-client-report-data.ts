@@ -3,7 +3,7 @@ export const PAGE_SIZE = 50;
 export const headers = ["Client Code","PPPoE Username","Client Name","Client Type","Connection Type","Server / POP","Distributed Point","Status","Activation Date","Bandwidth (Mbps)","Allocated IP","Division","District","Thana","Address","Mobile","Email","Monthly Bill (BDT)"] as const;
 export type Filters = { q:string; clientType:string; connectionType:string; status:string; zone:string; subZone:string; box:string; server:string; ipType:string; month:string; from:string; to:string; page:number };
 export const validMonth = (v:string) => !v || /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
-export function bdMonthWindow(month:string){const [year,m]=month.split("-").map(Number);const start=`${month}-01 00:00:00`;const end=`${new Date(Date.UTC(year,m,1)).toISOString().slice(0,10)} 00:00:00`;return {start,end};}
+export function bdMonthWindow(month:string){const [year,m]=month.split("-").map(Number);const offset=6*60*60*1000;const start=new Date(Date.UTC(year,m-1,1)-offset).toISOString();const end=new Date(Date.UTC(year,m,1)-offset).toISOString();return {start,end};}
 export const validDate = (v:string) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v);
 export function csvCell(value:unknown){let s=String(value??"");if(/^\s*[=+@-]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
 export function readFilters(url:URL):Filters {
