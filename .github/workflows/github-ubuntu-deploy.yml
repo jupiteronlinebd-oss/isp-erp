@@ -80,6 +80,8 @@ jobs:
           node scripts/test-btrc-accounting-source-status.mjs
           python3 scripts/test-client-billing-date-modes.py
       - name: Build ERP
+        env:
+          VITE_JUPITERBD_RELEASE_SHA: ${{ github.sha }}
         run: npm run build
       - name: Install mobile dependencies
         run: npm ci --prefix apps/mobile --include=optional
