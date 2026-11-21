@@ -3,9 +3,11 @@ import { Form, useFetcher, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { dhakaCalendarParts } from "../lib/invoice-generation-calendar";
 
 function currentPeriod() {
-  return new Date().toISOString().slice(0, 7);
+  const today = dhakaCalendarParts(new Date());
+  return `${today.year}-${String(today.month).padStart(2,"0")}`;
 }
 
 function validPeriod(value: string) {
@@ -28,36 +30,54 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const requested = url.searchParams.get("period") || currentPeriod();
   const period = validPeriod(requested) ? requested : currentPeriod();
   const db = env.DB;
+  const legacySettings = await db.prepare("SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email FROM monthly_billing_settings WHERE id=1").first<any>();
+  let settings = { ...legacySettings, generation_mode: "monthly_fixed_date", fixed_billing_day: Number(legacySettings?.billing_day || 1), invoice_due_day: Number(legacySettings?.due_day || 10) };
+  try {
+    const advanced = await db.prepare("SELECT generation_mode,fixed_billing_day,invoice_due_day FROM monthly_billing_settings WHERE id=1").first<any>();
+    if (advanced) settings = { ...settings, ...advanced };
+  } catch {
+    // Before the add-only billing mode migration is installed, show the legacy fixed-date settings.
+  }
+  const mode: "monthly_fixed_date" | "client_billing_date" = settings.generation_mode === "client_billing_date" ? "client_billing_date" : "monthly_fixed_date";
+  const today = dhakaCalendarParts(new Date());
+  const asOfDate = `${today.year}-${String(today.month).padStart(2,"0")}-${String(today.day).padStart(2,"0")}`;
+  const fallbackBillingDay = Number(settings.fixed_billing_day || settings.billing_day || 1);
+  const issueDateExpr = `('${period}' || '-' || printf('%02d', min(coalesce(c.billing_day,${fallbackBillingDay}), CAST(strftime('%d', date('${period}-01', '+1 month', '-1 day')) AS INTEGER))))`;
+  const dueEligibility = mode === "client_billing_date" ? `AND (c.billing_start_month IS NULL OR c.billing_start_month <= '${period}') AND ${issueDateExpr} <= ?` : "";
   const preview = await db.prepare(`
     SELECT
       SUM(CASE WHEN round(coalesce(c.monthly_bill,0),2)>0
+        ${dueEligibility}
         AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND (i.billing_period=? OR (i.billing_period IS NULL AND substr(i.issue_date,1,7)=?))) THEN 1 ELSE 0 END) AS eligible,
       SUM(CASE WHEN round(coalesce(c.monthly_bill,0),2)>0
         AND EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND (i.billing_period=? OR (i.billing_period IS NULL AND substr(i.issue_date,1,7)=?))) THEN 1 ELSE 0 END) AS already_billed,
       SUM(CASE WHEN round(coalesce(c.monthly_bill,0),2)<=0 THEN 1 ELSE 0 END) AS no_monthly_charge,
       coalesce(SUM(CASE WHEN round(coalesce(c.monthly_bill,0),2)>0
+        ${dueEligibility}
         AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND (i.billing_period=? OR (i.billing_period IS NULL AND substr(i.issue_date,1,7)=?)))
         THEN round(c.monthly_bill,2) ELSE 0 END),0) AS total_amount
     FROM customers c
     WHERE c.archived_at IS NULL AND lower(c.status)='active'
-  `).bind(period,period,period,period,period,period).first();
-  const settings = await db.prepare("SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email FROM monthly_billing_settings WHERE id=1").first();
-  return { period, defaultDueDate: lastDayOfPeriod(period), preview, settings, canCreate: hasPermission(session, "billing.create_invoice") };
+  `).bind(...(mode === "client_billing_date" ? [asOfDate] : []),period,period,period,period,
+    ...(mode === "client_billing_date" ? [asOfDate] : []),period,period).first();
+  return { period, defaultDueDate: lastDayOfPeriod(period), preview, settings, mode, canCreate: hasPermission(session, "billing.create_invoice") };
 }
 
 export default function BillingRunPage() {
   const { t } = useUiLanguage();
   const data = useLoaderData<typeof loader>();
+  const mode = data.mode;
   const fetcher = useFetcher<{ success?: boolean; error?: string; message?: string; period?: string; created?: number; total_amount?: number }>();
   const settingsFetcher = useFetcher<{ success?: boolean; error?: string; message?: string }>();
   const revalidator = useRevalidator();
   const [dueDate, setDueDate] = useState(data.defaultDueDate);
-  const initialSettings = data.settings as {enabled:number;billing_day:number;billing_hour:number;billing_minute:number;due_day:number;notify_sms:number;notify_email:number};
+  const initialSettings = data.settings as {enabled:number;billing_day:number;billing_hour:number;billing_minute:number;due_day:number;notify_sms:number;notify_email:number;generation_mode:string;fixed_billing_day:number;invoice_due_day:number};
   const [scheduleEnabled, setScheduleEnabled] = useState(Boolean(initialSettings?.enabled));
-  const [billingDay, setBillingDay] = useState(Number(initialSettings?.billing_day || 1));
+  const [generationMode, setGenerationMode] = useState<"monthly_fixed_date"|"client_billing_date">(data.mode);
+  const [billingDay, setBillingDay] = useState(Number(initialSettings?.fixed_billing_day || initialSettings?.billing_day || 1));
   const [billingHour, setBillingHour] = useState(Number(initialSettings?.billing_hour ?? 8));
   const [billingMinute, setBillingMinute] = useState(Number(initialSettings?.billing_minute ?? 0));
-  const [dueDay, setDueDay] = useState(Number(initialSettings?.due_day || 10));
+  const [dueDay, setDueDay] = useState(Number(initialSettings?.invoice_due_day || initialSettings?.due_day || 10));
   const [notifySms, setNotifySms] = useState(Boolean(initialSettings?.notify_sms));
   const [notifyEmail, setNotifyEmail] = useState(Boolean(initialSettings?.notify_email));
   const [notice, setNotice] = useState("");
@@ -65,9 +85,9 @@ export default function BillingRunPage() {
   useEffect(() => {
     setDueDate(data.defaultDueDate);
     const s = data.settings as typeof initialSettings;
-    setScheduleEnabled(Boolean(s?.enabled));setBillingDay(Number(s?.billing_day||1));setBillingHour(Number(s?.billing_hour??8));setBillingMinute(Number(s?.billing_minute??0));
-    setDueDay(Number(s?.due_day||10));setNotifySms(Boolean(s?.notify_sms));setNotifyEmail(Boolean(s?.notify_email));
-  }, [data.period, data.defaultDueDate, data.settings]);
+    setScheduleEnabled(Boolean(s?.enabled));setGenerationMode(data.mode);setBillingDay(Number(s?.fixed_billing_day||s?.billing_day||1));setBillingHour(Number(s?.billing_hour??8));setBillingMinute(Number(s?.billing_minute??0));
+    setDueDay(Number(s?.invoice_due_day||s?.due_day||10));setNotifySms(Boolean(s?.notify_sms));setNotifyEmail(Boolean(s?.notify_email));
+  }, [data.period, data.defaultDueDate, data.settings, data.mode]);
   useEffect(() => {
     if (!fetcher.data) return;
     setNotice(fetcher.data.success
@@ -85,7 +105,7 @@ export default function BillingRunPage() {
   };
   const saveSchedule = (event:React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();setSettingsNotice("");
-    settingsFetcher.submit({enabled:scheduleEnabled,billing_day:billingDay,billing_hour:billingHour,billing_minute:billingMinute,due_day:dueDay,notify_sms:notifySms,notify_email:notifyEmail},{method:"post",action:"/api/monthly-billing-settings",encType:"application/json"});
+    settingsFetcher.submit({enabled:scheduleEnabled,generation_mode:generationMode,billing_day:billingDay,billing_hour:billingHour,billing_minute:billingMinute,due_day:dueDay,notify_sms:notifySms,notify_email:notifyEmail},{method:"post",action:"/api/monthly-billing-settings",encType:"application/json"});
   };
   useEffect(()=>{if(!settingsFetcher.data)return;setSettingsNotice(settingsFetcher.data.success?t("Automatic billing schedule saved."):settingsFetcher.data.error||t("Settings could not be saved."));if(settingsFetcher.data.success)revalidator.revalidate();},[settingsFetcher.data,revalidator]);
 
@@ -110,9 +130,9 @@ export default function BillingRunPage() {
     </section>
     {data.canCreate&&<section className="run-card">
       <h2 style={{fontSize:17,marginTop:0}}>{t("Confirm invoice cycle")}</h2>
-      <p className="run-muted">{t("Billing month:")} <b>{data.period}</b> · {t("Issue date:")} <b>{data.period}-01</b>. {t("The default due date is the last day of the month; adjust it if your billing policy uses a different date.")}</p>
+      <p className="run-muted">{t("Billing month:")} <b>{data.period}</b> · {t("Issue date:")} <b>{mode==="client_billing_date"?t("Each eligible client’s billing date"):`${data.period}-01`}</b>. {mode==="client_billing_date"?t("Each invoice uses the saved due-day setting, on the same month or the next month when needed."):t("The default due date is the last day of the month; adjust it if your billing policy uses a different date.")}</p>
       <div className="run-form">
-        <div><label htmlFor="billing-due-date">{t("Invoice due date")}</label><input id="billing-due-date" type="date" value={dueDate} min={`${data.period}-01`} onChange={event => setDueDate(event.currentTarget.value)} required /></div>
+        <div><label htmlFor="billing-due-date">{t("Invoice due date")}</label><input id="billing-due-date" type="date" value={dueDate} min={`${data.period}-01`} onChange={event => setDueDate(event.currentTarget.value)} required disabled={mode==="client_billing_date"}/>{mode==="client_billing_date"&&<small className="run-muted">Each client invoice uses the saved due-day setting, on the same month or the next month when needed.</small>}</div>
         <div className="run-checks"><label><input type="checkbox" checked={notifySms} onChange={event=>setNotifySms(event.currentTarget.checked)}/> {t("Queue SMS")}</label><label><input type="checkbox" checked={notifyEmail} onChange={event=>setNotifyEmail(event.currentTarget.checked)}/> {t("Queue email")}</label></div>
         <button type="button" className="run-button" disabled={!Number(preview.eligible || 0) || fetcher.state !== "idle" || !dueDate} onClick={createRun}>{fetcher.state !== "idle" ? t("Generating.") : t("Generate Monthly Invoices")}</button>
       </div>
@@ -120,13 +140,14 @@ export default function BillingRunPage() {
     </section>}
     {data.canCreate&&<section className="run-card">
       <h2 style={{fontSize:17,marginTop:0}}>{t("Automatic monthly schedule")} · {t("Bangladesh time")}</h2>
-      <p className="run-muted">All eligible customers are processed together on the selected day and hour. Scheduled SMS/email is queued and delivered in small background batches. The schedule uses Asia/Dhaka time; choose a day from 1-28 so it exists in every month.</p>
+      <p className="run-muted">Scheduled SMS/email is queued and delivered in small background batches. The schedule uses Asia/Dhaka time. Monthly Fixed Date retains the existing all-client cycle; Client Billing Date issues each invoice on that client’s date. A missing client date uses the saved fallback day. Days 29–31 are clamped to each month’s last day.</p>
       <Form className="run-form" onSubmit={saveSchedule}>
         <div><label htmlFor="schedule-enabled">{t("Automatic invoice generation")}</label><select id="schedule-enabled" value={scheduleEnabled?"on":"off"} onChange={event=>setScheduleEnabled(event.currentTarget.value==="on")}><option value="off">{t("Disabled")}</option><option value="on">{t("Enabled")}</option></select></div>
-        <div><label htmlFor="schedule-day">{t("Generate on day")}</label><select id="schedule-day" value={billingDay} onChange={event=>setBillingDay(Number(event.currentTarget.value))}>{Array.from({length:28},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>
+        <div><label htmlFor="schedule-mode">{t("Invoice generation mode")}</label><select id="schedule-mode" value={generationMode} onChange={event=>setGenerationMode(event.currentTarget.value as typeof generationMode)}><option value="monthly_fixed_date">{t("Monthly Fixed Date")}</option><option value="client_billing_date">{t("Client Billing Date")}</option></select></div>
+        <div><label htmlFor="schedule-day">{t(generationMode==="monthly_fixed_date"?"Generate on day":"Fallback billing day")}</label><select id="schedule-day" value={billingDay} onChange={event=>setBillingDay(Number(event.currentTarget.value))}>{Array.from({length:31},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>
         <div><label htmlFor="schedule-hour">{t("Generate at (Asia/Dhaka)")}</label><select id="schedule-hour" value={billingHour} onChange={event=>setBillingHour(Number(event.currentTarget.value))}>{Array.from({length:24},(_,i)=><option key={i} value={i}>{String(i).padStart(2,"0")}:00</option>)}</select></div>
         <div><label htmlFor="schedule-minute">{t("Minute")}</label><select id="schedule-minute" value={billingMinute} onChange={event=>setBillingMinute(Number(event.currentTarget.value))}>{Array.from({length:12},(_,i)=><option key={i*5} value={i*5}>{String(i*5).padStart(2,"0")}</option>)}</select></div>
-        <div><label htmlFor="schedule-due-day">{t("Due day each month")}</label><select id="schedule-due-day" value={dueDay} onChange={event=>setDueDay(Number(event.currentTarget.value))}>{Array.from({length:28},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>
+        <div><label htmlFor="schedule-due-day">{t("Due day each month")}</label><select id="schedule-due-day" value={dueDay} onChange={event=>setDueDay(Number(event.currentTarget.value))}>{Array.from({length:31},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>
         <div className="run-checks"><label><input type="checkbox" checked={notifySms} onChange={event=>setNotifySms(event.currentTarget.checked)}/> {t("Automatic SMS")}</label><label><input type="checkbox" checked={notifyEmail} onChange={event=>setNotifyEmail(event.currentTarget.checked)}/> {t("Automatic email")}</label></div>
         <button className="run-button" type="submit" disabled={settingsFetcher.state!=="idle"}>{settingsFetcher.state!=="idle"?t("Saving."):t("Save Schedule")}</button>
       </Form>

@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { generateMonthlyInvoices } from "../lib/monthly-billing.server";
+import { dhakaCalendarParts } from "../lib/invoice-generation-calendar";
 
 function validPeriod(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return false;
@@ -44,6 +45,21 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (!hasPermission(session, "billing.create_invoice")) return Response.json({ success: false, error: "Invoice generation permission required" }, { status: 403 });
 
   try {
+    const legacySettings = await env.DB.prepare("SELECT billing_day,due_day,notify_sms,notify_email FROM monthly_billing_settings WHERE id=1")
+      .first<{billing_day:number;due_day:number;notify_sms:number;notify_email:number}>();
+    let generationMode: "monthly_fixed_date" | "client_billing_date" = "monthly_fixed_date";
+    let fixedBillingDay = Number(legacySettings?.billing_day || 1);
+    let dueDay = Number(legacySettings?.due_day || 10);
+    try {
+      const settings = await env.DB.prepare("SELECT generation_mode,fixed_billing_day,invoice_due_day FROM monthly_billing_settings WHERE id=1")
+        .first<{generation_mode:string;fixed_billing_day:number;invoice_due_day:number}>();
+      if (settings?.generation_mode === "client_billing_date") generationMode = "client_billing_date";
+      fixedBillingDay = Number(settings?.fixed_billing_day || fixedBillingDay);
+      dueDay = Number(settings?.invoice_due_day || dueDay);
+    } catch {
+      // Before the additive migration is applied, preserve the legacy fixed-day mode.
+    }
+    const today = dhakaCalendarParts(new Date());
     const result = await generateMonthlyInvoices(env.DB, {
       period: body.period,
       dueDate: body.due_date,
@@ -52,7 +68,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
       initiatedByEmail: session.email,
       source: "manual",
       notifySms: body.notify_sms === true,
-      notifyEmail: body.notify_email === true
+      notifyEmail: body.notify_email === true,
+      generationMode,
+      fixedBillingDay,
+      dueDay,
+      asOfDate: `${today.year}-${String(today.month).padStart(2,"0")}-${String(today.day).padStart(2,"0")}`
     });
     return Response.json({
       success: true,

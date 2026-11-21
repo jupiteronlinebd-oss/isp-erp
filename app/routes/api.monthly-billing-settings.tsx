@@ -17,23 +17,45 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const billingHour = Number(body.billing_hour);
   const billingMinute = Number(body.billing_minute);
   const dueDay = Number(body.due_day);
-  if (![billingDay, dueDay].every(value => Number.isSafeInteger(value) && value >= 1 && value <= 28) || dueDay < billingDay ||
+  const generationMode = body.generation_mode;
+  if (![billingDay, dueDay].every(value => Number.isSafeInteger(value) && value >= 1 && value <= 31) ||
+      !["monthly_fixed_date", "client_billing_date"].includes(String(generationMode)) ||
       !Number.isSafeInteger(billingHour) || billingHour < 0 || billingHour > 23 ||
       !Number.isSafeInteger(billingMinute) || billingMinute < 0 || billingMinute > 55 || billingMinute % 5 !== 0 ||
       typeof body.enabled !== "boolean" || typeof body.notify_sms !== "boolean" || typeof body.notify_email !== "boolean") {
-    return Response.json({ success: false, error: "Choose a due day on or after the billing day, days from 1-28, a valid hour/minute, and explicit notification options" }, { status: 400 });
+    return Response.json({ success: false, error: "Choose a billing mode, billing and due days from 1-31, a valid hour/minute, and explicit notification options" }, { status: 400 });
   }
 
   const env = context.cloudflare.env as Env;
   const session = await getStaffSession(env as AuthEnv, request);
   if (!session) return Response.json({ success: false, error: "Authentication required" }, { status: 401 });
   if (!hasPermission(session, "billing.create_invoice")) return Response.json({ success: false, error: "Billing schedule permission required" }, { status: 403 });
-  await env.DB.prepare(`
+  const before = await env.DB.prepare(`
+    SELECT generation_mode,fixed_billing_day,invoice_due_day,enabled,billing_hour,billing_minute,notify_sms,notify_email
+    FROM monthly_billing_settings WHERE id=1
+  `).first();
+  if (!before) return Response.json({ success: false, error: "Billing schedule settings are unavailable" }, { status: 503 });
+  const after = {
+    generation_mode: generationMode,
+    fixed_billing_day: billingDay,
+    invoice_due_day: dueDay,
+    enabled: body.enabled,
+    billing_hour: billingHour,
+    billing_minute: billingMinute,
+    notify_sms: body.notify_sms,
+    notify_email: body.notify_email
+  };
+  await env.DB.batch([
+    env.DB.prepare(`
     UPDATE monthly_billing_settings
-    SET enabled=?,billing_day=?,billing_hour=?,billing_minute=?,due_day=?,notify_sms=?,notify_email=?,updated_by=?,updated_by_name=?,updated_at=datetime('now')
+    SET enabled=?,billing_day=?,billing_hour=?,billing_minute=?,due_day=?,notify_sms=?,notify_email=?,
+      generation_mode=?,fixed_billing_day=?,invoice_due_day=?,updated_by=?,updated_by_name=?,updated_at=datetime('now')
     WHERE id=1
-  `).bind(body.enabled ? 1 : 0, billingDay, billingHour, billingMinute, dueDay, body.notify_sms ? 1 : 0,
-    body.notify_email ? 1 : 0, session.staffId, session.name).run();
+  `).bind(body.enabled ? 1 : 0, Math.min(billingDay,28), billingHour, billingMinute, Math.min(dueDay,28), body.notify_sms ? 1 : 0,
+      body.notify_email ? 1 : 0, generationMode, billingDay, dueDay, session.staffId, session.name),
+    env.DB.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json)
+      VALUES(?,?,?,?,?,?,?)`).bind(session.staffId,"monthly_billing_settings.updated","billing","billing_schedule","1",JSON.stringify(before),JSON.stringify(after))
+  ]);
   return Response.json({ success: true, message: "Automatic monthly billing settings saved" }, { headers: { "Cache-Control": "no-store" } });
 }
 
