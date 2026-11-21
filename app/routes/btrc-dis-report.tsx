@@ -31,7 +31,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     throw new Response("Only the previous completed Bangladesh month can be generated manually.", { status: 400 });
   }
   const result = await generateMonthlyBtrcDisReport(env.DB, month);
-  return redirect("/reports/btrc-dis?month=" + encodeURIComponent(month) + "&test=" + encodeURIComponent(result.created ? "created" : result.reason || "unchanged"));
+  return redirect("/reports/btrc-dis?test=" + encodeURIComponent(result.created ? "created" : result.reason || "unchanged") + (result.created || result.reason === "already_exists" ? "&month=" + encodeURIComponent(month) : ""));
 }
 function snapshotRows(value: string, month: string): Row[] {
   const parsed: unknown = JSON.parse(value);
@@ -84,7 +84,7 @@ export async function loader({request,context}:LoaderFunctionArgs) {
     generatedAt=snapshot.generated_at;
     sessionCount=Number(snapshot.session_count||0);
   }
-  return {month,months,rows,generatedAt,sessionCount,headers:[...HEADERS],canExport:hasPermission(session,"btrc.dis.export")};
+  return {month,months,rows,generatedAt,sessionCount,headers:[...HEADERS],canExport:hasPermission(session,"btrc.dis.export"),manualMonth:previousCompleteBdMonth(),manualStatus:(url.searchParams.get("test")||"").slice(0,50)};
 }
 export default function BtrcDisReport() {
   const {t}=useUiLanguage();
@@ -100,6 +100,8 @@ export default function BtrcDisReport() {
         <label style={lab}>{t("Saved monthly report")}<select name="month" defaultValue={d.month} style={field}><option value="">{t("Select month")}</option>{d.months.map(x=><option key={x.report_month} value={x.report_month}>{x.report_month} · {Number(x.subscriber_count).toLocaleString("en-BD")} {t("clients")}</option>)}</select></label>
         <button style={primary}>{t("View Report")}</button>
       </form>
+      {d.canExport?<Form method="post" style={{marginTop:12,display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}><input type="hidden" name="month" value={d.manualMonth}/><button type="submit" style={primary}>{t("Generate previous month")} ({d.manualMonth})</button><small>{t("Admin only · previous completed Bangladesh month · existing snapshot is preserved")}</small></Form>:null}
+      {d.manualStatus?<small role="status">{t("Manual report result")}: {d.manualStatus}</small>:null}
       <div style={{marginTop:12,borderTop:"1px solid #e5edf3",paddingTop:10}}>
         <b>{t("Saved reports (up to 60 months)")}</b>
         <div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:8}}>{d.months.map(x=><a key={x.report_month} href={"/reports/btrc-dis?month="+encodeURIComponent(x.report_month)} style={link}>{x.report_month} · {Number(x.subscriber_count).toLocaleString("en-BD")}</a>)}</div>
