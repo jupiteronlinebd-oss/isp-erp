@@ -419,6 +419,7 @@ export default function DashboardPage() {
   const trafficMax=Math.max(1,...trafficSamples.map((sample:any)=>Math.max(Number(sample.rx_bps||0),Number(sample.tx_bps||0))));
   const formatRate=(bps:number)=>bps>=1e9?(bps/1e9).toFixed(2)+" Gbps":bps>=1e6?(bps/1e6).toFixed(2)+" Mbps":bps>=1e3?(bps/1e3).toFixed(1)+" Kbps":Math.round(bps)+" bps";
   const recentTickets = (tickets as any[]).slice(0, 3);
+  const openTicketCount = (tickets as any[]).filter((ticket:any)=>["open","pending","in_progress"].includes(String(ticket.status||"").trim().toLowerCase())).length;
   const activeSupportTickets = (tickets as any[]).filter((ticket:any)=>["open","pending","in_progress"].includes(String(ticket.status||"").trim().toLowerCase())).slice(0,3);
   return <div data-theme={dashboardTheme} data-accent={dashboardAccent} className="jbd-dashboard">
     <style>{`
@@ -730,7 +731,7 @@ export default function DashboardPage() {
       {showCustomers&&<Link to="/customers/new" className="jbd-mini-card"><span>＋ New This Month</span><strong>{Number(monthly.find((m:any)=>String(m.month)===new Date(Date.now()+6*3600000).toISOString().slice(0,7))?.total||0)}</strong></Link>}
       {showBilling&&<Link to="/billing/daily-operations" className="jbd-mini-card"><span>◷ Expiring in 3 Days</span><strong>{expiringClients}</strong></Link>}
       {showCustomers&&<Link to="/customers?status=left" className="jbd-mini-card"><span>◉ Left Clients</span><strong>{customerStatusCount("left")}</strong></Link>}
-      {showSupport&&<Link to="/tickets" className="jbd-mini-card"><span>🎫 Support Tickets</span><strong>{tickets.length}</strong></Link>}
+      {showSupport&&<Link to="/tickets" className="jbd-mini-card"><span>🎫 Open Tickets</span><strong>{openTicketCount}</strong></Link>}
       {showNetwork&&<Link to="/network-olt-dashboard" className="jbd-mini-card"><span>◇ Registered OLTs</span><strong>{Number(network.olts||0)}</strong></Link>}
       {showBilling&&<Link to="/expenses" className="jbd-mini-card"><span>↘ Monthly Expenses</span><strong>View</strong><small>Open verified expense records</small></Link>}
       {(isSuperUser||canViewModule("settings"))&&<Link to="/settings/sms" className="jbd-mini-card"><span>✉ SMS Balance</span><strong>—</strong><small>Balance not available in dashboard loader</small></Link>}
