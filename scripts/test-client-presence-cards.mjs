@@ -54,6 +54,23 @@ for (const page of [dashboard, directory]) {
   }
 }
 assert.match(dashboard, /presence:readCustomers\?presence:/, "dashboard must not leak unauthorized customer totals");
+// A hidden card is not a security boundary: loader JSON must redact every
+// cross-module aggregate, including new stats added to the central helper.
+const scopedStart = dashboard.indexOf("  const scopedStats={");
+const scopedEnd = dashboard.indexOf("\n  };", scopedStart);
+assert.ok(scopedStart >= 0 && scopedEnd > scopedStart, "Must preserve explicit scoped stats object");
+const scopedBlock = dashboard.slice(scopedStart, scopedEnd);
+assert.ok(scopedBlock, "Dashboard must have explicit scoped stat serializer");
+assert.ok(!scopedBlock.includes("...stats") && !scopedBlock.includes("...(stats"), "Spreading global stats would expose hidden totals");
+for (const [field,allowed] of [
+  ["customers","readCustomers"],["activeCustomers","readCustomers"],
+  ["invoices","readBilling"],["unpaidInvoices","readBilling"],["payments","readBilling"],
+  ["openTickets","readSupport"],["devices","readNetwork"],["onlineDevices","readNetwork"],
+  ["staff","readPayroll"]
+]) {
+  assert.ok(scopedBlock.includes(field+":"+allowed+"?stats."+field+":0"), "Missing RBAC-redaction for "+field);
+}
+
 const dashboardApi = readFileSync(new URL("../app/routes/api.dashboard.tsx", import.meta.url), "utf8");
 assert.match(dashboardApi, /getStaffSession\(env, request\)/, "dashboard API must authenticate independently of Worker routing");
 assert.match(dashboardApi, /hasPermission\(session, "dashboard.view"\)/, "dashboard API must enforce RBAC");
