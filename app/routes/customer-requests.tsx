@@ -1,17 +1,26 @@
+import { getAdminSession, hasPermission, isSameOrigin } from "../lib/auth.server";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, redirect, useLoaderData, useActionData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
-export async function loader({ context }: LoaderFunctionArgs) {
+export async function loader({ context, request }: LoaderFunctionArgs) {
  const env=context.cloudflare.env as Env;
+ const session=await getAdminSession(env,request);
+ if(!session) throw redirect("/login");
+ if(!hasPermission(session,"customers.view")&&!hasPermission(session,"customers.create")) throw new Response("Forbidden",{status:403});
  const [rows,pkgs,webRequests]=await Promise.all([
   env.DB.prepare("SELECT r.*,p.name AS package_name FROM customer_requests r LEFT JOIN packages p ON p.id=r.requested_package_id ORDER BY r.created_at DESC LIMIT 200").all(),
   env.DB.prepare("SELECT id,name FROM packages WHERE is_active=1 ORDER BY name").all(),
-  env.DB.prepare("SELECT * FROM website_connection_requests ORDER BY created_at DESC LIMIT 200").all()
+  env.DB.prepare("SELECT * FROM website_connection_requests ORDER BY created_at DESC LIMIT 200").all().catch((error:unknown)=>{if(String(error).includes("no such table"))return {results:[]};throw error;})
  ]);
  return {requests:rows.results,packages:pkgs.results,webRequests:webRequests.results};
 }
 export async function action({context,request}:ActionFunctionArgs) {
+ const env=context.cloudflare.env as Env;
+ const session=await getAdminSession(env,request);
+ if(!session) throw redirect("/login");
+ if(!hasPermission(session,"customers.create")) throw new Response("Forbidden",{status:403});
+ if(!isSameOrigin(request)) throw new Response("Forbidden",{status:403});
  const f=await request.formData();
  const name=String(f.get("applicant_name")||"").trim().slice(0,150);
  const phone=String(f.get("phone")||"").trim().slice(0,30);
@@ -23,7 +32,6 @@ export async function action({context,request}:ActionFunctionArgs) {
  const packageId=raw?Number(raw):null;
  if(!name||!/^\+?[0-9][0-9\s-]{5,24}$/.test(phone)) return {error:"নাম ও সঠিক ফোন নম্বর দিন।"};
  if(!["new_connection","change_package","relocation","disconnection","other"].includes(type)) return {error:"আবেদনের ধরন সঠিক নয়।"};
- const env=context.cloudflare.env as Env;
  if(packageId!==null) {
   if(!Number.isSafeInteger(packageId)||packageId<=0) return {error:"প্যাকেজ সঠিক নয়।"};
   const pkg=await env.DB.prepare("SELECT id FROM packages WHERE id=? AND is_active=1").bind(packageId).first();
