@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
+import './test-mobile-auth-runtime.mjs';
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const read = path => readFileSync(path, 'utf8');
@@ -27,6 +28,61 @@ assert.match(source, /'BTRC Reports':'বিটিআরসি রিপোর�
 assert.match(source, /'Open module →':'মডিউল খুলুন →'/);
 assert.match(source, /onPress=\{openPasswordRecovery\}/);
 const modules = loadTs('apps/mobile/src/lib/staff-modules.ts');
+const sessionPolicy = loadTs('apps/mobile/src/auth/staff-session-policy.ts');
+for (const [status, body, expected] of [
+  [401, null, true],
+  [401, { error: 'Session expired' }, true],
+  [403, { should_logout: true }, true],
+  [403, { should_logout: false }, false],
+  [403, { should_logout: 'true' }, false],
+  [403, { error: 'Permission denied' }, false],
+  [403, null, false],
+  [400, { should_logout: true }, false],
+  [500, { should_logout: true }, false],
+  [503, { retryable: true }, false],
+  [429, { error: 'Rate limited' }, false],
+  [403, [], false],
+  [200, { should_logout: true }, false],
+]) assert.equal(sessionPolicy.shouldEndStaffSession(status, body), expected, 'Unexpected staff session revocation decision for HTTP ' + status);
+assert.match(read('apps/mobile/src/auth/auth-context.tsx'), /if \(!shouldEndStaffSession\(response\.status, body\)\) return false;/);
+assert.match(read('apps/mobile/src/auth/auth-context.tsx'), /typeof body\?\.error === 'string'/, 'A JSON null body must not prevent 401 session revocation');
+
+const nativeAuth = read('apps/mobile/src/auth/auth-context.tsx');
+assert.match(nativeAuth, /class SessionVerificationError extends Error/,
+  'Restored identity failures must retain an explicit server revocation decision');
+assert.match(nativeAuth, /shouldEndStaffSession\(response\.status, body\)/,
+  'Identity restore must use the same strict 401/explicit 403 revocation policy');
+assert.match(nativeAuth, /if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);/,
+  'Temporary server/network failures must not erase the secure stored token');
+assert.match(nativeAuth, /body\?\.success !== true/,
+  'A failed or missing identity payload must never grant native access');
+assert.match(nativeAuth, /setIdentity\(null\);[\s\S]*?finally \{[\s\S]*?setLoading\(false\);/,
+  'Unverified restored sessions must remain signed out until server acceptance');
+
+
+// Post-login revalidation must never expose an unverified staff/customer identity.
+// An explicitly revoked session clears secure storage; a transient outage must
+// leave the identity null and must not silently redirect into another role.
+const loginFlow = nativeAuth.split('const login = useCallback(')[1]?.split('const logout = useCallback(')[0];
+assert.ok(loginFlow, 'Native login flow must remain present');
+assert.match(loginFlow, /await saveMobileSession\(kind, body\.mobileToken\);/);
+assert.match(loginFlow, /const verifiedIdentity = await loadIdentity\(kind\);\s*setIdentity\(verifiedIdentity\);/,
+  'Only successfully revalidated identities may enter an authenticated native route');
+assert.match(loginFlow, /catch \(error\) \{[\s\S]*?if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);\s*\}[\s\S]*?setIdentity\(null\);\s*throw error;/,
+  'Failed post-login verification must keep identity null and clear stored credentials on revocation');
+const restoreFlow = nativeAuth.split('const restore = useCallback(')[1]?.split('useEffect(() => { const timer')[0];
+assert.ok(restoreFlow, 'Native session restoration flow must remain present');
+assert.match(restoreFlow, /if \(kind\) \{\s*const verified = await loadIdentity\(kind\);[\s\S]*?setIdentity\(verified\);/,
+  'A known saved staff actor must never be silently switched to a customer actor');
+assert.match(restoreFlow, /setIdentity\(null\);[\s\S]*?finally \{[\s\S]*?setLoading\(false\);/,
+  'Unverified restored sessions must remain inaccessible');
+assert.match(restoreFlow, /if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);/,
+  'Server-confirmed revocations must clear stored credentials during restore');
+assert.match(restoreFlow, /revision !== sessionRevision\.current/,
+  'A previous restore must not clobber a new login or its saved token');
+assert.match(nativeAuth, /if \(Platform\.OS === 'web' \|\| !retryOnForeground \|\| identity\) return;/,
+  'Only unverified saved native sessions may retry on foreground');
+
 const staff = (permissions, role = 'staff') => ({ kind: 'staff', role, permissions, staffId: 10, name: 'Fixture' });
 const customer = { kind: 'client', role: 'client', permissions: ['*'], name: 'Fixture' };
 const admin = staff(['*'], 'admin');
