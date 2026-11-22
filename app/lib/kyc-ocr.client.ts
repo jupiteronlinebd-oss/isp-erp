@@ -1,5 +1,5 @@
 export type KycDocType="nid_smart"|"nid_old"|"birth_certificate"|"passport"|"driving_license"|"student_id"|"trade_license"|"tin_certificate";
-export type KycFields={name?:string;nid_number?:string;kyc_document_number?:string;date_of_birth?:string;father_name?:string;mother_name?:string;present_address?:string;permanent_address?:string};
+export type KycFields={name?:string;name_bn?:string;nid_number?:string;kyc_document_number?:string;date_of_birth?:string;father_name?:string;mother_name?:string;present_address?:string;permanent_address?:string};
 const digits:Record<string,string>={"০":"0","১":"1","২":"2","৩":"3","৪":"4","৫":"5","৬":"6","৭":"7","৮":"8","৯":"9"};
 export const latinDigits=(s:string)=>s.replace(/[০-৯]/g,c=>digits[c]||c);
 export function detectKycDocumentType(raw:string):KycDocType|null {
@@ -31,6 +31,7 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
   return "";
  };
  const name=matchLine([/^(?:name(?: in english)?|full name|নাম(?: \(ইংরেজি\))?|নাম)\s*[:：-]\s*(.+)$/i,/^given names?\s*[:：-]\s*(.+)$/i]);
+ const banglaName=matchLine([/^(?:নাম(?:\\s*\\(বাংলা\\))?|বাংলা নাম)\\s*[:：ঃ-]\\s*(.+)$/i]);
  const father=matchLine([/^(?:father'?s? name|father|পিতার নাম|পিতা)\s*[:：-]\s*(.+)$/i]);
  const mother=matchLine([/^(?:mother'?s? name|mother|মাতার নাম|মাতা)\s*[:：-]\s*(.+)$/i]);
  // Explicit present/current address is distinct. The generic address printed on
@@ -66,7 +67,8 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
    if(y>=1900&&value.getUTCFullYear()===y&&value.getUTCMonth()===mo-1&&value.getUTCDate()===d&&value.getTime()<=Date.now())dob=String(y).padStart(4,"0")+"-"+String(mo).padStart(2,"0")+"-"+String(d).padStart(2,"0");
  }
  const out:KycFields={};
- if(name)out.name=name;
+ if(name){if(/[ঀ-৿]/.test(name))out.name_bn=name;else out.name=name;}
+ if(banglaName)out.name_bn=banglaName;
  if(father)out.father_name=father;
  if(mother)out.mother_name=mother;
  if(presentAddress)out.present_address=presentAddress;
