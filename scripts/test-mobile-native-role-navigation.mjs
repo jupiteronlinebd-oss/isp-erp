@@ -59,6 +59,25 @@ assert.match(nativeAuth, /setIdentity\(null\);\s*\} finally \{ setLoading\(false
   'Unverified restored sessions must remain signed out until server acceptance');
 
 
+// Post-login revalidation must never expose an unverified staff/customer identity.
+// An explicitly revoked session clears secure storage; a transient outage must
+// leave the identity null and must not silently redirect into another role.
+const loginFlow = nativeAuth.split('const login = useCallback(')[1]?.split('const logout = useCallback(')[0];
+assert.ok(loginFlow, 'Native login flow must remain present');
+assert.match(loginFlow, /await saveMobileSession\(kind, body\.mobileToken\);/);
+assert.match(loginFlow, /const verifiedIdentity = await loadIdentity\(kind\);\s*setIdentity\(verifiedIdentity\);/,
+  'Only successfully revalidated identities may enter an authenticated native route');
+assert.match(loginFlow, /catch \(error\) \{[\s\S]*?if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);\s*\}[\s\S]*?setIdentity\(null\);\s*throw error;/,
+  'Failed post-login verification must keep identity null and clear stored credentials on revocation');
+const restoreFlow = nativeAuth.split('const restore = useCallback(')[1]?.split('useEffect(() => { const timer')[0];
+assert.ok(restoreFlow, 'Native session restoration flow must remain present');
+assert.match(restoreFlow, /if \(kind\) setIdentity\(await loadIdentity\(kind\)\);/,
+  'A known saved staff actor must never be silently switched to a customer actor');
+assert.match(restoreFlow, /setIdentity\(null\);[\s\S]*?finally \{ setLoading\(false\); \}/,
+  'Unverified restored sessions must remain inaccessible');
+assert.match(restoreFlow, /if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);/,
+  'Server-confirmed revocations must clear stored credentials during restore');
+
 const staff = (permissions, role = 'staff') => ({ kind: 'staff', role, permissions, staffId: 10, name: 'Fixture' });
 const customer = { kind: 'client', role: 'client', permissions: ['*'], name: 'Fixture' };
 const admin = staff(['*'], 'admin');
