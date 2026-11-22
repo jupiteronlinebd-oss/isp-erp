@@ -1,4 +1,8 @@
 export const bn = {
+  "User management sections": "ব্যবহারকারী ব্যবস্থাপনার বিভাগ",
+  "Application Users": "অ্যাপ্লিকেশন ব্যবহারকারী",
+  "User Roles & Permissions": "ব্যবহারকারীর ভূমিকা ও অনুমতি",
+  "Staff accounts and role assignments · passwords are never displayed": "স্টাফ অ্যাকাউন্ট ও ভূমিকা নির্ধারণ · পাসওয়ার্ড দেখানো হয় না",
   "All Clients Bill": "সকল ক্লায়েন্টের বিল",
   "Billing List & Collection": "বিলিং তালিকা ও আদায়",
   "Bulk Billing": "বাল্ক বিলিং",
