@@ -114,17 +114,23 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
   useEffect(() => {
     if (identity?.kind !== 'staff' || Platform.OS === 'web') return;
     let cancelled = false;
+    // An old location/heartbeat response must never revoke a newer login.
+    // Both a fresh login and explicit logout advance this generation.
+    const activeSessionRevision = sessionRevision.current;
+    const isCurrentSession = () => !cancelled && activeSessionRevision === sessionRevision.current;
     let checkpointInFlight = false;
     const endSession = async (message: string) => {
-      if (cancelled) return;
+      if (!isCurrentSession()) return;
       await clearMobileSession();
-      if (cancelled) return;
+      if (!isCurrentSession()) return;
+      setRetryOnForeground(false);
       setError(message);
       setIdentity(null);
     };
     const rejectExpiredSession = async (response: Response) => {
-      if (response.status !== 401 && response.status !== 403) return false;
+      if (!isCurrentSession() || (response.status !== 401 && response.status !== 403)) return false;
       const body = await asJson(response);
+      if (!isCurrentSession()) return false;
       // Only a 401 or the server's explicit geofence/block revocation ends a
       // native session. An unrelated 403 is not authentication expiry.
       if (!shouldEndStaffSession(response.status, body)) return false;
@@ -133,28 +139,28 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     };
     const checkpoint = async () => {
       // Foreground only: no background location collection or geofence bypass.
-      if (cancelled || checkpointInFlight || AppState.currentState !== 'active') return;
+      if (!isCurrentSession() || checkpointInFlight || AppState.currentState !== 'active') return;
       checkpointInFlight = true;
       try {
         const status = await apiRequest('/api/session-location');
-        if (cancelled || await rejectExpiredSession(status)) return;
+        if (!isCurrentSession() || await rejectExpiredSession(status)) return;
         if (!status.ok) return; // Network/server errors must not extend the session.
         const body = await asJson(status);
-        if (cancelled || body?.success !== true || body?.required !== true) return;
+        if (!isCurrentSession() || body?.success !== true || body?.required !== true) return;
         const permission = await Location.getForegroundPermissionsAsync();
-        if (cancelled) return;
+        if (!isCurrentSession()) return;
         if (!permission.granted) {
           // Advisory/alert-only GPS must not trigger a client-side logout.
           // Only the server's explicit block-mode policy authorizes local
           // sign-out here; its normal 401/should_logout revocation still wins.
-          if (body.mode === 'block' && body.timeout_enforced === true) {
+          if (isCurrentSession() && body.mode === 'block' && body.timeout_enforced === true) {
             try { await apiRequest('/api/logout', { method: 'POST' }); } catch { /* best effort server revocation */ }
-            await endSession('Location permission is required for this staff session.');
+            if (isCurrentSession()) await endSession('Location permission is required for this staff session.');
           }
           return;
         }
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-        if (cancelled || AppState.currentState !== 'active') return;
+        if (!isCurrentSession() || AppState.currentState !== 'active') return;
         // Preserve the GPS fix timestamp; stale cached fixes must not become fresh proof.
         const capturedAt = Number(position.timestamp);
         if (!Number.isFinite(capturedAt) || Math.abs(Date.now() - capturedAt) > 30_000) return;
@@ -176,15 +182,15 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     const timer = setInterval(() => { void checkpoint(); }, 25_000);
     // Retain the existing activity heartbeat; GPS checks are not a replacement.
     const heartbeat = async () => {
-      if (cancelled || AppState.currentState !== 'active') return;
+      if (!isCurrentSession() || AppState.currentState !== 'active') return;
       try {
         const response = await apiRequest('/api/session-heartbeat', { method: 'POST' });
-        if (!cancelled) await rejectExpiredSession(response);
+        if (isCurrentSession()) await rejectExpiredSession(response);
       } catch { /* Transient connectivity loss does not erase the local session. */ }
     };
     const heartbeatTimer = setInterval(() => { void heartbeat(); }, 4 * 60 * 1000);
     const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') void checkpoint();
+      if (state === 'active' && isCurrentSession()) void checkpoint();
     });
     return () => { cancelled = true; clearInterval(timer); clearInterval(heartbeatTimer); subscription.remove(); };
   }, [identity?.kind, identity?.staffId]);
