@@ -12,6 +12,21 @@ on:
         type: boolean
         required: false
         default: false
+      migration_scope:
+        description: 'Explicit migration target; none means no D1 changes'
+        type: choice
+        required: true
+        default: none
+        options:
+          - none
+          - general
+          - olt-discovery
+          - olt-vendor-profiles
+          - customer-kyc
+          - customer-kyc-extra
+          - customer-onboarding-kyc
+          - customer-onboarding-otp
+          - customer-portal-communications
 
 permissions:
   contents: read
@@ -145,7 +160,7 @@ jobs:
       # Only the two additive read-only OLT observation tables are required for
       # this feature. Avoid executing unrelated pending production migrations.
       - name: Apply isolated OLT discovery D1 tables
-        if: github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[olt-discovery-only]')
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_db_migrations == true && inputs.migration_scope == 'olt-discovery'
         run: npx wrangler d1 execute isp-erp-db --remote --file=./migrations/0124_olt_router_discovery.sql
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -154,7 +169,7 @@ jobs:
       # Only five add-only, discovery-only vendor metadata rows; never run unrelated
       # migrations or touch SNMP OIDs, network devices, or router mappings.
       - name: Apply isolated OLT vendor discovery profiles
-        if: github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[olt-vendor-profiles-only]')
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_db_migrations == true && inputs.migration_scope == 'olt-vendor-profiles'
         run: npx wrangler d1 execute isp-erp-db --remote --file=./migrations/0125_olt_four_vendor_discovery_profiles.sql
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -162,7 +177,7 @@ jobs:
 
       # Only ensure the pre-existing KYC history schema exists; do not run unrelated migrations.
       - name: Apply isolated customer KYC schema
-        if: github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[customer-kyc-only]')
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_db_migrations == true && inputs.migration_scope == 'customer-kyc'
         run: npx wrangler d1 execute isp-erp-db --remote --file=./migrations/0138_customer_kyc_edit_support.sql
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -170,7 +185,7 @@ jobs:
 
       # Add only the new allow-listed KYC document table; leave all other D1 migrations alone.
       - name: Apply isolated extended KYC documents
-        if: github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[customer-kyc-extra-only]')
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_db_migrations == true && inputs.migration_scope == 'customer-kyc-extra'
         run: npx wrangler d1 execute isp-erp-db --remote --file=./migrations/0139_customer_kyc_extended_documents.sql
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -178,7 +193,7 @@ jobs:
 
       # Add only the signed customer onboarding consent table. General migrations stay skipped for this release.
       - name: Apply isolated customer onboarding consent schema
-        if: github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[customer-onboarding-kyc-only]')
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_db_migrations == true && inputs.migration_scope == 'customer-onboarding-kyc'
         run: npx wrangler d1 execute isp-erp-db --remote --file=./migrations/0140_customer_onboarding_consents.sql
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -186,7 +201,7 @@ jobs:
 
       # Apply only the onboarding OTP/terms tables for this isolated release; skip unrelated migrations.
       - name: Apply isolated onboarding OTP and terms schema
-        if: github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[customer-onboarding-otp-only]')
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_db_migrations == true && inputs.migration_scope == 'customer-onboarding-otp'
         run: npx wrangler d1 execute isp-erp-db --remote --file=./migrations/0141_customer_onboarding_otp_and_terms.sql
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -194,28 +209,28 @@ jobs:
 
       # Apply only the portal notice and support conversation tables for this isolated release.
       - name: Apply isolated customer portal communications schema
-        if: github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[customer-portal-communications-only]')
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_db_migrations == true && inputs.migration_scope == 'customer-portal-communications'
         run: npx wrangler d1 execute isp-erp-db --remote --file=./migrations/2026-11-18_customer_portal_communications.sql
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: "4cef4754dcb4078128b3ce8bc10269a8"
 
       - name: Apply additive D1 migrations
-        if: github.event_name != 'pull_request' && inputs.apply_db_migrations == true && !contains(github.event.head_commit.message, '[skip-db-migrations]') && !contains(github.event.head_commit.message, '[customer-portal-communications-only]')
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_db_migrations == true && inputs.migration_scope == 'general'
         run: npx wrangler d1 migrations apply isp-erp-db --remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: "4cef4754dcb4078128b3ce8bc10269a8"
 
       - name: Apply idempotent customer profile fields
-        if: github.event_name != 'pull_request' && inputs.apply_db_migrations == true && !contains(github.event.head_commit.message, '[skip-db-migrations]') && !contains(github.event.head_commit.message, '[customer-portal-communications-only]')
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_db_migrations == true && inputs.migration_scope == 'general'
         run: node scripts/migrate-customer-profile.mjs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: "4cef4754dcb4078128b3ce8bc10269a8"
 
       - name: Encrypt legacy customer NID values
-        if: github.event_name != 'pull_request' && inputs.apply_db_migrations == true && !contains(github.event.head_commit.message, '[skip-db-migrations]') && !contains(github.event.head_commit.message, '[customer-portal-communications-only]')
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_db_migrations == true && inputs.migration_scope == 'general'
         run: node scripts/migrate-customer-nid-encryption.mjs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -223,7 +238,7 @@ jobs:
           NID_ENCRYPTION_KEY: ${{ secrets.NID_ENCRYPTION_KEY }}
 
       - name: Enforce unique Customer Code and PPPoE Username
-        if: github.event_name != 'pull_request' && inputs.apply_db_migrations == true && !contains(github.event.head_commit.message, '[skip-db-migrations]') && !contains(github.event.head_commit.message, '[customer-portal-communications-only]')
+        if: github.event_name == 'workflow_dispatch' && inputs.apply_db_migrations == true && inputs.migration_scope == 'general'
         run: node scripts/migrate-customer-identifiers.mjs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
