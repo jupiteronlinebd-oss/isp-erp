@@ -53,7 +53,13 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
           // An outage, permission failure or explicit staff revocation must not
           // silently switch actors or become a false revocation from client401.
           if (!(error instanceof SessionVerificationError && error.status === 401)) throw error;
-          setIdentity(await loadIdentity('client'));
+          try { setIdentity(await loadIdentity('client')); }
+          catch (clientError) {
+            // No staff cookie and no customer cookie is a normal signed-out
+            // browser visit, not an expired saved native session or outage.
+            if (!(clientError instanceof SessionVerificationError && clientError.status === 401)) throw clientError;
+            setIdentity(null);
+          }
         }
       }
     } catch (error) {
