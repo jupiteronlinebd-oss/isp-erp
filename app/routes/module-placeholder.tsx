@@ -427,6 +427,9 @@ function StaffHrmPage(){
 function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes,deviceType,loadError}:{devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[];deviceType:"olt"|"switch";loadError:boolean}){
  const { t } = useUiLanguage();
  const [rows,setRows]=useState(devices),[pending,setPending]=useState(false),[message,setMessage]=useState("");
+ // A loader revalidation (including a failed read) must replace the previous rows.
+ // Do not let a card navigation keep stale inventory in the client-side state.
+ useEffect(()=>{setRows(devices);},[devices]);
  const [branchSelection,setBranchSelection]=useState("");
  const [editing,setEditing]=useState<InventoryDevice|null>(null);
  const visiblePops=pops.filter((p:any)=>branchSelection&&String(p.branch_id)===branchSelection);
@@ -494,7 +497,7 @@ export default function ModulePlaceholder() {
   if (module === "settings") return <AdminSecuritySettings/>;
   if (module === "staff" || module === "hr-payroll") return <StaffHrmPage/>;
   if (module === "mikrotik") { const moduleData = data as { routers: RouterRow[]; routerLoadError?: boolean; branches:any[]; pops:any[]; canManage:boolean }; return <MikroTikPage routers={moduleData.routers || []} routerLoadError={Boolean(moduleData.routerLoadError)} branches={moduleData.branches||[]} pops={moduleData.pops||[]} canManage={Boolean(moduleData.canManage)}/>; }
-  if (module === "olts" || module === "switches") { const moduleData=data as {devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[];loadError?:boolean}; return <NetworkDeviceInventory devices={moduleData.devices||[]} branches={moduleData.branches||[]} pops={moduleData.pops||[]} allowedTypes={moduleData.allowedTypes||[]} manageTypes={moduleData.manageTypes||[]} deviceType={module==="switches"?"switch":"olt"} loadError={Boolean(moduleData.loadError)}/>; }
+  if (module === "olts" || module === "switches") { const moduleData=data as {devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[];loadError?:boolean}; return <NetworkDeviceInventory key={module} devices={moduleData.devices||[]} branches={moduleData.branches||[]} pops={moduleData.pops||[]} allowedTypes={moduleData.allowedTypes||[]} manageTypes={moduleData.manageTypes||[]} deviceType={module==="switches"?"switch":"olt"} loadError={Boolean(moduleData.loadError)}/>; }
   const item = modules[module] || { title:"Module",description:"ERP module",status:"Not configured" };
   return <div style={{background:"#fff",border:"1px solid #e5eaf2",borderRadius:14,padding:24,maxWidth:760}}><div style={{fontSize:12,color:"#718096"}}>{t("JupiterBD ERP / Module")}</div><h1 style={{fontSize:25,margin:"8px 0"}}>{item.title}</h1><p style={{color:"#64748b"}}>{item.description}</p><div style={{padding:14,background:"#f6f8fc",borderRadius:10,color:"#475569",fontSize:13}}>{item.status}</div><p style={{fontSize:12,color:"#8792a6"}}>{t("This menu remains in navigation. No changes or live actions are available until its page and API are audited and implemented.")}</p></div>;
 }
