@@ -63,8 +63,22 @@ assert ".delete(" not in extra_viewer
 routes=read("app/routes.ts")
 assert "api/customer-kyc-extra-documents/:documentId" in routes
 workflow=read(".github/workflows/deploy.yml")
-assert "[customer-kyc-only]" in workflow and "0138_customer_kyc_edit_support.sql" in workflow
-assert "[customer-kyc-extra-only]" in workflow and "0139_customer_kyc_extended_documents.sql" in workflow
+# The legacy Windows deploy now requires an explicit manual D1 approval and an
+# exact migration scope. Old commit-message tags must never authorize D1 writes.
+assert "migration_scope:" in workflow and "default: none" in workflow
+for step_name, scope, sql_file in (
+    ("Apply isolated customer KYC schema", "customer-kyc", "0138_customer_kyc_edit_support.sql"),
+    ("Apply isolated extended KYC documents", "customer-kyc-extra", "0139_customer_kyc_extended_documents.sql"),
+):
+    expected = (
+        f"      - name: {step_name}\\n"
+        "        if: github.event_name == 'workflow_dispatch' "
+        f"&& inputs.apply_db_migrations == true && inputs.migration_scope == '{scope}'\\n"
+        f"        run: npx wrangler d1 execute isp-erp-db --remote --file=./migrations/{sql_file}"
+    )
+    assert expected.replace("\\n", "\n") in workflow, f"Missing manual-only D1 guard: {step_name}"
+assert "[customer-kyc-only]" not in workflow
+assert "[customer-kyc-extra-only]" not in workflow
 assert "bucket.delete(String(key))" not in edit
 new=read("app/routes/customers.new.tsx")
 assert "CustomerKycOcr" in new
