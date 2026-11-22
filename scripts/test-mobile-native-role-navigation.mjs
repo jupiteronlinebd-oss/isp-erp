@@ -43,6 +43,19 @@ for (const [status, body, expected] of [
 assert.match(read('apps/mobile/src/auth/auth-context.tsx'), /if \(!shouldEndStaffSession\(response\.status, body\)\) return false;/);
 assert.match(read('apps/mobile/src/auth/auth-context.tsx'), /typeof body\?\.error === 'string'/, 'A JSON null body must not prevent 401 session revocation');
 
+const nativeAuth = read('apps/mobile/src/auth/auth-context.tsx');
+assert.match(nativeAuth, /class SessionVerificationError extends Error/,
+  'Restored identity failures must retain an explicit server revocation decision');
+assert.match(nativeAuth, /shouldEndStaffSession\(response\.status, body\)/,
+  'Identity restore must use the same strict 401/explicit 403 revocation policy');
+assert.match(nativeAuth, /if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);/,
+  'Temporary server/network failures must not erase the secure stored token');
+assert.match(nativeAuth, /body\?\.success !== true/,
+  'A failed or missing identity payload must never grant native access');
+assert.match(nativeAuth, /setIdentity\(null\);\s*\} finally \{ setLoading\(false\); \}/,
+  'Unverified restored sessions must remain signed out until server acceptance');
+
+
 const staff = (permissions, role = 'staff') => ({ kind: 'staff', role, permissions, staffId: 10, name: 'Fixture' });
 const customer = { kind: 'client', role: 'client', permissions: ['*'], name: 'Fixture' };
 const admin = staff(['*'], 'admin');
