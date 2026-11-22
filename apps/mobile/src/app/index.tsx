@@ -10,6 +10,7 @@ import { dashboardNumber, emptyDashboard, invoiceStatusCounts, loadStaffDashboar
 import { useMobileLanguage } from '@/lib/mobile-language';
 import { AppIcon, type AppIconName } from '@/components/app-icon';
 import { BrandLogo } from '@/components/brand';
+import { ApprovedStartupScreen } from '@/components/approved-splash';
 import { MobileShell } from '@/components/mobile-shell';
 import { InstallPwaButton } from '@/components/install-pwa';
 
@@ -79,7 +80,7 @@ export default function HomeScreen() {
     catch(error){setMessage(error instanceof Error?error.message:'Unable to connect.');}
     finally{loginInFlight.current=false;setBusy(false);}
   };
-  if(loading || identity?.kind === 'client')return <SafeAreaView style={styles.startup}><StatusBar style="dark"/><BrandLogo style={styles.startupLogo}/><ActivityIndicator color="#496f9d" style={{marginTop:26}}/><Text style={styles.startupText}>{t('Restoring your secure session…')}</Text></SafeAreaView>;
+  if(loading || identity?.kind === 'client')return <ApprovedStartupScreen/>;
 
   if(identity?.kind === 'staff') {
     const can=(permission:string)=>isStaffAdministrator(identity)||hasStaffPermission(identity,permission);
