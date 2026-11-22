@@ -85,7 +85,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     finally{await worker.terminate();}
     const detected=detectKycDocumentType(ocrText);
     setKind(detected);
-    if(!detected){setStatus("Document uploaded, but its type could not be verified. Please upload a clearer, upright image. No unverified ID details were applied.");return;}
+    if(!detected){if(ref.current)ref.current.value="";setPrepared(false);setStatus("Document type could not be verified. Please upload a clearer, upright image. No unverified document or ID details were applied.");return;}
     const extracted=parseKycText(ocrText,detected);setFields(extracted);
     if(extracted.kyc_document_number)setNumber(extracted.kyc_document_number);
     // OCR fills empty profile fields. Existing values change only after explicit review.
