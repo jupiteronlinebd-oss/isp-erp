@@ -142,7 +142,7 @@ assert.match(clientSource, /clearTimeout\(timer\);requestSequence\.current\+\+/)
 assert.match(clientSource, /const submittingTicket=useRef\(false\)/);
 assert.match(clientSource, /if\(submittingTicket\.current\)return/);
 assert.match(clientSource, /submittingTicket\.current=true;setSending\(true\)/);
-assert.match(clientSource, /finally\{submittingTicket\.current=false;setSending\(false\)\}/);
+assert.match(clientSource, /finally\{submittingTicket\.current=false;setSending\(false\);\}/);
 console.log('Native customer refresh ordering, unmount cancellation and ticket double-tap lock passed');
 console.log('Native Support create/status validation, review gate, role policy, double-tap lock and expired/uncertain handling passed');
 console.log('Native modules, role navigation, read adapter authorization and credential allowlists passed');
