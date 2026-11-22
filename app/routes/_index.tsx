@@ -42,13 +42,13 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, billingCounts, statuses, network, operations, presence] = await Promise.all([
     getDashboardStats(db,session),
     readSupport?getTickets(db,session).catch(() => []):Promise.resolve([]),
-    db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS bill,COALESCE(SUM(MAX(0,i.amount-COALESCE(p.received,0))),0) AS due
+    readBilling?db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS bill,COALESCE(SUM(MAX(0,i.amount-COALESCE(p.received,0))),0) AS due
       FROM invoices i JOIN customers c ON c.id=i.customer_id
       LEFT JOIN (SELECT invoice_id,SUM(amount) AS received FROM payments WHERE lower(payment_status)='completed' GROUP BY invoice_id) p ON p.invoice_id=i.id
       WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL
       AND ${customerScope}
-      GROUP BY c.id,c.name,c.phone ORDER BY due DESC LIMIT 20`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]),
-    db.prepare(`SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().then(r=>Number(r?.total||0)).catch(()=>0),
+      GROUP BY c.id,c.name,c.phone ORDER BY due DESC LIMIT 20`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
+    readBilling?db.prepare(`SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().then(r=>Number(r?.total||0)).catch(()=>0):Promise.resolve(0),
     db.prepare(`SELECT strftime('%Y-%m',created_at,'+6 hours') AS month,COUNT(*) AS total
       FROM customers c WHERE c.archived_at IS NULL AND ${customerScope} AND strftime('%Y-%m',created_at,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-11 months')
       GROUP BY strftime('%Y-%m',created_at,'+6 hours') ORDER BY month`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null),
