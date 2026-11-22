@@ -26,6 +26,10 @@ assert 'Customers: contact your ISP' in home and 'অনুমোদিত স�
 geo_route = Path("app/routes/api.session-location.tsx").read_text()
 auth_server = Path("app/lib/auth.server.ts").read_text()
 assert 'export function readSessionToken(request:Request)' in auth_server, 'Reuse the same authenticated staff bearer/cookie token parser'
-assert 'digestHex(readSessionToken(request)||"")' in geo_route, 'Location audit sampling must identify individual authenticated sessions'
+assert 'const verifiedToken=readSessionToken(request);' in geo_route, 'Reuse the authenticated bearer/cookie token parser'
+assert 'if(!verifiedToken)return json(' in geo_route, 'Absent token must fail closed before sampling'
+assert 'digestHex(verifiedToken)' in geo_route, 'Audit cache key must hash the actual verified session token'
 assert 'digestHex(request.headers.get("Cookie")||"")' not in geo_route, 'Cookie-only sampling incorrectly coalesces bearer-token mobile staff'
-print("Mobile unified-login contract checks passed")
+import subprocess
+subprocess.run(["node", "scripts/test-mobile-geofence-audit.mjs"], check=True)
+print("Mobile unified-login and geofence contract checks passed")
