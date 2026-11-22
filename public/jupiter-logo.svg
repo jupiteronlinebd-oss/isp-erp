@@ -1,17 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" role="img" aria-labelledby="title desc">
-<title id="title">Jupiter Online Services</title><desc id="desc">Jupiter logo with cyan network waves, purple plug circle, Jupiter wordmark and Online Services tagline.</desc>
-<g fill="none" stroke="#079bd3" stroke-width="30" stroke-linecap="square">
-<path d="M585 55 A320 320 0 0 1 905 375"/><path d="M585 125 A250 250 0 0 1 835 375"/><path d="M585 195 A180 180 0 0 1 765 375"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1408 1078" role="img" aria-labelledby="title desc">
+<title id="title">Jupiter Online Services</title>
+<desc id="desc">Jupiter Online Services logo with purple JUPITER, blue connector I and wireless waves, Online Services banner, and Your Digital Dream slogan.</desc>
+<g fill="none" stroke="#0098d2" stroke-width="36" stroke-linecap="butt">
+<path d="M725 38 C925 46 1069 201 1066 404 C1065 448 1058 491 1038 518"/>
+<path d="M725 109 C884 115 986 246 989 402 C989 445 976 487 960 518"/>
+<path d="M725 179 C837 190 917 290 918 399 C919 447 906 490 882 518"/>
 </g>
-<circle cx="585" cy="365" r="112" fill="#8d278f"/>
-<g transform="translate(585 365)">
-<path d="M-35 -75h70v20h14v91l-12 28v42h-44v-42l-12-28v-91h14z" fill="#079bd3" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
-<path d="M-23 -63v54m12-54v54m12-54v54m12-54v54m12-54v54" stroke="#fff" stroke-width="5"/>
-<path d="M-46 54h92v88h-92z" fill="#079bd3" stroke="#fff" stroke-width="8"/>
-<path d="M-26 148h52v18h-52z" fill="#079bd3"/>
-</g>
-<text x="600" y="635" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="190" font-weight="700" letter-spacing="2" fill="#8d278f">JUPITER</text>
-<rect x="85" y="660" width="1030" height="112" rx="24" fill="#079bd3"/>
-<text x="600" y="742" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="76" font-weight="500" letter-spacing="10" fill="#fff">ONLINE SERVICES</text>
-<text x="600" y="842" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="48" font-weight="700" letter-spacing="3" fill="#8d278f">YOUR DIGITAL DREAM</text>
+<circle cx="719" cy="379" r="144" fill="#8c258e"/>
+<path d="M676 290 h88 v12 h9 v78 l8 9 v65 l-19 56 h-74 l-27-54 v-66 l9-9 v-79 h6z" fill="#0499d4" stroke="#f7f7f7" stroke-width="8" stroke-linejoin="round"/>
+<path d="M688 308 v75 M700 308 v75 M712 308 v75 M724 308 v75 M736 308 v75 M748 308 v75 M760 308 v75" fill="none" stroke="#f7f7f7" stroke-width="4"/>
+<path d="M691 514 h67 v33 h-67z" fill="#0499d4" stroke="#f7f7f7" stroke-width="6"/>
+<text x="20" y="779" font-family="Arial,Helvetica,sans-serif" font-size="300" font-weight="700" textLength="653" lengthAdjust="spacingAndGlyphs" fill="#8c258e">JUP</text>
+<rect x="699" y="560" width="50" height="220" fill="#0499d4"/>
+<text x="780" y="779" font-family="Arial,Helvetica,sans-serif" font-size="300" font-weight="700" textLength="604" lengthAdjust="spacingAndGlyphs" fill="#8c258e">TER</text>
+<rect x="27" y="813" width="1355" height="157" rx="45" fill="#0098d2"/>
+<text x="704" y="935" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="122" font-weight="500" textLength="1270" lengthAdjust="spacingAndGlyphs" fill="#fff">ONLINE SERVICES</text>
+<text x="705" y="1060" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="76" font-weight="700" textLength="870" lengthAdjust="spacingAndGlyphs" fill="#8c258e">YOUR DIGITAL DREAM</text>
 </svg>
