@@ -126,6 +126,16 @@ for (const failure of [
   assert.equal(app.clearCalls, 0, 'A later client401 must not become a false staff revocation');
 }
 
+// A first-time / signed-out web visitor has neither staff nor customer cookie.
+// Two expected 401s must leave a clean login form, not show "Session expired".
+const webAnonymous = fixture({ os: 'web', respond: request => json({ error: request.path === '/api/mobile/session' ? 'No staff session' : 'No client session' }, 401) });
+await webAnonymous.flush();
+assert.deepEqual(webAnonymous.requests.map(request => request.path), ['/api/mobile/session', '/api/client/me']);
+assert.equal(webAnonymous.value.identity, null);
+assert.equal(webAnonymous.value.loading, false);
+assert.equal(webAnonymous.value.error, '', 'Expected anonymous web login must not show a false expired-session banner');
+assert.equal(webAnonymous.clearCalls, 0, 'Anonymous web discovery must not clear mobile credentials');
+
 const webClient = fixture({ os: 'web', respond: request => request.path === '/api/mobile/session' ? json({ error: 'No staff session' }, 401) : json(clientBody) });
 await webClient.flush();
 assert.deepEqual(webClient.requests.map(request => request.path), ['/api/mobile/session', '/api/client/me']);
@@ -192,4 +202,4 @@ await verifiedStaff.flush();
 await verifiedStaff.login({ identifier: 'staff-fixture', password: 'fixture' });
 assert.equal(verifiedStaff.value.identity.kind, 'staff');
 assert.equal(verifiedStaff.value.identity.staffId, 11);
-console.log('Mobile auth runtime: restore actor isolation, transient verification, strict revocation, new-login token isolation and verified identities passed');
+console.log('Mobile auth runtime: anonymous web login, restore actor isolation, transient verification, strict revocation, new-login token isolation and verified identities passed');
