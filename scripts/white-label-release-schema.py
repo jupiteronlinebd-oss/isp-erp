@@ -23,6 +23,9 @@ def remote(*options):
     result = subprocess.run(cmd, cwd=root, capture_output=True, text=True, check=False)
     if result.returncode:
         raise RuntimeError("Cloudflare D1 command failed: " + (result.stderr or result.stdout)[-1600:])
+    if "--file" in options:
+        # Wrangler streams progress before its JSON for uploaded SQL. Verify through schema reads below.
+        return []
     data = json.loads(result.stdout)
     if not data or any(not item.get("success") for item in data):
         raise RuntimeError("D1 did not confirm success")
