@@ -42,6 +42,12 @@ const translations = {
 let translationsUsed = 0;
 const unexpected = () => { throw new Error('SSR must not call a server/device API'); };
 const source = fs.readFileSync(path.resolve('app/routes/module-placeholder.tsx'), 'utf8');
+// Guard the client-side navigation regression that server-only SSR cannot observe:
+// category changes must remount the form; data revalidation must replace cached rows.
+assert.match(source, /<NetworkDeviceInventory key=\{module\}/,
+  'Changing OLT/Switch menu cards must remount the inventory state');
+assert.match(source, /useEffect\(\(\)=>\{setRows\(devices\);\},\[devices\]\)/,
+  'Inventory rows must refresh when the server loader supplies updated or unavailable data');
 const output = ts.transpileModule(source, {
   fileName: 'module-placeholder.tsx',
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
