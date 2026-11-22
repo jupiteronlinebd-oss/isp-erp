@@ -2,11 +2,11 @@ import {useEffect} from "react";
 /**
  * ERP-session-only location security: no hidden browser-wide monitoring.
  * Browser/OS GPS permission is respected. Background tabs may throttle this monitor,
- * so the server independently rejects expired location-verification sessions.
+ * so the server independently enforces GPS expiry only for explicit block mode.
  */
 export default function SessionLocationGuard(){
  useEffect(()=>{
-  let mounted=true,inFlight=false,probing=false,required:boolean|null=null,expired=false,lastVerified=Date.now();
+  let mounted=true,inFlight=false,probing=false,required:boolean|null=null,timeoutEnforced=false,expired=false,lastVerified=Date.now();
   const expire=()=>{
    if(expired||!mounted)return;
    expired=true;
@@ -19,11 +19,12 @@ export default function SessionLocationGuard(){
    probing=true;
    try{
     const r=await fetch("/api/session-location",{method:"GET",credentials:"same-origin",cache:"no-store"});
-    const data=await r.json() as {success?:boolean;required?:boolean};
+    const data=await r.json() as {success?:boolean;required?:boolean;timeout_enforced?:boolean};
     if(!mounted||expired)return;
     if(r.status===401){expire();return;}
     if(r.ok&&data.success){
      required=data.required===true;
+     timeoutEnforced=data.timeout_enforced===true;
      if(required)tick();
     }
    }catch{ /* retry status lookup on next cycle */ }
@@ -33,7 +34,8 @@ export default function SessionLocationGuard(){
    if(!mounted||expired)return;
    if(required===null){void probe();return;}
    if(required===false)return;
-   if(Date.now()-lastVerified>=60_000){expire();return;}
+   if(!timeoutEnforced&&document.visibilityState!=="visible")return;
+   if(timeoutEnforced&&Date.now()-lastVerified>=60_000){expire();return;}
    if(inFlight)return;
    if(!navigator.geolocation)return;
    inFlight=true;
@@ -48,21 +50,22 @@ export default function SessionLocationGuard(){
        captured_at:position.timestamp
       })
      });
-     const data=await r.json() as {success?:boolean;required?:boolean;should_logout?:boolean};
+     const data=await r.json() as {success?:boolean;required?:boolean;timeout_enforced?:boolean;should_logout?:boolean};
      if(!mounted||expired)return;
-     if(data.should_logout||r.status===401||r.status===403){expire();return;}
+     if(data.should_logout===true||r.status===401){expire();return;}
      if(r.ok&&data.success){
-      if(data.required===false){required=false;return;}
+      if(data.required===false){required=false;timeoutEnforced=false;return;}
+      timeoutEnforced=data.timeout_enforced===true;
       lastVerified=Date.now();
      }
     }catch{ /* no verified response, the 60-second clock continues */ }
     finally{inFlight=false}
    },()=>{inFlight=false},{enableHighAccuracy:true,maximumAge:0,timeout:8000});
   };
-  // A fresh fix and server acknowledgement must arrive within 60 seconds.
+  // Only explicit block mode has a strict 60-second verification deadline.
   tick();
   const retry=window.setInterval(tick,20_000);
-  const deadline=window.setInterval(()=>{if(required===true&&Date.now()-lastVerified>=60_000)expire()},5000);
+  const deadline=window.setInterval(()=>{if(required===true&&timeoutEnforced&&Date.now()-lastVerified>=60_000)expire()},5000);
   const onVisible=()=>{if(document.visibilityState==="visible")tick()};
   document.addEventListener("visibilitychange",onVisible);
   return()=>{
