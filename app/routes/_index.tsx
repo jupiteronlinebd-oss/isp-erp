@@ -108,15 +108,16 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     return value;
   });
   // Read-only executive chart data. Queries fail closed on older D1 schemas.
+  // Keep collection and invoice months aligned with the Asia/Dhaka billing calendar.
   const [billingHistory, zoneSummary, recentCollections] = await Promise.all([
     readBilling?db.prepare(`SELECT month, SUM(billed) AS billed, SUM(collected) AS collected FROM (
-      SELECT substr(i.created_at,1,7) AS month, COALESCE(SUM(i.amount),0) AS billed, 0 AS collected
-      FROM invoices i WHERE i.archived_at IS NULL AND i.created_at >= date('now','-5 months','start of month')
-      GROUP BY substr(i.created_at,1,7)
+      SELECT strftime('%Y-%m',i.created_at,'+6 hours') AS month, COALESCE(SUM(i.amount),0) AS billed, 0 AS collected
+      FROM invoices i WHERE i.archived_at IS NULL AND strftime('%Y-%m',i.created_at,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-5 months')
+      GROUP BY strftime('%Y-%m',i.created_at,'+6 hours')
       UNION ALL
-      SELECT substr(p.payment_date,1,7) AS month, 0 AS billed, COALESCE(SUM(p.amount),0) AS collected
-      FROM payments p WHERE lower(p.payment_status)='completed' AND p.payment_date >= date('now','-5 months','start of month')
-      GROUP BY substr(p.payment_date,1,7)
+      SELECT strftime('%Y-%m',p.payment_date,'+6 hours') AS month, 0 AS billed, COALESCE(SUM(p.amount),0) AS collected
+      FROM payments p WHERE lower(p.payment_status)='completed' AND strftime('%Y-%m',p.payment_date,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-5 months')
+      GROUP BY strftime('%Y-%m',p.payment_date,'+6 hours')
     ) GROUP BY month ORDER BY month`).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
     readCustomers?db.prepare(`SELECT COALESCE(z.name,'Unassigned') AS name,
       COUNT(*) AS total, SUM(CASE WHEN lower(c.status)='active' THEN 1 ELSE 0 END) AS active
