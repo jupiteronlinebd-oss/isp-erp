@@ -144,8 +144,13 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
         const permission = await Location.getForegroundPermissionsAsync();
         if (cancelled) return;
         if (!permission.granted) {
-          try { await apiRequest('/api/logout', { method: 'POST' }); } catch { /* best effort server revocation */ }
-          await endSession('Location permission is required for this staff session.');
+          // Advisory/alert-only GPS must not trigger a client-side logout.
+          // Only the server's explicit block-mode policy authorizes local
+          // sign-out here; its normal 401/should_logout revocation still wins.
+          if (body.mode === 'block' && body.timeout_enforced === true) {
+            try { await apiRequest('/api/logout', { method: 'POST' }); } catch { /* best effort server revocation */ }
+            await endSession('Location permission is required for this staff session.');
+          }
           return;
         }
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
