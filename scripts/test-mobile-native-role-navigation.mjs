@@ -27,6 +27,21 @@ assert.match(source, /'BTRC Reports':'বিটিআরসি রিপোর�
 assert.match(source, /'Open module →':'মডিউল খুলুন →'/);
 assert.match(source, /onPress=\{openPasswordRecovery\}/);
 const modules = loadTs('apps/mobile/src/lib/staff-modules.ts');
+const sessionPolicy = loadTs('apps/mobile/src/auth/staff-session-policy.ts');
+for (const [status, body, expected] of [
+  [401, null, true],
+  [401, { error: 'Session expired' }, true],
+  [403, { should_logout: true }, true],
+  [403, { should_logout: false }, false],
+  [403, { should_logout: 'true' }, false],
+  [403, { error: 'Permission denied' }, false],
+  [403, null, false],
+  [400, { should_logout: true }, false],
+  [500, { should_logout: true }, false],
+  [200, { should_logout: true }, false],
+]) assert.equal(sessionPolicy.shouldEndStaffSession(status, body), expected, 'Unexpected staff session revocation decision for HTTP ' + status);
+assert.match(read('apps/mobile/src/auth/auth-context.tsx'), /if \(!shouldEndStaffSession\(response\.status, body\)\) return false;/);
+
 const staff = (permissions, role = 'staff') => ({ kind: 'staff', role, permissions, staffId: 10, name: 'Fixture' });
 const customer = { kind: 'client', role: 'client', permissions: ['*'], name: 'Fixture' };
 const admin = staff(['*'], 'admin');
