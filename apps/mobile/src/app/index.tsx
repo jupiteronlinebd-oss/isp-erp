@@ -17,7 +17,7 @@ const bn: Record<string,string> = {
   'Home':'হোম','Welcome back':'আবার স্বাগতম','Your ISP, in your hands.':'আপনার আইএসপি এখন হাতের মুঠোয়।','Sign in to your JupiterBD account':'আপনার JupiterBD অ্যাকাউন্টে লগ ইন করুন',
   'Client code / User name':'ক্লায়েন্ট কোড / ইউজার নেম','Password':'পাসওয়ার্ড','Log in':'লগ ইন','Signing in…':'লগ ইন হচ্ছে…','Show password':'পাসওয়ার্ড দেখুন','Hide password':'পাসওয়ার্ড লুকান',
   'Identity is required':'লগইন আইডি বা ক্লায়েন্ট কোড লিখুন','Password is required':'পাসওয়ার্ড লিখুন','Staff password recovery':'স্টাফ পাসওয়ার্ড পুনরুদ্ধার',
-  'Customers: contact your ISP support to reset your portal password.':'গ্রাহক হলে পোর্টাল পাসওয়ার্ড পুনরায় সেট করতে আপনার আইএসপির সহায়তায় যোগাযোগ করুন।',
+  'Customers: contact your ISP support to reset your portal password.':'গ্রাহক হলে পোর্টাল পাসওয়ার্ড পুনরায় সেট করতে আপনার আইএসপির অনুমোদিত সহায়তায় যোগাযোগ করুন।',
   'One secure login for staff and customers':'স্টাফ ও গ্রাহকের জন্য একটি নিরাপদ লগইন','Location permission is required to sign in.':'লগইন করতে লোকেশনের অনুমতি প্রয়োজন।',
   'Restoring your secure session…':'আপনার নিরাপদ সেশন যাচাই হচ্ছে…','Verified account':'যাচাইকৃত অ্যাকাউন্ট','Quick actions':'দ্রুত কাজ','Clients':'গ্রাহক','Billing':'বিলিং','Collection':'আদায়','Support':'সাপোর্ট','Attendance':'হাজিরা','Network':'নেটওয়ার্ক',
   'Billing & collections':'বিলিং ও আদায়','Support tickets':'সাপোর্ট টিকিট','Network monitoring':'নেটওয়ার্ক মনিটরিং','Attendance & field work':'হাজিরা ও মাঠের কাজ','Branch / POP':'ব্রাঞ্চ / পপ','Reports':'রিপোর্ট','BTRC Reports':'বিটিআরসি রিপোর্ট','OLT Monitoring':'ওএলটি মনিটরিং','Network Accounting':'নেটওয়ার্ক অ্যাকাউন্টিং','Payment Settings':'পেমেন্ট সেটিংস',
