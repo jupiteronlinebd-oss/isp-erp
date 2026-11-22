@@ -78,4 +78,35 @@ const monthKeys=(when)=>{
 assert.deepEqual(monthKeys(new Date("2026-11-30T17:59:59Z")),["2026-06","2026-07","2026-08","2026-09","2026-10","2026-11"]);
 assert.deepEqual(monthKeys(new Date("2026-11-30T18:00:00Z")),["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"]);
 assert.deepEqual(monthKeys(new Date("2026-12-31T18:00:00Z")),["2026-08","2026-09","2026-10","2026-11","2026-12","2027-01"]);
+// Exercise the actual monthly customer SQL against UTC timestamps at Dhaka month
+// boundaries. Only an in-memory SQLite fixture is used: no production D1 writes.
+const monthStart = dashboard.indexOf("SELECT strftime('%Y-%m',created_at,'+6 hours') AS month");
+const monthEnd = dashboard.indexOf("ORDER BY month`)", monthStart);
+assert.ok(monthStart >= 0 && monthEnd > monthStart, "Dashboard must use Dhaka month grouping in D1");
+const customerMonthSql = dashboard.slice(monthStart, monthEnd + "ORDER BY month".length);
+assert.ok(customerMonthSql.includes("strftime('%Y-%m','now','+6 hours','start of month','-11 months')"),
+  "Monthly customer range must begin in the first Dhaka calendar month of the last twelve");
+const fixedMonthSql = customerMonthSql.replace(",'now',", ",'2026-11-30 18:10:00',");
+const customerDb = new DatabaseSync(":memory:");
+try {
+  customerDb.exec(`
+    CREATE TABLE customers(id INTEGER PRIMARY KEY, created_at TEXT);
+    INSERT INTO customers VALUES
+      (1,'2025-12-31 17:59:59'), -- Dec 2025 Dhaka; outside the last 12 months
+      (2,'2025-12-31 18:00:00'), -- Jan 2026 Dhaka
+      (3,'2026-11-30 17:59:59'), -- Nov 2026 Dhaka
+      (4,'2026-11-30 18:00:00'), -- Dec 2026 Dhaka
+      (5,'2026-12-01T00:05:00Z'); -- Dec 2026 Dhaka, ISO UTC format
+  `);
+  assert.deepEqual(customerDb.prepare(fixedMonthSql).all().map(r=>({month:r.month,total:r.total})),[
+    {month:"2026-01",total:1},
+    {month:"2026-11",total:1},
+    {month:"2026-12",total:2}
+  ],"New-client totals must match the same Dhaka month displayed in V3");
+} finally { customerDb.close(); }
+assert.ok(dashboard.includes('String(m.month)===dhakaCalendarDate(new Date()).slice(0,7)'),
+  "Legacy New Client KPI must not use a UTC month");
+assert.ok(dashboard.includes('String(m.month)===dhakaMonth'),
+  "Monthly client summary must use the shared Dhaka month key");
+
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
