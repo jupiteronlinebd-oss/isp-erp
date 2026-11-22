@@ -40,7 +40,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       ON viewer.branch_id=member.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
     WHERE member.staff_id=s.id AND viewer.staff_id=?)`;
   const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, billingCounts, statuses, network, operations, presence] = await Promise.all([
-    getDashboardStats(db,session),
+    getDashboardStats(db,session,{customers:readCustomers,invoices:readBilling,payments:readBilling,support:readSupport,network:readNetwork,staff:readPayroll}),
     readSupport?getTickets(db,session).catch(() => []):Promise.resolve([]),
     readBilling?db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS bill,COALESCE(SUM(MAX(0,i.amount-COALESCE(p.received,0))),0) AS due
       FROM invoices i JOIN customers c ON c.id=i.customer_id
@@ -49,23 +49,23 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       AND ${customerScope}
       GROUP BY c.id,c.name,c.phone ORDER BY due DESC LIMIT 20`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
     readBilling?db.prepare(`SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().then(r=>Number(r?.total||0)).catch(()=>0):Promise.resolve(0),
-    db.prepare(`SELECT strftime('%Y-%m',created_at,'+6 hours') AS month,COUNT(*) AS total
+    readCustomers?db.prepare(`SELECT strftime('%Y-%m',created_at,'+6 hours') AS month,COUNT(*) AS total
       FROM customers c WHERE c.archived_at IS NULL AND ${customerScope} AND strftime('%Y-%m',created_at,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-11 months')
-      GROUP BY strftime('%Y-%m',created_at,'+6 hours') ORDER BY month`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null),
-    db.prepare(`SELECT
+      GROUP BY strftime('%Y-%m',created_at,'+6 hours') ORDER BY month`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null):Promise.resolve(null),
+    readBilling?db.prepare(`SELECT
       COALESCE(SUM(i.amount),0) AS billed,
       COALESCE(SUM(CASE WHEN i.status='paid' THEN i.amount ELSE COALESCE(p.received,0) END),0) AS collected,
       COALESCE(SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(0,i.amount-COALESCE(p.received,0)) ELSE 0 END),0) AS due
       FROM invoices i JOIN customers c ON c.id=i.customer_id
       LEFT JOIN (SELECT invoice_id,SUM(amount) AS received FROM payments WHERE lower(payment_status)='completed' GROUP BY invoice_id) p ON p.invoice_id=i.id
-      WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
-    db.prepare(`SELECT
+      WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
+    readBilling?db.prepare(`SELECT
       COUNT(DISTINCT i.customer_id) AS billingClients,
       COUNT(DISTINCT CASE WHEN i.status='paid' THEN i.customer_id END) AS paidClients,
       COUNT(DISTINCT CASE WHEN i.status='partial' THEN i.customer_id END) AS partialClients
-      FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
-    db.prepare(`SELECT c.status,COUNT(*) AS total FROM customers c WHERE c.archived_at IS NULL AND ${customerScope} GROUP BY c.status`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]),
-    db.prepare(`SELECT
+      FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
+    readCustomers?db.prepare(`SELECT c.status,COUNT(*) AS total FROM customers c WHERE c.archived_at IS NULL AND ${customerScope} GROUP BY c.status`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
+    readNetwork?db.prepare(`SELECT
       SUM(CASE WHEN lower(type) LIKE '%olt%' THEN 1 ELSE 0 END) AS olts,
       SUM(CASE WHEN lower(type) LIKE '%router%' OR lower(type) LIKE '%mikrotik%' THEN 1 ELSE 0 END) AS routers,
       SUM(CASE WHEN lower(type) LIKE '%switch%' THEN 1 ELSE 0 END) AS switches,
@@ -81,26 +81,26 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       SUM(CASE WHEN (lower(type) LIKE '%link%' OR lower(type) LIKE '%uplink%' OR lower(type) LIKE '%upstream%') AND lower(status)='online' THEN 1 ELSE 0 END) AS onlineLinks,
       SUM(CASE WHEN (lower(type) LIKE '%link%' OR lower(type) LIKE '%uplink%' OR lower(type) LIKE '%upstream%') AND lower(status)='offline' THEN 1 ELSE 0 END) AS offlineLinks,
       COUNT(*) AS total
-      FROM network_devices d WHERE ${networkScope}`).bind(...scopeArgs).first().catch(()=>null),
+      FROM network_devices d WHERE ${networkScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
     Promise.all([
-      db.prepare(`SELECT COUNT(*) AS total FROM olt_pon_ports port JOIN network_devices d ON d.id=port.device_id WHERE ${networkScope}`).bind(...scopeArgs).first().catch(()=>null),
-      db.prepare(`SELECT COUNT(*) AS total FROM pon_port_customers link JOIN customers c ON c.id=link.customer_id WHERE c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
-      db.prepare(`SELECT COUNT(*) AS total FROM splitters splitter JOIN olt_pon_ports port ON port.id=splitter.pon_port_id JOIN network_devices d ON d.id=port.device_id WHERE ${networkScope}`).bind(...scopeArgs).first().catch(()=>null),
+      readPop?db.prepare(`SELECT COUNT(*) AS total FROM olt_pon_ports port JOIN network_devices d ON d.id=port.device_id WHERE ${networkScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
+      readPop?db.prepare(`SELECT COUNT(*) AS total FROM pon_port_customers link JOIN customers c ON c.id=link.customer_id WHERE c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
+      readPop?db.prepare(`SELECT COUNT(*) AS total FROM splitters splitter JOIN olt_pon_ports port ON port.id=splitter.pon_port_id JOIN network_devices d ON d.id=port.device_id WHERE ${networkScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
       // Legacy inventory_items has no verified Branch/POP owner. Do not expose
       // its company-wide quantity to scoped readers until ownership is available.
-      scopeAdmin?db.prepare("SELECT COUNT(*) AS total FROM inventory_items WHERE quantity <= min_quantity").first().catch(()=>null):Promise.resolve(null),
-      db.prepare(`SELECT COALESCE(SUM(pay.net_salary),0) AS total FROM payroll pay JOIN staff s ON s.id=pay.staff_id WHERE pay.status='pending' AND ${staffScope}`).bind(...scopeArgs).first().catch(()=>null),
-      db.prepare(`SELECT COALESCE(SUM(p.amount),0) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
-      db.prepare(`SELECT COUNT(DISTINCT p.customer_id) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE strftime('%Y-%m',p.payment_date,'+6 hours')=strftime('%Y-%m','now','+6 hours') AND lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
-      db.prepare(`SELECT COUNT(*) AS total FROM customers c WHERE c.status='active' AND c.expire_date IS NOT NULL AND c.archived_at IS NULL AND date(c.expire_date)<date('now','+6 hours') AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
-      db.prepare(`SELECT COALESCE(SUM(c.monthly_bill),0) AS total FROM customers c WHERE c.status='active' AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
-      db.prepare(`SELECT COALESCE(SUM(p.amount),0) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE strftime('%Y-%m',p.payment_date,'+6 hours')=strftime('%Y-%m','now','+6 hours') AND lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
-      db.prepare(`SELECT COALESCE(z.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE lower(t.status) IN ('open','pending','in_progress') AND ${customerScope} GROUP BY z.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]),
-      db.prepare(`SELECT COALESCE(sz.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' WHERE lower(t.status) IN ('open','pending','in_progress') AND ${customerScope} GROUP BY sz.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]),
-      db.prepare(`SELECT COALESCE(s.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN staff s ON s.id=t.assigned_to WHERE lower(t.status) IN ('resolved','closed') AND ${customerScope} GROUP BY s.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]),
-      db.prepare(`SELECT t.subject AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id WHERE t.created_at >= date('now','start of month') AND ${customerScope} GROUP BY t.subject ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[])
+      readInventory&&scopeAdmin?db.prepare("SELECT COUNT(*) AS total FROM inventory_items WHERE quantity <= min_quantity").first().catch(()=>null):Promise.resolve(null),
+      readPayroll?db.prepare(`SELECT COALESCE(SUM(pay.net_salary),0) AS total FROM payroll pay JOIN staff s ON s.id=pay.staff_id WHERE pay.status='pending' AND ${staffScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
+      readBilling?db.prepare(`SELECT COALESCE(SUM(p.amount),0) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
+      readBilling?db.prepare(`SELECT COUNT(DISTINCT p.customer_id) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE strftime('%Y-%m',p.payment_date,'+6 hours')=strftime('%Y-%m','now','+6 hours') AND lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
+      readBilling?db.prepare(`SELECT COUNT(*) AS total FROM customers c WHERE c.status='active' AND c.expire_date IS NOT NULL AND c.archived_at IS NULL AND date(c.expire_date)<date('now','+6 hours') AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
+      readBilling?db.prepare(`SELECT COALESCE(SUM(c.monthly_bill),0) AS total FROM customers c WHERE c.status='active' AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
+      readBilling?db.prepare(`SELECT COALESCE(SUM(p.amount),0) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE strftime('%Y-%m',p.payment_date,'+6 hours')=strftime('%Y-%m','now','+6 hours') AND lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
+      readSupport?db.prepare(`SELECT COALESCE(z.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE lower(t.status) IN ('open','pending','in_progress') AND ${customerScope} GROUP BY z.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
+      readSupport?db.prepare(`SELECT COALESCE(sz.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' WHERE lower(t.status) IN ('open','pending','in_progress') AND ${customerScope} GROUP BY sz.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
+      readSupport?db.prepare(`SELECT COALESCE(s.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN staff s ON s.id=t.assigned_to WHERE lower(t.status) IN ('resolved','closed') AND ${customerScope} GROUP BY s.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
+      readSupport?db.prepare(`SELECT t.subject AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id WHERE t.created_at >= date('now','start of month') AND ${customerScope} GROUP BY t.subject ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([])
     ]),
-    getCustomerPresenceCounts(db,session)
+    readCustomers?getCustomerPresenceCounts(db,session):Promise.resolve({total:0,online:0,offline:0,unknown:0,available:false})
   ]);
   // Scope the serialized loader payload by the staff member's read permissions.
   // A hidden card must never be the only protection for sensitive dashboard data.

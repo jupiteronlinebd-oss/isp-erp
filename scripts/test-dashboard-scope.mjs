@@ -36,6 +36,8 @@ vm.runInContext(stripTypeScriptTypes(loaderSource,{mode:'strip'}).replace('expor
 const rootSource=fs.readFileSync('app/root.tsx','utf8');
 const layoutLoader=rootSource.slice(rootSource.indexOf('export async function loader'),rootSource.indexOf('\nexport function Layout'));
 vm.runInContext(stripTypeScriptTypes(layoutLoader,{mode:'strip'}).replace('export async function loader','async function layoutLoader')+'\nglobalThis.layoutLoader=layoutLoader;',context);
+const apiSource=fs.readFileSync('app/routes/api.dashboard.tsx','utf8');
+vm.runInContext(stripTypeScriptTypes(apiSource.slice(apiSource.indexOf('const privateHeaders')),{mode:'strip'}).replace('export async function loader','async function apiLoader')+'\nglobalThis.apiLoader=apiLoader;',context);
 
 const sqlite=new DatabaseSync(':memory:');
 sqlite.exec(`
@@ -83,6 +85,7 @@ function statement(sql,args=[]){return{bind(...values){return statement(sql,valu
 const env={DB:{prepare:statement}};
 const call=()=>context.loader({context:{cloudflare:{env}},request:new Request('https://erp.example.invalid/')});
 const layoutCall=()=>context.layoutLoader({context:{cloudflare:{env}},request:new Request('https://erp.example.invalid/portal')});
+const apiCall=()=>context.apiLoader({context:{cloudflare:{env}},request:new Request('https://erp.example.invalid/api/dashboard')});
 const actor=(id,permissions=['dashboard.view','customers.view','billing.view','support.view','network.view','pop.view','inventory.view','hrm.view'],role='manager')=>({staffId:id,name:'Fixture',email:'fixture@example.invalid',permissions,role});
 const plain=value=>JSON.parse(JSON.stringify(value));
 for(const [id,customers,total,cash,digital,other,devices,payroll] of [[100,[1,3],400,100,300,0,1,1000],[101,[1,3,4],800,100,300,400,2,1000],[200,[2],200,0,200,0,1,2000],[900,[],0,0,0,0,0,0]]){
@@ -113,6 +116,7 @@ assert.equal(admin.operations[3].total,1,'Admin retains existing inventory summa
 // A dashboard-only reader must not execute debt-list or unpaid-client queries.
 // Hiding their loader result is not sufficient authorization for these reads.
 principal=actor(100,['dashboard.view']);const scopedSqlStart=executedSql.length;const limited=await call();
+assert.equal(executedSql.length-scopedSqlStart,0, 'Dashboard-only sessions must not read any module data before hiding cards');
 const hiddenBillingReads=executedSql.slice(scopedSqlStart).filter(sql=>
   sql.includes('SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS bill') ||
   sql.includes('SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i JOIN customers c'));
@@ -120,11 +124,50 @@ assert.deepEqual(hiddenBillingReads,[],'Dashboard-only sessions must not execute
 assert.equal(limited.todayCollection,null);assert.equal(limited.billingHistory,null);assert.equal(limited.zoneSummary,null);
 assert.deepEqual(plain(limited.tickets),[]);assert.deepEqual(plain(limited.unpaid),[]);assert.equal(limited.stats.customers,0);
 const limitedLayout=await layoutCall();assert.deepEqual(plain(limitedLayout.stats),{openTickets:null,unpaidInvoices:null});assert.equal(limitedLayout.nextBillDate,null);
+// The actual API and shared-layout callers must also suppress unauthorized reads.
+const apiReadStart=queries;const limitedApi=await apiCall();
+assert.equal(limitedApi.status,200);assert.equal(limitedApi.headers.get('Cache-Control'),'no-store');
+assert.ok(Object.values((await limitedApi.json()).data).every(value=>value===0));
+assert.equal(queries,apiReadStart,'Dashboard-only API must not read module totals');
+const domainTables={
+  billing:/\b(?:FROM|JOIN) (?:invoices|payments)\b/i,
+  support:/\b(?:FROM|JOIN) tickets\b/i,
+  payroll:/\b(?:FROM|JOIN) payroll\b|FROM staff s\b/i,
+  network:/\b(?:FROM|JOIN) network_devices\b/i,
+  pop:/\b(?:FROM|JOIN) (?:olt_pon_ports|pon_port_customers|splitters)\b/i,
+  inventory:/\b(?:FROM|JOIN) inventory_items\b/i,
+  presence:/\b(?:FROM|JOIN) customer_connection_state\b/i
+};
+for(const [permission,allowed] of [
+  ['customers.view',['presence']],['billing.view',['billing']],['payments.view',['billing']],
+  ['support.view',['support']],['tickets.view',['support']],['hrm.view',['payroll']],
+  ['network.view',['network']],['network.devices.view',['network']],['pop.view',['pop','network']],
+  ['inventory.view',[]],['customers.update',[]],['billing.update',[]]
+]){
+  principal=actor(100,['dashboard.view',permission]);const start=executedSql.length;const result=await call();
+  const statements=executedSql.slice(start);
+  for(const [domain,pattern] of Object.entries(domainTables)){
+    if(!allowed.includes(domain))assert.equal(statements.filter(sql=>pattern.test(sql)).length,0,permission+' must not read '+domain);
+  }
+  if(permission==='customers.view')assert.equal(result.stats.customers,2,'Allowed customer aggregate retains scope');
+  if(permission==='billing.view')assert.equal(result.finance.billed,2000,'Allowed finance aggregate retains scope');
+  if(permission==='support.view')assert.equal(result.tickets.length,2,'Allowed support rows retain scope');
+  if(permission.endsWith('.update'))assert.equal(statements.length,0,'Write-only permission does not grant read access');
+}
+for(const [permission,allowed] of [['support.view',['support']],['billing.view',['billing']]]){
+  principal=actor(100,[permission]);const start=executedSql.length;await layoutCall();
+  for(const [domain,pattern] of Object.entries(domainTables))if(!allowed.includes(domain))
+    assert.equal(executedSql.slice(start).filter(sql=>pattern.test(sql)).length,0,'Shared layout '+permission+' must not read '+domain);
+}
+principal=actor(100,['*']);const wildcard=await call();
+assert.equal(wildcard.stats.customers,2,'Wildcard module permissions do not bypass Branch/POP scope');
 principal=actor(100,['support.view']);assert.deepEqual(plain((await layoutCall()).stats),{openTickets:2,unpaidInvoices:null},'Support-only staff cannot see billing badges');
 principal=actor(100,['billing.view']);assert.deepEqual(plain((await layoutCall()).stats),{openTickets:null,unpaidInvoices:2},'Billing-only staff cannot see support badges');
 const before=queries;principal=null;await assert.rejects(call(),e=>e.status===401);assert.equal(queries,before,'Unauthenticated loader cannot query D1');
+assert.equal((await apiCall()).status,401);assert.equal(queries,before,'Unauthenticated API cannot query D1');
 assert.equal((await layoutCall()).stats,null);assert.equal(queries,before,'Public layout with no staff principal cannot query D1');
 principal=actor(100,[]);await assert.rejects(call(),e=>e.status===403);assert.equal(queries,before,'Forbidden loader cannot query D1');
+assert.equal((await apiCall()).status,403);assert.equal(queries,before,'Forbidden API cannot query D1');
 principal=actor(100);failedQuery='AS cash';assert.equal((await call()).todayCollection,null,'D1 failure is unavailable, never a fabricated zero');
 failedQuery='SELECT COUNT(*) AS total FROM customers c';assert.equal((await call()).stats.customers,null,'Failed aggregate is unavailable');
 failedQuery='';

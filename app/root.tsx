@@ -29,7 +29,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const readSupport=isAdmin||hasPermission(session,"support.view")||hasPermission(session,"tickets.view");
   const customerScope=isAdmin?"1=1":STAFF_CUSTOMER_SCOPE_SQL;
   const [stats, nextBill] = await Promise.all([
-    readBilling||readSupport?getDashboardStats(env.DB,session):Promise.resolve(null),
+    readBilling||readSupport?getDashboardStats(env.DB,session,{customers:false,invoices:readBilling,payments:false,support:readSupport,network:false,staff:false}):Promise.resolve(null),
     readBilling?env.DB.prepare(`SELECT MIN(i.due_date) AS due_date FROM invoices i
       LEFT JOIN customers c ON c.id=i.customer_id
       WHERE i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')

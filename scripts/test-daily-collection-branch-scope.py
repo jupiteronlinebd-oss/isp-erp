@@ -92,7 +92,9 @@ print("PASS: dashboard expiry read uses branch/POP scope and excludes VIP/unmapp
 assert 'const scopeAdmin=session.role==="admin"||session.role==="super_admin";' in dashboard
 assert 'const customerScope=scopeAdmin?"1=1":STAFF_CUSTOMER_SCOPE_SQL;' in dashboard
 assert 'const scopeArgs=scopeAdmin?[]:[session.staffId];' in dashboard
-zone_call = dashboard.split("readCustomers?db.prepare(", 1)[1]
+zone_marker = "readCustomers?db.prepare(`SELECT COALESCE(z.name,'Unassigned') AS name,"
+assert dashboard.count(zone_marker) == 1, "expected one permission-gated customer zone-summary query"
+zone_call = dashboard[dashboard.index(zone_marker):]
 zone_sql = zone_call.split(chr(96), 2)[1]
 assert "bind(...scopeArgs).all()" in zone_call
 scope_placeholder = "$" + "{customerScope}"
@@ -122,5 +124,6 @@ assert zones(0) == [], zones(0)
 admin_zones = {row[0]: row[1] for row in db.execute(admin_zone_sql)}
 assert admin_zones == {"North": 6, "South": 3, "Unassigned": 2}, admin_zones
 print("PASS: dashboard zone-summary aggregation is Branch/POP scoped, unmapped and archived fail closed")
+
 
 
