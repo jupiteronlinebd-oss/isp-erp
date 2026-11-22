@@ -6,6 +6,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import { useEffect, useState } from "react";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { getSmsConfig } from "../lib/sms";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 
 const PAGE_SIZES = [10, 25, 50, 100, 250, 500, 1000];
 const textParam = (v: string | null) => (v || "").trim().slice(0, 80);
@@ -15,6 +16,16 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if (!session) throw new Response("Unauthorized", { status: 401 });
   if (!hasPermission(session, "billing.view")) throw new Response("Billing view permission required", { status: 403 });
   const db = env.DB;
+  const adminScope = session.role === "admin" || session.role === "super_admin";
+  const scopeArgs = adminScope ? [] : [session.staffId];
+  // Reuse one authenticated customer scope for rows, ledger aggregates and menus.
+  // A permission wildcard grants actions, never company-wide Branch/POP access.
+  const scopeCte = adminScope ? "" : `WITH visible_billing_customers AS (
+    SELECT c.id FROM customers c WHERE ${STAFF_CUSTOMER_SCOPE_SQL}
+  ) `;
+  const customerScope = adminScope ? "" : " AND c.id IN (SELECT id FROM visible_billing_customers)";
+  const invoiceScope = adminScope ? "" : " AND i.customer_id IN (SELECT id FROM visible_billing_customers)";
+  const paymentScope = adminScope ? "" : " AND customer_id IN (SELECT id FROM visible_billing_customers)";
   const u = new URL(request.url);
   const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
   const limitRaw = u.searchParams.get("limit") || "";
@@ -33,7 +44,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     client:textParam(u.searchParams.get("client_type")), status:textParam(u.searchParams.get("customer_status")),
     from:textParam(u.searchParams.get("expire_from")), to:textParam(u.searchParams.get("expire_to"))
   };
-  const where:string[]=["c.archived_at IS NULL"]; const args:(string|number)[]=[];
+  const where:string[]=["c.archived_at IS NULL" + customerScope]; const args:(string|number)[]=[];
   if(f.q){const p="%"+f.q+"%";where.push("(c.client_code LIKE ? OR c.username LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR c.mobile_number LIKE ? OR c.email LIKE ? OR c.fiber_code LIKE ? OR c.device_serial LIKE ? OR c.server_name LIKE ? OR p.name LIKE ? OR b.name LIKE ? OR sz.name LIKE ? OR z.name LIKE ?)");args.push(...Array(13).fill(p));}
   for(const [col,val] of [["c.server_name",f.server],["c.protocol_type",f.protocol],["c.billing_status",f.billing],["c.connection_type",f.connection],["c.client_type",f.client],["c.status",f.status]] as Array<[string,string]>) if(val){where.push(col+" = ?");args.push(val);}
   for(const [col,val] of [["z.id",f.zone],["sz.id",f.sub],["b.id",f.box],["c.package_id",f.pkg]] as Array<[string,string]>) if(val){where.push(col+" = ?");args.push(Number(val));}
@@ -59,36 +70,59 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       SUM(CASE WHEN i.status='partial' THEN 1 ELSE 0 END) partial_count,
       SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(i.amount-COALESCE((SELECT SUM(py.amount+py.discount_amount) FROM payments py WHERE py.invoice_id=i.id AND lower(py.payment_status)='completed'),0),0) ELSE 0 END) due,
       SUM(CASE WHEN i.status='paid' THEN i.amount ELSE 0 END) paid
-      FROM invoices i WHERE i.archived_at IS NULL GROUP BY i.customer_id) inv ON inv.customer_id=c.id
-    LEFT JOIN (SELECT customer_id,SUM(amount) received,MAX(payment_date) last_payment FROM payments WHERE payment_status='completed' GROUP BY customer_id) pay ON pay.customer_id=c.id
+      FROM invoices i WHERE i.archived_at IS NULL ${invoiceScope} GROUP BY i.customer_id) inv ON inv.customer_id=c.id
+    LEFT JOIN (SELECT customer_id,SUM(amount) received,MAX(payment_date) last_payment FROM payments WHERE payment_status='completed' ${paymentScope} GROUP BY customer_id) pay ON pay.customer_id=c.id
     LEFT JOIN customer_connection_state ccs ON ccs.customer_id=c.id`;
-  const count=await db.prepare(`SELECT COUNT(*) total ${joins} ${w}`).bind(...args).first<{total:number}>();
+  const count=await db.prepare(scopeCte + `SELECT COUNT(*) total ${joins} ${w}`).bind(...scopeArgs,...args).first<{total:number}>();
   const total=Number(count?.total||0), limit=showAll?Math.max(total,1):selectedLimit, pages=Math.max(1,Math.ceil(total/limit)), current=Math.min(page,pages);
   const orderBy=sortKey==="default"?"c.created_at DESC,c.id DESC":`${sortOptions[sortKey]} ${sortDirection},c.created_at DESC,c.id DESC`;
-   const rows=await db.prepare(`SELECT c.id,c.client_code,c.username,c.name,c.phone,c.mobile_number,c.address,c.status,c.billing_status,CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') THEN ccs.connection_status ELSE 'unknown' END connection_status,ccs.connection_status AS observed_connection_status,ccs.last_online_at,ccs.last_checked_at,ccs.offline_since,ccs.online_since,ccs.status_source,c.server_name,c.protocol_type,c.connection_type,c.client_type,c.client_profile,c.is_vip,c.assigned_to,c.expire_date,c.monthly_bill,p.name package_name,p.speed_mbps,b.name box_name,sz.name sub_zone_name,z.name zone_name,COALESCE(inv.due,0) due,COALESCE(pay.received,0) received,pay.last_payment
-    ${joins} ${w} ORDER BY ${orderBy} LIMIT ? OFFSET ?`).bind(...args,limit,(current-1)*limit).all();
+   const rows=await db.prepare(scopeCte + `SELECT c.id,c.client_code,c.username,c.name,c.phone,c.mobile_number,c.address,c.status,c.billing_status,CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') THEN ccs.connection_status ELSE 'unknown' END connection_status,ccs.connection_status AS observed_connection_status,ccs.last_online_at,ccs.last_checked_at,ccs.offline_since,ccs.online_since,ccs.status_source,c.server_name,c.protocol_type,c.connection_type,c.client_type,c.client_profile,c.is_vip,c.assigned_to,c.expire_date,c.monthly_bill,p.name package_name,p.speed_mbps,b.name box_name,sz.name sub_zone_name,z.name zone_name,COALESCE(inv.due,0) due,COALESCE(pay.received,0) received,pay.last_payment
+    ${joins} ${w} ORDER BY ${orderBy} LIMIT ? OFFSET ?`).bind(...scopeArgs,...args,limit,(current-1)*limit).all();
   const billingPeriod=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit"}).format(new Date());
-  const summary=await db.prepare(`SELECT
+  const summary=await db.prepare(scopeCte + `SELECT
     (SELECT COUNT(DISTINCT i.customer_id) FROM invoices i WHERE i.archived_at IS NULL AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=? AND i.status='paid'
-      AND NOT EXISTS(SELECT 1 FROM invoices oi WHERE oi.customer_id=i.customer_id AND oi.archived_at IS NULL AND COALESCE(oi.billing_period,substr(oi.issue_date,1,7))=? AND oi.status IN ('unpaid','partial','overdue'))) paid_clients,
-    (SELECT COUNT(DISTINCT i.customer_id) FROM invoices i WHERE i.archived_at IS NULL AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=? AND i.status IN ('unpaid','partial','overdue')) unpaid_clients,
-    (SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE lower(p.payment_status)='completed' AND substr(p.payment_date,1,7)=?) received,
-    (SELECT COALESCE(SUM(MAX(i.amount-COALESCE((SELECT SUM(py.amount+py.discount_amount) FROM payments py WHERE py.invoice_id=i.id AND lower(py.payment_status)='completed'),0),0)),0) FROM invoices i WHERE i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')) due,
-    (SELECT COALESCE(SUM(i.amount),0) FROM invoices i WHERE i.archived_at IS NULL AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=?) generated,
-    (SELECT COALESCE(SUM(monthly_bill),0) FROM customers WHERE archived_at IS NULL AND status='active') monthly`).bind(billingPeriod,billingPeriod,billingPeriod,billingPeriod,billingPeriod).first();
+      AND NOT EXISTS(SELECT 1 FROM invoices oi WHERE oi.customer_id=i.customer_id AND oi.archived_at IS NULL AND COALESCE(oi.billing_period,substr(oi.issue_date,1,7))=? AND oi.status IN ('unpaid','partial','overdue')) ${invoiceScope}) paid_clients,
+    (SELECT COUNT(DISTINCT i.customer_id) FROM invoices i WHERE i.archived_at IS NULL AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=? AND i.status IN ('unpaid','partial','overdue') ${invoiceScope}) unpaid_clients,
+    (SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE lower(p.payment_status)='completed' AND substr(p.payment_date,1,7)=? ${paymentScope}) received,
+    (SELECT COALESCE(SUM(MAX(i.amount-COALESCE((SELECT SUM(py.amount+py.discount_amount) FROM payments py WHERE py.invoice_id=i.id AND lower(py.payment_status)='completed'),0),0)),0) FROM invoices i WHERE i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') ${invoiceScope}) due,
+    (SELECT COALESCE(SUM(i.amount),0) FROM invoices i WHERE i.archived_at IS NULL AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=? ${invoiceScope}) generated,
+    (SELECT COALESCE(SUM(c.monthly_bill),0) FROM customers c WHERE c.archived_at IS NULL AND c.status='active' ${customerScope}) monthly`).bind(...scopeArgs,billingPeriod,billingPeriod,billingPeriod,billingPeriod,billingPeriod).first();
+  // Legacy geography/package tables have no independent customer ownership.
+  // Follow the customer-list policy: scoped menus use visible customer references.
+  const boxScope = adminScope ? "" : ` AND EXISTS(SELECT 1 FROM customers c WHERE c.box_id=b.id ${customerScope})`;
+  const zoneScope = adminScope ? "" : ` AND EXISTS(SELECT 1 FROM customers c
+    JOIN config_options b ON b.id=c.box_id AND b.category='box'
+    JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone'
+    WHERE sz.parent_id=z.id ${customerScope})`;
+  const subZoneScope = adminScope ? "" : ` AND EXISTS(SELECT 1 FROM customers c
+    JOIN config_options b ON b.id=c.box_id AND b.category='box'
+    WHERE b.parent_id=sz.id ${customerScope})`;
+  const packageScope = adminScope ? "" : ` AND EXISTS(SELECT 1 FROM customers c WHERE c.package_id=p.id ${customerScope})`;
   const [servers,protocols,zones,subs,boxes,packages,billings,connections,clients,staff]=await Promise.all([
-    db.prepare("SELECT DISTINCT server_name value FROM customers WHERE server_name IS NOT NULL AND trim(server_name)<>'' ORDER BY value").all(),
-    db.prepare("SELECT DISTINCT protocol_type value FROM customers WHERE protocol_type IS NOT NULL AND trim(protocol_type)<>'' ORDER BY value").all(),
-    db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
-    db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
-    db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='box' AND status='active' ORDER BY name").all(),
-    db.prepare("SELECT id,name FROM packages WHERE is_active=1 ORDER BY name").all(),
+    db.prepare(scopeCte + "SELECT DISTINCT c.server_name value FROM customers c WHERE c.server_name IS NOT NULL AND trim(c.server_name)<>''" + customerScope + " ORDER BY value").bind(...scopeArgs).all(),
+    db.prepare(scopeCte + "SELECT DISTINCT c.protocol_type value FROM customers c WHERE c.protocol_type IS NOT NULL AND trim(c.protocol_type)<>''" + customerScope + " ORDER BY value").bind(...scopeArgs).all(),
+    db.prepare(scopeCte + "SELECT z.id,z.name FROM config_options z WHERE z.category='zone' AND z.status='active'" + zoneScope + " ORDER BY z.name").bind(...scopeArgs).all(),
+    db.prepare(scopeCte + "SELECT sz.id,sz.name,sz.parent_id FROM config_options sz WHERE sz.category='sub-zone' AND sz.status='active'" + subZoneScope + " ORDER BY sz.name").bind(...scopeArgs).all(),
+    db.prepare(scopeCte + "SELECT b.id,b.name,b.parent_id FROM config_options b WHERE b.category='box' AND b.status='active'" + boxScope + " ORDER BY b.name").bind(...scopeArgs).all(),
+    db.prepare(scopeCte + "SELECT p.id,p.name FROM packages p WHERE p.is_active=1" + packageScope + " ORDER BY p.name").bind(...scopeArgs).all(),
     db.prepare("SELECT v.value, COALESCE(c.name,upper(substr(v.value,1,1))||substr(v.value,2)) AS label FROM (SELECT 'left' AS value UNION ALL SELECT 'free' UNION ALL SELECT 'personal' UNION ALL SELECT 'inactive' UNION ALL SELECT 'active') v LEFT JOIN config_options c ON c.id=(SELECT id FROM config_options WHERE category='billing-status' AND lower(coalesce(code,name))=v.value ORDER BY id LIMIT 1)").all(),
-    db.prepare("SELECT DISTINCT connection_type value FROM customers WHERE connection_type IS NOT NULL AND trim(connection_type)<>'' ORDER BY value").all(),
-    db.prepare("SELECT DISTINCT client_type value FROM customers WHERE client_type IS NOT NULL AND trim(client_type)<>'' ORDER BY value").all(),
-    db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name").all()
+    db.prepare(scopeCte + "SELECT DISTINCT c.connection_type value FROM customers c WHERE c.connection_type IS NOT NULL AND trim(c.connection_type)<>''" + customerScope + " ORDER BY value").bind(...scopeArgs).all(),
+    db.prepare(scopeCte + "SELECT DISTINCT c.client_type value FROM customers c WHERE c.client_type IS NOT NULL AND trim(c.client_type)<>''" + customerScope + " ORDER BY value").bind(...scopeArgs).all(),
+    db.prepare(adminScope ? "SELECT id,name FROM staff WHERE is_active=1 ORDER BY name" : `SELECT s.id,s.name FROM staff s WHERE s.is_active=1 AND EXISTS(
+      SELECT 1 FROM staff_branch_scopes viewer JOIN staff_branch_scopes member
+        ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
+      WHERE viewer.staff_id=? AND member.staff_id=s.id
+    ) ORDER BY s.name`).bind(...scopeArgs).all()
   ]);
-  const auditRows=await db.prepare("SELECT id,actor_name,action,summary,affected_count,created_at FROM customer_bulk_audit ORDER BY id DESC LIMIT 25").all();
+  // A bulk summary may contain several customers: disclose it only if every
+  // recorded target remains visible. Empty, corrupt or legacy unknown targets
+  // fail closed for scoped staff; no audit history is modified or removed.
+  const safeTargets = "CASE WHEN json_valid(a.target_ids_json) THEN a.target_ids_json ELSE '[]' END";
+  const auditScope = adminScope ? "" : ` WHERE json_type(${safeTargets})='array'
+    AND json_array_length(${safeTargets})>0
+    AND NOT EXISTS(SELECT 1 FROM json_each(${safeTargets}) target
+      WHERE target.type!='integer' OR target.value NOT IN (SELECT id FROM visible_billing_customers))`;
+  const auditRows=await db.prepare(scopeCte + "SELECT a.id,a.actor_name,a.action,a.summary,a.affected_count,a.created_at FROM customer_bulk_audit a" + auditScope + " ORDER BY a.id DESC LIMIT 25").bind(...scopeArgs).all();
   const canBulk=session.role==="admin"||session.role==="super_admin"||hasPermission(session,"customers.update");
   const canPay=hasPermission(session,"payments.create");
   const canNotify=hasPermission(session,"billing.create_invoice");
@@ -322,7 +356,3 @@ export default function BillingListPage(){
   {selected.length>0&&<div className="bl-bulk-bar bl-no-print is-visible" role="region" aria-label={t("Bulk actions for selected clients")}><div><strong>{selected.length}</strong> {t("selected")}</div><div className="bl-bulk-bar-actions">{d.canBulk&&<button type="button" className="bl-btn" disabled={bulkBusy} onClick={downloadInvoices}>{t("Download Invoice")}</button>}{d.canSync&&<button type="button" className="bl-btn" disabled={bulkBusy} onClick={syncSelected}>{t("Sync Selected PPPoE Status")}</button>}{d.canNotify&&<><button type="button" className="bl-btn" disabled={!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}>{t("SMS Selected Clients")}</button><button type="button" className="bl-btn" disabled={!d.emailConfigured||bulkBusy} onClick={()=>notifySelected("email")}>{t("Email Selected Clients")}</button></>}{d.canBulk&&<><button type="button" className="bl-btn" disabled={bulkBusy} onClick={()=>bulkStatus("inactive")}>{t("Disable Selected Clients")}</button><button type="button" className="bl-btn" disabled={bulkBusy} onClick={()=>bulkStatus("active")}>{t("Enable Selected Clients")}</button></>}<button type="button" className="bl-btn" onClick={()=>{setSelected([]);setSelectionNotice("");}}>{t("Clear Selection")}</button></div></div>}
   </main>;
 }
-
-
-
-
