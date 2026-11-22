@@ -109,4 +109,46 @@ assert.ok(dashboard.includes('String(m.month)===dhakaCalendarDate(new Date()).sl
 assert.ok(dashboard.includes('String(m.month)===dhakaMonth'),
   "Monthly client summary must use the shared Dhaka month key");
 
+// Exercise the exact six-month invoiced-versus-collected SQL rather than
+// trusting substring matching. No production D1 data or workflow is touched.
+const historyStart = dashboard.indexOf("SELECT month, SUM(billed) AS billed, SUM(collected) AS collected FROM (");
+const historyClose = dashboard.indexOf(") GROUP BY month ORDER BY month", historyStart);
+assert.ok(historyStart >= 0 && historyClose > historyStart, "V3 history query must be extractable");
+const billingHistorySql = dashboard.slice(historyStart, historyClose + ") GROUP BY month ORDER BY month".length);
+const dhakaCutoff = "strftime('%Y-%m','now','+6 hours','start of month','-5 months')";
+assert.equal(billingHistorySql.split(dhakaCutoff).length - 1, 2,
+  "Invoice and payment history must use the same Dhaka six-month cutoff");
+assert.ok(billingHistorySql.includes("strftime('%Y-%m',i.created_at,'+6 hours')"),
+  "Invoice months must use Dhaka dates");
+assert.ok(billingHistorySql.includes("strftime('%Y-%m',p.payment_date,'+6 hours')"),
+  "Payment months must use Dhaka dates");
+const historyDb = new DatabaseSync(":memory:");
+try {
+  historyDb.exec([
+    "CREATE TABLE invoices(id INTEGER PRIMARY KEY,created_at TEXT,amount INTEGER,archived_at TEXT);",
+    "CREATE TABLE payments(id INTEGER PRIMARY KEY,payment_date TEXT,amount INTEGER,payment_status TEXT);",
+    "INSERT INTO invoices VALUES",
+    "(1,'2026-06-30 17:59:59',5,NULL),",
+    "(2,'2026-06-30 18:00:00',10,NULL),",
+    "(3,'2026-11-30 17:59:59',20,NULL),",
+    "(4,'2026-11-30 18:00:00',30,NULL),",
+    "(5,'2026-12-01T00:05:00Z',40,NULL),",
+    "(6,'2026-11-30 18:00:00',100,'archived');",
+    "INSERT INTO payments VALUES",
+    "(1,'2026-06-30 17:59:59',5,'completed'),",
+    "(2,'2026-06-30 18:00:00',11,'completed'),",
+    "(3,'2026-11-30 17:59:59',22,'completed'),",
+    "(4,'2026-11-30 18:00:00',33,'completed'),",
+    "(5,'2026-12-01T00:05:00Z',44,'completed'),",
+    "(6,'2026-12-01T00:05:00Z',400,'pending');"
+  ].join("\n"));
+  const fixedHistorySql = billingHistorySql.replaceAll(
+    dhakaCutoff, "strftime('%Y-%m','2026-11-30 18:10:00','+6 hours','start of month','-5 months')");
+  assert.deepEqual(historyDb.prepare(fixedHistorySql).all().map(r=>[r.month,r.billed,r.collected]),[
+    ["2026-07",10,11],
+    ["2026-11",20,22],
+    ["2026-12",70,77]
+  ],"Historical invoices/payments must land in correct Dhaka months, excluding archived/pending and earlier months");
+} finally { historyDb.close(); }
+
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
