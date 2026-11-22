@@ -41,6 +41,7 @@ for (const [status, body, expected] of [
   [200, { should_logout: true }, false],
 ]) assert.equal(sessionPolicy.shouldEndStaffSession(status, body), expected, 'Unexpected staff session revocation decision for HTTP ' + status);
 assert.match(read('apps/mobile/src/auth/auth-context.tsx'), /if \(!shouldEndStaffSession\(response\.status, body\)\) return false;/);
+assert.match(read('apps/mobile/src/auth/auth-context.tsx'), /typeof body\?\.error === 'string'/, 'A JSON null body must not prevent 401 session revocation');
 
 const staff = (permissions, role = 'staff') => ({ kind: 'staff', role, permissions, staffId: 10, name: 'Fixture' });
 const customer = { kind: 'client', role: 'client', permissions: ['*'], name: 'Fixture' };
