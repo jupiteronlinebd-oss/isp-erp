@@ -39,7 +39,7 @@ export default function SecurityGeofence(){
  return <main style={{maxWidth:1480,margin:"0 auto",padding:18,display:"grid",gap:14,color:"#173448"}}>
   <header style={panel}>
    <h1 style={{fontSize:22,margin:"0 0 6px"}}>{t("Employee Login Geo-Fencing")}</h1>
-   <p style={{fontSize:13,color:"#52677a",margin:"0 0 10px"}}>Approved attendance sites define login zones. Default: alert only. Blocking requires an explicit employee policy. GPS location not verified for 60 seconds ends an employee session.</p>
+   <p style={{fontSize:13,color:"#52677a",margin:"0 0 10px"}}>Approved attendance sites define login zones. Alert only is the default: delayed or unavailable GPS retries without ending the session. Only employees with an explicit Block login policy have a 60-second location-verification deadline.</p>
    <a href="/security-activity" style={{fontSize:13,color:"#087ca3"}}>{t("Security & Login Activity")}</a>
   </header>
   {error&&<p role="alert" style={{...panel,color:"#b42318"}}>{error}</p>}
@@ -67,7 +67,7 @@ export default function SecurityGeofence(){
   </section>
   <section style={panel}>
    <h2 style={{fontSize:17,marginTop:0}}>{t("Employee login policies")}</h2>
-   <p style={{fontSize:12,color:"#64748b"}}>Block works only if location is definitely outside approved site boundaries; Admin accounts are never auto-blocked. Alert mode is the default.</p>
+   <p style={{fontSize:12,color:"#64748b"}}>Block login ends an employee session when a fresh location is definitely outside approved sites or location verification expires after 60 seconds. Admin accounts and Disabled policies are exempt. Policy changes apply to sessions already using location monitoring; sessions started without monitoring require a new login.</p>
    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(250px,1fr))",gap:10}}>
     {staff.map(s=><div key={s.id} style={{border:"1px solid #e2e8f0",borderRadius:12,padding:12,display:"grid",gap:9}}>
      <div><strong>{s.name}</strong><div style={{fontSize:12,color:"#64748b"}}>{s.email} · {s.department||s.role}</div></div>

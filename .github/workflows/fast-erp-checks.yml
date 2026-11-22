@@ -74,8 +74,10 @@ jobs:
         run: npm install --ignore-scripts --no-audit --no-fund
       - name: Mobile unified login
         run: python scripts/test-mobile-unified-login.py
-      - name: GPS alert policy session safety
-        run: node scripts/test-geofence-alert-sessions.mjs
+      - name: Session location policy and Worker boundary
+        run: |
+          node scripts/test-geofence-alert-sessions.mjs
+          node scripts/test-session-location-guard.mjs
       - name: Mobile authenticated optional dashboard data
         run: node scripts/test-mobile-client-optional-data.mjs
       - name: Native role and permission navigation

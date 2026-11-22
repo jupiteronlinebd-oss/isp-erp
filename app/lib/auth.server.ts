@@ -37,22 +37,19 @@ export async function isStaffGeoEnforced(env:AuthEnv,request:Request):Promise<bo
  const data=await env.CACHE.get("auth:session:"+token);if(!data)return false;
  try{return JSON.parse(data).geoEnforced===true}catch{return false}
 }
-export async function refreshStaffGeoVerification(env:AuthEnv,request:Request):Promise<boolean>{
+// Only a server-checked alert policy may refresh stale monitoring metadata.
+// This updates an existing geo row; it never creates or extends an auth session.
+export async function refreshStaffGeoVerification(env:AuthEnv,request:Request,options:{allowStale?:boolean}={}):Promise<boolean>{
  const token=readSessionToken(request);if(!token)return false;
  const key="auth:session:"+token,stored=await env.CACHE.get(key);if(!stored)return false;
- const parsed=JSON.parse(stored) as {geoEnforced?:boolean;staffId?:number};
- if(!parsed.geoEnforced||!Number.isSafeInteger(Number(parsed.staffId)))return false;
- const mode=await staffGeoPolicyMode(env,Number(parsed.staffId)),digest=await digestHex(token);
- if(mode!=="block"){
-  // Advisory GPS checkpoints may resume after a mobile browser was backgrounded.
-  await env.DB.prepare("UPDATE staff_geo_active_sessions SET last_verified_ms=? WHERE session_digest=?")
-   .bind(Date.now(),digest).run().catch(()=>{});
-  return true;
- }
- const last=await env.DB.prepare("SELECT last_verified_ms FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest).first<{last_verified_ms:number}>();
- if(!last||Date.now()-Number(last.last_verified_ms)>GEO_VERIFICATION_TTL_MS)return false;
- const updated=await env.DB.prepare("UPDATE staff_geo_active_sessions SET last_verified_ms=? WHERE session_digest=? AND last_verified_ms>=?")
-  .bind(Date.now(),digest,Date.now()-GEO_VERIFICATION_TTL_MS).run();
+ const parsed=JSON.parse(stored) as {geoEnforced?:boolean};
+ if(!parsed.geoEnforced)return false;
+ const digest=await digestHex(token),last=await env.DB.prepare("SELECT last_verified_ms FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest).first<{last_verified_ms:number}>();
+ if(!last||(!options.allowStale&&Date.now()-Number(last.last_verified_ms)>GEO_VERIFICATION_TTL_MS))return false;
+ const verifiedAt=Date.now();
+ const updated=options.allowStale
+  ?await env.DB.prepare("UPDATE staff_geo_active_sessions SET last_verified_ms=? WHERE session_digest=?").bind(verifiedAt,digest).run()
+  :await env.DB.prepare("UPDATE staff_geo_active_sessions SET last_verified_ms=? WHERE session_digest=? AND last_verified_ms>=?").bind(verifiedAt,digest,verifiedAt-GEO_VERIFICATION_TTL_MS).run();
  return Number(updated.meta?.changes||0)===1;
 }
 export const createStaffSession=createAdminSession;
@@ -61,13 +58,25 @@ export async function destroyAdminSession(env:AuthEnv,request:Request):Promise<v
  if(token)await Promise.all([env.CACHE.delete("auth:session:"+token),env.DB.prepare("DELETE FROM staff_geo_active_sessions WHERE session_digest=?").bind(await digestHex(token)).run()]);
 }
 export const destroyStaffSession=destroyAdminSession;
-export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=false):Promise<StaffSession|null>{
+export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=false,options:{throwOnError?:boolean}={}):Promise<StaffSession|null>{
  const token=readSessionToken(request);if(!token)return null;
  try{
   const key="auth:session:"+token;const stored=await env.CACHE.get(key);if(!stored)return null;
-  const parsed=JSON.parse(stored) as {staffId?:number;createdAt?:number;geoEnforced?:boolean;lastActivityAt?:number};const staffId=Number(parsed.staffId);
+  let parsed:{staffId?:number;createdAt?:number;geoEnforced?:boolean;lastActivityAt?:number;rememberMe?:boolean}|null;
+  try{parsed=JSON.parse(stored)}catch{return null;}
+  if(!parsed||typeof parsed!=="object")return null;
+  const staffId=Number(parsed.staffId);
   if(!Number.isSafeInteger(staffId)||staffId<=0){await env.CACHE.delete(key);return null;}
-  if(parsed.geoEnforced&&(await staffGeoPolicyMode(env,staffId))==="block"){
+  const staff=await env.DB.prepare("SELECT s.id,s.name,s.email,s.role,s.is_active,COALESCE(a.login_enabled,1) AS login_enabled,COALESCE(a.revoked_after_ms,0) AS revoked_after_ms FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id WHERE s.id=?").bind(staffId).first<{id:number;name:string;email:string;role:string;is_active:number;login_enabled:number;revoked_after_ms:number}>();
+  if(!staff||Number(staff.is_active)!==1||Number(staff.login_enabled)!==1||
+   !Number.isFinite(Number(parsed.createdAt))||Number(parsed.createdAt)<=Number(staff.revoked_after_ms)){
+   await env.CACHE.delete(key);return null;
+  }
+  const admin=staff.role==="admin"||staff.role==="super_admin";
+  // GPS delays revoke only explicitly blocked employees. The current role and
+  // policy take effect immediately; alert/default monitoring is never a login TTL.
+  const mode=parsed.geoEnforced&&!admin?await staffGeoPolicyMode(env,staffId):"disabled";
+  if(mode==="block"){
    const digest=await digestHex(token);
    const lastRecord=await env.DB.prepare("SELECT last_verified_ms FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest).first<{last_verified_ms:number}>();
    const last=Number(lastRecord?.last_verified_ms||0);
@@ -79,14 +88,9 @@ export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=
     return null;
    }
   }
-  const staff=await env.DB.prepare("SELECT s.id,s.name,s.email,s.role,s.is_active,COALESCE(a.login_enabled,1) AS login_enabled,COALESCE(a.revoked_after_ms,0) AS revoked_after_ms FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id WHERE s.id=?").bind(staffId).first<{id:number;name:string;email:string;role:string;is_active:number;login_enabled:number;revoked_after_ms:number}>();
-  if(!staff||Number(staff.is_active)!==1||Number(staff.login_enabled)!==1||
-   !Number.isFinite(Number(parsed.createdAt))||Number(parsed.createdAt)<=Number(staff.revoked_after_ms)){
-   await env.CACHE.delete(key);return null;
-  }
   // Only the explicit activity heartbeat extends the idle TTL; background API traffic does not.
   if(touchActivity)await env.CACHE.put(key,JSON.stringify({...parsed,staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:parsed.rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
-  if(staff.role==="admin"||staff.role==="super_admin")return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:["*"]};
+  if(admin)return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:["*"]};
   const [assigned,overrides]=await Promise.all([
    env.DB.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>(),
    env.DB.prepare("SELECT p.permission_key,o.allowed FROM hrm_staff_permission_overrides o JOIN permissions p ON p.id=o.permission_id WHERE o.staff_id=?").bind(staffId).all<{permission_key:string;allowed:number}>()
@@ -94,7 +98,7 @@ export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=
   const effective=new Set((assigned.results||[]).map(p=>p.permission_key));
   for(const rule of overrides.results||[]){if(Number(rule.allowed)===1)effective.add(rule.permission_key);else effective.delete(rule.permission_key);}
   return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:[...effective]};
- }catch{return null;}
+ }catch(error){if(options.throwOnError)throw error;return null;}
 }
 export async function getAdminSession(env:AuthEnv,request:Request):Promise<AdminSession|null>{return getStaffSession(env,request);}
 export function hasPermission(session:StaffSession,permission:string):boolean{return session.permissions.includes("*")||session.permissions.includes(permission);}
