@@ -8,6 +8,7 @@ import MyMobileAttendance from "../components/StaffAttendancePunch";
 import { getDashboardStats, getTickets } from "../lib/db";
 import { getCustomerPresenceCounts } from "../lib/customer-presence-summary";
 import { addUtcCalendarDays, dhakaCalendarDate } from "../lib/daily-billing-preflight";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
@@ -144,6 +145,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   // Expiry in the coming three Dhaka calendar days, read-only and role-scoped.
   const todayDhaka=dhakaCalendarDate(new Date());
   const lastDay=addUtcCalendarDays(todayDhaka,3);
+  // Branch/POP-scoped staff must not see company-wide subscriber expiry totals.
+  // Only an authenticated admin/super-admin may use the previous global count.
+  const expiryAdmin=session?.role==="admin"||session?.role==="super_admin";
+  const expiryScope=expiryAdmin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;
   const expiryResult=readExpiry?await db.prepare(`
     SELECT COUNT(*) AS total FROM customers c
     WHERE c.archived_at IS NULL
@@ -151,7 +156,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       AND lower(trim(coalesce(c.protocol_type,'')))='pppoe'
       AND coalesce(c.is_vip,0)=0
       AND substr(coalesce(c.expire_date,''),1,10) BETWEEN ? AND ?
-  `).bind(todayDhaka,lastDay).first<{total:number}>().catch(()=>null):null;
+      ${expiryScope}
+  `).bind(todayDhaka,lastDay,...(expiryAdmin?[]:[session?.staffId??0])).first<{total:number}>().catch(()=>null):null;
   // Preserve the difference between a verified zero and missing/inaccessible expiry data.
   // A failed/unsupported read must never appear as zero expiring clients.
   const expiringClients=readExpiry?(expiryResult===null?null:Number(expiryResult.total??0)):null;
