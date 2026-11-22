@@ -56,7 +56,7 @@ assert.match(nativeAuth, /if \(error instanceof SessionVerificationError && erro
   'Temporary server/network failures must not erase the secure stored token');
 assert.match(nativeAuth, /body\?\.success !== true/,
   'A failed or missing identity payload must never grant native access');
-assert.match(nativeAuth, /setIdentity\(null\);\s*\} finally \{ setLoading\(false\); \}/,
+assert.match(nativeAuth, /setIdentity\(null\);[\s\S]*?finally \{[\s\S]*?setLoading\(false\);/,
   'Unverified restored sessions must remain signed out until server acceptance');
 
 
@@ -72,12 +72,16 @@ assert.match(loginFlow, /catch \(error\) \{[\s\S]*?if \(error instanceof Session
   'Failed post-login verification must keep identity null and clear stored credentials on revocation');
 const restoreFlow = nativeAuth.split('const restore = useCallback(')[1]?.split('useEffect(() => { const timer')[0];
 assert.ok(restoreFlow, 'Native session restoration flow must remain present');
-assert.match(restoreFlow, /if \(kind\) setIdentity\(await loadIdentity\(kind\)\);/,
+assert.match(restoreFlow, /if \(kind\) \{\s*const verified = await loadIdentity\(kind\);[\s\S]*?setIdentity\(verified\);/,
   'A known saved staff actor must never be silently switched to a customer actor');
-assert.match(restoreFlow, /setIdentity\(null\);[\s\S]*?finally \{ setLoading\(false\); \}/,
+assert.match(restoreFlow, /setIdentity\(null\);[\s\S]*?finally \{[\s\S]*?setLoading\(false\);/,
   'Unverified restored sessions must remain inaccessible');
 assert.match(restoreFlow, /if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);/,
   'Server-confirmed revocations must clear stored credentials during restore');
+assert.match(restoreFlow, /revision !== sessionRevision\\.current/,
+  'A previous restore must not clobber a new login or its saved token');
+assert.match(nativeAuth, /if \\(Platform\\.OS === 'web' \\|\\| !retryOnForeground \\|\\| identity\\) return;/,
+  'Only unverified saved native sessions may retry on foreground');
 
 const staff = (permissions, role = 'staff') => ({ kind: 'staff', role, permissions, staffId: 10, name: 'Fixture' });
 const customer = { kind: 'client', role: 'client', permissions: ['*'], name: 'Fixture' };
