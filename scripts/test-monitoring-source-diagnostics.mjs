@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import ts from "typescript";
+import { createRequire } from "node:module";
+const ts=createRequire(import.meta.url)("typescript");
 
 const telemetrySource = readFileSync(new URL("../app/lib/mikrotik-telemetry-source.ts", import.meta.url), "utf8");
 const telemetryJs = ts.transpileModule(telemetrySource, {
@@ -57,4 +58,67 @@ assert.ok(page.includes("last_checked_at") && page.includes("Unknown — no fres
   "a router heartbeat must not be substituted for verified client status");
 assert.ok(page.includes("No fresh") === false || page.includes("freshCustomerObservation"),
   "stale status remains explicit");
-console.log("PASS safe PPPoE snapshot priority, RouterOS JSON escaping, source freshness diagnostics");
+
+// Exercise the real router-monitoring handler with deterministic transport
+// doubles. Router API/auth/timeout errors are not failed ICMP measurements.
+const worker=readFileSync(new URL("../workers/app.ts",import.meta.url),"utf8");
+const monitorStart=worker.indexOf("async function handleNetworkMonitoring(");
+const monitorEnd=worker.indexOf("function ingestHex(",monitorStart);
+assert.ok(monitorStart>=0&&monitorEnd>monitorStart);
+const adminHelper=worker.split("\n").find(line=>line.startsWith("function networkIsAdmin("));
+assert.ok(adminHelper);
+const monitorExports={};
+const monitorCode=ts.transpileModule(adminHelper+"\n"+worker.slice(monitorStart,monitorEnd)+"\nexports.handle=handleNetworkMonitoring;",{
+  compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
+}).outputText;
+let allFailed=false;
+const devices=[1,2,3].map(id=>({id,name:"Fixture switch "+id,ip_address:"192.0.2."+id,type:"switch",device_type:"switch",branch_id:1,pop_id:1}));
+const monitorDb={prepare(sql){return {async all(){return {results:sql.includes("FROM erp_mikrotik_routers")
+  ?[{id:1,name:"Fixture router",host:"192.0.2.100",port:8729,username:"fixture",password_ciphertext:"fixture",timeout_seconds:5,branch_id:1,pop_id:1}]:devices};}};}};
+runInNewContext(monitorCode,{
+  exports:monitorExports,Response,Date,
+  hasPermission:()=>true,networkBranchPopAllowed:async()=>true,decryptRouterPassword:async()=>"fixture-only",
+  routerDefaultGateways:async()=>[],
+  routerPing:async(_host,_port,_user,_password,_timeout,target)=>{
+    if(allFailed||target.endsWith(".3"))throw new Error("Fixture transport failure, not an ICMP reply");
+    const online=target.endsWith(".1");
+    return {online,latency_ms:online?1:null,packet_loss:online?0:100,sent:4,received:online?4:0,raw:"fixture"};
+  }
+});
+const monitorArgs=[new Request("https://erp.example.invalid/api/network-monitoring"),{DB:monitorDb},{role:"admin",staffId:1,permissions:["*"]}];
+const mixed=await (await monitorExports.handle(...monitorArgs)).json();
+assert.equal(mixed.mode,"live");
+assert.equal(mixed.targets[0].online,true);
+assert.equal(mixed.targets[1].online,false,"An actual failed ICMP measurement remains offline");
+assert.equal(mixed.targets[1].packet_loss,100);
+assert.equal(mixed.targets[2].online,null,"Transport failure must not manufacture Offline");
+assert.equal(mixed.targets[2].status,"unknown");
+for(const key of ["packet_loss","latency_ms","sent","received"])assert.equal(mixed.targets[2][key],null,key+" must remain unmeasured");
+assert.ok(!JSON.stringify(mixed).includes("Fixture transport failure"),"Do not leak raw transport errors");
+allFailed=true;
+const unavailable=await (await monitorExports.handle(...monitorArgs)).json();
+assert.equal(unavailable.mode,"unavailable","No measured target must not display a LIVE badge");
+assert.ok(unavailable.targets.every(target=>target.online===null));
+
+// Empty successful API responses also lack measurement evidence. Evaluate the
+// real ping parser with a local socket double; no router or network is contacted.
+const pingStart=worker.indexOf("async function routerPing(");
+const pingEnd=worker.indexOf("async function routerDefaultGateways(",pingStart);
+assert.ok(pingStart>=0&&pingEnd>pingStart);
+const pingExports={};let pingRows=[];
+runInNewContext(ts.transpileModule(worker.slice(pingStart,pingEnd)+"\nexports.ping=routerPing;",{
+  compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
+}).outputText,{
+  exports:pingExports,setTimeout,clearTimeout,
+  connect:()=>({readable:{getReader:()=>({})},writable:{getWriter:()=>({})},close(){}}),
+  RouterSentenceReader:class {},routerCommand:async(_writer,_reader,words)=>words[0]==="/ping"?pingRows:[]
+});
+await assert.rejects(pingExports.ping("192.0.2.100",8729,"fixture","fixture",5,"192.0.2.1"),/no ping measurement/);
+pingRows=[{sent:"4",received:"0","packet-loss":"100"}];
+const offline=await pingExports.ping("192.0.2.100",8729,"fixture","fixture",5,"192.0.2.1");
+assert.equal(offline.online,false);assert.equal(offline.packet_loss,100);assert.equal(offline.sent,4);
+const networkPage=readFileSync(new URL("../app/routes/network.tsx",import.meta.url),"utf8");
+assert.ok(!networkPage.includes('p.online?'),"UI must distinguish false from an unavailable/null measurement");
+assert.ok(networkPage.includes('p.online===false?t("OFFLINE"):t("UNKNOWN")'));
+assert.ok(networkPage.includes('t("● PROBES UNAVAILABLE")'));
+console.log("PASS safe PPPoE snapshot, source freshness and unknown RouterOS transport-error monitoring");

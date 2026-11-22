@@ -1,3 +1,16 @@
-﻿import type { LoaderFunctionArgs } from "react-router";
+import type { LoaderFunctionArgs } from "react-router";
 import { getTickets } from "../lib/db";
-export async function loader({ context, request }: LoaderFunctionArgs) { const env = context.cloudflare.env as Env; const url = new URL(request.url); const cid = url.searchParams.get("customer_id"); if (cid) { const {results} = await env.DB.prepare("SELECT t.*, s.name as assigned_name FROM tickets t LEFT JOIN staff s ON t.assigned_to=s.id WHERE t.customer_id=? ORDER BY t.created_at DESC").bind(+cid).all(); return Response.json({ success: true, data: results }); } return Response.json({ success: true, data: await getTickets(env.DB) }); }
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session) return Response.json({success:false,message:"Authentication required"},{status:401});
+  if (!hasPermission(session, "customers.view")) return Response.json({success:false,message:"Customer view permission required"},{status:403});
+  const raw = new URL(request.url).searchParams.get("customer_id");
+  const customerId = raw === null ? undefined : Number(raw);
+  if (raw !== null && (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(customerId) || customerId! <= 0)) {
+    return Response.json({success:false,message:"Valid customer is required"},{status:400});
+  }
+  return Response.json({success:true,data:await getTickets(env.DB,session,customerId)}, {headers:{"Cache-Control":"no-store"}});
+}

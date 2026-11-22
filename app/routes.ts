@@ -170,6 +170,7 @@ export default [
   route("api/roles/permissions", "routes/api.role-permissions.tsx"),
   route("api/login", "routes/api.login.tsx"),
   route("api/mobile/session", "routes/api.mobile.session.tsx"),
+  route("api/mobile/staff", "routes/api.mobile.staff.tsx"),
   route("api/mobile/unified-login", "routes/api.mobile.unified-login.tsx"),
   route("api/password-reset/request", "routes/api.password-reset.request.tsx"),
   route("api/password-reset/complete", "routes/api.password-reset.complete.tsx"),
@@ -204,8 +205,10 @@ export default [
   route("api/sms-logs", "routes/api.sms-logs.tsx"),
   route("api/sms-send", "routes/api.sms-send.tsx"),
   route("api/tickets-new", "routes/api.tickets-new.tsx"),
+  route("api/tickets-update", "routes/api.tickets-update.tsx"),
   route("api/tickets", "routes/api.tickets.tsx"),
   route("api/zones", "routes/api.zones.tsx"),
   route("*", "routes/$.tsx"),
 ] satisfies RouteConfig[];
+
 

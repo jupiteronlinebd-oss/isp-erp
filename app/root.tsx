@@ -1,7 +1,8 @@
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getDashboardStats } from "./lib/db";
-import { getStaffSession, type AuthEnv } from "./lib/auth.server";
+import { getStaffSession, hasPermission, type AuthEnv } from "./lib/auth.server";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "./lib/customer-branch-scope.server";
 import { useEffect, useState } from "react";
 import { translateText } from "./locales";
 import { UiLanguageContext } from "./lib/ui-language-context";
@@ -22,11 +23,24 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   }
   const env = context.cloudflare.env as Env;
   const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
+  if (!session) return { stats: null, nextBillDate: null, sessionRole: null, sessionPermissions: [] as string[] };
+  const isAdmin=session.role==="admin"||session.role==="super_admin";
+  const readBilling=isAdmin||hasPermission(session,"billing.view")||hasPermission(session,"payments.view");
+  const readSupport=isAdmin||hasPermission(session,"support.view")||hasPermission(session,"tickets.view");
+  const customerScope=isAdmin?"1=1":STAFF_CUSTOMER_SCOPE_SQL;
   const [stats, nextBill] = await Promise.all([
-    getDashboardStats(env.DB),
-    env.DB.prepare("SELECT MIN(due_date) AS due_date FROM invoices WHERE archived_at IS NULL AND status IN ('unpaid','partial','overdue') AND due_date >= date('now')").first<{due_date:string|null}>().catch(()=>null)
+    readBilling||readSupport?getDashboardStats(env.DB,session):Promise.resolve(null),
+    readBilling?env.DB.prepare(`SELECT MIN(i.due_date) AS due_date FROM invoices i
+      LEFT JOIN customers c ON c.id=i.customer_id
+      WHERE i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')
+        AND i.due_date >= date('now','+6 hours') AND ${customerScope}`)
+      .bind(...(isAdmin?[]:[session.staffId])).first<{due_date:string|null}>().catch(()=>null):Promise.resolve(null)
   ]);
-  return { stats, nextBillDate: nextBill?.due_date || null, sessionRole: session?.role || null, sessionPermissions: session?.permissions || [] };
+  // The shared layout renders two badges, not a complete business dashboard.
+  // Serialize only their authorized scoped values, including on public routes.
+  return { stats:{openTickets:readSupport?stats?.openTickets??null:null,
+    unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
+    nextBillDate:nextBill?.due_date||null,sessionRole:session.role,sessionPermissions:session.permissions };
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -501,7 +515,7 @@ export default function App() {
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
                 <NavLink to="/network/traffic-graphs" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>▥ OLT Traffic Graphs</NavLink>}
             </div>
-          </details>}<NavLink className="j-top-icon" to="/support" aria-label="Open tickets">♧<small>{Number(stats?.openTickets||0)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">ⓘ<small>{Number(stats?.unpaidInvoices||0)}</small></NavLink>{location.pathname !== "/login" && <form className="j-logout" action="/api/logout" method="post" onSubmit={async (event) => { event.preventDefault(); try { await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" }); } finally { window.location.replace("/login"); } }} style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}} title="Logout" aria-label={t("Logout")}>↪</button></form>}</div>
+          </details>}<NavLink className="j-top-icon" to="/support" aria-label="Open tickets">♧<small>{stats?.openTickets==null?"—":Number(stats.openTickets)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">ⓘ<small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>{location.pathname !== "/login" && <form className="j-logout" action="/api/logout" method="post" onSubmit={async (event) => { event.preventDefault(); try { await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" }); } finally { window.location.replace("/login"); } }} style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}} title="Logout" aria-label={t("Logout")}>↪</button></form>}</div>
         </header>
         <main className="j-content"><UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats }} /></UiLanguageContext.Provider></main>
       </section>
@@ -527,3 +541,4 @@ export function ErrorBoundary() {
     </main>
   );
 }
+

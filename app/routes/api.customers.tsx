@@ -3,8 +3,8 @@ import { createCustomer, getCustomersPaginated } from "../lib/db";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 /**
- * Admin-only customer directory and creation endpoint.
- * The Worker enforces an authenticated admin session and same-origin writes.
+ * Permission-checked customer directory and creation endpoint.
+ * Apply authenticated Branch/POP scope before reading or creating customer data.
  * Financial fields and portal credentials are deliberately never client-writable.
  */
 export async function loader({ context, request }: LoaderFunctionArgs) {
@@ -30,7 +30,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if (status && !["active", "inactive", "left", "blocked"].includes(status)) {
     return Response.json({ success: false, message: "Invalid customer status" }, { status: 400 });
   }
-  const result = await getCustomersPaginated(env.DB, search, page, limit, status);
+  const result = await getCustomersPaginated(env.DB, search, page, limit, status, {}, "default", "desc", session);
   return Response.json(
     { success: true, data: result.data, pagination: result.pagination },
     { headers: { "Cache-Control": "no-store" } }
@@ -62,6 +62,18 @@ export async function action({ context, request }: ActionFunctionArgs) {
     return Response.json({ success: false, message: "Malformed JSON" }, { status: 400 });
   }
 
+  // The existing create helper resolves customer ownership through its package.
+  // A scoped staff member cannot create an unmapped or out-of-branch customer.
+  if (session.role !== "admin" && session.role !== "super_admin") {
+    const packageId = Number(input.package_id);
+    if (!Number.isSafeInteger(packageId) || packageId <= 0) return Response.json({success:false,message:"An assigned package is required"},{status:403});
+    const allowed = await env.DB.prepare(`SELECT p.id FROM packages p
+      JOIN erp_mikrotik_routers r ON r.id=p.mikrotik_router_id AND r.is_active=1
+      JOIN staff_branch_scopes sc ON sc.staff_id=? AND sc.branch_id=r.branch_id
+        AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)
+      WHERE p.id=? AND p.is_active=1 LIMIT 1`).bind(session.staffId, packageId).first();
+    if (!allowed) return Response.json({success:false,message:"An assigned package is required"},{status:403});
+  }
   try {
     const keys = env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string };
     const result = await createCustomer(env.DB, input, keys.PPPOE_ENCRYPTION_KEY, keys.NID_ENCRYPTION_KEY);
@@ -75,3 +87,4 @@ export async function action({ context, request }: ActionFunctionArgs) {
     return Response.json({ success: false, message }, { status });
   }
 }
+

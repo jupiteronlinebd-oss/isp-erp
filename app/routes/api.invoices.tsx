@@ -3,6 +3,7 @@ import { getInvoices } from "../lib/db";
 import { sendSms } from "../lib/sms";
 import { sendInvoiceEmail } from "../lib/email";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 
 /**
  * Permission-checked invoice list/create API.
@@ -13,7 +14,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env & AuthEnv;
   const session = await getStaffSession(env, request);
   if (!session || !hasPermission(session, "billing.view")) return Response.json({ success: false, message: "Billing view permission required" }, { status: session ? 403 : 401 });
-  const data = await getInvoices(env.DB);
+  const data = await getInvoices(env.DB, session);
   return Response.json(
     { success: true, data },
     { headers: { "Cache-Control": "no-store" } }
@@ -65,8 +66,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
     return Response.json({ success: false, message: "Due date must use YYYY-MM-DD" }, { status: 400 });
   }
 
-  const customer = await env.DB.prepare("SELECT id,name,phone,email,status,archived_at FROM customers WHERE id = ?")
-    .bind(customerId).first<{id:number;name:string;phone:string;email:string|null;status:string;archived_at:string|null}>();
+  const adminScope = session.role === "admin" || session.role === "super_admin";
+  const scopeSql = adminScope ? "" : " AND " + STAFF_CUSTOMER_SCOPE_SQL;
+  const scopeArgs = adminScope ? [] : [session.staffId];
+  const customer = await env.DB.prepare("SELECT c.id,c.name,c.phone,c.email,c.status,c.archived_at FROM customers c WHERE c.id = ?" + scopeSql)
+    .bind(customerId, ...scopeArgs).first<{id:number;name:string;phone:string;email:string|null;status:string;archived_at:string|null}>();
   if (!customer) {
     return Response.json({ success: false, message: "Customer not found" }, { status: 404 });
   }
@@ -75,8 +79,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
     return Response.json({ success: false, message: "Inactive or archived customers cannot receive new invoices; reactivate the customer first" }, { status: 409 });
   }
   if (packageId !== null) {
-    const pkg = await env.DB.prepare("SELECT id FROM packages WHERE id = ?")
-      .bind(packageId).first();
+    const pkg = await env.DB.prepare(adminScope ? "SELECT id FROM packages WHERE id = ?" : `
+      SELECT p.id FROM packages p JOIN erp_mikrotik_routers r ON r.id=p.mikrotik_router_id AND r.is_active=1
+      WHERE p.id=? AND p.is_active=1 AND EXISTS(SELECT 1 FROM staff_branch_scopes sc
+        WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))
+    `).bind(packageId, ...scopeArgs).first();
     if (!pkg) return Response.json({ success: false, message: "Package not found" }, { status: 404 });
   }
 
@@ -94,8 +101,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
         INSERT INTO invoices (invoice_number, customer_id, package_id, amount, status, due_date, notes)
         SELECT ?, c.id, ?, ?, 'unpaid', ?, ?
         FROM customers c
-        WHERE c.id=? AND c.archived_at IS NULL AND lower(trim(c.status))='active'
-      `).bind(invoiceNumber, packageId, amount, dueDate || null, notes || null, customerId),
+        WHERE c.id=? AND c.archived_at IS NULL AND lower(trim(c.status))='active' ${scopeSql}
+      `).bind(invoiceNumber, packageId, amount, dueDate || null, notes || null, customerId, ...scopeArgs),
       env.DB.prepare(`
         INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
         SELECT ?, 'invoice.manual.create', 'billing', 'invoice', CAST(i.id AS TEXT), ?
@@ -169,3 +176,4 @@ export async function action({ context, request }: ActionFunctionArgs) {
     { status: 201, headers: { "Cache-Control": "no-store" } }
   );
 }
+

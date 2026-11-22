@@ -5,9 +5,11 @@ import re
 import sqlite3
 
 source = Path("app/routes/customers._index.tsx").read_text()
-match = re.search(r'db\.prepare\(`(SELECT COUNT\(DISTINCT c\.id\) AS n.*?)`\)\.first<any>\(\)', source, re.S)
+match = re.search(r'db\.prepare\(`(SELECT COUNT\(DISTINCT c\.id\) AS n.*?)`\)\.bind\(\.\.\.scopeArgs\)\.first<any>\(\)', source, re.S)
 assert match, "Customer due KPI must use distinct invoice-based customer counting"
-query = match.group(1)
+# This fixture tests the invoice balance calculation with the authenticated
+# administrator's empty scope. Staff scope is exercised in test-staff-api-scope.
+query = match.group(1).replace("${scopeSql}", "")
 db = sqlite3.connect(":memory:")
 db.executescript("""
 CREATE TABLE customers (id INTEGER PRIMARY KEY, archived_at TEXT);
