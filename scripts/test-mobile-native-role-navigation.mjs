@@ -78,9 +78,9 @@ assert.match(restoreFlow, /setIdentity\(null\);[\s\S]*?finally \{[\s\S]*?setLoad
   'Unverified restored sessions must remain inaccessible');
 assert.match(restoreFlow, /if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);/,
   'Server-confirmed revocations must clear stored credentials during restore');
-assert.match(restoreFlow, /revision !== sessionRevision\\.current/,
+assert.match(restoreFlow, /revision !== sessionRevision\.current/,
   'A previous restore must not clobber a new login or its saved token');
-assert.match(nativeAuth, /if \\(Platform\\.OS === 'web' \\|\\| !retryOnForeground \\|\\| identity\\) return;/,
+assert.match(nativeAuth, /if \(Platform\.OS === 'web' \|\| !retryOnForeground \|\| identity\) return;/,
   'Only unverified saved native sessions may retry on foreground');
 
 const staff = (permissions, role = 'staff') => ({ kind: 'staff', role, permissions, staffId: 10, name: 'Fixture' });
