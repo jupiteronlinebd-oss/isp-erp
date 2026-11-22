@@ -54,7 +54,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       // Only a 401 or the server's explicit geofence/block revocation ends a
       // native session. An unrelated 403 is not authentication expiry.
       if (!shouldEndStaffSession(response.status, body)) return false;
-      await endSession(typeof body.error === 'string' ? body.error : 'Staff session expired. Please sign in again.');
+      await endSession(typeof body?.error === 'string' ? body.error : 'Staff session expired. Please sign in again.');
       return true;
     };
     const checkpoint = async () => {
