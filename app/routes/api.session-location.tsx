@@ -1,12 +1,11 @@
 import type {ActionFunctionArgs} from "react-router";
-import {getStaffSession,isSameOrigin,refreshStaffGeoVerification,destroyAdminSession,digestHex,isStaffGeoEnforced,readSessionToken,type AuthEnv} from "../lib/auth.server";
+import {getStaffSession,isSameOrigin,refreshStaffGeoVerification,destroyAdminSession,digestHex,isStaffGeoEnforced,readSessionToken,staffGeoPolicyMode,type AuthEnv} from "../lib/auth.server";
 import {assessLoginLocation,geoLoginDecision,type GeoMode,type LoginSite} from "../lib/hrm-login-geofence";
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
 const unavailable=()=>json({success:false,error:"Session location verification temporarily unavailable; retry shortly",retryable:true},503);
 async function currentGeoMode(env:AuthEnv,request:Request,session:{staffId:number;role:string}):Promise<GeoMode>{
  if(session.role==="admin"||session.role==="super_admin"||!(await isStaffGeoEnforced(env,request)))return"disabled";
- const policy=await env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(session.staffId).first<{mode:GeoMode}>();
- return policy?.mode==="disabled"||policy?.mode==="block"?policy.mode:"alert";
+ return staffGeoPolicyMode(env,session.staffId);
 }
 export async function loader({request,context}:import("react-router").LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;
@@ -14,7 +13,7 @@ export async function loader({request,context}:import("react-router").LoaderFunc
  const session=await getStaffSession(env,request,false,{throwOnError:true});
  if(!session)return json({success:false,error:"Session expired",should_logout:true},401);
  const mode=await currentGeoMode(env,request,session);
- return json({success:true,required:mode!=="disabled",mode});
+ return json({success:true,required:mode!=="disabled",timeout_enforced:mode==="block",mode});
  }catch{return unavailable();}
 }
 export async function action({request,context}:ActionFunctionArgs){
@@ -25,7 +24,7 @@ export async function action({request,context}:ActionFunctionArgs){
  const session=await getStaffSession(env,request,false,{throwOnError:true});
  if(!session)return json({success:false,error:"Session expired; sign in again",should_logout:true},401);
  const mode=await currentGeoMode(env,request,session);
- if(mode==="disabled")return json({success:true,required:false,mode});
+ if(mode==="disabled")return json({success:true,required:false,timeout_enforced:false,mode});
  let payload:any;try{payload=await request.json()}catch{return json({success:false,error:"Valid location fix required"},400);}
  const lat=Number(payload?.latitude),lon=Number(payload?.longitude),accuracy=Number(payload?.accuracy),capturedAt=Number(payload?.captured_at);
  if(!Number.isFinite(lat)||lat< -90||lat>90||!Number.isFinite(lon)||lon< -180||lon>180||
@@ -66,6 +65,6 @@ export async function action({request,context}:ActionFunctionArgs){
    return json({success:false,error:"Session expired; sign in again",should_logout:true},401);
   return unavailable();
  }
- return json({success:true,required:true,mode,verdict:assessment.verdict,decision});
+ return json({success:true,required:true,timeout_enforced:mode==="block",mode,verdict:assessment.verdict,decision});
  }catch{return unavailable();}
 }

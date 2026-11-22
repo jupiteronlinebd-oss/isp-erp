@@ -1,66 +1,312 @@
-import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
-import {createRequire} from "node:module";
-import {runInNewContext} from "node:vm";
-import {webcrypto} from "node:crypto";
-const ts=createRequire(import.meta.url)("typescript");
-function load(path,imports={}){
- const code=ts.transpileModule(readFileSync(path,"utf8"),{fileName:path,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+/** Real auth + location API SQL in isolated SQLite/KV. No production data, GPS or network. */
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {webcrypto} from 'node:crypto';
+import {createRequire} from 'node:module';
+import {DatabaseSync} from 'node:sqlite';
+const ts=createRequire(import.meta.url)('typescript');
+let now=1_800_000_000_000;
+class Clock extends Date {static now(){return now}}
+function loadTs(file,imports={},source=readFileSync(file,'utf8')){
+ const code=ts.transpileModule(source,{fileName:file,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  const exports={};
- runInNewContext(code,{exports,require(id){assert.ok(Object.hasOwn(imports,id),id);return imports[id]},crypto:webcrypto,TextEncoder,Date,Request,Response,URL,console},{filename:path,timeout:5000});
+ runInNewContext(code,{exports,require(id){assert.ok(Object.hasOwn(imports,id),'Unexpected import '+id);return imports[id]},crypto:webcrypto,TextEncoder,TextDecoder,URL,Request,Response,Headers,Date:Clock,console},{filename:file,timeout:5000});
  return exports;
 }
-const auth=load("app/lib/auth.server.ts"),token="e".repeat(64),key="auth:session:"+token,now=Date.now();
-const cache=new Map(),events=[];let mode="alert",verified=now-120000;
-const restore=()=>cache.set(key,JSON.stringify({staffId:9,createdAt:now-600000,geoEnforced:true,rememberMe:false}));
-const env={CACHE:{get:async k=>cache.get(k)??null,put:async(k,v)=>{cache.set(k,v)},delete:async k=>{cache.delete(k)}},
- DB:{prepare(sql){return{bind(...p){return{
-  first:async()=>{
-   if(sql.includes("FROM staff_geo_login_policies"))return {mode};
-   if(sql.includes("SELECT last_verified_ms"))return verified?{last_verified_ms:verified}:null;
-   if(sql.includes("FROM staff s LEFT JOIN hrm_staff_account_controls"))return {id:9,name:"Employee",email:"staff@example.test",role:"staff",is_active:1,login_enabled:1,revoked_after_ms:0};
-   throw Error("Unexpected first SQL "+sql);
-  },
-  all:async()=>{
-   if(sql.includes("FROM hrm_attendance_locations"))return{results:[{id:1,name:"Office",latitude:23,longitude:90,radius_m:100}]};
-   if(sql.includes("staff_role_assignments")||sql.includes("hrm_staff_permission_overrides"))return{results:[]};
-   throw Error("Unexpected all SQL "+sql);
-  },
-  run:async()=>{
-   if(sql.startsWith("UPDATE staff_geo_active_sessions")){if(sql.includes("AND last_verified_ms>=")&&verified<now-60000)return{meta:{changes:0}};verified=Date.now();return{meta:{changes:1}};}
-   if(sql.startsWith("DELETE FROM staff_geo_active_sessions")){verified=0;return{meta:{changes:1}};}
-   if(sql.startsWith("INSERT INTO erp_audit_logs")){events.push("timeout");return{meta:{changes:1}};}
-   if(sql.includes("INSERT INTO staff_geo_session_checkpoints")){events.push(String(p[1]));return{meta:{changes:1}};}
-   throw Error("Unexpected run SQL "+sql);
+const auth=loadTs('app/lib/auth.server.ts');
+const geo=loadTs('app/lib/hrm-login-geofence.ts');
+const route=loadTs('app/routes/api.session-location.tsx',{'../lib/auth.server':auth,'../lib/hrm-login-geofence':geo});
+// Retain the existing sign-in GPS gate while improving its session regressions.
+assert.ok(readFileSync('app/routes/api.login.tsx','utf8').includes('Location permission and a valid location fix are required to sign in.'));
+// Exercise the entire real Worker fetch boundary. Only the framework dispatcher
+// and unused external modules are doubles; staff auth and location route are real.
+let dispatched=0;
+const workerSource=readFileSync('workers/app.ts','utf8');
+const workerImports={};
+for(const statement of ts.createSourceFile('workers/app.ts',workerSource,ts.ScriptTarget.Latest,true).statements){
+ if(ts.isImportDeclaration(statement)){
+  const name=statement.moduleSpecifier.text;
+  workerImports[name]=new Proxy({},{get(_target,key){return()=>{throw Error('Unexpected Worker dependency '+name+':'+String(key))}}});
+ }
+}
+workerImports['../app/lib/auth.server']=auth;
+workerImports['react-router']={createRequestHandler:()=>async(request,context)=>{
+ dispatched++;
+ assert.equal(new URL(request.url).pathname,'/api/session-location','Only the tested self-location route may reach this dispatcher');
+ return(request.method==='GET'?route.loader:route.action)({request,context});
+}};
+const worker=loadTs('workers/app.ts',workerImports,workerSource.replaceAll('import.meta.env','({MODE:"test",VITE_JUPITERBD_RELEASE_SHA:""})')).default;
+const token='a'.repeat(64),sessionKey='auth:session:'+token;
+const origin='https://erp.example.invalid';
+const digest=await auth.digestHex(token);
+const cases=[];
+function test(name,run){cases.push({name,run})}
+async function fixture({mode='alert',role='staff',age=300_000,geoEnforced=true,geoRow=true}={}){
+ now=1_800_000_000_000;
+ const sqlite=new DatabaseSync(':memory:');
+ sqlite.exec(`
+  CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,email TEXT,role TEXT,is_active INTEGER);
+  CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER,revoked_after_ms INTEGER);
+  CREATE TABLE staff_geo_login_policies(staff_id INTEGER PRIMARY KEY,mode TEXT);
+  CREATE TABLE staff_geo_active_sessions(session_digest TEXT PRIMARY KEY,staff_id INTEGER,last_verified_ms INTEGER);
+  CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER);
+  CREATE TABLE roles(id INTEGER PRIMARY KEY);
+  CREATE TABLE role_permissions(role_id INTEGER,permission_id INTEGER,allowed INTEGER);
+  CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT);
+  CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER);
+  CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  CREATE TABLE hrm_attendance_locations(id INTEGER PRIMARY KEY,name TEXT,latitude REAL,longitude REAL,radius_m REAL,is_active INTEGER,branch_id INTEGER);
+  CREATE TABLE staff_geo_session_checkpoints(id INTEGER PRIMARY KEY,staff_id INTEGER,event_type TEXT,verdict TEXT,latitude REAL,longitude REAL,accuracy_m REAL,nearest_location_id INTEGER,ip_address TEXT);
+  CREATE TABLE erp_audit_logs(id INTEGER PRIMARY KEY,actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT);
+  INSERT INTO staff VALUES(11,'Fixture staff','fixture@example.invalid','staff',1);
+  INSERT INTO hrm_staff_account_controls VALUES(11,1,0);
+  INSERT INTO roles VALUES(1);
+  INSERT INTO permissions VALUES(1,'customers.view'),(2,'invoices.view'),(3,'reports.view');
+  INSERT INTO staff_role_assignments VALUES(11,1);
+  INSERT INTO role_permissions VALUES(1,1,1),(1,2,1);
+  INSERT INTO hrm_staff_permission_overrides VALUES(11,2,0),(11,3,1);
+  INSERT INTO staff_branch_scopes VALUES(11,1,10);
+  INSERT INTO hrm_attendance_locations VALUES(1,'Assigned office',23.71,90.41,200,1,1),(2,'Other branch',24,91,200,1,2);
+ `);
+ sqlite.prepare('UPDATE staff SET role=? WHERE id=11').run(role);
+ if(mode!==null)sqlite.prepare('INSERT INTO staff_geo_login_policies VALUES(11,?)').run(mode);
+ if(geoRow)sqlite.prepare('INSERT INTO staff_geo_active_sessions VALUES(?,11,?)').run(digest,now-age);
+ const original=JSON.stringify({staffId:11,createdAt:now-86_400_000,geoEnforced,rememberMe:true});
+ const cache=new Map([[sessionKey,original]]),puts=[],deletes=[],queries=[];
+ const failures={sql:null,kv:false,beforeGet:null};
+ function statement(sql,args=[]){return{
+  bind(...values){return statement(sql,values)},
+  async first(){queries.push(sql);if(failures.sql?.(sql))throw Error('Fixture private DB outage');return sqlite.prepare(sql).get(...args)??null},
+  async all(){queries.push(sql);if(failures.sql?.(sql))throw Error('Fixture private DB outage');return{results:sqlite.prepare(sql).all(...args)}},
+  async run(){queries.push(sql);if(failures.sql?.(sql))throw Error('Fixture private DB outage');const result=sqlite.prepare(sql).run(...args);return{success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}}}
+ }}
+ const env={DB:{prepare:statement},CACHE:{
+  async get(key){if(failures.kv)throw Error('Fixture private KV outage');if(failures.beforeGet)failures.beforeGet(key);return cache.get(key)??null},
+  async put(key,value,options){puts.push({key,value,options});cache.set(key,value)},
+  async delete(key){deletes.push(key);cache.delete(key)}
+ }};
+ function request({method='GET',payload,body,requestOrigin=origin,credential=token,headers={},query=''}={}){
+  const h={...(credential?{Authorization:'Bearer '+credential}:{}),...headers};
+  if(method!=='GET'){h.Origin=requestOrigin;h['Content-Type']??='application/json'}
+  return new Request(origin+'/api/session-location'+query,{method,headers:h,...(method==='GET'?{}:{body:body??JSON.stringify(payload??{latitude:23.71,longitude:90.41,accuracy:20,captured_at:now})})});
+ }
+ async function call(options={}){
+  const req=request(options),response=await(options.method&&options.method!=='GET'?route.action:route.loader)({request:req,context:{cloudflare:{env}}});
+  assert.equal(response.headers.get('Cache-Control'),'no-store');
+  return{status:response.status,body:await response.json()};
+ }
+ async function workerCall(options={}){
+  const req=request(options);
+  const routed=options.path?new Request(new URL(options.path,origin),req):req;
+  const response=await worker.fetch(routed,env,{waitUntil(){throw Error('Unexpected background work')}});
+  assert.equal(response.headers.get('Cache-Control'),'no-store');
+  assert.equal(response.headers.get('X-Content-Type-Options'),'nosniff');
+  assert.equal(response.headers.get('X-Frame-Options'),'DENY');
+  return{status:response.status,body:await response.json()};
+ }
+ const verified=()=>sqlite.prepare('SELECT last_verified_ms FROM staff_geo_active_sessions WHERE session_digest=?').get(digest)?.last_verified_ms;
+ const events=()=>sqlite.prepare('SELECT * FROM staff_geo_session_checkpoints ORDER BY id').all();
+ const unchangedSession=()=>{assert.equal(cache.get(sessionKey),original);assert.equal(deletes.length,0);assert.equal(puts.filter(p=>p.key===sessionKey).length,0,'GPS must not extend or recreate the auth KV session')};
+ return{sqlite,env,cache,puts,deletes,queries,failures,request,call,workerCall,verified,events,unchangedSession,close:()=>sqlite.close()};
+}
+test('alert and default policy survive five stale minutes, preserve RBAC, then refresh fresh GPS',async()=>{
+ for(const mode of ['alert',null]){
+  const f=await fixture({mode});try{
+   const session=await auth.getStaffSession(f.env,f.request());
+   assert.equal(session?.staffId,11);assert.deepEqual([...session.permissions].sort(),['customers.view','reports.view']);
+   assert.equal(await auth.staffGeoPolicyMode(f.env,11),'alert');
+   const probe=await f.call();assert.equal(probe.status,200);assert.equal(probe.body.required,true);assert.equal(probe.body.mode,'alert');assert.equal(probe.body.timeout_enforced,false);
+   assert.equal(f.verified(),now-300_000,'A probe cannot fabricate a fresh fix');
+   const result=await f.call({method:'POST'});assert.equal(result.status,200);assert.equal(result.body.mode,'alert');assert.equal(result.body.timeout_enforced,false);assert.equal(f.verified(),now);
+   assert.equal(f.events()[0].event_type,'location_verified');f.unchangedSession();
+  }finally{f.close()}
+ }
+});
+test('alert outside records evidence without revoking or treating request flags as policy',async()=>{
+ const f=await fixture();try{
+  const r=await f.call({method:'POST',payload:{latitude:24,longitude:91,accuracy:20,captured_at:now,mode:'disabled',allowStale:true,geoEnforced:false}});
+  assert.equal(r.status,200);assert.equal(r.body.decision,'alert');assert.equal(r.body.timeout_enforced,false);assert.equal(r.body.verdict,'outside','Other-branch office is not an approved staff site');
+  assert.equal(f.events()[0].event_type,'geofence_alert');assert.equal(f.verified(),now);f.unchangedSession();
+ }finally{f.close()}
+});
+test('current policy changes apply to the same monitored session without replacing its token',async()=>{
+ const f=await fixture();try{
+  let r=await f.call();assert.equal(r.status,200);assert.equal(r.body.required,true);assert.equal(r.body.mode,'alert');
+  f.sqlite.exec("UPDATE staff_geo_login_policies SET mode='disabled' WHERE staff_id=11");
+  r=await f.call({method:'POST',payload:{}});assert.equal(r.status,200);assert.equal(r.body.required,false);assert.equal(r.body.timeout_enforced,false);assert.equal(await auth.staffGeoPolicyMode(f.env,11),'disabled');
+  f.unchangedSession();assert.equal(f.verified(),now-300_000,'Disabling monitoring does not fabricate a GPS fix');
+  f.sqlite.exec("UPDATE staff_geo_login_policies SET mode='alert' WHERE staff_id=11");
+  r=await f.call();assert.equal(r.status,200);assert.equal(r.body.required,true);assert.equal(r.body.mode,'alert');f.unchangedSession();
+  f.sqlite.exec("UPDATE staff_geo_login_policies SET mode='block' WHERE staff_id=11");assert.equal(await auth.staffGeoPolicyMode(f.env,11),'block');
+  r=await f.call();assert.equal(r.status,401);assert.equal(r.body.should_logout,true);assert.equal(f.cache.has(sessionKey),false);
+  assert.equal(f.verified(),undefined);assert.equal(f.events().length,0);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM erp_audit_logs WHERE action='security.geofence.location_timeout'").get().n,1);
+ }finally{f.close()}
+});
+test('current admin promotion and disabled policy immediately stop the GPS requirement',async()=>{
+ for(const options of [{role:'admin',mode:'block'},{role:'super_admin',mode:'block'},{mode:'disabled'}]){
+  const f=await fixture(options);try{
+   assert.equal((await auth.getStaffSession(f.env,f.request()))?.staffId,11);
+   for(const request of [{},{method:'POST',payload:{}}]){const r=await f.call(request);assert.equal(r.status,200);assert.equal(r.body.required,false);assert.equal(r.body.timeout_enforced,false)}
+   assert.equal(f.verified(),now-300_000);assert.equal(f.events().length,0);f.unchangedSession();
+   assert.equal(f.queries.filter(q=>q.includes('SELECT last_verified_ms')).length,0,'Exempt accounts must not depend on geo metadata');
+  }finally{f.close()}
+ }
+});
+test('sessions originally without GPS retain their existing contract',async()=>{
+ const f=await fixture({geoEnforced:false,geoRow:false,mode:'block'});try{
+  const r=await f.call({method:'POST',payload:{}});assert.equal(r.status,200);assert.equal(r.body.required,false);assert.equal(r.body.timeout_enforced,false);f.unchangedSession();
+ }finally{f.close()}
+});
+test('explicit block permits fresh inside fixes and preserves conservative accuracy behavior',async()=>{
+ const f=await fixture({mode:'block',age:30_000});try{
+  const probe=await f.call();assert.equal(probe.status,200);assert.equal(probe.body.mode,'block');assert.equal(probe.body.timeout_enforced,true);
+  const inside=await f.call({method:'POST'});assert.equal(inside.status,200);assert.equal(inside.body.timeout_enforced,true);assert.equal(f.verified(),now);
+  const r=await f.call({method:'POST',payload:{latitude:24,longitude:91,accuracy:500,captured_at:now}});
+  assert.equal(r.status,200);assert.equal(r.body.verdict,'low_accuracy');assert.equal(r.body.decision,'alert');assert.equal(r.body.timeout_enforced,true);f.unchangedSession();
+ }finally{f.close()}
+});
+test('explicit block outside revokes and audits; subsequent session use is rejected',async()=>{
+ const f=await fixture({mode:'block',age:30_000});try{
+  const r=await f.call({method:'POST',payload:{latitude:24,longitude:91,accuracy:20,captured_at:now,mode:'alert',allowStale:true}});
+  assert.equal(r.status,403);assert.equal(r.body.should_logout,true);assert.equal(f.cache.has(sessionKey),false);assert.equal(f.verified(),undefined);
+  assert.equal(f.events()[0].event_type,'geofence_block');const next=await f.call();assert.equal(next.status,401);assert.equal(next.body.should_logout,true);
+ }finally{f.close()}
+});
+test('explicit block timeout cannot be bypassed by body, query or header flags',async()=>{
+ const f=await fixture({mode:'block'});try{
+  const r=await f.call({method:'POST',query:'?allowStale=true&mode=alert',headers:{'X-Geo-Mode':'alert'},payload:{latitude:23.71,longitude:90.41,accuracy:20,captured_at:now,allowStale:true,mode:'alert'}});
+  assert.equal(r.status,401);assert.equal(r.body.should_logout,true);assert.equal(f.cache.has(sessionKey),false);assert.equal(f.verified(),undefined);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM erp_audit_logs WHERE action='security.geofence.location_timeout'").get().n,1);
+  assert.equal(f.events().length,0);
+ }finally{f.close()}
+});
+test('account active, login-enabled and revoked-after checks remain authoritative before geo',async()=>{
+ for(const [change,role] of [["UPDATE staff SET is_active=0",'staff'],["UPDATE hrm_staff_account_controls SET login_enabled=0",'admin'],["UPDATE hrm_staff_account_controls SET revoked_after_ms="+now,'staff']]){
+  const f=await fixture({mode:'block',role});try{
+   f.sqlite.exec(change);const r=await f.call();assert.equal(r.status,401);assert.equal(r.body.should_logout,true);assert.equal(f.cache.has(sessionKey),false);
+   assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM erp_audit_logs').get().n,0,'Account revocation is not a GPS timeout');
+  }finally{f.close()}
+ }
+});
+test('transient DB reads fail closed normally but return retryable API 503 without KV deletion',async()=>{
+ for(const fragment of ['FROM staff s','FROM staff_geo_login_policies','FROM staff_role_assignments','FROM staff_geo_active_sessions']){
+  const f=await fixture({mode:fragment.includes('active_sessions')?'block':'alert',age:20_000});try{
+   f.failures.sql=sql=>sql.includes(fragment);
+   assert.equal(await auth.getStaffSession(f.env,f.request()),null);
+   await assert.rejects(()=>auth.getStaffSession(f.env,f.request(),false,{throwOnError:true}),/Fixture private DB outage/);
+   for(const request of [{},{method:'POST'}]){const r=await f.call(request);assert.equal(r.status,503);assert.equal(r.body.retryable,true);assert.equal(r.body.should_logout,undefined);assert.doesNotMatch(JSON.stringify(r.body),/private|SELECT|Fixture/)}
+   f.unchangedSession();
+  }finally{f.close()}
+ }
+});
+test('transient KV and checkpoint outages are retryable without ending a valid session',async()=>{
+ for(const failure of ['kv','checkpoint','refresh']){
+  const f=await fixture({age:20_000});try{
+   if(failure==='kv')f.failures.kv=true;
+   else f.failures.sql=sql=>sql.includes(failure==='checkpoint'?'INSERT INTO staff_geo_session_checkpoints':'UPDATE staff_geo_active_sessions');
+   const r=await f.call({method:'POST'});assert.equal(r.status,503);assert.equal(r.body.retryable,true);assert.equal(r.body.should_logout,undefined);f.unchangedSession();
+  }finally{f.close()}
+ }
+});
+test('missing or rejected GPS yields 400 without expiry, evidence, or verification refresh',async()=>{
+ for(const mode of ['alert','block']){
+  const f=await fixture({mode,age:mode==='block'?20_000:300_000});try{
+   const before=f.verified(),valid={latitude:23.71,longitude:90.41,accuracy:20,captured_at:now};
+   for(const payload of [{},{...valid,latitude:91},{...valid,longitude:-181},{...valid,accuracy:0},{...valid,accuracy:10001},{...valid,captured_at:now-31_000},{...valid,captured_at:now+31_000}]){
+    const r=await f.call({method:'POST',payload});assert.equal(r.status,400);assert.equal(r.body.should_logout,undefined);
+   }
+   assert.equal((await f.call({method:'POST',body:'{bad JSON'})).status,400);
+   assert.equal(f.events().length,0);assert.equal(f.verified(),before);f.unchangedSession();
+  }finally{f.close()}
+ }
+});
+test('generic method/origin/content errors do not instruct logout',async()=>{
+ const f=await fixture();try{
+  for(const [options,status] of [[{method:'POST',requestOrigin:'https://foreign.example.invalid'},403],[{method:'PUT'},403],[{method:'POST',headers:{'Content-Type':'text/plain'}},415]]){
+   const r=await f.call(options);assert.equal(r.status,status);assert.equal(r.body.should_logout,undefined);
   }
- }}}}}};
-const req=()=>new Request("https://erp.jupiterbd.net/api/session-location",{headers:{Cookie:"jupiter_session="+token}});
-const post=latitude=>new Request("https://erp.jupiterbd.net/api/session-location",{method:"POST",headers:{Cookie:"jupiter_session="+token,Origin:"https://erp.jupiterbd.net","Content-Type":"application/json"},body:JSON.stringify({latitude,longitude:90,accuracy:20,captured_at:Date.now()})});
-const geo={assessLoginLocation:lat=>({verdict:lat<0?"outside":"inside",nearest_location_id:1}),geoLoginDecision:(policy,verdict)=>verdict==="outside"?(policy==="block"?"block":"alert"):"allow"};
-const route=load("app/routes/api.session-location.tsx",{"../lib/auth.server":auth,"../lib/hrm-login-geofence":geo});
-const context={cloudflare:{env}};
-restore();
-assert.ok(await auth.getStaffSession(env,req()),"Alert session must survive stale GPS");
-let response=await route.loader({request:req(),context}),data=await response.json();
-assert.equal(data.required,true);assert.equal(data.mode,"alert");
-response=await route.action({request:post(-23),context});data=await response.json();
-assert.equal(response.status,200);assert.equal(data.decision,"alert");assert.equal(data.mode,"alert");assert.ok(cache.has(key));
-assert.ok(events.includes("geofence_alert"),"Advisory location audit must still be recorded");
-mode="disabled";verified=now-120000;
-assert.ok(await auth.getStaffSession(env,req()));
-data=await (await route.loader({request:req(),context})).json();assert.equal(data.required,false);
-mode="block";verified=now-120000;
-assert.equal(await auth.getStaffSession(env,req()),null,"Explicit block must expire stale GPS");
-assert.equal(cache.has(key),false);assert.ok(events.includes("timeout"));
-restore();verified=Date.now();
-data=await (await route.loader({request:req(),context})).json();assert.equal(data.mode,"block");
-response=await route.action({request:post(-23),context});data=await response.json();
-assert.equal(response.status,403);assert.equal(data.should_logout,true);assert.equal(cache.has(key),false);
-restore();verified=Date.now();
-response=await route.action({request:post(23),context});data=await response.json();assert.equal(response.status,200);assert.equal(data.mode,"block");
-const guard=readFileSync("app/components/SessionLocationGuard.tsx","utf8");
-assert.ok(!guard.includes("/api/logout?reason=geo_timeout"),"Browser must not destroy an active session on GPS delay");
-assert.ok(guard.includes("data.should_logout===true"),"Only server-confirmed expiry may redirect");
-assert.ok(!guard.includes("lastVerified>=60_000"),"No local GPS deadline in alert mode");
-assert.ok(readFileSync("app/routes/api.login.tsx","utf8").includes("Location permission and a valid location fix are required to sign in."));
-console.log("PASS: GPS sign-in preserved, advisory alert sessions survive missing GPS, checkpoints audited, explicit block revocation intact");
+  f.unchangedSession();assert.equal(f.events().length,0);
+ }finally{f.close()}
+});
+test('missing, malformed, evicted and corrupt sessions still return authoritative 401',async()=>{
+ const f=await fixture();try{
+  for(const credential of [null,'invalid','b'.repeat(64)]){const r=await f.call({credential});assert.equal(r.status,401);assert.equal(r.body.should_logout,true)}
+  for(const stored of ['{bad JSON','null','{}']){
+   f.cache.set(sessionKey,stored);const r=await f.call();assert.equal(r.status,401);assert.equal(r.body.should_logout,true);
+  }
+  f.cache.delete(sessionKey);const r=await f.call({method:'POST'});assert.equal(r.status,401);assert.equal(r.body.should_logout,true);
+ }finally{f.close()}
+});
+test('trusted stale refresh updates only existing metadata and never recreates an auth session',async()=>{
+ const f=await fixture();try{
+  assert.equal(await auth.refreshStaffGeoVerification(f.env,f.request()),false);assert.equal(f.verified(),now-300_000);
+  assert.equal(await auth.refreshStaffGeoVerification(f.env,f.request(),{allowStale:true}),true);assert.equal(f.verified(),now);f.unchangedSession();
+  f.sqlite.prepare('DELETE FROM staff_geo_active_sessions').run();
+  assert.equal(await auth.refreshStaffGeoVerification(f.env,f.request(),{allowStale:true}),false);
+  const r=await f.call({method:'POST'});assert.equal(r.status,503);assert.equal(r.body.should_logout,undefined);assert.equal(f.verified(),undefined);f.unchangedSession();
+  f.cache.delete(sessionKey);assert.equal(await auth.refreshStaffGeoVerification(f.env,f.request(),{allowStale:true}),false);assert.equal(f.cache.has(sessionKey),false);
+ }finally{f.close()}
+});
+test('concurrent KV eviction during a fresh location POST cannot revive the session',async()=>{
+ const f=await fixture();try{
+  let reads=0;f.failures.beforeGet=key=>{if(key===sessionKey&&++reads===3)f.cache.delete(sessionKey)};
+  const r=await f.call({method:'POST'});assert.equal(r.status,401);assert.equal(r.body.should_logout,true);assert.equal(f.cache.has(sessionKey),false);
+  assert.equal(f.puts.filter(p=>p.key===sessionKey).length,0);
+ }finally{f.close()}
+});
+test('the existing explicit activity heartbeat still refreshes its finite TTL',async()=>{
+ const f=await fixture();try{
+  const session=await auth.getStaffSession(f.env,f.request(),true);assert.equal(session?.staffId,11);
+  const write=f.puts.find(p=>p.key===sessionKey);assert.ok(write);assert.equal(write.options.expirationTtl,auth.REMEMBER_SESSION_TTL_SECONDS);
+  const parsed=JSON.parse(write.value);assert.equal(parsed.createdAt,now-86_400_000);assert.equal(parsed.lastActivityAt,now);assert.equal(f.verified(),now-300_000);
+ }finally{f.close()}
+});
+test('real Worker lets authenticated staff verify only their own location and retains origin/RBAC gates',async()=>{
+ const f=await fixture();try{
+  let before=dispatched;
+  for(const options of [{},{method:'POST'}]){const r=await f.workerCall(options);assert.equal(r.status,200);assert.equal(r.body.mode,'alert')}
+  assert.equal(dispatched,before+2,'Worker must route valid non-admin location requests');f.unchangedSession();
+  before=dispatched;
+  for(const options of [{method:'POST',requestOrigin:'https://foreign.example.invalid'},{path:'/api/session-location-extra'},{path:'/api/unknown-admin-route'},{path:'/staff-permissions'}]){
+   const r=await f.workerCall(options);assert.equal(r.status,403);assert.equal(r.body.should_logout,undefined);
+  }
+  assert.equal(dispatched,before,'Self-location exception cannot weaken other route or origin checks');f.unchangedSession();
+ }finally{f.close()}
+});
+test('real Worker turns only session-location auth outages into retryable 503 without logout',async()=>{
+ for(const kind of ['DB','KV']){
+  const f=await fixture();try{
+   if(kind==='DB')f.failures.sql=sql=>sql.includes('FROM staff s');else f.failures.kv=true;
+   const before=dispatched;
+   for(const options of [{},{method:'POST'}]){const r=await f.workerCall(options);assert.equal(r.status,503);assert.equal(r.body.retryable,true);assert.equal(r.body.should_logout,undefined)}
+   const ordinary=await f.workerCall({path:'/api/unknown-admin-route'});assert.equal(ordinary.status,401);assert.equal(ordinary.body.should_logout,undefined,'Unrelated routes keep their existing auth contract');
+   assert.equal(dispatched,before);f.unchangedSession();
+  }finally{f.close()}
+ }
+});
+test('real Worker confirms invalid and block-expired sessions as 401 before route dispatch',async()=>{
+ for(const staleBlock of [false,true]){
+  const f=await fixture({mode:staleBlock?'block':'alert'});try{
+   const before=dispatched;
+   const r=await f.workerCall(staleBlock?{}:{credential:'b'.repeat(64)});
+   assert.equal(r.status,401);assert.equal(r.body.should_logout,true);assert.equal(dispatched,before);
+   if(staleBlock)assert.equal(f.cache.has(sessionKey),false);else f.unchangedSession();
+  }finally{f.close()}
+ }
+});
+test('real Worker retains explicit outside-area block enforcement and account revocation',async()=>{
+ const f=await fixture({mode:'block',age:20_000});try{
+  const r=await f.workerCall({method:'POST',payload:{latitude:24,longitude:91,accuracy:20,captured_at:now}});
+  assert.equal(r.status,403);assert.equal(r.body.should_logout,true);assert.equal(f.cache.has(sessionKey),false);assert.equal(f.events()[0].event_type,'geofence_block');
+ }finally{f.close()}
+ const revoked=await fixture();try{
+  revoked.sqlite.exec('UPDATE hrm_staff_account_controls SET login_enabled=0');
+  const r=await revoked.workerCall();assert.equal(r.status,401);assert.equal(r.body.should_logout,true);assert.equal(revoked.cache.has(sessionKey),false);
+ }finally{revoked.close()}
+});
+let failed=0;
+for(const {name,run} of cases){try{await run();console.log('PASS '+name)}catch(error){failed++;console.error('FAIL '+name+'\n  '+error.message)}}
+console.log(`${cases.length-failed}/${cases.length} real session/location policy regressions passed`);
+if(failed)process.exitCode=1;

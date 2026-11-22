@@ -39,9 +39,6 @@ jobs:
         run: |
           npm run test:hrm-weekly-off
           npm run test:hrm-login-geofence
-          node scripts/test-session-location-policy.mjs
-          node scripts/test-session-location-guard.mjs
-          node scripts/test-geofence-alert-sessions.mjs
           npm run test:hrm-staff-audit
           python3 scripts/test-customer-connection-queue.py
           python3 scripts/test-pppoe-control-bridge.py
@@ -87,6 +84,8 @@ jobs:
           node --experimental-vm-modules scripts/test-dashboard-scope.mjs
           node --experimental-vm-modules scripts/test-billing-list-scope.mjs
           node scripts/test-sms-preview.mjs
+          node scripts/test-geofence-alert-sessions.mjs
+          node scripts/test-session-location-guard.mjs
           node scripts/test-network-inventory-ssr.cjs
           node scripts/test-route-error-boundary.cjs
           node --experimental-vm-modules scripts/test-record-archive-scope.mjs

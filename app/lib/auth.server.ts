@@ -17,6 +17,12 @@ export function readSessionToken(request:Request):string|null{const authorizatio
 export function sessionCookie(token:string,rememberMe=false):string{return "jupiter_session="+token+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+(rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS)+";"}
 export function expiredSessionCookie():string{return "jupiter_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0";}
 export const GEO_VERIFICATION_TTL_MS=60_000;
+// The default alert-only policy records GPS without a hard session deadline.
+// Only an explicitly configured block policy can enforce GPS-based expiry.
+export async function staffGeoPolicyMode(env:AuthEnv,staffId:number):Promise<"disabled"|"alert"|"block">{
+ const policy=await env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(staffId).first<{mode:string}>();
+ return policy?.mode==="block"?"block":policy?.mode==="disabled"?"disabled":"alert";
+}
 export async function createAdminSession(env:AuthEnv,staffId:number,rememberMe=false,geoEnforced=false):Promise<string>{
  const token=bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
  await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId,createdAt:Date.now(),geoEnforced,rememberMe}),{expirationTtl:rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
@@ -69,9 +75,8 @@ export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=
   const admin=staff.role==="admin"||staff.role==="super_admin";
   // GPS delays revoke only explicitly blocked employees. The current role and
   // policy take effect immediately; alert/default monitoring is never a login TTL.
-  const policy=parsed.geoEnforced&&!admin
-   ?await env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(staffId).first<{mode:string}>():null;
-  if(parsed.geoEnforced&&!admin&&policy?.mode==="block"){
+  const mode=parsed.geoEnforced&&!admin?await staffGeoPolicyMode(env,staffId):"disabled";
+  if(mode==="block"){
    const digest=await digestHex(token);
    const lastRecord=await env.DB.prepare("SELECT last_verified_ms FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest).first<{last_verified_ms:number}>();
    const last=Number(lastRecord?.last_verified_ms||0);
