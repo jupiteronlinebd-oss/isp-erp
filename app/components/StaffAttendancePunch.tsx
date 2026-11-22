@@ -8,14 +8,11 @@ const todayDhaka=()=>bdWorkDate(Date.now());
 const localMonth=()=>todayDhaka().slice(0,7);
 const pane:React.CSSProperties={background:"white",border:"1px solid #dfe7ee",borderRadius:13,padding:18};
 const btn:React.CSSProperties={border:0,borderRadius:9,padding:"12px 16px",color:"white",fontWeight:750,cursor:"pointer",fontSize:14};
-export default function MyMobileAttendance({compact=false,onRecorded,staffKey="staff"}:{compact?:boolean;onRecorded?:()=>void;staffKey?:string}={}){
+export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:boolean;onRecorded?:()=>void}={}){
  const {t,language}=useUiLanguage();
  const [month,setMonth]=useState(localMonth),[workDate,setWorkDate]=useState(todayDhaka),[attendance,setAttendance]=useState<Attendance[]>([]),[punches,setPunches]=useState<Punch[]>([]);
  const [busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[ready,setReady]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const [activePunch,setActivePunch]=useState<HrmPunchName|null>(null);
- const [lastClicks,setLastClicks]=useState<Partial<Record<HrmPunchName,string>>>({});
- const clickStorageKey=`jbd-attendance-last-clicks:${staffKey}`;
- useEffect(()=>{if(!compact)return;try{const saved=localStorage.getItem(clickStorageKey);if(saved){const parsed=JSON.parse(saved);if(parsed&&typeof parsed==="object")setLastClicks(parsed);}}catch{}},[compact,clickStorageKey]);
  async function reload(){
   setLoading(true);setReady(false);setError("");
   try{
@@ -88,8 +85,6 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
   if(busy)return;
   // A tab left open overnight cannot submit with yesterday's stale enabled state.
   if(todayDhaka()!==workDate){setReady(false);setWorkDate(todayDhaka());setMonth(localMonth());return;}
-  const clickedAt=new Date().toISOString();
-  if(compact)setLastClicks(current=>{const next={...current,[punch]:clickedAt};try{localStorage.setItem(clickStorageKey,JSON.stringify(next));}catch{}return next;});
   setBusy(true);setActivePunch(punch);setError("");setNotice("");
   try{
    const {blob,capturedAt}=await captureFreshSelfie();
@@ -133,8 +128,7 @@ export default function MyMobileAttendance({compact=false,onRecorded,staffKey="s
        style={{...btn,background:control.color,opacity:enabled?1:0.68,cursor:enabled?"pointer":"not-allowed",minHeight:74,padding:"10px 8px",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3,textAlign:"center"}}>
        <span style={{fontSize:14,fontWeight:800,lineHeight:1.15}}>{busy&&activePunch===control.name?t("Verifying…"):t(control.label)}</span>
        {compact?<span aria-live="polite" style={{fontSize:10.5,fontWeight:status.kind==="done"?800:600,letterSpacing:".01em",lineHeight:1.2,opacity:0.97}}>{busy&&activePunch===control.name?t("Verifying…"):t(status.label)}</span>:<span aria-live="polite" style={{fontSize:10.5,fontWeight:status.kind==="done"?800:600,letterSpacing:".01em",lineHeight:1.2,opacity:0.94}}>{busy&&activePunch===control.name?t("Verifying…"):t(status.label)}</span>}
-       {compact?<span style={{fontSize:10.5,fontWeight:750,lineHeight:1.2,opacity:0.97}}>{t("Last:")} {lastClicks[control.name]?new Date(lastClicks[control.name]!).toLocaleString(language==="bn"?"bn-BD":"en-GB",{hour:"2-digit",minute:"2-digit",day:"2-digit",month:"short"}):recordedTime||"—"}</span>:null}
-       {!compact&&recordedTime?<span style={{fontSize:11,fontWeight:800,lineHeight:1.2,opacity:0.97}}>{recordedTime}</span>:null}
+       {recordedTime?<span style={{fontSize:11,fontWeight:800,lineHeight:1.2,opacity:0.97}}>{recordedTime}</span>:null}
       </button>;
      })}
     </div>

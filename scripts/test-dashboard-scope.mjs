@@ -4,11 +4,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import {canAccessPopSection} from '../app/lib/pop-authorization.server.mjs';
 import { stripTypeScriptTypes } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
 let principal=null;
-const context=vm.createContext({Response,Request,URL,Headers,Date,Intl,console:{...console,error(){}},crypto});
+const context=vm.createContext({canAccessPopSection,Response,Request,URL,Headers,Date,Intl,console:{...console,error(){}},crypto});
 const modules=new Map();
 async function load(file){
   const absolute=path.resolve(file);
@@ -79,6 +80,17 @@ for(const [id,router,pkg,archived] of [[1,10,null,null],[2,20,null,null],[3,null
 }
 sqlite.exec("INSERT INTO customer_network_devices VALUES(7,20,'active')");
 sqlite.prepare("INSERT INTO payments VALUES(100,1,1,5000,'pending','cash',?,100,100)").run(timestamp);
+sqlite.exec(`
+  ALTER TABLE invoices ADD COLUMN billing_period TEXT;
+  ALTER TABLE invoices ADD COLUMN issue_date TEXT;
+  ALTER TABLE payments ADD COLUMN discount_amount REAL DEFAULT 0;
+  CREATE TABLE nms_olt_onus(olt_device_id INT,last_seen_at TEXT,rx_power_dbm REAL);
+  INSERT INTO nms_olt_onus VALUES(10,datetime('now'),-29),(10,datetime('now','-1 hour'),-30),(11,datetime('now'),-22);
+  CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER);
+  CREATE TABLE pop_funding(pop_id INTEGER,entry_type TEXT,amount REAL,entry_date TEXT);
+  INSERT INTO pops VALUES(100,1),(200,2);
+  INSERT INTO pop_funding VALUES(100,'expense',100,date('now','+6 hours')),(200,'expense',200,date('now','+6 hours'));
+`);
 let failedQuery='';let queries=0;
 const executedSql=[];
 function statement(sql,args=[]){return{bind(...values){return statement(sql,values);},async first(){queries++;executedSql.push(sql);if(failedQuery&&sql.includes(failedQuery))throw Error('Fixture D1 read failure');return sqlite.prepare(sql).get(...args)??null;},async all(){queries++;executedSql.push(sql);if(failedQuery&&sql.includes(failedQuery))throw Error('Fixture D1 read failure');return{results:sqlite.prepare(sql).all(...args)};}};}
@@ -90,6 +102,9 @@ const actor=(id,permissions=['dashboard.view','customers.view','billing.view','s
 const plain=value=>JSON.parse(JSON.stringify(value));
 for(const [id,customers,total,cash,digital,other,devices,payroll] of [[100,[1,3],400,100,300,0,1,1000],[101,[1,3,4],800,100,300,400,2,1000],[200,[2],200,0,200,0,1,2000],[900,[],0,0,0,0,0,0]]){
   principal=actor(id);const data=await call();
+  assert.equal(data.billingHistory.reduce((v,row)=>v+row.collected,0),total,'Invoice collections must respect assigned branches');
+  assert.equal(data.billingHistory.reduce((v,row)=>v+row.due,0),customers.length*1000-total,'Invoice balances exclude pending receipts');
+  assert.equal(data.zoneSummary.reduce((v,row)=>v+row.collected,0),total,'Zone collection scope');
   assert.equal(data.stats.customers,customers.length,'Customer total scope');
   assert.equal(data.stats.activeCustomers,customers.length,'Active total scope');
   assert.equal(data.stats.invoices,customers.length,'Invoice count scope');
@@ -111,6 +126,8 @@ for(const [id,customers,total,cash,digital,other,devices,payroll] of [[100,[1,3]
   assert.equal(layout.nextBillDate,customers.length?context.addUtcCalendarDays(context.dhakaCalendarDate(new Date()),customers[0]):null,'Next billing date must use the same customer scope');
 }
 principal=actor(1,['*'],'admin');const admin=await call();
+assert.deepEqual(plain(admin.optical),{sampled:2,weak:1});
+assert.equal(admin.popExpenses.total,300);
 assert.equal(admin.stats.customers,6,'Admin retains full unarchived customer visibility');
 assert.equal(admin.operations[3].total,1,'Admin retains existing inventory summary');
 // A dashboard-only reader must not execute debt-list or unpaid-client queries.
