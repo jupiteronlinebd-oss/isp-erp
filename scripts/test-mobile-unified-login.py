@@ -32,4 +32,5 @@ assert 'digestHex(verifiedToken)' in geo_route, 'Audit cache key must hash the a
 assert 'digestHex(request.headers.get("Cookie")||"")' not in geo_route, 'Cookie-only sampling incorrectly coalesces bearer-token mobile staff'
 import subprocess
 subprocess.run(["node", "scripts/test-mobile-geofence-audit.mjs"], check=True)
+subprocess.run(["node", "--experimental-vm-modules", "scripts/test-mobile-unified-login-runtime.mjs"], check=True)
 print("Mobile unified-login and geofence contract checks passed")

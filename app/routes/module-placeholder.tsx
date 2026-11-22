@@ -16,17 +16,34 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  if(!session)throw new Response("Unauthorized",{status:401});
  const isAdmin=session.role==="admin"||session.role==="super_admin";
  if(params.module==="mikrotik"||params.module==="olts"||params.module==="switches"){
-  const [branches,pops]=await Promise.all([
-   db.prepare("SELECT id,name,branch_code FROM branches b WHERE status='active' AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=b.id)) ORDER BY name").bind(isAdmin?1:0,session.staffId).all(),
-   db.prepare("SELECT id,name,branch_id FROM pops p WHERE status='active' AND branch_id IS NOT NULL AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id))) ORDER BY name").bind(isAdmin?1:0,session.staffId).all()
+  // Scoped data read errors must not masquerade as an empty inventory or
+  // grant write access while Branch/POP scope information is unavailable.
+  const [branchRead,popRead]=await Promise.allSettled([
+   Promise.resolve().then(()=>db.prepare("SELECT id,name,branch_code FROM branches b WHERE status='active' AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=b.id)) ORDER BY name").bind(isAdmin?1:0,session.staffId).all()),
+   Promise.resolve().then(()=>db.prepare("SELECT id,name,branch_id FROM pops p WHERE status='active' AND branch_id IS NOT NULL AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id))) ORDER BY name").bind(isAdmin?1:0,session.staffId).all())
   ]);
+  const scopeLoadError=branchRead.status==="rejected"||popRead.status==="rejected";
+  if(scopeLoadError)console.error("Scoped network inventory Branch/POP lookup unavailable",{module:params.module,branches:branchRead.status,pops:popRead.status});
+  const branches=branchRead.status==="fulfilled"?branchRead.value:{results:[]};
+  const pops=popRead.status==="fulfilled"?popRead.value:{results:[]};
   if(params.module==="mikrotik"){
-   try{const result=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,CASE WHEN r.port BETWEEN 1 AND 65535 AND length(trim(r.host))>0 AND lower(r.host) NOT LIKE '%.invalid' THEN 1 ELSE 0 END AS api_ssl_configured,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name,r.connection_mode,rt.last_seen_at AS router_agent_last_seen_at,rt.agent_version AS router_agent_version,CASE WHEN rt.is_active=1 AND rt.last_seen_at>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS router_agent_online,ir.id AS telemetry_router_id,COALESCE(ic.last_seen_at,ir.last_seen_at) AS telemetry_last_seen_at,CASE WHEN COALESCE(ic.last_seen_at,ir.last_seen_at)>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS telemetry_online FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id LEFT JOIN mikrotik_router_agent_tokens rt ON rt.router_id=r.id LEFT JOIN network_ingest_routers ir ON ir.mikrotik_router_id=r.id AND ir.is_active=1 LEFT JOIN network_ingest_credentials ic ON ic.router_id=ir.id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name").bind(isAdmin?1:0,session.staffId).all<RouterRow>();return {routers:result.results||[],routerLoadError:false,branches:branches.results||[],pops:pops.results||[],canManage:isAdmin||hasPermission(session,"network.mikrotik.manage")};}
-   catch{return {routers:[] as RouterRow[],routerLoadError:true,branches:branches.results||[],pops:pops.results||[],canManage:isAdmin||hasPermission(session,"network.mikrotik.manage")};}
+   try{const result=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,CASE WHEN r.port BETWEEN 1 AND 65535 AND length(trim(r.host))>0 AND lower(r.host) NOT LIKE '%.invalid' THEN 1 ELSE 0 END AS api_ssl_configured,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name,r.connection_mode,rt.last_seen_at AS router_agent_last_seen_at,rt.agent_version AS router_agent_version,CASE WHEN rt.is_active=1 AND rt.last_seen_at>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS router_agent_online,ir.id AS telemetry_router_id,COALESCE(ic.last_seen_at,ir.last_seen_at) AS telemetry_last_seen_at,CASE WHEN COALESCE(ic.last_seen_at,ir.last_seen_at)>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS telemetry_online FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id LEFT JOIN mikrotik_router_agent_tokens rt ON rt.router_id=r.id LEFT JOIN network_ingest_routers ir ON ir.mikrotik_router_id=r.id AND ir.is_active=1 LEFT JOIN network_ingest_credentials ic ON ic.router_id=ir.id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name").bind(isAdmin?1:0,session.staffId).all<RouterRow>();return {routers:result.results||[],routerLoadError:scopeLoadError,branches:branches.results||[],pops:pops.results||[],canManage:!scopeLoadError&&(isAdmin||hasPermission(session,"network.mikrotik.manage"))};}
+   catch{return {routers:[] as RouterRow[],routerLoadError:true,branches:branches.results||[],pops:pops.results||[],canManage:false};}
   }
-  const result=await db.prepare("SELECT d.id,d.device_type,d.name,d.vendor,d.model,d.management_host,d.management_port,d.branch_id,d.pop_id,d.serial_number,d.notes,d.status,b.name AS branch_name,p.name AS pop_name FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id WHERE lower(coalesce(d.status,''))!='archived' AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id))) ORDER BY d.device_type,d.name").bind(isAdmin?1:0,session.staffId).all<InventoryDevice>();
   const allowedTypes=["olt","switch"].filter(type=>isAdmin||hasPermission(session,type==="olt"?"network.olt.view":"network.switch.view"));
-  return {devices:(result.results||[]).filter(d=>allowedTypes.includes(d.device_type) && (params.module==="switches"?d.device_type==="switch":d.device_type==="olt")),branches:branches.results||[],pops:pops.results||[],allowedTypes,manageTypes:["olt","switch"].filter(type=>(params.module==="switches"?type==="switch":type==="olt")&&(isAdmin||hasPermission(session,type==="olt"?"network.olt.manage":"network.switch.manage")))};
+  let devices:InventoryDevice[]=[];let deviceLoadError=false;
+  try{
+   const result=await db.prepare("SELECT d.id,d.device_type,d.name,d.vendor,d.model,d.management_host,d.management_port,d.branch_id,d.pop_id,d.serial_number,d.notes,d.status,b.name AS branch_name,p.name AS pop_name FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id WHERE lower(coalesce(d.status,''))!='archived' AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id))) ORDER BY d.device_type,d.name").bind(isAdmin?1:0,session.staffId).all<InventoryDevice>();
+   devices=(result.results||[]).filter(d=>allowedTypes.includes(d.device_type) && (params.module==="switches"?d.device_type==="switch":d.device_type==="olt"));
+  }catch(error){
+   deviceLoadError=true;
+   console.error("Scoped OLT/Switch inventory unavailable",{module:params.module,error:error instanceof Error?error.message:"Database read failed"});
+  }
+  const loadError=scopeLoadError||deviceLoadError;
+  // Show the problem instead of implying no registered devices. Any failed
+  // scoped read disables editing/deleting until a successful fresh page load.
+  return {devices,branches:branches.results||[],pops:pops.results||[],allowedTypes,loadError,
+   manageTypes:loadError?[]:["olt","switch"].filter(type=>(params.module==="switches"?type==="switch":type==="olt")&&(isAdmin||hasPermission(session,type==="olt"?"network.olt.manage":"network.switch.manage")))};
  }
  return {routers:[] as RouterRow[]};
 }
@@ -70,9 +87,13 @@ const modules:Record<string,{title:string;description:string;status:string}>={
  release:{title:"Release Notes",description:"Application version and release history.",status:"Release history is planned"},
 };
 
-function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: { routers: RouterRow[]; routerLoadError: boolean; branches:any[]; pops:any[]; canManage:boolean }) {
+function MikroTikPage({ routers, routerLoadError, branches, pops, canManage: serverCanManage }: { routers: RouterRow[]; routerLoadError: boolean; branches:any[]; pops:any[]; canManage:boolean }) {
   const { t } = useUiLanguage();
-  const [savedRouters, setSavedRouters] = useState(routers);
+  // Do not render cached routers after the live list API explicitly denies access.
+  const [routerAccessDenied,setRouterAccessDenied]=useState(false);
+  const canManage=serverCanManage&&!routerAccessDenied;
+  const [routerRows,setRouterRows]=useState<{source:RouterRow[];rows:RouterRow[]}>({source:routers,rows:routers});
+  const savedRouters=routerAccessDenied?[]:routerRows.source===routers?routerRows.rows:routers;
   const [routerView,setRouterView]=useState<"active"|"archived"|"hidden">("active");
   const [editRouterId,setEditRouterId]=useState<number|null>(null);
   const [editName,setEditName]=useState("");
@@ -92,11 +113,20 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
   const [agentTokenError,setAgentTokenError]=useState("");
   const [agentTokenCopied,setAgentTokenCopied]=useState(false);
   const [agentInstallerCopied,setAgentInstallerCopied]=useState(false);
+  // A one-time staged key must disappear immediately when the user loses
+  // management scope or the server cannot verify the router inventory.
+  const stagedAgentToken=canManage&&!routerLoadError&&savedRouters.some(r=>r.id===agentTokenResult?.routerId&&r.telemetry_router_id)?agentTokenResult:null;
   const reloadRouters = async () => {
     const response = await fetch("/api/mikrotik/routers", { credentials: "same-origin", cache:"no-store", headers: { Accept: "application/json" } });
+    if(response.status===401||response.status===403){
+      // A revoked read scope is different from a temporary transport error.
+      // Hide previously cached inventory and any staged installer immediately.
+      setRouterAccessDenied(true);setRouterRows({source:routers,rows:[]});setAgentTokenResult(null);
+      throw new Error("Router inventory permission changed. Refresh and sign in again if needed.");
+    }
     const payload = await response.json().catch(() => ({})) as { success?: boolean; data?: RouterRow[]; error?: string };
     if (!response.ok || !payload.success) throw new Error(payload.error || "Could not refresh the router list.");
-    setSavedRouters(Array.isArray(payload.data) ? payload.data : []);
+    setRouterRows({source:routers,rows:Array.isArray(payload.data)?payload.data:[]});
   };
   const rotateRouterAgentToken=async(router:RouterRow)=>{
     if(!canManage||agentTokenBusy!==null)return;
@@ -116,24 +146,24 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
     finally{setAgentTokenBusy(null);}
   };
   const copyStagedAgentToken=async()=>{
-    if(!agentTokenResult)return;
-    try{await navigator.clipboard.writeText(agentTokenResult.token);setAgentTokenCopied(true);setAgentTokenError("");}
+    if(!stagedAgentToken)return;
+    try{await navigator.clipboard.writeText(stagedAgentToken.token);setAgentTokenCopied(true);setAgentTokenError("");}
     catch{setAgentTokenError(t("Clipboard access was blocked. Select the token field and copy it manually."));}
   };
   useEffect(()=>{
     void reloadRouters().catch(()=>{});
     const timer=window.setInterval(()=>{void reloadRouters().catch(()=>{});},30000);
     return()=>window.clearInterval(timer);
-  },[]);
+  },[routers]);
   const buildStagedAgentInstaller=(token:string)=>{
     if(!/^josmt_[0-9a-f]{64}$/.test(token))throw new Error("The staged key format is invalid.");
-    const router=savedRouters.find(row=>row.id===agentTokenResult?.routerId);
+    const router=savedRouters.find(row=>row.id===stagedAgentToken?.routerId);
     if(!router?.telemetry_router_id)throw new Error("This router has no linked HTTPS telemetry registration; no installer was generated.");
     return buildMikrotikRouterAgentInstaller(token,window.location.origin,router.telemetry_router_id);
   };
   const copyStagedAgentInstaller=async()=>{
-    if(!agentTokenResult)return;
-    try{await navigator.clipboard.writeText(buildStagedAgentInstaller(agentTokenResult.token));setAgentInstallerCopied(true);setAgentTokenError("");}
+    if(!stagedAgentToken)return;
+    try{await navigator.clipboard.writeText(buildStagedAgentInstaller(stagedAgentToken.token));setAgentInstallerCopied(true);setAgentTokenError("");}
     catch(error){setAgentTokenError(error instanceof Error?error.message:"Clipboard access was blocked. Select the installer and copy it manually.");}
   };
   const saveMetadata=async(event:React.FormEvent<HTMLFormElement>)=>{
@@ -231,13 +261,13 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20}}>
       <h2 style={{fontSize:18,margin:"0 0 6px",color:"#18364d"}}>{t("Saved Routers")}</h2>
       <div role="group" aria-label={t("Router registration status")} style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"}}>
-        <button type="button" onClick={()=>setRouterView("active")} style={{...button,padding:"7px 12px",background:routerView==="active"?"#1e415c":"#e5e7eb",color:routerView==="active"?"#fff":"#334155"}}>{t("Active Routers (")}{savedRouters.filter(r=>r.is_active===1&&r.ui_hidden!==1).length})</button>
-        <button type="button" onClick={()=>setRouterView("archived")} style={{...button,padding:"7px 12px",background:routerView==="archived"?"#1e415c":"#e5e7eb",color:routerView==="archived"?"#fff":"#334155"}}>{t("Archived Routers (")}{savedRouters.filter(r=>r.is_active!==1).length})</button>
-        <button type="button" onClick={()=>setRouterView("hidden")} style={{...button,padding:"7px 12px",background:routerView==="hidden"?"#1e415c":"#e5e7eb",color:routerView==="hidden"?"#fff":"#334155"}}>Hidden (Still Active) ({savedRouters.filter(r=>r.is_active===1&&r.ui_hidden===1).length})</button>
+        <button type="button" onClick={()=>setRouterView("active")} style={{...button,padding:"7px 12px",background:routerView==="active"?"#1e415c":"#e5e7eb",color:routerView==="active"?"#fff":"#334155"}}>{t("Active Routers (")}{(routerLoadError||routerAccessDenied)?"?":savedRouters.filter(r=>r.is_active===1&&r.ui_hidden!==1).length})</button>
+        <button type="button" onClick={()=>setRouterView("archived")} style={{...button,padding:"7px 12px",background:routerView==="archived"?"#1e415c":"#e5e7eb",color:routerView==="archived"?"#fff":"#334155"}}>{t("Archived Routers (")}{(routerLoadError||routerAccessDenied)?"?":savedRouters.filter(r=>r.is_active!==1).length})</button>
+        <button type="button" onClick={()=>setRouterView("hidden")} style={{...button,padding:"7px 12px",background:routerView==="hidden"?"#1e415c":"#e5e7eb",color:routerView==="hidden"?"#fff":"#334155"}}>Hidden (Still Active) ({(routerLoadError||routerAccessDenied)?"?":savedRouters.filter(r=>r.is_active===1&&r.ui_hidden===1).length})</button>
       </div>
       <p style={{fontSize:13,color:"#64748b",margin:"0 0 12px"}}>{t("RouterOS API-SSL must be reachable from ERP through a public address with a trusted TLS certificate. Private LAN addresses are blocked.")}</p>
-      {routerLoadError && <div role="alert" style={{padding:12,marginBottom:12,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,color:"#9a3412",fontSize:13}}>{t("Saved router details could not be loaded. The setup form is still available; refresh this page and retry if saving reports an error.")}</div>}
-      {savedRouters.filter(inCurrentTab).length===0?<div style={{padding:16,background:"#f6f8fc",borderRadius:8,color:"#64748b",fontSize:14}}>{routerView==="archived"?t("No archived routers."):routerView==="hidden"?t("No routers hidden from the API-SSL list."):t("No visible active API-SSL routers registered.")}</div>:<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Server","API endpoint","RouterOS","Live HTTPS Status","PPPoE Agent","Last API Test","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{t(x)}</th>)}</tr></thead><tbody>{savedRouters.filter(inCurrentTab).map(router=><tr key={router.id}>
+      {(routerLoadError||routerAccessDenied) && <div role="alert" style={{padding:12,marginBottom:12,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,color:"#9a3412",fontSize:13}}>{t("Router inventory or Branch/POP information is temporarily unavailable. Changes are disabled for safety; refresh to retry. No saved records were changed.")}</div>}
+      {savedRouters.filter(inCurrentTab).length===0?<div style={{padding:16,background:"#f6f8fc",borderRadius:8,color:"#64748b",fontSize:14}}>{(routerLoadError||routerAccessDenied)?t("Router list temporarily unavailable; no saved records were changed."):routerView==="archived"?t("No archived routers."):routerView==="hidden"?t("No routers hidden from the API-SSL list."):t("No visible active API-SSL routers registered.")}</div>:<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Server","API endpoint","RouterOS","Live HTTPS Status","PPPoE Agent","Last API Test","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{t(x)}</th>)}</tr></thead><tbody>{savedRouters.filter(inCurrentTab).map(router=><tr key={router.id}>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><strong>{router.name}</strong><div style={{fontSize:11,color:"#6b7786"}}>User: {router.username} · {router.branch_name||t("Main / Unassigned")}{router.pop_name?" · "+router.pop_name:""}</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.api_ssl_configured===0||router.port<=0||router.host.toLowerCase().endsWith(".invalid")?<><strong style={{color:"#9a6700"}}>{t("HTTPS-only inventory record")}</strong><div style={{fontSize:11,color:"#64748b"}}>{t("Public API-SSL endpoint is not configured. The placeholder address is not reachable; HTTPS push continues separately.")}</div></>:<>{router.host}:{router.port}<div style={{fontSize:11,color:"#6b7786"}}>API {router.protocol_version} · timeout {router.timeout_seconds}s</div></>}</td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.routeros_version||"—"}<div style={{fontSize:11,color:"#6b7786"}}>{router.board_name||""}</div></td>
@@ -250,12 +280,12 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
           <form method="post" action="/api/mikrotik/routers" onSubmit={changeRouterArchive}><input type="hidden" name="op" value={router.is_active?"archive":"restore"}/><input type="hidden" name="id" value={router.id}/><button title={t(router.is_active?"Reversible archive only; active linked routers are protected":"Restore the archived router")} type="submit" style={{...button,background:router.is_active?"#b42318":"#087443",padding:"7px 10px"}} disabled={pending}>{router.is_active?"Remove (Archive)":"Restore"}</button></form>{router.is_active===1?<form onSubmit={changeRouterVisibility}><input type="hidden" name="op" value={router.ui_hidden===1?"show-list":"hide-list"}/><input type="hidden" name="id" value={router.id}/><button type="submit" title={t("UI-only visibility: keeps router active for HTTPS Telemetry, PPPoE and customers")} disabled={pending} style={{...button,padding:"7px 10px",background:router.ui_hidden===1?"#087443":"#475569"}}>{router.ui_hidden===1?"Show Again":"Hide from API-SSL List"}</button></form>:null}</div>:<span style={{color:"#64748b"}}>{t("View only")}</span>}</td>
       </tr>)}</tbody></table></div>}
       {agentTokenError?<div role="alert" style={{marginTop:12,padding:11,border:"1px solid #fecaca",borderRadius:8,background:"#fff1f2",color:"#991b1b",fontSize:13}}>{agentTokenError}</div>:null}
-      {agentTokenResult?<div role="group" aria-label={t("One-time MikroTik Router Agent installer")} style={{display:"grid",gap:10,marginTop:14,padding:14,border:"1px solid #f0abfc",background:"#fdf4ff",borderRadius:10}}>
-        <strong style={{color:"#701a75"}}>{agentTokenResult.routerName} · two-script MikroTik installer</strong>
+      {stagedAgentToken?<div role="group" aria-label={t("One-time MikroTik Router Agent installer")} style={{display:"grid",gap:10,marginTop:14,padding:14,border:"1px solid #f0abfc",background:"#fdf4ff",borderRadius:10}}>
+        <strong style={{color:"#701a75"}}>{stagedAgentToken.routerName} · two-script MikroTik installer</strong>
         <p style={{margin:0,fontSize:13,lineHeight:1.5,color:"#4a2552"}}>{t("Paste the single block into the MikroTik terminal. It safely adds or updates exactly two core scripts:")} <code>jos-erp-router-agent</code> {t("for PPPoE control and accounting, and")} <code>jos-erp-telemetry-heartbeat</code> {t("for read-only router health, interfaces, traffic, and ping telemetry.")} {t("The second script reuses the staged Router Agent key only for this linked router; no separate telemetry key is generated or rotated. Existing schedules are preserved, a missing monitor schedule is added at 30 seconds, and")} <code>Email-BKP</code> {t("is untouched. If script names, router endpoint or schedule ownership do not match, installation stops safely. Verify Agent 1.21 and fresh telemetry after the router checks in.")}</p>
-        <textarea aria-label={t("One-time two-script MikroTik installer")} readOnly autoComplete="off" spellCheck={false} value={buildStagedAgentInstaller(agentTokenResult.token)} onFocus={event=>event.currentTarget.select()} rows={14} style={{width:"100%",minWidth:0,boxSizing:"border-box",resize:"vertical",border:"1px solid #d8b4fe",borderRadius:8,padding:10,fontFamily:"monospace",fontSize:12,whiteSpace:"pre",background:"#1e293b",color:"#f8fafc"}}/>
+        <textarea aria-label={t("One-time two-script MikroTik installer")} readOnly autoComplete="off" spellCheck={false} value={buildStagedAgentInstaller(stagedAgentToken.token)} onFocus={event=>event.currentTarget.select()} rows={14} style={{width:"100%",minWidth:0,boxSizing:"border-box",resize:"vertical",border:"1px solid #d8b4fe",borderRadius:8,padding:10,fontFamily:"monospace",fontSize:12,whiteSpace:"pre",background:"#1e293b",color:"#f8fafc"}}/>
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button type="button" onClick={()=>void copyStagedAgentInstaller()} style={{...button,padding:"8px 12px",background:"#7c3aed"}}>{agentInstallerCopied?t("Installer copied"):t("Copy MikroTik installer")}</button><button type="button" onClick={()=>{setAgentTokenResult(null);setAgentTokenCopied(false);setAgentInstallerCopied(false);}} style={{...button,padding:"8px 12px",background:"#64748b"}}>{t("Hide installer")}</button></div>
-        <details style={{fontSize:12,color:"#6b4b70"}}><summary style={{cursor:"pointer"}}>{t("Manual fallback: show token only")}</summary><div style={{display:"grid",gap:7,marginTop:8}}><input aria-label={t("One-time Router Agent token manual fallback")} readOnly autoComplete="off" spellCheck={false} value={agentTokenResult.token} onFocus={event=>event.currentTarget.select()} style={{width:"100%",minWidth:0,height:42,border:"1px solid #d8b4fe",borderRadius:8,padding:"0 11px",fontFamily:"monospace",fontSize:13}}/><button type="button" onClick={()=>void copyStagedAgentToken()} style={{...button,padding:"8px 12px",background:"#475569",justifySelf:"start"}}>{agentTokenCopied?"Copied":"Copy token"}</button></div></details>
+        <details style={{fontSize:12,color:"#6b4b70"}}><summary style={{cursor:"pointer"}}>{t("Manual fallback: show token only")}</summary><div style={{display:"grid",gap:7,marginTop:8}}><input aria-label={t("One-time Router Agent token manual fallback")} readOnly autoComplete="off" spellCheck={false} value={stagedAgentToken.token} onFocus={event=>event.currentTarget.select()} style={{width:"100%",minWidth:0,height:42,border:"1px solid #d8b4fe",borderRadius:8,padding:"0 11px",fontFamily:"monospace",fontSize:13}}/><button type="button" onClick={()=>void copyStagedAgentToken()} style={{...button,padding:"8px 12px",background:"#475569",justifySelf:"start"}}>{agentTokenCopied?"Copied":"Copy token"}</button></div></details>
         <small style={{color:"#6b4b70"}}>{t("Hiding clears the one-time installer and token from this screen. If you lose it before the router checks in, stage a fresh key; the current key remains valid meanwhile.")}</small>
       </div>:null}
       {canManage&&editRouterId!==null?<form onSubmit={saveMetadata} style={{display:"grid",gap:10,marginTop:15,border:"1px solid #cbd5e1",background:"#f8fafc",padding:14,borderRadius:10,gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",alignItems:"end"}}>
@@ -407,18 +437,34 @@ function StaffHrmPage(){
 }
 
 
-function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes,deviceType}:{devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[];deviceType:"olt"|"switch"}){
+function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes,deviceType,loadError}:{devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[];deviceType:"olt"|"switch";loadError:boolean}){
  const { t } = useUiLanguage();
- const [rows,setRows]=useState(devices),[pending,setPending]=useState(false),[message,setMessage]=useState("");
+ // Keep optimistic API refreshes only for the same server loader snapshot.
+ // A revalidation, permission change or failed read must synchronously show
+ // the new loader's rows, not briefly paint stale cached inventory first.
+ const [inventoryRows,setInventoryRows]=useState<{source:InventoryDevice[];rows:InventoryDevice[]}>({source:devices,rows:devices});
+ const [readAccessDenied,setReadAccessDenied]=useState(false);
+ const rows=readAccessDenied?[]:inventoryRows.source===devices?inventoryRows.rows:devices;
+ const [pending,setPending]=useState(false),[message,setMessage]=useState("");
  const [branchSelection,setBranchSelection]=useState("");
  const [editing,setEditing]=useState<InventoryDevice|null>(null);
  const visiblePops=pops.filter((p:any)=>branchSelection&&String(p.branch_id)===branchSelection);
- const readJson=async(r:Response)=>{const contentType=r.headers.get("content-type")||"";if(!contentType.includes("application/json"))throw new Error(r.status===401||r.status===403?"Session expired or permission denied. Please sign in again or contact admin.":`Device API returned an unexpected response (HTTP ${r.status}). Check deployment and API routing.`);return r.json();};
+ const readJson=async(r:Response)=>{
+  if(r.status===401||r.status===403){
+   setReadAccessDenied(true);setInventoryRows({source:devices,rows:[]});
+   throw new Error("Device inventory permission changed. Refresh and sign in again if needed.");
+  }
+  const contentType=r.headers.get("content-type")||"";
+  if(!contentType.includes("application/json"))throw new Error(`Device API returned an unexpected response (HTTP ${r.status}). Check deployment and API routing.`);
+  return r.json();
+ };
  const input:React.CSSProperties={width:"100%",minWidth:0,height:40,border:"1px solid #d5dee8",borderRadius:8,padding:"0 10px"};
- const reload=async()=>{const r=await fetch("/api/network/devices",{credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Could not reload inventory");setRows((j.data||[]).filter((d:InventoryDevice)=>d.device_type===deviceType&&d.status!=="archived"));};
+ const reload=async()=>{const r=await fetch("/api/network/devices",{credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Could not reload inventory");setInventoryRows({source:devices,rows:(j.data||[]).filter((d:InventoryDevice)=>d.device_type===deviceType&&d.status!=="archived")});};
  const save=async(e:React.FormEvent<HTMLFormElement>)=>{e.preventDefault();const form=e.currentTarget;setPending(true);setMessage("");try{const r=await fetch("/api/network/devices",{method:"POST",body:new FormData(form),credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setMessage(j.message);form.reset();setBranchSelection("");setEditing(null);await reload();}catch(x){setMessage(x instanceof Error?x.message:"Save failed");}finally{setPending(false);}};
  const remove=async(id:number)=>{if(!window.confirm(t("Remove this inventory record?")))return;const f=new FormData();f.set("op","delete");f.set("id",String(id));setPending(true);try{const r=await fetch("/api/network/devices",{method:"POST",body:f,credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Delete failed");await reload();}catch(x){setMessage(x instanceof Error?x.message:"Delete failed");}finally{setPending(false);}};
+ if(readAccessDenied)return <main role="alert" style={{maxWidth:1100,padding:18,border:"1px solid #fed7aa",borderRadius:10,color:"#92400e"}}>{t("Device inventory access changed or expired. Previously loaded devices and edit controls are hidden; refresh and sign in again if needed.")}</main>;
  return <main style={{maxWidth:1100,display:"grid",gap:16}}>
+ {loadError&&<div role="alert" style={{padding:13,borderRadius:10,background:"#fff7ed",border:"1px solid #fed7aa",color:"#92400e",fontSize:13}}>{t("Network inventory or Branch/POP data is temporarily unavailable. Changes are disabled for safety; refresh to retry. No saved records were changed.")}</div>}
  <header><div style={{fontSize:12,color:"#718096"}}>{t("JupiterBD ERP / Network")}</div><h1 style={{fontSize:25,color:"#18364d",margin:"6px 0"}}>{deviceType==="switch"?"Switch Management":"OLT Management"}</h1><p style={{color:"#64748b",fontSize:13}}>{t("Register physical devices and assign each device to its Branch and POP. Live monitoring is kept separate until a vendor connector is configured. Router assignments are managed in")} <a href="/modules/network">{t("Router-wise Discovery & Device Mapping")}</a>.</p></header>
  {deviceType==="olt"&&<section style={{background:"#f2f8fc",border:"1px solid #cde5f2",borderRadius:12,padding:14}}>
    <strong style={{display:"block",fontSize:15,color:"#18364d",marginBottom:10}}>{t("OLT Settings & Monitoring")}</strong>
@@ -446,7 +492,7 @@ function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes,
  <label style={{display:"grid",gap:5,fontSize:12}}>{t("Notes")}<input name="notes" defaultValue={editing?.notes??""} maxLength={500} style={input}/></label>
  <div style={{display:"flex",alignItems:"end",gap:10}}><button disabled={pending} style={{height:40,padding:"0 18px",border:0,borderRadius:8,background:"#1e415c",color:"#fff",fontWeight:700}}>{pending?t("Saving…"):editing?t("Save Changes"):t("Save Device")}</button>{editing&&<button type="button" onClick={()=>{setEditing(null);setBranchSelection("");}} style={{height:40,padding:"0 12px"}}>{t("Cancel Edit")}</button>}<span style={{fontSize:12,color:"#64748b"}}>{message}</span></div>
  </form>}{manageTypes.length===0&&<p style={{padding:18,color:"#64748b"}}>{t("You have read-only access to the device categories assigned to your Branch/POP scope.")}</p>}</section>
- <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>{t("Registered Devices")} ({rows.length})</h2><div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Type","Device","Vendor / Model","Management","Branch / POP","Monitoring","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{t(x)}</th>)}</tr></thead><tbody>{rows.map(d=><tr key={d.id}><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.device_type.toUpperCase()}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{deviceType==="switch"?<a href={"/network/switch/"+d.id} style={{color:"#115e89",fontWeight:800}}>{d.name}</a>:<b>{d.name}</b>}<div style={{fontSize:11,color:"#64748b"}}>{d.serial_number||"No serial"}</div></td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{[d.vendor,d.model].filter(Boolean).join(" / ")||"—"}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.management_host||"—"}{d.management_port?":"+d.management_port:""}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.branch_name||"Main / Unassigned"}{d.pop_name?" · "+d.pop_name:""}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><strong style={{color:"#64748b"}}>{t("Not configured")}</strong><div style={{fontSize:11,color:"#64748b"}}>{t("Live connector required")}</div></td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{manageTypes.includes(d.device_type)?<><button type="button" disabled={pending} onClick={()=>{setEditing(d);setBranchSelection(d.branch_id?String(d.branch_id):"");window.scrollTo({top:0,behavior:"smooth"});}} style={{border:0,borderRadius:6,padding:"7px 10px",background:"#1e415c",color:"#fff",marginRight:6}}>{t("Edit")}</button><button disabled={pending} onClick={()=>remove(d.id)} style={{border:0,borderRadius:6,padding:"7px 10px",background:"#b42318",color:"#fff"}}>{t("Delete (Archive)")}</button></>:<span style={{color:"#64748b"}}>{t("View only")}</span>}</td></tr>)}{!rows.length&&<tr><td colSpan={7} style={{padding:16,color:"#64748b"}}>No {deviceType==="switch"?"Switch":"OLT"} registered yet.</td></tr>}</tbody></table></div></section></main>;
+ <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{fontSize:17,margin:"0 0 12px"}}>{t("Registered Devices")} {loadError?"(unavailable)":`(${rows.length})`}</h2><div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Type","Device","Vendor / Model","Management","Branch / POP","Monitoring","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{t(x)}</th>)}</tr></thead><tbody>{rows.map(d=><tr key={d.id}><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.device_type.toUpperCase()}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{deviceType==="switch"?<a href={"/network/switch/"+d.id} style={{color:"#115e89",fontWeight:800}}>{d.name}</a>:<b>{d.name}</b>}<div style={{fontSize:11,color:"#64748b"}}>{d.serial_number||"No serial"}</div></td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{[d.vendor,d.model].filter(Boolean).join(" / ")||"—"}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.management_host||"—"}{d.management_port?":"+d.management_port:""}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{d.branch_name||"Main / Unassigned"}{d.pop_name?" · "+d.pop_name:""}</td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><strong style={{color:"#64748b"}}>{t("Not configured")}</strong><div style={{fontSize:11,color:"#64748b"}}>{t("Live connector required")}</div></td><td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{manageTypes.includes(d.device_type)?<><button type="button" disabled={pending} onClick={()=>{setEditing(d);setBranchSelection(d.branch_id?String(d.branch_id):"");window.scrollTo({top:0,behavior:"smooth"});}} style={{border:0,borderRadius:6,padding:"7px 10px",background:"#1e415c",color:"#fff",marginRight:6}}>{t("Edit")}</button><button disabled={pending} onClick={()=>remove(d.id)} style={{border:0,borderRadius:6,padding:"7px 10px",background:"#b42318",color:"#fff"}}>{t("Delete (Archive)")}</button></>:<span style={{color:"#64748b"}}>{t("View only")}</span>}</td></tr>)}{!rows.length&&!loadError&&<tr><td colSpan={7} style={{padding:16,color:"#64748b"}}>No {deviceType==="switch"?"Switch":"OLT"} registered yet.</td></tr>}</tbody></table></div></section></main>;
 }
 
 function SmsServicePreview(){
@@ -476,7 +522,7 @@ export default function ModulePlaceholder() {
   if (module === "settings") return <AdminSecuritySettings/>;
   if (module === "staff" || module === "hr-payroll") return <StaffHrmPage/>;
   if (module === "mikrotik") { const moduleData = data as { routers: RouterRow[]; routerLoadError?: boolean; branches:any[]; pops:any[]; canManage:boolean }; return <MikroTikPage routers={moduleData.routers || []} routerLoadError={Boolean(moduleData.routerLoadError)} branches={moduleData.branches||[]} pops={moduleData.pops||[]} canManage={Boolean(moduleData.canManage)}/>; }
-  if (module === "olts" || module === "switches") { const moduleData=data as {devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[]}; return <NetworkDeviceInventory devices={moduleData.devices||[]} branches={moduleData.branches||[]} pops={moduleData.pops||[]} allowedTypes={moduleData.allowedTypes||[]} manageTypes={moduleData.manageTypes||[]} deviceType={module==="switches"?"switch":"olt"}/>; }
+  if (module === "olts" || module === "switches") { const moduleData=data as {devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[];loadError?:boolean}; return <NetworkDeviceInventory key={module} devices={moduleData.devices||[]} branches={moduleData.branches||[]} pops={moduleData.pops||[]} allowedTypes={moduleData.allowedTypes||[]} manageTypes={moduleData.manageTypes||[]} deviceType={module==="switches"?"switch":"olt"} loadError={Boolean(moduleData.loadError)}/>; }
   const item = modules[module] || { title:"Module",description:"ERP module",status:"Not configured" };
   return <div style={{background:"#fff",border:"1px solid #e5eaf2",borderRadius:14,padding:24,maxWidth:760}}><div style={{fontSize:12,color:"#718096"}}>{t("JupiterBD ERP / Module")}</div><h1 style={{fontSize:25,margin:"8px 0"}}>{item.title}</h1><p style={{color:"#64748b"}}>{item.description}</p><div style={{padding:14,background:"#f6f8fc",borderRadius:10,color:"#475569",fontSize:13}}>{item.status}</div><p style={{fontSize:12,color:"#8792a6"}}>{t("This menu remains in navigation. No changes or live actions are available until its page and API are audited and implemented.")}</p></div>;
 }
