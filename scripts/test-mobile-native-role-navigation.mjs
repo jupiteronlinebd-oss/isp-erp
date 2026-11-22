@@ -1,6 +1,7 @@
 // Native route, permission and read-adapter contracts; no credentials or production writes.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
 const require = createRequire(import.meta.url);
@@ -16,6 +17,24 @@ function loadTs(path, imports = {}) {
   return exports;
 }
 const source = read('apps/mobile/src/app/index.tsx');
+// The original user-approved 852x1846 portrait, optimized without cropping.
+// Android 12+ controls its initial system splash; React Native renders this
+// full-height art immediately while restoring the secure account session.
+const splashBytes = readFileSync('apps/mobile/assets/images/approved-portrait-splash.webp');
+assert.equal(splashBytes.subarray(0, 4).toString('ascii'), 'RIFF');
+assert.equal(splashBytes.subarray(8, 12).toString('ascii'), 'WEBP');
+assert.equal(splashBytes.subarray(12, 16).toString('ascii'), 'VP8 ');
+assert.equal(splashBytes.readUInt16LE(26) & 0x3fff, 540);
+assert.equal(splashBytes.readUInt16LE(28) & 0x3fff, 1170);
+assert.equal(createHash('sha256').update(splashBytes).digest('hex'), 'c516a499a5134e0a19ca6004cc01476178e1126dbfada48acfe95b8c4cba608e');
+const splashUi = read('apps/mobile/src/components/approved-splash.tsx');
+assert.match(splashUi, /approved-portrait-splash\.webp/);
+assert.match(splashUi, /resizeMode="cover"/);
+assert.match(splashUi, /<StatusBar hidden\s*\/>/);
+assert.doesNotMatch(splashUi, /setTimeout|setInterval|WebView/);
+assert.match(source, /if\(loading \|\| identity\?\.kind === 'client'\)return <ApprovedStartupScreen\/>;/);
+console.log('Approved portrait image hash, dimensions, full-screen loading and no-delay startup verified');
+
 assert.match(source, /login\(\{identifier:\s*identifier\.trim\(\),password\}\)/);
 assert.doesNotMatch(source, /setKind\(|setActorKind\(/);
 assert.match(source, /canOpenStaffModule\(identity,item\)/);
