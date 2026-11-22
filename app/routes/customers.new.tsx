@@ -470,7 +470,8 @@ export default function NewCustomerPage() {
       {locationFetcher.data?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:9,borderRadius:8,fontSize:12}}>{locationFetcher.data.error}</div>}
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <Section title="Personal Information" subtitle="Fill in customer identity details">
-        <Field label="Full Name" name="name" required/>
+        <Field label="Full Name (English)" name="name" required/>
+        <Field label="নাম (বাংলা) · OCR review" name="name_bn" placeholder="বাংলায় নাম লিখুন"/>
         <Field label="Father's Name" name="father_name"/>
         <Field label="Mother's Name" name="mother_name"/>
         <Field label={t("Gender")} name="gender"><select name="gender" style={inputStyle}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">Other</option></select></Field>
