@@ -2,6 +2,20 @@ export type KycDocType="nid_smart"|"nid_old"|"birth_certificate"|"passport"|"dri
 export type KycFields={name?:string;nid_number?:string;kyc_document_number?:string;date_of_birth?:string;father_name?:string;mother_name?:string;present_address?:string;permanent_address?:string};
 const digits:Record<string,string>={"০":"0","১":"1","২":"2","৩":"3","৪":"4","৫":"5","৬":"6","৭":"7","৮":"8","৯":"9"};
 export const latinDigits=(s:string)=>s.replace(/[০-৯]/g,c=>digits[c]||c);
+export function detectKycDocumentType(raw:string):KycDocType|null {
+ const text=latinDigits(raw).toLowerCase();
+ const rules:[KycDocType,RegExp][]=[
+  ["birth_certificate",/birth (?:registration|certificate)|জন্ম\s*নিবন্ধন/],
+  ["passport",/passport|পাসপোর্ট/],
+  ["driving_license",/driving licen[cs]e|ড্রাইভিং লাইসেন্স/],
+  ["trade_license",/trade licen[cs]e|ট্রেড লাইসেন্স/],
+  ["tin_certificate",/taxpayer identification|e-?tin|টিআইএন|টিন সার্টিফিকেট/],
+  ["student_id",/student id|student card|শিক্ষার্থী পরিচয়পত্র|ছাত্র পরিচয়পত্র/],
+  ["nid_smart",/smart national id|smart card|স্মার্ট জাতীয় পরিচয়পত্র/],
+  ["nid_old",/national id|national identity|জাতীয় পরিচয়পত্র|জাতীয় পরিচয়পত্র|nid no/]
+ ];
+ return rules.find(([,pattern])=>pattern.test(text))?.[0]??null;
+}
 export function parseKycText(raw:string,type:KycDocType):KycFields{
  const lines=raw.split(/\r?\n/).map(v=>latinDigits(v).replace(/[|]+/g," ").trim()).filter(Boolean);
  const matchLine=(pats:RegExp[],maxLen=190)=>{
