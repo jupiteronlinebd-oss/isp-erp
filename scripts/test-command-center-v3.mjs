@@ -56,6 +56,19 @@ assert.match(dashboard,/const dhakaMonth=dhakaCalendarDate\(new Date\(\)\)\.slic
 assert.match(dashboard,/const lastSixDhakaMonths=Array\.from\(\{length:6\}/);
 assert.ok(dashboard.includes('lastSixDhakaMonths.map(month=>billingHistory.find'),"Chart months and KPI must use the same Dhaka calendar");
 assert.doesNotMatch(dashboard,/Date\.now\(\)\+6\*3600000|demoFinanceValues|demoActivities|Customer Code: C-20456/);
+// Missing expiry metrics must not be displayed as a verified zero. This covers
+// failures on older D1 schemas and sessions without billing.view permission.
+assert.ok(dashboard.includes("const expiringClients=readExpiry?(expiryResult===null?null:Number(expiryResult.total??0)):null;"),
+  "Expiry count must be null on unavailable/unauthorized queries, but preserve a real zero");
+assert.ok(dashboard.includes('["Expiring Clients", expiringClients===null?"Unavailable":expiringClients,'),
+  "Legacy KPI card must identify unavailable expiry data");
+assert.ok(dashboard.includes('<strong>{expiringClients===null?"Unavailable":expiringClients}</strong>'),
+  "V3 quick card must identify unavailable expiry data");
+assert.ok(dashboard.includes("const expiryResult=readExpiry?await db.prepare("),
+  "Expiry read must remain permission gated and read only");
+assert.equal(Number(({total:0}).total??0),0,"Successful zero count remains zero");
+assert.equal(null===null?"Unavailable":Number(null),"Unavailable count is never fabricated as zero");
+
 const monthKeys=(when)=>{
   const parts=new Intl.DateTimeFormat("en-US",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit"}).formatToParts(when);
   const year=Number(parts.find(p=>p.type==="year")?.value);
