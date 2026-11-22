@@ -211,3 +211,81 @@
   .jbd-dashboard .jbd-executive-card,.jbd-dashboard .jbd-mini-card,
   .customer-edit-page .customer-edit-tabs button{transition:none!important}
 }
+
+
+/* Screenshot lockup correction: the full uploaded wordmark scaled to 57px
+   was illegible. Show its network/plug mark at icon size and render an
+   independent readable ERP wordmark, while retaining the same source SVG. */
+.j-shell .j-brand{gap:11px!important}
+.j-shell .j-brand-mark{
+  position:relative!important;display:block!important;overflow:hidden!important;
+  width:46px!important;height:46px!important;flex:0 0 46px!important;
+  border-radius:13px!important;background:#091b3d!important;
+  border:1px solid #2f5794!important;
+}
+.j-shell .j-brand-mark .j-brand-logo{
+  position:absolute!important;max-width:none!important;
+  width:119px!important;height:91px!important;
+  left:-37px!important;top:-4px!important;
+  object-fit:fill!important;object-position:center!important;
+  flex:0 0 auto!important;filter:none!important;
+}
+.j-shell .j-brand>div.j-brand-identity{
+  display:flex!important;flex-direction:column!important;justify-content:center!important;
+  min-width:0!important;gap:3px!important;overflow:visible!important
+}
+.j-shell .j-brand-identity .j-brand-name{
+  font-size:15px!important;letter-spacing:-.25px!important;
+  font-weight:900!important;white-space:nowrap!important;line-height:1.1!important;
+  color:#f8fbff!important;
+}
+.j-shell .j-brand-identity .j-brand-sub{
+  color:#99d8ff!important;font-size:9px!important;
+  font-weight:650!important;white-space:nowrap!important;
+}
+.j-shell:not([data-theme="dark"]) .j-topbar{
+  background:#fff!important;color:#1d3555!important;
+  border-bottom:1px solid #dce5f1!important;
+}
+.j-shell:not([data-theme="dark"]) .j-topbar .j-top-actions,
+.j-shell:not([data-theme="dark"]) .j-topbar .j-top-actions a{
+  color:#153253!important;
+}
+.j-shell:not([data-theme="dark"]) .j-top-search-wrap{
+  width:min(420px,35vw)!important;flex:0 1 420px!important;
+}
+.j-shell:not([data-theme="dark"]) .j-top-search{
+  background:#fdfefe!important;border-radius:9px!important;
+}
+.new-customer-page .new-customer-action-bar,
+.customer-edit-page .customer-edit-action-bar{
+  z-index:40!important;
+}
+.new-customer-page .new-customer-card,
+.customer-edit-page .customer-edit-card{
+  background:#fff!important;border-color:#dce5f1!important;
+  box-shadow:0 2px 8px rgba(17,51,89,.07)!important;
+}
+.customer-edit-page .customer-edit-tabs button:not([aria-selected="true"]){
+  border-radius:8px!important;background:#fff!important;color:#284364!important;
+}
+.jbd-dashboard:not([data-theme="dark"]) .jbd-executive-grid{
+  grid-template-columns:repeat(4,minmax(0,1fr))!important;
+}
+.jbd-dashboard:not([data-theme="dark"]) .jbd-executive-card{
+  background-color:#fff!important;border-radius:14px!important;
+  color:#183455!important;
+}
+@media(max-width:1100px){
+  .jbd-dashboard:not([data-theme="dark"]) .jbd-executive-grid{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;
+  }
+}
+@media(max-width:600px){
+  .jbd-dashboard:not([data-theme="dark"]) .jbd-executive-grid{
+    grid-template-columns:1fr 1fr!important;
+  }
+  .j-shell:not([data-theme="dark"]) .j-top-search-wrap{
+    width:auto!important;flex:1 1 160px!important;min-width:0!important;
+  }
+}
