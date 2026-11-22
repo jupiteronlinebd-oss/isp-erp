@@ -189,4 +189,21 @@ assert.ok(dashboard.includes('{billingHistory===null?<p className="jbd-reference
 assert.ok(dashboard.includes("lastSixDhakaMonths.map(month=>billingHistory.find((row:any)=>String(row.month)===month)||{month,billed:0,collected:0})"),
   "Successful empty history reads may still truthfully render zero for missing months");
 
+
+// Read failures are not evidence of an empty customer zone or collection
+// history. Keep the unsupported-schema fallback, but fail closed if it also
+// fails. These assertions preserve both error and genuine-empty UI states.
+assert.ok(dashboard.includes("WHERE c.archived_at IS NULL GROUP BY z.name ORDER BY total DESC LIMIT 6\`).all().then(r=>r.results).catch(()=>null):Promise.resolve(null)"),
+  "Zone query failure and unauthorized sessions must be unavailable, not empty");
+assert.ok(dashboard.includes('{showCustomers&&(zoneSummary===null?<p className="jbd-reference-note" role="status">Zone customer summary unavailable; values are not verified.</p>:zoneSummary.length?'),
+  "Zone failure has a distinct accessible status; a successful empty result is separate");
+const recentRead = dashboard.slice(dashboard.indexOf("SELECT p.id,p.amount,p.payment_date,p.payment_method"),
+  dashboard.indexOf("// Expiry in the coming three Dhaka calendar days"));
+assert.ok(recentRead.includes("ORDER BY p.payment_date DESC LIMIT 5\`).all().then(r=>r.results).catch(()=>null)):Promise.resolve(null)"),
+  "Both recent-collection queries must be unavailable on failure, including legacy fallback");
+assert.ok(dashboard.includes('{recentCollections===null?<div className="jbd-empty" role="status">Recent bill collections unavailable; values are not verified.</div>:recentCollections.length?'),
+  "Recent collections distinguish query failure from an empty successful query");
+assert.ok(dashboard.includes("No zone customer records found.") && dashboard.includes("No completed collection records found."),
+  "Successful empty data retains a truthful zero-record message");
+
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
