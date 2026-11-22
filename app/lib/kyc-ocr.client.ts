@@ -31,7 +31,7 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
   return "";
  };
  const name=matchLine([/^(?:name(?: in english)?|full name|নাম(?: \(ইংরেজি\))?|নাম)\s*[:：-]\s*(.+)$/i,/^given names?\s*[:：-]\s*(.+)$/i]);
- const banglaName=matchLine([/^(?:নাম(?:\\s*\\(বাংলা\\))?|বাংলা নাম)\\s*[:：ঃ-]\\s*(.+)$/i]);
+ const banglaName=matchLine([/^(?:নাম(?:\s*\(বাংলা\))?|বাংলা নাম)\s*[:：ঃ-]\s*(.+)$/i]);
  const father=matchLine([/^(?:father'?s? name|father|পিতার নাম|পিতা)\s*[:：-]\s*(.+)$/i]);
  const mother=matchLine([/^(?:mother'?s? name|mother|মাতার নাম|মাতা)\s*[:：-]\s*(.+)$/i]);
  // Explicit present/current address is distinct. The generic address printed on
