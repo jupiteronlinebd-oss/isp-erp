@@ -180,4 +180,13 @@ try {
   }
 } finally { expiredDb.close(); }
 
+// An unavailable/unauthorized six-month read is not a verified zero. An
+// authorized successful empty result still renders genuine zero-height bars.
+assert.ok(dashboard.includes(") GROUP BY month ORDER BY month`).all().then(r=>r.results).catch(()=>null):Promise.resolve(null),"),
+  "History query errors and non-billing sessions must return null, not fabricated empty data");
+assert.ok(dashboard.includes('{billingHistory===null?<p className="jbd-reference-note" role="status">Billing history unavailable; values are not verified.</p>:<>'),
+  "Failed monthly history reads must show an explicit unavailable state");
+assert.ok(dashboard.includes("lastSixDhakaMonths.map(month=>billingHistory.find((row:any)=>String(row.month)===month)||{month,billed:0,collected:0})"),
+  "Successful empty history reads may still truthfully render zero for missing months");
+
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
