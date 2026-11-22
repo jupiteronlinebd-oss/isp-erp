@@ -193,7 +193,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       if (state === 'active' && isCurrentSession()) void checkpoint();
     });
     return () => { cancelled = true; clearInterval(timer); clearInterval(heartbeatTimer); subscription.remove(); };
-  }, [identity?.kind, identity?.staffId]);
+  }, [identity?.kind, identity?.staffId, sessionRevision.current]);
   const login = useCallback(async ({ identifier, password }: LoginInput) => {
     setError('');
     const location = await locationPayload();
