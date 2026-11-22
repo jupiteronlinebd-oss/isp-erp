@@ -18,7 +18,7 @@ assert 'await clearMobileSession();' in auth.split('const verifiedIdentity = awa
 assert "value?.kind === 'staff' || value?.kind === 'client'" in api, 'Stored mobile sessions must reject unknown actor kinds'
 assert "if (kind !== 'staff' && kind !== 'client')" in api, 'Session writes must validate actor kind'
 assert 'await SecureStore.deleteItemAsync(SESSION_KEY); return null;' in api, 'Invalid stored sessions must be removed'
-assert 'login({identifier,password})' in home
+assert 'login({identifier:identifier.trim(),password})' in home, 'Unified login must normalize ID whitespace without modifying password'
 assert 'setAccountType(' not in home and 'setLoginType(' not in home
 assert 'setRememberMe' not in home and 'Remember me?' not in home, 'Do not advertise a remember-me option without secure persistence semantics'
 assert 'onPress={openPasswordRecovery}' in home and '`${ERP_ORIGIN}/forgot-password`' in home, 'Staff recovery control must open the existing password reset flow'
