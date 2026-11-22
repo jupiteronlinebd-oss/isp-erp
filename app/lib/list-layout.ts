@@ -1,6 +1,11 @@
 export type ListName = "clients" | "billing";
 export type Place = "column" | "toolbar" | "menu" | "selected" | "row" | "row-button";
-export type ListItem = {
+export type ActionAppearance = {
+  display?: "text" | "icon" | "both";
+  symbol?: string;
+  image?: string;
+};
+export type ListItem = ActionAppearance & {
   id: string; label: string; labelBn?:string; resourcePermission?:string; place: Place; enabled: boolean; permission: string;
   text: string; background: string; href: string; showByDefault?: boolean;
 };
@@ -57,15 +62,36 @@ export function locations(item:ListItem):Place[] {
   if(item.place==="column")return ["column"];
   return item.place==="row"||item.place==="row-button" ? ["row","row-button"] : ["toolbar","menu","selected"];
 }
+// Editor uploads are rasterized to small PNGs. The alphabet is also safe inside
+// a quoted CSS url. Only accept the dimensions that the editor itself produces.
+export function validActionImage(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 26000 ||
+      !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) return false;
+  try {
+    const bytes = atob(value.slice(22));
+    const u32 = (offset: number) => [...bytes.slice(offset, offset + 4)].reduce((n, c) => n * 256 + c.charCodeAt(0), 0);
+    return bytes.startsWith("\x89PNG\r\n\x1a\n") && u32(8) === 13 && bytes.slice(12,16) === "IHDR" &&
+      u32(16) > 0 && u32(16) <= 64 && u32(20) > 0 && u32(20) <= 64 &&
+      bytes.slice(-8,-4) === "IEND";
+  } catch { return false; }
+}
 export function validListItems(list:ListName, value:unknown, customFields:ReadonlySet<string>) {
   if(!Array.isArray(value)||value.length>160)return false;
   const originals=new Map(initialItems(list).map(item=>[item.id,item]));
   const ids=new Set<string>();
+  let imageSize=0;
   return value.every((i:ListItem)=>{
     if(!i || typeof i.id!=="string" || ids.has(i.id) || typeof i.label!=="string" || !i.label.trim() || i.label.length>90 ||
       (i.showByDefault!==undefined&&typeof i.showByDefault!=="boolean") ||
       typeof i.enabled!=="boolean" || typeof i.permission!=="string" || !/^[a-zA-Z0-9._-]{0,100}$/.test(i.permission) ||
       [i.text,i.background].some(c=>typeof c!=="string" || (c!==""&&!/^#[0-9a-f]{6}$/i.test(c))) || typeof i.href!=="string")return false;
+    if (i.display !== undefined && !["text","icon","both"].includes(i.display)) return false;
+    if (i.symbol !== undefined && (typeof i.symbol !== "string" || i.symbol.length > 24)) return false;
+    if (i.image !== undefined && i.image !== "") {
+      if (!validActionImage(i.image)) return false;
+      imageSize += i.image.length;
+      if (imageSize > 400000) return false;
+    }
     ids.add(i.id);
     const original=originals.get(i.id);
     if(original)return locations(original).includes(i.place) && i.href===original.href;
