@@ -41,6 +41,7 @@ jobs:
           npm run test:hrm-login-geofence
           node scripts/test-session-location-policy.mjs
           node scripts/test-session-location-guard.mjs
+          node scripts/test-geofence-alert-sessions.mjs
           npm run test:hrm-staff-audit
           python3 scripts/test-customer-connection-queue.py
           python3 scripts/test-pppoe-control-bridge.py

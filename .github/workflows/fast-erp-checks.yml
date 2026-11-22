@@ -78,6 +78,7 @@ jobs:
         run: |
           node scripts/test-session-location-policy.mjs
           node scripts/test-session-location-guard.mjs
+          node scripts/test-geofence-alert-sessions.mjs
       - name: Mobile authenticated optional dashboard data
         run: node scripts/test-mobile-client-optional-data.mjs
       - name: Native role and permission navigation
