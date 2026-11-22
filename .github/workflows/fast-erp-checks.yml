@@ -116,6 +116,8 @@ jobs:
         run: npm install --ignore-scripts --no-audit --no-fund
       - name: Dashboard and root loader Branch POP isolation
         run: node --experimental-vm-modules scripts/test-dashboard-scope.mjs
+      - name: Billing list Branch POP read scope
+        run: node --experimental-vm-modules scripts/test-billing-list-scope.mjs
       - name: Client online and stale status cards
         run: node scripts/test-client-presence-cards.mjs
       - name: Jupiter reference logo and client form UI preservation

@@ -1,0 +1,168 @@
+// Execute the real billing-list loader SQL against isolated SQLite. Only the
+// authenticated session/SMS configuration boundaries are stubbed; no production
+// D1, payment operation or customer record is touched by this regression.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { stripTypeScriptTypes } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
+
+let principal = null;
+let smsReads = 0;
+const context = vm.createContext({ Response, Request, URL, Date, Intl, console });
+const scopeSource = fs.readFileSync('app/lib/customer-branch-scope.server.ts', 'utf8');
+vm.runInContext(scopeSource.replace('export const', 'const') + '\nglobalThis.STAFF_CUSTOMER_SCOPE_SQL=STAFF_CUSTOMER_SCOPE_SQL;', context);
+context.getStaffSession = async () => principal;
+context.hasPermission = (session, key) => session?.permissions.some(p => p === '*' || p === key);
+context.getSmsConfig = async () => { smsReads++; return { apiUrl: 'https://sms.example.invalid/' }; };
+const source = fs.readFileSync('app/routes/billing-list.tsx', 'utf8');
+const loaderSource = source.slice(source.indexOf('const PAGE_SIZES'), source.indexOf('\nconst money='));
+vm.runInContext(stripTypeScriptTypes(loaderSource, { mode: 'strip' }).replace('export async function', 'async function') + '\nglobalThis.loader=loader;', context);
+
+const sqlite = new DatabaseSync(':memory:');
+sqlite.exec(`
+  CREATE TABLE customers(id INTEGER PRIMARY KEY,client_code TEXT,username TEXT,name TEXT,phone TEXT,mobile_number TEXT,address TEXT,email TEXT,fiber_code TEXT,device_serial TEXT,status TEXT,billing_status TEXT,server_name TEXT,protocol_type TEXT,connection_type TEXT,client_type TEXT,client_profile TEXT,is_vip INTEGER,assigned_to INTEGER,expire_date TEXT,monthly_bill REAL,package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,archived_at TEXT,created_at TEXT);
+  CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,speed_mbps INTEGER,is_active INTEGER,mikrotik_router_id INTEGER);
+  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT);
+  CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
+  CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
+  CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,status TEXT,archived_at TEXT,billing_period TEXT,issue_date TEXT);
+  CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER,customer_id INTEGER,amount REAL,discount_amount REAL,payment_status TEXT,payment_date TEXT);
+  CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY,connection_status TEXT,last_online_at TEXT,last_checked_at TEXT,offline_since TEXT,online_since TEXT,status_source TEXT);
+  CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,is_active INTEGER);
+  CREATE TABLE customer_bulk_audit(id INTEGER PRIMARY KEY,actor_name TEXT,action TEXT,summary TEXT,affected_count INTEGER,created_at TEXT,target_ids_json TEXT);
+  INSERT INTO erp_mikrotik_routers VALUES(10,1,100,1),(11,1,101,1),(20,2,200,1),(30,1,100,0);
+  INSERT INTO staff VALUES(1,'Admin',1),(100,'North POP reader',1),(101,'North branch reader',1),(110,'North POP employee',1),(111,'Other North POP employee',1),(200,'South employee',1),(900,'Unassigned employee',1);
+  INSERT INTO staff_branch_scopes VALUES(100,1,100),(101,1,NULL),(110,1,100),(111,1,101),(200,2,200);
+`);
+const timestamp = new Date().toISOString();
+const period = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka', year: 'numeric', month: '2-digit' }).format(new Date());
+const ledger = new Map();
+for (let id = 1; id <= 14; id++) {
+  const router = ({ 1: 10, 2: 20, 4: 11, 6: 10, 7: 10, 8: 30, 12: 10, 13: 0, 14: 10 })[id] ?? null;
+  const packageRouter = [3, 10].includes(id) ? 10 : id === 13 ? 0 : null;
+  sqlite.prepare('INSERT INTO packages VALUES(?,?,100,1,?)').run(id, `Package ${id}`, packageRouter);
+  for (const [offset, category, parent] of [[1000, 'zone', null], [2000, 'sub-zone', 1000 + id], [3000, 'box', 2000 + id]]) {
+    sqlite.prepare("INSERT INTO config_options VALUES(?,?,?,?,'active',NULL)").run(offset + id, `${category} ${id}`, parent, category);
+  }
+  sqlite.prepare(`INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    id, `C${id}`, `client${id}`, `Client ${id}`, '01700000000', '01800000000', 'Fixture', `c${id}@example.invalid`, `F${id}`, `D${id}`,
+    id === 14 ? 'inactive' : 'active', 'active', `server-${id}`, `protocol-${id}`, `connection-${id}`, `type-${id}`, 'Home', 0, 110,
+    `${period}-28`, 1000 + id, id, 3000 + id, router, id === 6 ? '2026-01-01' : null, timestamp
+  );
+  const invoiceStatus = id === 3 ? 'paid' : id === 9 ? 'partial' : id === 14 ? 'overdue' : 'unpaid';
+  const received = id === 3 ? 1000 + id : 100 + id;
+  const discount = id === 3 ? 0 : 10;
+  sqlite.prepare('INSERT INTO invoices VALUES(?,?,?,?,NULL,?,?)').run(id, id, 1000 + id, invoiceStatus, period, `${period}-01`);
+  sqlite.prepare("INSERT INTO payments VALUES(?,?,?,?,?,'completed',?)").run(id, id, id, received, discount, `${period}-02`);
+  sqlite.prepare("INSERT INTO customer_connection_state VALUES(?,'online',?,?,NULL,?,'agent')").run(id, timestamp, timestamp, timestamp);
+  ledger.set(id, { received, due: invoiceStatus === 'paid' ? 0 : 1000 + id - received - discount, generated: 1000 + id, monthly: id === 14 ? 0 : 1000 + id });
+}
+sqlite.exec(`
+  INSERT INTO customer_network_devices VALUES(7,20,'active'),(9,10,'active'),(10,20,'active'),(11,10,'active'),(11,20,'active'),(12,20,'retired'),(13,10,'active');
+  INSERT INTO packages VALUES(99,'Unused package',100,1,NULL);
+  INSERT INTO config_options VALUES(999,'Unused zone',NULL,'zone','active',NULL);
+`);
+// Older debt must still count; pending payments and archived invoices must not.
+sqlite.prepare("INSERT INTO invoices VALUES(100,1,500,'unpaid',NULL,'2000-01','2000-01-01')").run();
+sqlite.prepare("INSERT INTO payments VALUES(100,100,1,50,5,'completed','2000-01-02')").run();
+sqlite.prepare("INSERT INTO payments VALUES(101,1,1,5000,0,'pending',?)").run(`${period}-02`);
+sqlite.prepare("INSERT INTO invoices VALUES(101,1,9000,'unpaid','2026-01-01',?,?)").run(period, `${period}-01`);
+// Legacy orphan transactions stay visible to admins only; never a scoped user.
+sqlite.prepare("INSERT INTO payments VALUES(102,NULL,999,7000,0,'completed',?)").run(`${period}-02`);
+ledger.get(1).due += 445;
+
+const auditTargets = ['[1,3]', '[2]', '[1,2]', '[4]', '[5]', '[6]', '[7]', '[]', 'not json', '{"id":1}', '[null]', '["1"]', '[1,999]', '[1,9,12,13,14]', '[1.0]', 'null', '1'];
+auditTargets.forEach((targets, index) => sqlite.prepare("INSERT INTO customer_bulk_audit VALUES(?,'Fixture actor','set-status',?,1,?,?)").run(index + 1, `Audit ${index + 1}`, timestamp, targets));
+
+let reads = 0;
+let failure = '';
+const executed = [];
+function statement(sql, args = []) {
+  return {
+    bind(...values) { return statement(sql, values); },
+    async first() { return execute(sql, args, true); },
+    async all() { return { results: execute(sql, args, false) }; },
+  };
+}
+function execute(sql, args, first) {
+  assert.match(sql.trim(), /^(SELECT|WITH)\b/, 'Billing loader must remain read-only');
+  reads++; executed.push(sql);
+  if (failure && sql.includes(failure)) throw new Error('Fixture scoped read failure');
+  const query = sqlite.prepare(sql);
+  return first ? query.get(...args) ?? null : query.all(...args);
+}
+const env = { DB: { prepare: statement } };
+const call = (query = '') => context.loader({ context: { cloudflare: { env } }, request: new Request(`https://erp.example.invalid/billing/list${query}`) });
+const actor = (id, permissions = ['billing.view'], role = 'manager') => ({ staffId: id, name: 'Fixture', email: 'fixture@example.invalid', role, permissions });
+const plain = value => JSON.parse(JSON.stringify(value));
+const sortedIds = rows => Array.from(rows, row => row.id).sort((a, b) => a - b);
+const expectedSummary = ids => ({
+  paid_clients: ids.includes(3) ? 1 : 0,
+  unpaid_clients: ids.filter(id => id !== 3).length,
+  received: ids.reduce((sum, id) => sum + ledger.get(id).received, 0),
+  due: ids.reduce((sum, id) => sum + ledger.get(id).due, 0),
+  generated: ids.reduce((sum, id) => sum + ledger.get(id).generated, 0),
+  monthly: ids.reduce((sum, id) => sum + ledger.get(id).monthly, 0),
+});
+const north = [1, 3, 9, 12, 13, 14];
+for (const [staffId, ids, staffIds, auditIds] of [[100, north, [100, 110], [1, 14]], [101, [...north, 4].sort((a, b) => a - b), [100, 101, 110, 111], [1, 4, 14]], [200, [2], [200], [2]], [900, [], [], []]]) {
+  principal = actor(staffId);
+  const data = await call('?limit=all');
+  assert.deepEqual(sortedIds(data.rows), ids, 'Row scope includes package/device fallbacks and rejects archived, inactive, unassigned and conflicting mappings');
+  assert.equal(data.total, ids.length, 'Pagination/count follows exactly the row scope');
+  assert.deepEqual(plain(data.summary), expectedSummary(ids), 'Financial cards keep calculations within the same customer scope');
+  assert.deepEqual(sortedIds(data.staff), staffIds, 'Assignment menu uses Branch/POP staff scope');
+  assert.deepEqual(sortedIds(data.auditRows), auditIds, 'Audit summaries require every numeric target to remain in scope');
+  for (const [key, offset] of [['zones', 1000], ['subs', 2000], ['boxes', 3000], ['packages', 0]]) {
+    assert.deepEqual(sortedIds(data[key]), ids.map(id => id + offset), `${key} menu cannot reveal foreign or unused inventory`);
+  }
+  for (const [key, prefix] of [['servers', 'server'], ['protocols', 'protocol'], ['connections', 'connection'], ['clients', 'type']]) {
+    assert.deepEqual(Array.from(data[key], row => row.value).sort(), ids.map(id => `${prefix}-${id}`).sort(), `${key} values must originate from authorized customers`);
+  }
+  assert.equal(data.billings.length, 5, 'Shared configured status vocabulary remains available');
+  assert.equal(data.smsConfigured, false);
+  assert.equal(data.canPay, false);
+  assert.equal(data.canBulk, false);
+  for (const row of data.rows) {
+    assert.equal(row.due, ledger.get(row.id).due, 'Discount/payment due calculation unchanged');
+    assert.equal(row.received, ledger.get(row.id).received + (row.id === 1 ? 50 : 0), 'Lifetime received calculation unchanged');
+  }
+}
+assert.equal(smsReads, 0, 'Read-only billing staff cannot access notification credentials');
+principal = actor(100, ['*']);
+assert.deepEqual(sortedIds((await call()).rows), north, 'Wildcard permissions do not bypass Branch/POP restrictions');
+principal = actor(100);
+for (const query of ['?q=Client%202', '?server=server-2', '?zone=1002', '?sub_zone=2002', '?box=3002', '?package=2', '?customer_status=active&q=%27%20OR%201%3D1--']) {
+  const data = await call(query);
+  assert.equal(data.total, 0, 'Foreign filters and SQL-looking input cannot expand scope');
+  assert.equal(data.rows.length, 0);
+  assert.deepEqual(plain(data.summary), expectedSummary(north), 'Cards remain the scoped overall summary');
+}
+const paid = await call('?payment_status=paid&sort=username&dir=asc&page=999');
+assert.deepEqual(sortedIds(paid.rows), [3]); assert.equal(paid.page, 1);
+assert.deepEqual(sortedIds((await call('?payment_status=due')).rows), north.filter(id => id !== 3));
+assert.deepEqual(sortedIds((await call('?payment_status=partial')).rows), [9]);
+assert.deepEqual(sortedIds((await call('?connection_status=online')).rows), north);
+
+const allUnarchived = [...ledger.keys()].filter(id => id !== 6);
+for (const role of ['admin', 'super_admin']) {
+  principal = actor(1, ['*'], role);
+  const data = await call('?limit=all');
+  assert.deepEqual(sortedIds(data.rows), allUnarchived, 'Admin preserves visibility of unmapped or conflicting legacy customers');
+  assert.equal(data.summary.received, [...ledger.values()].reduce((sum, row) => sum + row.received, 0) + 7000, 'Admin historical financial summary preserves archived/orphan records');
+  assert.equal(data.auditRows.length, auditTargets.length, 'Admin keeps legacy audit history visible without changing it');
+  assert.equal(data.packages.length, 15); assert.equal(data.zones.length, 15); assert.equal(data.staff.length, 7);
+  const pageTwo = await call('?limit=10&page=2');
+  assert.equal(pageTwo.rows.length, 3); assert.equal(pageTwo.total, 13); assert.equal(pageTwo.pages, 2);
+}
+const before = reads;
+principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);
+principal = actor(100, []); await assert.rejects(call(), error => error.status === 403); assert.equal(reads, before, 'Reject unauthorized callers before any database access');
+principal = actor(100); failure = 'visible_billing_customers';
+const failedBefore = executed.length;
+await assert.rejects(call(), /Fixture scoped read failure/);
+assert.ok(executed.slice(failedBefore).every(sql => sql.includes('visible_billing_customers')), 'Scope failures must never retry an unscoped fallback');
+sqlite.close();
+console.log('PASS billing-list loader: Branch/POP rows, pagination, financial cards, options, wildcard role boundaries, all-target audit scope and fail-closed reads; admin totals preserved.');
