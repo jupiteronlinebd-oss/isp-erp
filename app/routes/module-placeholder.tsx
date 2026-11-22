@@ -87,11 +87,13 @@ const modules:Record<string,{title:string;description:string;status:string}>={
  release:{title:"Release Notes",description:"Application version and release history.",status:"Release history is planned"},
 };
 
-function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: { routers: RouterRow[]; routerLoadError: boolean; branches:any[]; pops:any[]; canManage:boolean }) {
+function MikroTikPage({ routers, routerLoadError, branches, pops, canManage: serverCanManage }: { routers: RouterRow[]; routerLoadError: boolean; branches:any[]; pops:any[]; canManage:boolean }) {
   const { t } = useUiLanguage();
-  // Revalidation or Branch/POP permission changes must replace cached API rows before paint.
+  // Do not render cached routers after the live list API explicitly denies access.
+  const [routerAccessDenied,setRouterAccessDenied]=useState(false);
+  const canManage=serverCanManage&&!routerAccessDenied;
   const [routerRows,setRouterRows]=useState<{source:RouterRow[];rows:RouterRow[]}>({source:routers,rows:routers});
-  const savedRouters=routerRows.source===routers?routerRows.rows:routers;
+  const savedRouters=routerAccessDenied?[]:routerRows.source===routers?routerRows.rows:routers;
   const [routerView,setRouterView]=useState<"active"|"archived"|"hidden">("active");
   const [editRouterId,setEditRouterId]=useState<number|null>(null);
   const [editName,setEditName]=useState("");
@@ -116,6 +118,12 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
   const stagedAgentToken=canManage&&!routerLoadError&&savedRouters.some(r=>r.id===agentTokenResult?.routerId&&r.telemetry_router_id)?agentTokenResult:null;
   const reloadRouters = async () => {
     const response = await fetch("/api/mikrotik/routers", { credentials: "same-origin", cache:"no-store", headers: { Accept: "application/json" } });
+    if(response.status===401||response.status===403){
+      // A revoked read scope is different from a temporary transport error.
+      // Hide previously cached inventory and any staged installer immediately.
+      setRouterAccessDenied(true);setRouterRows({source:routers,rows:[]});setAgentTokenResult(null);
+      throw new Error("Router inventory permission changed. Refresh and sign in again if needed.");
+    }
     const payload = await response.json().catch(() => ({})) as { success?: boolean; data?: RouterRow[]; error?: string };
     if (!response.ok || !payload.success) throw new Error(payload.error || "Could not refresh the router list.");
     setRouterRows({source:routers,rows:Array.isArray(payload.data)?payload.data:[]});
@@ -253,13 +261,13 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20}}>
       <h2 style={{fontSize:18,margin:"0 0 6px",color:"#18364d"}}>{t("Saved Routers")}</h2>
       <div role="group" aria-label={t("Router registration status")} style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"}}>
-        <button type="button" onClick={()=>setRouterView("active")} style={{...button,padding:"7px 12px",background:routerView==="active"?"#1e415c":"#e5e7eb",color:routerView==="active"?"#fff":"#334155"}}>{t("Active Routers (")}{routerLoadError?"?":savedRouters.filter(r=>r.is_active===1&&r.ui_hidden!==1).length})</button>
-        <button type="button" onClick={()=>setRouterView("archived")} style={{...button,padding:"7px 12px",background:routerView==="archived"?"#1e415c":"#e5e7eb",color:routerView==="archived"?"#fff":"#334155"}}>{t("Archived Routers (")}{routerLoadError?"?":savedRouters.filter(r=>r.is_active!==1).length})</button>
-        <button type="button" onClick={()=>setRouterView("hidden")} style={{...button,padding:"7px 12px",background:routerView==="hidden"?"#1e415c":"#e5e7eb",color:routerView==="hidden"?"#fff":"#334155"}}>Hidden (Still Active) ({routerLoadError?"?":savedRouters.filter(r=>r.is_active===1&&r.ui_hidden===1).length})</button>
+        <button type="button" onClick={()=>setRouterView("active")} style={{...button,padding:"7px 12px",background:routerView==="active"?"#1e415c":"#e5e7eb",color:routerView==="active"?"#fff":"#334155"}}>{t("Active Routers (")}{(routerLoadError||routerAccessDenied)?"?":savedRouters.filter(r=>r.is_active===1&&r.ui_hidden!==1).length})</button>
+        <button type="button" onClick={()=>setRouterView("archived")} style={{...button,padding:"7px 12px",background:routerView==="archived"?"#1e415c":"#e5e7eb",color:routerView==="archived"?"#fff":"#334155"}}>{t("Archived Routers (")}{(routerLoadError||routerAccessDenied)?"?":savedRouters.filter(r=>r.is_active!==1).length})</button>
+        <button type="button" onClick={()=>setRouterView("hidden")} style={{...button,padding:"7px 12px",background:routerView==="hidden"?"#1e415c":"#e5e7eb",color:routerView==="hidden"?"#fff":"#334155"}}>Hidden (Still Active) ({(routerLoadError||routerAccessDenied)?"?":savedRouters.filter(r=>r.is_active===1&&r.ui_hidden===1).length})</button>
       </div>
       <p style={{fontSize:13,color:"#64748b",margin:"0 0 12px"}}>{t("RouterOS API-SSL must be reachable from ERP through a public address with a trusted TLS certificate. Private LAN addresses are blocked.")}</p>
-      {routerLoadError && <div role="alert" style={{padding:12,marginBottom:12,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,color:"#9a3412",fontSize:13}}>{t("Router inventory or Branch/POP information is temporarily unavailable. Changes are disabled for safety; refresh to retry. No saved records were changed.")}</div>}
-      {savedRouters.filter(inCurrentTab).length===0?<div style={{padding:16,background:"#f6f8fc",borderRadius:8,color:"#64748b",fontSize:14}}>{routerLoadError?t("Router list temporarily unavailable; no saved records were changed."):routerView==="archived"?t("No archived routers."):routerView==="hidden"?t("No routers hidden from the API-SSL list."):t("No visible active API-SSL routers registered.")}</div>:<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Server","API endpoint","RouterOS","Live HTTPS Status","PPPoE Agent","Last API Test","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{t(x)}</th>)}</tr></thead><tbody>{savedRouters.filter(inCurrentTab).map(router=><tr key={router.id}>
+      {(routerLoadError||routerAccessDenied) && <div role="alert" style={{padding:12,marginBottom:12,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,color:"#9a3412",fontSize:13}}>{t("Router inventory or Branch/POP information is temporarily unavailable. Changes are disabled for safety; refresh to retry. No saved records were changed.")}</div>}
+      {savedRouters.filter(inCurrentTab).length===0?<div style={{padding:16,background:"#f6f8fc",borderRadius:8,color:"#64748b",fontSize:14}}>{(routerLoadError||routerAccessDenied)?t("Router list temporarily unavailable; no saved records were changed."):routerView==="archived"?t("No archived routers."):routerView==="hidden"?t("No routers hidden from the API-SSL list."):t("No visible active API-SSL routers registered.")}</div>:<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Server","API endpoint","RouterOS","Live HTTPS Status","PPPoE Agent","Last API Test","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{t(x)}</th>)}</tr></thead><tbody>{savedRouters.filter(inCurrentTab).map(router=><tr key={router.id}>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><strong>{router.name}</strong><div style={{fontSize:11,color:"#6b7786"}}>User: {router.username} · {router.branch_name||t("Main / Unassigned")}{router.pop_name?" · "+router.pop_name:""}</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.api_ssl_configured===0||router.port<=0||router.host.toLowerCase().endsWith(".invalid")?<><strong style={{color:"#9a6700"}}>{t("HTTPS-only inventory record")}</strong><div style={{fontSize:11,color:"#64748b"}}>{t("Public API-SSL endpoint is not configured. The placeholder address is not reachable; HTTPS push continues separately.")}</div></>:<>{router.host}:{router.port}<div style={{fontSize:11,color:"#6b7786"}}>API {router.protocol_version} · timeout {router.timeout_seconds}s</div></>}</td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.routeros_version||"—"}<div style={{fontSize:11,color:"#6b7786"}}>{router.board_name||""}</div></td>
@@ -435,16 +443,26 @@ function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes,
  // A revalidation, permission change or failed read must synchronously show
  // the new loader's rows, not briefly paint stale cached inventory first.
  const [inventoryRows,setInventoryRows]=useState<{source:InventoryDevice[];rows:InventoryDevice[]}>({source:devices,rows:devices});
- const rows=inventoryRows.source===devices?inventoryRows.rows:devices;
+ const [readAccessDenied,setReadAccessDenied]=useState(false);
+ const rows=readAccessDenied?[]:inventoryRows.source===devices?inventoryRows.rows:devices;
  const [pending,setPending]=useState(false),[message,setMessage]=useState("");
  const [branchSelection,setBranchSelection]=useState("");
  const [editing,setEditing]=useState<InventoryDevice|null>(null);
  const visiblePops=pops.filter((p:any)=>branchSelection&&String(p.branch_id)===branchSelection);
- const readJson=async(r:Response)=>{const contentType=r.headers.get("content-type")||"";if(!contentType.includes("application/json"))throw new Error(r.status===401||r.status===403?"Session expired or permission denied. Please sign in again or contact admin.":`Device API returned an unexpected response (HTTP ${r.status}). Check deployment and API routing.`);return r.json();};
+ const readJson=async(r:Response)=>{
+  if(r.status===401||r.status===403){
+   setReadAccessDenied(true);setInventoryRows({source:devices,rows:[]});
+   throw new Error("Device inventory permission changed. Refresh and sign in again if needed.");
+  }
+  const contentType=r.headers.get("content-type")||"";
+  if(!contentType.includes("application/json"))throw new Error(`Device API returned an unexpected response (HTTP ${r.status}). Check deployment and API routing.`);
+  return r.json();
+ };
  const input:React.CSSProperties={width:"100%",minWidth:0,height:40,border:"1px solid #d5dee8",borderRadius:8,padding:"0 10px"};
  const reload=async()=>{const r=await fetch("/api/network/devices",{credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Could not reload inventory");setInventoryRows({source:devices,rows:(j.data||[]).filter((d:InventoryDevice)=>d.device_type===deviceType&&d.status!=="archived")});};
  const save=async(e:React.FormEvent<HTMLFormElement>)=>{e.preventDefault();const form=e.currentTarget;setPending(true);setMessage("");try{const r=await fetch("/api/network/devices",{method:"POST",body:new FormData(form),credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setMessage(j.message);form.reset();setBranchSelection("");setEditing(null);await reload();}catch(x){setMessage(x instanceof Error?x.message:"Save failed");}finally{setPending(false);}};
  const remove=async(id:number)=>{if(!window.confirm(t("Remove this inventory record?")))return;const f=new FormData();f.set("op","delete");f.set("id",String(id));setPending(true);try{const r=await fetch("/api/network/devices",{method:"POST",body:f,credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Delete failed");await reload();}catch(x){setMessage(x instanceof Error?x.message:"Delete failed");}finally{setPending(false);}};
+ if(readAccessDenied)return <main role="alert" style={{maxWidth:1100,padding:18,border:"1px solid #fed7aa",borderRadius:10,color:"#92400e"}}>{t("Device inventory access changed or expired. Previously loaded devices and edit controls are hidden; refresh and sign in again if needed.")}</main>;
  return <main style={{maxWidth:1100,display:"grid",gap:16}}>
  {loadError&&<div role="alert" style={{padding:13,borderRadius:10,background:"#fff7ed",border:"1px solid #fed7aa",color:"#92400e",fontSize:13}}>{t("Network inventory or Branch/POP data is temporarily unavailable. Changes are disabled for safety; refresh to retry. No saved records were changed.")}</div>}
  <header><div style={{fontSize:12,color:"#718096"}}>{t("JupiterBD ERP / Network")}</div><h1 style={{fontSize:25,color:"#18364d",margin:"6px 0"}}>{deviceType==="switch"?"Switch Management":"OLT Management"}</h1><p style={{color:"#64748b",fontSize:13}}>{t("Register physical devices and assign each device to its Branch and POP. Live monitoring is kept separate until a vendor connector is configured. Router assignments are managed in")} <a href="/modules/network">{t("Router-wise Discovery & Device Mapping")}</a>.</p></header>
