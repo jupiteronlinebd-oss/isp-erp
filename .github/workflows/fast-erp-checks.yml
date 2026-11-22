@@ -108,6 +108,8 @@ jobs:
         run: npm install --ignore-scripts --no-audit --no-fund
       - name: Client online and stale status cards
         run: node scripts/test-client-presence-cards.mjs
+      - name: Jupiter reference logo and client form UI preservation
+        run: node scripts/test-jupiter-reference-ui.mjs
       - name: Safe daily billing preflight
         run: node scripts/test-daily-billing-preflight.mjs
       - name: Verified month-end customer inactivity

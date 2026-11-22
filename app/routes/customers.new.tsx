@@ -247,7 +247,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 const inputStyle: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"border-box",padding:"11px 13px",border:"1px solid #d8dce1",borderRadius:7,background:"#fff",fontSize:12,color:"#17233b",minHeight:38,outlineColor:"#2563eb" };
 const labelStyle: React.CSSProperties = { display:"grid",gap:6,fontSize:11,color:"#17233b",fontWeight:650,minWidth:0 };
 function Field({label,name,type="text",required=false,placeholder="",multiline=false,children}:any) {
-  return <label style={labelStyle}>{label}{required&&<span style={{color:"#dc2626",display:"inline"}}> *</span>}
+  return <label style={labelStyle}><span className="jos-field-caption">{label}{required&&<em aria-hidden="true"> *</em>}</span>
     {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={3} style={{...inputStyle,borderRadius:12,resize:"vertical",minHeight:76}}/> : <input name={name} type={type} required={required} placeholder={placeholder} style={inputStyle}/>)}
   </label>;
 }
@@ -473,7 +473,7 @@ export default function NewCustomerPage() {
         </div>
         <div className="wide"><Field label="Remarks / Special Note" name="special_note" multiline/></div>
       </Section>
-      <section className="new-customer-card" style={{background:"#fff",border:"1px solid #dce4f0",borderRadius:10,marginBottom:12,padding:"14px 18px",boxShadow:"0 1px 3px rgba(15,35,55,.045)"}}>
+      <section className="new-customer-card new-customer-ocr-card" style={{background:"#fff",border:"1px solid #dce4f0",borderRadius:10,marginBottom:12,padding:"14px 18px",boxShadow:"0 1px 3px rgba(15,35,55,.045)"}}>
         <header style={{display:"flex",alignItems:"center",gap:10,marginBottom:12,color:"#0f172a"}}><span aria-hidden="true" style={{color:"#2563eb",fontSize:20}}>▧</span><strong style={{fontSize:15}}>Smart KYC (NID / ID Card)</strong><span style={{fontSize:11,color:"#6d28d9",background:"#f3e8ff",borderRadius:20,padding:"3px 9px"}}>✨ Smart OCR</span></header>
         <div className="new-customer-kyc"><CustomerKycOcr onBusyChange={setKycBusy}/></div>
       </section>
@@ -537,7 +537,7 @@ export default function NewCustomerPage() {
         <label style={{...labelStyle,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1"/> {t("VIP Client")}</label>
       </Section>
       <CustomerOnboardingExtras/>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",alignItems:"center",gap:10,fontSize:12,color:"#475569"}}><span aria-hidden="true" style={{fontSize:22,color:"#2563eb"}}>▣</span><strong style={{fontSize:14,color:"#0f172a"}}>Ready to save?</strong><span>All customer information will be saved using the existing onboarding process.</span></div><div style={{display:"flex",gap:10,alignItems:"center"}}>
+      <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",alignItems:"center",gap:10,fontSize:12,color:"#475569"}}><span aria-hidden="true" style={{fontSize:22,color:"#2563eb"}}>▣</span><strong style={{fontSize:14,color:"#0f172a"}}>Ready to save?</strong><span>All customer information will be saved using the existing onboarding process.</span></div><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Cancel</Link>
         <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save Changes"}</button>
       </div></div>
