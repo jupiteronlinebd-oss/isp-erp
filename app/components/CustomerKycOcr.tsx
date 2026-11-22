@@ -57,8 +57,13 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    const el=form?.elements.namedItem(name);
    if((el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)
      &&(!el.value.trim()||replaceExisting)&&el.value!==value){
-    el.value=value;
+     // Bypass React's instance value tracker so controlled inputs (including
+     // Edit Client DOB/age) receive this reviewed change through onChange.
+     const prototype=el instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;
+     const setter=Object.getOwnPropertyDescriptor(prototype,"value")?.set;
+     if(setter)setter.call(el,value);else el.value=value;
     el.dispatchEvent(new Event("input",{bubbles:true}));
+     el.dispatchEvent(new Event("change",{bubbles:true}));
     count++;
    }
   }
@@ -68,7 +73,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
   const original=e.target.files?.[0];if(!original)return;
   e.target.value=""; // Selecting the same image again must still trigger processing.
   if(ref.current)ref.current.value=""; // Never submit an older image after a failed replacement.
-  setPrepared(false);setFields({});setKind(null);setUploadedName("");setStatus("Preparing locally in your browser…");
+  setPrepared(false);setFields({});setKind(null);setNumber("");setUploadedName("");setStatus("Preparing locally in your browser…");
   setBusy(true);onBusyChange?.(true);
   try{
    const compressed=await compressWebP(original);
@@ -87,7 +92,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
      // Prefer the original image; retry sideways/upside-down scans only when classification fails.
      const first=await worker.recognize(original);
      ocrText=first.data.text||"";
-     confidence=Number(first.data.confidence||0);
+     confidence=Number.isFinite(Number(first.data.confidence))?Number(first.data.confidence):0;
      detected=detectKycDocumentType(ocrText);
      if(!detected||confidence<55){
       const bitmap=await createImageBitmap(original);
@@ -105,8 +110,8 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
         const rotated=await worker.recognize(canvas);
         const candidate=rotated.data.text||"";
         const candidateType=detectKycDocumentType(candidate);
-        const candidateConfidence=Number(rotated.data.confidence||0);
-        if(candidateType&&candidateConfidence>confidence){
+        const candidateConfidence=Number.isFinite(Number(rotated.data.confidence))?Number(rotated.data.confidence):0;
+        if(candidateType&&(!detected||candidateConfidence>confidence)){
          ocrText=candidate;detected=candidateType;confidence=candidateConfidence;
         }
         if(detected&&confidence>=70)break;
@@ -115,17 +120,18 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
      }
     }finally{await worker.terminate();}
     setKind(detected);
-    if(!detected){if(ref.current)ref.current.value="";setPrepared(false);setStatus("Document type could not be verified. Please upload a clearer, upright image. No unverified document or ID details were applied.");return;}
+    if(!detected){setStatus("Automatic document detection was inconclusive. Review the uploaded image, select its document type below, and enter details manually. No OCR values were applied.");return;}
     const extracted=parseKycText(ocrText,detected);setFields(extracted);
     if(confidence<55){setFields({});setStatus("Document detected, but OCR confidence is low. Review the image and enter details manually; no uncertain values were auto-filled.");return;}
-    if(extracted.kyc_document_number)setNumber(extracted.kyc_document_number);
+    setNumber(extracted.kyc_document_number||"");
     // OCR fills empty profile fields. Existing values change only after explicit review.
     const count=applyScannedFields(extracted,false);
     setStatus(count>0||Object.keys(extracted).length>0
      ?"OCR ready. Review the populated fields and the ID number carefully before Save."
      :"Image ready, but OCR could not reliably identify labeled fields. Enter details manually.");
    }catch{
-    setStatus("Compressed image is ready, but OCR was unavailable. Please fill fields manually and verify document quality.");
+    setKind(null);setFields({});setNumber("");
+    setStatus("Compressed image is ready, but OCR was unavailable. Review the image, select its document type below, and fill details manually.");
    }
   }catch(error){
    if(ref.current)ref.current.value="";
@@ -136,7 +142,16 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    <strong style={{fontSize:13,color:"#21465e"}}>Smart KYC Document Scan · বাংলা / English</strong>
    <p style={{margin:0,fontSize:11,color:"#475569"}}>NID Smart / Old, Birth Certificate, Passport, Driving License, Student ID, Trade License or TIN. OCR runs on your device using same-origin language files. No external paid OCR API. Scanned text is not stored; only reviewed form values and the private compressed document are saved.</p>
    <input type="hidden" name="kyc_document_type" value={kind||""}/>
-   <div style={{fontSize:12,color:"#334155"}}>Document Type: <strong>{kind?types.find(t=>t.value===kind)?.label:"Auto-detect after scanning"}</strong></div>
+   {prepared?<label style={label}>Document Type (auto-detected; review before saving)
+    <select aria-label="Review KYC document type" style={input} value={kind||""} required disabled={busy} onChange={e=>{
+     const selected=types.find(type=>type.value===e.target.value)?.value||null;
+     setKind(selected);setFields({});setNumber("");
+     setStatus(selected?"Document type selected manually. Review the image and enter its number and details before saving.":"Select the uploaded document's type before saving.");
+    }}>
+     <option value="">Select document type after reviewing the image</option>
+     {types.map(type=><option key={type.value} value={type.value}>{type.label}</option>)}
+    </select>
+   </label>:<div style={{fontSize:12,color:"#334155"}}>Document Type: <strong>Auto-detect after scanning</strong></div>}
    <div style={label}>
     <span>Document Image</span>
     <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
@@ -162,3 +177,4 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    <p style={{margin:0,fontSize:11,color:"#64748b"}}>New document upload: WebP at most 100 KB. Previous images and original KYC history are preserved. Compression is rejected rather than silently saving unreadable photographs.</p>
  </div>;
 }
+
