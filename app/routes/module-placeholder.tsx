@@ -454,10 +454,10 @@ function SmsServicePreview(){
  const [message,setMessage]=useState("");
  const [recipients,setRecipients]=useState("");
  const providers=["Khudebarta (v2.0)","Khudebarta (v1.0)","SYS SMS","Automass SMS","Anbernet SMS","LSMS BD","BlastSMS","Chithi SMS","Bartabohok (v2.0)","MimSMS","DigitalSquare Bulk SMS","SMS Bangladesh","SMSNET 24 SMS","SSL Wireless","BoomCast","Mobi Reach","Smart-Lab Bulk SMS","24BulkSMSBD","SYS Solution Bulk SMS","IComBD"];
- const unicode=/[^\\x00-\\x7F]/.test(message),single=unicode?70:160,concat=unicode?67:153;
+ const unicode=/[^\x00-\x7F]/.test(message),single=unicode?70:160,concat=unicode?67:153;
  const units=Array.from(message).length,segments=units===0?0:units<=single?1:Math.ceil(units/concat);
- const numbers=[...new Set(recipients.split(/[\\s,;]+/).map(x=>x.trim()).filter(Boolean))];
- const valid=numbers.filter(n=>/^(?:\\+?88)?01[3-9]\\d{8}$/.test(n));
+ const numbers=[...new Set(recipients.split(/[\s,;]+/).map(x=>x.trim()).filter(Boolean))];
+ const valid=numbers.filter(n=>/^(?:\+?88)?01[3-9]\d{8}$/.test(n));
  const field={width:"100%",boxSizing:"border-box" as const,padding:10,border:"1px solid #cbd5e1",borderRadius:8,marginTop:5};
  return <section style={{maxWidth:1040,background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20}}>
   <p style={{color:"#64748b",fontSize:12}}>Settings / SMS Service</p><h1>SMS Service</h1>
