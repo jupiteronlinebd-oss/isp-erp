@@ -10,9 +10,9 @@ const tick = String.fromCharCode(96);
 const marker = "const row = await db.prepare(" + tick;
 const start = helper.indexOf(marker);
 assert.ok(start >= 0, "central shared live presence aggregate must exist");
-const close = helper.indexOf(tick + ").first", start + marker.length);
+const close = helper.indexOf(tick + ").bind", start + marker.length);
 assert.ok(close > start, "aggregate SQL must close");
-const sql = helper.slice(start + marker.length, close);
+const sql = helper.slice(start + marker.length, close).replace("${scope}","1=1");
 assert.match(sql, /customer_connection_state cs/);
 assert.match(sql, /datetime\(cs\.last_checked_at\)>=datetime\('now','-5 minutes'\)/);
 assert.match(sql, /datetime\(cs\.last_checked_at\)<=datetime\('now','\+1 minute'\)/);
@@ -45,7 +45,7 @@ const dashboard = readFileSync(new URL("../app/routes/_index.tsx", import.meta.u
 const directory = readFileSync(new URL("../app/routes/customers._index.tsx", import.meta.url), "utf8");
 const customerQueries = readFileSync(new URL("../app/lib/db.ts", import.meta.url), "utf8");
 for (const page of [dashboard, directory]) {
-  assert.match(page, /getCustomerPresenceCounts\(db\)/);
+  assert.match(page, /getCustomerPresenceCounts\(db(?:,\s*session)?\)/);
   for (const label of ["Online Clients", "Offline Clients", "Unknown / Stale Clients"]) {
     assert.ok(page.includes(label), "missing client presence card: " + label);
   }
@@ -99,3 +99,4 @@ assert.match(directory, /stats\.presence\.available\?stats\.presence\.unknown/);
 const matched = customerQueries.match(/datetime\(ccs\.last_checked_at\)<=datetime\('now','\+1 minute'\)/g) || [];
 assert.equal(matched.length, 2, "Client List filters and status must match card freshness");
 console.log("PASS client Online / Offline / Unknown cards: fresh observations only, archive exclusion, RBAC, filters");
+

@@ -1,13 +1,15 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
+
 const PAGE_SIZE = 25;
 const METHODS = new Set(["cash", "bank", "bank_transfer", "bkash", "nagad", "rocket", "sslcommerz", "manual_send_money", "other"]);
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as AuthEnv;
   const session = await getStaffSession(env, request);
-  if (!session || !hasPermission(session, "payments.view")) return Response.json({success:false,error:"Payment view permission required"},{status:403});
+  if (!session || !hasPermission(session, "payments.view")) return Response.json({success:false,error:"Payment view permission required"},{status:session ? 403 : 401});
   const db = env.DB;
   const url = new URL(request.url);
   const rawPage = url.searchParams.get("page") || "1";
@@ -16,8 +18,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const to = (url.searchParams.get("to") || "").slice(0, 10);
   const method = (url.searchParams.get("method") || "").toLowerCase();
   const q = (url.searchParams.get("q") || "").trim().slice(0, 80);
-  const where: string[] = [];
-  const args: (string | number)[] = [];
+  const adminScope = session.role === "admin" || session.role === "super_admin";
+  const scopeSql = adminScope ? "" : " AND " + STAFF_CUSTOMER_SCOPE_SQL;
+  const scopeArgs = adminScope ? [] : [session.staffId];
+  const where: string[] = adminScope ? [] : [STAFF_CUSTOMER_SCOPE_SQL];
+  const args: (string | number)[] = [...scopeArgs];
   if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) { where.push("date(p.payment_date) >= date(?)"); args.push(from); }
   if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) { where.push("date(p.payment_date) <= date(?)"); args.push(to); }
   if (METHODS.has(method)) { where.push("lower(p.payment_method) = ?"); args.push(method); }
@@ -45,18 +50,26 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     ORDER BY p.payment_date DESC,p.id DESC LIMIT ? OFFSET ?
   `).bind(...args, PAGE_SIZE, (current - 1) * PAGE_SIZE).all();
   const summary = await db.prepare(`
-    SELECT COUNT(*) AS transactions, COALESCE(SUM(amount),0) AS collected
-    FROM payments WHERE payment_status='completed' AND date(payment_date)=date('now')
-  `).first();
+    SELECT COUNT(*) AS transactions, COALESCE(SUM(p.amount),0) AS collected
+    FROM payments p LEFT JOIN customers c ON c.id=p.customer_id
+    WHERE p.payment_status='completed' AND date(p.payment_date)=date('now','+6 hours') ${scopeSql}
+  `).bind(...scopeArgs).first();
   const { results: invoices } = await db.prepare(`
     SELECT i.id,i.invoice_number,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,
       COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND p.payment_status IN ('completed','pending')),0) AS received
     FROM invoices i JOIN customers c ON c.id=i.customer_id
-    WHERE i.status IN ('unpaid','partial','overdue')
+    WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') ${scopeSql}
     ORDER BY i.due_date ASC,i.id DESC LIMIT 500
-  `).all();
-  const {results:staff}=await db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300").all();
-  return { payments: results, invoices, staff, summary, total, page: current, pages, from, to, method, q };
+  `).bind(...scopeArgs).all();
+  const staffStatement = db.prepare(adminScope
+    ? "SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300"
+    : `SELECT s.id,s.name FROM staff s WHERE s.is_active=1 AND EXISTS(
+        SELECT 1 FROM staff_branch_scopes viewer JOIN staff_branch_scopes member
+          ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
+        WHERE viewer.staff_id=? AND member.staff_id=s.id
+      ) ORDER BY s.name LIMIT 300`);
+  const {results:staff} = await staffStatement.bind(...scopeArgs).all();
+  return Response.json({ payments: results, invoices, staff, summary, total, page: current, pages, from, to, method, q }, {headers:{"Cache-Control":"no-store"}});
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
@@ -72,14 +85,24 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const env = context.cloudflare.env as AuthEnv;
   const session = await getStaffSession(env, request);
   if (!session) return Response.json({success:false,error:"Staff login required"},{status:401});
+  const adminScope = session.role === "admin" || session.role === "super_admin";
+  const scopeSql = adminScope ? "" : " AND " + STAFF_CUSTOMER_SCOPE_SQL;
+  const scopeArgs = adminScope ? [] : [session.staffId];
+  const receiverAllowed = async (staffId: number) => Boolean(await env.DB.prepare(`
+    SELECT s.id FROM staff s WHERE s.id=? AND s.is_active=1 ${adminScope ? "" : `AND EXISTS(
+      SELECT 1 FROM staff_branch_scopes viewer JOIN staff_branch_scopes member
+        ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
+      WHERE viewer.staff_id=? AND member.staff_id=s.id
+    )`}
+  `).bind(staffId, ...scopeArgs).first());
   if(input.intent==="update"){
     const paymentId=Number(input.payment_id);
     if(!Number.isSafeInteger(paymentId)||paymentId<=0)return Response.json({success:false,error:"Invalid payment"},{status:400});
-    const old=await env.DB.prepare("SELECT id,invoice_id,amount,discount_amount,payment_method,reference,notes,payment_date,received_by,payment_status FROM payments WHERE id=?").bind(paymentId).first<any>();
+    const old=await env.DB.prepare("SELECT p.id,p.invoice_id,p.amount,p.discount_amount,p.payment_method,p.reference,p.notes,p.payment_date,p.received_by,p.payment_status FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE p.id=?" + scopeSql).bind(paymentId, ...scopeArgs).first<any>();
     if(!old)return Response.json({success:false,error:"Payment not found"},{status:404});
     const updates:Array<[string,unknown,unknown]>=[];
     if(typeof input.notes==="string"&&input.notes.trim().slice(0,500)!==(old.notes||"")){if(!hasPermission(session,"payments.remarks.edit"))return Response.json({success:false,error:"Remarks edit permission required"},{status:403});updates.push(["notes",old.notes||null,input.notes.trim().slice(0,500)||null]);}
-    if(input.received_by!==undefined){const next=input.received_by===""||input.received_by===null?null:Number(input.received_by);if(!hasPermission(session,"payments.assign_receiver"))return Response.json({success:false,error:"Receiver edit permission required"},{status:403});if(next!==null&&(!Number.isSafeInteger(next)||next<=0))return Response.json({success:false,error:"Invalid receiver"},{status:400});if(next!==Number(old.received_by))updates.push(["received_by",old.received_by,next]);}
+    if(input.received_by!==undefined){const next=input.received_by===""||input.received_by===null?null:Number(input.received_by);if(!hasPermission(session,"payments.assign_receiver"))return Response.json({success:false,error:"Receiver edit permission required"},{status:403});if(next!==null&&(!Number.isSafeInteger(next)||next<=0))return Response.json({success:false,error:"Invalid receiver"},{status:400});if(next!==null&&!await receiverAllowed(next))return Response.json({success:false,error:"Receiving staff member not found in assigned scope"},{status:404});if(next!==Number(old.received_by))updates.push(["received_by",old.received_by,next]);}
     for(const key of ["amount","discount_amount","payment_method","reference","payment_date"] as const){if(input[key]===undefined)continue;if(old.payment_status!=="pending"&&!(["reference"] as string[]).includes(key))return Response.json({success:false,error:"Only pending payments can have financial details edited"},{status:409});if(!hasPermission(session,"payments.entry.edit"))return Response.json({success:false,error:"Payment edit permission required"},{status:403});let next:unknown=input[key];if(key==="amount"||key==="discount_amount"){next=Number(next);if(!Number.isFinite(next)||Number(next)<0||(key==="amount"&&Number(next)===0))return Response.json({success:false,error:"Invalid payment amount or discount"},{status:400});if(key==="discount_amount"&&Number(next)>0&&!hasPermission(session,"payments.discount.apply"))return Response.json({success:false,error:"Discount permission required"},{status:403});}if(key==="payment_method"){next=String(next).toLowerCase();if(!METHODS.has(String(next)))return Response.json({success:false,error:"Invalid payment method"},{status:400});}if(key==="reference")next=String(next||"").trim().slice(0,100)||null;if(key==="payment_date"){next=String(next);if(!/^\d{4}-\d{2}-\d{2}$/.test(String(next))||Number.isNaN(Date.parse(String(next)+"T00:00:00Z")))return Response.json({success:false,error:"Invalid payment date"},{status:400});const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka"}).format(new Date());if(String(next)<today&&!hasPermission(session,"payments.date.backdate"))return Response.json({success:false,error:"Backdated payments require special permission"},{status:403});}if(String(next??"")!==String(old[key]??""))updates.push([key,old[key]??null,next]);}
     if(!updates.length)return Response.json({success:true,message:"No changes to save"});
     const nextAmount=Number(updates.find(([k])=>k==="amount")?.[2]??old.amount),nextDiscount=Number(updates.find(([k])=>k==="discount_amount")?.[2]??old.discount_amount);
@@ -114,6 +137,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if(receiverId!==null&&(!Number.isSafeInteger(receiverId)||receiverId<=0))return Response.json({success:false,error:"Select a valid receiving staff member"},{status:400});
   if(receiverId!==null&&Number(receiverId)!==session.staffId&&!hasPermission(session,"payments.assign_receiver"))return Response.json({success:false,error:"You do not have permission to assign another receiver"},{status:403});
   if(discount>0&&!hasPermission(session,"payments.discount.apply"))return Response.json({success:false,error:"Discount permission required"},{status:403});
+  if(receiverId!==null&&!await receiverAllowed(receiverId))return Response.json({success:false,error:"Receiving staff member not found in assigned scope"},{status:404});
   const customer = await db.prepare("SELECT id,client_code FROM customers WHERE lower(trim(client_code))=lower(trim(?)) AND archived_at IS NULL LIMIT 1").bind(customerCode)
     .first<{id:number;client_code:string}>();
   if (!customer) {
@@ -135,6 +159,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
       return Response.json({success:false,error:/unique|constraint/i.test(message)?"This transaction reference has already been recorded":"Unmatched payment could not be saved"},{status:/unique|constraint/i.test(message)?409:500});
     }
     return Response.json({success:true,unmatched:true,message:"Customer Code not found. Payment safely saved as Unmatched; no invoice was settled.",receipt_id:receipt,remaining:null},{status:201,headers:{"Cache-Control":"no-store"}});
+  }
+
+  if (!adminScope) {
+    const allowed = await db.prepare("SELECT c.id FROM customers c WHERE c.id=? AND " + STAFF_CUSTOMER_SCOPE_SQL).bind(customer.id, session.staffId).first();
+    if (!allowed) return Response.json({success:false,error:"Customer not found"},{status:404});
   }
 
   if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) return Response.json({success:false,error:"Select an invoice belonging to the Customer Code"},{status:400});
@@ -167,3 +196,4 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
   return Response.json({success:true,message:"Payment submitted for approval",receipt_id:paymentId,remaining},{status:201,headers:{"Cache-Control":"no-store"}});
 }
+

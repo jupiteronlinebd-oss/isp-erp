@@ -1,5 +1,14 @@
 import { encryptPppoeSecret } from "./pppoe-secret.server";
 import { encryptNid } from "./nid-encryption.server";
+import type { StaffSession } from "./auth.server";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
+
+// Legacy trusted callers may omit a session. Request handlers must pass the
+// authenticated principal; an explicit null principal has no readable scope.
+const customerReadScope = (session: StaffSession | null | undefined) => {
+  const unrestricted = session === undefined || session?.role === "admin" || session?.role === "super_admin";
+  return { sql: unrestricted ? "1=1" : STAFF_CUSTOMER_SCOPE_SQL, args: unrestricted ? [] : [session?.staffId ?? 0] };
+};
 export async function getCustomers(db: D1Database, search?: string) {
   const sql = `
     SELECT c.id, c.name, c.phone, c.email, c.address, c.package_id,
@@ -39,7 +48,8 @@ export async function getCustomersPaginated(
   status = "",
   filters: CustomerDirectoryFilters = {},
   sortKey = "default",
-  sortDirection = "desc"
+  sortDirection = "desc",
+  session?: StaffSession | null
 ) {
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
   const safePageSize = Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(Number(pageSize) || 20)));
@@ -48,6 +58,9 @@ export async function getCustomersPaginated(
   const safeStatus = allowedStatuses.has(status) ? status : "";
   const conditions: string[] = ["c.archived_at IS NULL"];
   const searchParams: (string | number)[] = [];
+  const scope = customerReadScope(session);
+  conditions.push(scope.sql);
+  searchParams.push(...scope.args);
   if (term) {
     const pattern = `%${term}%`;
     conditions.push(`(
@@ -247,14 +260,24 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   return { success: result.success, meta: result.meta };
 }
 
-export async function getDashboardStats(db: D1Database) {
-  const count = async (table: string, where = ""): Promise<number> => {
+export async function getDashboardStats(db: D1Database, session?: StaffSession | null) {
+  const scope = customerReadScope(session);
+  const unrestricted = scope.args.length === 0;
+  const networkScope = unrestricted ? "1=1" : `EXISTS(SELECT 1 FROM staff_branch_scopes viewer
+    WHERE viewer.staff_id=? AND viewer.branch_id=d.branch_id
+      AND (viewer.pop_id IS NULL OR viewer.pop_id=d.pop_id))`;
+  const staffScope = unrestricted ? "1=1" : `s.role NOT IN ('admin','super_admin') AND EXISTS(
+    SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer
+      ON viewer.branch_id=member.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
+    WHERE member.staff_id=s.id AND viewer.staff_id=?)`;
+  const count = async (table: string, where = "", args: number[] = []): Promise<number | null> => {
     try {
       const row = await db.prepare(`SELECT COUNT(*) AS total FROM ${table} ${where}`)
+        .bind(...args)
         .first<{ total: number }>();
       return Number(row?.total || 0);
     } catch {
-      return 0;
+      return null;
     }
   };
 
@@ -262,15 +285,15 @@ export async function getDashboardStats(db: D1Database) {
     customers, activeCustomers, invoices, unpaidInvoices,
     payments, openTickets, devices, onlineDevices, staff
   ] = await Promise.all([
-    count("customers"),
-    count("customers", "WHERE status = 'active'"),
-    count("invoices"),
-    count("invoices", "WHERE status = 'unpaid'"),
-    count("payments"),
-    count("tickets", "WHERE status IN ('open', 'in_progress', 'pending')"),
-    count("network_devices"),
-    count("network_devices", "WHERE status = 'online'"),
-    count("staff", "WHERE is_active = 1")
+    count("customers c", `WHERE c.archived_at IS NULL AND ${scope.sql}`, scope.args),
+    count("customers c", `WHERE c.archived_at IS NULL AND c.status = 'active' AND ${scope.sql}`, scope.args),
+    count("invoices i LEFT JOIN customers c ON c.id=i.customer_id", `WHERE i.archived_at IS NULL AND ${scope.sql}`, scope.args),
+    count("invoices i LEFT JOIN customers c ON c.id=i.customer_id", `WHERE i.archived_at IS NULL AND i.status = 'unpaid' AND ${scope.sql}`, scope.args),
+    count("payments p LEFT JOIN customers c ON c.id=p.customer_id", `WHERE ${scope.sql}`, scope.args),
+    count("tickets t LEFT JOIN customers c ON c.id=t.customer_id", `WHERE t.status IN ('open', 'in_progress', 'pending') AND ${scope.sql}`, scope.args),
+    count("network_devices d", `WHERE ${networkScope}`, scope.args),
+    count("network_devices d", `WHERE d.status = 'online' AND ${networkScope}`, scope.args),
+    count("staff s", `WHERE s.is_active = 1 AND ${staffScope}`, scope.args)
   ]);
 
   return { customers, activeCustomers, invoices, unpaidInvoices, payments, openTickets, devices, onlineDevices, staff };
@@ -305,7 +328,8 @@ export async function getCustomerBandwidth(
 }
 
 /** Return invoice records with customer and package labels for billing views. */
-export async function getInvoices(db: D1Database) {
+export async function getInvoices(db: D1Database, session?: StaffSession | null) {
+  const scope = customerReadScope(session);
   const { results } = await db.prepare(`
     SELECT i.id, i.invoice_number, i.customer_id, i.package_id, i.amount,
       i.status, i.issue_date, i.due_date, i.paid_date, i.payment_method,
@@ -314,10 +338,10 @@ export async function getInvoices(db: D1Database) {
     FROM invoices i
     LEFT JOIN customers c ON c.id = i.customer_id
     LEFT JOIN packages p ON p.id = i.package_id
-    WHERE i.archived_at IS NULL
+    WHERE i.archived_at IS NULL AND ${scope.sql}
     ORDER BY i.created_at DESC, i.id DESC
     LIMIT 500
-  `).all();
+  `).bind(...scope.args).all();
   return results;
 }
 
@@ -393,7 +417,10 @@ export async function createTicket(db: D1Database, input: Record<string, unknown
   `).bind(ticketNumber, customerId, subject, description, priority).run();
 }
 
-export async function getTickets(db: D1Database) {
+export async function getTickets(db: D1Database, session?: StaffSession | null, customerId?: number) {
+  const scope = customerReadScope(session);
+  const customerFilter = customerId === undefined ? "" : " AND c.id=?";
+  const args = [...scope.args, ...(customerId === undefined ? [] : [Number.isSafeInteger(customerId) && customerId > 0 ? customerId : 0])];
   // Use verified customer geography and recorded assignment, never guessed
   // dashboard zone/assignee values. Both joins are optional (unassigned => NULL).
   const { results } = await db.prepare(`
@@ -407,11 +434,13 @@ export async function getTickets(db: D1Database) {
     LEFT JOIN config_options bx ON bx.id = c.box_id AND bx.category = 'box'
     LEFT JOIN config_options sz ON sz.id = bx.parent_id AND sz.category = 'sub-zone'
     LEFT JOIN config_options z ON z.id = sz.parent_id AND z.category = 'zone'
+    WHERE ${scope.sql}${customerFilter}
     ORDER BY
       CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
       t.created_at DESC
     LIMIT 100
-  `).all();
+  `).bind(...args).all();
   return results;
 }
+
 

@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {DatabaseSync} from "node:sqlite";
+import {stripTypeScriptTypes} from "node:module";
+import {runInNewContext} from "node:vm";
 import {normalizePingTargetAddress} from "../app/lib/network-ping-target-address.ts";
 
 const normalize=normalizePingTargetAddress;
@@ -75,4 +77,71 @@ try {
   assert.equal(mark.run(target).changes,1);
 } finally { db.close(); }
 
-console.log("Packet loss custom target IPv4/IPv6 and WAN metadata regressions passed");
+// Run the actual target handler and permission resolver. Only storage is faked:
+// the real role, permission and origin helpers are evaluated with the route.
+const auth=readFileSync(new URL("../app/lib/auth.server.ts",import.meta.url),"utf8");
+const handlerStart=route.indexOf("async function handleNetworkPingTargets(");
+const handlerEnd=route.indexOf("async function handlePacketLossHistory(",handlerStart);
+const permissionsStart=route.indexOf("function requiredPermission(");
+const permissionsEnd=route.indexOf("type InvoiceNoticeRow",permissionsStart);
+assert.ok(handlerStart>=0&&handlerEnd>handlerStart&&permissionsStart>=0&&permissionsEnd>permissionsStart);
+const helperLines=[
+  route.split("\n").find(line=>line.startsWith("function networkIsAdmin(")),
+  ...["hasPermission","isSameOrigin"].map(name=>auth.split("\n").find(line=>line.startsWith("export function "+name+"("))?.replace(/^export /,""))
+];
+assert.ok(helperLines.every(Boolean),"Authorization helpers must be loaded from real source");
+const source=helperLines.join("\n")+"\n"+route.slice(handlerStart,handlerEnd)+"\n"+route.slice(permissionsStart,permissionsEnd)+"\n({handleNetworkPingTargets,requiredPermission})";
+const runtime=runInNewContext(stripTypeScriptTypes(source),{
+  Request,Response,URL,TextEncoder,crypto,normalizePingTargetAddress,allRouterPingConfigAcked:ackPredicate
+});
+const targetFixture={id:1,name:"Test site",address:"example.com",target_key:"custom_aaaaaaaaaaaaaaaaaaaaaaaa",is_enabled:1,sync_status:"pending"};
+function storage(){
+  const reads=[],writes=[];
+  return {reads,writes,DB:{
+    prepare(sql){
+      reads.push(sql);
+      const statement={sql,bind(){return statement;},
+        async all(){return {results:[targetFixture]};},
+        async first(){return sql.startsWith("SELECT id FROM")?null:targetFixture;}
+      };
+      return statement;
+    },
+    async batch(statements){writes.push(...statements);return statements.map(()=>({success:true}));}
+  }};
+}
+const actor=(role,permissions)=>({staffId:101,role,permissions});
+const request=(method,origin="https://erp.example.test")=>new Request("https://erp.example.test/api/network-ingest/ping-targets",{
+  method,headers:{"Origin":origin,"Content-Type":"application/json"},
+  ...(["GET","HEAD"].includes(method)?{}:{body:JSON.stringify({id:1,name:"Updated site",address:"example.com"})})
+});
+for(const role of ["manager","staff","reseller"]){
+  for(const method of ["POST","PATCH"]){
+    const env=storage();
+    const response=await runtime.handleNetworkPingTargets(request(method),env,actor(role,["*"]));
+    assert.equal(response.status,403,`${role} cannot change globally distributed targets, even with wildcard module permission`);
+    assert.equal(env.reads.length,0,"A rejected global mutation must not access storage");
+    assert.equal(env.writes.length,0);
+  }
+}
+for(const method of ["GET","HEAD"]){
+  const env=storage();
+  assert.equal((await runtime.handleNetworkPingTargets(request(method),env,actor("staff",["network.mikrotik.view"]))).status,200);
+  assert.equal(env.writes.length,0,"Read-only staff access must remain available");
+}
+assert.equal((await runtime.handleNetworkPingTargets(request("GET"),storage(),actor("staff",[]))).status,403);
+for(const role of ["admin","super_admin"]){
+  for(const method of ["POST","PATCH"]){
+    const env=storage();
+    const response=await runtime.handleNetworkPingTargets(request(method),env,actor(role,["*"]));
+    assert.equal(response.status,method==="POST"?201:200,`${role} retains target management`);
+    assert.equal(env.writes.length,2,"Target update and audit must both be included");
+    const blocked=storage();
+    assert.equal((await runtime.handleNetworkPingTargets(request(method,"https://untrusted.example"),blocked,actor(role,["*"]))).status,403);
+    assert.equal(blocked.writes.length,0,"Administrator origin protection remains enforced");
+  }
+}
+for(const method of ["GET","HEAD"])assert.equal(runtime.requiredPermission("/api/tickets",method),"customers.view");
+for(const method of ["POST","PATCH","PUT","DELETE"])assert.equal(runtime.requiredPermission("/api/tickets",method),null,"Ticket writes retain the default administrator boundary");
+assert.equal(runtime.requiredPermission("/api/tickets/1","GET"),null,"The ticket read exception must not expand to other routes");
+
+console.log("Packet loss target normalization, ACK, administrator mutation, read access and ticket boundary regressions passed");

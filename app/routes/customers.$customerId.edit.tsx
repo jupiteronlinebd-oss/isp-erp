@@ -1,4 +1,5 @@
 import CustomerKycOcr from "../components/CustomerKycOcr";
+import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerMacScanner from "../components/CustomerMacScanner";
 import { ConnectionDuration } from "../components/connection-duration";
 import { CustomerConnectionControl } from "../components/customer-connection-control";
@@ -8,6 +9,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { decryptPppoeSecret, encryptPppoeSecret } from "../lib/pppoe-secret.server";
 import { encryptNid } from "../lib/nid-encryption.server";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
+import { getLatestNidBackDocument, nidBackHistoryStatement, validateCustomerImageUploads } from "../lib/customer-documents.server";
 import { Form, Link, redirect, useActionData, useFetcher, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
@@ -19,6 +22,12 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const id = Number(params.customerId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
   const db = (context.cloudflare.env as Env).DB;
+  const session = await getStaffSession(context.cloudflare.env as AuthEnv, request);
+  if (!session || !hasPermission(session, "customers.update")) throw new Response("Customer edit permission required", { status: 403 });
+  if (session.role !== "admin" && session.role !== "super_admin") {
+    const scoped = await db.prepare(`SELECT c.id FROM customers c WHERE c.id=? AND ${STAFF_CUSTOMER_SCOPE_SQL}`).bind(id, session.staffId).first();
+    if (!scoped) throw new Response("Customer not found", { status: 404 });
+  }
   const [customer, packages, boxes, zones, subZones, staff, configRows] = await Promise.all([
     db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>(),
     db.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY price").all(),
@@ -29,13 +38,16 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
     db.prepare("SELECT category,name,code FROM config_options WHERE category IN ('billing-status','client-type','connection-type','protocol-type') AND status='active' ORDER BY name").all()
   ]);
   if (!customer) throw new Response("Customer not found", { status: 404 });
-  const session = await getStaffSession(context.cloudflare.env as AuthEnv, request);
   const hasPppoeSecret = Boolean(customer.pppoe_secret_ciphertext);
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
   const canViewKyc = Boolean(session && hasPermission(session,"customers.nid.view"));
+  let nidBackAvailable = false;
+  let nidBackUnavailable = false;
   let kycDocuments:{id:number;document_type:string;size_bytes:number;created_at:string;source:"standard"|"extended"}[]=[];
   let onboardingConsents:{id:number;onboarding_type:string;consent_version:string;accepted_at:string;signature_size_bytes:number;otp_status:string}[]=[];
   if(canViewKyc){
+    try { nidBackAvailable = Boolean(await getLatestNidBackDocument(db, id)); }
+    catch { nidBackUnavailable = true; }
     try{
       const rows=await db.prepare("SELECT id,document_type,size_bytes,created_at FROM customer_kyc_documents WHERE customer_id=? AND is_archived=0 ORDER BY created_at DESC,id DESC LIMIT 200")
         .bind(id).all<{id:number;document_type:string;size_bytes:number;created_at:string}>();
@@ -60,7 +72,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const routerOptions = canInternet ? await db.prepare(`SELECT r.id,r.name,r.connection_mode FROM erp_mikrotik_routers r
     WHERE r.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))
     ORDER BY r.name`).bind(isAdmin?1:0,session!.staffId).all<{id:number;name:string;connection_mode:string}>():{results:[] as {id:number;name:string;connection_mode:string}[]};
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -88,10 +100,14 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     }
   }
   if (!isSameOrigin(request)) return { error: "Invalid request origin." };
-  const current = await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
-  if (!current) throw new Response("Customer not found", { status: 404 });
   const editorSession = await getStaffSession(env,request);
   if(!editorSession || !hasPermission(editorSession,"customers.update"))return {error:"Customer edit permission required."};
+  if (editorSession.role !== "admin" && editorSession.role !== "super_admin") {
+    const scoped = await db.prepare(`SELECT c.id FROM customers c WHERE c.id=? AND ${STAFF_CUSTOMER_SCOPE_SQL}`).bind(id, editorSession.staffId).first();
+    if (!scoped) throw new Response("Customer not found", { status: 404 });
+  }
+  const current = await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
+  if (!current) throw new Response("Customer not found", { status: 404 });
   const routerField = form.get("mikrotik_router_id");
   let nextRouterId:number|null=current.mikrotik_router_id==null?null:Number(current.mikrotik_router_id);
   if(routerField!==null){
@@ -237,22 +253,52 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     { field: "nid_photo", column: "nid_photo_key", kind: "nid" },
     { field: "registration_form_photo", column: "registration_form_photo_key", kind: "registration" }
   ];
+  const nidBackFile = form.get("nid_back_photo");
+  const hasNidBackImage = nidBackFile instanceof File && nidBackFile.size > 0;
+  let newNidBackObjectKey: string | null = null;
+  let previousNidBack: Awaited<ReturnType<typeof getLatestNidBackDocument>> = null;
+  // Validate every selected image before uploading the first one. An invalid
+  // back must not leave a newly uploaded front or change existing documents.
+  try {
+    await validateCustomerImageUploads([...documentUploads.map(item => form.get(item.field)), nidBackFile]);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Invalid customer image." };
+  }
+  const hasGeneralImages = documentUploads.some(item => { const file = form.get(item.field); return file instanceof File && file.size > 0; });
+  if ((hasGeneralImages || hasNidBackImage) && !bucket) return { error: "Customer document storage is not configured. Please contact the system administrator." };
+  try {
+    if (hasNidBackImage) previousNidBack = await getLatestNidBackDocument(db, id);
+    else if (documentUploads.some(item => { const file = form.get(item.field); return file instanceof File && file.size > 0 && current[item.column]; })) {
+      await db.prepare("SELECT id FROM customer_document_history LIMIT 0").all();
+    }
+  } catch {
+    return { error: "Document history storage is unavailable; no customer changes were saved." };
+  }
   const newDocumentKeys: string[] = [];
   const documentChanges: Record<string,string> = {};
   for (const item of documentUploads) {
     const file = form.get(item.field);
     if (!(file instanceof File) || file.size === 0) continue;
-    if (!bucket) return { error: "Customer document storage is not configured. Please contact the system administrator." };
-    if (file.size > 5 * 1024 * 1024) return { error: "Each customer image must be 5 MB or smaller." };
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) return { error: "Only JPG, PNG or WebP images are allowed." };
     const key = `customers/${id}/${crypto.randomUUID()}-${item.kind}`;
     try {
-      await bucket.put(key, file.stream(), { httpMetadata: { contentType: file.type, cacheControl: "private, no-store" } });
+      await bucket!.put(key, file.stream(), { httpMetadata: { contentType: file.type, cacheControl: "private, no-store" } });
       newDocumentKeys.push(key);
       documentChanges[item.column] = key;
     } catch {
-      await Promise.all(newDocumentKeys.map(k => bucket.delete(k).catch(() => undefined)));
+      await Promise.all(newDocumentKeys.map(k => bucket!.delete(k).catch(() => undefined)));
       return { error: "Could not upload customer document. Please try again." };
+    }
+  }
+
+  if (hasNidBackImage && nidBackFile instanceof File) {
+    const key = `customers/${id}/${crypto.randomUUID()}-nid-back`;
+    try {
+      await bucket!.put(key, nidBackFile.stream(), { httpMetadata: { contentType: nidBackFile.type, cacheControl: "private, no-store" } });
+      newNidBackObjectKey = key;
+      newDocumentKeys.push(key);
+    } catch {
+      await Promise.all(newDocumentKeys.map(k => bucket!.delete(k).catch(() => undefined)));
+      return { error: "Could not upload NID back. Existing customer documents remain unchanged." };
     }
   }
 
@@ -280,6 +326,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (String(current.longitude ?? "") !== String(longitude ?? "")) changes.longitude = { from: current.longitude ?? null, to: longitude };
   if (encryptedNid) changes.nid_number = { from: current.nid_number_ciphertext ? "[encrypted value]" : null, to: "[updated encrypted value]" };
   for (const column of Object.keys(documentChanges)) changes[column] = { from: current[column] ? "[existing file]" : null, to: "[new file uploaded]" };
+  if (newNidBackObjectKey) changes.nid_back_photo = { from: previousNidBack ? "[previous private image retained]" : null, to: "[new private back image uploaded]" };
   if(hasKycImage)changes.kyc_document={from:null,to:"[new private document added]"};
   const nextVip = form.get("is_vip") === "1" ? 1 : 0;
   if (Number(current.is_vip || 0) !== nextVip) changes.is_vip = { from: Number(current.is_vip || 0), to: nextVip };
@@ -288,7 +335,8 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const profileColumns = editable.filter((key) => !["package_id","box_id"].includes(key));
   const profileValues = profileColumns.map((key) => key === "billing_day" ? (input[key] ? Number(input[key]) : null) : (input[key] || null));
   const assignments = profileColumns.map((key) => `${key}=?`).join(",");
-  await db.batch([
+  try {
+    await db.batch([
     db.prepare(`UPDATE customers SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
       .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
@@ -301,6 +349,11 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     ...documentUploads.filter(item=>documentChanges[item.column]&&current[item.column]).map(item=>
       db.prepare("INSERT OR IGNORE INTO customer_document_history(customer_id,document_kind,object_key,replaced_by_staff_id) VALUES(?,?,?,?)")
        .bind(id,item.kind,String(current[item.column]),editorSession?.staffId??null)),
+    ...(newNidBackObjectKey ? [
+      nidBackHistoryStatement(db, id, newNidBackObjectKey, editorSession.staffId),
+      db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+        .bind(editorSession.staffId, "customer.nid.back.updated", "customers", "customer", String(id), JSON.stringify({ previous_retained: Boolean(previousNidBack), object_retained: true }))
+    ] : []),
     ...(hasKycImage&&newKycObjectKey?[ 
       usesExtendedKycTable
         ? db.prepare("INSERT INTO customer_kyc_extended_documents(customer_id,document_type,object_key,content_type,size_bytes,document_number_ciphertext,reviewed_by_staff_id) VALUES(?,?,?,'image/webp',?,?,?)")
@@ -310,7 +363,12 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
       db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
         .bind(editorSession.staffId,"customer.kyc.document.added","customers","customer",String(id),JSON.stringify({document_type:kycKind,size_bytes:kycFile.size,document_number_encrypted:Boolean(kycNumberCiphertext),object_retained:true}))
     ]:[])
-  ]);
+    ]);
+  } catch {
+    // A network error may arrive after D1 committed. Keep all new private
+    // objects until the result is known; never delete a potentially saved NID.
+    return { error: "Customer changes could not be confirmed. Reload the saved profile before retrying; existing documents have been kept." };
+  }
   // A saved PPPoE profile/package/username change must reach the actual RouterOS
   // secret. Previously the edit only updated D1 and never queued Router Agent sync.
   if (changes.mikrotik_profile || changes.package_id || changes.username ||
@@ -417,7 +475,7 @@ function CustomerAgeField({initialValue="",label="Date of Birth"}:{initialValue?
 }
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
-  const {customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
   const configChoices=(category:string,fallback:string[],current:unknown)=>[...new Set([...((configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)).length?(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)):fallback),...(current?[String(current)]:[])])];
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
@@ -478,7 +536,7 @@ export default function EditCustomerPage() {
         <CustomerAgeField initialValue={c.date_of_birth} label={t("Date of Birth")}/>
         <Input label={t("Father's Name")} name="father_name" value={c.father_name}/>
         <Input label={t("Mother's Name")} name="mother_name" value={c.mother_name}/>
-        <div style={field}><Input label={t(c.nid_photo_key ? "Replace NID Photo (JPG/PNG/WebP, max 5 MB)" : "NID Photo (JPG/PNG/WebP, max 5 MB)")} name="nid_photo" type="file"/>{c.nid_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/nid`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>{t("View current NID document")}</a>:<small>{t("Saved NID document · NID view permission required")}</small>)}</div>
+        <CustomerNidDocuments customerId={c.id} hasFront={Boolean(c.nid_photo_key)} hasBack={nidBackAvailable} canView={canViewSensitiveDocuments} backUnavailable={nidBackUnavailable}/>
         <div style={field}><Input label={t(c.registration_form_photo_key ? "Replace Registration Form Picture (JPG/PNG/WebP, max 5 MB)" : "Registration Form Picture (JPG/PNG/WebP, max 5 MB)")} name="registration_form_photo" type="file"/>{c.registration_form_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/registration`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>{t("View current registration form")}</a>:<small>{t("Saved registration form · NID view permission required")}</small>)}</div>
 <CustomerKycOcr onBusyChange={setKycBusy} allowUpdatingExisting/>
         {canViewKyc?<div style={{display:"grid",gap:8,border:"1px solid #dbe3eb",borderRadius:9,padding:12}}>
@@ -589,3 +647,5 @@ export default function EditCustomerPage() {
     {formOpen}
   </main>;
 }
+
+

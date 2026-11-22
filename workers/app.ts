@@ -152,6 +152,7 @@ async function routerPing(host:string,port:number,username:string,password:strin
       const reader=new RouterSentenceReader(socket.readable.getReader());const writer=socket.writable.getWriter();
       await routerCommand(writer,reader,["/login","=name="+username,"=password="+password]);
       const rows=await routerCommand(writer,reader,["/ping","=address="+target,"=count=4"]);
+      if(!rows.length)throw new Error("Router returned no ping measurement.");
       const last=rows[rows.length-1]||{};const first=rows[0]||{};
       const sent=Number(last.sent||last["sent-count"]||4);const received=Number(last.received||last["received-count"]||rows.filter(x=>x.time||x["avg-rtt"]).length);
       const raw=JSON.stringify(rows);const rtt=String(last["avg-rtt"]||last.time||first.time||"");
@@ -218,11 +219,13 @@ async function handleNetworkMonitoring(request:Request,env:Env,session:StaffSess
       }
       const probes=await Promise.all(targets.map(async target=>{
         try{const p=await routerPing(router.host,router.port,router.username,password,router.timeout_seconds,target.address);return {...target,...p,source_router:router.name,source_router_id:router.id,checked_at:new Date().toISOString()};}
-        catch{return {...target,online:false,latency_ms:null,packet_loss:100,sent:4,received:0,source_router:router.name,source_router_id:router.id,checked_at:new Date().toISOString()};}
+        catch{return {...target,online:null,status:"unknown",latency_ms:null,packet_loss:null,sent:null,received:null,error:"Router probe unavailable",source_router:router.name,source_router_id:router.id,checked_at:new Date().toISOString()};}
       }));
       results.push({id:router.id,name:router.name,host:router.host,version:router.routeros_version,targets:probes});
     }
-    return Response.json({success:true,mode:"live",checked_at:new Date().toISOString(),routers:results,targets:results.flatMap(r=>r.targets)},{headers:{"Cache-Control":"no-store"}});
+    const measuredTargets=results.flatMap(r=>r.targets);
+    const mode=measuredTargets.some(p=>typeof p.online==="boolean")?"live":"unavailable";
+    return Response.json({success:true,mode,checked_at:new Date().toISOString(),routers:results,targets:measuredTargets},{headers:{"Cache-Control":"no-store"}});
   }catch(error){return Response.json({success:false,error:"Router-originated monitoring failed. Verify router API-SSL reachability and credentials."},{status:503,headers:{"Cache-Control":"no-store"}});}
 }
 
@@ -411,7 +414,7 @@ const allRouterPingConfigAcked = `
   )`;
 async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSession):Promise<Response>{
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"Network view permission required"},{status:403});
- if(request.method==="GET"){
+ if(request.method==="GET"||request.method==="HEAD"){
   const rows=await env.DB.prepare(`SELECT t.id,t.name,t.address,t.target_key,t.is_enabled,
    CASE WHEN t.is_enabled=1 AND ${allRouterPingConfigAcked} THEN 'synced'
      WHEN t.sync_status='failed' THEN 'failed' ELSE 'pending' END AS sync_status,
@@ -420,7 +423,9 @@ async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSes
   return Response.json({success:true,targets:rows.results||[]},{headers:{"Cache-Control":"no-store"}});
  }
  if(request.method!=="POST"&&request.method!=="PATCH")return Response.json({success:false,error:"Method not allowed"},{status:405});
- if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"Network management permission required"},{status:403});
+ // These targets are pulled by every active router. A Branch/POP-scoped
+ // manager must not alter monitoring configuration outside their scope.
+ if(!networkIsAdmin(session))return Response.json({success:false,error:"Administrator permission required to change global ping targets"},{status:403});
  if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked"},{status:403});
  if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))return Response.json({success:false,error:"JSON required"},{status:415});
  let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON"},{status:400});}
@@ -1181,6 +1186,9 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/finance-ledger") return "payments.ledger.view";
   if (path === "/api/record-deletion-requests") return "records.delete.request";
   if (path === "/api/record-deletion-approvals") return "records.delete.approve";
+  // Ticket reads enforce customer Branch/POP scope in the route. Other ticket
+  // methods retain the default administrator-only Worker boundary.
+  if (path === "/api/tickets" && (method === "GET" || method === "HEAD")) return "customers.view";
   if (path.startsWith("/api/customer-documents/")) return "customers.view";
   if (path.startsWith("/customers") || path === "/api/customers") {
     if (method === "DELETE") return "customers.delete";
@@ -1427,4 +1435,5 @@ export default {
     }
   },
 } satisfies ExportedHandler<Env>;
+
 

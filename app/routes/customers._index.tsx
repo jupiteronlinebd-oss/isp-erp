@@ -21,6 +21,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import { getCustomersPaginated } from "../lib/db";
 import { getCustomerPresenceCounts } from "../lib/customer-presence-summary";
 import { getStaffSession, hasPermission } from "../lib/auth.server";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { getSmsConfig } from "../lib/sms";
 
 const filterLabel = {display:"grid",gap:5,fontSize:11,fontWeight:700,color:"#526777"} as const;
@@ -29,6 +30,12 @@ const filterControl = {width:"100%",minWidth:0,boxSizing:"border-box" as const,p
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const db = env.DB;
+  const session = await getStaffSession(env, request);
+  if (!session) throw new Response("Authentication required", { status: 401 });
+  if (!hasPermission(session, "customers.view")) throw new Response("Customer view permission required", { status: 403 });
+  const adminScope = session.role === "admin" || session.role === "super_admin";
+  const scopeSql = adminScope ? "" : " AND " + STAFF_CUSTOMER_SCOPE_SQL;
+  const scopeArgs = adminScope ? [] : [session.staffId];
   const url = new URL(request.url);
 
   const search = url.searchParams.get("q") || "";
@@ -52,7 +59,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     Number(url.searchParams.get("page")) || 1
   );
 
-  const result = await getCustomersPaginated(db, search, requestedPage, pageSize, status, filters, sort, direction);
+  const result = await getCustomersPaginated(db, search, requestedPage, pageSize, status, filters, sort, direction, session);
   const { data: customerRows, pagination } = result;
   // Derive live rates from the two newest cumulative samples belonging to each
   // customer's current PPPoE session. A missing telemetry table/sample must not
@@ -104,7 +111,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   }
   const data = customerRows.map((row: any) => ({ ...row, live_traffic: liveTrafficByCustomer.get(Number(row.id)) || null }));
   const [activeCount, dueCount, newCount, presence] = await Promise.all([
-    db.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND status = 'active'").first<any>(),
+    db.prepare("SELECT COUNT(*) AS n FROM customers c WHERE c.archived_at IS NULL AND c.status = 'active'" + scopeSql).bind(...scopeArgs).first<any>(),
     db.prepare(`SELECT COUNT(DISTINCT c.id) AS n
       FROM customers c
       JOIN invoices i ON i.customer_id = c.id
@@ -116,26 +123,41 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           FROM payments py
           WHERE py.invoice_id = i.id
             AND lower(py.payment_status) = 'completed'
-        ), 0), 0) > 0`).first<any>(),
-    db.prepare("SELECT COUNT(*) AS n FROM customers WHERE archived_at IS NULL AND date(created_at) >= date('now', 'start of month')").first<any>(),
-    getCustomerPresenceCounts(db)
+        ), 0), 0) > 0 ${scopeSql}`).bind(...scopeArgs).first<any>(),
+    db.prepare("SELECT COUNT(*) AS n FROM customers c WHERE c.archived_at IS NULL AND date(c.created_at) >= date('now', 'start of month')" + scopeSql).bind(...scopeArgs).first<any>(),
+    getCustomerPresenceCounts(db, session)
   ]);
-  const session = await getStaffSession(env, request);
   const canNotify = Boolean(session && hasPermission(session,"billing.create_invoice"));
   const canPay = Boolean(session && hasPermission(session,"payments.create"));
   const smsConfig = canNotify ? await getSmsConfig(db) : null;
   const integrationEnv = env as Env & { RESEND_API_KEY?: string; INVOICE_FROM_EMAIL?: string };
+  // Geography options have no independent Branch/POP owner. For scoped staff,
+  // expose only options actually referenced by a visible customer. Never let a
+  // filter menu disclose the company-wide customer/router/assignment inventory.
+  const boxScope = adminScope ? "" : ` AND EXISTS(SELECT 1 FROM customers c WHERE c.box_id=b.id AND ${STAFF_CUSTOMER_SCOPE_SQL})`;
+  const zoneScope = adminScope ? "" : ` AND EXISTS(SELECT 1 FROM customers c
+    JOIN config_options b ON b.id=c.box_id AND b.category='box'
+    JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone'
+    WHERE sz.parent_id=z.id AND ${STAFF_CUSTOMER_SCOPE_SQL})`;
+  const subZoneScope = adminScope ? "" : ` AND EXISTS(SELECT 1 FROM customers c
+    JOIN config_options b ON b.id=c.box_id AND b.category='box'
+    WHERE b.parent_id=sz.id AND ${STAFF_CUSTOMER_SCOPE_SQL})`;
+  const packageScope = adminScope ? "" : ` AND EXISTS(SELECT 1 FROM customers c WHERE c.package_id=p.id AND ${STAFF_CUSTOMER_SCOPE_SQL})`;
   const [staffRows, boxRows, zoneRows, subZoneRows, packageRows, serverRows, protocolRows, profileRows, clientTypeRows, connectionRows, billingRows] = await Promise.all([
-    db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name").all<any>(),
-    db.prepare("SELECT b.id,b.name,sz.name sub_zone_name,z.name zone_name,sz.id sub_zone_id,z.id zone_id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY z.name,sz.name,b.name").all<any>(),
-    db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all<any>(),
-    db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all<any>(),
-    db.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY name").all<any>(),
-    db.prepare("SELECT DISTINCT server_name AS value FROM customers WHERE archived_at IS NULL AND trim(COALESCE(server_name,''))<>'' ORDER BY value").all<any>(),
-    db.prepare("SELECT DISTINCT protocol_type AS value FROM customers WHERE archived_at IS NULL AND trim(COALESCE(protocol_type,''))<>'' ORDER BY value").all<any>(),
-    db.prepare("SELECT DISTINCT mikrotik_profile AS value FROM customers WHERE archived_at IS NULL AND trim(COALESCE(mikrotik_profile,''))<>'' ORDER BY value").all<any>(),
-    db.prepare("SELECT DISTINCT client_type AS value FROM customers WHERE archived_at IS NULL AND trim(COALESCE(client_type,''))<>'' ORDER BY value").all<any>(),
-    db.prepare("SELECT DISTINCT connection_type AS value FROM customers WHERE archived_at IS NULL AND trim(COALESCE(connection_type,''))<>'' ORDER BY value").all<any>(),
+    db.prepare(adminScope ? "SELECT id,name FROM staff WHERE is_active=1 ORDER BY name" : `SELECT s.id,s.name FROM staff s WHERE s.is_active=1 AND EXISTS(
+      SELECT 1 FROM staff_branch_scopes viewer JOIN staff_branch_scopes member
+        ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
+      WHERE viewer.staff_id=? AND member.staff_id=s.id
+    ) ORDER BY s.name`).bind(...scopeArgs).all<any>(),
+    db.prepare("SELECT b.id,b.name,sz.name sub_zone_name,z.name zone_name,sz.id sub_zone_id,z.id zone_id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active'" + boxScope + " ORDER BY z.name,sz.name,b.name").bind(...scopeArgs).all<any>(),
+    db.prepare("SELECT z.id,z.name FROM config_options z WHERE z.category='zone' AND z.status='active'" + zoneScope + " ORDER BY z.name").bind(...scopeArgs).all<any>(),
+    db.prepare("SELECT sz.id,sz.name,sz.parent_id FROM config_options sz WHERE sz.category='sub-zone' AND sz.status='active'" + subZoneScope + " ORDER BY sz.name").bind(...scopeArgs).all<any>(),
+    db.prepare("SELECT p.id,p.name,p.speed_mbps,p.price FROM packages p WHERE p.is_active=1" + packageScope + " ORDER BY p.name").bind(...scopeArgs).all<any>(),
+    db.prepare("SELECT DISTINCT c.server_name AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.server_name,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>(),
+    db.prepare("SELECT DISTINCT c.protocol_type AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.protocol_type,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>(),
+    db.prepare("SELECT DISTINCT c.mikrotik_profile AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.mikrotik_profile,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>(),
+    db.prepare("SELECT DISTINCT c.client_type AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.client_type,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>(),
+    db.prepare("SELECT DISTINCT c.connection_type AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.connection_type,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>(),
     db.prepare("SELECT v.value, COALESCE(c.name,upper(substr(v.value,1,1))||substr(v.value,2)) AS label FROM (SELECT 'left' AS value UNION ALL SELECT 'free' UNION ALL SELECT 'personal' UNION ALL SELECT 'inactive' UNION ALL SELECT 'active') v LEFT JOIN config_options c ON c.id=(SELECT id FROM config_options WHERE category='billing-status' AND lower(coalesce(code,name))=v.value ORDER BY id LIMIT 1)").all<any>(),
   ]);
 
@@ -597,13 +619,13 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
         </div>
       </div>
 
-      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,155px),1fr))",gap:8,marginBottom:8}}>
-        <div style={{background:"#e8f8fc",color:"#075b78",padding:12,borderRadius:10,border:"1px solid #ccecf5"}}><small>{t("Running Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.active.toLocaleString("en-BD")}</div></div>
-        <Link to="/customers?connection_status=online" style={{textDecoration:"none",background:"#e7f9ef",color:"#166534",padding:12,borderRadius:10,border:"1px solid #bcebd0"}}><small>{t("Online Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.online.toLocaleString("en-BD"):"—"}</div><small>● {t("Verified within 5 min")}</small></Link>
-        <Link to="/customers?connection_status=offline" style={{textDecoration:"none",background:"#fff0f0",color:"#b4232c",padding:12,borderRadius:10,border:"1px solid #f4d1d5"}}><small>{t("Offline Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.offline.toLocaleString("en-BD"):"—"}</div><small>● {t("Verified within 5 min")}</small></Link>
-        <Link to="/customers?connection_status=unknown" style={{textDecoration:"none",background:"#f3f4f8",color:"#555f75",padding:12,borderRadius:10,border:"1px solid #d9deeb"}}><small>{t("Unknown / Stale Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.unknown.toLocaleString("en-BD"):"—"}</div><small>{t("Unverified or stale")}</small></Link>
-        <div style={{background:"#f5edf5",color:"#74156d",padding:12,borderRadius:10,border:"1px solid #ead8e8"}}><small>{t("Clients With Due")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.due.toLocaleString("en-BD")}</div></div>
-        <div style={{background:"#f0f8fb",color:"#087eae",padding:12,borderRadius:10,border:"1px solid #d7edf5"}}><small>{t("New This Month")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.newThisMonth.toLocaleString("en-BD")}</div></div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,185px),1fr))",gap:12,marginBottom:16}}>
+        <div style={{background:"linear-gradient(135deg,#eff6ff,#ffffff)",color:"#1d4ed8",padding:15,borderRadius:14,border:"1px solid #bfdbfe",borderLeft:"4px solid #3b82f6",boxShadow:"0 4px 14px rgba(30,64,175,.07)"}}><small>{t("Running Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.active.toLocaleString("en-BD")}</div></div>
+        <Link to="/customers?connection_status=online" style={{textDecoration:"none",background:"linear-gradient(135deg,#ecfdf5,#ffffff)",color:"#166534",padding:15,borderRadius:14,border:"1px solid #a7f3d0",borderLeft:"4px solid #10b981",boxShadow:"0 4px 14px rgba(16,185,129,.07)"}}><small>{t("Online Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.online.toLocaleString("en-BD"):"—"}</div><small>● {t("Verified within 5 min")}</small></Link>
+        <Link to="/customers?connection_status=offline" style={{textDecoration:"none",background:"linear-gradient(135deg,#fff1f2,#ffffff)",color:"#be123c",padding:15,borderRadius:14,border:"1px solid #fecdd3",borderLeft:"4px solid #f43f5e",boxShadow:"0 4px 14px rgba(244,63,94,.07)"}}><small>{t("Offline Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.offline.toLocaleString("en-BD"):"—"}</div><small>● {t("Verified within 5 min")}</small></Link>
+        <Link to="/customers?connection_status=unknown" style={{textDecoration:"none",background:"linear-gradient(135deg,#f8fafc,#ffffff)",color:"#475569",padding:15,borderRadius:14,border:"1px solid #cbd5e1",borderLeft:"4px solid #94a3b8"}}><small>{t("Unknown / Stale Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.unknown.toLocaleString("en-BD"):"—"}</div><small>{t("Unverified or stale")}</small></Link>
+        <div style={{background:"linear-gradient(135deg,#faf5ff,#ffffff)",color:"#7e22ce",padding:15,borderRadius:14,border:"1px solid #e9d5ff",borderLeft:"4px solid #a855f7"}}><small>{t("Clients With Due")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.due.toLocaleString("en-BD")}</div></div>
+        <div style={{background:"linear-gradient(135deg,#ecfeff,#ffffff)",color:"#0e7490",padding:15,borderRadius:14,border:"1px solid #a5f3fc",borderLeft:"4px solid #06b6d4"}}><small>{t("New This Month")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.newThisMonth.toLocaleString("en-BD")}</div></div>
       </div>
       <p style={{fontSize:11,color:"#64748b",margin:"0 0 14px"}}>{t("Online / Offline counts use fresh verified PPPoE state from the last 5 minutes. Missing or stale observations are counted separately, never assumed Offline.")}</p>
       <nav aria-label="Quick client filters" style={{display:"flex",flexWrap:"wrap",gap:8,margin:"0 0 14px"}}>
@@ -833,3 +855,4 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
     </div>
   );
 }
+

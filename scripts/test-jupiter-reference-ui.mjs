@@ -7,6 +7,7 @@ const logo = read("public/jupiter-logo.svg");
 const theme = read("app/styles/jupiter-reference-ui.css");
 const add = read("app/routes/customers.new.tsx");
 const edit = read("app/routes/customers.$customerId.edit.tsx");
+const nidFields = read("app/components/CustomerNidDocuments.tsx");
 const dashboard = read("app/routes/_index.tsx");
 
 // The user's existing logo remains the source of truth for brand identity.
@@ -28,9 +29,13 @@ assert.equal(edit.split('<Form className="customer-edit-form" method="post" encT
 for (const section of ["Personal Information", "Contact & Address", "Network & Product", "Service Information"]) {
   assert.ok(add.includes('<Section title="' + section + '"'), "New Customer section missing: " + section);
 }
-for (const name of ["name","phone","username","client_code","package_id","billing_status","pppoe_secret","customer_photo","nid_photo","registration_form_photo"]) {
+for (const name of ["name","phone","username","client_code","package_id","billing_status","pppoe_secret","customer_photo","registration_form_photo"]) {
   assert.ok(add.includes('name="' + name + '"'), "Existing new-client field missing: " + name);
   assert.ok(edit.includes('name="' + name + '"'), "Existing edit-client field missing: " + name);
+}
+assert.ok(add.includes("<CustomerNidDocuments") && edit.includes("<CustomerNidDocuments"), "Both multipart forms must render the shared NID fields");
+for (const name of ["nid_photo", "nid_back_photo"]) {
+  assert.equal(nidFields.split('name="' + name + '"').length - 1, 1, "Each NID side must have exactly one named upload control");
 }
 assert.ok(add.includes("<CustomerKycOcr"), "Existing Smart KYC was removed from New Customer");
 assert.ok(edit.includes("<CustomerKycOcr"), "Existing Smart KYC was removed from Edit Customer");
@@ -47,8 +52,11 @@ assert.ok(edit.includes('noValidate onSubmit={validateBeforeSubmit}'), "Existing
 for (const key of ["jbd-command-bar", "jbd-executive-grid", "jbd-command-mini", "jbd-reference-row", "jbd-operations-panels"]) {
   assert.ok(dashboard.includes(key), "Command Center section not retained: " + key);
 }
-assert.ok(dashboard.includes("getDashboardStats(db)"), "Live dashboard loader was replaced");
+assert.match(dashboard, /getDashboardStats\(db,\s*session\)/, "Live dashboard metrics must retain the authenticated Branch/POP scope");
+assert.match(dashboard, /const session = await getStaffSession\(env as AuthEnv,\s*request\)/, "Live dashboard principal must come from server authentication");
+assert.match(dashboard, /if\s*\(!session\)\s*throw new Response\(/, "Anonymous requests must stop before live dashboard reads");
 assert.ok(theme.includes(".jbd-dashboard:not([data-theme=\"dark\"])"), "Dashboard must preserve dark-mode design");
 assert.ok(theme.includes("@media(max-width:750px)"), "Client forms and dashboard must remain responsive");
 assert.ok(theme.includes(".j-shell:not([data-theme=\"dark\"]) .j-sidebar"), "Branding must preserve dark theme overrides");
 console.log("PASS: reference logo, live V3 dashboard, preserved create/edit forms, KYC, map, tabs and responsive UI");
+

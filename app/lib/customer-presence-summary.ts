@@ -3,6 +3,9 @@
  * Count only independently verified customer_connection_state observations
  * received in the last five minutes. Unobserved/stale clients remain unknown.
  */
+import type { StaffSession } from "./auth.server";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
+
 export type CustomerPresenceCounts = {
   online: number;
   offline: number;
@@ -11,8 +14,10 @@ export type CustomerPresenceCounts = {
   available: boolean;
 };
 
-export async function getCustomerPresenceCounts(db: D1Database): Promise<CustomerPresenceCounts> {
+export async function getCustomerPresenceCounts(db: D1Database, session?: StaffSession | null): Promise<CustomerPresenceCounts> {
   try {
+    const unrestricted = session === undefined || session?.role === "admin" || session?.role === "super_admin";
+    const scope = unrestricted ? "1=1" : STAFF_CUSTOMER_SCOPE_SQL;
     const row = await db.prepare(`
       SELECT COUNT(*) AS total,
         COALESCE(SUM(CASE WHEN cs.connection_status='online'
@@ -28,7 +33,8 @@ export async function getCustomerPresenceCounts(db: D1Database): Promise<Custome
       FROM customers c
       LEFT JOIN customer_connection_state cs ON cs.customer_id=c.id
       WHERE c.archived_at IS NULL
-    `).first<{ total: number; online: number; offline: number }>();
+        AND ${scope}
+    `).bind(...(unrestricted ? [] : [session?.staffId ?? 0])).first<{ total: number; online: number; offline: number }>();
     const total = Number(row?.total || 0);
     const online = Number(row?.online || 0);
     const offline = Number(row?.offline || 0);
@@ -41,3 +47,4 @@ export async function getCustomerPresenceCounts(db: D1Database): Promise<Custome
     return { total: 0, online: 0, offline: 0, unknown: 0, available: false };
   }
 }
+
