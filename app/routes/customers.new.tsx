@@ -431,9 +431,11 @@ export default function NewCustomerPage() {
   const [subZoneId,setSubZoneId] = useState("");
   const [sameAddress,setSameAddress] = useState(false);
   const [showPppoeSecret,setShowPppoeSecret] = useState(false);
+   const [selectedPackageId,setSelectedPackageId] = useState("");
   const [kycBusy,setKycBusy] = useState(false);
   const filteredSubZones = subZones.filter((item:any)=>String(item.parent_id)===zoneId);
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
+   const selectedPackage = packages.find((item:any)=>String(item.id)===selectedPackageId);
   return <main className="new-customer-page" style={{maxWidth:1500,margin:"0 auto",padding:"8px 14px 24px",color:"#17233b"}}>
     <style>{`
       .new-customer-page{font-family:inherit}
@@ -506,6 +508,8 @@ export default function NewCustomerPage() {
           <Field label={t("Box")} name="box_id"><select name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
           {canManageLocations && <details><summary style={{fontSize:11,color:subZoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:subZoneId?"pointer":"not-allowed"}}>＋ Add Box</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickBoxName} onChange={e=>setQuickBoxName(e.target.value)} disabled={!subZoneId} maxLength={120} placeholder="New Box name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={!subZoneId||locationFetcher.state!=="idle"} onClick={()=>{if(quickBoxName.trim())locationFetcher.submit({intent:"quick-add-location",category:"box",parent_id:subZoneId,location_name:quickBoxName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:subZoneId?1:.5}}>Add</button></div></details>}
         </div>
+        <Field label={t("Protocol Type")} name="protocol_type"><select name="protocol_type" defaultValue="" style={inputStyle}><option value="">{t("Select Protocol")}</option><option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></select></Field>
+        <Field label="Server Name (optional)" name="server_name" placeholder="Display label only; package mapping selects the router"/>
         <Field label={t("Connection Type")} name="connection_type"><select name="connection_type" style={inputStyle}><option value="">Select</option>{choices("connection-type",["Fiber","Wireless","Ethernet","Other"]).map((name:string)=><option key={name} value={name}>{name}</option>)}</select></Field>
         <Field label="Cable Requirement (Meter)" name="cable_requirement_m" type="number"/>
         <Field label="MikroTik / RADIUS Profile" name="mikrotik_profile" placeholder="Router profile name"/>
@@ -520,7 +524,8 @@ export default function NewCustomerPage() {
       </Section>
       <Section title="Service Information" subtitle="Package, account and billing setup">
         <Field label="Customer Code (leave blank for auto-generate)" name="client_code" placeholder="e.g. JBD-000123"/>
-        <Field label={t("Package")} name="package_id"><select name="package_id" style={inputStyle}><option value="">{t("Select Package")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field>
+        <Field label={t("Package")} name="package_id"><select name="package_id" value={selectedPackageId} onChange={event=>setSelectedPackageId(event.currentTarget.value)} style={inputStyle}><option value="">{t("Select Package")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field>
+        <label style={labelStyle}>Monthly Bill (from selected package)<input aria-label="Monthly Bill from selected package" type="text" value={selectedPackage?Number(selectedPackage.price||0).toFixed(2):"0.00"} readOnly style={{...inputStyle,background:"#f7faff",fontWeight:750}}/><small style={{fontSize:10,color:"#64748b",fontWeight:400}}>Calculated from package price; saved by existing billing logic.</small></label>
         <Field label={t("Client Profile")} name="client_profile"><select name="client_profile" style={inputStyle}><option value="">{t("Select Profile")}</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></select></Field>
         <Field label={t("Client Type")} name="client_type"><select name="client_type" style={inputStyle}><option value="">{t("Select Type")}</option>{choices("client-type",["Regular","Corporate","VIP","Free"]).map((name:string)=><option key={name} value={name}>{name}</option>)}</select></Field>
         <Field label="Billing Status" name="billing_status"><select name="billing_status" defaultValue="active" style={inputStyle}>{["left","free","personal","inactive","active"].map((value:string)=><option key={value} value={value}>{t(String((configOptions||[]).find((o:any)=>o.category==="billing-status" && String(o.code||o.name).toLowerCase()===value)?.name||value.charAt(0).toUpperCase()+value.slice(1)))}</option>)}</select></Field>
