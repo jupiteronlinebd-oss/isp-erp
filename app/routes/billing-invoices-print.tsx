@@ -1,3 +1,4 @@
+import {requirePrint} from "../lib/ui-settings.server";
 import {Link,useLoaderData,type LoaderFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,type AuthEnv} from "../lib/auth.server";
 import {STAFF_CUSTOMER_SCOPE_SQL} from "../lib/customer-branch-scope.server";
@@ -9,6 +10,7 @@ import printStyle from "../styles/invoice-sheet.css?inline";
 export async function loader({request,context}:LoaderFunctionArgs) {
   const env=context.cloudflare.env as AuthEnv, staff=await getStaffSession(env,request);
   if(!staff||!hasPermission(staff,"billing.view")) throw new Response("Billing view permission required",{status:staff?403:401});
+  await requirePrint(env.DB,staff,"invoice");
   const raw=new URL(request.url).searchParams.get("customer_ids")||"";
   const ids=[...new Set(raw.split(",").map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))].slice(0,100);
   if(!ids.length) throw new Response("Select at least one customer.",{status:400});

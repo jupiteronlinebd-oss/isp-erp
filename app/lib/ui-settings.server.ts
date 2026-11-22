@@ -1,5 +1,5 @@
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "./auth.server";
-import {defaultMenu,defaultUi,capability,type StaffUi} from "./ui-catalog";
+import {destinations,defaultMenu,defaultUi,capability,type StaffUi} from "./ui-catalog";
 import {validateUi} from "./ui-contract";
 import type {UiConfig,UiNavItem} from "./ui-types";
 
@@ -29,15 +29,21 @@ export async function requireUi(env:UiEnv,request:Request,permission:string){
  if(request.method!=="GET"&&(!isSameOrigin(request)||request.method!=="POST"))throw new Response("Invalid request",{status:403});
  return staff;
 }
-export async function staffProjection(db:D1Database,staff:StaffSession,{revision,config}:Snapshot):Promise<StaffUi>{
+export async function staffProjection(db:D1Database,staff:StaffSession,{revision,config}:Snapshot,permissionFor?:(path:string,method:string)=>string|null):Promise<StaffUi>{
  const entries=revision?(await db.prepare("SELECT p.permission_key FROM erp_ui_capabilities c JOIN permissions p ON p.id=c.permission_id").all<{permission_key:string}>()).results:[];
  const managed=new Set(entries.map(r=>r.permission_key));
  const allowed=(kind:string,key:string)=>!managed.has(capability(kind,key))||hasPermission(staff,capability(kind,key));
- const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>n.visible&&allowed("menu",n.key)).map(n=>({...n,children:menu(n.children)}));
+ const mayVisit=(key:string|null)=>{if(!key)return false;const path=destinations[key]?.path;if(!path)return false;if(staff.role==="admin"||staff.role==="super_admin")return true;const p=permissionFor?.(path,"GET");return p?hasPermission(staff,p):path==="/my-profile"||path==="/customers/requests"&&hasPermission(staff,"customers.view");};
+ const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>n.visible&&allowed("menu",n.key)).flatMap(n=>{const children=menu(n.children),routeKey=mayVisit(n.routeKey)?n.routeKey:null;return routeKey||children.length?[{...n,routeKey,children}]:[];});
  const navigation={...config.navigation,items:menu(config.navigation.items)};
- return {revision,customNav:config.navigation.items.length>0,branding:config.branding,theme:config.theme,navigation,actions:config.actions.filter(a=>a.visible&&allowed("action",a.key)),
- widgets:config.widgets.map(w=>({...w,visible:w.visible&&allowed("widget",w.key)})),tables:config.tables.map(t=>({...t,columns:t.columns.filter(c=>allowed("column",t.key+"."+c.key))})),
+ return {revision,customNav:config.navigation.items.length>0,branding:config.branding,theme:config.theme,navigation,actions:config.actions.filter(a=>a.visible&&allowed("action",a.key)&&mayVisit(a.commandKey)),
+ widgets:config.widgets.map(w=>({...w,visible:w.visible&&allowed("widget",w.key)&&(w.renderer!=="shortcut"||mayVisit(w.sourceKey))})),tables:config.tables.map(t=>({...t,columns:t.columns.filter(c=>allowed("column",t.key+"."+c.key))})),
  helpLocations:config.helpLocations,appearanceOverrides:config.appearanceOverrides};
+}
+export async function requirePrint(db:D1Database,actor:StaffSession,kind:"receipt"|"invoice"){
+ if(actor.role==="admin"||actor.role==="super_admin")return;
+ let rule;try{rule=await db.prepare("SELECT 1 FROM erp_ui_capabilities WHERE resource_kind='document' AND resource_key=? AND verb='print'").bind(kind).first();}catch(e){if(!String(e).includes("no such table: erp_ui_capabilities"))throw e;}
+ if(rule&&!hasPermission(actor,capability("document",kind,"print")))throw new Response("Print permission required",{status:403});
 }
 export async function configuration(db:D1Database){
  const snapshot=await published(db);

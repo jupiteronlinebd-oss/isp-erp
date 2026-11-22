@@ -1,3 +1,4 @@
+import {attachEntryValues,entryValueTable} from "../lib/customer-entry-storage";
 import {readEntryLayout} from "../lib/customer-entry.server";
 import {customValueError} from "../lib/customer-entry";
 import CustomerKycOcr from "../components/CustomerKycOcr";
@@ -40,6 +41,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
     db.prepare("SELECT category,name,code FROM config_options WHERE category IN ('billing-status','client-type','connection-type','protocol-type') AND status='active' ORDER BY name").all()
   ]);
   if (!customer) throw new Response("Customer not found", { status: 404 });
+  await attachEntryValues(db,customer);
   const hasPppoeSecret = Boolean(customer.pppoe_secret_ciphertext);
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
   const canViewKyc = Boolean(session && hasPermission(session,"customers.nid.view"));
@@ -113,6 +115,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (!current) throw new Response("Customer not found", { status: 404 });
   if(form.get("intent")==="extra-values") {
     const config=await readEntryLayout(db);
+    await attachEntryValues(db,current);
     const previous=String(current.custom_form_data??"{}");
     if(form.get("previous")!==previous) return {error:"Another user edited these fields. Reload before saving."};
     const next:Record<string,string>=JSON.parse(previous);
@@ -124,7 +127,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
       if(error) return {error:f.label+" · "+error};
       if(text) next[key]=text; else delete next[key];
     }
-    const result=await db.prepare("UPDATE customers SET custom_form_data=?,updated_at=datetime('now') WHERE id=? AND custom_form_data=? AND (SELECT revision FROM customer_entry_layout WHERE id=1)=?").bind(JSON.stringify(next),id,previous,config.revision).run();
+    const result=await entryValueTable(db)==="customer_entry_values"?await db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) SELECT ?,? WHERE COALESCE((SELECT custom_form_data FROM customer_entry_values WHERE id=?),? )=? AND (SELECT revision FROM customer_entry_layout WHERE id=1)=? ON CONFLICT(id) DO UPDATE SET custom_form_data=excluded.custom_form_data").bind(id,JSON.stringify(next),id,"{}",previous,config.revision).run():await db.prepare("UPDATE customers SET custom_form_data=?,updated_at=datetime('now') WHERE id=? AND custom_form_data=? AND (SELECT revision FROM customer_entry_layout WHERE id=1)=?").bind(JSON.stringify(next),id,previous,config.revision).run();
     return result.meta.changes?{extraSaved:true}:{error:"The customer or form settings changed. Reload before saving."};
   }
   const routerField = form.get("mikrotik_router_id");

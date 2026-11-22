@@ -1,3 +1,4 @@
+import {requirePrint} from "../lib/ui-settings.server";
 import {DocumentNotes} from "../components/DocumentNotes";
 import {printedBrand} from "../lib/invoice-presentation";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -12,6 +13,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if (!session) throw new Response("Unauthorized", { status: 401 });
   if (!hasPermission(session, "payments.view")) throw new Response("Payment view permission required", { status: 403 });
 
+  await requirePrint(env.DB,session,"receipt");
   const rawId = new URL(request.url).searchParams.get("payment_id");
   const paymentId = Number(rawId);
   if (!rawId || !/^\d+$/.test(rawId) || !Number.isSafeInteger(paymentId) || paymentId < 1)

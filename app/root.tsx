@@ -63,7 +63,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   ]);
   // The shared layout renders two badges, not a complete business dashboard.
   // Serialize only their authorized scoped values, including on public routes.
-  return { ui:snapshot.revision?await staffProjection(env.DB,session,snapshot):null,brand,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
+  return { ui:snapshot.revision?await staffProjection(env.DB,session,snapshot,(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission):null,brand,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
 }

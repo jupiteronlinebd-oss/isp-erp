@@ -1,3 +1,4 @@
+import {entryValueTable} from "../lib/customer-entry-storage";
 import {CustomerEntrySettings} from "../components/CustomerEntrySettings";
 import {entryRequired,customValueError,conditionSources,displayOnly,type EntryField,type EntrySection} from "../lib/customer-entry";
 import {readEntryLayout,saveEntryLayout} from "../lib/customer-entry.server";
@@ -35,7 +36,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const billingMonth=new Date(Date.now()+6*60*60*1000).toISOString().slice(0,7);
   const canManageFields=canManageLocations || hasPermission(session,"customers.form.manage");
   const layout=await readEntryLayout(env.DB);
-  const used=canManageFields ? (await env.DB.prepare("SELECT DISTINCT v.key FROM customers c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key) : [];
+  const used=canManageFields ? (await env.DB.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(env.DB)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key) : [];
   return { publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
 }
 

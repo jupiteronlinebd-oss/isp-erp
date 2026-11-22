@@ -55,7 +55,10 @@ def plan():
         raise RuntimeError("ERP prerequisite tables missing: "+str(sorted(required-set(metadata))))
     commands, creates, cols = [], {}, {}
     for file in files:
-        for sql in statements(file):
+        source=file
+        if file.name.startswith("0145_") and "custom_form_data" in {r["name"] for r in query("PRAGMA table_info(customers)")}:
+            source=root / "docs/white-label/legacy-entry-fields.sql"
+        for sql in statements(source):
             obj = re.match(r"CREATE (TABLE|INDEX|TRIGGER|UNIQUE INDEX) (?:IF NOT EXISTS )?(\w+)", sql, re.I)
             alter = re.match(r"ALTER TABLE (\w+) ADD COLUMN (\w+) (.+)", sql, re.I|re.S)
             if obj:

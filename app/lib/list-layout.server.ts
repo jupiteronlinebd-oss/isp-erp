@@ -1,3 +1,4 @@
+import {entryValueTable} from "./customer-entry-storage";
 import { hasPermission, type StaffSession } from "./auth.server";
 import { readEntryLayout } from "./customer-entry.server";
 import { columnNames, initialItems, validListItems, type ListLayout, type ListName } from "./list-layout";
@@ -61,7 +62,7 @@ export async function listForStaff(db:D1Database, actor:StaffSession, list:ListN
     const allowed = requested.filter(id=>valid.has(id));
     for(let start=0;allowed.length && start<rows.length;start+=75){
       const batch=rows.slice(start,start+75);
-      const fields=await db.prepare("SELECT id,custom_form_data FROM customers WHERE id IN ("+batch.map(()=>"?").join(",")+")")
+      const fields=await db.prepare("SELECT id,custom_form_data FROM "+await entryValueTable(db)+" WHERE id IN ("+batch.map(()=>"?").join(",")+")")
         .bind(...batch.map(r=>r.id)).all<{id:number;custom_form_data:string}>();
       const values=new Map<number,Record<string,unknown>>(fields.results.map((r:{id:number;custom_form_data:string})=>[r.id,JSON.parse(r.custom_form_data||"{}")]));
       for(const r of batch)r.listFields=Object.fromEntries(allowed.map(id=>[id,String(values.get(r.id)?.[id]??"")]));

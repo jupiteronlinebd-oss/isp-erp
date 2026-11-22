@@ -1,3 +1,4 @@
+import {entryValueTable} from "./customer-entry-storage";
 import { CustomerFieldError } from "./customer-field-error";
 import { encryptPppoeSecret } from "./pppoe-secret.server";
 import { encryptNid } from "./nid-encryption.server";
@@ -269,7 +270,10 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     if (pppoeUsername && existingUsername === pppoeUsername.trim().toLowerCase()) throw new CustomerFieldError("username","PPPoE Username already exists.");
     throw new CustomerFieldError(existingUsername===clientCode.trim().toLowerCase()?"client_code":"username","Customer Code and PPPoE Username must not match another customer's identifier.");
   }
-  if(customValues && Object.keys(customValues).length) {columns.push("custom_form_data");values.push(JSON.stringify(customValues));}
+  if(customValues && Object.keys(customValues).length) {
+    if(await entryValueTable(db)==="customers"){columns.push("custom_form_data");values.push(JSON.stringify(customValues));}
+    else extensions=[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) SELECT last_insert_rowid(),? WHERE changes()=1").bind(JSON.stringify(customValues)),...extensions];
+  }
   const placeholders = columns.map(() => "?").join(", ");
   const fromValues = layoutRevision === undefined
     ? `VALUES (${placeholders})`

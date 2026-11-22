@@ -6,7 +6,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 type Notice = { text: string; error: boolean } | null;
 export default function LoginPage() {
  const brand=useRouteLoaderData<{brand:UiBrand|null}>("root")?.brand;
- const brandLogo=brand?imageUrl(brand.logoMode,brand.logoAsset,"/jupiter-logo.svg"):"/jupiter-logo.svg";
+ const brandLogo=brand?imageUrl(brand.logoMode,brand.logoAsset,"/jupiter-logo.svg?v=20261122-ref"):"/jupiter-logo.svg?v=20261122-ref";
 
   const {language,t,toggle}=useUiLanguage();
  const [notice,setNotice]=useState<Notice>(null);const [busy,setBusy]=useState(false);

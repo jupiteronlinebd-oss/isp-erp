@@ -13,7 +13,7 @@ function statement(sql,args=[]){return {
   run:async()=>({meta:{changes:db.prepare(sql).run(...args).changes}}),
 };}
 const ctx=vm.createContext({URL,hasPermission:(s,k)=>s.permissions.includes('*')||s.permissions.includes(k),readEntryLayout:async()=>({fields:[{id:customId,kind:'text',label:'Floor',hidden:false}]})});
-for(const file of ['list-layout.ts','list-layout.server.ts']){
+for(const file of ['customer-entry-storage.ts','list-layout.ts','list-layout.server.ts']){
   const source=fs.readFileSync('app/lib/'+file,'utf8').replace(/^import [^\n]+;\r?\n/gm,'');
   vm.runInContext(stripTypeScriptTypes(source,{mode:'strip'}).replace(/\bexport /g,''),ctx);
 }

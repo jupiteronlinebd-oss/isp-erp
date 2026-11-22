@@ -1,3 +1,4 @@
+import {STAFF_CUSTOMER_SCOPE_SQL} from "../lib/customer-branch-scope.server";
 import {PublishedFields} from "../components/PublishedFields";
 import {formSections} from "../lib/ui-fields.server";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -23,7 +24,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const q = (url.searchParams.get("q") || "").trim().slice(0,100);
   const customerId = Number(url.searchParams.get("customer") || url.searchParams.get("customer_id") || 0);
   const clauses: string[] = ["i.archived_at IS NULL"];
-  const args: (string|number)[] = [];
+  const admin=session.role==="admin"||session.role==="super_admin";
+  const scope=admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL,scopeArgs=admin?[]:[session.staffId];
+  const args:(string|number)[]=[...scopeArgs];if(!admin)clauses.push(STAFF_CUSTOMER_SCOPE_SQL);
   if (status) { clauses.push("i.status = ?"); args.push(status); }
   if (Number.isSafeInteger(customerId) && customerId > 0) { clauses.push("i.customer_id = ?"); args.push(customerId); }
   if (q) {
@@ -58,12 +61,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ${where}
     ORDER BY i.created_at DESC,i.id DESC LIMIT ? OFFSET ?
   `).bind(...args,limit,(current-1)*limit).all();
-  const {results: customers} = await db.prepare("SELECT id,name,phone,client_code,username,monthly_bill,package_id FROM customers WHERE lower(trim(status)) = 'active' AND archived_at IS NULL ORDER BY name,id LIMIT 500").all();
+  const {results: customers} = await db.prepare("SELECT id,name,phone,client_code,username,monthly_bill,package_id FROM customers c WHERE lower(trim(c.status)) = 'active' AND c.archived_at IS NULL"+scope+" ORDER BY name,id LIMIT 500").bind(...scopeArgs).all();
   const summary = await db.prepare(`SELECT
     COUNT(*) AS total,
     COALESCE(SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(i.amount-COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status)='completed'),0),0) ELSE 0 END),0) AS due,
-    COALESCE((SELECT SUM(p.amount) FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE lower(p.payment_status)='completed' AND i.archived_at IS NULL),0) AS collected
-    FROM invoices i WHERE i.archived_at IS NULL`).first();
+    COALESCE((SELECT SUM(p.amount) FROM payments p JOIN invoices i ON i.id=p.invoice_id JOIN customers c ON c.id=i.customer_id WHERE lower(p.payment_status)='completed' AND i.archived_at IS NULL ${scope}),0) AS collected
+    FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.archived_at IS NULL ${scope}`).bind(...scopeArgs,...scopeArgs).first();
   return {publishedSections:await formSections(db,"billing"),invoices,customers,summary,total,page:current,pages,limit,showAll,status,q,customerId:Number.isSafeInteger(customerId)&&customerId>0?customerId:null,canCreate:hasPermission(session,"billing.create_invoice")};
 }
 

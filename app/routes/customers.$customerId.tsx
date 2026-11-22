@@ -1,3 +1,4 @@
+import {attachEntryValues,entryValueTable} from "../lib/customer-entry-storage";
 import {readEntryLayout} from "../lib/customer-entry.server";
 import { ConnectionDuration } from "../components/connection-duration";
 import { CustomerConnectionControl } from "../components/customer-connection-control";
@@ -55,6 +56,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   customer=await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
  }
  if(!customer) throw new Response("Customer not found",{status:404});
+ await attachEntryValues(db,customer);
  customer.connection_status="unknown";
  customer.connection_checked_at=null;
  try {
