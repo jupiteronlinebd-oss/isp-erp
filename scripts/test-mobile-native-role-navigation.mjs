@@ -14,4 +14,6 @@ assert.match(source, /<Text style=\{styles\.moduleTitle\}>\{t\(item\.label\)\}<\
 assert.match(source, /<Text style=\{styles\.sectionTitle\}>\{t\('Quick actions'\)\}<\/Text>/, "Staff dashboard heading must be translated");
 assert.match(source, /'BTRC Reports':'বিটিআরসি রিপোর্ট'/, "Bangla BTRC module translation must remain available");
 assert.match(source, /accessibilityRole="button" accessibilityLabel=\{t\(item\.label\)\} accessibilityHint=\{t\(item\.key===\x27hrm\x27/, "Staff module cards must have localized accessible labels and hints");
+assert.match(source, /<Text style=\{styles\.featureLabel\}>\{t\(label\)\}<\/Text>/, "Login feature bar labels must follow selected language");
+assert.match(source, /'Network':'নেটওয়ার্ক'/, "Bangla network feature label must remain available");
 console.log("Mobile native role/navigation guards passed");
