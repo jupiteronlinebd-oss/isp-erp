@@ -19,6 +19,7 @@ function fixture({ os = 'android', saved = null, respond }) {
   const hooks = [];
   const effects = [];
   const timers = new Map();
+  const appStateListeners = new Set();
   let cursor = 0, timerId = 0, dirty = false, value, clearCalls = 0;
   const changed = (previous, next) => !previous || !next || previous.length !== next.length || next.some((item, i) => !Object.is(item, previous[i]));
   const memo = (factory, deps) => {
@@ -37,6 +38,11 @@ function fixture({ os = 'android', saved = null, respond }) {
       }];
     },
     useMemo: memo,
+    useRef(initial) {
+      const index = cursor++;
+      if (!hooks[index]) hooks[index] = { value: { current: initial } };
+      return hooks[index].value;
+    },
     useCallback: (callback, deps) => memo(() => callback, deps),
     useContext: () => value,
     useEffect(effect, deps) {
@@ -46,7 +52,13 @@ function fixture({ os = 'android', saved = null, respond }) {
       }
     },
   };
-  const native = { Platform: { OS: os }, AppState: { currentState: 'background', addEventListener: () => ({ remove() {} }) } };
+  const native = { Platform: { OS: os }, AppState: {
+    currentState: 'background',
+    addEventListener: (_type, listener) => {
+      appStateListeners.add(listener);
+      return { remove: () => appStateListeners.delete(listener) };
+    },
+  } };
   const timeout = (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id; };
   const globals = {
     Response, Request, Headers, FormData, URL, console, process: { env: {} },
@@ -109,6 +121,12 @@ function fixture({ os = 'android', saved = null, respond }) {
     get saved() { const raw = secure.get(sessionKey); return raw ? JSON.parse(raw) : null; },
     get clearCalls() { return clearCalls; },
     async login(input) { try { await value.login(input); } finally { await flush(); } },
+    async foreground() {
+      native.AppState.currentState = 'active';
+      for (const listener of [...appStateListeners]) listener('active');
+      await flush();
+      native.AppState.currentState = 'background';
+    },
   };
 }
 
@@ -154,6 +172,41 @@ for (const kind of ['staff', 'client']) {
   assert.equal(app.value.loading, false);
   assert.deepEqual(app.requests.map(request => request.path), [kind === 'staff' ? '/api/mobile/session' : '/api/client/me']);
 }
+// A retained encrypted session must recover on foreground after a transient
+// server failure, without using the login endpoint or granting offline access.
+let restoreAttempts = 0;
+const recovered = fixture({ saved: { kind: 'staff', token: TOKEN_A }, respond: () => {
+  restoreAttempts++;
+  return restoreAttempts === 1
+    ? json({ success: false, error: 'Temporary service interruption' }, 503)
+    : json(staffBody);
+} });
+await recovered.flush();
+assert.equal(recovered.value.identity, null, 'Transient restore failure must remain signed out');
+assert.deepEqual(recovered.saved, { kind: 'staff', token: TOKEN_A });
+await recovered.foreground();
+assert.equal(recovered.value.identity.kind, 'staff', 'Foreground should reverify a retained native session');
+assert.equal(recovered.value.identity.staffId, 11);
+assert.equal(recovered.value.error, '', 'Successful foreground recovery clears the outage warning');
+assert.deepEqual(recovered.requests.map(request => request.path), ['/api/mobile/session', '/api/mobile/session']);
+assert.deepEqual(recovered.saved, { kind: 'staff', token: TOKEN_A });
+assert.equal(recovered.clearCalls, 0);
+
+let revokedAttempts = 0;
+const revokedOnRetry = fixture({ saved: { kind: 'staff', token: TOKEN_A }, respond: () => {
+  revokedAttempts++;
+  return revokedAttempts === 1
+    ? json({ success: false, error: 'Temporary outage' }, 503)
+    : json({ error: 'Session revoked', should_logout: true }, 403);
+} });
+await revokedOnRetry.flush();
+await revokedOnRetry.foreground();
+assert.equal(revokedOnRetry.value.identity, null);
+assert.equal(revokedOnRetry.saved, null, 'Server-confirmed revocation on retry still removes the token');
+assert.match(revokedOnRetry.value.error, /Session revoked/);
+await revokedOnRetry.foreground();
+assert.equal(revokedAttempts, 2, 'Revoked tokens must never be retried after foreground');
+
 for (const [status, body] of [[401, null], [403, { error: 'Session revoked', should_logout: true }]]) {
   const app = fixture({ saved: { kind: 'staff', token: TOKEN_A }, respond: () => json(body, status) });
   await app.flush();
@@ -202,4 +255,4 @@ await verifiedStaff.flush();
 await verifiedStaff.login({ identifier: 'staff-fixture', password: 'fixture' });
 assert.equal(verifiedStaff.value.identity.kind, 'staff');
 assert.equal(verifiedStaff.value.identity.staffId, 11);
-console.log('Mobile auth runtime: anonymous web login, restore actor isolation, transient verification, strict revocation, new-login token isolation and verified identities passed');
+console.log('Mobile auth runtime: web discovery, transient restore, foreground revalidation, confirmed revocation, new-login isolation and verified identities passed');
