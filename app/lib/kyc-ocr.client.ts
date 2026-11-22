@@ -1,24 +1,42 @@
 export type KycDocType="nid_smart"|"nid_old"|"birth_certificate"|"passport"|"driving_license"|"student_id"|"trade_license"|"tin_certificate";
-export type KycFields={name?:string;nid_number?:string;kyc_document_number?:string;date_of_birth?:string;father_name?:string;mother_name?:string;present_address?:string;permanent_address?:string};
+export type KycFields={name?:string;name_bn?:string;nid_number?:string;kyc_document_number?:string;date_of_birth?:string;father_name?:string;mother_name?:string;present_address?:string;permanent_address?:string};
 const digits:Record<string,string>={"০":"0","১":"1","২":"2","৩":"3","৪":"4","৫":"5","৬":"6","৭":"7","৮":"8","৯":"9"};
 export const latinDigits=(s:string)=>s.replace(/[০-৯]/g,c=>digits[c]||c);
+export function detectKycDocumentType(raw:string):KycDocType|null {
+ const text=latinDigits(raw).toLowerCase();
+ const rules:[KycDocType,RegExp][]=[
+  ["birth_certificate",/birth (?:registration|certificate)|জন্ম\s*নিবন্ধন/],
+  ["passport",/passport|পাসপোর্ট/],
+  ["driving_license",/driving licen[cs]e|ড্রাইভিং লাইসেন্স/],
+  ["trade_license",/trade licen[cs]e|ট্রেড লাইসেন্স/],
+  ["tin_certificate",/taxpayer identification|e-?tin|টিআইএন|টিন সার্টিফিকেট/],
+  ["student_id",/student id|student card|শিক্ষার্থী পরিচয়পত্র|ছাত্র পরিচয়পত্র/],
+  ["nid_smart",/smart national id|smart card|স্মার্ট জাতীয় পরিচয়পত্র/],
+  ["nid_old",/national id|national identity|জাতীয় পরিচয়পত্র|জাতীয় পরিচয়পত্র|nid no/]
+ ];
+ return rules.find(([,pattern])=>pattern.test(text))?.[0]??null;
+}
 export function parseKycText(raw:string,type:KycDocType):KycFields{
  const lines=raw.split(/\r?\n/).map(v=>latinDigits(v).replace(/[|]+/g," ").trim()).filter(Boolean);
- const matchLine=(pats:RegExp[],maxLen=190)=>{
+ const matchLine=(pats:RegExp[],maxLen=190,accept:(value:string)=>boolean=()=>true)=>{
   for(const line of lines){
    for(const p of pats){
     const m=line.match(p);
     if(m?.[1]){
      const v=m[1].replace(/^[\s:：\-–]+/,"").trim();
-     if(v&&v.length<=maxLen&&!/^\d{1,2}[\/\-.]\d{1,2}/.test(v))return v;
+     if(v&&v.length<=maxLen&&accept(v))return v;
     }
    }
   }
   return "";
  };
- const name=matchLine([/^(?:name(?: in english)?|full name|নাম(?: \(ইংরেজি\))?|নাম)\s*[:：-]\s*(.+)$/i,/^given names?\s*[:：-]\s*(.+)$/i]);
- const father=matchLine([/^(?:father'?s? name|father|পিতার নাম|পিতা)\s*[:：-]\s*(.+)$/i]);
- const mother=matchLine([/^(?:mother'?s? name|mother|মাতার নাম|মাতা)\s*[:：-]\s*(.+)$/i]);
+ // Dates are invalid person names, but are valid DOBs, addresses and some IDs.
+ // Select each language independently so a Bangla-first card keeps its English name.
+ const personName=(value:string)=>!/^\d{1,2}[\/\-.]\d{1,2}/.test(value);
+ const name=matchLine([/^(?:name(?: in english)?|full name|নাম\s*\(ইংরেজি\))\s*[:：ঃ-]\s*(.+)$/i,/^given names?\s*[:：-]\s*(.+)$/i],190,value=>personName(value)&&!/[ঀ-৿]/.test(value));
+ const banglaName=matchLine([/^(?:নাম(?:\s*\(বাংলা\))?|বাংলা নাম|name|full name)\s*[:：ঃ-]\s*(.+)$/i],190,value=>personName(value)&&/[ঀ-৿]/.test(value));
+ const father=matchLine([/^(?:father'?s? name|father|পিতার নাম|পিতা)\s*[:：-]\s*(.+)$/i],190,personName);
+ const mother=matchLine([/^(?:mother'?s? name|mother|মাতার নাম|মাতা)\s*[:：-]\s*(.+)$/i],190,personName);
  // Explicit present/current address is distinct. The generic address printed on
  // identity documents (e.g. NID "ঠিকানা") belongs in Permanent Address.
  const presentAddress=matchLine([/^(?:present address|current address|বর্তমান ঠিকানা)\s*[:：ঃ-]\s*(.+)$/i],500);
@@ -43,7 +61,7 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
  const dateRaw=matchLine([/^(?:date of birth|dob|জন্ম তারিখ|জন্মতারিখ|জন্ম তারিখ)\s*[:：-]\s*(.+)$/i],55);
  const numericDate=latinDigits(dateRaw).replace(/[,.]/g,"/").trim();
  let dob="";
- const m=numericDate.match(/^(\d{1,4})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/);
+ const m=numericDate.match(/^(\d{1,4})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/);
  if(m){
    let y:number,mo:number,d:number;
    if(m[1].length===4){y=+m[1];mo=+m[2];d=+m[3];}
@@ -53,6 +71,7 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
  }
  const out:KycFields={};
  if(name)out.name=name;
+ if(banglaName)out.name_bn=banglaName;
  if(father)out.father_name=father;
  if(mother)out.mother_name=mother;
  if(presentAddress)out.present_address=presentAddress;
@@ -64,3 +83,4 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
  }
  return out;
 }
+

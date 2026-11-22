@@ -9,7 +9,10 @@ assert.match(source, /name="protocol_type"><select name="protocol_type" defaultV
 for(const value of ["pppoe","ipoe","static-ip","hotspot","dhcp"]){
   assert.ok(source.includes('<option value="'+value+'">'), "Missing protocol "+value);
 }
-assert.ok(source.includes('name="server_name"'), "Existing server-name field is shown, without writing router assignment");
+assert.ok(!source.includes('<Field label="Server Name (optional)"'), "Server Name is no longer a visible field");
+assert.ok(!source.includes('<Field label={t("Client Profile")}'), "Client Profile is no longer a visible selector");
+assert.ok(source.includes('name="client_profile" value="Home"'), "Legacy client profile remains submitted with a safe default");
+assert.ok(!source.includes('name="server_name"'), "New customer no longer submits an unused server display label");
 assert.match(source, /name="package_id" value=\{selectedPackageId\} onChange=\{event=>setSelectedPackageId/, "Package selection remains submitted");
 assert.ok(source.includes("selectedPackage?Number(selectedPackage.price||0).toFixed(2)"), "Monthly Bill preview uses selected package's actual price");
 assert.match(source, /aria-label="Monthly Bill from selected package"[^>]*readOnly/, "Monthly Bill preview must not override authoritative package billing");

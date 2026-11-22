@@ -282,13 +282,13 @@ const inputStyle: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"bor
 const labelStyle: React.CSSProperties = { display:"grid",gap:6,fontSize:11,color:"#17233b",fontWeight:650,minWidth:0 };
 function Field({label,name,type="text",required=false,placeholder="",multiline=false,children}:any) {
   return <label style={labelStyle}><span className="jos-field-caption">{label}{required&&<em aria-hidden="true"> *</em>}</span>
-    {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={3} style={{...inputStyle,borderRadius:12,resize:"vertical",minHeight:76}}/> : <input name={name} type={type} required={required} placeholder={placeholder} style={inputStyle}/>)}
+    {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={3} style={{...inputStyle,borderRadius:12,resize:"vertical",minHeight:76}}/> : <input name={name} type={type} required={required} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}} style={inputStyle}/>)}
   </label>;
 }
 function Section({title,subtitle,children}:any) {
   const sectionIcon = title.startsWith("Personal") ? "♙" : title.startsWith("Contact") ? "♧" : title.startsWith("Network") ? "◉" : "⚙";
-  return <section className="new-customer-card" style={{background:"#fff",border:"1px solid #dce4f0",borderRadius:10,overflow:"hidden",marginBottom:12,boxShadow:"0 1px 3px rgba(15,35,55,.045)"}}>
-    <header style={{background:"#fff",color:"#0f172a",padding:"12px 18px 4px",display:"flex",alignItems:"center",gap:10}}>
+  return <section className="new-customer-card" style={{background:"#fff",border:"1px solid #c7d8ef",borderRadius:14,overflow:"hidden",marginBottom:14,boxShadow:"0 5px 18px rgba(37,99,235,.09)"}}>
+    <header style={{background:"linear-gradient(90deg,#e8f1ff,#f5f3ff)",color:"#163b72",padding:"13px 18px 9px",display:"flex",alignItems:"center",gap:10}}>
       <span aria-hidden="true" style={{color:"#2563eb",fontSize:22,fontWeight:800}}>{sectionIcon}</span>
       <strong style={{fontSize:15,fontWeight:800}}>{title}</strong>
     </header>
@@ -415,9 +415,9 @@ function CustomerMapPicker() {
   return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
       <strong style={{fontSize:12,color:"#334155"}}>{t("Customer Real Location Map")}</strong>
-      <button type="button" onClick={useMyLocation} style={{border:"2px solid #21465e",borderRadius:10,padding:"12px 16px",background:"#fff",color:"#21465e",fontSize:15,fontWeight:800,minHeight:48}}>◎ Allow Browser Location / Use GPS</button>
+      <button type="button" onClick={useMyLocation} aria-label="Use GPS location" title="Use GPS location" style={{border:"1px solid #2563eb",borderRadius:10,width:40,height:40,display:"grid",placeItems:"center",padding:0,background:"#eff6ff",color:"#1d4ed8",fontSize:22,cursor:"pointer"}}>📍</button>
     </div>
-    <div ref={mapElement} style={{height:320,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
+    <div ref={mapElement} style={{height:200,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
     {gpsPromptOpen && <div role="presentation" onClick={() => setGpsPromptOpen(false)} style={{position:"fixed",inset:0,zIndex:2000,background:"rgba(15,23,42,.62)",display:"flex",alignItems:"center",justifyContent:"center",padding:18}}>
       <section role="dialog" aria-modal="true" aria-labelledby="gps-permission-title" onClick={e => e.stopPropagation()} style={{width:"100%",maxWidth:420,background:"#fff",borderRadius:16,padding:20,boxShadow:"0 20px 60px rgba(0,0,0,.25)",color:"#243448"}}>
         <div style={{fontSize:28,textAlign:"center",marginBottom:8}}>📍</div>
@@ -442,15 +442,25 @@ function CustomerMapPicker() {
 
 function CustomerAgeField() {
   const [dob,setDob]=useState("");
+  const dobRef=useRef<HTMLInputElement>(null);
+  useEffect(()=>{
+    const el=dobRef.current;
+    if(!el)return;
+    const sync=()=>setDob(el.value);
+    el.addEventListener("input",sync);
+    el.addEventListener("change",sync);
+    sync();
+    return ()=>{el.removeEventListener("input",sync);el.removeEventListener("change",sync);};
+  },[]);
   const age=(()=>{
     if(!/^\d{4}-\d{2}-\d{2}$/.test(dob))return null;
     const date=new Date(dob+"T00:00:00"),today=new Date();
-    if(Number.isNaN(date.getTime())||date>today)return null;
+    if(Number.isNaN(date.getTime())||date>today||date.getFullYear()!==Number(dob.slice(0,4))||date.getMonth()+1!==Number(dob.slice(5,7))||date.getDate()!==Number(dob.slice(8,10)))return null;
     let years=today.getFullYear()-date.getFullYear();
     if(today.getMonth()<date.getMonth()||(today.getMonth()===date.getMonth()&&today.getDate()<date.getDate()))years--;
     return years>=0&&years<=130?years:null;
   })();
-  return <label style={{display:"grid",gap:6,minWidth:0,fontSize:12}}>Date of Birth<input type="date" name="date_of_birth" value={dob} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}</label>;
+  return <label style={{display:"grid",gap:6,minWidth:0,fontSize:12}}>Date of Birth<input ref={dobRef} type="date" name="date_of_birth" value={dob} max={(()=>{const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;})()} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}</label>;
 }
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
@@ -490,11 +500,12 @@ export default function NewCustomerPage() {
       <div><div style={{display:"flex",alignItems:"center",gap:8,fontSize:12,marginBottom:10}}><Link to="/customers" style={{color:"#64748b"}}>Customers</Link><span aria-hidden="true">›</span><strong>New Customer</strong></div><div style={{display:"flex",alignItems:"center",gap:12}}><span aria-hidden="true" style={{fontSize:25,color:"#2563eb"}}>♙</span><div><h1 style={{fontSize:23,fontWeight:800,margin:"0 0 3px",color:"#0f172a"}}>New Customer</h1><div style={{fontSize:12,color:"#475569"}}>Add a new customer with personal, KYC, contact, network and billing information.</div></div></div></div>
       <span style={{fontSize:11,color:"#64748b"}}>* Required fields</span>
     </div>
-    <Form method="post" encType="multipart/form-data" onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
+    <Form method="post" encType="multipart/form-data" onInvalidCapture={e=>{const el=e.target as HTMLInputElement; if(el.validity && !el.validity.valid){el.setCustomValidity(el.validity.valueMissing?"এই আবশ্যক ঘরটি পূরণ করুন।":"সঠিক তথ্য দিন।");el.addEventListener("input",()=>el.setCustomValidity(""),{once:true});}}} onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
       {locationFetcher.data?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:9,borderRadius:8,fontSize:12}}>{locationFetcher.data.error}</div>}
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <Section title="Personal Information" subtitle="Fill in customer identity details">
-        <Field label="Full Name" name="name" required/>
+        <Field label="Full Name (English)" name="name" required/>
+        <Field label="নাম (বাংলা) · যাচাইয়ের জন্য (এখনো সংরক্ষিত নয়)" name="name_bn" placeholder="বাংলায় নাম লিখুন"/>
         <Field label="Father's Name" name="father_name"/>
         <Field label="Mother's Name" name="mother_name"/>
         <Field label={t("Gender")} name="gender"><select name="gender" style={inputStyle}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">Other</option></select></Field>
@@ -542,8 +553,7 @@ export default function NewCustomerPage() {
           <Field label={t("Box")} name="box_id"><select name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
           {canManageLocations && <details><summary style={{fontSize:11,color:subZoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:subZoneId?"pointer":"not-allowed"}}>＋ Add Box</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickBoxName} onChange={e=>setQuickBoxName(e.target.value)} disabled={!subZoneId} maxLength={120} placeholder="New Box name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={!subZoneId||locationFetcher.state!=="idle"} onClick={()=>{if(quickBoxName.trim())locationFetcher.submit({intent:"quick-add-location",category:"box",parent_id:subZoneId,location_name:quickBoxName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:subZoneId?1:.5}}>Add</button></div></details>}
         </div>
-        <Field label={t("Protocol Type")} name="protocol_type"><select name="protocol_type" defaultValue="" style={inputStyle}><option value="">{t("Select Protocol")}</option><option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></select></Field>
-        <Field label="Server Name (optional)" name="server_name" placeholder="Display label only; package mapping selects the router"/>
+        
         <Field label={t("Connection Type")} name="connection_type"><select name="connection_type" style={inputStyle}><option value="">Select</option>{choices("connection-type",["Fiber","Wireless","Ethernet","Other"]).map((name:string)=><option key={name} value={name}>{name}</option>)}</select></Field>
         <Field label="Cable Requirement (Meter)" name="cable_requirement_m" type="number"/>
         <Field label="MikroTik / RADIUS Profile" name="mikrotik_profile" placeholder="Router profile name"/>
@@ -560,7 +570,8 @@ export default function NewCustomerPage() {
         <Field label="Customer Code (leave blank for auto-generate)" name="client_code" placeholder="e.g. JBD-000123"/>
         <Field label={t("Package")} name="package_id"><select name="package_id" value={selectedPackageId} onChange={event=>setSelectedPackageId(event.currentTarget.value)} style={inputStyle}><option value="">{t("Select Package")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field>
         <label style={labelStyle}>Monthly Bill (from selected package)<input aria-label="Monthly Bill from selected package" type="text" value={selectedPackage?Number(selectedPackage.price||0).toFixed(2):"0.00"} readOnly style={{...inputStyle,background:"#f7faff",fontWeight:750}}/><small style={{fontSize:10,color:"#64748b",fontWeight:400}}>Calculated from package price; saved by existing billing logic.</small></label>
-        <Field label={t("Client Profile")} name="client_profile"><select name="client_profile" style={inputStyle}><option value="">{t("Select Profile")}</option><option>Home</option><option>Corporate</option><option>SME</option><option>Reseller</option></select></Field>
+        <input type="hidden" name="client_profile" value="Home"/>
+        <Field label={t("Protocol Type")} name="protocol_type"><select name="protocol_type" defaultValue="" style={inputStyle}><option value="">{t("Select Protocol")}</option><option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></select></Field>
         <Field label={t("Client Type")} name="client_type"><select name="client_type" style={inputStyle}><option value="">{t("Select Type")}</option>{choices("client-type",["Regular","Corporate","VIP","Free"]).map((name:string)=><option key={name} value={name}>{name}</option>)}</select></Field>
         <Field label="Billing Status" name="billing_status"><select name="billing_status" defaultValue="active" style={inputStyle}>{["left","free","personal","inactive","active"].map((value:string)=><option key={value} value={value}>{t(String((configOptions||[]).find((o:any)=>o.category==="billing-status" && String(o.code||o.name).toLowerCase()===value)?.name||value.charAt(0).toUpperCase()+value.slice(1)))}</option>)}</select></Field>
         <Field label="PPPoE Username" name="username" placeholder="PPPoE login username"/>
@@ -583,4 +594,5 @@ export default function NewCustomerPage() {
     </Form>
   </main>;
 }
+
 

@@ -449,12 +449,12 @@ function PppoeSecretField(){ return <label style={field}>PPPoE Secret / Password
 function Input({label,name,value,type="text",required=false,placeholder="",multiline=false,step}:any) {
   return <label style={field}>{label}{multiline
     ? <textarea name={name} defaultValue={value??""} placeholder={placeholder} rows={3} style={{...control,borderRadius:10,resize:"vertical"}}/>
-    : <input style={control} name={name} type={type} step={step} defaultValue={value??""} required={required} placeholder={placeholder}/>}
+    : <input style={control} name={name} type={type} step={step} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} defaultValue={value??""} required={required} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}}/>}
   </label>;
 }
 function Section({title,children,columns=3,id}:any) {
-  return <section id={id} className="customer-edit-card" style={{gridColumn:"1/-1",background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,boxShadow:"0 8px 24px rgba(15,23,42,.06)",overflow:"hidden",marginBottom:4}}>
-    <h2 style={{margin:0,padding:"14px 18px",background:"#f8fafc",color:"#1e293b",fontSize:15,borderBottom:"1px solid #e2e8f0"}}>{title}</h2>
+  return <section id={id} className="customer-edit-card" style={{gridColumn:"1/-1",background:"#fff",border:"1px solid #c7d8ef",borderRadius:14,boxShadow:"0 8px 24px rgba(37,99,235,.10)",overflow:"hidden",marginBottom:4}}>
+    <h2 style={{margin:0,padding:"14px 18px",background:"linear-gradient(90deg,#e8f1ff,#f5f3ff)",color:"#1e293b",fontSize:15,borderBottom:"1px solid #e2e8f0"}}>{title}</h2>
     <div className="edit-grid" style={{padding:18,display:"grid",gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`,gap:16}}>{children}</div>
   </section>;
 }
@@ -582,7 +582,7 @@ export default function EditCustomerPage() {
       <div id="edit-panel-network" role="tabpanel" aria-labelledby="edit-tab-network" data-edit-tab-panel="network" style={{display:showAllSections||activeTab==="network"?"block":"none"}}>
 <Section title={t("Network & Product Information")}>
 
-        <Input label={t("Server")} name="server_name" value={c.server_name}/>
+        <input type="hidden" name="server_name" value={c.server_name??""}/>
         {canInternet&&<label style={field}>{t("MikroTik Router for PPPoE ON/OFF")}
           <input aria-label={t("Search routers")} type="search" value={routerSearch} onChange={e=>setRouterSearch(e.target.value)} placeholder={t("Search routers")} style={control}/><select name="mikrotik_router_id" defaultValue={c.mikrotik_router_id??""} style={control}>
             <option value="">{t("Use Package Router (if assigned)")}</option>
@@ -590,7 +590,6 @@ export default function EditCustomerPage() {
           </select>
           <small style={{color:"#64748b"}}>{t("Choose JOS-R5 only for clients actually connected to that router. Other client records are not modified.")}</small>
         </label>}
-        <SelectField label={t("Protocol Type")} name="protocol_type" value={String(c.protocol_type||"").toLowerCase()}><option value="">{t("Select Protocol")}</option>{configChoices("protocol-type",["pppoe","ipoe","static-ip","hotspot","dhcp"],String(c.protocol_type||"").toLowerCase()).map((v:string)=><option key={v.toLowerCase()} value={v.toLowerCase()}>{v}</option>)}</SelectField>
         <label style={field}>{t("Zone")}<input aria-label={t("Search zones")} type="search" value={zoneSearch} onChange={e=>setZoneSearch(e.target.value)} placeholder={t("Search zones")} style={control}/><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");setBoxId("");}} style={control}><option value="">{t("Select Zone")}</option>{filteredZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
         <label style={field}>{t("Sub Zone")}<input aria-label={t("Search sub-zones")} type="search" value={subZoneSearch} onChange={e=>setSubZoneSearch(e.target.value)} placeholder={t("Search sub-zones")} style={control}/><select value={subZoneId} onChange={e=>{setSubZoneId(e.target.value);setBoxId("");}} style={control}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
         <label style={field}>{t("Box")}<input aria-label={t("Search boxes")} type="search" value={boxSearch} onChange={e=>setBoxSearch(e.target.value)} placeholder={t("Search boxes")} style={control}/><select name="box_id" value={boxId} onChange={e=>setBoxId(e.target.value)} style={control}><option value="">{t("Unassigned")}</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
@@ -616,7 +615,8 @@ export default function EditCustomerPage() {
         <Input label={t("Username / IP *")} name="username" value={c.username} required/>
         <label style={field}>{t("PPPoE Password *")}<input name="pppoe_secret" type="password" required={!hasPppoeSecret} autoComplete="new-password" maxLength={256} defaultValue="" placeholder={t(hasPppoeSecret ? "Leave blank to keep existing PPPoE password" : "PPPoE password")} style={control}/></label>
         <label style={field}>{t("Monthly Bill (৳)")}<input name="monthly_bill" type="number" min="0" max="10000000" step="0.01" value={monthlyBill} onChange={(event)=>setMonthlyBill(event.target.value)} style={control}/></label>
-        <SelectField label={t("Profile *")} name="client_profile" value={c.client_profile} required><option value="">{t("Select Profile")}</option><option value="Home">{t("Home")}</option><option value="Corporate">{t("Corporate")}</option><option value="SME">{t("SME")}</option><option value="Reseller">{t("Reseller")}</option></SelectField>
+        <input type="hidden" name="client_profile" value={c.client_profile||"Home"}/>
+        <SelectField label={t("Protocol Type")} name="protocol_type" value={String(c.protocol_type||"").toLowerCase()}><option value="">{t("Select Protocol")}</option>{configChoices("protocol-type",["pppoe","ipoe","static-ip","hotspot","dhcp"],String(c.protocol_type||"").toLowerCase()).map((v:string)=><option key={v.toLowerCase()} value={v.toLowerCase()}>{v}</option>)}</SelectField>
         <SelectField label={t("Client Type *")} name="client_type" value={c.client_type} required><option value="">{t("Select Type")}</option>{configChoices("client-type",["Regular","Home","Corporate","VIP","Free"],c.client_type).map((v:string)=><option key={v} value={v}>{t(v)}</option>)}</SelectField>
         <SelectField label={t("Customer Status")} name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
         <SelectField label={t("Billing Status *")} name="billing_status" value={c.billing_status} required>{!["left","free","personal","inactive","active"].includes(String(c.billing_status||"").toLowerCase()) && <option value={String(c.billing_status||"")} hidden>{t("Current legacy status")}</option>}{["left","free","personal","inactive","active"].map((v:string)=><option key={v} value={v}>{t(String((configOptions||[]).find((o:any)=>o.category==="billing-status" && String(o.code||o.name).toLowerCase()===v)?.name||v.charAt(0).toUpperCase()+v.slice(1)))}</option>)}</SelectField>
@@ -647,4 +647,5 @@ export default function EditCustomerPage() {
     {formOpen}
   </main>;
 }
+
 
