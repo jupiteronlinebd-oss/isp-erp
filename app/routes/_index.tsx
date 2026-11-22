@@ -151,7 +151,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       AND coalesce(c.is_vip,0)=0
       AND substr(coalesce(c.expire_date,''),1,10) BETWEEN ? AND ?
   `).bind(todayDhaka,lastDay).first<{total:number}>().catch(()=>null):null;
-  const expiringClients=Number(expiryResult?.total||0);
+  // Preserve the difference between a verified zero and missing/inaccessible expiry data.
+  // A failed/unsupported read must never appear as zero expiring clients.
+  const expiringClients=readExpiry?(expiryResult===null?null:Number(expiryResult.total??0)):null;
   return {
     expiringClients,
     billingHistory,
@@ -388,7 +390,7 @@ export default function DashboardPage() {
       ? [["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "amber", "৳", "/billing/list?payment_status=due"]]
       : []),
     ...(showBilling && (isSuperUser || allowedCards.has(dashboardKey("Expiring Clients")))
-      ? [["Expiring Clients", expiringClients, "Expiry today through next 3 days", "amber", "◷", "/billing/daily-operations"]]
+      ? [["Expiring Clients", expiringClients===null?"Unavailable":expiringClients, "Expiry today through next 3 days", "amber", "◷", "/billing/daily-operations"]]
       : [])
   ];
   // Status colors follow semantic labels, never card positions or role filters.
@@ -744,7 +746,7 @@ export default function DashboardPage() {
     </section>
     <section className="jbd-command-mini" aria-label="Quick operational indicators">
       {showCustomers&&<Link to="/customers" className="jbd-mini-card"><span>＋ New This Month</span><strong>{Number(monthly.find((m:any)=>String(m.month)===dhakaMonth)?.total||0)}</strong></Link>}
-      {showBilling&&<Link to="/billing/daily-operations" className="jbd-mini-card"><span>◷ Expiring in 3 Days</span><strong>{expiringClients}</strong></Link>}
+      {showBilling&&<Link to="/billing/daily-operations" className="jbd-mini-card"><span>◷ Expiring in 3 Days</span><strong>{expiringClients===null?"Unavailable":expiringClients}</strong></Link>}
       {showCustomers&&<Link to="/customers?status=left" className="jbd-mini-card"><span>◉ Left Clients</span><strong>{customerStatusCount("left")}</strong></Link>}
       {showSupport&&<Link to="/tickets" className="jbd-mini-card"><span>🎫 Open Tickets</span><strong>{openTicketCount}</strong></Link>}
       {showNetwork&&<Link to="/network-olt-dashboard" className="jbd-mini-card"><span>◇ Registered OLTs</span><strong>{Number(network.olts||0)}</strong></Link>}
