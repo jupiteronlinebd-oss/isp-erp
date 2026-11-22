@@ -89,7 +89,9 @@ const modules:Record<string,{title:string;description:string;status:string}>={
 
 function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: { routers: RouterRow[]; routerLoadError: boolean; branches:any[]; pops:any[]; canManage:boolean }) {
   const { t } = useUiLanguage();
-  const [savedRouters, setSavedRouters] = useState(routers);
+  // Revalidation or Branch/POP permission changes must replace cached API rows before paint.
+  const [routerRows,setRouterRows]=useState<{source:RouterRow[];rows:RouterRow[]}>({source:routers,rows:routers});
+  const savedRouters=routerRows.source===routers?routerRows.rows:routers;
   const [routerView,setRouterView]=useState<"active"|"archived"|"hidden">("active");
   const [editRouterId,setEditRouterId]=useState<number|null>(null);
   const [editName,setEditName]=useState("");
@@ -113,7 +115,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
     const response = await fetch("/api/mikrotik/routers", { credentials: "same-origin", cache:"no-store", headers: { Accept: "application/json" } });
     const payload = await response.json().catch(() => ({})) as { success?: boolean; data?: RouterRow[]; error?: string };
     if (!response.ok || !payload.success) throw new Error(payload.error || "Could not refresh the router list.");
-    setSavedRouters(Array.isArray(payload.data) ? payload.data : []);
+    setRouterRows({source:routers,rows:Array.isArray(payload.data)?payload.data:[]});
   };
   const rotateRouterAgentToken=async(router:RouterRow)=>{
     if(!canManage||agentTokenBusy!==null)return;
@@ -141,7 +143,7 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
     void reloadRouters().catch(()=>{});
     const timer=window.setInterval(()=>{void reloadRouters().catch(()=>{});},30000);
     return()=>window.clearInterval(timer);
-  },[]);
+  },[routers]);
   const buildStagedAgentInstaller=(token:string)=>{
     if(!/^josmt_[0-9a-f]{64}$/.test(token))throw new Error("The staged key format is invalid.");
     const router=savedRouters.find(row=>row.id===agentTokenResult?.routerId);
@@ -248,13 +250,13 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20}}>
       <h2 style={{fontSize:18,margin:"0 0 6px",color:"#18364d"}}>{t("Saved Routers")}</h2>
       <div role="group" aria-label={t("Router registration status")} style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"}}>
-        <button type="button" onClick={()=>setRouterView("active")} style={{...button,padding:"7px 12px",background:routerView==="active"?"#1e415c":"#e5e7eb",color:routerView==="active"?"#fff":"#334155"}}>{t("Active Routers (")}{savedRouters.filter(r=>r.is_active===1&&r.ui_hidden!==1).length})</button>
-        <button type="button" onClick={()=>setRouterView("archived")} style={{...button,padding:"7px 12px",background:routerView==="archived"?"#1e415c":"#e5e7eb",color:routerView==="archived"?"#fff":"#334155"}}>{t("Archived Routers (")}{savedRouters.filter(r=>r.is_active!==1).length})</button>
-        <button type="button" onClick={()=>setRouterView("hidden")} style={{...button,padding:"7px 12px",background:routerView==="hidden"?"#1e415c":"#e5e7eb",color:routerView==="hidden"?"#fff":"#334155"}}>Hidden (Still Active) ({savedRouters.filter(r=>r.is_active===1&&r.ui_hidden===1).length})</button>
+        <button type="button" onClick={()=>setRouterView("active")} style={{...button,padding:"7px 12px",background:routerView==="active"?"#1e415c":"#e5e7eb",color:routerView==="active"?"#fff":"#334155"}}>{t("Active Routers (")}{routerLoadError?"?":savedRouters.filter(r=>r.is_active===1&&r.ui_hidden!==1).length})</button>
+        <button type="button" onClick={()=>setRouterView("archived")} style={{...button,padding:"7px 12px",background:routerView==="archived"?"#1e415c":"#e5e7eb",color:routerView==="archived"?"#fff":"#334155"}}>{t("Archived Routers (")}{routerLoadError?"?":savedRouters.filter(r=>r.is_active!==1).length})</button>
+        <button type="button" onClick={()=>setRouterView("hidden")} style={{...button,padding:"7px 12px",background:routerView==="hidden"?"#1e415c":"#e5e7eb",color:routerView==="hidden"?"#fff":"#334155"}}>Hidden (Still Active) ({routerLoadError?"?":savedRouters.filter(r=>r.is_active===1&&r.ui_hidden===1).length})</button>
       </div>
       <p style={{fontSize:13,color:"#64748b",margin:"0 0 12px"}}>{t("RouterOS API-SSL must be reachable from ERP through a public address with a trusted TLS certificate. Private LAN addresses are blocked.")}</p>
-      {routerLoadError && <div role="alert" style={{padding:12,marginBottom:12,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,color:"#9a3412",fontSize:13}}>{t("Saved router details could not be loaded. The setup form is still available; refresh this page and retry if saving reports an error.")}</div>}
-      {savedRouters.filter(inCurrentTab).length===0?<div style={{padding:16,background:"#f6f8fc",borderRadius:8,color:"#64748b",fontSize:14}}>{routerView==="archived"?t("No archived routers."):routerView==="hidden"?t("No routers hidden from the API-SSL list."):t("No visible active API-SSL routers registered.")}</div>:<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Server","API endpoint","RouterOS","Live HTTPS Status","PPPoE Agent","Last API Test","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{t(x)}</th>)}</tr></thead><tbody>{savedRouters.filter(inCurrentTab).map(router=><tr key={router.id}>
+      {routerLoadError && <div role="alert" style={{padding:12,marginBottom:12,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,color:"#9a3412",fontSize:13}}>{t("Router inventory or Branch/POP information is temporarily unavailable. Changes are disabled for safety; refresh to retry. No saved records were changed.")}</div>}
+      {savedRouters.filter(inCurrentTab).length===0?<div style={{padding:16,background:"#f6f8fc",borderRadius:8,color:"#64748b",fontSize:14}}>{routerLoadError?t("Router list temporarily unavailable; no saved records were changed."):routerView==="archived"?t("No archived routers."):routerView==="hidden"?t("No routers hidden from the API-SSL list."):t("No visible active API-SSL routers registered.")}</div>:<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Server","API endpoint","RouterOS","Live HTTPS Status","PPPoE Agent","Last API Test","Action"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#24465d",color:"#fff"}}>{t(x)}</th>)}</tr></thead><tbody>{savedRouters.filter(inCurrentTab).map(router=><tr key={router.id}>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}><strong>{router.name}</strong><div style={{fontSize:11,color:"#6b7786"}}>User: {router.username} · {router.branch_name||t("Main / Unassigned")}{router.pop_name?" · "+router.pop_name:""}</div></td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.api_ssl_configured===0||router.port<=0||router.host.toLowerCase().endsWith(".invalid")?<><strong style={{color:"#9a6700"}}>{t("HTTPS-only inventory record")}</strong><div style={{fontSize:11,color:"#64748b"}}>{t("Public API-SSL endpoint is not configured. The placeholder address is not reachable; HTTPS push continues separately.")}</div></>:<>{router.host}:{router.port}<div style={{fontSize:11,color:"#6b7786"}}>API {router.protocol_version} · timeout {router.timeout_seconds}s</div></>}</td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.routeros_version||"—"}<div style={{fontSize:11,color:"#6b7786"}}>{router.board_name||""}</div></td>
