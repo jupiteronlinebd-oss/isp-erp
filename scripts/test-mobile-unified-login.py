@@ -23,4 +23,9 @@ assert 'setAccountType(' not in home and 'setLoginType(' not in home
 assert 'setRememberMe' not in home and 'Remember me?' not in home, 'Do not advertise a remember-me option without secure persistence semantics'
 assert 'onPress={openPasswordRecovery}' in home and '`${ERP_ORIGIN}/forgot-password`' in home, 'Staff recovery control must open the existing password reset flow'
 assert 'Customers: contact your ISP' in home and 'অনুমোদিত সহায়তায় যোগাযোগ করুন' in home, 'Explain that customer portal recovery requires authorized support'
+geo_route = Path("app/routes/api.session-location.tsx").read_text()
+auth_server = Path("app/lib/auth.server.ts").read_text()
+assert 'export function readSessionToken(request:Request)' in auth_server, 'Reuse the same authenticated staff bearer/cookie token parser'
+assert 'digestHex(readSessionToken(request)||"")' in geo_route, 'Location audit sampling must identify individual authenticated sessions'
+assert 'digestHex(request.headers.get("Cookie")||"")' not in geo_route, 'Cookie-only sampling incorrectly coalesces bearer-token mobile staff'
 print("Mobile unified-login contract checks passed")
