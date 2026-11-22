@@ -94,6 +94,7 @@ const operations = loadTs('apps/mobile/src/app/operations.tsx', {
   'react-native-safe-area-context': {}, '@/auth/auth-context': {},
   '@/lib/api': { apiRequest: () => { throw new Error('Unexpected live request'); } },
   '@/lib/staff-modules': modules,
+  '@/components/mobile-shell': {}, '@/components/app-icon': {}, '@/lib/mobile-language': {},
 });
 const createInput = { kind: 'create', customerId: 7, subject: ' Test issue ', description: ' Test details ', priority: 'high' };
 const writes = [];
@@ -146,3 +147,89 @@ assert.match(clientSource, /finally\{submittingTicket\.current=false;setSending\
 console.log('Native customer refresh ordering, unmount cancellation and ticket double-tap lock passed');
 console.log('Native Support create/status validation, review gate, role policy, double-tap lock and expired/uncertain handling passed');
 console.log('Native modules, role navigation, read adapter authorization and credential allowlists passed');
+
+// The home dashboard reads only permitted APIs and distinguishes unavailable data
+// from real zeroes. Fixtures exercise the API shapes without live ERP requests.
+const dashboardApi = loadTs('apps/mobile/src/lib/staff-dashboard.ts', { './staff-modules': modules });
+const plainDashboard = value => JSON.parse(JSON.stringify(value));
+const dashboardPaths = identity => plainDashboard(dashboardApi.dashboardReads(identity)).map(read => read.path);
+for (const identity of [null, customer, staff([]), staff(['support.view', 'network.view'])]) {
+  assert.deepEqual(dashboardPaths(identity), [], 'Unrelated permissions and customer sessions must not read staff dashboards');
+  let reads = 0;
+  const snapshot = await dashboardApi.loadStaffDashboard(identity, async () => { reads++; throw new Error('Unexpected request'); });
+  assert.equal(reads, 0);
+  for (const key of ['counts', 'collections', 'invoices', 'tickets']) assert.equal(snapshot[key], null);
+  assert.equal(snapshot.errors.length, 0);
+}
+for (const [permission, path] of [
+  ['dashboard.view', '/api/dashboard'],
+  ['payments.view', '/api/payments?page=1'],
+  ['billing.view', '/api/invoices'],
+  ['customers.view', '/api/tickets'],
+]) assert.deepEqual(dashboardPaths(staff([permission])), [path], `${permission} must not imply access to another module`);
+const allDashboardPaths = ['/api/dashboard', '/api/payments?page=1', '/api/invoices', '/api/tickets'];
+assert.deepEqual(dashboardPaths(admin), allDashboardPaths);
+assert.deepEqual(dashboardPaths(staff(['*'], 'super_admin')), allDashboardPaths);
+
+for (const value of [null, undefined, '', '   ', false, true, [], [7], {}, 'unknown', -1, '-2', NaN, Infinity]) {
+  assert.equal(dashboardApi.dashboardNumber(value), null, 'Absent, malformed or negative readings must not become measured zeroes');
+}
+assert.equal(dashboardApi.dashboardNumber(0), 0);
+assert.equal(dashboardApi.dashboardNumber('0'), 0);
+assert.equal(dashboardApi.dashboardNumber('1250.50'), 1250.5);
+
+const dashboardFixtures = {
+  '/api/dashboard': { success: true, data: { customers: 72, activeCustomers: 41, invoices: 5000, unpaidInvoices: null } },
+  // This existing endpoint intentionally has no `success` field; summary is
+  // today's completed collection, while payments is merely the returned page.
+  '/api/payments?page=1': { payments: [{ amount: 99 }], summary: { transactions: 2, collected: 1250.5 }, total: 45 },
+  '/api/invoices': { success: true, data: [
+    { id: 1, status: 'paid' }, { id: 2, status: 'PAID' }, { id: 3, status: 'unpaid' },
+    { id: 4, status: 'partial' }, { id: 5, status: 'overdue' }, { id: 6, status: 'cancelled' },
+    { id: 7, status: 'new-status' }, { id: 8 },
+  ] },
+  '/api/tickets': { success: true, data: [{ id: 2, status: 'in_progress' }, { id: 3, status: 'closed' }] },
+};
+const dashboardCalls = [];
+const beforeDashboardLoad = Date.now();
+const loadedDashboard = await dashboardApi.loadStaffDashboard(admin, async path => {
+  dashboardCalls.push(path);
+  assert.ok(Object.hasOwn(dashboardFixtures, path), `Unexpected dashboard path: ${path}`);
+  return Response.json(dashboardFixtures[path]);
+});
+assert.deepEqual(dashboardCalls.sort(), [...allDashboardPaths].sort());
+assert.equal(loadedDashboard.counts.activeCustomers, 41, 'Use the real API activeCustomers key');
+assert.equal(dashboardApi.dashboardNumber(loadedDashboard.counts.unpaidInvoices), null);
+assert.equal(loadedDashboard.collections.collected, 1250.5, 'Collection amount comes from summary, never a sum of the first page');
+assert.equal(loadedDashboard.collections.transactions, 2);
+assert.equal(loadedDashboard.tickets.length, 2);
+assert.equal(loadedDashboard.errors.length, 0);
+assert.ok(loadedDashboard.refreshedAt >= beforeDashboardLoad && loadedDashboard.refreshedAt <= Date.now());
+const invoiceSubset = dashboardApi.invoiceStatusCounts(loadedDashboard.invoices);
+assert.deepEqual(plainDashboard(invoiceSubset), { paid: 2, unpaid: 1, partial: 1, overdue: 1, cancelled: 1, unknown: 2 });
+assert.equal(Object.values(invoiceSubset).reduce((total, count) => total + count, 0), loadedDashboard.invoices.length, 'Invoice chart describes only loaded records, not the global invoice count');
+assert.notEqual(loadedDashboard.invoices.length, loadedDashboard.counts.invoices);
+assert.equal(dashboardApi.invoiceStatusCounts(null), null);
+assert.equal(Object.values(dashboardApi.invoiceStatusCounts([])).reduce((total, count) => total + count, 0), 0);
+
+const failedDashboard = await dashboardApi.loadStaffDashboard(admin, async path => {
+  if (path === '/api/dashboard') throw new Error('Network unavailable');
+  if (path === '/api/payments?page=1') return Response.json({ summary: { collected: 0 } }, { status: 503 });
+  if (path === '/api/invoices') return Response.json({ success: false, data: [] });
+  return new Response('not JSON', { status: 200 });
+});
+for (const key of ['counts', 'collections', 'invoices', 'tickets']) assert.equal(failedDashboard[key], null, 'Failed reads must remain unavailable');
+assert.deepEqual(Array.from(failedDashboard.errors).sort(), ['collections', 'counts', 'invoices', 'tickets']);
+for (const body of [null, [], 'wrong body', { success: true, data: {} }]) {
+  const malformedDashboard = await dashboardApi.loadStaffDashboard(staff(['billing.view']), async () => Response.json(body));
+  assert.equal(malformedDashboard.invoices, null);
+  assert.deepEqual(Array.from(malformedDashboard.errors), ['invoices']);
+}
+const partialDashboard = await dashboardApi.loadStaffDashboard(staff(['dashboard.view', 'billing.view']), async path =>
+  path === '/api/dashboard'
+    ? Response.json({ success: false }, { status: 403 })
+    : Response.json({ success: true, data: [] }));
+assert.equal(partialDashboard.counts, null);
+assert.deepEqual(plainDashboard(partialDashboard.invoices), [], 'One failed module must not discard an independently successful empty result');
+assert.deepEqual(Array.from(partialDashboard.errors), ['counts']);
+console.log('Staff dashboard permission boundaries, unavailable readings, API shapes, invoice subsets and isolated failures passed');
