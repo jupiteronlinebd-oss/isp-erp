@@ -110,6 +110,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   });
   // Read-only executive chart data. Queries fail closed on older D1 schemas.
   // Keep collection and invoice months aligned with the Asia/Dhaka billing calendar.
+  // A readable Customer module does not authorize cross-Branch/POP zone totals.
+  // Reuse the same fail-closed mapped-customer predicate as expiry/collection.
+  const zoneAdmin=session?.role==="admin"||session?.role==="super_admin";
+  const zoneScope=zoneAdmin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;
   const [billingHistory, zoneSummary, recentCollections] = await Promise.all([
     readBilling?db.prepare(`SELECT month, SUM(billed) AS billed, SUM(collected) AS collected FROM (
       SELECT strftime('%Y-%m',i.created_at,'+6 hours') AS month, COALESCE(SUM(i.amount),0) AS billed, 0 AS collected
@@ -125,7 +129,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       FROM customers c LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box'
       LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone'
       LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'
-      WHERE c.archived_at IS NULL GROUP BY z.name ORDER BY total DESC LIMIT 6`).all().then(r=>r.results).catch(()=>null):Promise.resolve(null),
+      WHERE c.archived_at IS NULL ${zoneScope} GROUP BY z.name ORDER BY total DESC LIMIT 6`).bind(...(zoneAdmin?[]:[session?.staffId??0])).all().then(r=>r.results).catch(()=>null):Promise.resolve(null),
     readBilling?db.prepare(`SELECT p.id,p.amount,p.payment_date,p.payment_method,
       COALESCE(sr.name,se.name) AS collector_name,c.name AS customer_name
       FROM payments p LEFT JOIN invoices i ON i.id=p.invoice_id

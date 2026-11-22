@@ -193,8 +193,10 @@ assert.ok(dashboard.includes("lastSixDhakaMonths.map(month=>billingHistory.find(
 // Read failures are not evidence of an empty customer zone or collection
 // history. Keep the unsupported-schema fallback, but fail closed if it also
 // fails. These assertions preserve both error and genuine-empty UI states.
-assert.ok(dashboard.includes("WHERE c.archived_at IS NULL GROUP BY z.name ORDER BY total DESC LIMIT 6\`).all().then(r=>r.results).catch(()=>null):Promise.resolve(null)"),
-  "Zone query failure and unauthorized sessions must be unavailable, not empty");
+assert.ok(dashboard.includes('const zoneScope=zoneAdmin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;') &&
+  dashboard.includes("WHERE c.archived_at IS NULL ${zoneScope} GROUP BY z.name ORDER BY total DESC LIMIT 6") &&
+  dashboard.includes("bind(...(zoneAdmin?[]:[session?.staffId??0])).all().then(r=>r.results).catch(()=>null):Promise.resolve(null)"),
+  "Zone query must be Branch/POP scoped before aggregation and failures remain unavailable");
 assert.ok(dashboard.includes('{showCustomers&&(zoneSummary===null?<p className="jbd-reference-note" role="status">Zone customer summary unavailable; values are not verified.</p>:zoneSummary.length?'),
   "Zone failure has a distinct accessible status; a successful empty result is separate");
 const recentRead = dashboard.slice(dashboard.indexOf("SELECT p.id,p.amount,p.payment_date,p.payment_method"),
