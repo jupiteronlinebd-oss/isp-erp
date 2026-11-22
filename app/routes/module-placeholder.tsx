@@ -111,6 +111,9 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
   const [agentTokenError,setAgentTokenError]=useState("");
   const [agentTokenCopied,setAgentTokenCopied]=useState(false);
   const [agentInstallerCopied,setAgentInstallerCopied]=useState(false);
+  // A one-time staged key must disappear immediately when the user loses
+  // management scope or the server cannot verify the router inventory.
+  const stagedAgentToken=canManage&&!routerLoadError&&savedRouters.some(r=>r.id===agentTokenResult?.routerId&&r.telemetry_router_id)?agentTokenResult:null;
   const reloadRouters = async () => {
     const response = await fetch("/api/mikrotik/routers", { credentials: "same-origin", cache:"no-store", headers: { Accept: "application/json" } });
     const payload = await response.json().catch(() => ({})) as { success?: boolean; data?: RouterRow[]; error?: string };
@@ -135,8 +138,8 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
     finally{setAgentTokenBusy(null);}
   };
   const copyStagedAgentToken=async()=>{
-    if(!agentTokenResult)return;
-    try{await navigator.clipboard.writeText(agentTokenResult.token);setAgentTokenCopied(true);setAgentTokenError("");}
+    if(!stagedAgentToken)return;
+    try{await navigator.clipboard.writeText(stagedAgentToken.token);setAgentTokenCopied(true);setAgentTokenError("");}
     catch{setAgentTokenError(t("Clipboard access was blocked. Select the token field and copy it manually."));}
   };
   useEffect(()=>{
@@ -146,13 +149,13 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
   },[routers]);
   const buildStagedAgentInstaller=(token:string)=>{
     if(!/^josmt_[0-9a-f]{64}$/.test(token))throw new Error("The staged key format is invalid.");
-    const router=savedRouters.find(row=>row.id===agentTokenResult?.routerId);
+    const router=savedRouters.find(row=>row.id===stagedAgentToken?.routerId);
     if(!router?.telemetry_router_id)throw new Error("This router has no linked HTTPS telemetry registration; no installer was generated.");
     return buildMikrotikRouterAgentInstaller(token,window.location.origin,router.telemetry_router_id);
   };
   const copyStagedAgentInstaller=async()=>{
-    if(!agentTokenResult)return;
-    try{await navigator.clipboard.writeText(buildStagedAgentInstaller(agentTokenResult.token));setAgentInstallerCopied(true);setAgentTokenError("");}
+    if(!stagedAgentToken)return;
+    try{await navigator.clipboard.writeText(buildStagedAgentInstaller(stagedAgentToken.token));setAgentInstallerCopied(true);setAgentTokenError("");}
     catch(error){setAgentTokenError(error instanceof Error?error.message:"Clipboard access was blocked. Select the installer and copy it manually.");}
   };
   const saveMetadata=async(event:React.FormEvent<HTMLFormElement>)=>{
@@ -269,12 +272,12 @@ function MikroTikPage({ routers, routerLoadError, branches, pops, canManage }: {
           <form method="post" action="/api/mikrotik/routers" onSubmit={changeRouterArchive}><input type="hidden" name="op" value={router.is_active?"archive":"restore"}/><input type="hidden" name="id" value={router.id}/><button title={t(router.is_active?"Reversible archive only; active linked routers are protected":"Restore the archived router")} type="submit" style={{...button,background:router.is_active?"#b42318":"#087443",padding:"7px 10px"}} disabled={pending}>{router.is_active?"Remove (Archive)":"Restore"}</button></form>{router.is_active===1?<form onSubmit={changeRouterVisibility}><input type="hidden" name="op" value={router.ui_hidden===1?"show-list":"hide-list"}/><input type="hidden" name="id" value={router.id}/><button type="submit" title={t("UI-only visibility: keeps router active for HTTPS Telemetry, PPPoE and customers")} disabled={pending} style={{...button,padding:"7px 10px",background:router.ui_hidden===1?"#087443":"#475569"}}>{router.ui_hidden===1?"Show Again":"Hide from API-SSL List"}</button></form>:null}</div>:<span style={{color:"#64748b"}}>{t("View only")}</span>}</td>
       </tr>)}</tbody></table></div>}
       {agentTokenError?<div role="alert" style={{marginTop:12,padding:11,border:"1px solid #fecaca",borderRadius:8,background:"#fff1f2",color:"#991b1b",fontSize:13}}>{agentTokenError}</div>:null}
-      {agentTokenResult?<div role="group" aria-label={t("One-time MikroTik Router Agent installer")} style={{display:"grid",gap:10,marginTop:14,padding:14,border:"1px solid #f0abfc",background:"#fdf4ff",borderRadius:10}}>
-        <strong style={{color:"#701a75"}}>{agentTokenResult.routerName} · two-script MikroTik installer</strong>
+      {stagedAgentToken?<div role="group" aria-label={t("One-time MikroTik Router Agent installer")} style={{display:"grid",gap:10,marginTop:14,padding:14,border:"1px solid #f0abfc",background:"#fdf4ff",borderRadius:10}}>
+        <strong style={{color:"#701a75"}}>{stagedAgentToken.routerName} · two-script MikroTik installer</strong>
         <p style={{margin:0,fontSize:13,lineHeight:1.5,color:"#4a2552"}}>{t("Paste the single block into the MikroTik terminal. It safely adds or updates exactly two core scripts:")} <code>jos-erp-router-agent</code> {t("for PPPoE control and accounting, and")} <code>jos-erp-telemetry-heartbeat</code> {t("for read-only router health, interfaces, traffic, and ping telemetry.")} {t("The second script reuses the staged Router Agent key only for this linked router; no separate telemetry key is generated or rotated. Existing schedules are preserved, a missing monitor schedule is added at 30 seconds, and")} <code>Email-BKP</code> {t("is untouched. If script names, router endpoint or schedule ownership do not match, installation stops safely. Verify Agent 1.21 and fresh telemetry after the router checks in.")}</p>
-        <textarea aria-label={t("One-time two-script MikroTik installer")} readOnly autoComplete="off" spellCheck={false} value={buildStagedAgentInstaller(agentTokenResult.token)} onFocus={event=>event.currentTarget.select()} rows={14} style={{width:"100%",minWidth:0,boxSizing:"border-box",resize:"vertical",border:"1px solid #d8b4fe",borderRadius:8,padding:10,fontFamily:"monospace",fontSize:12,whiteSpace:"pre",background:"#1e293b",color:"#f8fafc"}}/>
+        <textarea aria-label={t("One-time two-script MikroTik installer")} readOnly autoComplete="off" spellCheck={false} value={buildStagedAgentInstaller(stagedAgentToken.token)} onFocus={event=>event.currentTarget.select()} rows={14} style={{width:"100%",minWidth:0,boxSizing:"border-box",resize:"vertical",border:"1px solid #d8b4fe",borderRadius:8,padding:10,fontFamily:"monospace",fontSize:12,whiteSpace:"pre",background:"#1e293b",color:"#f8fafc"}}/>
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button type="button" onClick={()=>void copyStagedAgentInstaller()} style={{...button,padding:"8px 12px",background:"#7c3aed"}}>{agentInstallerCopied?t("Installer copied"):t("Copy MikroTik installer")}</button><button type="button" onClick={()=>{setAgentTokenResult(null);setAgentTokenCopied(false);setAgentInstallerCopied(false);}} style={{...button,padding:"8px 12px",background:"#64748b"}}>{t("Hide installer")}</button></div>
-        <details style={{fontSize:12,color:"#6b4b70"}}><summary style={{cursor:"pointer"}}>{t("Manual fallback: show token only")}</summary><div style={{display:"grid",gap:7,marginTop:8}}><input aria-label={t("One-time Router Agent token manual fallback")} readOnly autoComplete="off" spellCheck={false} value={agentTokenResult.token} onFocus={event=>event.currentTarget.select()} style={{width:"100%",minWidth:0,height:42,border:"1px solid #d8b4fe",borderRadius:8,padding:"0 11px",fontFamily:"monospace",fontSize:13}}/><button type="button" onClick={()=>void copyStagedAgentToken()} style={{...button,padding:"8px 12px",background:"#475569",justifySelf:"start"}}>{agentTokenCopied?"Copied":"Copy token"}</button></div></details>
+        <details style={{fontSize:12,color:"#6b4b70"}}><summary style={{cursor:"pointer"}}>{t("Manual fallback: show token only")}</summary><div style={{display:"grid",gap:7,marginTop:8}}><input aria-label={t("One-time Router Agent token manual fallback")} readOnly autoComplete="off" spellCheck={false} value={stagedAgentToken.token} onFocus={event=>event.currentTarget.select()} style={{width:"100%",minWidth:0,height:42,border:"1px solid #d8b4fe",borderRadius:8,padding:"0 11px",fontFamily:"monospace",fontSize:13}}/><button type="button" onClick={()=>void copyStagedAgentToken()} style={{...button,padding:"8px 12px",background:"#475569",justifySelf:"start"}}>{agentTokenCopied?"Copied":"Copy token"}</button></div></details>
         <small style={{color:"#6b4b70"}}>{t("Hiding clears the one-time installer and token from this screen. If you lose it before the router checks in, stage a fresh key; the current key remains valid meanwhile.")}</small>
       </div>:null}
       {canManage&&editRouterId!==null?<form onSubmit={saveMetadata} style={{display:"grid",gap:10,marginTop:15,border:"1px solid #cbd5e1",background:"#f8fafc",padding:14,borderRadius:10,gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",alignItems:"end"}}>
