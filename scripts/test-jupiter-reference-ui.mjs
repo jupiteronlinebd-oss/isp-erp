@@ -52,11 +52,12 @@ assert.ok(edit.includes('noValidate onSubmit={validateBeforeSubmit}'), "Existing
 for (const key of ["jbd-command-bar", "jbd-executive-grid", "jbd-command-mini", "jbd-reference-row", "jbd-operations-panels"]) {
   assert.ok(dashboard.includes(key), "Command Center section not retained: " + key);
 }
-assert.match(dashboard, /getDashboardStats\(db,\s*session\)/, "Live dashboard metrics must retain the authenticated Branch/POP scope");
+assert.match(dashboard, /getDashboardStats\(db,\s*session,\s*\{customers:readCustomers,invoices:readBilling,payments:readBilling,support:readSupport,network:readNetwork,staff:readPayroll\}\)/, "Live dashboard metrics must retain authenticated Branch/POP scope and module read gates");
 assert.match(dashboard, /const session = await getStaffSession\(env as AuthEnv,\s*request\)/, "Live dashboard principal must come from server authentication");
 assert.match(dashboard, /if\s*\(!session\)\s*throw new Response\(/, "Anonymous requests must stop before live dashboard reads");
 assert.ok(theme.includes(".jbd-dashboard:not([data-theme=\"dark\"])"), "Dashboard must preserve dark-mode design");
 assert.ok(theme.includes("@media(max-width:750px)"), "Client forms and dashboard must remain responsive");
 assert.ok(theme.includes(".j-shell:not([data-theme=\"dark\"]) .j-sidebar"), "Branding must preserve dark theme overrides");
 console.log("PASS: reference logo, live V3 dashboard, preserved create/edit forms, KYC, map, tabs and responsive UI");
+
 

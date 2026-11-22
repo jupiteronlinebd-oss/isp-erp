@@ -211,8 +211,9 @@ assert.ok(dashboard.includes("No zone customer records found.") && dashboard.inc
   "Successful empty data retains a truthful zero-record message");
 
 // #510: a failed/unauthorized D1 monthly read is not a verified zero.
-assert.ok(dashboard.includes("GROUP BY strftime('%Y-%m',created_at,'+6 hours') ORDER BY month`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null),"),
-  "Monthly new-customer D1 read must preserve an unavailable state");
+assert.ok(dashboard.includes("readCustomers?db.prepare(`SELECT strftime('%Y-%m',created_at,'+6 hours') AS month,COUNT(*) AS total") &&
+  dashboard.includes("GROUP BY strftime('%Y-%m',created_at,'+6 hours') ORDER BY month`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null):Promise.resolve(null),"),
+  "Monthly new-customer D1 read must be permission gated and preserve an unavailable state");
 assert.ok(dashboard.includes("monthly:readCustomers?(monthly??[]):[],") &&
   dashboard.includes("monthlyAvailable:readCustomers&&monthly!==null,"),
   "Keep a safe UI array, and never mark unauthorized or failed reads as verified");
@@ -229,4 +230,5 @@ assert.equal(Number([].find(x=>x.month==="2026-11")?.total||0),0,
   "A successful empty month remains a verified zero");
 
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
+
 
