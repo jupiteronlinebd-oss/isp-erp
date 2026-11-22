@@ -3,6 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
 import { AuthProvider } from '@/auth/auth-context';
+import { MobileLanguageProvider } from '@/lib/mobile-language';
 
 function PwaRegistration() {
   useEffect(() => {
@@ -13,5 +14,5 @@ function PwaRegistration() {
   return null;
 }
 export default function RootLayout() {
-  return <AuthProvider><PwaRegistration/><StatusBar style="dark"/><Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#f2f6fa' } }} /></AuthProvider>;
+  return <MobileLanguageProvider><AuthProvider><PwaRegistration/><StatusBar style="dark"/><Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#f7f8fc' } }} /></AuthProvider></MobileLanguageProvider>;
 }
