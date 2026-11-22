@@ -14,31 +14,57 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const db = env.DB;
   const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
+  if (!session) throw new Response("Authentication required", {status:401});
+  if (!hasPermission(session,"dashboard.view")) throw new Response("Dashboard view permission required", {status:403});
+  const permissions=session.permissions;
+  const isAdmin=permissions.includes("*");
+  const canRead=(...modules:string[])=>isAdmin||permissions.some(key=>modules.some(module=>key===module+".view"||key===module+".read"||key===module+".list"||key.startsWith(module+".")&&/\.(view|read|list|dashboard|report|status)$/.test(key)));
+  const readCustomers=canRead("customers");
+  const readBilling=canRead("billing","payments");
+  const readExpiry=isAdmin||hasPermission(session,"billing.view");
+  const readNetwork=canRead("network");
+  const readSupport=canRead("support","tickets");
+  const readPop=canRead("pop");
+  const readInventory=canRead("inventory");
+  const readPayroll=canRead("hrm","payroll");
+  // Apply authenticated Branch/POP scope before grouping, ordering or limiting.
+  // A card's visibility is separate from authorization to its underlying rows.
+  const scopeAdmin=session.role==="admin"||session.role==="super_admin";
+  const scopeArgs=scopeAdmin?[]:[session.staffId];
+  const customerScope=scopeAdmin?"1=1":STAFF_CUSTOMER_SCOPE_SQL;
+  const networkScope=scopeAdmin?"1=1":`EXISTS(SELECT 1 FROM staff_branch_scopes viewer
+    WHERE viewer.staff_id=? AND viewer.branch_id=d.branch_id
+      AND (viewer.pop_id IS NULL OR viewer.pop_id=d.pop_id))`;
+  const staffScope=scopeAdmin?"1=1":`s.role NOT IN ('admin','super_admin') AND EXISTS(
+    SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer
+      ON viewer.branch_id=member.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
+    WHERE member.staff_id=s.id AND viewer.staff_id=?)`;
   const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, billingCounts, statuses, network, operations, presence] = await Promise.all([
-    getDashboardStats(db),
-    getTickets(db).catch(() => []),
+    getDashboardStats(db,session),
+    readSupport?getTickets(db,session).catch(() => []):Promise.resolve([]),
     db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS bill,COALESCE(SUM(MAX(0,i.amount-COALESCE(p.received,0))),0) AS due
       FROM invoices i JOIN customers c ON c.id=i.customer_id
       LEFT JOIN (SELECT invoice_id,SUM(amount) AS received FROM payments WHERE lower(payment_status)='completed' GROUP BY invoice_id) p ON p.invoice_id=i.id
       WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL
-      GROUP BY c.id,c.name,c.phone ORDER BY due DESC LIMIT 20`).all().then(r=>r.results).catch(()=>[]),
-    db.prepare(`SELECT COUNT(DISTINCT customer_id) AS total FROM invoices WHERE status IN ('unpaid','partial','overdue') AND archived_at IS NULL`).first().then(r=>Number(r?.total||0)).catch(()=>0),
+      AND ${customerScope}
+      GROUP BY c.id,c.name,c.phone ORDER BY due DESC LIMIT 20`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]),
+    db.prepare(`SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().then(r=>Number(r?.total||0)).catch(()=>0),
     db.prepare(`SELECT strftime('%Y-%m',created_at,'+6 hours') AS month,COUNT(*) AS total
-      FROM customers WHERE strftime('%Y-%m',created_at,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-11 months')
-      GROUP BY strftime('%Y-%m',created_at,'+6 hours') ORDER BY month`).all().then(r=>r.results).catch(()=>null),
+      FROM customers c WHERE c.archived_at IS NULL AND ${customerScope} AND strftime('%Y-%m',created_at,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-11 months')
+      GROUP BY strftime('%Y-%m',created_at,'+6 hours') ORDER BY month`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null),
     db.prepare(`SELECT
       COALESCE(SUM(i.amount),0) AS billed,
       COALESCE(SUM(CASE WHEN i.status='paid' THEN i.amount ELSE COALESCE(p.received,0) END),0) AS collected,
       COALESCE(SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(0,i.amount-COALESCE(p.received,0)) ELSE 0 END),0) AS due
-      FROM invoices i
+      FROM invoices i JOIN customers c ON c.id=i.customer_id
       LEFT JOIN (SELECT invoice_id,SUM(amount) AS received FROM payments WHERE lower(payment_status)='completed' GROUP BY invoice_id) p ON p.invoice_id=i.id
-      WHERE i.archived_at IS NULL`).first().catch(()=>null),
+      WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
     db.prepare(`SELECT
-      COUNT(DISTINCT customer_id) AS billingClients,
-      COUNT(DISTINCT CASE WHEN status='paid' THEN customer_id END) AS paidClients,
-      COUNT(DISTINCT CASE WHEN status='partial' THEN customer_id END) AS partialClients
-      FROM invoices WHERE archived_at IS NULL`).first().catch(()=>null),
-    db.prepare("SELECT status,COUNT(*) AS total FROM customers GROUP BY status").all().then(r=>r.results).catch(()=>[]),
+      COUNT(DISTINCT i.customer_id) AS billingClients,
+      COUNT(DISTINCT CASE WHEN i.status='paid' THEN i.customer_id END) AS paidClients,
+      COUNT(DISTINCT CASE WHEN i.status='partial' THEN i.customer_id END) AS partialClients
+      FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
+    db.prepare(`SELECT c.status,COUNT(*) AS total FROM customers c WHERE c.archived_at IS NULL AND ${customerScope} GROUP BY c.status`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]),
     db.prepare(`SELECT
       SUM(CASE WHEN lower(type) LIKE '%olt%' THEN 1 ELSE 0 END) AS olts,
       SUM(CASE WHEN lower(type) LIKE '%router%' OR lower(type) LIKE '%mikrotik%' THEN 1 ELSE 0 END) AS routers,
@@ -55,36 +81,27 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       SUM(CASE WHEN (lower(type) LIKE '%link%' OR lower(type) LIKE '%uplink%' OR lower(type) LIKE '%upstream%') AND lower(status)='online' THEN 1 ELSE 0 END) AS onlineLinks,
       SUM(CASE WHEN (lower(type) LIKE '%link%' OR lower(type) LIKE '%uplink%' OR lower(type) LIKE '%upstream%') AND lower(status)='offline' THEN 1 ELSE 0 END) AS offlineLinks,
       COUNT(*) AS total
-      FROM network_devices`).first().catch(()=>null),
+      FROM network_devices d WHERE ${networkScope}`).bind(...scopeArgs).first().catch(()=>null),
     Promise.all([
-      db.prepare("SELECT COUNT(*) AS total FROM olt_pon_ports").first().catch(()=>null),
-      db.prepare("SELECT COUNT(*) AS total FROM pon_port_customers").first().catch(()=>null),
-      db.prepare("SELECT COUNT(*) AS total FROM splitters").first().catch(()=>null),
-      db.prepare("SELECT COUNT(*) AS total FROM inventory_items WHERE quantity <= min_quantity").first().catch(()=>null),
-      db.prepare("SELECT COALESCE(SUM(net_salary),0) AS total FROM payroll WHERE status='pending'").first().catch(()=>null),
-      db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE lower(payment_status)='completed'").first().catch(()=>null),
-      db.prepare("SELECT COUNT(DISTINCT customer_id) AS total FROM payments WHERE payment_date >= date('now','start of month') AND payment_status='completed'").first().catch(()=>null),
-      db.prepare("SELECT COUNT(*) AS total FROM customers WHERE status='active' AND expire_date IS NOT NULL AND archived_at IS NULL AND date(expire_date)<date('now','+6 hours')").first().catch(()=>null),
-      db.prepare("SELECT COALESCE(SUM(monthly_bill),0) AS total FROM customers WHERE status='active'").first().catch(()=>null),
-      db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE payment_date >= date('now','start of month') AND payment_status='completed'").first().catch(()=>null),
-      db.prepare(`SELECT COALESCE(z.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE lower(t.status) IN ('open','pending','in_progress') GROUP BY z.name ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[]),
-      db.prepare(`SELECT COALESCE(sz.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' WHERE lower(t.status) IN ('open','pending','in_progress') GROUP BY sz.name ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[]),
-      db.prepare(`SELECT COALESCE(s.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN staff s ON s.id=t.assigned_to WHERE lower(t.status) IN ('resolved','closed') GROUP BY s.name ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[]),
-      db.prepare(`SELECT subject AS name,COUNT(*) AS total FROM tickets WHERE created_at >= date('now','start of month') GROUP BY subject ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[])
+      db.prepare(`SELECT COUNT(*) AS total FROM olt_pon_ports port JOIN network_devices d ON d.id=port.device_id WHERE ${networkScope}`).bind(...scopeArgs).first().catch(()=>null),
+      db.prepare(`SELECT COUNT(*) AS total FROM pon_port_customers link JOIN customers c ON c.id=link.customer_id WHERE c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
+      db.prepare(`SELECT COUNT(*) AS total FROM splitters splitter JOIN olt_pon_ports port ON port.id=splitter.pon_port_id JOIN network_devices d ON d.id=port.device_id WHERE ${networkScope}`).bind(...scopeArgs).first().catch(()=>null),
+      // Legacy inventory_items has no verified Branch/POP owner. Do not expose
+      // its company-wide quantity to scoped readers until ownership is available.
+      scopeAdmin?db.prepare("SELECT COUNT(*) AS total FROM inventory_items WHERE quantity <= min_quantity").first().catch(()=>null):Promise.resolve(null),
+      db.prepare(`SELECT COALESCE(SUM(pay.net_salary),0) AS total FROM payroll pay JOIN staff s ON s.id=pay.staff_id WHERE pay.status='pending' AND ${staffScope}`).bind(...scopeArgs).first().catch(()=>null),
+      db.prepare(`SELECT COALESCE(SUM(p.amount),0) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
+      db.prepare(`SELECT COUNT(DISTINCT p.customer_id) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE strftime('%Y-%m',p.payment_date,'+6 hours')=strftime('%Y-%m','now','+6 hours') AND lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
+      db.prepare(`SELECT COUNT(*) AS total FROM customers c WHERE c.status='active' AND c.expire_date IS NOT NULL AND c.archived_at IS NULL AND date(c.expire_date)<date('now','+6 hours') AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
+      db.prepare(`SELECT COALESCE(SUM(c.monthly_bill),0) AS total FROM customers c WHERE c.status='active' AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
+      db.prepare(`SELECT COALESCE(SUM(p.amount),0) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE strftime('%Y-%m',p.payment_date,'+6 hours')=strftime('%Y-%m','now','+6 hours') AND lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null),
+      db.prepare(`SELECT COALESCE(z.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE lower(t.status) IN ('open','pending','in_progress') AND ${customerScope} GROUP BY z.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]),
+      db.prepare(`SELECT COALESCE(sz.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' WHERE lower(t.status) IN ('open','pending','in_progress') AND ${customerScope} GROUP BY sz.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]),
+      db.prepare(`SELECT COALESCE(s.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN staff s ON s.id=t.assigned_to WHERE lower(t.status) IN ('resolved','closed') AND ${customerScope} GROUP BY s.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]),
+      db.prepare(`SELECT t.subject AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id WHERE t.created_at >= date('now','start of month') AND ${customerScope} GROUP BY t.subject ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[])
     ]),
-    getCustomerPresenceCounts(db)
+    getCustomerPresenceCounts(db,session)
   ]);
-  const permissions=session?.permissions||[];
-  const isAdmin=permissions.includes("*");
-  const canRead=(...modules:string[])=>isAdmin||permissions.some(key=>modules.some(module=>key===module+".view"||key===module+".read"||key===module+".list"||key.startsWith(module+".")&&/\.(view|read|list|dashboard|report|status)$/.test(key)));
-  const readCustomers=canRead("customers");
-  const readBilling=canRead("billing","payments");
-  const readExpiry=isAdmin||!!session&&hasPermission(session,"billing.view");
-  const readNetwork=canRead("network");
-  const readSupport=canRead("support","tickets");
-  const readPop=canRead("pop");
-  const readInventory=canRead("inventory");
-  const readPayroll=canRead("hrm","payroll");
   // Scope the serialized loader payload by the staff member's read permissions.
   // A hidden card must never be the only protection for sensitive dashboard data.
   // Enumerate every returned field. Spreading all stats would serialize
@@ -110,41 +127,37 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   });
   // Read-only executive chart data. Queries fail closed on older D1 schemas.
   // Keep collection and invoice months aligned with the Asia/Dhaka billing calendar.
-  // A readable Customer module does not authorize cross-Branch/POP zone totals.
-  // Reuse the same fail-closed mapped-customer predicate as expiry/collection.
-  const zoneAdmin=session?.role==="admin"||session?.role==="super_admin";
-  const zoneScope=zoneAdmin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;
   const [billingHistory, zoneSummary, recentCollections] = await Promise.all([
     readBilling?db.prepare(`SELECT month, SUM(billed) AS billed, SUM(collected) AS collected FROM (
       SELECT strftime('%Y-%m',i.created_at,'+6 hours') AS month, COALESCE(SUM(i.amount),0) AS billed, 0 AS collected
-      FROM invoices i WHERE i.archived_at IS NULL AND strftime('%Y-%m',i.created_at,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-5 months')
+      FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id WHERE i.archived_at IS NULL AND ${customerScope} AND strftime('%Y-%m',i.created_at,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-5 months')
       GROUP BY strftime('%Y-%m',i.created_at,'+6 hours')
       UNION ALL
       SELECT strftime('%Y-%m',p.payment_date,'+6 hours') AS month, 0 AS billed, COALESCE(SUM(p.amount),0) AS collected
-      FROM payments p WHERE lower(p.payment_status)='completed' AND strftime('%Y-%m',p.payment_date,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-5 months')
+      FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE lower(p.payment_status)='completed' AND ${customerScope} AND strftime('%Y-%m',p.payment_date,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-5 months')
       GROUP BY strftime('%Y-%m',p.payment_date,'+6 hours')
-    ) GROUP BY month ORDER BY month`).all().then(r=>r.results).catch(()=>null):Promise.resolve(null),
+    ) GROUP BY month ORDER BY month`).bind(...scopeArgs,...scopeArgs).all().then(r=>r.results).catch(()=>null):Promise.resolve(null),
     readCustomers?db.prepare(`SELECT COALESCE(z.name,'Unassigned') AS name,
       COUNT(*) AS total, SUM(CASE WHEN lower(c.status)='active' THEN 1 ELSE 0 END) AS active
       FROM customers c LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box'
       LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone'
       LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'
-      WHERE c.archived_at IS NULL ${zoneScope} GROUP BY z.name ORDER BY total DESC LIMIT 6`).bind(...(zoneAdmin?[]:[session?.staffId??0])).all().then(r=>r.results).catch(()=>null):Promise.resolve(null),
+      WHERE c.archived_at IS NULL AND ${customerScope} GROUP BY z.name ORDER BY total DESC LIMIT 6`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null):Promise.resolve(null),
     readBilling?db.prepare(`SELECT p.id,p.amount,p.payment_date,p.payment_method,
       COALESCE(sr.name,se.name) AS collector_name,c.name AS customer_name
       FROM payments p LEFT JOIN invoices i ON i.id=p.invoice_id
-      LEFT JOIN customers c ON c.id=i.customer_id
+      LEFT JOIN customers c ON c.id=p.customer_id
       LEFT JOIN staff sr ON sr.id=p.received_by
       LEFT JOIN staff se ON se.id=p.entry_by
-      WHERE lower(p.payment_status)='completed'
-      ORDER BY p.payment_date DESC LIMIT 5`).all().then(r=>r.results)
+      WHERE lower(p.payment_status)='completed' AND ${customerScope}
+      ORDER BY p.payment_date DESC LIMIT 5`).bind(...scopeArgs).all().then(r=>r.results)
       // Some existing production databases may not yet have entry_by;
       // retain the previous read-only query instead of hiding collections.
       .catch(()=>db.prepare(`SELECT p.id,p.amount,p.payment_date,c.name AS customer_name
         FROM payments p LEFT JOIN invoices i ON i.id=p.invoice_id
-        LEFT JOIN customers c ON c.id=i.customer_id
-        WHERE lower(p.payment_status)='completed'
-        ORDER BY p.payment_date DESC LIMIT 5`).all().then(r=>r.results).catch(()=>null)):Promise.resolve(null)
+        LEFT JOIN customers c ON c.id=p.customer_id
+        WHERE lower(p.payment_status)='completed' AND ${customerScope}
+        ORDER BY p.payment_date DESC LIMIT 5`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null)):Promise.resolve(null)
   ]);
   // Expiry in the coming three Dhaka calendar days, read-only and role-scoped.
   const todayDhaka=dhakaCalendarDate(new Date());
@@ -165,8 +178,19 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   // Preserve the difference between a verified zero and missing/inaccessible expiry data.
   // A failed/unsupported read must never appear as zero expiring clients.
   const expiringClients=readExpiry?(expiryResult===null?null:Number(expiryResult.total??0)):null;
+  // Only completed recorded payments count as collections. Unrecognized methods
+  // stay in Other; they must never be silently presented as digital receipts.
+  const todayCollection=readBilling?await db.prepare(`SELECT
+    COALESCE(SUM(p.amount),0) AS total,
+    COALESCE(SUM(CASE WHEN lower(trim(coalesce(p.payment_method,'')))='cash' THEN p.amount ELSE 0 END),0) AS cash,
+    COALESCE(SUM(CASE WHEN lower(trim(coalesce(p.payment_method,''))) IN ('bank','bank_transfer','bkash','nagad','rocket','sslcommerz','manual_send_money') THEN p.amount ELSE 0 END),0) AS digital,
+    COALESCE(SUM(CASE WHEN lower(trim(coalesce(p.payment_method,''))) NOT IN ('cash','bank','bank_transfer','bkash','nagad','rocket','sslcommerz','manual_send_money') THEN p.amount ELSE 0 END),0) AS other
+    FROM payments p LEFT JOIN customers c ON c.id=p.customer_id
+    WHERE lower(p.payment_status)='completed' AND date(p.payment_date,'+6 hours')=? AND ${customerScope}
+  `).bind(todayDhaka,...scopeArgs).first<{total:number;cash:number;digital:number;other:number}>().catch(()=>null):null;
   return {
     expiringClients,
+    todayCollection,
     billingHistory,
     zoneSummary,
     recentCollections,
@@ -177,7 +201,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     // Distinguish an actual zero-customer month from an unavailable D1 read.
     monthly:readCustomers?(monthly??[]):[],
     monthlyAvailable:readCustomers&&monthly!==null,
-    finance:readBilling?finance||{collected:0,due:0,billed:0}:{collected:0,due:0,billed:0},
+    finance:readBilling?finance||{collected:null,due:null,billed:null}:{collected:0,due:0,billed:0},
     billingCounts:readBilling?billingCounts||{billingClients:0,paidClients:0,partialClients:0}:{billingClients:0,paidClients:0,partialClients:0},
     statuses:readCustomers?statuses:[],
     presence:readCustomers?presence:{total:0,online:0,offline:0,unknown:0,available:false},
@@ -190,7 +214,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   };
 }
 
-const money=(v:unknown)=>"৳ "+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
+const money=(v:unknown)=>v==null?"Unavailable":"৳ "+Number(v).toLocaleString("en-BD",{maximumFractionDigits:2});
+const countLabel=(v:unknown)=>v==null?"Unavailable":Number(v).toLocaleString("en-BD");
 const dashboardBn: Record<string,string> = {
 "Dashboard":"ড্যাশবোর্ড","Admin Dashboard":"অ্যাডমিন ড্যাশবোর্ড","Staff Dashboard":"স্টাফ ড্যাশবোর্ড","Branch Employee Dashboard":"ব্রাঞ্চ কর্মী ড্যাশবোর্ড","Client Dashboard":"ক্লায়েন্ট ড্যাশবোর্ড","Network Operations Center":"নেটওয়ার্ক অপারেশনস সেন্টার","DEVICE SETUP READY":"ডিভাইস সেটআপ প্রস্তুত",
 "OLT Monitoring":"OLT মনিটরিং","Core Router":"কোর রাউটার","Link Monitoring":"লিংক মনিটরিং","REGISTERED":"নিবন্ধিত","TRACKED":"ট্র্যাক করা",
@@ -274,31 +299,31 @@ export default function DashboardPage() {
   }, []);
   useEffect(() => { const sync=()=>{const saved=window.localStorage.getItem("jupiter-ui-language"); if(saved==="bn"||saved==="en") setLang(saved);}; sync(); window.addEventListener("jupiter-language-change",sync); return ()=>window.removeEventListener("jupiter-language-change",sync); }, []);
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
-  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions,presence,expiringClients,billingHistory,zoneSummary,recentCollections,monthlyAvailable}=dashboardData ?? ({} as NonNullable<typeof dashboardData>);
+  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions,presence,expiringClients,billingHistory,zoneSummary,recentCollections,monthlyAvailable,todayCollection}=dashboardData ?? ({} as NonNullable<typeof dashboardData>);
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
   const dashboardExpiredThrough=addUtcCalendarDays(dhakaCalendarDate(new Date()),-1);
   const cards=[
-    ["Total Client",stats.customers,"All registered clients","blue","♙","/customers"],
-    ["Running Clients",stats.activeCustomers,"Active subscriptions","teal","✓","/customers?status=active"],
+    ["Total Client",countLabel(stats.customers),"All registered clients","blue","♙","/customers"],
+    ["Running Clients",countLabel(stats.activeCustomers),"Active subscriptions","teal","✓","/customers?status=active"],
     ["Online Clients",presence.available?presence.online:"—","Verified PPPoE · last 5 minutes","teal","●","/customers?connection_status=online"],
     ["Offline Clients",presence.available?presence.offline:"—","Verified PPPoE · last 5 minutes","purple","●","/customers?connection_status=offline"],
     ["Unknown / Stale Clients",presence.available?presence.unknown:"—","No recent PPPoE verification","dark","?","/customers?connection_status=unknown"],
     ["Inactive Clients",customerStatusCount("inactive"),"Clients marked inactive","purple","⊗","/customers?status=inactive"],
     ["Waiver Clients",customerStatusCount("waiver"),"Waiver status clients","dark","⊘","/customers?status=waiver"],
     ["New Client",monthlyAvailable?Number(monthly.find((m:any)=>String(m.month)===dhakaCalendarDate(new Date()).slice(0,7))?.total||0):"Unavailable","Recently registered this month","blue","+","/customers/new"],
-    ["Renewed Clients",Number(operations[6]?.total||0),"Clients who paid this month","teal","↻","/billing/collections"],
+    ["Renewed Clients",countLabel(operations[6]?.total),"Clients who paid this month","teal","↻","/billing/collections"],
     ["Deactivated Clients",customerStatusCount("deactivated"),"Deactivated status clients","purple","◉","/customers?status=deactivated"],
     ["Left Clients",customerStatusCount("left"),"Clients marked as left","dark","↩","/customers?status=left"],
     ["Billing Clients",Number(billingCounts.billingClients||0),"Clients with invoices","blue","▤","/billing/list"],
     ["Paid Clients",Number(billingCounts.paidClients||0),"Clients with paid invoices","teal","✓","/billing/list?payment_status=paid"],
     ["Partially Paid",Number(billingCounts.partialClients||0),"Clients with partial payment","purple","◒","/billing/list?payment_status=partial"],
     ["Unpaid Clients",unpaidClientCount,"Clients with an outstanding balance","dark","৳","/billing/list?payment_status=due"],
-    ["Online Devices",Number(stats.onlineDevices||0),"Online registered network devices","blue","▥","/network"],
+    ["Online Devices",countLabel(stats.onlineDevices),"Online registered network devices","blue","▥","/network"],
     ["Blocked Clients",customerStatusCount("blocked"),"Clients marked as blocked","teal","⊘","/customers?status=blocked"],
-    ["Bill Date Expire",Number(operations[7]?.total||0),"Active clients past expiry date","purple","◷","/customers?status=active&expire_to="+dashboardExpiredThrough],
+    ["Bill Date Expire",countLabel(operations[7]?.total),"Active clients past expiry date","purple","◷","/customers?status=active&expire_to="+dashboardExpiredThrough],
     ["Unpaid Extension","—","Extension metrics unavailable","dark","◷","/billing/list?payment_status=due"],
     ["Total POP",Number(network.pops||0),"Registered POP locations","blue","⌖","/pop/list"],
-    ["Total POP Clients",Number(operations[1]?.total||0),"Customer records linked to PON ports","teal","♧","/network/olt-dashboard"],
+    ["Total POP Clients",countLabel(operations[1]?.total),"Customer records linked to PON ports","teal","♧","/network/olt-dashboard"],
     ["Enabled POP Clients","—","Enablement metrics unavailable","purple","✓","/pop/list"],
     ["Disabled POP Clients","—","Enablement metrics unavailable","dark","×","/pop/list"]
   ];
@@ -752,9 +777,9 @@ export default function DashboardPage() {
     </header>
     <div className="jbd-command-intro"><span>Real-time ISP Operations, Billing, Network &amp; Team Overview</span></div>
     <section className="jbd-executive-grid" aria-label="Executive KPI overview">
-      {showCustomers&&<Link to="/customers?status=active" className="jbd-executive-card jbd-exec-purple"><span className="jbd-exec-label">♟ Total Active Clients</span><strong>{Number(stats.activeCustomers||0).toLocaleString("en-BD")}</strong><small>{presence.available?`${Number(presence.online||0).toLocaleString("en-BD")} online · ${Number(presence.offline||0).toLocaleString("en-BD")} offline`:"PPPoE presence not verified"}</small></Link>}
+      {showCustomers&&<Link to="/customers?status=active" className="jbd-executive-card jbd-exec-purple"><span className="jbd-exec-label">♟ Total Active Clients</span><strong>{countLabel(stats.activeCustomers)}</strong><small>{presence.available?`${Number(presence.online||0).toLocaleString("en-BD")} online · ${Number(presence.offline||0).toLocaleString("en-BD")} offline`:"PPPoE presence not verified"}</small></Link>}
       {showBilling&&<Link to="/billing/collections" className="jbd-executive-card jbd-exec-green"><span className="jbd-exec-label">৳ Monthly Collected</span><strong>{money(operations[9]?.total)}</strong><small>Verified month-to-date collections</small></Link>}
-      {showBilling&&<Link to="/billing/list" className="jbd-executive-card jbd-exec-blue"><span className="jbd-exec-label">▥ Monthly Bill</span><strong>{money(operations[8]?.total)}</strong><small>Current active-client monthly billing</small></Link>}
+      {showBilling&&<Link to="/billing/collections" className="jbd-executive-card jbd-exec-blue"><span className="jbd-exec-label">৳ Today's Collection</span><strong>{money(todayCollection?.total)}</strong><small>{todayCollection?`Cash ${money(todayCollection.cash)} · Digital ${money(todayCollection.digital)}`:"Collection data unavailable"}{todayCollection&&Number(todayCollection.other)!==0?` · Other ${money(todayCollection.other)}`:""}</small></Link>}
       {showBilling&&<Link to="/billing/list?payment_status=due" className="jbd-executive-card jbd-exec-red"><span className="jbd-exec-label">⚠ Total Overdue Amount</span><strong>{money(finance.due)}</strong><small>{unpaidClientCount} clients with outstanding balances</small></Link>}
     </section>
     <section className="jbd-command-mini" aria-label="Quick operational indicators">
@@ -767,7 +792,7 @@ export default function DashboardPage() {
       {(isSuperUser||canViewModule("settings"))&&<Link to="/settings/sms" className="jbd-mini-card"><span>✉ SMS Balance</span><strong>—</strong><small>Balance not available in dashboard loader</small></Link>}
     </section>
     <div className="jbd-reference-row">
-      {showBilling&&<section className="jbd-panel jbd-reference-chart"><div className="jbd-panel-head"><h2>▥ Monthly Billed vs. Collected (Last 6 Months)</h2><Link className="jbd-pill" to="/billing/collections">View details →</Link></div>{billingHistory===null?<p className="jbd-reference-note" role="status">Billing history unavailable; values are not verified.</p>:<><div className="jbd-chart-legend"><span>■ Billed</span><span>■ Collected</span></div><div className="jbd-billing-bars">{lastSixDhakaMonths.map(month=>billingHistory.find((row:any)=>String(row.month)===month)||{month,billed:0,collected:0}).map((m:any)=>{const peak=Math.max(1,...billingHistory.map((v:any)=>Math.max(Number(v.billed||0),Number(v.collected||0))));return <div className="jbd-billing-month" key={String(m.month)} role="group" aria-label={`${String(m.month)}: billed ${money(m.billed)}, collected ${money(m.collected)}`}><div className="jbd-billing-columns" aria-hidden="true"><div title={"Billed "+money(m.billed)} style={{height:(100*Number(m.billed||0)/peak)+"%"}}/><div title={"Collected "+money(m.collected)} style={{height:(100*Number(m.collected||0)/peak)+"%"}}/></div><span>{String(m.month).slice(5)}</span></div>})}</div></>}<div className="jbd-progress-label"><span>Current billed</span><strong>{money(operations[8]?.total)}</strong><span>Collected</span><strong>{money(operations[9]?.total)}</strong></div>{showCustomers&&<div className="jbd-billing-client-summary" aria-label="Current client status and new clients this month"><Link to="/customers" className="jbd-billing-client-stat"><span>＋ New this month</span><strong>{Number(monthly.find((m:any)=>String(m.month)===dhakaMonth)?.total||0)}</strong></Link><Link to="/customers?status=active" className="jbd-billing-client-stat"><span>✓ Active clients</span><strong>{customerStatusCount("active")}</strong></Link><Link to="/customers?status=inactive" className="jbd-billing-client-stat"><span>◌ Inactive clients</span><strong>{customerStatusCount("inactive")}</strong></Link><Link to="/customers?status=left" className="jbd-billing-client-stat"><span>↩ Left clients</span><strong>{customerStatusCount("left")}</strong></Link></div>}</section>}
+      {showBilling&&<section className="jbd-panel jbd-reference-chart"><div className="jbd-panel-head"><h2>▥ Monthly Billed vs. Collected (Last 6 Months)</h2><Link className="jbd-pill" to="/billing/collections">View details →</Link></div>{billingHistory===null?<p className="jbd-reference-note" role="status">Billing history unavailable; values are not verified.</p>:<><div className="jbd-chart-legend"><span>■ Billed</span><span>■ Collected</span></div><div className="jbd-billing-bars">{lastSixDhakaMonths.map(month=>billingHistory.find((row:any)=>String(row.month)===month)||{month,billed:0,collected:0}).map((m:any)=>{const peak=Math.max(1,...billingHistory.map((v:any)=>Math.max(Number(v.billed||0),Number(v.collected||0))));return <div className="jbd-billing-month" key={String(m.month)} role="group" aria-label={`${String(m.month)}: billed ${money(m.billed)}, collected ${money(m.collected)}`}><div className="jbd-billing-columns" aria-hidden="true"><div title={"Billed "+money(m.billed)} style={{height:(100*Number(m.billed||0)/peak)+"%"}}/><div title={"Collected "+money(m.collected)} style={{height:(100*Number(m.collected||0)/peak)+"%"}}/></div><span>{String(m.month).slice(5)}</span></div>})}</div></>}<div className="jbd-progress-label"><span>Current billed</span><strong>{money(operations[8]?.total)}</strong><span>Collected</span><strong>{money(operations[9]?.total)}</strong></div>{showCustomers&&<div className="jbd-billing-client-summary" aria-label="Current client status and new clients this month"><Link to="/customers" className="jbd-billing-client-stat"><span>＋ New this month</span><strong>{monthlyAvailable?Number(monthly.find((m:any)=>String(m.month)===dhakaMonth)?.total||0):"Unavailable"}</strong></Link><Link to="/customers?status=active" className="jbd-billing-client-stat"><span>✓ Active clients</span><strong>{customerStatusCount("active")}</strong></Link><Link to="/customers?status=inactive" className="jbd-billing-client-stat"><span>◌ Inactive clients</span><strong>{customerStatusCount("inactive")}</strong></Link><Link to="/customers?status=left" className="jbd-billing-client-stat"><span>↩ Left clients</span><strong>{customerStatusCount("left")}</strong></Link></div>}</section>}
       {(showNetwork||showCustomers)&&<section className="jbd-panel jbd-reference-chart"><div className="jbd-panel-head"><h2>◈ Zone Performance &amp; Optical Health</h2>{showNetwork&&<Link className="jbd-pill" to="/network-olt-dashboard">OLT Dashboard →</Link>}</div>{showCustomers&&(zoneSummary===null?<p className="jbd-reference-note" role="status">Zone customer summary unavailable; values are not verified.</p>:zoneSummary.length?<div className="jbd-zone-bars">{zoneSummary.map((z:any,i:number)=><div className="jbd-zone-row" key={i}><div><span>{String(z.name)}</span><strong>{Number(z.active||0)} / {Number(z.total||0)} active</strong></div><div className="jbd-zone-track" role="progressbar" aria-label={`${String(z.name)} active clients`} aria-valuemin={0} aria-valuemax={Math.max(1,Number(z.total||0))} aria-valuenow={Math.min(Math.max(0,Number(z.active||0)),Math.max(1,Number(z.total||0)))}><span aria-hidden="true" style={{width:(100*Number(z.active||0)/Math.max(1,Number(z.total||0)))+"%"}}/></div></div>)}</div>:<p className="jbd-reference-note">No zone customer records found.</p>)}{showNetwork&&<div className="jbd-health-grid"><div><span>Routers online</span><strong>{dashboardRouterOnline} / {dashboardRouterCount}</strong></div><div><span>Registered OLTs</span><strong>{Number(network.olts||0)}</strong></div><div><span>Switches online</span><strong>{Number(network.onlineSwitches||0)} / {Number(network.switches||0)}</strong></div></div>}<p className="jbd-reference-note">Weak ONU optical signal counts require verified collector readings.</p></section>}
 
     </div>
@@ -816,7 +841,7 @@ export default function DashboardPage() {
         {canViewModule("payments","billing")&&<article className="jbd-ops-panel"><div className="jbd-ops-heading"><span>▣</span><strong>Payment Approvals &amp; Unmatched Webhooks</strong></div><Link to="/payments-approvals" className="jbd-ops-item"><span>Pending Approvals</span><b>View queue ↗</b></Link><Link to="/payment-matching" className="jbd-ops-item"><span>Unmatched Payments</span><b>Review ↗</b></Link><small>Counts unavailable; open source records</small></article>}
         {canViewModule("customers")&&<article className="jbd-ops-panel"><div className="jbd-ops-heading"><span>◉</span><strong>Customer Service &amp; Change Requests</strong></div><Link to="/customer-requests" className="jbd-ops-item"><span>New Connection Requests</span><b>Open ↗</b></Link><Link to="/customer-change-requests" className="jbd-ops-item"><span>Package / Profile Changes</span><b>Manage ↗</b></Link><small>Pending totals require verified request records</small></article>}
         {canViewModule("hrm","payroll")&&<article className="jbd-ops-panel"><div className="jbd-ops-heading"><span>♟</span><strong>HRM &amp; Today's Attendance</strong></div><Link to="/hrm-attendance-history" className="jbd-ops-item"><span>Staff Attendance</span><b>View report ↗</b></Link><small>Live attendance counts available in HRM reports</small></article>}
-        {canViewModule("inventory")&&<article className="jbd-ops-panel"><div className="jbd-ops-heading"><span>⬡</span><strong>Inventory &amp; Hardware Stock</strong></div><Link to="/jos-inventory" className="jbd-ops-item"><span>Low-stock items</span><b>{Number(operations[3]?.total||0)}</b></Link><small>Verified stock alerts</small></article>}
+        {canViewModule("inventory")&&<article className="jbd-ops-panel"><div className="jbd-ops-heading"><span>⬡</span><strong>Inventory &amp; Hardware Stock</strong></div><Link to="/jos-inventory" className="jbd-ops-item"><span>Low-stock items</span><b>{countLabel(operations[3]?.total)}</b></Link><small>{operations[3]===null?"Scoped stock summary unavailable":"Verified stock alerts"}</small></article>}
         {showNetwork&&<article className="jbd-ops-panel"><div className="jbd-ops-heading"><span>⌁</span><strong>Network Switches &amp; Packet Loss</strong></div><Link to="/network/packet-loss" className="jbd-ops-item"><span>Registered Switches</span><b>{Number(network.switches||0)}</b></Link><Link to="/network-olt-dashboard" className="jbd-ops-item"><span>Registered OLTs</span><b>{Number(network.olts||0)}</b></Link><small>Weak ONU and optical power require live polling</small></article>}
         {(isSuperUser||canViewModule("settings"))&&<article className="jbd-ops-panel"><div className="jbd-ops-heading"><span>▦</span><strong>Additional Dashboard Modules</strong></div><div className="jbd-ops-item"><span>Role-based Cards</span><b>Enabled</b></div><div className="jbd-ops-item"><span>Permission Scoping</span><b>Active</b></div><small>Use Customize Cards above to manage visibility</small></article>}
       </div>
@@ -933,3 +958,4 @@ export default function DashboardPage() {
     </nav>
   </div>;
 }
+

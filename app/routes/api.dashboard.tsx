@@ -14,7 +14,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const isAdmin = session.role === "admin" || session.role === "super_admin";
   const canRead = (...keys: string[]) => isAdmin || keys.some(key => hasPermission(session, key));
   try {
-    const stats = await getDashboardStats(env.DB);
+    const stats = await getDashboardStats(env.DB, session);
     // The Worker checks dashboard.view, but that does not grant permission to
     // read every module's aggregates. Keep the API aligned with dashboard cards.
     const scoped = {
@@ -34,3 +34,4 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     return Response.json({ success: false, error: "Internal Server Error" }, { status: 500, headers: privateHeaders });
   }
 }
+

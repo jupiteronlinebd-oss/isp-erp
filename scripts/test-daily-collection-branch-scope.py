@@ -89,13 +89,14 @@ print("PASS: dashboard expiry read uses branch/POP scope and excludes VIP/unmapp
 
 # Dashboard zone-summary must be Branch/POP scoped BEFORE aggregation, not
 # filtered client-side after company-wide totals were serialized.
-assert 'const zoneAdmin=session?.role==="admin"||session?.role==="super_admin";' in dashboard
-assert 'const zoneScope=zoneAdmin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;' in dashboard
+assert 'const scopeAdmin=session.role==="admin"||session.role==="super_admin";' in dashboard
+assert 'const customerScope=scopeAdmin?"1=1":STAFF_CUSTOMER_SCOPE_SQL;' in dashboard
+assert 'const scopeArgs=scopeAdmin?[]:[session.staffId];' in dashboard
 zone_call = dashboard.split("readCustomers?db.prepare(", 1)[1]
 zone_sql = zone_call.split(chr(96), 2)[1]
-assert "bind(...(zoneAdmin?[]:[session?.staffId??0])).all()" in zone_call
-scope_placeholder = "$" + "{zoneScope}"
-assert "WHERE c.archived_at IS NULL " + scope_placeholder in zone_sql
+assert "bind(...scopeArgs).all()" in zone_call
+scope_placeholder = "$" + "{customerScope}"
+assert "WHERE c.archived_at IS NULL AND " + scope_placeholder in zone_sql
 assert "GROUP BY z.name" in zone_sql
 assert zone_sql.count(scope_placeholder) == 1
 
@@ -108,8 +109,8 @@ INSERT INTO config_options VALUES
 UPDATE customers SET box_id=12 WHERE id IN (1,3,5,6,7,8,12);
 UPDATE customers SET box_id=22 WHERE id IN (2,9,10);
 """)
-staff_zone_sql = zone_sql.replace(scope_placeholder, " AND " + predicate)
-admin_zone_sql = zone_sql.replace(scope_placeholder, "")
+staff_zone_sql = zone_sql.replace(scope_placeholder, predicate)
+admin_zone_sql = zone_sql.replace(scope_placeholder, "1=1")
 def zones(staff):
     return [(str(row[0]), int(row[1])) for row in db.execute(staff_zone_sql, (staff,))]
 
@@ -121,3 +122,5 @@ assert zones(0) == [], zones(0)
 admin_zones = {row[0]: row[1] for row in db.execute(admin_zone_sql)}
 assert admin_zones == {"North": 6, "South": 3, "Unassigned": 2}, admin_zones
 print("PASS: dashboard zone-summary aggregation is Branch/POP scoped, unmapped and archived fail closed")
+
+

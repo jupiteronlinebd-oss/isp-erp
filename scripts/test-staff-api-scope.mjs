@@ -1,0 +1,204 @@
+#!/usr/bin/env node
+// Actual route/helper SQL against isolated SQLite; authentication is a controlled
+// boundary stub. This is not live D1, session verification, or Android testing.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { stripTypeScriptTypes } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
+
+let principal = null;
+let notificationCalls = 0;
+const root = process.cwd();
+const context = vm.createContext({ Response, Request, URL, Headers, crypto, console, TextEncoder, TextDecoder, Date, setTimeout, clearTimeout });
+const modules = new Map();
+const auth = {
+  getStaffSession: async () => principal,
+  hasPermission: (actor, key) => !!actor && (actor.permissions.includes('*') || actor.permissions.includes(key)),
+  isSameOrigin: request => request.headers.get('Origin') === new URL(request.url).origin,
+};
+const mocks = {
+  'auth.server.ts': auth,
+  'pppoe-secret.server.ts': {encryptPppoeSecret: async () => {throw new Error('Unexpected credential write');}},
+  'nid-encryption.server.ts': {encryptNid: async () => {throw new Error('Unexpected NID write');}},
+  'sms.ts': {sendSms: async () => {notificationCalls++; return {success:true};},getSmsConfig: async () => ({apiUrl:null})},
+  'email.ts': {sendInvoiceEmail: async () => {notificationCalls++; return {success:true};}},
+};
+async function load(filename) {
+  const absolute = path.resolve(root,filename);
+  if (modules.has(absolute)) return modules.get(absolute);
+  const mock = mocks[path.basename(absolute)];
+  if (mock) {
+    const module = new vm.SyntheticModule(Object.keys(mock), function(){for(const [key,value] of Object.entries(mock)) this.setExport(key,value);},{context,identifier:absolute});
+    modules.set(absolute,module); return module;
+  }
+  let original = fs.readFileSync(absolute,'utf8');
+  if (path.basename(absolute) === 'customers._index.tsx') {
+    // Evaluate the actual page loader and data imports without rendering JSX.
+    const start = original.indexOf('export async function loader(');
+    const end = original.indexOf('export default function CustomersPage()',start);
+    assert.ok(start>=0&&end>start,'Customer page loader must remain discoverable');
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|auth.server|sms)";/.test(line));
+    assert.equal(imports.length,5,'Load the page data dependencies from source');
+    original=imports.join('\n')+'\n'+original.slice(start,end);
+  }
+  const source = stripTypeScriptTypes(original,{mode:'strip'});
+  const module = new vm.SourceTextModule(source,{context,identifier:absolute});
+  modules.set(absolute,module);
+  await module.link(async(specifier,owner)=>{
+    const base=path.resolve(path.dirname(owner.identifier),specifier);
+    const target=[base,base+'.ts',base+'.tsx'].find(candidate=>fs.existsSync(candidate));
+    if(!target)throw new Error('Unexpected import: '+specifier);
+    return load(target);
+  });
+  return module;
+}
+async function route(name) {const module=await load('app/routes/'+name);if(module.status!=='evaluated')await module.evaluate();return module.namespace;}
+const sqlite = new DatabaseSync(':memory:');
+const textColumns = 'name phone email address present_address permanent_address status billing_status client_type client_profile mikrotik_profile connection_type device_serial connection_date expire_date client_code username server_name created_at updated_at archived_at mobile_number district upazila fiber_code registration_form_no nid_number protocol_type reference_by assigned_to';
+sqlite.exec(`
+  CREATE TABLE customers(id INTEGER PRIMARY KEY, package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,monthly_bill REAL DEFAULT 1000,balance REAL DEFAULT 0,is_vip INTEGER DEFAULT 0, ${textColumns.split(' ').map(c=>c+' TEXT').join(',')});
+  CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,price REAL DEFAULT 1000,speed_mbps INTEGER DEFAULT 20,duration_days INTEGER DEFAULT 30,mikrotik_router_id INTEGER,is_active INTEGER DEFAULT 1);
+  CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER DEFAULT 1);
+  CREATE TABLE staff_branch_scopes(id INTEGER PRIMARY KEY,staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  CREATE TABLE customer_network_devices(id INTEGER PRIMARY KEY,customer_id INTEGER,router_id INTEGER,status TEXT);
+  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT);
+  CREATE TABLE customer_connection_state(customer_id INTEGER,connection_status TEXT,last_checked_at TEXT,last_online_at TEXT,offline_since TEXT,online_since TEXT);
+  CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,role TEXT,is_active INTEGER DEFAULT 1);
+  CREATE TABLE invoices(id INTEGER PRIMARY KEY,invoice_number TEXT UNIQUE,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,paid_date TEXT,payment_method TEXT,billing_period TEXT,archived_at TEXT,notes TEXT,created_at TEXT,access_token_hash TEXT,access_expires_at TEXT);
+  CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER,customer_id INTEGER,amount REAL,discount_amount REAL DEFAULT 0,payment_method TEXT,transaction_id TEXT,reference TEXT,payment_date TEXT,payment_status TEXT,notes TEXT,created_at TEXT,entry_by INTEGER,received_by INTEGER,approved_by INTEGER);
+  CREATE TABLE tickets(id INTEGER PRIMARY KEY,ticket_number TEXT,customer_id INTEGER,subject TEXT,description TEXT,priority TEXT,status TEXT,assigned_to INTEGER,created_at TEXT,updated_at TEXT,resolved_at TEXT);
+  CREATE TABLE package_changes(id INTEGER,customer_id INTEGER,old_package_name TEXT,new_package_name TEXT,change_type TEXT,old_price REAL,new_price REAL,price_difference REAL,requested_by TEXT,created_at TEXT);
+  CREATE TABLE erp_audit_logs(id INTEGER PRIMARY KEY,actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+  CREATE TABLE payment_change_history(id INTEGER PRIMARY KEY,payment_id INTEGER,field_name TEXT,old_value TEXT,new_value TEXT,changed_by INTEGER);
+  INSERT INTO erp_mikrotik_routers VALUES(1,10,1,1),(2,10,2,1),(3,20,3,1),(4,10,1,0);
+  INSERT INTO packages(id,name,mikrotik_router_id) VALUES(1,'North A',1),(2,'North B',2),(3,'South',3),(4,'Inactive',4),(5,'Unmapped',NULL);
+  INSERT INTO staff(id,name,role) VALUES(100,'North A','manager'),(101,'North branch','manager'),(200,'South','manager'),(900,'No scope','staff'),(1,'Admin','admin');
+  INSERT INTO staff_branch_scopes(staff_id,branch_id,pop_id) VALUES(100,10,1),(101,10,NULL),(200,20,3);
+`);
+const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Dhaka'}).format(new Date());
+const customerInsert=sqlite.prepare("INSERT INTO customers(id,name,phone,package_id,mikrotik_router_id,status,client_code,created_at,updated_at,archived_at) VALUES(?,?,?, ?,?,'active',?,?,?,?)");
+for(const [id,pkg,router,archived] of [[1,1,1,null],[2,2,2,null],[3,3,3,null],[4,5,null,null],[5,1,1,null],[6,1,1,'2026-01-01'],[7,1,null,null],[8,4,4,null],[9,5,null,null]]) {
+  customerInsert.run(id,'Customer '+id,'0170000000'+id,pkg,router,'C'+id,today,today,archived);
+  sqlite.prepare("INSERT INTO invoices(id,invoice_number,customer_id,package_id,amount,status,issue_date,due_date,created_at) VALUES(?,?,?,?,1000,'unpaid',?,?,?)").run(id,'INV-'+id,id,pkg,today,today,today);
+  sqlite.prepare("INSERT INTO payments(id,invoice_id,customer_id,amount,payment_method,payment_date,payment_status,entry_by) VALUES(?,?,?,?,'cash',?,'completed',100)").run(id,id,id,id*10,today);
+  sqlite.prepare("INSERT INTO tickets(id,ticket_number,customer_id,subject,description,priority,status,created_at) VALUES(?,?,?,'Test','Fixture','medium','open',?)").run(id,'TKT-'+id,id,today);
+  sqlite.prepare("INSERT INTO package_changes(id,customer_id,created_at) VALUES(?,?,?)").run(id,id,today);
+}
+sqlite.exec("INSERT INTO customer_network_devices VALUES(1,5,2,'active'),(2,9,1,'active')");
+sqlite.exec(`
+  INSERT INTO config_options(id,name,parent_id,category,status) VALUES
+    (10,'North zone',NULL,'zone','active'),(20,'South zone',NULL,'zone','active'),
+    (11,'North A subzone',10,'sub-zone','active'),(12,'North B subzone',10,'sub-zone','active'),(21,'South subzone',20,'sub-zone','active'),
+    (101,'North A box',11,'box','active'),(102,'North B box',12,'box','active'),(201,'South box',21,'box','active');
+  UPDATE customers SET box_id=CASE WHEN id IN (1,6,7,9) THEN 101 WHEN id IN (2,5) THEN 102 ELSE 201 END,
+    server_name='router-'||id,protocol_type='protocol-'||id,mikrotik_profile='profile-'||id,
+    client_type='type-'||id,connection_type='connection-'||id;
+`);
+let writes=0;
+function statement(sql,args=[]) {
+  return { sql,args, bind(...values){return statement(sql,values);},
+    async first(){return sqlite.prepare(sql).get(...args) ?? null;},
+    async all(){return {results:sqlite.prepare(sql).all(...args)};},
+    async run(){const result=sqlite.prepare(sql).run(...args);writes++;return {success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}
+  };
+}
+const db={prepare:statement,async batch(statements){sqlite.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
+const permissions=['customers.view','billing.view','payments.view','billing.create_invoice','payments.create','payments.remarks.edit','customers.create'];
+const actor=(id=100,role='manager',grants=permissions)=>({staffId:id,role,name:'Fixture',email:'fixture@example.invalid',permissions:grants});
+const args=(url,method='GET',body,origin='https://erp.example.invalid')=>({request:new Request('https://erp.example.invalid'+url,{method,headers:{Origin:origin,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}),context:{cloudflare:{env:{DB:db}}}});
+const customerApi=await route('api.customers.tsx');
+const invoiceApi=await route('api.invoices.tsx');
+const paymentApi=await route('api.payments.tsx');
+const ticketApi=await route('api.tickets.tsx');
+const ticketUpdate=await route('api.tickets-update.tsx');
+const ticketCreate=await route('api.tickets-new.tsx');
+const reportApi=await route('api.reports.tsx');
+const customerPage=await route('customers._index.tsx');
+const ids=rows=>Array.from(rows,row=>Number(row.id)).sort((a,b)=>a-b);
+for(const [api,url] of [[customerApi,'/api/customers'],[invoiceApi,'/api/invoices'],[paymentApi,'/api/payments'],[ticketApi,'/api/tickets'],[reportApi,'/api/reports?report=customers']]) {
+  principal=null;assert.equal((await api.loader(args(url))).status,401);
+  principal=actor(100,'manager',[]);assert.equal((await api.loader(args(url))).status,403);
+}
+for(const [staff,expected] of [[100,[1,7,9]],[101,[1,2,7,9]],[200,[3]],[900,[]]]) {
+  principal=actor(staff);
+  const directory=await customerPage.loader(args('/customers?limit=50'));
+  assert.deepEqual(ids(directory.data),expected,'HTML directory loader must share API row scope');
+  assert.equal(directory.total,expected.length,'HTML directory total scope');
+  for(const counter of ['active','due','newThisMonth'])assert.equal(directory.stats[counter],expected.length,'HTML directory '+counter+' KPI scope');
+  assert.equal(directory.stats.presence.total,expected.length,'HTML directory presence scope');
+  for(const [key,prefix] of [['servers','router-'],['protocols','protocol-'],['profiles','profile-'],['clientTypes','type-'],['connectionTypes','connection-']]) {
+    assert.deepEqual(Array.from(directory.filterOptions[key],item=>item.value).sort(),expected.map(id=>prefix+id).sort(),'HTML directory '+key+' options scope');
+  }
+  const expectedBoxes=[...new Set(expected.map(id=>id===2?102:id===3?201:101))].sort((a,b)=>a-b);
+  assert.deepEqual(ids(directory.filterOptions.boxes),expectedBoxes,'Box filter cannot expose other branches');
+  assert.deepEqual(ids(directory.boxes),expectedBoxes,'Legacy box field shares scope');
+  assert.deepEqual(ids(directory.filterOptions.zones),[...new Set(expectedBoxes.map(id=>id===201?20:10))],'Zone filter scope');
+  assert.deepEqual(ids(directory.filterOptions.subZones),expectedBoxes.map(id=>id===201?21:id===102?12:11),'Subzone filter scope');
+  assert.deepEqual(ids(directory.filterOptions.packages),[...new Set(expected.map(id=>id===2?2:id===3?3:id===9?5:1))].sort((a,b)=>a-b),'Package filter scope');
+  assert.deepEqual(ids(directory.staff),staff===100?[100]:staff===101?[100,101]:staff===200?[200]:[],'Staff filter scope');
+  const customers=await (await customerApi.loader(args('/api/customers?limit=50'))).json();
+  assert.deepEqual(ids(customers.data),expected,'Customer scope');assert.equal(customers.pagination.total,expected.length);
+  assert.deepEqual(ids((await (await invoiceApi.loader(args('/api/invoices'))).json()).data),expected,'Invoice scope');
+  const payments=await (await paymentApi.loader(args('/api/payments'))).json();
+  assert.deepEqual(ids(payments.payments),expected,'Payment scope');assert.equal(payments.total,expected.length);
+  assert.equal(payments.summary.collected,expected.reduce((sum,id)=>sum+id*10,0),'Summary shares row scope');
+  assert.deepEqual(ids(payments.invoices),expected,'Invoice options share row scope');
+  assert.deepEqual(ids((await (await ticketApi.loader(args('/api/tickets'))).json()).data),expected,'Ticket scope');
+  for(const report of ['customers','newCustomers','disconnected','packages','packageChanges','invoices','payments','due','tickets']) {
+    const response=await reportApi.loader(args('/api/reports?report='+report));assert.equal(response.status,200,report);
+    const result=await response.json();
+    for(const row of result.rows)if(row['Customer ID']!==undefined)assert.ok(expected.includes(Number(row['Customer ID'])),report+' leaked scope');
+    if(report==='packages')assert.equal(result.rows.reduce((sum,row)=>sum+row.Customers,0),expected.length,'Package totals scope');
+  }
+}
+principal=actor();
+assert.equal((await customerPage.loader(args('/customers?q=Customer%203'))).total,0,'HTML directory search cannot bypass scope');
+principal=null;await assert.rejects(customerPage.loader(args('/customers')),error=>error.status===401);
+principal=actor(100,'manager',[]);await assert.rejects(customerPage.loader(args('/customers')),error=>error.status===403);
+principal=actor();
+assert.equal((await (await customerApi.loader(args('/api/customers?q=Customer%203'))).json()).pagination.total,0,'Search cannot bypass scope');
+assert.equal((await (await ticketApi.loader(args('/api/tickets?customer_id=3'))).json()).data.length,0,'Customer filter cannot bypass scope');
+assert.equal((await ticketApi.loader(args('/api/tickets?customer_id=bad'))).status,400);
+assert.equal((await reportApi.loader(args('/api/reports?report=security'))).status,403);
+const csv=await (await reportApi.loader(args('/api/reports?report=customers&format=csv'))).text();
+assert.ok(csv.includes('Customer 1'));assert.ok(!csv.includes('Customer 3'),'CSV bypass');
+// Completed discounts reduce report debt; pending funds never do.
+sqlite.exec("UPDATE payments SET discount_amount=50 WHERE id=1");
+const dueRows=(await (await reportApi.loader(args('/api/reports?report=due'))).json()).rows;
+assert.equal(dueRows.find(row=>Number(row['Customer ID'])===1).Due,940);
+sqlite.exec("UPDATE payments SET discount_amount=NULL WHERE id=1");
+const legacyDue=(await (await reportApi.loader(args('/api/reports?report=due'))).json()).rows;
+assert.equal(legacyDue.find(row=>Number(row['Customer ID'])===1).Due,990);
+const before=writes;
+assert.equal((await invoiceApi.action(args('/api/invoices','POST',{customer_id:3,amount:100}))).status,404);
+assert.equal((await invoiceApi.action(args('/api/invoices','POST',{customer_id:1,package_id:3,amount:100}))).status,404,'Cannot select an invoice package from another branch');
+principal=actor(100,'manager',[...permissions,'payments.assign_receiver']);
+for(const receiverId of [200,999]) {
+  assert.equal((await paymentApi.action(args('/api/payments','POST',{customer_code:'C1',invoice_id:1,amount:100,payment_method:'cash',received_by:receiverId}))).status,404,'Payment entry rejects receiving staff outside scope or absent');
+  assert.equal((await paymentApi.action(args('/api/payments','POST',{intent:'update',payment_id:1,received_by:receiverId}))).status,404,'Payment receiver update rejects staff outside scope or absent');
+}
+principal=actor();
+assert.equal((await paymentApi.action(args('/api/payments','POST',{intent:'update',payment_id:3,notes:'wrong branch'}))).status,404);
+assert.equal((await customerApi.action(args('/api/customers','POST',{name:'Wrong branch',phone:'01700000000',package_id:3}))).status,403);
+assert.equal((await ticketUpdate.action(args('/api/tickets-update','POST',{ticket_id:1,status:'closed'}))).status,403);
+assert.equal((await ticketCreate.action(args('/api/tickets-new','POST',{customer_id:1,subject:'test',description:'test'}))).status,403);
+assert.equal(writes,before,'Denied requests must not write');assert.equal(notificationCalls,0);
+principal=actor(1,'admin',['*']);
+for(const report of ['__proto__','constructor','toString','unknown'])assert.equal((await reportApi.loader(args('/api/reports?report='+report))).status,400,'Unknown report keys must fail closed');
+assert.equal((await (await customerApi.loader(args('/api/customers?limit=50'))).json()).data.length,8,'Admin directory preserved');
+const adminDirectory=await customerPage.loader(args('/customers?limit=50'));
+assert.equal(adminDirectory.data.length,8,'Administrator HTML directory preserved');
+assert.equal(adminDirectory.filterOptions.packages.length,5,'Administrator retains unassigned package options');
+assert.equal(adminDirectory.filterOptions.boxes.length,3,'Administrator retains full geography options');
+assert.equal((await ticketUpdate.action(args('/api/tickets-update','POST',{ticket_id:1,status:'closed'},'https://other.example.invalid'))).status,403);
+assert.equal((await ticketUpdate.action(args('/api/tickets-update','POST',{ticket_id:1,status:'closed'}))).status,200);
+assert.equal(sqlite.prepare('SELECT status FROM tickets WHERE id=1').get().status,'closed');
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM erp_audit_logs WHERE action='support.ticket.update'").get().n,1);
+principal=actor();sqlite.exec('DELETE FROM staff_branch_scopes WHERE staff_id=100');
+assert.equal((await (await customerApi.loader(args('/api/customers'))).json()).data.length,0,'Revoked scope must take effect');
+const mobileAuth=fs.readFileSync('apps/mobile/src/auth/auth-context.tsx','utf8');
+assert.ok(mobileAuth.includes('Number(position.timestamp)')&&mobileAuth.includes('captured_at: capturedAt'),'Do not restamp old GPS fixes');
+sqlite.close();
+console.log('PASS: actual staff APIs isolate Branch/POP rows, aggregates, search, report exports and denied writes; admin ticket audit preserved');

@@ -190,14 +190,17 @@ const [data, setData] = useState<Payload | null>(null);
         if (!r.ok || !j.success) throw new Error(j.error || "Live RouterOS monitoring unavailable.");
         if (active) {
           setMonitoring({
-            mode: j.mode === "live" && Array.isArray(j.targets) && j.targets.length ? "live" : "unconfigured",
+            mode: j.mode === "unavailable" ? "unavailable" : j.mode === "live" && Array.isArray(j.targets) && j.targets.length ? "live" : "unconfigured",
             checked_at: j.checked_at || null,
             targets: Array.isArray(j.targets) ? j.targets : []
           });
           setMonitorError("");
         }
       } catch (e) {
-        if (active) setMonitorError(e instanceof Error ? e.message : "Live RouterOS monitoring unavailable.");
+        if (active) {
+          setMonitorError(e instanceof Error ? e.message : "Live RouterOS monitoring unavailable.");
+          setMonitoring(null);
+        }
       }
     };
     void refreshMonitoring();
@@ -367,7 +370,7 @@ const [data, setData] = useState<Payload | null>(null);
       {(monitoring?.targets||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:7}}>
         {(monitoring.targets||[]).map((p:any,i:number)=><div key={p.source_router_id+"-"+p.address+"-"+i} style={{border:"1px solid #e5eaf2",borderRadius:8,padding:9}}>
           <div style={{fontSize:12,fontWeight:700}}>{p.name}</div>
-          <div style={{fontSize:11,fontWeight:700,color:p.online?"#15966b":"#dc5656",marginTop:4}}>{p.online?t("ONLINE"):t("OFFLINE")}</div>
+          <div style={{fontSize:11,fontWeight:700,color:p.online===true?"#15966b":p.online===false?"#dc5656":"#64748b",marginTop:4}}>{p.online===true?t("ONLINE"):p.online===false?t("OFFLINE"):t("UNKNOWN")}</div>
           <div style={{fontSize:10,color:"#64748b"}}>{p.latency_ms!=null?Number(p.latency_ms).toFixed(1)+" ms":t("Latency unavailable")} · {t("loss")} {p.packet_loss!=null?Number(p.packet_loss).toFixed(0)+"%":"—"}</div>
           <div style={{fontSize:10,color:"#94a3b8"}}>{p.source_router||t("API-SSL Router")} · {p.address||t("Address unavailable")}</div>
         </div>)}
@@ -498,13 +501,13 @@ const [data, setData] = useState<Payload | null>(null);
     <section style={{ ...card, marginTop: 16 }}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
         <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("Router-originated Live Ping")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>{t("ICMP probes run from your connected MikroTik router · refreshes every 30 seconds")}</p></div>
-        <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?t("● LIVE ROUTER PROBES"):t("● NOT CONNECTED")}</span>
+        <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?t("● LIVE ROUTER PROBES"):monitoring?.mode==="unavailable"?t("● PROBES UNAVAILABLE"):t("● NOT CONNECTED")}</span>
       </div>
       {monitorError ? <p role="alert" style={{color:"#c24141",fontSize:13}}>{monitorError}</p> : null}
       {monitoring?.mode==="unconfigured" ? <p style={{fontSize:13,color:"#64748b",marginBottom:0}}>{t("No HTTPS ping telemetry sample has been received from this router yet. Even if the router heartbeat is active, no demo result is shown until ping samples arrive.")}</p> : null}
-      {monitoring?.mode==="live" ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:10,marginTop:14}}>
+      {monitoring?.mode==="live"||monitoring?.mode==="unavailable" ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:10,marginTop:14}}>
         {(monitoring.targets||[]).map((p:any,i:number)=><div key={p.source_router_id+"-"+p.address+"-"+i} style={{border:"1px solid #e5eaf2",borderRadius:11,padding:12,background:"#fbfdff"}}>
-          <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:13}}>{p.name}</strong><span style={{fontSize:11,fontWeight:700,color:p.online?"#15966b":"#dc5656"}}>{p.online?t("ONLINE"):t("OFFLINE")}</span></div>
+          <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:13}}>{p.name}</strong><span style={{fontSize:11,fontWeight:700,color:p.online===true?"#15966b":p.online===false?"#dc5656":"#64748b"}}>{p.online===true?t("ONLINE"):p.online===false?t("OFFLINE"):t("UNKNOWN")}</span></div>
           <div style={{fontSize:11,color:"#78869d",marginTop:4}}>{p.address} · via {p.source_router}</div>
           <div style={{display:"flex",gap:12,flexWrap:"wrap",fontSize:12,marginTop:10}}><span><b>{p.latency_ms==null?"—":p.latency_ms+" ms"}</b> {t("latency")}</span><span><b>{p.packet_loss==null?"—":p.packet_loss+"%"}</b> loss</span></div>
         </div>)}

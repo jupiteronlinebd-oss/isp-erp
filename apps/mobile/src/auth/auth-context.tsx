@@ -72,13 +72,16 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
         }
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
         if (cancelled || AppState.currentState !== 'active') return;
+        // Preserve the GPS fix timestamp; stale cached fixes must not become fresh proof.
+        const capturedAt = Number(position.timestamp);
+        if (!Number.isFinite(capturedAt) || Math.abs(Date.now() - capturedAt) > 30_000) return;
         const response = await apiRequest('/api/session-location', {
           method: 'POST',
           body: JSON.stringify({
             latitude: position.coords.latitude,
             longitude: position.coords.longitude,
             accuracy: position.coords.accuracy,
-            captured_at: Date.now(),
+            captured_at: capturedAt,
           }),
         });
         await rejectExpiredSession(response);
@@ -101,7 +104,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       if (state === 'active') void checkpoint();
     });
     return () => { cancelled = true; clearInterval(timer); clearInterval(heartbeatTimer); subscription.remove(); };
-  }, [identity?.kind]);
+  }, [identity?.kind, identity?.staffId]);
   const login = useCallback(async ({ identifier, password }: LoginInput) => {
     setError('');
     const location = await locationPayload();
@@ -137,3 +140,4 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 export function useAuth() { const value = useContext(AuthContext); if (!value) throw new Error('AuthProvider missing'); return value; }
+
