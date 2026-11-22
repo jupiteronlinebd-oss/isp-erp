@@ -1126,11 +1126,21 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/nms" || path === "/api/nms/ingest" || path === "/api/nms/agent-config") return null;
   if (path === "/backup-settings" || path === "/api/backup-settings") return method === "GET" || method === "HEAD" ? "backup.view" : "backup.manage";
   if (path === "/api/backup-preflight") return "backup.view";
-  if (path === "/" || path === "/api/dashboard") return "dashboard.view";
+  if (path === "/" || path === "/api/dashboard" || path === "/api/dashboard-layout") return "dashboard.view";
   if (path === "/reports/btrc-dis") return "btrc.dis.view";
   if (path === "/reports/btrc-traffic-graph") return "btrc.traffic_graph.view";
   if (path === "/network/accounting" || path === "/api/network-accounting") return "btrc.accounting.view";
   if (path === "/btrc/settings" || path === "/api/btrc-accounting-settings") return "btrc.accounting.manage";
+  const staffPage=path.replace(/\.data$/,"");
+  if(staffPage==="/settings/customizer" || path==="/api/ui-settings" || path==="/api/ui-settings/roles")return "ui.customize";
+  if(path==="/api/ui-settings/assets")return "ui.brand.assets";
+  if(staffPage==="/settings/invoice-brand") return "settings.invoice_brand.manage";
+  if(staffPage==="/settings/billing-grace") return "settings.billing_grace.manage";
+  if(/^\/settings\/list-layout\/(clients|billing)$/.test(staffPage))return "settings.list_layout.manage";
+  if(/^\/customers\/\d+\/billing-date\/expiry$/.test(staffPage))return "customers.expiry.extend";
+  if(/^\/customers\/\d+\/billing-date\/grace$/.test(staffPage))return "customers.grace.manage";
+  if(staffPage==="/customers/requests")return null; // The route enforces create, view and assignment independently.
+  if (path === "/api/erp-appearance") return "settings.appearance.manage";
   if (path === "/staff-permissions") return "roles.manage";
   if (path === "/api/hrm/devices" || path === "/api/hrm/adapters") return method === "GET" || method === "HEAD" ? "hrm.devices.view" : "hrm.devices.manage";
   if (path === "/modules/hrm-attendance-devices") return "hrm.devices.view";
@@ -1323,7 +1333,7 @@ export default {
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
-    } else if (!publicPaths.has(path) && !isPublicInvoice) {
+    } else if (!publicPaths.has(path) && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
       const sessionLocationRequest = path === "/api/session-location";
       let session: StaffSession | null;
       try {
@@ -1349,7 +1359,9 @@ export default {
       }
       // Every authenticated employee can verify their own session location; the
       // route independently checks current account, policy and fresh GPS evidence.
-      if (!permission && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && path !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && path !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
+      const selfPhotoRequest = request.method === "GET" && /^\/api\/hrm\/staff-document\/[1-9]\d*$/.test(path) && new URL(request.url).searchParams.get("selfPhoto") === "1";
+      const ownProfileRequest=((path==="/my-profile" || path==="/my-profile.data") && ["GET","HEAD"].includes(request.method)) || (path==="/api/my-profile" && ["GET","POST","HEAD"].includes(request.method));
+      if (!permission && !/^\/customers\/requests(?:\.data)?$/.test(path) && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && path !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && path !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
     }
@@ -1373,7 +1385,7 @@ export default {
     if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); try{return securityHeaders(await handleNetworkDevices(request,env,staffSession));}catch(error){console.error("Network device inventory API error",{method:request.method,category:"network_devices",message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Device inventory database operation failed. Check Worker logs and D1 migration status.",code:"NETWORK_DEVICE_STORAGE_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }
 
-    const response = await requestHandler(request, { cloudflare: { env, ctx } });
+    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {routePermission:requiredPermission}));
     return securityHeaders(response);
   },
 

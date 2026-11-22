@@ -1,0 +1,47 @@
+import type { ActionFunctionArgs } from "react-router";
+import {
+  getStaffSession,
+  hasPermission,
+  isSameOrigin,
+} from "../lib/auth.server";
+import { appearanceKey, validAppearance } from "../lib/erp-appearance";
+export async function action({ request, context }: ActionFunctionArgs) {
+  const reply = (v: object, status: number) =>
+    Response.json(v, {
+      status,
+      headers: { "Cache-Control": "private,no-store" },
+    });
+  if (request.method !== "POST" || !isSameOrigin(request))
+    return reply({ error: "Invalid request." }, 403);
+  const env = context.cloudflare.env as Env,
+    actor = await getStaffSession(env, request);
+  if (!actor) return reply({ error: "Please sign in again." }, 401);
+  if (!hasPermission(actor, "settings.appearance.manage"))
+    return reply({ error: "Appearance permission required." }, 403);
+  const body = await request.json().catch(() => null);
+  if (!validAppearance(body)) return reply({ error: "Invalid colors." }, 400);
+  const next = {
+      hiddenHelp:[...new Set(body.hiddenHelp||[])],
+      light: body.light,
+      dark: body.dark,
+      revision: crypto.randomUUID(),
+    },
+    json = JSON.stringify(next);
+  const saved = body.revision
+    ? await env.DB.prepare(
+        "UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND json_extract(value,'$.revision')=?",
+      )
+        .bind(json, appearanceKey, body.revision)
+        .run()
+    : await env.DB.prepare(
+        "INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",
+      )
+        .bind(appearanceKey, json)
+        .run();
+  return saved.meta.changes
+    ? reply({ appearance: next }, 200)
+    : reply(
+        { error: "Another administrator saved changes. Reload the page." },
+        409,
+      );
+}

@@ -13,6 +13,9 @@ const context = vm.createContext({ Response, Request, URL, Date, Intl, console }
 const scopeSource = fs.readFileSync('app/lib/customer-branch-scope.server.ts', 'utf8');
 vm.runInContext(scopeSource.replace('export const', 'const') + '\nglobalThis.STAFF_CUSTOMER_SCOPE_SQL=STAFF_CUSTOMER_SCOPE_SQL;', context);
 context.getStaffSession = async () => principal;
+// Layout permissions and concurrent edits are covered by test-staff-list-layout.
+context.tableSettings=async()=>null;context.mergeTable=async(db,list,layout)=>layout;context.readListLayout=async()=>({revision:0,items:[]});
+context.listForStaff = async () => ({revision:0,items:[],canManage:false});
 context.hasPermission = (session, key) => session?.permissions.some(p => p === '*' || p === key);
 context.getSmsConfig = async () => { smsReads++; return { apiUrl: 'https://sms.example.invalid/' }; };
 const source = fs.readFileSync('app/routes/billing-list.tsx', 'utf8');

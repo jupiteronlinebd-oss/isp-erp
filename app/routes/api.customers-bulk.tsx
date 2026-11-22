@@ -1,3 +1,4 @@
+import {STAFF_CUSTOMER_SCOPE_SQL} from "../lib/customer-branch-scope.server";
 import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
@@ -91,18 +92,22 @@ export async function action({ context, request }: ActionFunctionArgs) {
     update = db.prepare("UPDATE customers SET package_id=?,monthly_bill=?,updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(packageId,Number(pkg.price||0),...ids);
     summary = "Customer package changed to " + pkg.name + " and monthly bill set to " + Number(pkg.price||0);
   } else {
+    if(!hasPermission(session,"customers.expiry.extend"))return Response.json({success:false,message:"Extension permission required"},{status:403});
+    const scoped=session.role!=="admin"&&session.role!=="super_admin";
+    const eligible="SELECT count(*) FROM customers c WHERE c.archived_at IS NULL AND c.id IN ("+placeholders+")"+(scoped?" AND "+STAFF_CUSTOMER_SCOPE_SQL:"");
     const days = Number(input.days);
     if (!Number.isSafeInteger(days) || days < 1 || days > 365) return Response.json({ success: false, message: "Extension must be between 1 and 365 days" }, { status: 400 });
-    update = db.prepare("UPDATE customers SET expire_date=date(CASE WHEN date(expire_date) IS NULL OR date(expire_date) < date('now') THEN date('now') ELSE date(expire_date) END, '+' || ? || ' days'), updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(days, ...ids);
+    update = db.prepare("UPDATE customers SET expire_date=date(CASE WHEN date(expire_date) IS NULL OR date(expire_date) < date('now') THEN date('now') ELSE date(expire_date) END, '+' || ? || ' days'), updated_at=datetime('now') WHERE id IN (" + placeholders + ") AND ("+eligible+")=?").bind(days, ...ids,...ids,...(scoped?[session.staffId]:[]),ids.length);
     summary = "Billing expiry extended by " + days + " day(s)";
   }
 
   const audit = db.prepare(
-    "INSERT INTO customer_bulk_audit (actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count) VALUES (?,?,?,?,?,?,?)"
+    "INSERT INTO customer_bulk_audit (actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count) SELECT ?,?,?,?,?,?,? WHERE changes()>0"
   ).bind(session.staffId, session.name, session.email, action, summary, JSON.stringify(ids), ids.length);
 
   // D1 batch commits the customer update and its audit record together.
   const results = await db.batch([update, audit]);
   const updated = Number(results[0]?.meta?.changes || 0);
+  if(action==="extend-expiry"&&updated!==ids.length)return Response.json({success:false,message:"Customer unavailable in assigned scope"},{status:403});
   return Response.json({ success: true, message: "Bulk customer update completed and audited", updated }, { headers: { "Cache-Control": "no-store" } });
 }

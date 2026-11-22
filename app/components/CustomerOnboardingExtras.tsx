@@ -1,3 +1,4 @@
+import { CustomerFieldMessage } from "./CustomerFieldIssues";
 import { useEffect, useRef, useState } from "react";
 
 const safeFields = [
@@ -76,7 +77,7 @@ function downloadSummary(form: HTMLFormElement, format: "print" | "json") {
   printWindow.document.close();
 }
 
-export default function CustomerOnboardingExtras() {
+export default function CustomerOnboardingExtras({phoneField="phone",compact=false}:{compact?:boolean;phoneField?:"phone"|"mobile_number"}={}) {
   const [enabled, setEnabled] = useState(false);
   const [customerType, setCustomerType] = useState("home");
   const [hasSignature, setHasSignature] = useState(false);
@@ -100,7 +101,7 @@ export default function CustomerOnboardingExtras() {
     setTermsError("");
     fetch("/api/customer-onboarding-terms", { credentials: "same-origin", cache: "no-store", signal: controller.signal })
       .then(async response => {
-        const data = await response.json();
+        const data = await response.json() as {success?:boolean;error?:string;terms?:{version:string;body:string};challengeId?:string;verified?:boolean};
         if (!response.ok || !data.success) throw new Error(data.error || "Could not load current service terms.");
         setTermsData(data.terms || null);
       })
@@ -115,7 +116,7 @@ export default function CustomerOnboardingExtras() {
 
   useEffect(() => {
     if (!enabled) return;
-    const field = document.querySelector<HTMLInputElement>('form[enctype="multipart/form-data"] input[name="phone"]');
+    const field = document.querySelector<HTMLInputElement>(`form[enctype="multipart/form-data"] input[name="${phoneField}"]`);
     if (!field) return;
     const resetProof = () => {
       setOtpChallenge("");
@@ -125,11 +126,11 @@ export default function CustomerOnboardingExtras() {
     };
     field.addEventListener("input", resetProof);
     return () => field.removeEventListener("input", resetProof);
-  }, [enabled]);
+  }, [enabled,phoneField]);
 
   async function sendOnboardingOtp() {
     const form = document.querySelector<HTMLFormElement>('form[enctype="multipart/form-data"]');
-    const field = form?.elements.namedItem("phone");
+    const field = form?.elements.namedItem(phoneField);
     const phone = field instanceof HTMLInputElement ? field.value.trim() : "";
     if (!phone) { setOtpMessage("Enter the customer phone number above first."); return; }
     setOtpBusy(true);
@@ -144,7 +145,7 @@ export default function CustomerOnboardingExtras() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ intent: "send", phone })
       });
-      const data = await response.json();
+      const data = await response.json() as {success?:boolean;error?:string;terms?:{version:string;body:string};challengeId?:string;verified?:boolean};
       if (!response.ok || !data.success) throw new Error(data.error || "SMS OTP could not be sent.");
       setOtpChallenge(String(data.challengeId || ""));
       setOtpMessage("A 4-digit code was sent. It expires in 5 minutes.");
@@ -157,7 +158,7 @@ export default function CustomerOnboardingExtras() {
 
   async function verifyOnboardingOtp() {
     const form = document.querySelector<HTMLFormElement>('form[enctype="multipart/form-data"]');
-    const field = form?.elements.namedItem("phone");
+    const field = form?.elements.namedItem(phoneField);
     const phone = field instanceof HTMLInputElement ? field.value.trim() : "";
     if (!otpChallenge || !/^[0-9]{4}$/.test(otpCode)) { setOtpMessage("Enter the 4-digit code sent to this phone."); return; }
     setOtpBusy(true);
@@ -170,7 +171,7 @@ export default function CustomerOnboardingExtras() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ intent: "verify", phone, challengeId: otpChallenge, code: otpCode })
       });
-      const data = await response.json();
+      const data = await response.json() as {success?:boolean;error?:string;terms?:{version:string;body:string};challengeId?:string;verified?:boolean};
       if (!response.ok || !data.success || !data.verified) throw new Error(data.error || "OTP verification failed.");
       setOtpVerified(true);
       setOtpMessage("Phone number verified. মোবাইল নম্বর যাচাই হয়েছে।");
@@ -219,7 +220,10 @@ export default function CustomerOnboardingExtras() {
     drawingRef.current = false;
     const canvas = canvasRef.current;
     const hidden = hiddenSignatureRef.current;
-    if (canvas && hidden) hidden.value = canvas.toDataURL("image/webp", 0.9);
+    if (canvas && hidden) {
+      hidden.value = canvas.toDataURL("image/webp", 0.9);
+      hidden.dispatchEvent(new Event("input",{bubbles:true}));
+    }
   };
   const clear = () => {
     const canvas = canvasRef.current;
@@ -229,11 +233,11 @@ export default function CustomerOnboardingExtras() {
     setHasSignature(false);
   };
 
-  return <section style={{ background: "#fff", border: "1px solid #e6e8eb", borderRadius: 15, overflow: "hidden", marginBottom: 16, boxShadow: "0 1px 3px rgba(15,35,55,.04)" }}>
-    <header style={{ background: "#21465e", color: "#fff", padding: "12px 16px" }}>
+  return <section className="client-onboarding-panel" style={{ background: "#fff", border: "1px solid #e6e8eb", borderRadius: 15, overflow: "hidden", marginBottom: 16, boxShadow: "0 1px 3px rgba(15,35,55,.04)" }}>
+    {!compact && <header style={{ background: "#21465e", color: "#fff", padding: "12px 16px" }}>
       <strong style={{ fontSize: 13 }}>▣ Paperless e-KYC & Onboarding</strong>
       <div style={{ fontSize: 10, opacity: .85, marginTop: 3 }}>Optional signed onboarding record · existing staff client creation remains available</div>
-    </header>
+    </header>}
     <div style={{ padding: 15, display: "grid", gap: 14 }}>
       <label style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 13, color: "#243448", fontWeight: 700 }}>
         <input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />
@@ -242,16 +246,17 @@ export default function CustomerOnboardingExtras() {
       <input type="hidden" name="onboarding_ekyc" value={enabled ? "1" : "0"} />
       {enabled && <>
         <label style={{ display: "grid", gap: 6, maxWidth: 420, fontSize: 11, color: "#64748b", fontWeight: 700 }}>
-          CUSTOMER CATEGORY
-          <select name="onboarding_type" value={customerType} onChange={event => setCustomerType(event.target.value)} style={{ padding: 11, border: "1px solid #cbd5e1", borderRadius: 8, background: "#fff" }}>
+          <span>CUSTOMER CATEGORY <em className="client-required" aria-hidden="true">*</em></span>
+          <select name="onboarding_type" required value={customerType} onChange={event => setCustomerType(event.target.value)} style={{ padding: 11, border: "1px solid #cbd5e1", borderRadius: 8, background: "#fff" }}>
             <option value="home">Home User</option>
             <option value="corporate_sme">Corporate / SME</option>
           </select>
         </label>
+        <CustomerFieldMessage name="onboarding_type"/>
         <input type="hidden" name="onboarding_terms_version" value={termsData?.version || ""} />
         <input type="hidden" name="onboarding_otp_challenge_id" value={otpVerified ? otpChallenge : ""} />
         <section style={{ display: "grid", gap: 9, padding: 12, border: "1px solid #dbe5ec", borderRadius: 10, background: "#f8fbfd" }}>
-          <strong style={{ fontSize: 13 }}>Mobile OTP verification · মোবাইল OTP যাচাই</strong>
+          <strong style={{ fontSize: 13 }}>Mobile OTP verification · মোবাইল OTP যাচাই <em className="client-required" aria-hidden="true">*</em></strong>
           <p style={{ margin: 0, color: "#526777", fontSize: 12, lineHeight: 1.55 }}>An SMS is sent only when staff presses the button. Limits: 3 codes per phone per hour, 30 per staff per hour, and 15 per network address per hour.</p>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "end" }}>
             <button type="button" disabled={otpBusy || !termsData} onClick={() => void sendOnboardingOtp()} style={{ padding: "10px 13px", border: 0, borderRadius: 8, background: "#116c8c", color: "#fff", fontWeight: 700, opacity: otpBusy || !termsData ? .55 : 1 }}>{otpBusy ? "Please wait…" : "Send OTP · OTP পাঠান"}</button>
@@ -260,9 +265,11 @@ export default function CustomerOnboardingExtras() {
             </label>
             <button type="button" disabled={otpBusy || !otpChallenge || otpCode.length !== 4} onClick={() => void verifyOnboardingOtp()} style={{ padding: "10px 13px", border: "1px solid #cbd5e1", borderRadius: 8, background: "#fff", color: "#183b50", fontWeight: 700, opacity: otpBusy || !otpChallenge || otpCode.length !== 4 ? .55 : 1 }}>Verify · যাচাই</button>
           </div>
+          <CustomerFieldMessage name="onboarding_otp_challenge_id" value={otpVerified?otpChallenge:""}/>
           {otpMessage && <div role="status" style={{ color: otpVerified ? "#166534" : "#9a3412", fontSize: 12 }}>{otpMessage}</div>}
         </section>
         <section style={{ display: "grid", gap: 8, padding: 12, border: "1px solid #dbe5ec", borderRadius: 10 }}>
+          <CustomerFieldMessage name="onboarding_terms_version" value={termsData?.version}/>
           <strong style={{ fontSize: 13 }}>Current service terms · বর্তমান সেবার শর্ত</strong>
           <p style={{ margin: 0, color: "#526777", fontSize: 12, lineHeight: 1.55 }}>BTRC’s ISP licensing guideline is a regulatory reference; it is not a substitute for JupiterBD’s own customer agreement. BTRC নির্দেশিকা নিয়ন্ত্রক সূত্র; এটি JupiterBD-এর নিজস্ব গ্রাহক চুক্তির বিকল্প নয়।</p>
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 12 }}>
@@ -279,11 +286,13 @@ export default function CustomerOnboardingExtras() {
         </section>
         <label style={{ display: "flex", gap: 9, alignItems: "flex-start", color: "#334155", fontSize: 12, lineHeight: 1.65, opacity: termsData && otpVerified ? 1 : .55 }}>
           <input name="onboarding_consent" value="1" type="checkbox" required disabled={!termsData || !otpVerified} style={{ marginTop: 3 }} />
-          I confirm the information is accurate, have reviewed the displayed JupiterBD service terms, agree to them, and consent to processing these details for customer onboarding. আমি তথ্যের সঠিকতা নিশ্চিত করছি, দেখানো সেবার শর্ত পড়ে সম্মতি দিচ্ছি এবং গ্রাহক নিবন্ধনের জন্য তথ্য ব্যবহারে সম্মত হচ্ছি।
+          <span><em className="client-required" aria-hidden="true">*</em> I confirm the information is accurate, have reviewed the displayed JupiterBD service terms, agree to them, and consent to processing these details for customer onboarding. আমি তথ্যের সঠিকতা নিশ্চিত করছি, দেখানো সেবার শর্ত পড়ে সম্মতি দিচ্ছি এবং গ্রাহক নিবন্ধনের জন্য তথ্য ব্যবহারে সম্মত হচ্ছি।</span>
         </label>
+        <CustomerFieldMessage name="onboarding_consent"/>
         <div style={{ display: "grid", gap: 7 }}>
-          <strong style={{ fontSize: 12, color: "#334155" }}>Customer signature · draw with finger or mouse</strong>
+          <strong style={{ fontSize: 12, color: "#334155" }}>Customer signature · draw with finger or mouse <em className="client-required" aria-hidden="true">*</em></strong>
           <canvas ref={canvasRef} width={800} height={220} onPointerDown={begin} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} style={{ width: "100%", maxWidth: 700, height: 180, border: "1px solid #94a3b8", borderRadius: 10, background: "#fff", touchAction: "none" }} aria-label="Customer signature pad" />
+          <CustomerFieldMessage name="onboarding_signature"/>
           <input ref={hiddenSignatureRef} name="onboarding_signature" type="hidden" />
           <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
             <button type="button" onClick={clear} style={{ padding: "9px 13px", border: "1px solid #cbd5e1", borderRadius: 8, background: "#fff", color: "#334155" }}>Clear signature</button>

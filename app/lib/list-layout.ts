@@ -1,0 +1,76 @@
+export type ListName = "clients" | "billing";
+export type Place = "column" | "toolbar" | "menu" | "selected" | "row" | "row-button";
+export type ListItem = {
+  id: string; label: string; labelBn?:string; resourcePermission?:string; place: Place; enabled: boolean; permission: string;
+  text: string; background: string; href: string; showByDefault?: boolean;
+};
+export type ListLayout = {revision: number; items: ListItem[]};
+export const listPaths = {clients:"/customers", billing:"/billing/list"};
+export const isList = (value: unknown): value is ListName => value === "clients" || value === "billing";
+export const bulkActions:Record<string,string> = {
+  "set-status":"Change status","set-box":"Change Box","set-district":"Change District","set-thana":"Change Upazila / Thana",
+  "assign-employee":"Assign employee","extend-expiry":"Extend expiry","set-package":"Change package + monthly bill","set-profile":"Change profile","set-vip":"VIP state",
+};
+export const columnNames = {
+  clients: ["Customer Code","ID / PPPoE Username","Customer Name","Mobile Number","Zone / Sub Zone / Box","Client Type","Connection Type","Registered Address","Package / Speed","MikroTik Profile","Device MAC / Serial","Expire Date","Monthly Bill","Received","VAT","Due","Advance","Payment Date","Server","M.Status / Last Seen","C.Status","R.Days","B.Status","Internet ON/OFF","Action"],
+  billing: ["Customer Code","ID / PPPoE","Customer Name","Mobile Number","Zone","Client Type","Connection Type","Registered Address","Package","Speed","Expire Date","Monthly Bill","Received","VAT","Due","Advance","Payment Date","Server","M.Status / Last Seen","B.Status"],
+};
+export const compactHidden = {
+  clients: ["Client Type","Connection Type","Registered Address","MikroTik Profile","Device MAC / Serial","Expire Date","Received","VAT","Due","Advance","Payment Date","Server","R.Days"],
+  billing: ["Client Type","Connection Type","Registered Address","Speed","VAT","Advance","Server","M.Status / Last Seen"],
+};
+export function listItem(id:string,label:string,place:Place,href=""):ListItem {
+  return {id,label,place,href,enabled:true,permission:"",text:"",background:""};
+}
+export function initialItems(list:ListName) {
+  const action = listItem;
+  const links = [
+    action("profile","View Profile","row","/customers/{id}"),
+    action("edit","Edit","row","/customers/{id}/edit"),
+    action("kyc","Edit KYC","row","/customers/{id}/edit#customer-kyc"),
+    action("monitor","Monitoring","row","/customers/{id}?tab=monitoring"),
+    action("devices","Connected Devices","row","/customers/{id}?tab=devices"),
+    action("usage","Usage & Sessions","row","/customers/{id}?tab=usage"),
+    action("history","Received Bill History","row","/customers/{id}?tab=payments"),
+    action("invoices","Invoices","row","/customers/{id}?tab=invoices"),
+    action("billing","Billing List","row","/billing/list?q={code}"),
+    action("receive","Receive Bill","row-button","/billing/collections?customer_id={id}"),
+    action("status","Customer Status","row"),
+    action("extend-date","Extend Date","row","/customers/{id}/billing-date/expiry?from="+list),
+    action("grace-date","Customer grace period","row","/customers/{id}/billing-date/grace?from="+list),
+  ];
+  if(list==="billing") links.push(action("changelog","Customer Change Log","row","/customers/{id}?tab=changelog"),action("statuslog","Customer Enable/Disable Log","row","/customers/{id}?tab=statuslog"));
+  const top = list==="clients" ? [action("new","Add Customer","toolbar","/customers/new"),action("import","Bulk Import Preview","menu","/customers/bulk-import")] : [];
+  return [...columnNames[list].map((label,i)=>({...action("c"+i,label,"column"),showByDefault:!compactHidden[list].includes(label)})), ...top,
+    action("excel","Generate Excel","menu"),action("csv","Generate CSV","menu"),action("print","Generate PDF","menu"),
+    action("refresh","Refresh List","toolbar"),action("grace-settings","Default grace period","menu","/settings/billing-grace"),action("download","Download Invoice","selected"),action("sync","Sync Selected PPPoE Status","selected"),
+    action("sms","SMS Selected Clients","selected"),action("email","Email Selected Clients","selected"),
+    ...Object.entries(bulkActions).filter(([key])=>list==="clients"||key!=="set-package")
+      .map(([key,label])=>action("bulk-"+key,label,"selected")),
+    action("clear","Clear Selection","selected"),...links];
+}
+export function validListHref(value:string) {
+  return /^\/[a-zA-Z0-9/_?&=#.:{}%-]*$/.test(value) && !value.startsWith("//") &&
+    !/%(?:2f|5c|0d|0a|2e)/i.test(value) && !value.includes("..") && !/^\/(api|logout|__[^/]*)(\/|[?#]|$)/.test(value);
+}
+export function locations(item:ListItem):Place[] {
+  if(item.place==="column")return ["column"];
+  return item.place==="row"||item.place==="row-button" ? ["row","row-button"] : ["toolbar","menu","selected"];
+}
+export function validListItems(list:ListName, value:unknown, customFields:ReadonlySet<string>) {
+  if(!Array.isArray(value)||value.length>160)return false;
+  const originals=new Map(initialItems(list).map(item=>[item.id,item]));
+  const ids=new Set<string>();
+  return value.every((i:ListItem)=>{
+    if(!i || typeof i.id!=="string" || ids.has(i.id) || typeof i.label!=="string" || !i.label.trim() || i.label.length>90 ||
+      (i.showByDefault!==undefined&&typeof i.showByDefault!=="boolean") ||
+      typeof i.enabled!=="boolean" || typeof i.permission!=="string" || !/^[a-zA-Z0-9._-]{0,100}$/.test(i.permission) ||
+      [i.text,i.background].some(c=>typeof c!=="string" || (c!==""&&!/^#[0-9a-f]{6}$/i.test(c))) || typeof i.href!=="string")return false;
+    ids.add(i.id);
+    const original=originals.get(i.id);
+    if(original)return locations(original).includes(i.place) && i.href===original.href;
+    if(i.place==="column")return customFields.has(i.id) && i.href==="";
+    return /^link_[a-f0-9-]{36}$/.test(i.id) && ["toolbar","menu","selected","row","row-button"].includes(i.place) &&
+      i.href.length<=600 && validListHref(i.href) && (!/\{(id|code)\}/.test(i.href) || ["row","row-button"].includes(i.place));
+  });
+}

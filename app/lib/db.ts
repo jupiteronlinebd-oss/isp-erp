@@ -1,3 +1,5 @@
+import {entryValueTable} from "./customer-entry-storage";
+import { CustomerFieldError } from "./customer-field-error";
 import { encryptPppoeSecret } from "./pppoe-secret.server";
 import { encryptNid } from "./nid-encryption.server";
 import type { StaffSession } from "./auth.server";
@@ -36,7 +38,7 @@ export async function getCustomers(db: D1Database, search?: string) {
 export type CustomerDirectoryFilters = {
   server?: string; protocol?: string; profile?: string; zone?: string; subZone?: string;
   box?: string; packageId?: string; clientType?: string; connectionType?: string;
-  billingStatus?: string; connectionStatus?: string; assignedTo?: string;
+  billingStatus?: string; connectionStatus?: string; internetState?: string; paymentStatus?: string; assignedTo?: string;
   expireFrom?: string; expireTo?: string;
 };
 
@@ -112,6 +114,16 @@ export async function getCustomersPaginated(
     conditions.push("CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') AND datetime(ccs.last_checked_at)<=datetime('now','+1 minute') THEN ccs.connection_status ELSE 'unknown' END = ?");
     searchParams.push(filters.connectionStatus!);
   }
+  if (filters.internetState === "on" || filters.internetState === "off") {
+    conditions.push("EXISTS (SELECT 1 FROM customer_connection_control ctl WHERE ctl.customer_id=c.id AND ctl.sync_state='synced' AND ctl.desired_state=?)");
+    searchParams.push(filters.internetState);
+  }
+  const paymentState = `CASE WHEN inv.partial=1 THEN 'partial' WHEN inv.due>0 THEN 'unpaid'
+    WHEN inv.billable_count>0 AND inv.due=0 THEN 'paid' ELSE NULL END`;
+  if (filters.paymentStatus === "paid" || filters.paymentStatus === "unpaid" || filters.paymentStatus === "partial") {
+    if(filters.paymentStatus==="unpaid") conditions.push("inv.due>0");
+    else {conditions.push(paymentState+" = ?");searchParams.push(filters.paymentStatus);}
+  }
   const where = conditions.length ? "WHERE " + conditions.join(" AND ") : "";
   const joins = `
     FROM customers c
@@ -121,10 +133,13 @@ export async function getCustomersPaginated(
     LEFT JOIN config_options z ON z.id = sz.parent_id AND z.category = 'zone'
     LEFT JOIN (
       SELECT i.customer_id,
-        SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN
-          MAX(i.amount-COALESCE((SELECT SUM(py.amount+py.discount_amount) FROM payments py WHERE py.invoice_id=i.id AND lower(py.payment_status)='completed'),0),0)
-          ELSE 0 END) due
-      FROM invoices i WHERE i.archived_at IS NULL GROUP BY i.customer_id
+        COUNT(CASE WHEN i.status='paid' OR (i.status IN ('unpaid','partial','overdue') AND i.amount>0) THEN 1 END) AS billable_count,
+        SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(i.amount-COALESCE(settled.total,0),0) ELSE 0 END) AS due,
+        MAX(CASE WHEN i.status IN ('unpaid','partial','overdue') AND settled.total>0 AND i.amount>settled.total THEN 1 ELSE 0 END) AS partial
+      FROM invoices i LEFT JOIN (
+        SELECT invoice_id,SUM(amount+COALESCE(discount_amount,0)) AS total FROM payments
+        WHERE lower(payment_status)='completed' GROUP BY invoice_id
+      ) settled ON settled.invoice_id=i.id WHERE i.archived_at IS NULL GROUP BY i.customer_id
     ) inv ON inv.customer_id=c.id
     LEFT JOIN (
       SELECT customer_id,SUM(amount) received,MAX(payment_date) last_payment
@@ -149,6 +164,7 @@ export async function getCustomersPaginated(
       c.is_vip,c.created_at,c.updated_at,p.name AS package_name,p.speed_mbps,
       b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,
       COALESCE(inv.due,0) AS due,COALESCE(pay.received,0) AS received,pay.last_payment,
+      ${paymentState} AS list_payment_status,
       CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') AND datetime(ccs.last_checked_at)<=datetime('now','+1 minute') THEN ccs.connection_status ELSE 'unknown' END AS connection_status,
       ccs.connection_status AS observed_connection_status,
       ccs.last_online_at,ccs.last_checked_at,ccs.offline_since,ccs.online_since
@@ -159,8 +175,8 @@ export async function getCustomersPaginated(
   return { data: results, pagination: { page: currentPage, pageSize: safePageSize, total, totalPages, hasNext: currentPage < totalPages, hasPrevious: currentPage > 1 } };
 }
 
-/** Insert a customer from an allowlist of profile fields. Financial values remain server-controlled. */
-export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string) {
+/** Insert a customer from an allowlist of profile fields. Use the active package price unless the caller supplies a validated, authorized monthly charge. */
+export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = []) {
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 150) : "";
   const phone = typeof input.phone === "string" ? input.phone.trim().slice(0, 30) : "";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
@@ -172,20 +188,23 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   const boxId = rawBoxId == null || rawBoxId === "" ? null : Number(rawBoxId);
   const connectionDate = typeof input.connection_date === "string" ? input.connection_date.trim() : "";
   const expireDate = typeof input.expire_date === "string" ? input.expire_date.trim() : "";
+  const billingStart=typeof input.billing_start_month==="string"?input.billing_start_month.trim():"";
+  if(billingStart && !/^\d{4}-(0[1-9]|1[0-2])$/.test(billingStart)) throw new CustomerFieldError("billing_start_month","Enter a valid billing start month.");
+  if(expireDate && !/^\d{4}-\d{2}-\d{2}$/.test(expireDate)) throw new CustomerFieldError("expire_date","Enter a valid expiry date.");
   const rawBillingDay = input.billing_day == null || input.billing_day === "" ? "" : Number(input.billing_day);
   const billingDay = rawBillingDay === "" ? (/^\d{4}-\d{2}-\d{2}$/.test(expireDate) ? Number(expireDate.slice(8,10)) : null) : rawBillingDay;
-  if (!name || !phone) throw new Error("Customer name and phone are required");
-  if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) throw new Error("Invalid package");
-  if (boxId !== null && (!Number.isSafeInteger(boxId) || boxId <= 0)) throw new Error("Invalid Box");
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Invalid email");
-  if (connectionDate && !/^\d{4}-\d{2}-\d{2}$/.test(connectionDate)) throw new Error("Invalid connection date");
-  if (billingDay !== null && (!Number.isSafeInteger(billingDay) || billingDay < 1 || billingDay > 31)) throw new Error("Billing day must be between 1 and 31");
+  if (!name || !phone) throw new CustomerFieldError(!name?"name":"phone","Customer name and phone are required");
+  if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) throw new CustomerFieldError("package_id","Invalid package");
+  if (boxId !== null && (!Number.isSafeInteger(boxId) || boxId <= 0)) throw new CustomerFieldError("box_id","Invalid Box");
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new CustomerFieldError("email","Invalid email");
+  if (connectionDate && !/^\d{4}-\d{2}-\d{2}$/.test(connectionDate)) throw new CustomerFieldError("connection_date","Invalid connection date");
+  if (billingDay !== null && (!Number.isSafeInteger(billingDay) || billingDay < 1 || billingDay > 31)) throw new CustomerFieldError("billing_day","Billing day must be between 1 and 31");
 
   let monthlyBill = 0;
   if (packageId !== null) {
     const pkg = await db.prepare("SELECT price FROM packages WHERE id = ? AND is_active = 1").bind(packageId).first<{ price: number }>();
-    if (!pkg) throw new Error("Selected package is not available");
-    monthlyBill = Number(pkg.price) || 0;
+    if (!pkg) throw new CustomerFieldError("package_id","Selected package is not available");
+    monthlyBill = monthlyBillOverride ?? (Number(pkg.price) || 0);
   }
   if (boxId !== null) {
     const box = await db.prepare(`
@@ -194,25 +213,25 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
       JOIN config_options z ON z.id = sz.parent_id AND z.category = 'zone' AND z.status = 'active'
       WHERE b.id = ? AND b.category = 'box' AND b.status = 'active'
     `).bind(boxId).first();
-    if (!box) throw new Error("Selected Box is not active or its Zone/Sub Zone hierarchy is invalid");
+    if (!box) throw new CustomerFieldError("box_id","Selected Box is not active or its Zone/Sub Zone hierarchy is invalid");
   }
   const value = (key: string, max = 200) => typeof input[key] === "string" ? String(input[key]).trim().slice(0, max) || null : null;
   const latitude = input.latitude === "" || input.latitude == null ? null : Number(input.latitude);
   const longitude = input.longitude === "" || input.longitude == null ? null : Number(input.longitude);
   const cableMeters = input.cable_requirement_m === "" || input.cable_requirement_m == null ? null : Number(input.cable_requirement_m);
-  if (latitude !== null && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90)) throw new Error("Invalid latitude");
-  if (longitude !== null && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180)) throw new Error("Invalid longitude");
-  if (cableMeters !== null && (!Number.isFinite(cableMeters) || cableMeters < 0 || cableMeters > 100000)) throw new Error("Invalid cable length");
+  if (latitude !== null && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90)) throw new CustomerFieldError("latitude","Invalid latitude");
+  if (longitude !== null && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180)) throw new CustomerFieldError("longitude","Invalid longitude");
+  if (cableMeters !== null && (!Number.isFinite(cableMeters) || cableMeters < 0 || cableMeters > 100000)) throw new CustomerFieldError("cable_requirement_m","Invalid cable length");
   const gender = value("gender", 20);
-  if (gender && !["male", "female", "other"].includes(gender.toLowerCase())) throw new Error("Invalid gender");
+  if (gender && !["male", "female", "other"].includes(gender.toLowerCase())) throw new CustomerFieldError("gender","Invalid gender");
   const isVip = input.is_vip === true || input.is_vip === "1" || input.is_vip === "on" ? 1 : 0;
   // Customer Code (legacy client_code) and PPPoE Username are separate identifiers.
   const clientCode = value("client_code", 60) || `JBD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   const pppoeUsername = value("username", 100);
   const protocolType = (value("protocol_type", 40) || "").toLowerCase();
   const pppoeSecret = value("pppoe_secret", 256);
-  if (protocolType === "pppoe" && !pppoeUsername) throw new Error("PPPoE Username is required for PPPoE connections.");
-  if (protocolType === "pppoe" && !pppoeSecret) throw new Error("PPPoE Secret is required for PPPoE connections.");
+  if (protocolType === "pppoe" && !pppoeUsername) throw new CustomerFieldError("username","PPPoE Username is required for PPPoE connections.");
+  if (protocolType === "pppoe" && !pppoeSecret) throw new CustomerFieldError("pppoe_secret","PPPoE Secret is required for PPPoE connections.");
   const encryptedSecret = pppoeSecret ? await encryptPppoeSecret(pppoeSecret, encryptionKey) : null;
   const nidNumber = value("nid_number", 40);
   const encryptedNid = nidNumber ? await encryptNid(nidNumber, nidEncryptionKey) : null;
@@ -247,12 +266,24 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   if (duplicate) {
     const existingCode = String(duplicate.client_code || "").trim().toLowerCase();
     const existingUsername = String(duplicate.username || "").trim().toLowerCase();
-    if (existingCode === clientCode.trim().toLowerCase()) throw new Error("Customer Code already exists.");
-    if (pppoeUsername && existingUsername === pppoeUsername.trim().toLowerCase()) throw new Error("PPPoE Username already exists.");
-    throw new Error("Customer Code and PPPoE Username must not match another customer's identifier.");
+    if (existingCode === clientCode.trim().toLowerCase()) throw new CustomerFieldError("client_code","Customer Code already exists.");
+    if (pppoeUsername && existingUsername === pppoeUsername.trim().toLowerCase()) throw new CustomerFieldError("username","PPPoE Username already exists.");
+    throw new CustomerFieldError(existingUsername===clientCode.trim().toLowerCase()?"client_code":"username","Customer Code and PPPoE Username must not match another customer's identifier.");
+  }
+  if(customValues && Object.keys(customValues).length) {
+    if(await entryValueTable(db)==="customers"){columns.push("custom_form_data");values.push(JSON.stringify(customValues));}
+    else extensions=[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) SELECT last_insert_rowid(),? WHERE changes()=1").bind(JSON.stringify(customValues)),...extensions];
   }
   const placeholders = columns.map(() => "?").join(", ");
-  const result = await db.prepare(`INSERT INTO customers (${columns.join(", ")}) VALUES (${placeholders})`).bind(...values).run();
+  const fromValues = layoutRevision === undefined
+    ? `VALUES (${placeholders})`
+    : `SELECT ${placeholders} FROM customer_entry_layout WHERE id=1 AND revision=?`;
+  const insert = db.prepare(`INSERT INTO customers (${columns.join(", ")}) ${fromValues}`);
+  const statement=insert.bind(...(layoutRevision === undefined ? values : [...values, layoutRevision]));
+  const result=extensions.length?(await db.batch([statement,...extensions]))[0]:await statement.run();
+  if (layoutRevision !== undefined && !result.meta.changes) {
+    throw new CustomerFieldError("", "The form settings changed. Review the updated fields and save again.");
+  }
   const customerId = Number(result.meta?.last_row_id || 0);
   if (encryptedSecret && customerId > 0) {
     await db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?, 'secret_set')").bind(customerId).run();

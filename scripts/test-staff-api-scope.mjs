@@ -39,8 +39,8 @@ async function load(filename) {
     const start = original.indexOf('export async function loader(');
     const end = original.indexOf('export default function CustomersPage()',start);
     assert.ok(start>=0&&end>start,'Customer page loader must remain discoverable');
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|auth.server|sms)";/.test(line));
-    assert.equal(imports.length,5,'Load the page data dependencies from source');
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
+    assert.equal(imports.length,8,'Load the page data dependencies from source');
     original=imports.join('\n')+'\n'+original.slice(start,end);
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});
@@ -70,7 +70,8 @@ sqlite.exec(`
   CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER,customer_id INTEGER,amount REAL,discount_amount REAL DEFAULT 0,payment_method TEXT,transaction_id TEXT,reference TEXT,payment_date TEXT,payment_status TEXT,notes TEXT,created_at TEXT,entry_by INTEGER,received_by INTEGER,approved_by INTEGER);
   CREATE TABLE tickets(id INTEGER PRIMARY KEY,ticket_number TEXT,customer_id INTEGER,subject TEXT,description TEXT,priority TEXT,status TEXT,assigned_to INTEGER,created_at TEXT,updated_at TEXT,resolved_at TEXT);
   CREATE TABLE package_changes(id INTEGER,customer_id INTEGER,old_package_name TEXT,new_package_name TEXT,change_type TEXT,old_price REAL,new_price REAL,price_difference REAL,requested_by TEXT,created_at TEXT);
-  CREATE TABLE erp_audit_logs(id INTEGER PRIMARY KEY,actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+  CREATE TABLE erp_audit_logs(id INTEGER PRIMARY KEY,actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,before_json TEXT,after_json TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+  CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
   CREATE TABLE payment_change_history(id INTEGER PRIMARY KEY,payment_id INTEGER,field_name TEXT,old_value TEXT,new_value TEXT,changed_by INTEGER);
   INSERT INTO erp_mikrotik_routers VALUES(1,10,1,1),(2,10,2,1),(3,20,3,1),(4,10,1,0);
   INSERT INTO packages(id,name,mikrotik_router_id) VALUES(1,'North A',1),(2,'North B',2),(3,'South',3),(4,'Inactive',4),(5,'Unmapped',NULL);
@@ -196,9 +197,18 @@ assert.equal((await ticketUpdate.action(args('/api/tickets-update','POST',{ticke
 assert.equal((await ticketUpdate.action(args('/api/tickets-update','POST',{ticket_id:1,status:'closed'}))).status,200);
 assert.equal(sqlite.prepare('SELECT status FROM tickets WHERE id=1').get().status,'closed');
 assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM erp_audit_logs WHERE action='support.ticket.update'").get().n,1);
+// A cashier with create/view rights cannot edit an existing payment reference.
+principal=actor(100,'manager',['payments.view','payments.create']);
+const referenceChange={intent:'update',payment_id:1,reference:'DEMO-REVIEW'};
+assert.equal((await paymentApi.action(args('/api/payments','POST',referenceChange))).status,403);
+principal=actor(100,'manager',['payments.view','payments.entry.edit']);
+assert.equal((await paymentApi.action(args('/api/payments','POST',referenceChange))).status,200);
+assert.equal(sqlite.prepare("SELECT reference FROM payments WHERE id=1").get().reference,'DEMO-REVIEW');
+assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM payment_change_history WHERE payment_id=1 AND field_name='reference'").get().n,1);
 principal=actor();sqlite.exec('DELETE FROM staff_branch_scopes WHERE staff_id=100');
 assert.equal((await (await customerApi.loader(args('/api/customers'))).json()).data.length,0,'Revoked scope must take effect');
 const mobileAuth=fs.readFileSync('apps/mobile/src/auth/auth-context.tsx','utf8');
 assert.ok(mobileAuth.includes('Number(position.timestamp)')&&mobileAuth.includes('captured_at: capturedAt'),'Do not restamp old GPS fixes');
+
 sqlite.close();
 console.log('PASS: actual staff APIs isolate Branch/POP rows, aggregates, search, report exports and denied writes; admin ticket audit preserved');

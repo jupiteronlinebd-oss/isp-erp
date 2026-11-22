@@ -1,6 +1,15 @@
+import {entryValueTable} from "../lib/customer-entry-storage";
+import {CustomerEntrySettings} from "../components/CustomerEntrySettings";
+import {entryRequired,customValueError,conditionSources,displayOnly,type EntryField,type EntrySection} from "../lib/customer-entry";
+import {readEntryLayout,saveEntryLayout} from "../lib/customer-entry.server";
+import {PublishedFields} from "../components/PublishedFields";
+import {captureFields,fieldInput,fieldWrites,formSections} from "../lib/ui-fields.server";
+import { customerConnectors, customerPackages } from "../lib/customer-onboarding-options.server";
+import { CustomerFieldError } from "../lib/customer-field-error";
+import { CustomerFieldIssues, CustomerFieldMessage } from "../components/CustomerFieldIssues";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, redirect, useLoaderData, useActionData, useFetcher } from "react-router";
-import { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import CustomerKycOcr from "../components/CustomerKycOcr";
 import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerOnboardingExtras from "../components/CustomerOnboardingExtras";
@@ -14,22 +23,33 @@ import { getCustomerOtpSecret, normalizeBangladeshMobile, releaseReservedCustome
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
-  const [pkg, zoneRows, subZoneRows, boxRows, configRows] = await Promise.all([
-    env.DB.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY price ASC").all(),
+  const session=await getStaffSession(env as AuthEnv,request);
+  if(!session || !hasPermission(session,"customers.create")) throw new Response("Customer create permission required",{status:session?403:401});
+  const [pkg,staff,zoneRows,subZoneRows,boxRows,configRows] = await Promise.all([
+    customerPackages(env.DB,session),customerConnectors(env.DB,session),
     env.DB.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
     env.DB.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
     env.DB.prepare("SELECT id,name,parent_id FROM config_options WHERE category='box' AND status='active' ORDER BY name").all(),
     env.DB.prepare("SELECT category,name,code FROM config_options WHERE category IN ('billing-status','client-type','connection-type') AND status='active' ORDER BY name").all()
   ]);
-  const session = await getStaffSession(env as AuthEnv, request);
   const canManageLocations = !!session && (session.role === "admin" || session.role === "super_admin");
-  return { packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
+  const billingMonth=new Date(Date.now()+6*60*60*1000).toISOString().slice(0,7);
+  const canManageFields=canManageLocations || hasPermission(session,"customers.form.manage");
+  const layout=await readEntryLayout(env.DB);
+  const used=canManageFields ? (await env.DB.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(env.DB)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key) : [];
+  return { publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
   const form = await request.formData();
   const intent = String(form.get("intent") || "create");
   const locationEnv = context.cloudflare.env as Env;
+  if(intent==="entry-layout") {
+    if(!isSameOrigin(request)) return {error:"Invalid request origin."};
+    const actor=await getStaffSession(locationEnv as AuthEnv,request);
+    if(!actor || !hasPermission(actor,"customers.create") || !(["admin","super_admin"].includes(actor.role)||hasPermission(actor,"customers.form.manage"))) return {error:"Form management permission required."};
+    return Response.json(await saveEntryLayout(locationEnv.DB,String(form.get("layout")||"")));
+  }
   if (intent === "quick-add-location") {
     if (!isSameOrigin(request)) return Response.json({error:"Invalid request origin."},{status:403});
     const session = await getStaffSession(locationEnv as AuthEnv, request);
@@ -88,6 +108,75 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (!isSameOrigin(request)) return { error: "Invalid request origin." };
   const session = await getStaffSession(env as AuthEnv, request);
   if (!session || !hasPermission(session, "customers.create")) return { error: "Customer create permission required." };
+  const layout=await readEntryLayout(env.DB);
+  if(form.has("entry_revision") && Number(form.get("entry_revision"))!==layout.revision) return {error:"The form settings changed. Review the updated fields and save again."};
+  let extensionValues;try{extensionValues=await captureFields(env.DB,"customer",fieldInput(form));}catch(e){return {error:(e as Error).message};}
+  const conditions=Object.fromEntries(conditionSources.map(k=>[k,String(form.get(k)||"")]));
+  const rules=new Map(layout.fields.map(f=>[f.id,f]));
+  const needed=(id:string)=>entryRequired(rules.get(id)!,conditions);
+  const customValues:Record<string,string>={};
+  if(rules.get("ekyc")?.hidden && (form.get("onboarding_ekyc")==="1" || (form.get("kyc_document_image") as File|null)?.size)) return {error:"Smart KYC is hidden in the current form."};
+  if(rules.get("location")?.hidden && (form.get("latitude") || form.get("longitude"))) return {error:"Location is hidden in the current form."};
+  for(const field of layout.fields) {
+    if(field.hidden) {
+      if(form.get(field.id)) return {error:"A submitted field is hidden. Review the updated form."};
+      delete input[field.id];continue;
+    }
+    if(displayOnly.has(field.id)||["package_server","mikrotik_profile","username","pppoe_secret"].includes(field.id)) continue;
+    const item=form.get(field.id);
+    const value=typeof item==="string"?item.trim():item instanceof File && item.size>0?item.name:"";
+    if(needed(field.id) && !value) return {field:field.id,error:"This field is required."};
+    if(field.kind!=="standard" && value) {
+      const error=customValueError(field,value);
+      if(error || typeof item!=="string") return {field:field.id,error:error||"Invalid custom value."};
+      customValues[field.id]=value;
+    }
+  }
+  for(const key of form.keys()) if(key.startsWith("custom_") && !rules.has(key)) return {error:"A custom field was removed. Review the updated form."};
+  if (input.protocol_type && !["pppoe","ipoe","static-ip","hotspot","dhcp"].includes(String(input.protocol_type))) return {field:"protocol_type",error:"Select a valid protocol."};
+  const zoneId=Number(input.zone);
+  const zone=zoneId?await env.DB.prepare("SELECT id FROM config_options WHERE id=? AND category='zone' AND status='active'").bind(Number.isSafeInteger(zoneId)?zoneId:0).first<{id:number}>():null;
+  if (input.zone && !zone) return {field:"zone",error:"Select an active zone."};
+  if (input.sub_zone || input.box_id) {
+    const sub=await env.DB.prepare("SELECT id FROM config_options WHERE id=? AND parent_id=? AND category='sub-zone' AND status='active'").bind(Number(input.sub_zone)||0,zone?.id||0).first<{id:number}>();
+    if (!sub) return {field:"sub_zone",error:"Select a sub zone belonging to this zone."};
+    if (input.box_id && !await env.DB.prepare("SELECT id FROM config_options WHERE id=? AND parent_id=? AND category='box' AND status='active'").bind(Number(input.box_id)||0,sub.id).first()) return {field:"box_id",error:"Select a box belonging to this sub zone."};
+  }
+  const mobile = String(form.get("mobile_number") || "").trim();
+  if (mobile && !String(input.phone || "").trim()) input.phone=mobile;
+  if(form.get("same_as_present")==="1") input.permanent_address=input.present_address;
+  const fields=["connected_by","assigned_to"] as const;
+  const selected=fields.map(field=>[...new Set(form.getAll(field).map(String).map(value=>value.trim()).filter(Boolean))]);
+  if(selected.some(names=>names.length)) {
+    const available=new Set(await customerConnectors(env.DB,session));
+    for(const [index,field] of fields.entries()) {
+      const names=selected[index], combined=names.join("; ");
+      if(names.length>10 || combined.length>150) return {field,error:"Select fewer employees (up to 10 per field)."};
+      if(names.some(name=>!available.has(name))) return {field,error:"Select an active employee from the list."};
+      input[field]=combined;
+    }
+  }
+  let monthlyBillOverride:number|undefined;
+  let packageListPrice:number|undefined;
+  {
+    const packages=await customerPackages(env.DB,session);
+    const selectedPackage=packages.results.find(pkg=>pkg.id===Number(input.package_id));
+    if(!selectedPackage) return {field:"package_id",error:"Select an available package for your branch."};
+    if(form.has("monthly_bill_override")) {
+      if(!hasPermission(session,"customers.update")) return {field:"monthly_bill_override",error:"Customer edit permission is required to change the package rate."};
+      const raw=form.get("monthly_bill_override");
+      if(typeof raw!=="string" || !/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(raw.trim()) || Number(raw)>10000000) {
+        return {field:"monthly_bill_override",error:"Enter a monthly bill from 0 to 10,000,000 with up to two decimal places."};
+      }
+      monthlyBillOverride=Number(raw);
+      packageListPrice=selectedPackage.price;
+    }
+    input.server_name=selectedPackage.server_name || "";
+    input.mikrotik_profile=selectedPackage.profile_name || input.mikrotik_profile;
+    if(needed("package_server") && !input.server_name) return {field:"package_id",error:"Choose a package linked to a server for PPPoE."};
+    if(needed("mikrotik_profile") && !String(input.mikrotik_profile || "").trim()) return {field:"mikrotik_profile",error:"Enter the PPPoE profile."};
+  }
+  for(const id of ["username","pppoe_secret"]) if(needed(id) && !String(input[id]||"").trim()) return {field:id,error:"This field is required."};
   const bucket = env.CUSTOMER_DOCUMENTS;
   const uploaded: string[] = [];
   let customerCreated = false;
@@ -102,11 +191,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const hasNidBackImage = nidBackFile instanceof File && nidBackFile.size > 0;
   let nidBackObjectKey: string | null = null;
   const files = [{ file: form.get("customer_photo"), kind: "photo", field: "customer_photo_key" }, { file: form.get("nid_photo"), kind: "nid", field: "nid_photo_key" }, { file: form.get("registration_form_photo"), kind: "registration", field: "registration_form_photo_key" }];
-  try {
-    // Validate the complete selection before creating a client or uploading either side.
-    await validateCustomerImageUploads([...files.map(item => item.file), nidBackFile]);
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : "Invalid customer image." };
+  for (const [field,file] of [...files.map(item=>[item.field.replace(/_key$/,""),item.file] as const),["nid_back_photo",nidBackFile] as const]) {
+    try { await validateCustomerImageUploads([file]); }
+    catch(error) { return {field,error:error instanceof Error?error.message:"Invalid customer image."}; }
   }
   if ((hasNidBackImage || files.some(item => item.file instanceof File && item.file.size > 0)) && !bucket) {
     return { error: "Customer document storage is not configured. Please contact the system administrator." };
@@ -116,29 +203,29 @@ export async function action({ context, request }: ActionFunctionArgs) {
     catch { return { error: "NID back history storage is unavailable; the customer was not created." }; }
   }
   if (paperlessEkyc) {
-    if (onboardingType !== "home" && onboardingType !== "corporate_sme") return { error: "Choose Home User or Corporate / SME." };
-    if (String(form.get("onboarding_consent") || "") !== "1") return { error: "Customer consent is required for paperless e-KYC." };
+    if (onboardingType !== "home" && onboardingType !== "corporate_sme") return { field:"onboarding_type", error:"Choose Home User or Corporate / SME." };
+    if (String(form.get("onboarding_consent") || "") !== "1") return { field:"onboarding_consent", error:"Customer consent is required for paperless e-KYC." };
     try {
       const terms = await env.DB.prepare("SELECT version,body FROM customer_service_terms WHERE active=1 LIMIT 1")
         .first<{version:string;body:string}>();
       if (!terms) return { error: "Publish approved JupiterBD service terms before saving signed e-KYC." };
       termsVersion = terms.version;
-      if (String(form.get("onboarding_terms_version") || "") !== termsVersion) return { error: "Service terms changed or were not loaded. Review the current version and try again." };
+      if (String(form.get("onboarding_terms_version") || "") !== termsVersion) return { field:"onboarding_terms_version", error:"Service terms changed or were not loaded. Review the current version and try again." };
       consentText = "The customer confirms that the supplied information is accurate, has reviewed and agrees to JupiterBD service terms version " +
         termsVersion + ":\n\n" + terms.body + "\n\nThe customer consents to processing the details for ISP onboarding.";
     } catch {
       return { error: "The add-only service terms migration is not installed; the customer was not created." };
     }
     const signatureData = String(form.get("onboarding_signature") || "");
-    if (signatureData.length > 140000) return { error: "Signature image must be no larger than 100 KB." };
+    if (signatureData.length > 140000) return { field:"onboarding_signature", error:"Signature image must be no larger than 100 KB." };
     const encodedSignature = signatureData.match(/^data:image\/webp;base64,([A-Za-z0-9+/=]+)$/);
-    if (!encodedSignature) return { error: "Capture the customer's signature before saving paperless e-KYC." };
+    if (!encodedSignature) return { field:"onboarding_signature", error:"Capture the customer's signature before saving paperless e-KYC." };
     try {
       const binary = atob(encodedSignature[1]);
-      if (!binary.length || binary.length > 102400) return { error: "Signature must be a WebP image no larger than 100 KB." };
+      if (!binary.length || binary.length > 102400) return { field:"onboarding_signature", error:"Signature must be a WebP image no larger than 100 KB." };
       signatureBytes = Uint8Array.from(binary, char => char.charCodeAt(0));
     } catch {
-      return { error: "The signature image could not be read. Please sign again." };
+      return { field:"onboarding_signature", error:"The signature image could not be read. Please sign again." };
     }
     if (!bucket) return { error: "Private signature storage is unavailable; the customer was not created." };
     try { await env.DB.prepare("SELECT id FROM customer_onboarding_consents LIMIT 0").all(); }
@@ -153,9 +240,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const kycTable=usesExtendedKycTable?"customer_kyc_extended_documents":"customer_kyc_documents";
   // Verify the right additive table before creating a customer or uploading files.
   if(hasKycImage){
-    if(!docTypes.has(kycKind)&&!usesExtendedKycTable)return {error:"Please select a valid KYC document type."};
+    if(!docTypes.has(kycKind)&&!usesExtendedKycTable)return { field:"kyc_document_type", error:"Please select a valid KYC document type."};
     if(!bucket)return {error:"Private KYC document storage is unavailable."};
-    if(kycFile.size>102400||kycFile.type!=="image/webp")return {error:"KYC document must be a WebP image no larger than 100 KB."};
+    if(kycFile.size>102400||kycFile.type!=="image/webp")return { field:"kyc_document_image", error:"KYC document must be a WebP image no larger than 100 KB."};
     try{await env.DB.prepare(`SELECT id FROM ${kycTable} LIMIT 0`).all();}
     catch{return {error:"KYC storage migration is not installed yet; existing client data remains unchanged."};}
   }
@@ -163,8 +250,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
     // The authenticated create permission and complete file selection were checked above.
     if (paperlessEkyc) {
       const secret = getCustomerOtpSecret(env);
-      const phone = normalizeBangladeshMobile(String(form.get("phone") || ""));
-      if (!secret || !phone) throw new Error("A configured OTP signing secret and valid customer phone are required.");
+      const phone = normalizeBangladeshMobile(mobile || String(input.phone || ""));
+      if (!secret) throw new Error("OTP signing is not configured.");
+      if (!phone) throw new CustomerFieldError(mobile?"mobile_number":"phone","Enter a valid Bangladesh mobile number for OTP verification.");
       otpReservation = await reserveVerifiedCustomerOtp(
         env.DB,
         String(form.get("onboarding_otp_challenge_id") || ""),
@@ -172,7 +260,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
         session.staffId,
         secret
       );
-      if (!otpReservation) throw new Error("Verify a fresh SMS OTP for this exact phone number before saving signed e-KYC.");
+      if (!otpReservation) throw new CustomerFieldError("onboarding_otp_challenge_id","Verify a fresh SMS OTP for this exact phone number before saving signed e-KYC.");
     }
     for (const item of files) {
       if (!(item.file instanceof File) || item.file.size === 0) continue;
@@ -190,7 +278,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if(hasKycImage&&kycFile instanceof File){
       const rawNumber=kycKind.startsWith("nid_")?String(form.get("nid_number")||""):String(form.get("kyc_document_number")||"");
       if(rawNumber.trim()){
-        if(rawNumber.trim().length>40)throw new Error("Document number must be 40 characters or fewer.");
+        if(rawNumber.trim().length>40)throw new CustomerFieldError(kycKind.startsWith("nid_")?"nid_number":"kyc_document_number","Document number must be 40 characters or fewer.");
         kycNumberCiphertext=await encryptNid(rawNumber,env.NID_ENCRYPTION_KEY);
       }
       kycObjectKey="customers/kyc/"+crypto.randomUUID()+"-"+kycKind+".webp";
@@ -208,7 +296,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       uploaded.push(onboardingSignatureKey);
     }
     customerCreateAttempted = true;
-    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY);
+    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues));
     const customerId = Number(created.meta?.last_row_id || 0);
     if (!Number.isSafeInteger(customerId) || customerId < 1) throw new Error("The customer save did not return a valid customer ID.");
     customerCreated = true;
@@ -245,7 +333,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
     if (customerId > 0) {
       await env.DB.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?, 'customer_created', ?)")
-        .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role, nid_front_uploaded: Boolean(input.nid_photo_key), nid_back_uploaded: Boolean(nidBackObjectKey) })).run();
+        .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role, ...(monthlyBillOverride!==undefined?{package_price:packageListPrice,monthly_bill:monthlyBillOverride}:{}), zone_id: zone?.id??null, sub_zone_id: Number(input.sub_zone)||null, nid_front_uploaded: Boolean(input.nid_photo_key), nid_back_uploaded: Boolean(nidBackObjectKey) })).run();
     }
     // Newly created PPPoE customers need a RouterOS provisioning command.
     // Reuse the existing outbound agent; do not alter telemetry or billing.
@@ -271,32 +359,58 @@ export async function action({ context, request }: ActionFunctionArgs) {
   } catch (error) {
     // A failed response can follow a committed customer insert. Only clean up
     // before an insert was attempted, so a saved front image is never deleted.
-    if (!customerCreateAttempted && otpReservation) await releaseReservedCustomerOtp(env.DB, otpReservation.challengeId).catch(() => undefined);
-    if (bucket && !customerCreateAttempted) await Promise.all(uploaded.map(key => bucket.delete(key).catch(() => undefined)));
+    const knownFieldFailure=error instanceof CustomerFieldError && !customerCreated;
+    if ((!customerCreateAttempted || knownFieldFailure) && otpReservation) await releaseReservedCustomerOtp(env.DB, otpReservation.challengeId).catch(() => undefined);
+    if (bucket && (!customerCreateAttempted || knownFieldFailure)) await Promise.all(uploaded.map(key => bucket.delete(key).catch(() => undefined)));
+    if (error instanceof CustomerFieldError && knownFieldFailure) return error.field ? {field:error.field,error:error.message} : {error:error.message};
     const message = error instanceof Error ? error.message : "Customer could not be created";
     return { error: customerCreated ? "The customer was created, but a follow-up record failed. Do not submit again; open the saved customer from Client List and contact an administrator." : customerCreateAttempted ? message + " Check Client List before retrying; the save result could not be confirmed and uploaded documents have been kept." : message };
   }
 }
 
 const inputStyle: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"border-box",padding:"11px 13px",border:"1px solid #d8dce1",borderRadius:7,background:"#fff",fontSize:12,color:"#17233b",minHeight:38,outlineColor:"#2563eb" };
-const labelStyle: React.CSSProperties = { display:"grid",gap:6,fontSize:11,color:"#17233b",fontWeight:650,minWidth:0 };
-function Field({label,name,type="text",required=false,placeholder="",multiline=false,children}:any) {
-  return <label style={labelStyle}><span className="jos-field-caption">{label}{required&&<em aria-hidden="true"> *</em>}</span>
-    {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={3} style={{...inputStyle,borderRadius:12,resize:"vertical",minHeight:76}}/> : <input name={name} type={type} required={required} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}} style={inputStyle}/>)}
+
+function Field({label,name,type="text",required=false,placeholder="",multiline=false,defaultValue,children}:any) {
+  return <label className={type==="file"?"client-form-field client-file-field":"client-form-field"}><span className="jos-field-caption">{label}{required&&<em className="client-required" aria-hidden="true"> *</em>}</span>
+    {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={name==="special_note"?1:3} style={{...inputStyle,resize:"vertical",minHeight:name==="special_note"?36:76}}/> : <input name={name} type={type} step={type==="number"?"any":undefined} defaultValue={defaultValue} accept={type==="file"?"image/jpeg,image/png,image/webp":undefined} required={required} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}} style={inputStyle}/>)}
+    {type==="file" && <small>JPG, PNG, WebP · Max 5 MB</small>}
+    <CustomerFieldMessage name={name} value={required}/>
   </label>;
 }
-function Section({title,subtitle,children}:any) {
-  const sectionIcon = title.startsWith("Personal") ? "♙" : title.startsWith("Contact") ? "♧" : title.startsWith("Network") ? "◉" : "⚙";
-  return <section className="new-customer-card" style={{background:"#fff",border:"1px solid #c7d8ef",borderRadius:14,overflow:"hidden",marginBottom:14,boxShadow:"0 5px 18px rgba(37,99,235,.09)"}}>
-    <header style={{background:"linear-gradient(90deg,#e8f1ff,#f5f3ff)",color:"#163b72",padding:"13px 18px 9px",display:"flex",alignItems:"center",gap:10}}>
-      <span aria-hidden="true" style={{color:"#2563eb",fontSize:22,fontWeight:800}}>{sectionIcon}</span>
-      <strong style={{fontSize:15,fontWeight:800}}>{title}</strong>
-    </header>
-    <div className="registration-grid" style={{padding:"8px 18px 18px",display:"grid",gridTemplateColumns:"repeat(4,minmax(0,1fr))",gap:12}}>{children}</div>
+function MonthlyBillField({price,editable,label}:{label:string;price:number|null;editable:boolean}) {
+  const {t}=useUiLanguage();
+  const [amount,setAmount]=useState<string|null>(null);
+  const auto=price===null?"":Number(price).toFixed(2);
+  return <div className="client-form-field">
+    <label className="jos-field-caption" htmlFor="new-client-monthly-bill">{label} <em className="client-required" aria-hidden="true">*</em></label>
+    <input id="new-client-monthly-bill" type="number" inputMode="decimal" min="0" max="10000000" step="0.01"
+      name={amount===null?undefined:"monthly_bill_override"} data-validation-field="monthly_bill_override"
+      required={editable && price!==null} readOnly={!editable || price===null} value={amount??auto} placeholder={t("Select Package")}
+      onChange={event=>setAmount(event.currentTarget.value)} style={inputStyle}/>
+    {amount!==null && <button type="button" className="client-reset-price" onClick={()=>setAmount(null)}>{t("Use package rate")} · ৳{auto}</button>}
+    <CustomerFieldMessage name="monthly_bill_override" value={amount===null}/>
+  </div>;
+}
+
+function EmployeeChoice({name,label,staff,selectLabel,required}:{required:boolean;name:string;label:string;staff:string[];selectLabel:string}) {
+  const [selected,setSelected]=useState<string[]>([]);
+  const {t}=useUiLanguage();
+  const canSelectAll=staff.length>0 && staff.length<=10 && staff.join("; ").length<=150;
+  return <fieldset className="client-employees"><legend>{label}{required && <em className="client-required"> *</em>}</legend><details><summary aria-label={label} data-validation-field={name}>{selected.length?selected.join(", "):selectLabel}</summary>
+    <div>{!staff.length && <small>{t("No available employees")}</small>}
+      {canSelectAll && <label><input type="checkbox" checked={selected.length===staff.length} data-validation-field={name} onChange={e=>setSelected(e.currentTarget.checked?[...staff]:[])}/>{t("Select All")}</label>}
+      {staff.map(person=><label key={person}><input type="checkbox" name={name} value={person} checked={selected.includes(person)} disabled={!selected.includes(person) && (selected.length>=10 || [...selected,person].join("; ").length>150)}
+      onChange={e=>setSelected(current=>e.target.checked?[...current,person]:current.filter(value=>value!==person))}/>{person}</label>)}</div>
+  </details><CustomerFieldMessage name={name} value={selected}/></fieldset>;
+}
+function Section({title,tone,children}:{title:string;tone:string;children:React.ReactNode}) {
+  return <section className="new-customer-card" data-help-section="" data-tone={tone}>
+    <header><h2>{title}</h2></header>
+    <div className="registration-grid">{children}</div>
   </section>;
 }
 
-function CustomerMapPicker() {
+function CustomerMapPicker({label}:{label:string}) {
   const { t } = useUiLanguage();
   const mapElement = useRef<HTMLDivElement>(null);
   const mapRef = useRef<any>(null);
@@ -411,10 +525,18 @@ function CustomerMapPicker() {
     form.addEventListener("submit", onSubmit);
     return () => form.removeEventListener("submit", onSubmit);
   }, []);
+  function syncCoordinates() {
+    if(!latitude || !longitude) return;
+    const lat=Number(latitude),lng=Number(longitude);
+    if(Number.isFinite(lat) && Math.abs(lat)<=90 && Number.isFinite(lng) && Math.abs(lng)<=180) {
+      mapRef.current?.setView([lat,lng],17);
+      mapRef.current?.__placePin?.(lat,lng);
+    }
+  }
   const useMyLocation = () => setGpsPromptOpen(true);
   return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
-      <strong style={{fontSize:12,color:"#334155"}}>{t("Customer Real Location Map")}</strong>
+      <strong style={{fontSize:12,color:"#334155"}}>{label}</strong>
       <button type="button" onClick={useMyLocation} aria-label="Use GPS location" title="Use GPS location" style={{border:"1px solid #2563eb",borderRadius:10,width:40,height:40,display:"grid",placeItems:"center",padding:0,background:"#eff6ff",color:"#1d4ed8",fontSize:22,cursor:"pointer"}}>📍</button>
     </div>
     <div ref={mapElement} style={{height:200,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
@@ -435,12 +557,14 @@ function CustomerMapPicker() {
       </section>
     </div>}
     <div style={{fontSize:14,fontWeight:700,lineHeight:1.6,color:"#334155"}}>{status}{latitude && longitude ? " · "+latitude+", "+longitude : ""}</div>
-    <input type="hidden" name="latitude" value={latitude}/>
-    <input type="hidden" name="longitude" value={longitude}/>
+    <div className="client-map-coordinates">
+      <Field name="latitude" required={!!longitude} label={t("Map Latitude")}><input type="number" step="any" min="-90" max="90" name="latitude" value={latitude} required={!!longitude} style={inputStyle} onChange={e=>setLatitude(e.target.value)} onBlur={syncCoordinates}/></Field>
+      <Field name="longitude" required={!!latitude} label={t("Map Longitude")}><input type="number" step="any" min="-180" max="180" name="longitude" value={longitude} required={!!latitude} style={inputStyle} onChange={e=>setLongitude(e.target.value)} onBlur={syncCoordinates}/></Field>
+    </div>
   </div>;
 }
 
-function CustomerAgeField() {
+function CustomerAgeField({required=false,label}:{required?:boolean;label:string}) {
   const [dob,setDob]=useState("");
   const dobRef=useRef<HTMLInputElement>(null);
   useEffect(()=>{
@@ -460,138 +584,163 @@ function CustomerAgeField() {
     if(today.getMonth()<date.getMonth()||(today.getMonth()===date.getMonth()&&today.getDate()<date.getDate()))years--;
     return years>=0&&years<=130?years:null;
   })();
-  return <label style={{display:"grid",gap:6,minWidth:0,fontSize:12}}>Date of Birth<input ref={dobRef} type="date" name="date_of_birth" value={dob} max={(()=>{const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;})()} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}</label>;
+  return <label className="client-form-field"><span className="jos-field-caption">{label}{required && <em className="client-required"> *</em>}</span><input required={required} ref={dobRef} type="date" name="date_of_birth" value={dob} max={(()=>{const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;})()} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}<CustomerFieldMessage name="date_of_birth"/></label>;
 }
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
-  const { packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
+  const { publishedSections,layout,used,canManageFields,billingMonth,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
   const choices=(category:string,fallback:string[])=>{const names=(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name));return names.length?names:fallback;};
   const result = useActionData<typeof action>();
   const locationFetcher = useFetcher();
+  const [quickTarget,setQuickTarget]=useState("");
   const [quickZoneName,setQuickZoneName] = useState("");
   const [quickSubZoneName,setQuickSubZoneName] = useState("");
   const [quickBoxName,setQuickBoxName] = useState("");
   const [zoneId,setZoneId] = useState("");
   const [subZoneId,setSubZoneId] = useState("");
   const [sameAddress,setSameAddress] = useState(false);
+  const [presentAddress,setPresentAddress]=useState("");
+  const [permanentAddress,setPermanentAddress]=useState("");
+  const [protocol,setProtocol]=useState("");
   const [showPppoeSecret,setShowPppoeSecret] = useState(false);
    const [selectedPackageId,setSelectedPackageId] = useState("");
   const [kycBusy,setKycBusy] = useState(false);
   const filteredSubZones = subZones.filter((item:any)=>String(item.parent_id)===zoneId);
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
-   const selectedPackage = packages.find((item:any)=>String(item.id)===selectedPackageId);
-  return <main className="new-customer-page" style={{maxWidth:1500,margin:"0 auto",padding:"8px 14px 24px",color:"#17233b"}}>
-    <style>{`
-      .new-customer-page{font-family:inherit}
-      .new-customer-kyc{min-width:0}
-      .new-customer-page .registration-grid input[type="file"]{font-size:11px;padding:9px;border:1px dashed #93c5fd!important;min-height:62px}
-      @media(max-width:700px){.new-customer-page .registration-grid>.wide>div{min-width:0}.new-customer-page .registration-grid .wide[style*="repeat(3"]{grid-template-columns:1fr!important}}
-      .new-customer-page .registration-grid>*{min-width:0}
-      .new-customer-page .registration-grid input:not([type="checkbox"]):not([type="radio"]),.new-customer-page .registration-grid select,.new-customer-page .registration-grid textarea{max-width:100%;border-radius:7px!important;background:#fff!important;border-color:#cbd5e1!important}
-      .new-customer-page .registration-grid input:focus,.new-customer-page .registration-grid select:focus,.new-customer-page .registration-grid textarea:focus{outline:2px solid #93c5fd!important;outline-offset:1px}
-      .new-customer-page .new-customer-card:focus-within{border-color:#bfdbfe}
-      .registration-grid>*{min-width:0}
-      .registration-grid .wide{grid-column:span 2}
-      .registration-grid .full{grid-column:1/-1}
-      @media(max-width:767px){.registration-grid{grid-template-columns:1fr!important;gap:16px!important;padding:16px!important}.registration-grid .wide,.registration-grid .full{grid-column:1/-1!important}.registration-grid input,.registration-grid select,.registration-grid textarea{font-size:16px!important;max-width:100%;min-width:0}}
-      @media(max-width:420px){.registration-grid{grid-template-columns:1fr!important}.registration-grid .wide{grid-column:span 1}}
-    `}</style>
-    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:16}}>
-      <div><div style={{display:"flex",alignItems:"center",gap:8,fontSize:12,marginBottom:10}}><Link to="/customers" style={{color:"#64748b"}}>Customers</Link><span aria-hidden="true">›</span><strong>New Customer</strong></div><div style={{display:"flex",alignItems:"center",gap:12}}><span aria-hidden="true" style={{fontSize:25,color:"#2563eb"}}>♙</span><div><h1 style={{fontSize:23,fontWeight:800,margin:"0 0 3px",color:"#0f172a"}}>New Customer</h1><div style={{fontSize:12,color:"#475569"}}>Add a new customer with personal, KYC, contact, network and billing information.</div></div></div></div>
-      <span style={{fontSize:11,color:"#64748b"}}>* Required fields</span>
-    </div>
-    <Form method="post" encType="multipart/form-data" onInvalidCapture={e=>{const el=e.target as HTMLInputElement; if(el.validity && !el.validity.valid){el.setCustomValidity(el.validity.valueMissing?"এই আবশ্যক ঘরটি পূরণ করুন।":"সঠিক তথ্য দিন।");el.addEventListener("input",()=>el.setCustomValidity(""),{once:true});}}} onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
-      {locationFetcher.data?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:9,borderRadius:8,fontSize:12}}>{locationFetcher.data.error}</div>}
-      {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
-      <Section title="Personal Information" subtitle="Fill in customer identity details">
-        <Field label="Full Name (English)" name="name" required/>
-        <Field label="নাম (বাংলা) · যাচাইয়ের জন্য (এখনো সংরক্ষিত নয়)" name="name_bn" placeholder="বাংলায় নাম লিখুন"/>
-        <Field label="Father's Name" name="father_name"/>
-        <Field label="Mother's Name" name="mother_name"/>
-        <Field label={t("Gender")} name="gender"><select name="gender" style={inputStyle}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">Other</option></select></Field>
-        <CustomerAgeField/>
-        <Field label="Occupation" name="occupation"/>
-        <Field label="NID / Passport / Birth Cert No." name="nid_number"/>
-        <Field label="Reg. Form No." name="registration_form_no"/>
-        <div className="wide" style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:10}}>
-          <Field label="Profile Photo" name="customer_photo" type="file"/>
-          <Field label="Reg. Form / Other" name="registration_form_photo" type="file"/>
-        </div>
-        <div className="wide"><Field label="Remarks / Special Note" name="special_note" multiline/></div>
-        <CustomerNidDocuments/>
-      </Section>
-      <section className="new-customer-card new-customer-ocr-card" style={{background:"#fff",border:"1px solid #dce4f0",borderRadius:10,marginBottom:12,padding:"14px 18px",boxShadow:"0 1px 3px rgba(15,35,55,.045)"}}>
-        <header style={{display:"flex",alignItems:"center",gap:10,marginBottom:12,color:"#0f172a"}}><span aria-hidden="true" style={{color:"#2563eb",fontSize:20}}>▧</span><strong style={{fontSize:15}}>Smart KYC (NID / ID Card)</strong><span style={{fontSize:11,color:"#6d28d9",background:"#f3e8ff",borderRadius:20,padding:"3px 9px"}}>✨ Smart OCR</span></header>
-        <div className="new-customer-kyc"><CustomerKycOcr onBusyChange={setKycBusy}/></div>
-      </section>
-      <Section title="Contact & Address" subtitle="Phone, address and contact details">
-        <CustomerMapPicker/>
-        <Field label="Mobile Number" name="mobile_number"/>
-        <Field label="Phone Number" name="phone" required/>
-        <Field label="District" name="district"/>
-        <Field label="Upazila / Thana" name="upazila"/>
-        <Field label="Road Number" name="road_number"/>
-        <Field label="House Number" name="house_number"/>
-        <Field label="Email Address" name="email" type="email"/>
-        <Field label="Facebook URL" name="facebook_url"/>
-        <Field label="LinkedIn URL" name="linkedin_url"/>
-        <Field label="Twitter URL" name="twitter_url"/>
-        <Field label="Present Address" name="present_address" multiline/>
-        <Field label="Permanent Address" name="permanent_address" multiline/>
-        <Field label="Address (legacy)" name="address" multiline/>
-      </Section>
-      <Section title="Network & Product" subtitle="Assign the customer to the physical network">
-        <div style={{display:"grid",gap:6,minWidth:0}}>
-          <Field label={t("Zone")} name="zone"><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={inputStyle}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-          {canManageLocations && <details><summary style={{fontSize:11,color:"#21465e",fontWeight:700,cursor:"pointer"}}>＋ Add Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickZoneName} onChange={e=>setQuickZoneName(e.target.value)} maxLength={120} placeholder="New Zone name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={locationFetcher.state!=="idle"} onClick={()=>{if(quickZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"zone",location_name:quickZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px"}}>Add</button></div></details>}
-        </div>
-        <div style={{display:"grid",gap:6,minWidth:0}}>
-          <Field label={t("Sub Zone")} name="sub_zone"><select value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} disabled={!zoneId} style={inputStyle}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-          {canManageLocations && <details><summary style={{fontSize:11,color:zoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:zoneId?"pointer":"not-allowed"}}>＋ Add Sub Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickSubZoneName} onChange={e=>setQuickSubZoneName(e.target.value)} disabled={!zoneId} maxLength={120} placeholder="New Sub Zone" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={!zoneId||locationFetcher.state!=="idle"} onClick={()=>{if(quickSubZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"sub-zone",parent_id:zoneId,location_name:quickSubZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:zoneId?1:.5}}>Add</button></div></details>}
-        </div>
-        <div style={{display:"grid",gap:6,minWidth:0}}>
-          <Field label={t("Box")} name="box_id"><select name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-          {canManageLocations && <details><summary style={{fontSize:11,color:subZoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:subZoneId?"pointer":"not-allowed"}}>＋ Add Box</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickBoxName} onChange={e=>setQuickBoxName(e.target.value)} disabled={!subZoneId} maxLength={120} placeholder="New Box name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={!subZoneId||locationFetcher.state!=="idle"} onClick={()=>{if(quickBoxName.trim())locationFetcher.submit({intent:"quick-add-location",category:"box",parent_id:subZoneId,location_name:quickBoxName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:subZoneId?1:.5}}>Add</button></div></details>}
-        </div>
-        
-        <Field label={t("Connection Type")} name="connection_type"><select name="connection_type" style={inputStyle}><option value="">Select</option>{choices("connection-type",["Fiber","Wireless","Ethernet","Other"]).map((name:string)=><option key={name} value={name}>{name}</option>)}</select></Field>
-        <Field label="Cable Requirement (Meter)" name="cable_requirement_m" type="number"/>
-        <Field label="MikroTik / RADIUS Profile" name="mikrotik_profile" placeholder="Router profile name"/>
-        <Field label="Fiber Code" name="fiber_code"/>
-        <Field label="Number of Core" name="core_number"/>
-        <Field label="Core Color" name="core_color"/>
-        <Field label="Device" name="device_type"/>
-        <Field label="Device MAC / Serial No." name="device_serial"/>
-        <CustomerMacScanner targetName="device_serial"/>
-        <Field label="Vendor" name="vendor"/>
-        <Field label="Purchase Date" name="purchase_date" type="date"/>
-      </Section>
-      <Section title="Service Information" subtitle="Package, account and billing setup">
-        <Field label="Customer Code (leave blank for auto-generate)" name="client_code" placeholder="e.g. JBD-000123"/>
-        <Field label={t("Package")} name="package_id"><select name="package_id" value={selectedPackageId} onChange={event=>setSelectedPackageId(event.currentTarget.value)} style={inputStyle}><option value="">{t("Select Package")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field>
-        <label style={labelStyle}>Monthly Bill (from selected package)<input aria-label="Monthly Bill from selected package" type="text" value={selectedPackage?Number(selectedPackage.price||0).toFixed(2):"0.00"} readOnly style={{...inputStyle,background:"#f7faff",fontWeight:750}}/><small style={{fontSize:10,color:"#64748b",fontWeight:400}}>Calculated from package price; saved by existing billing logic.</small></label>
-        <input type="hidden" name="client_profile" value="Home"/>
-        <Field label={t("Protocol Type")} name="protocol_type"><select name="protocol_type" defaultValue="" style={inputStyle}><option value="">{t("Select Protocol")}</option><option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></select></Field>
-        <Field label={t("Client Type")} name="client_type"><select name="client_type" style={inputStyle}><option value="">{t("Select Type")}</option>{choices("client-type",["Regular","Corporate","VIP","Free"]).map((name:string)=><option key={name} value={name}>{name}</option>)}</select></Field>
-        <Field label="Billing Status" name="billing_status"><select name="billing_status" defaultValue="active" style={inputStyle}>{["left","free","personal","inactive","active"].map((value:string)=><option key={value} value={value}>{t(String((configOptions||[]).find((o:any)=>o.category==="billing-status" && String(o.code||o.name).toLowerCase()===value)?.name||value.charAt(0).toUpperCase()+value.slice(1)))}</option>)}</select></Field>
-        <Field label="PPPoE Username" name="username" placeholder="PPPoE login username"/>
-        <label style={labelStyle}>PPPoE Secret / Password<div style={{display:"flex",gap:6}}><input name="pppoe_secret" type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder={t("Enter PPPoE password")} style={{...inputStyle,flex:1}}/><button type="button" onClick={()=>setShowPppoeSecret(v=>!v)} aria-label={showPppoeSecret?"Hide PPPoE Secret":"Show PPPoE Secret"} style={{border:"1px solid #d8dce1",borderRadius:10,padding:"0 10px",background:"#fff",color:"#21465e"}}>{showPppoeSecret?"Hide":"Show"}</button></div></label>
+  const packageControl=useRef<HTMLSelectElement>(null);
+  const selectedPackage = packages.find((item:any)=>String(item.id)===selectedPackageId);
+  const [conditionValues,setConditionValues]=useState<Record<string,string>>({billing_status:"active"});
+  const conditions={...conditionValues,protocol_type:protocol};
+  const required=(id:string)=>{const spec=layout.fields.find(f=>f.id===id);return !!spec && entryRequired(spec,conditions);};
+  const serverRequired=required("package_server");
+  const missingServerMessage=t("Choose a package linked to a server for PPPoE.");
+  useEffect(()=>{
+    const control=packageControl.current;
+    if (!control) return;
+    const message=serverRequired && selectedPackage && !selectedPackage.server_name ? missingServerMessage : "";
+    const previouslyInvalid=control.validity.customError;
+    control.setCustomValidity(message);
+    if(previouslyInvalid && !message) control.dispatchEvent(new Event("input",{bubbles:true}));
+  },[serverRequired,selectedPackage,missingServerMessage]);
+  function fieldLabel(id:string) {
+    const label=layout.fields.find(f=>f.id===id)?.label || id;
+    if(id==="monthly_bill_override" && label==="Monthly Bill") return t("Monthly Bill (৳)");
+    if(id==="username" && protocol==="pppoe" && label==="Username / IP") return "PPPoE Username";
+    return t(label);
+  }
+  const inputs:Record<string,React.ReactNode>={
+    name:<Field required={required("name")} label={fieldLabel("name")} name="name"/>,
+    name_bn:<Field required={required("name_bn")} label={fieldLabel("name_bn")} name="name_bn" placeholder="শুধু যাচাইয়ের জন্য, সংরক্ষিত হয় না"/>,
+    father_name:<Field required={required("father_name")} label={fieldLabel("father_name")} name="father_name"/>,
+    mother_name:<Field required={required("mother_name")} label={fieldLabel("mother_name")} name="mother_name"/>,
+    gender:<Field required={required("gender")} label={fieldLabel("gender")} name="gender"><select required={required("gender")} name="gender" style={inputStyle}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">Other</option></select></Field>,
+    date_of_birth:<CustomerAgeField label={fieldLabel("date_of_birth")} required={required("date_of_birth")}/>,
+    occupation:<Field required={required("occupation")} label={fieldLabel("occupation")} name="occupation"/>,
+    nid_number:<Field required={required("nid_number")} label={fieldLabel("nid_number")} name="nid_number"/>,
+    registration_form_no:<Field required={required("registration_form_no")} label={fieldLabel("registration_form_no")} name="registration_form_no"/>,
+    special_note:<div className="client-note"><Field required={required("special_note")} label={fieldLabel("special_note")} name="special_note" multiline/></div>,
+    customer_photo:<Field required={required("customer_photo")} label={fieldLabel("customer_photo")} name="customer_photo" type="file"/>,
+    registration_form_photo:<Field required={required("registration_form_photo")} label={fieldLabel("registration_form_photo")} name="registration_form_photo" type="file"/>,
+    nid_photo:<CustomerNidDocuments label={fieldLabel("nid_photo")} compact side="front" required={required("nid_photo")}/>,
+    nid_back_photo:<CustomerNidDocuments label={fieldLabel("nid_back_photo")} compact side="back" required={required("nid_back_photo")}/>,
+    mobile_number:<Field required={required("mobile_number")} label={fieldLabel("mobile_number")} name="mobile_number" type="tel"/>,
+    phone:<Field required={required("phone")} label={fieldLabel("phone")} name="phone" type="tel"/>,
+    email:<div className="client-span-two"><Field required={required("email")} label={fieldLabel("email")} name="email" type="email"/></div>,
+    district:<Field required={required("district")} label={fieldLabel("district")} name="district"/>,
+    upazila:<Field required={required("upazila")} label={fieldLabel("upazila")} name="upazila"/>,
+    road_number:<Field required={required("road_number")} label={fieldLabel("road_number")} name="road_number"/>,
+    house_number:<Field required={required("house_number")} label={fieldLabel("house_number")} name="house_number"/>,
+    present_address:<div className="client-span-two"><Field required={required("present_address")} label={fieldLabel("present_address")} name="present_address"><textarea required={required("present_address")} name="present_address" rows={3} style={inputStyle} value={presentAddress} onChange={e=>setPresentAddress(e.target.value)}/></Field></div>,
+    permanent_address:<div className="client-span-two client-form-stack"><Field required={required("permanent_address")} label={fieldLabel("permanent_address")} name="permanent_address"><textarea required={required("permanent_address")} name="permanent_address" rows={3} style={inputStyle} readOnly={sameAddress} value={sameAddress?presentAddress:permanentAddress} onChange={e=>setPermanentAddress(e.target.value)}/></Field>
+          <label><input type="checkbox" name="same_as_present" value="1" checked={sameAddress} onChange={e=>setSameAddress(e.target.checked)}/> {t("Same as Present Address (copy it when saved)")}</label></div>,
+    facebook_url:<Field required={required("facebook_url")} label={fieldLabel("facebook_url")} name="facebook_url"/>,
+    linkedin_url:<Field required={required("linkedin_url")} label={fieldLabel("linkedin_url")} name="linkedin_url"/>,
+    twitter_url:<Field required={required("twitter_url")} label={fieldLabel("twitter_url")} name="twitter_url"/>,
+    location:<CustomerMapPicker label={fieldLabel("location")}/>,
+    package_server:<Field required={required("package_server")} label={fieldLabel("package_server")} name="package_server">
+          <input readOnly aria-label={t("Server")} style={inputStyle} value={selectedPackage?.server_name || ""} placeholder={selectedPackage?t("No linked server"):t("Select Package")}/>
+        </Field>,
+    protocol_type:<Field required={required("protocol_type")} label={fieldLabel("protocol_type")} name="protocol_type"><select required={required("protocol_type")} name="protocol_type" value={protocol} onChange={e=>setProtocol(e.currentTarget.value)} style={inputStyle}><option value="">{t("Select Protocol")}</option><option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option><option value="static-ip">Static IP</option><option value="hotspot">Hotspot</option><option value="dhcp">DHCP</option></select></Field>,
+    zone:<div className="client-form-stack">
+          <Field required={required("zone")} label={fieldLabel("zone")} name="zone"><select required={required("zone")} name="zone" value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");}} style={inputStyle}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+          {canManageLocations && <details><summary style={{fontSize:11,color:"#21465e",fontWeight:700,cursor:"pointer"}}>＋ Add Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickZoneName} onChange={e=>{setQuickZoneName(e.target.value);setQuickTarget("");}} maxLength={120} placeholder="New Zone name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("zone");if(quickZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"zone",location_name:quickZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px"}}>Add</button></div>{quickTarget==="zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
+        </div>,
+    sub_zone:<div className="client-form-stack">
+          <Field required={required("sub_zone")} label={fieldLabel("sub_zone")} name="sub_zone"><select required={required("sub_zone")} name="sub_zone" value={subZoneId} onChange={e=>setSubZoneId(e.target.value)} disabled={!zoneId} style={inputStyle}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+          {canManageLocations && <details><summary style={{fontSize:11,color:zoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:zoneId?"pointer":"not-allowed"}}>＋ Add Sub Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickSubZoneName} onChange={e=>{setQuickSubZoneName(e.target.value);setQuickTarget("");}} disabled={!zoneId} maxLength={120} placeholder="New Sub Zone" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={!zoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("sub-zone");if(quickSubZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"sub-zone",parent_id:zoneId,location_name:quickSubZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:zoneId?1:.5}}>Add</button></div>{quickTarget==="sub-zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
+        </div>,
+    box_id:<div className="client-form-stack">
+          <Field required={required("box_id")} label={fieldLabel("box_id")} name="box_id"><select required={required("box_id")} name="box_id" disabled={!subZoneId} style={inputStyle}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+          {canManageLocations && <details><summary style={{fontSize:11,color:subZoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:subZoneId?"pointer":"not-allowed"}}>＋ Add Box</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickBoxName} onChange={e=>{setQuickBoxName(e.target.value);setQuickTarget("");}} disabled={!subZoneId} maxLength={120} placeholder="New Box name" style={{...inputStyle,minHeight:34,padding:7}}/><button type="button" disabled={!subZoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("box");if(quickBoxName.trim())locationFetcher.submit({intent:"quick-add-location",category:"box",parent_id:subZoneId,location_name:quickBoxName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:subZoneId?1:.5}}>Add</button></div>{quickTarget==="box" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
+        </div>,
+    connection_type:<Field required={required("connection_type")} label={fieldLabel("connection_type")} name="connection_type"><select required={required("connection_type")} name="connection_type" style={inputStyle}><option value="">Select</option>{choices("connection-type",["Fiber","Wireless","Ethernet","Other"]).map((name:string)=><option key={name} value={name}>{name}</option>)}</select></Field>,
+    cable_requirement_m:<Field required={required("cable_requirement_m")} label={fieldLabel("cable_requirement_m")} name="cable_requirement_m" type="number"/>,
+    fiber_code:<Field required={required("fiber_code")} label={fieldLabel("fiber_code")} name="fiber_code"/>,
+    core_number:<Field required={required("core_number")} label={fieldLabel("core_number")} name="core_number"/>,
+    core_color:<Field required={required("core_color")} label={fieldLabel("core_color")} name="core_color"/>,
+    device_type:<Field required={required("device_type")} label={fieldLabel("device_type")} name="device_type"/>,
+    device_serial:<div className="client-form-stack"><Field required={required("device_serial")} label={fieldLabel("device_serial")} name="device_serial"/><CustomerMacScanner targetName="device_serial"/></div>,
+    vendor:<Field required={required("vendor")} label={fieldLabel("vendor")} name="vendor"/>,
+    purchase_date:<Field required={required("purchase_date")} label={fieldLabel("purchase_date")} name="purchase_date" type="date"/>,
+    client_code:<Field required={required("client_code")} label={fieldLabel("client_code")} name="client_code" placeholder={required("client_code")?"":t("Auto-generated if empty")}/>,
+    package_id:<Field required={required("package_id")} label={fieldLabel("package_id")} name="package_id"><select required={required("package_id")} name="package_id" value={selectedPackageId} onChange={event=>setSelectedPackageId(event.currentTarget.value)} ref={packageControl} style={inputStyle}><option value="">{t("Select Package")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></Field>,
+    monthly_bill_override:<MonthlyBillField label={fieldLabel("monthly_bill_override")} key={selectedPackageId} price={selectedPackage?.price??null} editable={canEditMonthlyBill}/>,
+    mikrotik_profile:<Field required={required("mikrotik_profile")} label={fieldLabel("mikrotik_profile")} name="mikrotik_profile"><input required={required("mikrotik_profile")} key={selectedPackageId} name="mikrotik_profile" style={inputStyle} readOnly={!!selectedPackage?.profile_name} defaultValue={selectedPackage?.profile_name || ""} placeholder={t("Router profile name")}/></Field>,
+    client_type:<Field required={required("client_type")} label={fieldLabel("client_type")} name="client_type"><select required={required("client_type")} name="client_type" style={inputStyle}><option value="">{t("Select Type")}</option>{choices("client-type",["Regular","Corporate","VIP","Free"]).map((name:string)=><option key={name} value={name}>{name}</option>)}</select></Field>,
+    billing_status:<Field required={required("billing_status")} label={fieldLabel("billing_status")} name="billing_status"><select required={required("billing_status")} name="billing_status" defaultValue="active" style={inputStyle}>{["left","free","personal","inactive","active"].map((value:string)=><option key={value} value={value}>{t(String((configOptions||[]).find((o:any)=>o.category==="billing-status" && String(o.code||o.name).toLowerCase()===value)?.name||value.charAt(0).toUpperCase()+value.slice(1)))}</option>)}</select></Field>,
+    username:<Field required={required("username")} label={fieldLabel("username")} name="username" placeholder="User login or IP"/>,
+    pppoe_secret:<div className="client-form-field"><label className="jos-field-caption" htmlFor="new-client-password">{fieldLabel("pppoe_secret")}{required("pppoe_secret") && <em className="client-required" aria-hidden="true"> *</em>}</label>
+          <div className="client-password"><input id="new-client-password" name="pppoe_secret" required={required("pppoe_secret")} type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder={t("Enter PPPoE password")} style={inputStyle}/><button type="button" aria-controls="new-client-password" aria-pressed={showPppoeSecret} onClick={()=>setShowPppoeSecret(v=>!v)} aria-label={showPppoeSecret?"Hide PPPoE Secret":"Show PPPoE Secret"}>{t(showPppoeSecret?"Hide":"Show")}</button></div><CustomerFieldMessage name="pppoe_secret" value={required("pppoe_secret")}/>
+        </div>,
+    connection_date:<Field required={required("connection_date")} label={fieldLabel("connection_date")} name="connection_date" type="date"/>,
+    billing_start_month:<Field required={required("billing_start_month")} label={fieldLabel("billing_start_month")} name="billing_start_month" type="month" defaultValue={billingMonth}/>,
+    expire_date:<Field required={required("expire_date")} label={fieldLabel("expire_date")} name="expire_date" type="date"/>,
+    billing_day:<Field required={required("billing_day")} label={fieldLabel("billing_day")} name="billing_day"><select required={required("billing_day")} name="billing_day" style={inputStyle}><option value="">{t("Use day from Expire Date")}</option>{Array.from({length:31},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></Field>,
+    reference_by:<Field required={required("reference_by")} label={fieldLabel("reference_by")} name="reference_by"/>,
+    connected_by:<EmployeeChoice required={required("connected_by")} label={fieldLabel("connected_by")} name="connected_by" staff={staff} selectLabel={t("Select")}/>,
+    assigned_to:<EmployeeChoice required={required("assigned_to")} label={fieldLabel("assigned_to")} name="assigned_to" staff={staff} selectLabel={t("Select")}/>,
+    affiliate_id:<Field required={required("affiliate_id")} label={fieldLabel("affiliate_id")} name="affiliate_id"/>,
+    is_vip:<label className="client-flag"><span><input required={required("is_vip")} type="checkbox" name="is_vip" value="1"/> {fieldLabel("is_vip")}{required("is_vip") && <em className="client-required"> *</em>}</span></label>,
+    greeting:<label className="client-flag"><span><input type="checkbox" disabled/> {fieldLabel("greeting")}</span><small>{t("Greeting SMS is unavailable")}</small></label>,
+    ekyc:<div className="client-identity-check"><CustomerKycOcr heading={fieldLabel("ekyc")} compact onBusyChange={setKycBusy}/><details className="client-consent-details"><summary>{t("Signed consent and onboarding")}</summary><CustomerOnboardingExtras phoneField="mobile_number" compact/></details></div>
+  };
+  function renderFields(section:EntrySection) {
+    const nodes:React.ReactNode[]=[];
+    const visible=layout.fields.filter(f=>f.section===section && !f.hidden);
+    const family=(id:string)=>["customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
+    const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Field name={f.id} label={f.label} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
+    for(let i=0;i<visible.length;i++) {
+      const f=visible[i], group=family(f.id);
+      if(!group) {nodes.push(render(f));continue;}
+      const items=[render(f)];
+      while(i+1<visible.length && family(visible[i+1].id)===group) items.push(render(visible[++i]));
+      nodes.push(<div className={group} key={f.id}>{items}</div>);
+    }
+    return nodes;
+  }
+  return <main className="new-customer-page">
+    <header className="client-form-intro">
+      <div><Link to="/customers">{t("Customers")}</Link><h1>{t("Add New Client")}</h1></div>
+      <div className="client-entry-header-actions">{canManageFields && <CustomerEntrySettings layout={layout} used={used}/>}<span className="client-form-key"><em className="client-required" aria-hidden="true">*</em> {t("Required fields")}</span></div>
+    </header>
+    <CustomerFieldIssues issue={result && "field" in result && typeof result.field==="string"?result as {field:string;error:string}:null}>
+    <Form method="post" encType="multipart/form-data" onChange={e=>{
+      const el=e.target;
+      if(el instanceof HTMLSelectElement && conditionSources.includes(el.name)) setConditionValues(values=>({...values,[el.name]:el.value}));
+    }} onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
 
-        <Field label="Joining Date" name="connection_date" type="date"/>
-        <Field label="Expire Date" name="expire_date" type="date"/>
-        <Field label={t("Monthly Billing Day (1–31; defaults to Expire Date)")} name="billing_day" type="number" placeholder="1–31"/>
-        <Field label="Reference By" name="reference_by"/>
-        <Field label="Connected By" name="connected_by"/>
-        <Field label="Assign To" name="assigned_to"/>
-        <Field label="Affiliate ID" name="affiliate_id"/>
-        <label style={{...labelStyle,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1"/> {t("VIP Client")}</label>
-      </Section>
-      <CustomerOnboardingExtras/>
-      <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",alignItems:"center",gap:10,fontSize:12,color:"#475569"}}><span aria-hidden="true" style={{fontSize:22,color:"#2563eb"}}>▣</span><strong style={{fontSize:14,color:"#0f172a"}}>Ready to save?</strong><span>All customer information will be saved using the existing onboarding process.</span></div><div style={{display:"flex",gap:10,alignItems:"center"}}>
-        <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Cancel</Link>
-        <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save Changes"}</button>
+      {result?.error && !("field" in result)&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
+      <input type="hidden" name="entry_revision" value={layout.revision}/>
+      <input type="hidden" name="client_profile" value="Home"/>
+      {layout.sections.map(({id:section,label:title})=>
+        <Section key={section} title={t(title)} tone={section}>{renderFields(section)}</Section>)}
+      <PublishedFields sections={publishedSections}/>
+      <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
+        <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
+        <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>
       </div></div>
     </Form>
+    </CustomerFieldIssues>
   </main>;
 }
 

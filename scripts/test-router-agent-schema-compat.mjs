@@ -17,12 +17,18 @@ runInNewContext(js, {
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("customer-grace")) return requireGrace();
     if (name.endsWith("pppoe-secret.server")) return { decryptPppoeSecret: async () => "" };
     if (name.endsWith("olt-router-discovery.server")) return { recordRouterOltNeighbors: async () => {} };
     if (name.endsWith("network-discovery.server")) return { recordNetworkDiscovery: async () => ({accepted:0}) };
     throw new Error("Unexpected import " + name);
   },
 }, { timeout: 3000 });
+function requireGrace(){
+ const source=readFileSync(new URL("../app/lib/customer-grace.ts",import.meta.url),"utf8");
+ const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ const exports={};runInNewContext(js,{exports});return exports;
+}
 const token = "josmt_" + "a".repeat(64);
 const tokenHash = createHash("sha256").update(token).digest("hex");
 

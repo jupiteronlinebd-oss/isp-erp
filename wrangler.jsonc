@@ -20,6 +20,7 @@
   ],
   "r2_buckets": [
     { "binding": "CUSTOMER_DOCUMENTS", "bucket_name": "isp-erp-customer-documents" },
+    { "binding": "BRAND_ASSETS", "bucket_name": "isp-erp-customer-documents" },
     { "binding": "BACKUPS", "bucket_name": "jupiterbd-erp-backups" },
     { "binding": "MOBILE_APP_DOWNLOADS", "bucket_name": "jupiterbd-mobile-downloads" }
   ],

@@ -1,0 +1,84 @@
+import {entryValueTable} from "./customer-entry-storage";
+import { hasPermission, type StaffSession } from "./auth.server";
+import { readEntryLayout } from "./customer-entry.server";
+import { columnNames, initialItems, validListItems, type ListLayout, type ListName } from "./list-layout";
+
+export const manageLists = "settings.list_layout.manage";
+const settingKey = (list:ListName) => "staff_list_layout_v1:" + list;
+export async function readListLayout(db:D1Database, list:ListName):Promise<ListLayout> {
+  const row=await db.prepare("SELECT value FROM settings WHERE key=?").bind(settingKey(list)).first<{value:string}>();
+  if (!row) return { revision:0, items:initialItems(list) };
+  const stored = JSON.parse(row.value) as ListLayout;
+  const fieldIds = new Set<string>((Array.isArray(stored?.items) ? stored.items : [])
+    .map(item=>item?.id).filter(id=>typeof id==="string" && /^custom_[a-f0-9-]{36}$/.test(id)));
+  if (!Number.isSafeInteger(stored?.revision) || stored.revision<1 || !validListItems(list,stored.items,fieldIds))
+    throw new Error("Invalid saved list layout");
+  if (!("version" in stored)) {
+    const added = initialItems(list).filter(i=>(["extend-date","grace-date","grace-settings"].includes(i.id)||
+      (list==="clients" && i.place==="column" && ["Internet ON/OFF","Action"].includes(i.label))) && !stored.items.some(old=>old.id===i.id));
+    return {revision:stored.revision,items:[...stored.items,...added]};
+  }
+  return stored;
+}
+export async function customListFields(db:D1Database) {
+  const layout=await readEntryLayout(db);
+  return layout.fields.filter(f=>f.kind!=="standard"&&!f.hidden).map(f=>({id:f.id,label:f.label}));
+}
+const actionRights:Record<string,string> = {
+  "extend-date":"customers.expiry.extend","grace-date":"customers.grace.manage","grace-settings":"settings.billing_grace.manage",
+  new:"customers.create",import:"customers.create",edit:"customers.update",kyc:"customers.update",status:"customers.update",
+  receive:"payments.create",sync:"network.mikrotik.manage",sms:"billing.create_invoice",email:"billing.create_invoice",bulk:"customers.update",
+  billing:"billing.view",profile:"customers.view",usage:"customers.view",devices:"customers.view",monitor:"customers.view",
+  invoices:"billing.view",history:"billing.view",changelog:"customers.view",statuslog:"customers.view",
+};
+const protectedKeys:Record<string,string[]> = {
+  "Customer Code":["client_code"],"Customer Name":["name","email"],"ID / PPPoE":["username"],"ID / PPPoE Username":["username"],
+  "Mobile Number":["phone","mobile_number"],"Zone":["zone_name","sub_zone_name","box_name"],"Zone / Sub Zone / Box":["zone_name","sub_zone_name","box_name"],
+  "Client Type":["client_type"],"Connection Type":["connection_type"],"Registered Address":["address","present_address","permanent_address"],
+  "Package / Speed":["package_name","speed_mbps"],"Package":["package_name"],"Speed":["speed_mbps"],"MikroTik Profile":["mikrotik_profile"],
+  "Device MAC / Serial":["device_serial"],"Expire Date":["expire_date"],"Monthly Bill":["monthly_bill"],"Received":["received"],
+  "Due":["due","balance"],"Payment Date":["last_payment"],"Server":["server_name"],"B.Status":["billing_status"],"C.Status":["connection_status"],
+  "M.Status / Last Seen":["connection_status","observed_connection_status","last_checked_at","online_since","offline_since","live_traffic"],"R.Days":["expire_date"],
+};
+export async function listForStaff(db:D1Database, actor:StaffSession, list:ListName, rows:Record<string,any>[], saved?:ListLayout) {
+  const layout=saved||await readListLayout(db,list);
+  const permitted=(key:string)=>!key||hasPermission(actor,key);
+  const items=layout.items.filter(i=>i.enabled&&permitted(i.resourcePermission||"")&&permitted(i.permission)&&permitted(i.id.startsWith("bulk-")?"customers.update":actionRights[i.id]||"")&&
+    (i.id!=="bulk-extend-expiry" || permitted("customers.expiry.extend")) &&
+    (i.id!=="receive" || permitted("payments.view")) &&
+    (i.id!=="download" || permitted(list==="clients"?"billing.view":"customers.update")));
+  for(const i of layout.items){
+    if(i.place!=="column"||permitted(i.permission)&&permitted(i.resourcePermission||""))continue;
+    const label=columnNames[list][Number(i.id.slice(1))];
+    for(const row of rows){
+      for(const key of protectedKeys[label]||[])delete row[key];
+      if(label==="Due"||label==="Received")delete row.list_payment_status;
+    }
+  }
+  if(!permitted("billing.view")&&!permitted("payments.view"))for(const row of rows)delete row.list_payment_status;
+  const requested = items.filter(i=>i.place==="column"&&i.id.startsWith("custom_")).map(i=>i.id);
+  if(requested.length && rows.length){
+    const valid = new Set((await customListFields(db)).map(f=>f.id));
+    const allowed = requested.filter(id=>valid.has(id));
+    for(let start=0;allowed.length && start<rows.length;start+=75){
+      const batch=rows.slice(start,start+75);
+      const fields=await db.prepare("SELECT id,custom_form_data FROM "+await entryValueTable(db)+" WHERE id IN ("+batch.map(()=>"?").join(",")+")")
+        .bind(...batch.map(r=>r.id)).all<{id:number;custom_form_data:string}>();
+      const values=new Map<number,Record<string,unknown>>(fields.results.map((r:{id:number;custom_form_data:string})=>[r.id,JSON.parse(r.custom_form_data||"{}")]));
+      for(const r of batch)r.listFields=Object.fromEntries(allowed.map(id=>[id,String(values.get(r.id)?.[id]??"")]));
+    }
+    return { revision:layout.revision, items:items.filter(i=>!i.id.startsWith("custom_")||valid.has(i.id)),canManage:permitted(manageLists)};
+  }
+  return { revision:layout.revision, items,canManage:permitted(manageLists)};
+}
+export async function saveList(db:D1Database,list:ListName,layout:ListLayout) {
+  const fieldIds=new Set((await customListFields(db)).map(f=>f.id));
+  if(!Number.isSafeInteger(layout?.revision)||layout.revision<0||!validListItems(list,layout.items,fieldIds))
+    return {error:"Invalid list settings.",status:400};
+  const next=JSON.stringify({version:2,revision:layout.revision+1,items:layout.items});
+  const result=layout.revision===0
+    ? await db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)").bind(settingKey(list),next).run()
+    : await db.prepare("UPDATE settings SET value=?,updated_at=CURRENT_TIMESTAMP WHERE key=? AND json_extract(value,'$.revision')=?")
+      .bind(next,settingKey(list),layout.revision).run();
+  return result.meta.changes ? {error:"",status:200} : {error:"List settings changed. Reload before saving.",status:409};
+}

@@ -10,7 +10,10 @@ export async function loader({request,context,params}:LoaderFunctionArgs){
  if(!id)return error("Document not found",404);
  const doc=await env.DB.prepare("SELECT id,staff_id,document_type,title,notes,original_filename,content_type,byte_size,sha256,r2_key,expires_on,uploaded_by,created_at FROM hrm_staff_documents WHERE id=? LIMIT 1").bind(id).first<StaffDocRow>();
  if(!doc)return error("Private staff document not found",404);
- const download=new URL(request.url).searchParams.get("download")==="1";
+ const query=new URL(request.url).searchParams;
+ const download=query.get("download")==="1";
+ if(query.get("selfPhoto")==="1" && (download || doc.staff_id!==s.staffId || doc.document_type!=="photo" || !["image/jpeg","image/png","image/webp"].includes(doc.content_type)))
+  return error("Profile photo not found",404);
  const capability=download?"download":"view";
  if(!permittedStaffDocumentAction(s,doc.staff_id,capability))return error("Employee document permission required",403);
  if(isIdentityDoc(doc.document_type)&&!permittedIdentityDocument(s,doc.staff_id))

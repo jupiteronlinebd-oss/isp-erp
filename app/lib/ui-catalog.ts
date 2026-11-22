@@ -1,0 +1,29 @@
+import defaults from "../../docs/white-label/jupiter-defaults.json";
+import type { UiConfig,UiNavItem,UiLabel } from "./ui-types";
+import {navGroups,type NavItem} from "./ui-navigation";
+import {translateText} from "../locales";
+
+export const defaultUi=()=>structuredClone(defaults) as UiConfig;
+export const label=(en:string,bn=translateText(en,"bn")):UiLabel=>({en,bn});
+export const routeKey=(path:string)=>path==="/"?"dashboard":path.replace(/^\//,"").replace(/[^a-zA-Z0-9_.:-]/g,"-");
+const allRoutes=new Map<string,{path:string;name:string}>();
+function catalog(items:NavItem[]){for(const item of items){allRoutes.set(routeKey(item.to),{path:item.to,name:item.label});if(item.children)catalog(item.children);}}
+navGroups.forEach(group=>catalog(group.items));
+for(const [path,name] of [["/settings/list-layout/clients","Client list settings"],["/settings/list-layout/billing","Billing list settings"],["/my-profile","My Profile"],["/billing","Invoices"],["/backup-settings","Backup"],["/customers/new","Add New Client"]])allRoutes.set(routeKey(path),{path,name});
+export const destinations=Object.fromEntries(allRoutes);
+export function defaultMenu(){
+  const visit=(items:NavItem[],prefix:string):UiNavItem[]=>items.map((item,i)=>{
+    const key=prefix+"."+i;
+    return {key,label:label(item.label),icon:"menu",routeKey:routeKey(item.to),visible:true,children:visit(item.children||[],key)};
+  });
+  return navGroups.flatMap((g,i)=>visit(g.items,"nav"+i));
+}
+export const widgetKeys="attendance clients today month due status expiry weak tickets expenses sms history latency zones approval requests hrm stock switches modules collections support".split(" ");
+export const iconText:Record<string,string>={menu:"◦",people:"♙",chart:"▥",money:"৳",network:"⌘",support:"✉",settings:"⚙",home:"⌂",link:"↗"};
+export const pageKeys=Object.keys(destinations);
+export const fonts=["system-ui","Arial","Inter","Roboto","Nirmala UI","Georgia","Verdana"];
+export function imageUrl(mode:string,id:string|null,fallback:string){return mode==="uploaded"&&id?"/ui-assets/"+id:mode==="builtin"?fallback:"";}
+export const capability=(kind:string,key:string,verb="view")=>"ui.resource."+kind+"."+key+"."+verb;
+export type PublicUi={revision:number;branding:UiConfig["branding"];theme:UiConfig["theme"]};
+export type StaffUi=PublicUi & {customNav:boolean} & Pick<UiConfig,"navigation"|"widgets"|"actions"|"tables"|"helpLocations"|"appearanceOverrides">;
+

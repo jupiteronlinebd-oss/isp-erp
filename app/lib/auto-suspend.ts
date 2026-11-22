@@ -1,3 +1,4 @@
+import { customerGraceSql } from "./customer-grace";
 import { notifySuspension } from "./sms";
 
 export interface SuspendResult {
@@ -49,9 +50,11 @@ export async function runAutoSuspend(db: D1Database): Promise<SuspendResult> {
       ).bind(customer.id, "-" + graceDays + " days").all();
 
       if (past.length > 0) {
-        await db.prepare(
-          "UPDATE customers SET status='suspended', updated_at=datetime('now') WHERE id=?"
+        const changed=await db.prepare(
+          `UPDATE customers AS c SET status='suspended',updated_at=datetime('now') WHERE c.id=? AND c.status='active'
+           AND c.archived_at IS NULL AND COALESCE(c.is_vip,0)=0 AND COALESCE(${customerGraceSql},'')<date('now','+6 hours')`
         ).bind(customer.id).run();
+        if(!changed.meta.changes)continue;
         result.suspended++;
         if (customer.phone) {
           const sent = await notifySuspension(db, customer.name, customer.phone);

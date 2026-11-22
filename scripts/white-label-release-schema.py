@@ -1,0 +1,110 @@
+"""Check or apply only the additive 0145–0153 release against the configured ERP DB."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parent.parent
+files = [next((root / "migrations").glob(f"{i:04d}_*.sql")) for i in range(145, 154)]
+parser = argparse.ArgumentParser()
+parser.add_argument("mode", choices=["check", "apply"])
+parser.add_argument("--local-fixture", type=Path)
+args = parser.parse_args()
+fixture = sqlite3.connect(args.local_fixture) if args.local_fixture else None
+if fixture:
+    fixture.row_factory = sqlite3.Row
+
+def remote(*options):
+    cmd = ["npx", "--no-install", "wrangler", "d1", "execute", "isp-erp-db", "--remote", "--config", "wrangler.jsonc", "--json", *options]
+    result = subprocess.run(cmd, cwd=root, capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise RuntimeError("Cloudflare D1 command failed: " + (result.stderr or result.stdout)[-1600:])
+    if "--file" in options:
+        # Wrangler streams progress before its JSON for uploaded SQL. Verify through schema reads below.
+        return []
+    data = json.loads(result.stdout)
+    if not data or any(not item.get("success") for item in data):
+        raise RuntimeError("D1 did not confirm success")
+    return data
+
+def query(sql):
+    if fixture:
+        return [dict(row) for row in fixture.execute(sql)]
+    return remote("--command", sql)[0]["results"]
+
+def normalize(s):
+    return re.sub(r'[\s;"`\[\]]+', '', re.sub(r'\bif\s+not\s+exists\b', '', s.lower()))
+
+def statements(file):
+    current = ""
+    for line in file.read_text(encoding="utf-8-sig").splitlines(True):
+        if line.lstrip().startswith("--"):
+            continue
+        current += line
+        if sqlite3.complete_statement(current):
+            yield current.strip()
+            current = ""
+    if current.strip():
+        raise ValueError("Incomplete statement in "+file.name)
+
+def plan():
+    metadata = {r["name"]: r for r in query("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL")}
+    required = {"customers","invoices","payments","staff","permissions","roles","config_options","customer_network_devices","pop_funding","customer_requests","packages","erp_audit_logs"}
+    if not required.issubset(metadata):
+        raise RuntimeError("ERP prerequisite tables missing: "+str(sorted(required-set(metadata))))
+    commands, creates, cols = [], {}, {}
+    for file in files:
+        source=file
+        if file.name.startswith("0145_") and "custom_form_data" in {r["name"] for r in query("PRAGMA table_info(customers)")}:
+            source=root / "docs/white-label/legacy-entry-fields.sql"
+        for sql in statements(source):
+            obj = re.match(r"CREATE (TABLE|INDEX|TRIGGER|UNIQUE INDEX) (?:IF NOT EXISTS )?(\w+)", sql, re.I)
+            alter = re.match(r"ALTER TABLE (\w+) ADD COLUMN (\w+) (.+)", sql, re.I|re.S)
+            if obj:
+                kind,name = obj.groups()
+                if name in metadata:
+                    current = normalize(metadata[name]["sql"])
+                    expected = normalize(sql)
+                    # 0146 appends a section column to the original 0145 layout.
+                    if current!=expected and not (name=="customer_entry_layout" and current.startswith(expected[:-1]+",")):
+                        raise RuntimeError("Existing definition differs: "+name)
+                else:
+                    commands.append(sql)
+                creates[name] = kind
+            elif alter:
+                table,column,spec = alter.groups()
+                if table not in cols:
+                    cols[table] = {r["name"]:r for r in query("PRAGMA table_info("+table+")")} if table in metadata else {}
+                if column not in cols[table]:
+                    commands.append(sql)
+                else:
+                    if cols[table][column]["type"].upper()!=spec.split()[0].rstrip(";").upper() or normalize(column+" "+spec) not in normalize(metadata[table]["sql"]):
+                        raise RuntimeError("Existing column differs: "+table+"."+column)
+            elif sql.startswith("INSERT OR IGNORE INTO ") or sql.startswith("INSERT INTO customer_entry_layout("):
+                commands.append(sql.replace("INSERT INTO customer_entry_layout(", "INSERT OR IGNORE INTO customer_entry_layout("))
+            else:
+                raise RuntimeError("Unexpected release operation in "+file.name)
+    return commands
+
+commands = plan()
+print(f"Validated the ERP schema. {len(commands)} additive or idempotent statements.")
+if args.mode=="apply" and commands:
+    script="\n".join(commands)
+    if fixture:
+        fixture.executescript("BEGIN;\n"+script+"\nCOMMIT;")
+    else:
+        with tempfile.NamedTemporaryFile("w",suffix=".sql",delete=False,encoding="utf-8") as f:
+            f.write(script)
+        try:
+            remote("--file",f.name)
+        finally:
+            os.unlink(f.name)
+    remaining=plan()
+    if any(not s.startswith("INSERT OR IGNORE") for s in remaining):
+        raise RuntimeError("Release schema verification failed")
+    print("All release tables, columns, indices and triggers verified.")
+

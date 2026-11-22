@@ -1,79 +1,52 @@
-import { getAdminSession, hasPermission, isSameOrigin } from "../lib/auth.server";
-import { useUiLanguage } from "../lib/use-ui-language";
-import { Form, Link, redirect, useLoaderData, useActionData } from "react-router";
-import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-
-export async function loader({ context, request }: LoaderFunctionArgs) {
- const env=context.cloudflare.env as Env;
- const session=await getAdminSession(env,request);
- if(!session) throw redirect("/login");
- if(!hasPermission(session,"customers.view")&&!hasPermission(session,"customers.create")) throw new Response("Forbidden",{status:403});
- const [rows,pkgs,webRequests]=await Promise.all([
-  env.DB.prepare("SELECT r.*,p.name AS package_name FROM customer_requests r LEFT JOIN packages p ON p.id=r.requested_package_id ORDER BY r.created_at DESC LIMIT 200").all(),
-  env.DB.prepare("SELECT id,name FROM packages WHERE is_active=1 ORDER BY name").all(),
-  env.DB.prepare("SELECT * FROM website_connection_requests ORDER BY created_at DESC LIMIT 200").all().catch((error:unknown)=>{if(String(error).includes("no such table"))return {results:[]};throw error;})
- ]);
- return {requests:rows.results,packages:pkgs.results,webRequests:webRequests.results};
+import {useEffect,useState} from "react";
+import {Form,Link,useActionData,useLoaderData,useSearchParams} from "react-router";
+import {requestList,saveRequest} from "../lib/request-intake.server";
+import {useUiLanguage} from "../lib/use-ui-language";
+export const loader=requestList;
+export const action=saveRequest;
+const states=["pending","assigned","completed","cancelled"],physical=["pending","connected","unavailable"];
+const columns=["SN","Customer Name","Mobile Number","Address","Zone","Sub Zone","Client Type","Connection Type","Package","Monthly Bill","Billing day","Connection charge","Physical connectivity","Created By","Created On","Setup status","Assigned to","Setup time","Duration","Request No.","Request Type","Status"];
+const cap=(s:string)=>s.replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase());
+const parse=(s:string)=>new Date(s.replace(" ","T")+(s.includes("Z")?"":"Z"));
+function Duration({start,end}:{start:string;end:string}){
+  const [now,setNow]=useState<number|null>(null);
+  useEffect(()=>{setNow(Date.now());if(end)return;const timer=setInterval(()=>setNow(Date.now()),60000);return()=>clearInterval(timer);},[end]);
+  const mins=Math.max(0,Math.floor(((end?+parse(end):now||+parse(start))-(+parse(start)))/60000));
+  return <span>{Math.floor(mins/1440)}d {Math.floor(mins%1440/60)}h {mins%60}m</span>;
 }
-export async function action({context,request}:ActionFunctionArgs) {
- const env=context.cloudflare.env as Env;
- const session=await getAdminSession(env,request);
- if(!session) throw redirect("/login");
- if(!hasPermission(session,"customers.create")) throw new Response("Forbidden",{status:403});
- if(!isSameOrigin(request)) throw new Response("Forbidden",{status:403});
- const f=await request.formData();
- const name=String(f.get("applicant_name")||"").trim().slice(0,150);
- const phone=String(f.get("phone")||"").trim().slice(0,30);
- const email=String(f.get("email")||"").trim().slice(0,150);
- const address=String(f.get("address")||"").trim().slice(0,500);
- const notes=String(f.get("notes")||"").trim().slice(0,2000);
- const type=String(f.get("request_type")||"new_connection");
- const raw=String(f.get("requested_package_id")||"");
- const packageId=raw?Number(raw):null;
- if(!name||!/^\+?[0-9][0-9\s-]{5,24}$/.test(phone)) return {error:"নাম ও সঠিক ফোন নম্বর দিন।"};
- if(!["new_connection","change_package","relocation","disconnection","other"].includes(type)) return {error:"আবেদনের ধরন সঠিক নয়।"};
- if(packageId!==null) {
-  if(!Number.isSafeInteger(packageId)||packageId<=0) return {error:"প্যাকেজ সঠিক নয়।"};
-  const pkg=await env.DB.prepare("SELECT id FROM packages WHERE id=? AND is_active=1").bind(packageId).first();
-  if(!pkg) return {error:"নির্বাচিত প্যাকেজ পাওয়া যায়নি।"};
- }
- const number="JBD-REQ-"+crypto.randomUUID().slice(0,8).toUpperCase();
- await env.DB.prepare("INSERT INTO customer_requests(request_number,applicant_name,phone,email,address,requested_package_id,request_type,notes) VALUES(?,?,?,?,?,?,?,?)")
-  .bind(number,name,phone,email||null,address||null,packageId,type,notes||null).run();
- return redirect("/customers/requests");
-}
-export default function CustomerRequestsPage() {
- const { t } = useUiLanguage();
- const {requests,packages,webRequests}=useLoaderData<typeof loader>();
- const result=useActionData<typeof action>();
- const field={width:"100%",padding:10,border:"1px solid #cbd5e1",borderRadius:8,boxSizing:"border-box" as const};
- const requestTypes=[["new_connection","New Connection"],["change_package","Change Package"],["relocation","Relocation"],["disconnection","Disconnection"],["other","Other"]] as const;
- const statusLabel=(value:string)=>t(value.replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase()));
- return <div style={{maxWidth:1100,margin:"0 auto"}}>
-  <Link to="/customers" style={{color:"#941b81"}}>{t("← Client List")}</Link><h1>{t("New Request")}</h1>
-  <p style={{color:"#64748b"}}>{t("Record a request for a new connection, package change, relocation or disconnection.")}</p>
-  <section style={{background:"#fff",padding:18,border:"1px solid #e2e8f0",borderRadius:12,marginBottom:18}}>
-   {result?.error&&<p role="alert" style={{color:"#b91c1c"}}>{t(result.error)}</p>}
-   <Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12}}>
-    <label>{t("Applicant Name")}<input name="applicant_name" required maxLength={150} style={field}/></label>
-    <label>{t("Phone")}<input name="phone" required inputMode="tel" maxLength={30} style={field}/></label>
-    <label>{t("Email")}<input name="email" type="email" maxLength={150} style={field}/></label>
-    <label>{t("Request Type")}<select name="request_type" style={field}>{requestTypes.map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select></label>
-    <label>{t("Package")}<select name="requested_package_id" style={field}><option value="">{t("Not selected")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-    <label>{t("Address")}<input name="address" maxLength={500} style={field}/></label>
-    <label style={{gridColumn:"1/-1"}}>{t("Notes")}<textarea name="notes" maxLength={2000} style={field}/></label>
-    <button type="submit" style={{padding:"11px 18px",background:"#941b81",color:"#fff",border:0,borderRadius:8,fontWeight:700}}>{t("Save Request")}</button>
-   </Form>
-  </section>
-  <section style={{background:"#fff",padding:18,border:"1px solid #e2e8f0",borderRadius:12,overflowX:"auto",marginBottom:18}}>
-   <h2>🌐 {t("New Website Connection Requests")} ({webRequests.length})</h2>
-   <p>{t("Pending applications from jupiterbd.net. GPS is shown only when the applicant permits it.")}</p>
-   <table style={{width:"100%",borderCollapse:"collapse",minWidth:1100}}><thead><tr>{["Request","Name","Phone","Address","Package","IP","Location","Status","Time"].map(x=><th key={x} style={{textAlign:"left",padding:10,borderBottom:"1px solid #e2e8f0"}}>{t(x)}</th>)}</tr></thead><tbody>{webRequests.map((r:any)=><tr key={r.id}>{[r.request_number,r.applicant_name,r.phone,r.address,r.package_name||"—",r.ip_address||"—",r.latitude!==null&&r.longitude!==null? <a target="_blank" rel="noopener noreferrer" href={"https://www.google.com/maps?q="+r.latitude+","+r.longitude}>{r.latitude}, {r.longitude}</a>:"—",r.status,r.created_at].map((v:any,i)=><td key={i} style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{v}</td>)}</tr>)}{webRequests.length===0&&<tr><td colSpan={9} style={{padding:20,textAlign:"center"}}>{t("No website requests yet.")}</td></tr>}</tbody></table>
-  </section>
-  <section style={{background:"#fff",padding:18,border:"1px solid #e2e8f0",borderRadius:12,overflowX:"auto"}}>
-   <h2>{t("Recent Requests")} ({requests.length})</h2>
-   <table style={{width:"100%",borderCollapse:"collapse",minWidth:700}}><thead><tr>{["Request No.","Applicant","Phone","Type","Package","Status","Created"].map(x=><th key={x} style={{textAlign:"left",padding:10,borderBottom:"1px solid #e2e8f0"}}>{t(x)}</th>)}</tr></thead>
-   <tbody>{requests.map((r:any)=><tr key={r.id}>{[r.request_number,r.applicant_name,r.phone,statusLabel(r.request_type),r.package_name||"—",statusLabel(r.status),r.created_at].map((v:any,i)=><td key={i} style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{v}</td>)}</tr>)}{requests.length===0&&<tr><td colSpan={7} style={{padding:20,textAlign:"center"}}>{t("No requests yet.")}</td></tr>}</tbody></table>
-  </section>
- </div>;
+export default function CustomerRequestsPage(){
+  const d=useLoaderData<typeof loader>(),result=useActionData<typeof action>(),{t,language}=useUiLanguage(),[params]=useSearchParams();
+  const [creating,setCreating]=useState(false),[editing,setEditing]=useState<number|null>(null),[zone,setZone]=useState(""),[rate,setRate]=useState("");
+  useEffect(()=>{if(!result){setCreating(false);setEditing(null);}},[d.requests,result]);
+  const error=(key:string)=>result?.field===key?<small role="alert">{t(result.error)}</small>:null;
+  const select=(key:string,label:string,options:any[],value="",all="Select")=><label>{t(label)}<select name={key} defaultValue={value}><option value="">{t(all)}</option>{options.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select>{error(key)}</label>;
+  const people=d.people,opts=(values:string[])=>values.map(id=>({id,name:t(cap(id))}));
+  const input=(key:string,label:string,type="text",required=false)=><label>{t(label)}{required?" *":""}<input name={key} type={type} required={required} min={key==="billing_day"?1:type==="number"?0:undefined} max={key==="billing_day"?31:undefined} step={key==="connection_charge"?"0.01":undefined}/>{error(key)}</label>;
+  const url=(n:number)=>{const next=new URLSearchParams(params);next.set("page",String(n));return "?"+next;};
+  const timestamp=(s:string)=>s?parse(s).toLocaleString(language==="bn"?"bn-BD":"en-GB",{timeZone:"Asia/Dhaka",dateStyle:"medium",timeStyle:"short"}):"—";
+  const item=d.requests.find(r=>r.id===editing);
+  return <main className="rq-page"><header><h1>{t("New Client Request")}</h1>{d.canAdd&&<button type="button" aria-expanded={creating} onClick={()=>{setCreating(!creating);setEditing(null);}}>{creating?t("Close"):"+ "+t("Client Request")}</button>}</header>
+    {creating&&<section><h2>{t("Client Request")}</h2><Form method="post" className="rq-fields" aria-label={t("Client Request")}>
+      {input("applicant_name","Applicant Name","text",true)}{input("phone","Mobile Number","tel",true)}{input("address","Address")}{input("email","Email","email")}
+      {select("request_type","Request Type",opts(["new_connection","change_package","relocation","disconnection","other"]),"new_connection")}
+      <label>{t("Zone")}<select name="zone_id" value={zone} onChange={e=>setZone(e.target.value)}><option value="">{t("Select")}</option>{d.zones.filter(x=>x.category==="zone").map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select>{error("zone_id")}</label>
+      <div key={zone}>{select("subzone_id","Sub Zone",d.zones.filter(x=>x.category==="sub-zone"&&String(x.parent_id)===zone))}</div>
+      {input("client_type","Client Type")}{input("connection_type","Connection Type")}
+      <label>{t("Package")}<select name="requested_package_id" onChange={e=>{const pkg=d.packages.find(p=>String(p.id)===e.target.value);setRate(pkg?String(pkg.price):"");}}><option value="">{t("Select")}</option>{d.packages.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>{error("requested_package_id")}</label>
+      <label>{t("Monthly Bill")}<input type="number" name="monthly_bill" min="0" step=".01" value={rate} onChange={e=>setRate(e.target.value)}/>{error("monthly_bill")}</label>
+      {input("billing_day","Billing day","number")}{input("connection_charge","Connection charge","number")}<label>{t("Notes")}<textarea name="notes" rows={2} maxLength={2000}/></label><button>{t("Save Request")}</button></Form></section>}
+    <section><Form method="get" className="rq-fields" aria-label={t("Filter requests")} key={params.toString()}>
+      <label>{t("From Date")}<input name="from" type="date" defaultValue={d.filters.from}/></label><label>{t("To Date")}<input name="to" type="date" defaultValue={d.filters.to}/></label>
+      {select("state","Setup status",opts(states),d.filters.state,"All")}{select("assigned","Assigned to",people,d.filters.assigned,"All")}{select("creator","Created By",people,d.filters.creator,"All")}
+      <label>{t("Search")}<input type="search" name="q" defaultValue={d.filters.q}/></label>{select("size","Show entries",["10","25","50","100","all"].map(id=>({id,name:id==="all"?t("All"):id})),d.size)}
+      <button>{t("Apply filters")}</button><Link to="/customers/requests">{t("Reset")}</Link></Form></section>
+    {item&&d.canAssign&&<section><h2>{t("Update setup")} · {item.applicant_name}</h2><Form method="post" key={item.id} className="rq-fields">
+      {Object.entries({intent:"setup",id:item.id,previous_state:item.setup_status,previous_staff:item.assigned_to||0,previous_connectivity:item.connectivity}).map(([k,v])=><input key={k} type="hidden" name={k} value={String(v)}/>)}
+      {select("assigned_to","Assigned to",people.filter(p=>p.is_active),String(item.assigned_to||""))}{select("setup_status","Setup status",opts(states),item.setup_status)}{select("connectivity","Physical connectivity",opts(physical),item.connectivity)}
+      <button>{t("Save")}</button><button type="button" onClick={()=>setEditing(null)}>{t("Cancel")}</button></Form></section>}
+    <section><h2>{t("Client requests")} · {d.total}</h2><div className="rq-scroll"><table><thead><tr>{columns.map(c=><th key={c}>{t(c)}</th>)}</tr></thead>
+      <tbody>{d.requests.map((r,i)=><tr key={r.id}>{[d.offset+i+1,r.applicant_name,r.phone,r.address,r.zone,r.subzone,r.client_type,r.connection_type,r.package_name,r.monthly_bill,r.billing_day,r.connection_charge,t(cap(r.connectivity)),r.creator,timestamp(r.created_at),t(cap(r.setup_status)),d.canAssign?<button type="button" onClick={()=>{setEditing(r.id);setCreating(false);}}>{r.technician||t("Assign")}</button>:r.technician,timestamp(r.setup_time),<Duration start={r.created_at} end={r.setup_time||(r.setup_status==="cancelled"?r.updated_at:"")}/>,r.request_number,t(cap(r.request_type)),t(cap(r.status))].map((v,j)=><td key={j}>{v??"—"}</td>)}</tr>)}</tbody></table></div>{!d.requests.length&&<p>{t("No requests yet.")}</p>}
+      <nav>{d.page>1&&<Link to={url(d.page-1)}>{t("Previous")}</Link>} {d.offset+(d.total?1:0)}–{d.offset+d.requests.length} / {d.total} {d.page<d.pages&&<Link to={url(d.page+1)}>{t("Next")}</Link>}</nav></section>
+    <details><summary>{t("New Website Connection Requests")} · {d.webRequests.length}</summary><div className="rq-scroll"><table><thead><tr>{["Request","Name","Phone","Address","Package","IP","Location","Status","Time"].map(k=><th key={k}>{t(k)}</th>)}</tr></thead><tbody>{d.webRequests.map(r=><tr key={r.request_number}>{[r.request_number,r.applicant_name,r.phone,r.address,r.package_name,r.ip_address,r.latitude!=null&&r.longitude!=null?<a href={"https://www.google.com/maps?q="+r.latitude+","+r.longitude} target="_blank" rel="noopener noreferrer">{r.latitude}, {r.longitude}</a>:null,t(cap(r.status)),timestamp(r.created_at)].map((v,i)=><td key={i}>{v??"—"}</td>)}</tr>)}</tbody></table></div></details>
+  </main>;
 }

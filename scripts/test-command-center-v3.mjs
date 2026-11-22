@@ -63,20 +63,23 @@ for (const text of ["Monthly Expenses", "Unavailable", "Expense module is planne
 
 assert.ok(routes.includes('route("billing/list", "routes/billing-list.tsx")'), "Billing List route exists");
 assert.ok(routes.includes('route("support", "routes/support.tsx")'), "Support route exists");
-assert.match(dashboard, /showBilling&&<Link to="\/billing\/list" className="jbd-action-white">[^<]*Billing List<\/Link>/, "Command Center links to Billing List only for billing readers");
-assert.match(dashboard, /showSupport&&<Link to="\/support" className="jbd-action-white">[^<]*Open Ticket<\/Link>/, "Command Center ticket action uses the registered support route");
+const topLayout=readFileSync("app/lib/dashboard-layout.ts","utf8");
+for (const [,target] of topLayout.matchAll(/to:"([^"]+)"/g)) assert.ok(matchesRegisteredRoute(target),target+" is registered");
+assert.match(topLayout,/id:"billingList",label:"Billing List",to:"\/billing\/list"/);
+assert.match(topLayout,/defaultTopMenu:TopMenuId\[\] = \["routers","newClient","receive","tickets"\]/);
+assert.ok(dashboard.includes("filter(id=>menuAccess[id])"),"Filter configured shortcuts by the user's permissions");
 assert.match(dashboard, /const activeSupportTickets = \(tickets as any\[\]\)\.filter\(\(ticket:any\)=>\["open","pending","in_progress"\]\.includes\(String\(ticket\.status\|\|""\)\.trim\(\)\.toLowerCase\(\)\)\)/, "Active Support Tickets excludes resolved and closed tickets");
-assert.match(dashboard, /Active Support Tickets<\/h2>[\s\S]*?activeSupportTickets\.map/, "Active Support Tickets renders only the filtered active list");
+assert.match(dashboard, /Active Support Tickets"\)\}<\/h2>[\s\S]*?activeSupportTickets\.map/, "Active Support Tickets renders only the filtered active list");
 assert.match(dashboard, /SELECT p\.id,p\.amount,p\.payment_date,p\.payment_method/, "Recent collections include recorded payment method");
 assert.ok(dashboard.includes("COALESCE(sr.name,se.name) AS collector_name"), "Collector only comes from recorded staff");
 assert.ok(dashboard.includes("Some existing production databases may not yet have entry_by"), "Legacy D1 query fallback remains available");
-assert.ok(dashboard.includes('<th scope="col">Method</th><th scope="col">Collected by</th>'), "Collections table exposes method and collector with scoped column headers");
+assert.ok(dashboard.includes('<th scope="col">{tr("Method")}</th><th scope="col">{tr("Collected by")}</th>'), "Collections table exposes method and collector with scoped column headers");
 assert.ok(dashboard.includes('String(p.payment_method||"—")'), "UI does not invent missing payment methods");
 assert.ok(dashboard.includes('String(p.collector_name||"—")'), "UI does not invent missing receiving staff");
-assert.match(dashboard, /<th scope="col">Priority<\/th>/, "Active support tickets need an accessible priority column");
+assert.ok(dashboard.includes('<th scope="col">{tr("Priority")}</th>'), "Active support tickets need an accessible priority column");
 assert.ok(dashboard.includes('String(ticket.priority||"—")'), "Ticket urgency is actual recorded data, not an invented priority");
 assert.ok(dashboard.includes('aria-label="Active support tickets with priority, zone and assigned staff"'), "Support ticket table must have an accessible name");
-assert.ok(dashboard.includes('<th scope="col">Zone</th><th scope="col">Assigned to</th>'), "Support table must show verified zone and assigned staff");
+assert.ok(dashboard.includes('<th scope="col">{tr("Zone")}</th><th scope="col">{tr("Assigned to")}</th>'), "Support table must show verified zone and assigned staff");
 assert.ok(dashboard.includes('String(ticket.zone_name||"—")'), "Unassigned zone is not fabricated");
 assert.ok(dashboard.includes('String(ticket.assigned_name||"—")'), "Unassigned staff is not fabricated");
 
@@ -220,12 +223,17 @@ assert.ok(dashboard.includes('billingHistory === null ? <p role="status">'));
 assert.ok(dashboard.includes('?? {month, billed:0, collected:0, due:0}'));
 assert.ok(dashboard.includes('zoneSummary === null ? <p role="status">'));
 assert.ok(dashboard.includes('readBilling && readCustomers ? db.prepare'));
-assert.ok(dashboard.includes('{stalePingCount} of {latestPings.length} targets'));
+assert.ok(!dashboard.includes('tr("📡 Live Ping Monitor")'), "Omit the duplicate detailed ping section");
+assert.ok(dashboard.includes('telemetryIsAvailable && !pingIsStale(sample)'), "Compact latency card must exclude stale samples");
+assert.ok(dashboard.includes('to="/network/packet-loss"'), "Keep access to the full ping report");
+assert.ok(dashboard.includes("<StaffAttendancePunch compact/>") && dashboard.includes("canPunchAttendance && <section"), "Dashboard reuses the verified HRM punch controls only for permitted users");
+assert.match(dashboard, /className="jbd-reference-tables"[\s\S]*?Active Support Tickets[\s\S]*?className="jbd-added-cards"[\s\S]*?className="jbd-add-footer"/, "The default layout puts optional cards and the add control below the two tables");
+assert.ok(!dashboard.includes("<h1>JupiterBD Command Center</h1>") && dashboard.includes('id="dashboard-attendance-heading"'), "Attendance replaces the dashboard title");
 const recentRead = dashboard.slice(dashboard.indexOf("SELECT p.id,p.amount,p.payment_date,p.payment_method"),
   dashboard.indexOf("// Expiry in the coming three Dhaka calendar days"));
 assert.ok(recentRead.includes("ORDER BY p.payment_date DESC LIMIT 5\`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null)):Promise.resolve(null)"),
   "Both recent-collection queries must be unavailable on failure, including legacy fallback");
-assert.ok(dashboard.includes('{recentCollections===null?<div className="jbd-empty" role="status">Recent bill collections unavailable; values are not verified.</div>:recentCollections.length?'),
+assert.ok(dashboard.includes('{recentCollections===null?<div className="jbd-empty" role="status">{tr("Recent bill collections unavailable; values are not verified.")}</div>:recentCollections.length?'),
   "Recent collections distinguish query failure from an empty successful query");
 assert.ok(dashboard.includes("No invoices for this month") && dashboard.includes("No completed collection records found."),
   "Successful empty data retains a truthful zero-record message");
@@ -238,16 +246,12 @@ assert.ok(dashboard.includes("monthly:readCustomers?(monthly??[]):[],") &&
   dashboard.includes("monthlyAvailable:readCustomers&&monthly!==null,"),
   "Keep a safe UI array, and never mark unauthorized or failed reads as verified");
 assert.ok(dashboard.includes('["New Client",monthlyAvailable?Number(monthly.find') &&
-  dashboard.includes('<span>＋ New This Month</span><strong>{monthlyAvailable?Number(monthly.find'),
+  dashboard.includes('<b>{monthlyAvailable ? countLabel(monthly.find'),
   "Both KPI cards must show Unavailable rather than fabricated zero");
-assert.ok(dashboard.includes('Monthly customer counts unavailable; values are not verified.') &&
-  dashboard.includes('role="status">Monthly customer counts unavailable;') &&
-  dashboard.includes('!monthlyAvailable?<div className="jbd-empty"'),
-  "Monthly chart must announce failed reads accessibly");
-assert.ok(dashboard.includes('!monthly.length&&<div className="jbd-empty">{tr("No monthly customer data.")}</div>'),
-  "Genuine empty monthly reads must still show an empty state");
+assert.ok(!dashboard.includes('aria-label={tr("Monthly client summary")}'), "Omit the duplicate monthly client report");
 assert.equal(Number([].find(x=>x.month==="2026-11")?.total||0),0,
   "A successful empty month remains a verified zero");
+assert.ok(dashboard.includes('(["active","inactive","left"] as const).map(status=>') && dashboard.includes('statusesAvailable ? countLabel(customerStatusCount(status)) : "—"'), "Group the three current client statuses with the monthly registration count");
 
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
 
