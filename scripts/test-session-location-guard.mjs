@@ -1,0 +1,85 @@
+// Exercise the actual browser effect with isolated clock/GPS/fetch boundaries.
+// No browser session, real location, network call or production token is used.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+
+const source=fs.readFileSync('app/components/SessionLocationGuard.tsx','utf8');
+const compiled=ts.transpileModule(source,{fileName:'SessionLocationGuard.tsx',compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true});
+assert.equal(compiled.diagnostics?.length||0,0);
+const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();await new Promise(resolve=>setImmediate(resolve));};
+function monitor({gps='error',required=true,getStatus=200,getBody,postStatus=200,postBody,offline=false,language='en',initialWarning=false}={}){
+ let now=1_800_000_000_000,gpsMode=gps,networkOffline=offline;
+ const calls=[],gpsCalls=[],redirects=[],warnings=[],effects=[],timers=new Map(),listeners=new Map();
+ let timerId=0;
+ class Clock extends Date{static now(){return now;}}
+ const document={visibilityState:'visible',addEventListener:(event,fn)=>listeners.set(event,fn),removeEventListener:event=>listeners.delete(event)};
+ const window={location:{assign:url=>redirects.push(url)},setInterval:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId;},clearInterval:id=>timers.delete(id)};
+ const navigator={};
+ if(gps!=='unsupported')navigator.geolocation={getCurrentPosition(ok,error,options){
+  gpsCalls.push({ok,error,options});
+  if(gpsMode==='success')void Promise.resolve().then(()=>ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:now}));
+  if(gpsMode==='error')void Promise.resolve().then(()=>error({code:1}));
+ }};
+ const exports={};
+ const jsx=(type,props)=>({type,props});
+ const imports={react:{useEffect:fn=>effects.push(fn),useState:()=>[initialWarning,value=>warnings.push(value)]},'../lib/use-ui-language':{useUiLanguage:()=>({language})},'react/jsx-runtime':{jsx,jsxs:jsx}};
+ vm.runInNewContext(compiled.outputText,{exports,require:name=>{assert.ok(imports[name],'unexpected import '+name);return imports[name];},window,document,navigator,Date:Clock,Response,console,
+  fetch:async(url,options={})=>{
+   calls.push({url,options});assert.ok(calls.length<60,'GPS denial must not cause a tight status/GPS retry loop');
+   if(networkOffline)throw Error('fixture offline');
+   const post=options.method==='POST';
+   return Response.json(post?(postBody??{success:true,required}):(getBody??{success:true,required}),{status:post?postStatus:getStatus});
+  }
+ });
+ const rendered=exports.default();assert.equal(effects.length,1);
+ const cleanup=effects[0]();
+ return{calls,gpsCalls,redirects,warnings,timers,listeners,rendered,cleanup,
+  setGps:mode=>{gpsMode=mode;},setOffline:value=>{networkOffline=value;},
+  async advance(ms){now+=ms;for(const {fn}of [...timers.values()])fn();await flush();},
+  async visibility(value){document.visibilityState=value;listeners.get('visibilitychange')?.();await flush();}
+ };
+}
+let m=monitor();await flush();
+assert.equal(m.gpsCalls.length,1,'One initial fix attempt');
+const initialCalls=m.calls.length,initialWarning=m.warnings.at(-1);
+await m.advance(90_000);await m.advance(90_000);
+assert.equal(m.redirects.length,0,'A delayed/denied GPS fix must not end a valid session');
+assert.equal(initialCalls,2,'Initial status plus bounded status confirmation after GPS denial');
+assert.equal(initialWarning,true,'A status response alone does not claim GPS recovered');
+assert.ok(m.calls.every(c=>c.url==='/api/session-location'),'Monitor never POSTs destructive logout');
+assert.equal(m.gpsCalls.length,3,'GPS retry is bounded by the existing polling interval');
+assert.equal(m.gpsCalls[0].options.maximumAge,20_000,'Cached fix stays within server freshness bound');
+m.setGps('success');await m.advance(20_000);
+assert.equal(m.warnings.at(-1),false,'Successful fresh location acknowledgement clears warning');
+assert.ok(m.calls.some(c=>c.options.method==='POST'&&JSON.parse(c.options.body).captured_at>0));
+const before=m.calls.length;m.cleanup();await m.advance(100_000);
+assert.equal(m.calls.length,before);assert.equal(m.timers.size,0);assert.equal(m.listeners.size,0);
+
+for(const config of [{gps:'unsupported'},{offline:true},{getStatus:503,getBody:{success:false,retryable:true}},{getStatus:403,getBody:{success:false,error:'Invalid origin'}},{getStatus:401,getBody:{success:false}}]){
+ m=monitor(config);await flush();await m.advance(120_000);
+ assert.equal(m.redirects.length,0,'Only explicit server revocation may navigate to sign-in');
+ assert.ok(m.calls.every(c=>c.url==='/api/session-location'));m.cleanup();
+}
+for(const config of [{getStatus:401,getBody:{success:false,should_logout:true}},{gps:'success',postStatus:403,postBody:{success:false,should_logout:true}}]){
+ m=monitor(config);await flush();assert.deepEqual(m.redirects,['/login?reason=session_expired']);
+ assert.ok(m.calls.every(c=>c.url==='/api/session-location'),'Server revocation needs no browser logout mutation');
+ await m.advance(120_000);assert.equal(m.redirects.length,1);m.cleanup();
+}
+m=monitor({gps:'success',postStatus:400,postBody:{success:false,error:'Fresh fix required'}});await flush();await m.advance(90_000);
+assert.equal(m.redirects.length,0,'A rejected location sample is not session revocation');m.cleanup();
+m=monitor({required:false});await flush();await m.advance(120_000);
+assert.equal(m.gpsCalls.length,0,'Admin/disabled/nonmonitored sessions do not request GPS');assert.equal(m.redirects.length,0);m.cleanup();
+m=monitor({gps:'success'});await flush();await m.visibility('hidden');const hiddenCalls=m.calls.length;
+await m.advance(300_000);assert.equal(m.calls.length,hiddenCalls,'No background GPS polling');
+await m.visibility('visible');assert.equal(m.redirects.length,0,'Returning from background probes server before resuming');
+assert.ok(m.calls.length>hiddenCalls);m.cleanup();
+m=monitor({gps:'hold'});await flush();const callback=m.gpsCalls[0];m.cleanup();const stopped=m.calls.length;
+await callback.ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:Date.now()});await flush();
+assert.equal(m.calls.length,stopped,'Unmounted callbacks cannot submit location');
+for(const language of ['en','bn']){
+ m=monitor({required:false,initialWarning:true,language});assert.equal(m.rendered.props.role,'status');
+ assert.match(m.rendered.props.children,language==='bn'?/লোকেশন/:/Location verification/);m.cleanup();
+}
+console.log('PASS actual location guard: bounded GPS retries, offline/background recovery, server-confirmed revocation only, no logout writes, cleanup and bilingual status.');

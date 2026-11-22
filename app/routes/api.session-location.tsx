@@ -2,33 +2,36 @@ import type {ActionFunctionArgs} from "react-router";
 import {getStaffSession,isSameOrigin,refreshStaffGeoVerification,destroyAdminSession,digestHex,isStaffGeoEnforced,readSessionToken,type AuthEnv} from "../lib/auth.server";
 import {assessLoginLocation,geoLoginDecision,type GeoMode,type LoginSite} from "../lib/hrm-login-geofence";
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
+const unavailable=()=>json({success:false,error:"Session location verification temporarily unavailable; retry shortly",retryable:true},503);
+async function currentGeoMode(env:AuthEnv,request:Request,session:{staffId:number;role:string}):Promise<GeoMode>{
+ if(session.role==="admin"||session.role==="super_admin"||!(await isStaffGeoEnforced(env,request)))return"disabled";
+ const policy=await env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(session.staffId).first<{mode:GeoMode}>();
+ return policy?.mode==="disabled"||policy?.mode==="block"?policy.mode:"alert";
+}
 export async function loader({request,context}:import("react-router").LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;
- const session=await getStaffSession(env,request);
+ try{
+ const session=await getStaffSession(env,request,false,{throwOnError:true});
  if(!session)return json({success:false,error:"Session expired",should_logout:true},401);
- return json({success:true,required:await isStaffGeoEnforced(env,request)});
+ const mode=await currentGeoMode(env,request,session);
+ return json({success:true,required:mode!=="disabled",mode});
+ }catch{return unavailable();}
 }
 export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST"||!isSameOrigin(request))return json({success:false,error:"Invalid method or origin"},403);
  if(!(request.headers.get("Content-Type")||"").includes("application/json"))return json({success:false,error:"JSON required"},415);
  const env=context.cloudflare.env as AuthEnv;
- const session=await getStaffSession(env,request);
- if(!session)return json({success:false,error:"Location verification expired; sign in again",should_logout:true},401);
- if(session.role==="admin"||session.role==="super_admin"||!(await isStaffGeoEnforced(env,request)))
-  return json({success:true,required:false});
+ try{
+ const session=await getStaffSession(env,request,false,{throwOnError:true});
+ if(!session)return json({success:false,error:"Session expired; sign in again",should_logout:true},401);
+ const mode=await currentGeoMode(env,request,session);
+ if(mode==="disabled")return json({success:true,required:false,mode});
  let payload:any;try{payload=await request.json()}catch{return json({success:false,error:"Valid location fix required"},400);}
  const lat=Number(payload?.latitude),lon=Number(payload?.longitude),accuracy=Number(payload?.accuracy),capturedAt=Number(payload?.captured_at);
  if(!Number.isFinite(lat)||lat< -90||lat>90||!Number.isFinite(lon)||lon< -180||lon>180||
    !Number.isFinite(accuracy)||accuracy<=0||accuracy>10000||
    !Number.isFinite(capturedAt)||capturedAt>Date.now()+30_000||capturedAt<Date.now()-30_000)
   return json({success:false,error:"Fresh browser location fix required"},400);
- const policy=await env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(session.staffId).first<{mode:GeoMode}>();
- const mode:GeoMode=policy?.mode==="disabled"||policy?.mode==="block"?policy.mode:"alert";
- // An active session keeps its original GPS requirement until the next login.
- if(mode==="disabled"){
-  if(!(await refreshStaffGeoVerification(env,request)))return json({success:false,error:"Location verification expired",should_logout:true},401);
-  return json({success:true,required:true,mode});
- }
  const sites=(await env.DB.prepare(`SELECT l.id,l.name,l.latitude,l.longitude,l.radius_m FROM hrm_attendance_locations l
  WHERE l.is_active=1 AND (l.branch_id IS NULL OR EXISTS (SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=l.branch_id))
  ORDER BY l.id LIMIT 300`).bind(session.staffId).all<LoginSite>()).results;
@@ -56,7 +59,13 @@ export async function action({request,context}:ActionFunctionArgs){
   await destroyAdminSession(env,request);
   return json({success:false,error:"Outside approved employee area; session ended",should_logout:true,verdict:assessment.verdict},403);
  }
- if(!(await refreshStaffGeoVerification(env,request)))
-  return json({success:false,error:"Location verification expired; sign in again",should_logout:true},401);
- return json({success:true,required:true,verdict:assessment.verdict,decision});
+ // Alert monitoring may recover after a delayed GPS fix. The request body cannot
+ // select this exception, and the helper never recreates or extends the KV session.
+ if(!(await refreshStaffGeoVerification(env,request,{allowStale:mode==="alert"}))){
+  if(!(await getStaffSession(env,request,false,{throwOnError:true})))
+   return json({success:false,error:"Session expired; sign in again",should_logout:true},401);
+  return unavailable();
+ }
+ return json({success:true,required:true,mode,verdict:assessment.verdict,decision});
+ }catch{return unavailable();}
 }

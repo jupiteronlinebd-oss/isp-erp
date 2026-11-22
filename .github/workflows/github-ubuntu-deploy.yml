@@ -39,6 +39,8 @@ jobs:
         run: |
           npm run test:hrm-weekly-off
           npm run test:hrm-login-geofence
+          node scripts/test-session-location-policy.mjs
+          node scripts/test-session-location-guard.mjs
           npm run test:hrm-staff-audit
           python3 scripts/test-customer-connection-queue.py
           python3 scripts/test-pppoe-control-bridge.py

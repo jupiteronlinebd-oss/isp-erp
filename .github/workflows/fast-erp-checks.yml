@@ -74,6 +74,10 @@ jobs:
         run: npm install --ignore-scripts --no-audit --no-fund
       - name: Mobile unified login
         run: python scripts/test-mobile-unified-login.py
+      - name: Session location policy and retry behavior
+        run: |
+          node scripts/test-session-location-policy.mjs
+          node scripts/test-session-location-guard.mjs
       - name: Mobile authenticated optional dashboard data
         run: node scripts/test-mobile-client-optional-data.mjs
       - name: Native role and permission navigation

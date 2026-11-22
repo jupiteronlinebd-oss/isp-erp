@@ -1324,9 +1324,16 @@ export default {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
     } else if (!publicPaths.has(path) && !isPublicInvoice) {
-      const session = await getStaffSession(env as AuthEnv, request);
+      const sessionLocationRequest = path === "/api/session-location";
+      let session: StaffSession | null;
+      try {
+        session = await getStaffSession(env as AuthEnv, request, false, { throwOnError: sessionLocationRequest });
+      } catch (error) {
+        if (!sessionLocationRequest) throw error;
+        return securityHeaders(Response.json({ success: false, error: "Session location verification temporarily unavailable; retry shortly", retryable: true }, { status: 503 }));
+      }
       if (!session) {
-        if (path.startsWith("/api/")) return securityHeaders(Response.json({ success: false, error: "Authentication required" }, { status: 401 }));
+        if (path.startsWith("/api/")) return securityHeaders(Response.json({ success: false, error: "Authentication required", ...(sessionLocationRequest ? { should_logout: true } : {}) }, { status: 401 }));
         return securityHeaders(Response.redirect(new URL("/login", request.url), 302));
       }
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
@@ -1340,7 +1347,9 @@ export default {
       if (path === "/modules/reports" && !reportReader && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Report access permission required" }, { status: 403 }));
       }
-      if (!permission && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && path !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && path !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
+      // Every authenticated employee can verify their own session location; the
+      // route independently checks current account, policy and fresh GPS evidence.
+      if (!permission && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && path !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && path !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
     }
