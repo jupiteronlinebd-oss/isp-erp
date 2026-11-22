@@ -117,15 +117,14 @@ export async function action({context,params,request}:ActionFunctionArgs){
     if(!["automatic","manual"].includes(assignmentMode))return Response.json({error:"Choose automatic or manual VAS assignment."},{status:400});
     for(const vasId of vasIds){if(!Number.isSafeInteger(vasId)||vasId<1||!await db.prepare("SELECT 1 FROM vas_services WHERE id=? AND (is_active=1 OR (?='update' AND EXISTS (SELECT 1 FROM package_vas_services WHERE package_id=? AND vas_service_id=vas_services.id)))").bind(vasId,intent,id).first())return Response.json({error:"One selected VAS service is unavailable. Refresh the page and try again."},{status:400});}
    }
-   if(!name||!Number.isSafeInteger(speed)||speed<1||speed>100000||!Number.isFinite(price)||price<0||price>100000000||!Number.isSafeInteger(duration)||duration<1||duration>3650||!["active","inactive"].includes(status))
+   if(intent!=="delete" && (!name||!Number.isSafeInteger(speed)||speed<1||speed>100000||!Number.isFinite(price)||price<0||price>100000000||!Number.isSafeInteger(duration)||duration<1||duration>3650||!["active","inactive"].includes(status)))
      return Response.json({error:"Enter a valid name, speed, price, duration and status."},{status:400});
    try{
   if(intent==="delete"){
        if(!Number.isSafeInteger(id)||id<1) return Response.json({error:"Invalid package"},{status:400});
-       const used=await db.prepare("SELECT id FROM customers WHERE package_id=? UNION ALL SELECT id FROM invoices WHERE package_id=? LIMIT 1").bind(id,id).first();
+       const used=await db.prepare("SELECT id FROM customers WHERE package_id=? UNION ALL SELECT id FROM invoices WHERE package_id=? UNION ALL SELECT id FROM customer_requests WHERE requested_package_id=? LIMIT 1").bind(id,id,id).first();
        if(used) return Response.json({error:"Cannot delete: this package is used by customers or invoices. Set it inactive instead."},{status:409});
-       await db.prepare("DELETE FROM package_vas_services WHERE package_id=?").bind(id).run();
-       await db.prepare("DELETE FROM packages WHERE id=?").bind(id).run();
+       await db.batch([db.prepare("DELETE FROM package_vas_services WHERE package_id=?").bind(id),db.prepare("DELETE FROM packages WHERE id=?").bind(id)]);
      }else if(intent==="update"){
        if(!Number.isSafeInteger(id)||id<1) return Response.json({error:"Invalid package"},{status:400});
        await db.prepare("UPDATE packages SET name=?,speed_mbps=?,bandwidth_allocation_mb=?,price=?,duration_days=?,description=?,is_active=?,mikrotik_router_id=?,mikrotik_profile_name=?,client_type_id=?,display_on_profile=? WHERE id=?")
@@ -175,10 +174,12 @@ export async function action({context,params,request}:ActionFunctionArgs){
    const customer=await db.prepare("SELECT id FROM customers WHERE box_id=? LIMIT 1").bind(id).first();
    if(customer) return Response.json({error:"Cannot delete: customers are assigned to this Box"},{status:409});
   }
-  if(type==="zone" && item.operational_id){
-   await db.prepare("DELETE FROM zones WHERE id=? AND NOT EXISTS (SELECT 1 FROM customer_locations WHERE zone=?)").bind(item.operational_id,item.name).run();
+  const deletion=[db.prepare("DELETE FROM config_options WHERE id=? AND category=?").bind(id,type)];
+  if(type==="zone" && item.operational_id)deletion.push(db.prepare("DELETE FROM zones WHERE id=? AND NOT EXISTS (SELECT 1 FROM customer_locations WHERE zone=?)").bind(item.operational_id,item.name));
+  try{await db.batch(deletion);}catch(error){
+    if(/linked to existing records|FOREIGN KEY/i.test(String(error)))return Response.json({error:"This option is linked to existing records. Set it inactive to keep its history."},{status:409});
+    throw error;
   }
-  await db.prepare("DELETE FROM config_options WHERE id=? AND category=?").bind(id,type).run();
   return Response.redirect(new URL("/configuration/"+type,request.url).toString(),303);
  }
  const name=String(form.get("name")||"").trim().slice(0,120);

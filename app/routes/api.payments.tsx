@@ -107,8 +107,22 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if(!updates.length)return Response.json({success:true,message:"No changes to save"});
     const nextAmount=Number(updates.find(([k])=>k==="amount")?.[2]??old.amount),nextDiscount=Number(updates.find(([k])=>k==="discount_amount")?.[2]??old.discount_amount);
     if(updates.some(([k])=>k==="amount"||k==="discount_amount")){const balance=await env.DB.prepare("SELECT i.amount-COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND p.id<>? AND p.payment_status IN ('completed','pending')),0) AS remaining FROM invoices i WHERE i.id=?").bind(paymentId,old.invoice_id).first<{remaining:number}>();if(!balance||nextAmount+nextDiscount>Number(balance.remaining)+0.00001)return Response.json({success:false,error:"Edited payment and discount exceed the invoice balance",remaining:Math.max(0,Number(balance?.remaining||0))},{status:409});}
-    const statements=[env.DB.prepare("UPDATE payments SET "+updates.map(([key])=>key+"=?").join(",")+" WHERE id=?").bind(...updates.map(([, ,value])=>value),paymentId),...updates.map(([key,previous,next])=>env.DB.prepare("INSERT INTO payment_change_history(payment_id,field_name,old_value,new_value,changed_by) VALUES(?,?,?,?,?)").bind(paymentId,key,previous===null?null:String(previous),next===null?null:String(next),session.staffId)),env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,?,?,?,?,?,?)").bind(session.staffId,"payment.updated","payments","payment",String(paymentId),JSON.stringify(Object.fromEntries(updates.map(([k,v])=>[k,v]))),JSON.stringify(Object.fromEntries(updates.map(([k,,v])=>[k,v]))))];
-    try{await env.DB.batch(statements);return Response.json({success:true,message:"Payment details updated"},{headers:{"Cache-Control":"no-store"}});}catch{return Response.json({success:false,error:"Payment update or audit history could not be saved"},{status:500});}
+    // If another employee approved, reassigned or edited this payment, require a fresh read.
+    const predicates=updates.map(([key])=>key+" IS ?").join(" AND ");
+    const change=env.DB.prepare("UPDATE payments SET "+updates.map(([key])=>key+"=?").join(",")+
+      " WHERE id=? AND invoice_id IS ? AND payment_status=? AND "+predicates+
+      (adminScope?"":" AND EXISTS(SELECT 1 FROM customers c WHERE c.id=payments.customer_id"+scopeSql+")"))
+      .bind(...updates.map(([, ,value])=>value),paymentId,old.invoice_id,old.payment_status,...updates.map(([,value])=>value),...scopeArgs);
+    const history=updates.map(([key,previous,next])=>env.DB.prepare(
+      "INSERT INTO payment_change_history(payment_id,field_name,old_value,new_value,changed_by) SELECT ?,?,?,?,? WHERE changes()=1"
+    ).bind(paymentId,key,previous===null?null:String(previous),next===null?null:String(next),session.staffId));
+    const audit=env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) SELECT ?,?,?,?,?,?,? WHERE changes()=1")
+      .bind(session.staffId,"payment.updated","payments","payment",String(paymentId),JSON.stringify(Object.fromEntries(updates.map(([k,v])=>[k,v]))),JSON.stringify(Object.fromEntries(updates.map(([k,,v])=>[k,v]))));
+    try{
+      const [saved]=await env.DB.batch([change,...history,audit]);
+      if(!saved.meta.changes)return Response.json({success:false,error:"Payment changed. Reload before editing."},{status:409});
+      return Response.json({success:true,message:"Payment details updated"},{headers:{"Cache-Control":"no-store"}});
+    }catch{return Response.json({success:false,error:"Payment update or audit history could not be saved"},{status:500});}
   }
   const invoiceId = Number(input.invoice_id);
   const amount = Number(input.amount);

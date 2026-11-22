@@ -1,3 +1,4 @@
+import { customerGraceSql } from "./customer-grace";
 import { addUtcCalendarDays, dhakaCalendarDate } from "./daily-billing-preflight";
 import { linkedCustomerRouter } from "./customer-connection.server";
 
@@ -55,7 +56,8 @@ export async function runScheduledAutoOff(db:D1Database,when:Date,enqueue:Enqueu
       AND lower(trim(coalesce(c.billing_status,'')))='active'
       AND lower(trim(coalesce(c.protocol_type,'')))='pppoe'
       AND coalesce(c.is_vip,0)=0
-      AND ctrl.customer_id IS NULL
+      AND (ctrl.customer_id IS NULL OR (ctrl.requested_by_staff_id IS NULL AND ctrl.desired_state='off' AND ctrl.sync_state='failed' AND ctrl.requested_pppoe_username IS NULL AND ctrl.last_error='Auto OFF cancelled: no longer eligible'))
+      AND COALESCE(${customerGraceSql},'')<?
       AND coalesce(old.manual_override,0)=0
       AND coalesce(old.desired_enabled,1)=1
       AND length(trim(coalesce(c.username,'')))>0
@@ -75,7 +77,7 @@ export async function runScheduledAutoOff(db:D1Database,when:Date,enqueue:Enqueu
           ),0)
       )
     ORDER BY c.expire_date,c.id LIMIT 200
-  `).bind(cutoff,date).all<Candidate>();
+  `).bind(date,cutoff,date).all<Candidate>();
   result.eligible=(candidates.results||[]).length;
   for(const customer of candidates.results||[]){
     try {
@@ -85,8 +87,12 @@ export async function runScheduledAutoOff(db:D1Database,when:Date,enqueue:Enqueu
       const saved=await db.prepare(`
         INSERT OR IGNORE INTO customer_connection_control
           (customer_id,desired_state,sync_state,version,requested_pppoe_username,requested_by_staff_id)
-        VALUES(?,'off','pending',1,?,NULL)
-      `).bind(customer.id,customer.username).run();
+        SELECT c.id,'off','pending',1,?,NULL FROM customers c WHERE c.id=? AND COALESCE(${customerGraceSql},'')<?
+        ON CONFLICT(customer_id) DO UPDATE SET version=version+1,requested_pppoe_username=excluded.requested_pppoe_username,
+          sync_state='pending',retry_count=0,next_retry_at=NULL,last_error=NULL,requested_at=datetime('now')
+        WHERE requested_by_staff_id IS NULL AND desired_state='off' AND sync_state='failed' AND requested_pppoe_username IS NULL
+          AND last_error='Auto OFF cancelled: no longer eligible'
+      `).bind(customer.username,customer.id,date).run();
       if(Number(saved.meta?.changes)!==1){result.skipped++;continue;}
       // Use the same versioned Router Agent command as the manual ON/OFF switch.
       await enqueue(db,customer.router_id,customer.id);

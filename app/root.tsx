@@ -1,14 +1,21 @@
+import {ErpAppearance} from "./components/ErpAppearance";
+import {validAppearance, appearanceKey, type Appearance} from "./lib/erp-appearance";
+import { StaffAccountMenu } from "./components/StaffAccountMenu";
+import { PageHelp } from "./components/PageHelp";
+import { CustomerSearch } from "./components/CustomerSearch";
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getDashboardStats } from "./lib/db";
 import { getStaffSession, hasPermission, type AuthEnv } from "./lib/auth.server";
-import { STAFF_CUSTOMER_SCOPE_SQL } from "./lib/customer-branch-scope.server";
+import { permittedStaffDocumentAction } from "./lib/hrm-staff-document-access.server";
+import { readSoftwareSubscription } from "./lib/software-subscription";
 import { useEffect, useState } from "react";
 import { translateText } from "./locales";
 import { UiLanguageContext } from "./lib/ui-language-context";
 import SessionLocationGuard from "./components/SessionLocationGuard";
 import StaffErpPageAudit from "./components/StaffErpPageAudit";
 import "./styles/jupiter-reference-ui.css";
+import "./styles/jupiter-brand.css";
 
 // Sidebar navigation: Report > BTRC and Tutorials at bottom; UI-only change. Production build revalidation.
 export const meta: MetaFunction = () => [
@@ -19,28 +26,38 @@ export const meta: MetaFunction = () => [
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const pathname = new URL(request.url).pathname;
   if (pathname === "/login" || pathname === "/forgot-password" || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
-    return { stats: null, nextBillDate: null, sessionRole: null, sessionPermissions: [] as string[] };
+    return { appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   }
   const env = context.cloudflare.env as Env;
   const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
-  if (!session) return { stats: null, nextBillDate: null, sessionRole: null, sessionPermissions: [] as string[] };
+  if (!session) return { appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const isAdmin=session.role==="admin"||session.role==="super_admin";
   const readBilling=isAdmin||hasPermission(session,"billing.view")||hasPermission(session,"payments.view");
   const readSupport=isAdmin||hasPermission(session,"support.view")||hasPermission(session,"tickets.view");
-  const customerScope=isAdmin?"1=1":STAFF_CUSTOMER_SCOPE_SQL;
-  const [stats, nextBill] = await Promise.all([
+  const canViewSubscription = hasPermission(session, "settings.subscription.view") || hasPermission(session, "settings.subscription.manage");
+  const [stats, subscription, photo, assignedRoles,appearance] = await Promise.all([
     readBilling||readSupport?getDashboardStats(env.DB,session,{customers:false,invoices:readBilling,payments:false,support:readSupport,network:false,staff:false}):Promise.resolve(null),
-    readBilling?env.DB.prepare(`SELECT MIN(i.due_date) AS due_date FROM invoices i
-      LEFT JOIN customers c ON c.id=i.customer_id
-      WHERE i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')
-        AND i.due_date >= date('now','+6 hours') AND ${customerScope}`)
-      .bind(...(isAdmin?[]:[session.staffId])).first<{due_date:string|null}>().catch(()=>null):Promise.resolve(null)
+    canViewSubscription ? readSoftwareSubscription(env.DB).catch(() => null) : Promise.resolve(null),
+    permittedStaffDocumentAction(session,session.staffId,"view")
+      ? env.DB.prepare("SELECT id FROM hrm_staff_documents WHERE staff_id=? AND document_type='photo' AND content_type IN ('image/jpeg','image/png','image/webp') ORDER BY created_at DESC,id DESC LIMIT 1")
+        .bind(session.staffId).first<{id:number}>().catch(()=>null)
+      : Promise.resolve(null),
+    !isAdmin && hasPermission(session,"dashboard.view")
+      ? env.DB.prepare(`SELECT DISTINCT trim(r.role_name) AS name FROM staff_role_assignments a
+          JOIN roles r ON r.id=a.role_id WHERE a.staff_id=? AND trim(r.role_name)<>''
+          ORDER BY name COLLATE NOCASE`).bind(session.staffId).all<{name:string}>()
+        .then(rows=>rows.results.map(row=>row.name)).catch(()=>[])
+      : Promise.resolve([]),
+    env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(appearanceKey).first<{value:string}>().then(row=>{
+      if(!row)return null;
+      try {const value:unknown=JSON.parse(row.value);return validAppearance(value)?value:null;} catch {return null;}
+    })
   ]);
   // The shared layout renders two badges, not a complete business dashboard.
   // Serialize only their authorized scoped values, including on public routes.
-  return { stats:{openTickets:readSupport?stats?.openTickets??null:null,
+  return { appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
-    nextBillDate:nextBill?.due_date||null,sessionRole:session.role,sessionPermissions:session.permissions };
+    subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -226,6 +243,9 @@ const navGroups: { title: string; items: NavItem[] }[] = [
     { to: "/modules/reports", label: "Report", icon: "▥" },
     { to: "/modules/settings", label: "Settings", icon: "⚙", children: [
       {to:"/modules/settings",label:"General Settings"},
+      {to:"/settings/invoice-brand",label:"Invoice settings"},
+      {to:"/settings/billing-grace",label:"Default grace period"},
+      {to:"/settings/software-subscription",label:"Software Subscription"},
       {to:"/settings/payments",label:"Payments / Settlement Modes"},
       {to:"/settings/automatic-activity",label:"Automatic Activity"},
       {to:"/modules/configuration",label:"Configuration",children:[
@@ -252,7 +272,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
 ];
 
 export default function App() {
-  const { stats, nextBillDate, sessionRole, sessionPermissions } = useLoaderData<typeof loader>() ?? { stats: null, nextBillDate: null, sessionRole: null, sessionPermissions: [] as string[] };
+  const { appearance, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = useLoaderData<typeof loader>() ?? { appearance:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [erpTheme,setErpTheme]=useState<"light"|"dark">("light");
@@ -311,13 +331,15 @@ export default function App() {
     return () => { disposed = true; window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [sessionRole]);
 
-  const [customerQuery, setCustomerQuery] = useState("");
-  const [customerMatches, setCustomerMatches] = useState<any[]>([]);
-  const [customerSearchState, setCustomerSearchState] = useState<"idle"|"loading"|"ready"|"error">("idle");
   const [uiLanguage, setUiLanguage] = useState<"bn"|"en">("bn");
   useEffect(() => {
     const saved = window.localStorage.getItem("jupiter-ui-language");
     if (saved === "bn" || saved === "en") setUiLanguage(saved);
+    function syncLanguage(event: StorageEvent) {
+      if (event.key==="jupiter-ui-language" && (event.newValue==="bn" || event.newValue==="en")) setUiLanguage(event.newValue);
+    }
+    window.addEventListener("storage",syncLanguage);
+    return ()=>window.removeEventListener("storage",syncLanguage);
   }, []);
   useEffect(() => {
     document.documentElement.lang = uiLanguage;
@@ -326,7 +348,12 @@ export default function App() {
   }, [uiLanguage]);
   const toggleUiLanguage = () => setUiLanguage(current => current === "bn" ? "en" : "bn");
   const t = (value: string) => translateText(value, uiLanguage);
-    useEffect(() => { setSidebarOpen(false); setCustomerQuery(""); setCustomerMatches([]); }, [location.pathname]);
+  const baseRole=(sessionRole || "").split(/[_\s-]+/).filter(Boolean).map(word=>
+    ["hr","hrm","noc","it","isp","pop"].includes(word.toLowerCase())?word.toUpperCase():word.charAt(0).toUpperCase()+word.slice(1)).join(" ");
+  const names=assignedRoleNames?.length?assignedRoleNames:baseRole?[baseRole]:[];
+  const roleLabel=[...new Set(names.map(t))].join(" / ");
+  const dashboardTitle=[roleLabel,t("Dashboard")].filter(Boolean).join(" ");
+  useEffect(() => { setSidebarOpen(false); }, [location.pathname]);
   // No inactivity logout; server revocation and location verification remain enforced.
   useEffect(() => {
     if (["/login", "/forgot-password", "/client/login"].includes(location.pathname)) return;
@@ -339,25 +366,7 @@ export default function App() {
     }, 60 * 1000);
     return () => window.clearInterval(heartbeat);
   }, [location.pathname]);
-  useEffect(() => {
-    const query = customerQuery.trim();
-    if (query.length < 2) { setCustomerMatches([]); setCustomerSearchState("idle"); return; }
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setCustomerSearchState("loading");
-      try {
-        const response = await fetch("/api/customers?q="+encodeURIComponent(query)+"&page=1&limit=8", {credentials:"same-origin",headers:{Accept:"application/json"},signal:controller.signal});
-        const result = await response.json() as {success?:boolean;data?:any[]};
-        if (!response.ok || !result.success) throw new Error("Search unavailable");
-        setCustomerMatches(Array.isArray(result.data)?result.data:[]);
-        setCustomerSearchState("ready");
-      } catch (error) {
-        if (!controller.signal.aborted) { setCustomerMatches([]); setCustomerSearchState("error"); }
-      }
-    }, 250);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [customerQuery]);
-  if (location.pathname === "/login" || location.pathname === "/forgot-password" || location.pathname === "/client/login") return <Outlet context={{ stats }} />;
+  if (location.pathname === "/login" || location.pathname === "/forgot-password" || location.pathname === "/client/login") return <div data-help-page=""><PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><Outlet context={{ stats }} /></div>;
   return (
     <div className="j-shell" data-theme={erpTheme} data-accent={erpAccent}>
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
@@ -377,12 +386,12 @@ export default function App() {
                       ||sessionPermissions.includes("hrm.view")
                       ||sessionPermissions.includes("hrm.attendance.self")).map((item) => item.label === "Report" ? (
                 <details key={item.to} className="j-nav-parent" open={location.pathname.startsWith("/modules/reports") || location.pathname.startsWith("/reports/btrc") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
-                  <summary><span className="j-nav-icon">{item.icon}</span>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                  <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">
                     <NavLink to="/modules/reports"><span className="j-nav-icon">◦</span>{t("Report Overview")}</NavLink>
                     {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view") || sessionPermissions.includes("btrc.accounting.view") || sessionPermissions.includes("btrc.accounting.manage") || sessionPermissions.includes("btrc.traffic_graph.view")) && (
             <details className="j-nav-parent" open={location.pathname.startsWith("/reports/btrc-dis") || location.pathname.startsWith("/reports/btrc-traffic-graph") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
-              <summary><span className="j-nav-icon">▤</span>{t("BTRC")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+              <summary data-menu-key="BTRC"><span className="j-nav-icon">▤</span>{t("BTRC")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
               <div className="j-subnav">
                 {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.dis.view")) && <><NavLink to="/reports/btrc-client-detail"><span className="j-nav-icon">◦</span>{t("BTRC Detailed Client Report")}</NavLink><NavLink to="/reports/btrc-upstream"><span className="j-nav-icon">◦</span>{t("BTRC Monthly DIS Upstream Report")}</NavLink></>}
                 {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("btrc.accounting.view")) && <NavLink to="/network/accounting"><span className="j-nav-icon">◦</span>{t("BTRC Log")}</NavLink>}
@@ -408,8 +417,11 @@ export default function App() {
                           ? location.pathname.startsWith("/network") || location.pathname.startsWith("/modules/mikrotik") || ["/modules/olts", "/modules/switches", "/modules/network"].includes(location.pathname)
                           : undefined}
                 >
-                  <summary><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                  <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.filter(child=>{
+                      if(child.to==="/settings/invoice-brand")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.invoice_brand.manage");
+                      if(child.to==="/settings/billing-grace")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.billing_grace.manage");
+                      if(child.to==="/settings/software-subscription")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.subscription.manage");
                       if(item.label==="Network"&&child.to==="/network/online-clients")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view")||sessionPermissions.includes("customers.list");
                       if(item.label==="Network"&&child.to==="/network/nms")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.nms.view");if(item.label==="Network"&&(child.to==="/network/olt-dashboard"||child.to==="/network/olt-router-discovery"))return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view");
                       if(item.label==="Network"&&child.to==="/modules/olts"&&!child.children)return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage");
@@ -442,7 +454,7 @@ export default function App() {
                       const nestedHash = hashIndex >= 0 ? nested.to.slice(hashIndex) : "";
                       return location.pathname === nestedPath && (!nestedHash || location.hash === nestedHash);
                     })) || (child.to === "/network/traffic-analytics" && location.pathname.startsWith("/network/traffic-graphs")) || location.pathname.startsWith("/configuration/")}>
-                      <summary><span className="j-nav-icon">◦</span>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                      <summary data-menu-key={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                       <div className="j-subnav">{child.children.filter((nested) => {
                         if (item.label !== "Network") return true;
                         const isAdmin = sessionRole === "admin" || sessionRole === "super_admin";
@@ -458,7 +470,7 @@ export default function App() {
               ) : (
                 item.to === "/" ? (
                 <a key={item.to} href="/" className={location.pathname === "/" ? "active" : ""} aria-current={location.pathname === "/" ? "page" : undefined}>
-                  <span className="j-nav-icon">{item.icon}</span>{t(item.label)}
+                  <span className="j-nav-icon" aria-hidden="true">{item.icon}</span><span className="j-dashboard-nav-label">{dashboardTitle}</span>
                 </a>
               ) : (
                 <NavLink key={item.to} to={item.to} end={item.end}>
@@ -493,13 +505,18 @@ export default function App() {
         <div className="j-side-foot">JupiterBD ISP ERP · Control Center</div>
       </aside>
       <section className="j-main">
-        <header className="j-topbar">
+        <header className="j-topbar" data-dashboard={location.pathname==="/"}>
           
           <button type="button" className="j-menu-toggle" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
-          <div className="j-top-search-wrap"><form action="/customers" method="get" className="j-top-search"><input name="q" value={customerQuery} onChange={event=>setCustomerQuery(event.currentTarget.value)} placeholder={t("Search Customer")} aria-label="Search customer" autoComplete="off" role="combobox" aria-autocomplete="list" aria-expanded={customerQuery.trim().length>=2} /><button type="submit" aria-label="Search customers">⌕</button></form>{customerQuery.trim().length>=2&&<div className="j-search-results" role="listbox">{customerSearchState==="loading"?<div className="j-search-state">{t("Searching customers…")}</div>:customerSearchState==="error"?<div className="j-search-state">{t("Search unavailable. Press Enter to open the customer list.")}</div>:customerMatches.length? <>{customerMatches.map(customer=><NavLink className="j-search-result" role="option" key={customer.id} to={"/customers/"+customer.id}><strong>{customer.name}</strong><small>{[customer.client_code,customer.phone,customer.username].filter(Boolean).join(" · ")}</small></NavLink>)}<NavLink className="j-search-all" to={"/customers?q="+encodeURIComponent(customerQuery.trim())}>{t("See all matching customers")}</NavLink></>:<div className="j-search-state">{t("No matching customers")}</div>}</div>}</div>
-          <div className="j-top-actions"><div className="j-language-tabs" role="group" aria-label="Select interface language"><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{nextBillDate&&<span className="j-next-bill">▣ {t("Next Bill.Date:")} {(()=>{const [y,m,d]=String(nextBillDate).slice(0,10).split("-").map(Number);const months=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];return d+" "+(months[m-1]||"")+" "+y;})()}</span>}<NavLink className="j-top-link" to="/support">▣ {t("Open Support Ticket")}</NavLink>{(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>["network.mikrotik.view","network.olt.view","network.switch.view","customers.view","customers.list"].includes(p)))&&
+          {location.pathname!=="/" && <CustomerSearch key={location.pathname} t={t}/>}
+          <div className="j-top-actions">
+            {sessionRole && <ErpAppearance saved={appearance||null} mode={erpTheme} path={location.pathname} canEdit={sessionPermissions.includes("*")||sessionPermissions.includes("settings.appearance.manage")} t={t}/>}
+
+            <div className="j-language-tabs" role="group" aria-label="Select interface language"><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{subscription && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>
+              <span>{t("Software Subscription")}</span>{subscription.dueDate && <time dateTime={subscription.dueDate}>{new Intl.DateTimeFormat(uiLanguage==="bn"?"bn-BD":"en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(subscription.dueDate))}</time>} ↗
+            </a>}<NavLink className="j-top-link" to="/support">▣ {t("Open Support Ticket")}</NavLink>{(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>["network.mikrotik.view","network.olt.view","network.switch.view","customers.view","customers.list"].includes(p)))&&
           <details className="j-monitor-menu" style={{position:"relative",flexShrink:0}}>
-            <summary className="j-top-link" style={{cursor:"pointer",listStyle:"none"}}>▣ {t("Online Client Monitoring")} ▾</summary>
+            <summary data-menu-key="monitoring" className="j-top-link" style={{cursor:"pointer",listStyle:"none"}}>▣ {t("Online Client Monitoring")} ▾</summary>
             <div onClick={event=>{if((event.target as HTMLElement).closest("a"))event.currentTarget.closest("details")?.removeAttribute("open");}}
                  style={{position:"absolute",top:"calc(100% + 8px)",right:0,zIndex:1200,width:252,padding:7,background:"#fff",color:"#19374f",border:"1px solid #d9e4eb",borderRadius:10,boxShadow:"0 12px 30px #071d3440",display:"grid",gap:3}}>
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>p.startsWith("network.")&&p.endsWith(".view")))&&
@@ -515,9 +532,11 @@ export default function App() {
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
                 <NavLink to="/network/traffic-graphs" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>▥ OLT Traffic Graphs</NavLink>}
             </div>
-          </details>}<NavLink className="j-top-icon" to="/support" aria-label="Open tickets">♧<small>{stats?.openTickets==null?"—":Number(stats.openTickets)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">ⓘ<small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>{location.pathname !== "/login" && <form className="j-logout" action="/api/logout" method="post" onSubmit={async (event) => { event.preventDefault(); try { await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" }); } finally { window.location.replace("/login"); } }} style={{margin:0}}><button type="submit" style={{border:"1px solid #dce3ee",background:"#fff",borderRadius:8,padding:"8px 11px",fontWeight:700,color:"#34415a",cursor:"pointer"}} title="Logout" aria-label={t("Logout")}>↪</button></form>}</div>
+          </details>}<NavLink className="j-top-icon" to="/support" aria-label="Open tickets">♧<small>{stats?.openTickets==null?"—":Number(stats.openTickets)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">ⓘ<small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>{sessionRole ? <StaffAccountMenu
+            name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
+          : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
-        <main className="j-content"><UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats }} /></UiLanguageContext.Provider></main>
+        <main className="j-content" data-help-page=""><PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats, dashboardTitle, roleLabel }} /></UiLanguageContext.Provider></main>
       </section>
     </div>
   );
@@ -543,7 +562,7 @@ export function ErrorBoundary() {
     <main role="alert" style={{ maxWidth: 640, margin: "10vh auto", padding: 24, fontFamily: "sans-serif" }}>
       <h1>{title}</h1>
       <p>{message}</p>
-      {status === 401 && <p><a href="/login">Sign in</a></p>}
+      {status === 401 && <p style={{textAlign:"right"}}><a className="j-account-button" href="/login">Sign in →</a></p>}
       <a href="/">Return to Dashboard</a>
     </main>
   );

@@ -1,3 +1,5 @@
+import {readEntryLayout} from "../lib/customer-entry.server";
+import {customValueError} from "../lib/customer-entry";
 import CustomerKycOcr from "../components/CustomerKycOcr";
 import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerMacScanner from "../components/CustomerMacScanner";
@@ -14,7 +16,7 @@ import { getLatestNidBackDocument, nidBackHistoryStatement, validateCustomerImag
 import { Form, Link, redirect, useActionData, useFetcher, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
-const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","billing_day","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","server_name","protocol_type","mikrotik_profile","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","reference_by","connected_by","assigned_to","affiliate_id"] as const;
+const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","billing_start_month","billing_day","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","server_name","protocol_type","mikrotik_profile","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","reference_by","connected_by","assigned_to","affiliate_id"] as const;
 
 const selectedStaffNames = (value: unknown) => String(value || "").split(/\s*(?:\|\||[;,])\s*/).map((name) => name.trim()).filter(Boolean);
 
@@ -72,7 +74,8 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const routerOptions = canInternet ? await db.prepare(`SELECT r.id,r.name,r.connection_mode FROM erp_mikrotik_routers r
     WHERE r.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))
     ORDER BY r.name`).bind(isAdmin?1:0,session!.staffId).all<{id:number;name:string;connection_mode:string}>():{results:[] as {id:number;name:string;connection_mode:string}[]};
-  return { customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  const entryLayout=await readEntryLayout(db);
+  return { extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -108,6 +111,22 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   }
   const current = await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
   if (!current) throw new Response("Customer not found", { status: 404 });
+  if(form.get("intent")==="extra-values") {
+    const config=await readEntryLayout(db);
+    const previous=String(current.custom_form_data??"{}");
+    if(form.get("previous")!==previous) return {error:"Another user edited these fields. Reload before saving."};
+    const next:Record<string,string>=JSON.parse(previous);
+    for(const [key,value] of form.entries()) {
+      if(!key.startsWith("custom_")) continue;
+      const f=config.fields.find(f=>f.id===key && !f.hidden && f.kind!=="standard");
+      if(!f || typeof value!=="string") return {error:"Field settings changed. Reload before saving."};
+      const text=value.trim(),error=customValueError(f,text);
+      if(error) return {error:f.label+" · "+error};
+      if(text) next[key]=text; else delete next[key];
+    }
+    const result=await db.prepare("UPDATE customers SET custom_form_data=?,updated_at=datetime('now') WHERE id=? AND custom_form_data=? AND (SELECT revision FROM customer_entry_layout WHERE id=1)=?").bind(JSON.stringify(next),id,previous,config.revision).run();
+    return result.meta.changes?{extraSaved:true}:{error:"The customer or form settings changed. Reload before saving."};
+  }
   const routerField = form.get("mikrotik_router_id");
   let nextRouterId:number|null=current.mikrotik_router_id==null?null:Number(current.mikrotik_router_id);
   if(routerField!==null){
@@ -127,6 +146,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
   const input: Record<string,string> = {};
   for (const key of editable) input[key] = String(form.get(key) ?? "").trim();
+  if(!form.has("billing_start_month")) input.billing_start_month=String(current.billing_start_month ?? "");
   const connectedNames = [...new Set(form.getAll("connected_by").map((value) => String(value).trim()).filter(Boolean))];
   const assignedNames = [...new Set(form.getAll("assigned_to").map((value) => String(value).trim()).filter(Boolean))];
   if (connectedNames.length > 10 || assignedNames.length > 10) return { error: "Select no more than 10 staff members for each assignment." };
@@ -153,7 +173,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (connectedNames.some((name) => !activeStaffNames.has(name))) return { error: "Select only active employees for Connected By." };
   if (assignedNames.some((name) => !activeStaffNames.has(name))) return { error: "Select only active employees for Assign To." };
   for (const key of ["connection_date","expire_date","date_of_birth","purchase_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replaceAll("_"," ") + "." };
-  if (input.billing_start_month && !/^\d{4}-\d{2}$/.test(input.billing_start_month)) return { error: "Invalid billing start month." };
+  if (input.billing_start_month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(input.billing_start_month)) return { error: "Invalid billing start month." };
   if (input.billing_day && (!/^\d{1,2}$/.test(input.billing_day) || Number(input.billing_day) < 1 || Number(input.billing_day) > 31)) return { error: "Billing day must be between 1 and 31." };
   if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
   if (!["active","inactive","left","blocked"].includes(input.status)) return { error: "Invalid customer status." };
@@ -475,7 +495,7 @@ function CustomerAgeField({initialValue="",label="Date of Birth"}:{initialValue?
 }
 export default function EditCustomerPage() {
   const { t } = useUiLanguage();
-  const {customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {extraFields,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
   const configChoices=(category:string,fallback:string[],current:unknown)=>[...new Set([...((configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)).length?(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)):fallback),...(current?[String(current)]:[])])];
   const result=useActionData<typeof action>();
   const secretFetcher=useFetcher<typeof action>();
@@ -510,6 +530,8 @@ export default function EditCustomerPage() {
       (invalid as HTMLInputElement).reportValidity?.();
     }
   };
+  const extraFetcher=useFetcher<{error?:string;extraSaved?:boolean}>();
+  const extraValues:Record<string,string>=JSON.parse(c.custom_form_data||"{}");
   const formOpen=<Form className="customer-edit-form" method="post" encType="multipart/form-data" noValidate onSubmit={validateBeforeSubmit} style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:16,padding:14,display:"grid",gap:12,paddingBottom:100}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
       <div role="tablist" aria-label={t("Customer edit sections")} className="customer-edit-tabs" style={{position:"sticky",top:0,zIndex:15,display:"flex",gap:8,overflowX:"auto",padding:"10px 0",background:"#f8fafc",borderBottom:"1px solid #e2e8f0"}}>
@@ -621,6 +643,7 @@ export default function EditCustomerPage() {
         <SelectField label={t("Customer Status")} name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
         <SelectField label={t("Billing Status *")} name="billing_status" value={c.billing_status} required>{!["left","free","personal","inactive","active"].includes(String(c.billing_status||"").toLowerCase()) && <option value={String(c.billing_status||"")} hidden>{t("Current legacy status")}</option>}{["left","free","personal","inactive","active"].map((v:string)=><option key={v} value={v}>{t(String((configOptions||[]).find((o:any)=>o.category==="billing-status" && String(o.code||o.name).toLowerCase()===v)?.name||v.charAt(0).toUpperCase()+v.slice(1)))}</option>)}</SelectField>
         <Input label={t("Joining Date *")} name="connection_date" value={c.connection_date} type="date" required/>
+        <Input label={t("Billing Start Month")} name="billing_start_month" value={c.billing_start_month} type="month"/>
         <Input label={t("Expire Date *")} name="expire_date" value={c.expire_date} type="date" required/>
         <Input label={t("Monthly Billing Day (1–31; defaults to Expire Date)")} name="billing_day" value={c.billing_day ?? String(c.expire_date || "").slice(8,10)} type="number"/>
         <Input label={t("Reference By")} name="reference_by" value={c.reference_by}/>
@@ -644,6 +667,12 @@ export default function EditCustomerPage() {
     <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>{t("Back to Profile")}</Link>
     <h1 className="customer-edit-headline" style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/> {canInternet?<><CustomerConnectionControl customerId={Number(c.id)} observedStatus={c.connection_status}/><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/></>:null}
     <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>{t("Edit Customer form only changes personal, contact, network and service information. Balance, payment history and invoice amounts cannot be changed here.")}</p>
+    {extraFields.length>0 && <extraFetcher.Form method="post" className="client-extra-editor" key={c.custom_form_data}>
+      <strong>{t("Custom fields")}</strong><input type="hidden" name="intent" value="extra-values"/><input type="hidden" name="previous" value={c.custom_form_data||"{}"}/>
+      {extraFields.map(f=><label key={f.id}>{f.label}{f.kind==="textarea"?<textarea name={f.id} defaultValue={extraValues[f.id]||""} maxLength={4000}/>:<input type={f.kind} step={f.kind==="number"?"any":undefined} name={f.id} defaultValue={extraValues[f.id]||""} maxLength={400}/>}</label>)}
+      <button disabled={extraFetcher.state!=="idle"}>{t("Save custom fields")}</button>
+      {extraFetcher.data?.error && <small role="alert">{extraFetcher.data.error}</small>}{extraFetcher.data?.extraSaved && <small role="status">{t("Saved")}</small>}
+    </extraFetcher.Form>}
     {formOpen}
   </main>;
 }

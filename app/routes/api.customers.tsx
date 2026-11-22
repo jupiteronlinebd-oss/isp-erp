@@ -31,6 +31,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     return Response.json({ success: false, message: "Invalid customer status" }, { status: 400 });
   }
   const result = await getCustomersPaginated(env.DB, search, page, limit, status, {}, "default", "desc", session);
+  if(!hasPermission(session,"billing.view")&&!hasPermission(session,"payments.view")){
+    for(const row of result.data)delete (row as Record<string,unknown>).list_payment_status;
+  }
   return Response.json(
     { success: true, data: result.data, pagination: result.pagination },
     { headers: { "Cache-Control": "no-store" } }

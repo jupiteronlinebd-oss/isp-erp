@@ -13,7 +13,7 @@ const modules=new Map();
 const auth={getStaffSession:async()=>principal,hasPermission:(actor,key)=>!!actor&&(actor.permissions.includes('*')||actor.permissions.includes(key)),isSameOrigin:request=>request.headers.get('Origin')===new URL(request.url).origin};
 async function load(file){
  const absolute=path.resolve(file);if(modules.has(absolute))return modules.get(absolute);
- if(absolute.endsWith('/auth.server.ts')){const m=new vm.SyntheticModule(Object.keys(auth),function(){for(const [k,v] of Object.entries(auth))this.setExport(k,v);},{context,identifier:absolute});modules.set(absolute,m);return m;}
+ if(path.basename(absolute)==='auth.server.ts'){const m=new vm.SyntheticModule(Object.keys(auth),function(){for(const [k,v] of Object.entries(auth))this.setExport(k,v);},{context,identifier:absolute});modules.set(absolute,m);return m;}
  const m=new vm.SourceTextModule(stripTypeScriptTypes(fs.readFileSync(absolute,'utf8'),{mode:'strip'}),{context,identifier:absolute});modules.set(absolute,m);
  await m.link((specifier,owner)=>load(path.resolve(path.dirname(owner.identifier),specifier+'.ts')));return m;
 }

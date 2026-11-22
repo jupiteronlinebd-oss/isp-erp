@@ -85,8 +85,7 @@ for (const [label,tone] of [["Online Clients","green"],["Offline Clients","red"]
   assert.ok(dashboard.includes('"' + label + '":"' + tone + '"'), "incorrect card tone for " + label);
 }
 assert.ok(dashboard.includes('data-tone={cardTones[String(label)]||"blue"}'));
-assert.ok(dashboard.includes("HTTPS Stale") && !dashboard.includes('dashboardRouterOffline'), "stale HTTPS does not prove RouterOS offline");
-assert.ok(dashboard.includes("PPPoE Agent status is separate"));
+assert.ok(dashboard.includes("telemetryRouters.filter(routerFresh).length") && !dashboard.includes("dashboardRouterOffline"), "The compact router count only treats fresh telemetry as online");
 // The dashboard now renders all authorized cards rather than a fixed primary subset.
 assert.match(dashboard, /const visibleCards=/);
 assert.match(dashboard, /\.\.\.visibleCards,/);

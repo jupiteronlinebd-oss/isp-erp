@@ -1,3 +1,6 @@
+import { bulkActions, columnNames } from "../lib/list-layout";
+import { ListColumns, ListActions, ListCells } from "../components/ListColumns";
+import { listForStaff, readListLayout } from "../lib/list-layout.server";
 const customerRemainingDays = (value: string | null | undefined): string => {
   if (!value) return "—";
   const day = String(value).slice(0, 10);
@@ -16,7 +19,7 @@ import { CustomerStatusToggle } from "../components/customer-status-toggle";
 import { useUiLanguage } from "../lib/use-ui-language";
 
 import { useEffect, useState } from "react";
-import { Form, Link, useLoaderData, useRevalidator } from "react-router";
+import { Form, Link, useLoaderData, useNavigate, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getCustomersPaginated } from "../lib/db";
 import { getCustomerPresenceCounts } from "../lib/customer-presence-summary";
@@ -47,11 +50,23 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const sort = ["code","username","zone","expire","due"].includes(sortParam) ? sortParam : "default";
   const direction = url.searchParams.get("dir") === "asc" ? "asc" : "desc";
   const clean = (key: string, max = 100) => (url.searchParams.get(key) || "").trim().slice(0,max);
+  const layout = await readListLayout(db,"clients");
+  const mayReadColumn = (label:string) => {
+    const field = layout.items.find(i=>i.id==="c"+columnNames.clients.indexOf(label));
+    return !field?.permission || hasPermission(session,field.permission);
+  };
+  const filterPayments = (hasPermission(session,"billing.view") || hasPermission(session,"payments.view"))
+    && mayReadColumn("Due") && mayReadColumn("Received");
+  const filterInternet = hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage") && mayReadColumn("Internet ON/OFF");
+  const payment = clean("payment_status"), internet = clean("internet_state");
+  if ((payment&&!filterPayments)||(internet&&!filterInternet)) throw new Response("Filter permission required",{status:403});
   const filters = {
     server: clean("server"), protocol: clean("protocol"), profile: clean("profile"),
     zone: clean("zone",12), subZone: clean("sub_zone",12), box: clean("box",12), packageId: clean("package",12),
     clientType: clean("client_type"), connectionType: clean("connection_type"), billingStatus: clean("billing_status"),
     connectionStatus: clean("connection_status"), assignedTo: clean("assigned_to",150),
+    paymentStatus:["paid","partial","unpaid"].includes(payment)?payment:"",
+    internetState:["on","off"].includes(internet)?internet:"",
     expireFrom: clean("expire_from",10), expireTo: clean("expire_to",10),
   };
   const requestedPage = Math.max(
@@ -163,6 +178,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
   return {
     data,
+    listView: await listForStaff(db,session,"clients",data,layout),
+    filterPayments,filterInternet,
     search,
     status,
     page: pagination.page,
@@ -197,8 +214,9 @@ export default function CustomersPage() {
     const labels: Record<string,string> = { active:"Active", inactive:"Inactive", left:"Left", blocked:"Blocked", online:"Online", offline:"Offline", unknown:"Unknown", pending:"Pending", paid:"Paid", unpaid:"Unpaid", overdue:"Overdue", partial:"Partially Paid", completed:"Completed", failed:"Failed", disabled:"Disabled", enabled:"Enabled", expired:"Expired", cancelled:"Cancelled" };
     return labels[key] ? t(labels[key]) : raw || t("Unknown");
   };
-const { data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
+const { listView, data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, filterPayments, filterInternet, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
     useLoaderData<typeof loader>();
+  const navigate=useNavigate();
   const revalidator = useRevalidator();
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -207,15 +225,8 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
     return () => window.clearInterval(timer);
   }, [revalidator]);
   const canSelect = canBulk || canSync || canNotify || canBillingView;
-  // Presentation-only visibility controls; underlying customer data and exports remain unchanged.
-  const [hiddenCustomerColumns, setHiddenCustomerColumns] = useState<string[]>([]);
-  const optionalCustomerColumns = [
-    { key: "connection", label: "Connection Type", index: 7 },
-    { key: "address", label: "Registered Address", index: 8 },
-    { key: "profile", label: "MikroTik Profile", index: 10 },
-  ];
-  const toggleCustomerColumn = (key: string) => setHiddenCustomerColumns(previous => previous.includes(key) ? previous.filter(value => value !== key) : [...previous, key]);
   const [selected, setSelected] = useState<number[]>([]);
+  const [bulkOpen,setBulkOpen]=useState(false);
   const [bulkAction, setBulkAction] = useState("set-status");
   const [bulkValue, setBulkValue] = useState("inactive");
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -269,7 +280,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
     setBulkBusy(true); setBulkMessage("");
     try {
       const response = await fetch("/api/customers/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-      const result = await response.json();
+      const result = await response.json() as {message?:string;updated?:number};
       if (!response.ok) throw new Error(result.message || t("Bulk update failed"));
       setBulkMessage(t("{count} client records updated and audited.").replace("{count}",String(result.updated))); setSelected([]); window.location.reload();
     } catch (error) { setBulkMessage(error instanceof Error ? error.message : t("Bulk update failed")); }
@@ -309,11 +320,19 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
       ["zone",filters.zone],["sub_zone",filters.subZone],["box",filters.box],["package",filters.packageId],
       ["client_type",filters.clientType],["connection_type",filters.connectionType],["billing_status",filters.billingStatus],
       ["connection_status",filters.connectionStatus],["assigned_to",filters.assignedTo],["expire_from",filters.expireFrom],["expire_to",filters.expireTo],
+      ["payment_status",filters.paymentStatus],["internet_state",filters.internetState],
     ];
     for (const [key,value] of entries) if (value) params.set(key,value);
     return params;
   };
   const pageUrl = (number: number) => `/customers?${directoryParams(number).toString()}`;
+  function filterUrl(changes:Record<string,string>){
+    const query=directoryParams(1);
+    for(const [key,value] of Object.entries(changes)){
+      if(value)query.set(key,value);else query.delete(key);
+    }
+    return "/customers?"+query.toString();
+  }
   const pageWindowStart = Math.max(1, Math.min(page - 2, totalPages - 4));
   const pageWindowEnd = Math.min(totalPages, pageWindowStart + 4);
   const sortUrl = (key: string) => {
@@ -357,21 +376,6 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
     finally { setBulkBusy(false); }
   };
   const downloadInvoicesDisabled = !selected.length || !canBillingView;
-  const changeSelectedStatus = async (nextStatus:"active"|"inactive") => {
-    if (!selected.length || !canBulk || bulkBusy) return;
-    const action = nextStatus === "active" ? "enable" : "disable";
-    if (!window.confirm(t("{action} {count} selected clients?").replace("{action}",t(action==="enable"?"Enable":"Disable")).replace("{count}",String(selected.length)))) return;
-    setBulkBusy(true);
-    try {
-      const response = await fetch("/api/customers/bulk",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"set-status",ids:selected,status:nextStatus})});
-      const result = await response.json() as {success?:boolean;message?:string;updated?:number};
-      if (!response.ok || !result.success) throw new Error(result.message||t("Customer status update failed"));
-      setSelected([]);
-      setBulkMessage(t("{count} client status updates were applied and audited.").replace("{count}",String(result.updated||0)));
-      revalidator.revalidate();
-    } catch (error) { setBulkMessage(error instanceof Error?error.message:t("Customer status update failed")); }
-    finally { setBulkBusy(false); }
-  };
   const syncSelected = async () => {
     if (!selected.length || !canSync || statusSyncBusy) return;
     if (!window.confirm(t("Read and sync live PPPoE status for {count} selected customers from their assigned MikroTik routers? Router configuration will not change.").replace("{count}",String(selected.length)))) return;
@@ -610,15 +614,22 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
         </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <Link className="customer-btn" to="/customers/bulk-import">
-            {t("Bulk Import Preview")}
-          </Link>
-        <Link className="customer-btn" to="/customers/new">
-          + {t("Add Customer")}
-        </Link>
+          <ListActions list="clients" mode="page" view={listView} selected={selected.length} commands={{
+            excel:<button onClick={downloadExcel}/>,csv:<button onClick={downloadCsv}/>,print:<button onClick={()=>window.print()}/>,
+            refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
+            download:canBillingView&&<button disabled={downloadInvoicesDisabled} onClick={downloadInvoices}/>,
+            sync:canSync&&<button disabled={!selected.length||statusSyncBusy} onClick={()=>void syncSelected()}/>,
+            sms:canNotify&&<button disabled={!selected.length||!smsConfigured||bulkBusy} onClick={()=>void notifySelected("sms")}/>,
+            email:canNotify&&<button disabled={!selected.length||!emailConfigured||bulkBusy} onClick={()=>void notifySelected("email")}/>,
+            ...Object.fromEntries(Object.keys(bulkActions).map(key=>["bulk-"+key,canBulk&&<button disabled={!selected.length} onClick={()=>{
+              setBulkAction(key);setBulkValue(key==="set-status"?"inactive":key==="set-vip"?"true":"");setBulkOpen(true);
+            }}/>])),
+            clear:<button disabled={!selected.length} onClick={()=>{setSelected([]);setBulkMessage("");setBulkOpen(false);}}/>
+          }}/>
         </div>
       </div>
 
+      <details className="list-overview"><summary>{t("Customer Summary")}</summary>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,185px),1fr))",gap:12,marginBottom:16}}>
         <div style={{background:"linear-gradient(135deg,#eff6ff,#ffffff)",color:"#1d4ed8",padding:15,borderRadius:14,border:"1px solid #bfdbfe",borderLeft:"4px solid #3b82f6",boxShadow:"0 4px 14px rgba(30,64,175,.07)"}}><small>{t("Running Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.active.toLocaleString("en-BD")}</div></div>
         <Link to="/customers?connection_status=online" style={{textDecoration:"none",background:"linear-gradient(135deg,#ecfdf5,#ffffff)",color:"#166534",padding:15,borderRadius:14,border:"1px solid #a7f3d0",borderLeft:"4px solid #10b981",boxShadow:"0 4px 14px rgba(16,185,129,.07)"}}><small>{t("Online Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.online.toLocaleString("en-BD"):"—"}</div><small>● {t("Verified within 5 min")}</small></Link>
@@ -628,7 +639,17 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
         <div style={{background:"linear-gradient(135deg,#ecfeff,#ffffff)",color:"#0e7490",padding:15,borderRadius:14,border:"1px solid #a5f3fc",borderLeft:"4px solid #06b6d4"}}><small>{t("New This Month")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.newThisMonth.toLocaleString("en-BD")}</div></div>
       </div>
       <p style={{fontSize:11,color:"#64748b",margin:"0 0 14px"}}>{t("Online / Offline counts use fresh verified PPPoE state from the last 5 minutes. Missing or stale observations are counted separately, never assumed Offline.")}</p>
-      <nav aria-label="Quick client filters" style={{display:"flex",flexWrap:"wrap",gap:8,margin:"0 0 14px"}}>
+      </details>
+      <nav className="client-quick-filters" aria-label={t("Quick client filters")}>
+        <label>{t("Area")} <select value={filters.zone} aria-label={t("Area")} onChange={e=>navigate(filterUrl({zone:e.target.value,sub_zone:"",box:""}))}>
+          <option value="">{t("All areas")}</option>{filterOptions.zones.map((z:any)=><option key={z.id} value={z.id}>{z.name}</option>)}
+        </select></label>
+        {filterInternet && <div role="group" aria-label={t("Internet ON/OFF")}>
+          {["on","off"].map(state=><Link key={state} data-menu-key={"client-internet-"+state} aria-pressed={filters.internetState===state} title={t("Router-confirmed Internet setting")} to={filterUrl({internet_state:filters.internetState===state?"":state})}>{t(state==="on"?"Internet ON":"Internet OFF")}</Link>)}
+        </div>}
+        {filterPayments && <div role="group" aria-label={t("Payment Status")}>
+          {["paid","partial","unpaid"].map(state=><Link key={state} data-menu-key={"client-payment-"+state} aria-pressed={filters.paymentStatus===state} to={filterUrl({payment_status:filters.paymentStatus===state?"":state})}>{t(state==="paid"?"Paid":state==="partial"?"Partially paid":"Unpaid")}</Link>)}
+        </div>}
         {([
           {label:"All",params:{}},
           {label:"Online",params:{connection_status:"online"}},
@@ -636,29 +657,25 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
           {label:"Disabled",params:{status:"blocked"}},
           {label:"Expiring Soon",params:{expire_from:new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()),expire_to:new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(Date.now()+7*86400000))}}
         ] as const).map(item=>{
-          const current=new URLSearchParams(typeof window!=="undefined"?window.location.search:"");
+          const current=directoryParams(1);
           ["page","connection_status","status","expire_from","expire_to"].forEach(key=>current.delete(key));
+          if(item.label==="All"){current.delete("payment_status");current.delete("internet_state");}
           Object.entries(item.params).forEach(([key,value])=>current.set(key,value));
-          const active=item.label==="All"?!status&&!filters.connectionStatus&&!filters.expireFrom&&!filters.expireTo:item.label==="Online"?filters.connectionStatus==="online":item.label==="Offline"?filters.connectionStatus==="offline":item.label==="Disabled"?status==="blocked":!!filters.expireFrom&&!!filters.expireTo;
+          const active=item.label==="All"?!status&&!filters.connectionStatus&&!filters.expireFrom&&!filters.expireTo&&!filters.paymentStatus&&!filters.internetState:item.label==="Online"?filters.connectionStatus==="online":item.label==="Offline"?filters.connectionStatus==="offline":item.label==="Disabled"?status==="blocked":!!filters.expireFrom&&!!filters.expireTo;
           return <Link key={item.label} to={`/customers?${current.toString()}`} aria-current={active?"page":undefined} style={{padding:"9px 14px",borderRadius:999,border:active?"1px solid #0f5c89":"1px solid #d5e2eb",background:active?"#e6f4fb":"#fff",color:"#21465e",fontSize:12,fontWeight:700,textDecoration:"none"}}>{t(item.label)}</Link>;
         })}
       </nav>
       <div className="customer-card">
-        <Form method="get" action="/customers" style={{display:"grid",gap:12}}>
-          <div className="customer-search">
-            <input type="search" name="q" defaultValue={search} placeholder={t("Search code, name, mobile, PPPoE, package, address, server...")} />
-            <select name="status" defaultValue={status} aria-label={t("Filter customer status")}><option value="">{t("All client statuses")}</option><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option><option value="deactivated">{t("Deactivated")}</option><option value="waiver">{t("Waiver")}</option></select>
-            <label style={{display:"flex",alignItems:"center",gap:7,fontSize:12,color:"#526777"}}>{t("Show entries")}<select name="limit" defaultValue={limit} aria-label={t("Show client entries")} onChange={e=>e.currentTarget.form?.requestSubmit()} style={{padding:10,border:"1px solid #d4e0e7",borderRadius:9,background:"white"}}>{[10,25,50,100,250,500,1000].map(n=><option key={n} value={n}>{n}</option>)}<option value="all">{t("All")}</option></select></label>
-            <button type="submit">{t("Apply Filters")}</button>
-            {(search||status||Object.values(filters).some(Boolean))&&<Link className="customer-btn" to="/customers">{t("Clear")}</Link>}
-          </div>
-          <details>
+        <Form id="client-list-filters" method="get" action="/customers" style={{display:"grid",gap:12}}>
+          <details className="list-filters">
             <summary style={{cursor:"pointer",color:"#21465e",fontWeight:700,fontSize:13}}>{t("Advanced Filters")}</summary>
             <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10,marginTop:12}}>
+              <label style={filterLabel}>{t("Customer Status")}
+            <select name="status" defaultValue={status} aria-label={t("Filter customer status")}><option value="">{t("All client statuses")}</option><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option><option value="deactivated">{t("Deactivated")}</option><option value="waiver">{t("Waiver")}</option></select>
+              </label>
               <label style={filterLabel}>{t("Server")}<select name="server" defaultValue={filters.server} style={filterControl}><option value="">{t("All Servers")}</option>{filterOptions.servers.map((x:any)=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Protocol Type")}<select name="protocol" defaultValue={filters.protocol} style={filterControl}><option value="">{t("All Protocols")}</option>{filterOptions.protocols.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Profile")}<select name="profile" defaultValue={filters.profile} style={filterControl}><option value="">{t("All Profiles")}</option>{filterOptions.profiles.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
-              <label style={filterLabel}>{t("Zone")}<select name="zone" defaultValue={filters.zone} style={filterControl}><option value="">{t("All Zones")}</option>{filterOptions.zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
               <label style={filterLabel}>{t("Sub Zone")}<select name="sub_zone" defaultValue={filters.subZone} style={filterControl}><option value="">{t("All Sub Zones")}</option>{filterOptions.subZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
               <label style={filterLabel}>{t("Box")}<select name="box" defaultValue={filters.box} style={filterControl}><option value="">{t("All Boxes")}</option>{filterOptions.boxes.map((x:any)=><option key={x.id} value={x.id}>{x.zone_name} / {x.sub_zone_name} / {x.name}</option>)}</select></label>
               <label style={filterLabel}>{t("Package")}<select name="package" defaultValue={filters.packageId} style={filterControl}><option value="">{t("All Packages")}</option>{filterOptions.packages.map((x:any)=><option key={x.id} value={x.id}>{x.name} · {x.speed_mbps} Mbps</option>)}</select></label>
@@ -670,18 +687,17 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
               <label style={filterLabel}>{t("Expire Date From")}<input type="date" name="expire_from" defaultValue={filters.expireFrom} style={filterControl}/></label>
               <label style={filterLabel}>{t("Expire Date To")}<input type="date" name="expire_to" defaultValue={filters.expireTo} style={filterControl}/></label>
             </div>
+            <div className="list-tools"><button type="submit">{t("Apply Filters")}</button><Link to="/customers">{t("Clear")}</Link></div>
           </details>
           <input type="hidden" name="page" value="1"/>
+          {filters.zone&&<input type="hidden" name="zone" value={filters.zone}/>}
+          {filters.paymentStatus&&<input type="hidden" name="payment_status" value={filters.paymentStatus}/>}
+          {filters.internetState&&<input type="hidden" name="internet_state" value={filters.internetState}/>}
           {sort!=="default"&&<input type="hidden" name="sort" value={sort}/>}<input type="hidden" name="dir" value={direction}/>
         </Form>
       </div>
 
-      {canBulk && <div className="customer-card" style={{display:"flex",alignItems:"end",gap:9,flexWrap:"wrap"}}>
-        <strong style={{alignSelf:"center"}}>{t("Bulk client actions")}</strong>
-        <span className="customer-muted">{t("{count} selected (max 100)").replace("{count}",String(selected.length))}</span>
-        <select aria-label={t("Bulk action")} value={bulkAction} onChange={e=>{const action=e.target.value;setBulkAction(action);setBulkValue(action === "set-status" ? "inactive" : action === "set-vip" ? "true" : "");}} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}>
-          <option value="set-status">{t("Change status")}</option><option value="set-box">{t("Change Box")}</option><option value="set-district">{t("Change District")}</option><option value="set-thana">{t("Change Upazila / Thana")}</option><option value="assign-employee">{t("Assign employee")}</option><option value="extend-expiry">{t("Extend expiry")}</option><option value="set-package">{t("Change package + monthly bill")}</option><option value="set-profile">{t("Change profile")}</option><option value="set-vip">{t("VIP state")}</option>
-        </select>
+      {canBulk && selected.length>0 && bulkOpen && listView.items.some(i=>i.id==="bulk-"+bulkAction) && <section className="customer-card list-selected"><h2>{t(listView.items.find(i=>i.id==="bulk-"+bulkAction)?.label||"Bulk Client Operations")}</h2><div className="list-tools">
         {bulkAction === "set-status" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select>}
         {bulkAction === "set-box" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="">{t("Choose Box")}</option>{boxes.map((b:any)=><option key={b.id} value={b.id}>{b.zone_name} / {b.sub_zone_name} / {b.name}</option>)}</select>}
         {bulkAction === "set-district" && <input value={bulkDistrict} onChange={e=>setBulkDistrict(e.target.value)} maxLength={120} placeholder={t("District")} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}/>}
@@ -692,8 +708,8 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
         {bulkAction === "set-vip" && <select value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}><option value="true">{t("Mark VIP")}</option><option value="false">{t("Remove VIP")}</option></select>}
         {bulkAction === "extend-expiry" && <label>{t("Days")} <input type="number" min="1" max="365" value={bulkValue} onChange={e=>setBulkValue(e.target.value)} style={{width:80,padding:9,border:"1px solid #cbd5e1",borderRadius:8}}/></label>}
         <button type="button" disabled={bulkBusy || selected.length===0 || selected.length>100 || (bulkAction!=="extend-expiry" && !["set-district","set-thana"].includes(bulkAction) && !bulkValue) || (bulkAction==="set-district"&&!bulkDistrict.trim()) || (bulkAction==="set-thana"&&!bulkUpazila.trim())} onClick={()=>void runBulk()} className="customer-btn">{bulkBusy?t("Updating…"):t("Apply to selected")}</button>
-        {bulkMessage&&<span role="status" className="customer-muted">{bulkMessage}</span>}
-      </div>}
+        </div></section>}
+      {bulkMessage&&<p role="status" className="customer-muted">{bulkMessage}</p>}
 
       <div className="customer-card">
         <div className="customer-header">
@@ -708,36 +724,20 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
           </div>
         </div>
 
-        <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:12}}>
-          <button type="button" onClick={downloadExcel} className="customer-btn">{t("Generate Excel (current page)")}</button>
-          <button type="button" onClick={downloadCsv} className="customer-btn">{t("Generate CSV (current page)")}</button>
-          <button type="button" onClick={()=>window.print()} className="customer-btn">{t("Print / Save PDF")}</button>
-          {canBillingView&&<button type="button" disabled={downloadInvoicesDisabled} onClick={downloadInvoices} className="customer-btn">{t("Download Invoice")}</button>}
-          <button type="button" disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()} className="customer-btn">{revalidator.state!=="idle"?t("Refreshing…"):t("Refresh List")}</button>
-          {canSync&&<button type="button" disabled={!selected.length||statusSyncBusy} onClick={()=>void syncSelected()} className="customer-btn">{statusSyncBusy?t("Syncing…"):t("Sync Selected PPPoE Status")}</button>}
-          {canNotify&&<><button type="button" disabled={!selected.length||!smsConfigured||bulkBusy} title={!smsConfigured?t("SMS gateway is not configured"):t("Queue SMS for selected clients with an outstanding invoice")} onClick={()=>void notifySelected("sms")} className="customer-btn">{t("SMS Selected Clients")}</button><button type="button" disabled={!selected.length||!emailConfigured||bulkBusy} title={!emailConfigured?t("Email provider is not configured"):t("Queue email for selected clients with an outstanding invoice")} onClick={()=>void notifySelected("email")} className="customer-btn">{t("Email Selected Clients")}</button></>}
-          {canSync&&<button type="button" disabled title={t("Server migration needs validated source and destination router profiles and a controlled cutover.")} className="customer-btn">{t("Migrate Server")}</button>}
-          {canSelect&&<span className="customer-muted">{t("{count} selected · maximum 100").replace("{count}",String(selected.length))}</span>}
-          {canBulk&&<><button type="button" disabled={!selected.length||bulkBusy} onClick={()=>void changeSelectedStatus("inactive")} className="customer-btn">{t("Disable Selected Clients")}</button><button type="button" disabled={!selected.length||bulkBusy} onClick={()=>void changeSelectedStatus("active")} className="customer-btn">{t("Enable Selected Clients")}</button></>}
-          {canSelect&&selected.length>0&&<button type="button" onClick={()=>{setSelected([]);setBulkMessage("");}} className="customer-btn">{t("Clear Selection")}</button>}
-          {bulkMessage&&<span role="status" className="customer-muted">{bulkMessage}</span>}
-          <span className="customer-muted">{t("MikroTik status is shown as unknown if its last check is older than 5 minutes.")}</span>
-        </div>
-
-        <details style={{margin:"12px 0",padding:"10px 12px",border:"1px solid #dbe4ef",borderRadius:10}}>
-          <summary style={{cursor:"pointer",fontWeight:700}}>{t("Column Visibility")}</summary>
-          <div style={{display:"flex",flexWrap:"wrap",gap:14,marginTop:10}}>
-            {optionalCustomerColumns.map(column => <label key={column.key} style={{display:"inline-flex",alignItems:"center",gap:6,cursor:"pointer"}}>
-              <input type="checkbox" checked={!hiddenCustomerColumns.includes(column.key)} onChange={() => toggleCustomerColumn(column.key)}/>{t(column.label)}
-            </label>)}
+        <div className="client-list-toolbar">
+            <label style={{display:"flex",alignItems:"center",gap:7,fontSize:12,color:"#526777"}}>{t("Show entries")}<select form="client-list-filters" name="limit" defaultValue={limit} aria-label={t("Show client entries")} onChange={e=>e.currentTarget.form?.requestSubmit()} style={{padding:10,border:"1px solid #d4e0e7",borderRadius:9,background:"white"}}>{[10,25,50,100,250,500,1000].map(n=><option key={n} value={n}>{n}</option>)}<option value="all">{t("All")}</option></select></label>
+          <ListColumns list="clients" view={listView}/>
+          <div className="list-search">
+            <input form="client-list-filters" aria-label={t("Search")} type="search" name="q" defaultValue={search} placeholder={t("Search code, name, mobile, PPPoE, package, address, server...")} />
+            <button type="submit" form="client-list-filters">{t("Search")}</button>
           </div>
-        </details>
-        <style>{optionalCustomerColumns.filter(column => hiddenCustomerColumns.includes(column.key)).map(column => `#customer-list-table th:nth-child(${column.index + (canSelect ? 1 : 0)}), #customer-list-table td:nth-child(${column.index + (canSelect ? 1 : 0)}) { display:none!important; }`).join("\n")}</style>
+        </div>
         <div className="customer-table-wrap">
           <table id="customer-list-table" className="customer-table">
             <thead>
               <tr>
                 {canSelect && <th><input type="checkbox" aria-label={t("Select up to 100 clients on this page")} title={t("Selection is limited to 100 clients at a time")} checked={allSelected} onChange={e=>togglePageSelection(e.target.checked)}/></th>}
+                <ListCells list="clients" view={listView}>
                 <th><Link to={sortUrl("code")}>{t("Customer Code")} ↕</Link></th>
                 <th><Link to={sortUrl("username")}>{t("ID / PPPoE Username")} ↕</Link></th>
                 <th>{t("Customer Name")}</th>
@@ -760,7 +760,9 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                 <th>{t("M.Status / Last Seen")}</th>
                 <th>C.Status</th><th>R.Days</th>
                 <th>{t("B.Status")}</th>
+                <th>{t("Internet ON/OFF")}</th>
                 <th>{t("Action")}</th>
+                </ListCells>
               </tr>
             </thead>
 
@@ -769,6 +771,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                 data.map((customer: any) => (
                   <tr key={customer.id}>
                     {canSelect && <td><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
+                    <ListCells list="clients" view={listView} row={customer}>
                     <td style={{fontWeight:700,color:"#1e3a5f"}}>{customer.client_code || "—"}</td>
                     <td>{customer.username || "—"}<div title={customer.live_traffic?.is_fresh ? `${t("Live traffic")} · ${t("sampled")} ${customer.live_traffic.sampled_at}` : t("Waiting for fresh samples from this active PPPoE session")} style={{marginTop:4,fontSize:11,fontWeight:700,color:customer.connection_status==="online"&&customer.live_traffic?.is_fresh?"#166534":"#64748b",whiteSpace:"nowrap"}}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? formatTrafficRate(customer.live_traffic.download_bps) : "—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? formatTrafficRate(customer.live_traffic.upload_bps) : "—"}{customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? "" : " · "+t("no fresh sample")}</div>{customer.connection_status==="online"&&customer.live_traffic?.online_seconds!=null&&<div className="customer-muted" style={{fontSize:11,marginTop:2}}>{t("Online for")} {formatStatusDuration(customer.live_traffic.online_seconds)}</div>}{customer.connection_status==="offline"&&customer.live_traffic?.offline_seconds!=null&&<div className="customer-muted" style={{fontSize:11,marginTop:2}}>{t("Offline for")} {formatStatusDuration(customer.live_traffic.offline_seconds)}</div>}</td>
                     <td><Link to={`/customers/${customer.id}`} style={{color:"#941b81",fontWeight:700}}>{customer.name}</Link><div className="customer-muted">{customer.email || t("No email")}</div></td>
@@ -793,15 +796,17 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                     <td title={t("Advance ledger is not configured")}>—</td>
                     <td>{customer.last_payment || "—"}</td>
                     <td>{customer.server_name || "—"}</td>
-                    <td><CustomerConnectionControl customerId={Number(customer.id)} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact/><ConnectionDuration status={customer.observed_connection_status} since={customer.observed_connection_status==="online"?customer.online_since:customer.offline_since}/></td>
+                    <td>{localizedKnownStatus(customer.connection_status||"unknown")} <ConnectionDuration status={customer.observed_connection_status} since={customer.observed_connection_status==="online"?customer.online_since:customer.offline_since}/></td>
                     <td>{localizedKnownStatus(customer.connection_status || "unknown")}</td><td>{customerRemainingDays(customer.expire_date)}</td>
                     <td><span className="customer-status">{localizedKnownStatus(customer.billing_status || "pending")}</span></td>
-                    <td>{canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}<details className="customer-row-menu"><summary aria-label={t("More actions")} title={t("More actions")} style={{cursor:"pointer",fontSize:18}}>⋮</summary><div style={{display:"grid",gap:6,minWidth:165,padding:8,background:"#fff",border:"1px solid #dbe2ea",borderRadius:8,boxShadow:"0 8px 24px #0f172a22"}}><Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link>{canBulk&&<><Link to={`/customers/${customer.id}/edit`}>{t("Edit")}</Link><Link to={`/customers/${customer.id}/edit#customer-kyc`}>{t("Edit KYC")}</Link></>}<Link to={`/customers/${customer.id}?tab=monitoring`}>{t("Monitoring")}</Link><Link to={`/customers/${customer.id}?tab=devices`}>{t("Connected Devices")}</Link><Link to={`/customers/${customer.id}?tab=usage`}>{t("Usage & Sessions")}</Link>{canBillingView&&<><Link to={`/customers/${customer.id}?tab=payments`}>{t("Received Bill History")}</Link><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code||customer.username||customer.name||"")}`}>{t("Billing List")}</Link><Link to={`/billing?customer_id=${customer.id}`}>{t("Invoice Management")}</Link></>}{canPay&&Number(customer.due)>0&&<Link to={`/billing/collections?customer_id=${customer.id}`}>{t("Pay Due")}</Link>}</div></details></td>
+                    <td><CustomerConnectionControl customerId={Number(customer.id)} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact/></td>
+                    <td><ListActions list="clients" mode="row" view={listView} row={customer} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
+                    </ListCells>
                   </tr>
                 ))
               ) : (
                 <tr>
-                  <td colSpan={canSelect ? 25 : 24} style={{ textAlign: "center", padding: 35 }}>
+                  <td colSpan={Math.max(1,listView.items.filter(i=>i.place==="column").length+Number(canSelect))} style={{ textAlign: "center", padding: 35 }}>
                     {t("No customers found.")}
                   </td>
                 </tr>
@@ -826,7 +831,7 @@ const { data, search, status, page, total, totalPages, stats, canBulk, canSync, 
                 <div><small>{t("Billing Status")}</small><strong>{localizedKnownStatus(customer.billing_status || "pending")}</strong></div>
                 <div><small>{t("Zone / Sub Zone / Box")}</small><strong>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || t("Not assigned")}</strong></div>
               </div>
-              <div className="customer-mobile-actions">{canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}{canBillingView&&<Link to={`/billing/list?q=${encodeURIComponent(customer.client_code || customer.username || customer.name || "")}`}>{t(canBulk&&canSync?"Billing Details / On-Off":"Billing List")}</Link>}<Link to={`/customers/${customer.id}`}>{t("View Profile")}</Link>{canPay&&Number(customer.due)>0&&<Link to={`/billing/collections?customer_id=${customer.id}`}>{t("Pay Due")}</Link>}<details className="customer-mobile-menu"><summary aria-label={t("More actions")} title={t("More actions")}>⋮ {t("More actions")}</summary><div role="group" aria-label={t("More actions")} style={{display:"grid",gap:8,minWidth:0,padding:10,background:"#fff",border:"1px solid #dbe2ea",borderRadius:8,boxShadow:"0 8px 24px #0f172a22"}}>{canBulk&&<><Link to={`/customers/${customer.id}/edit`}>{t("Edit")}</Link><Link to={`/customers/${customer.id}/edit#customer-kyc`}>{t("Edit KYC")}</Link></>}<Link to={`/customers/${customer.id}?tab=monitoring`}>{t("Monitoring")}</Link><Link to={`/customers/${customer.id}?tab=devices`}>{t("Connected Devices")}</Link><Link to={`/customers/${customer.id}?tab=usage`}>{t("Usage & Sessions")}</Link>{canBillingView&&<><Link to={`/customers/${customer.id}?tab=payments`}>{t("Received Bill History")}</Link><Link to={`/billing/list?q=${encodeURIComponent(customer.client_code||customer.username||customer.name||"")}`}>{t("Billing List")}</Link><Link to={`/billing?customer_id=${customer.id}`}>{t("Invoice Management")}</Link><Link to={`/customers/${customer.id}?tab=changelog`}>{t("Customer Change Log")}</Link><Link to={`/customers/${customer.id}?tab=statuslog`}>{t("Customer Enable/Disable Log")}</Link></>}</div></details></div>
+              <div className="customer-mobile-actions"><ListActions list="clients" mode="row" view={listView} row={customer} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></div>
             </article>
           )) : <div className="customer-muted" style={{padding:18,textAlign:"center"}}>{t("No customers found.")}</div>}
         </div>
