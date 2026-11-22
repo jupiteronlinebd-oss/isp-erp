@@ -426,7 +426,7 @@ function CustomerAgeField() {
     if(today.getMonth()<date.getMonth()||(today.getMonth()===date.getMonth()&&today.getDate()<date.getDate()))years--;
     return years>=0&&years<=130?years:null;
   })();
-  return <label style={{display:"grid",gap:6,minWidth:0,fontSize:12}}>Date of Birth<input ref={dobRef} type="date" name="date_of_birth" value={dob} max={new Date().toLocaleDateString("en-CA")} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}</label>;
+  return <label style={{display:"grid",gap:6,minWidth:0,fontSize:12}}>Date of Birth<input ref={dobRef} type="date" name="date_of_birth" value={dob} max={(()=>{const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;})()} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}</label>;
 }
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
