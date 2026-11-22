@@ -2,12 +2,14 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, redirect, useLoaderData, useActionData, useFetcher } from "react-router";
 import { useEffect, useRef, useState } from "react";
 import CustomerKycOcr from "../components/CustomerKycOcr";
+import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerOnboardingExtras from "../components/CustomerOnboardingExtras";
 import CustomerMacScanner from "../components/CustomerMacScanner";
 import { encryptNid } from "../lib/nid-encryption.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer } from "../lib/db";
-import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import { nidBackHistoryStatement, validateCustomerImageUploads } from "../lib/customer-documents.server";
 import { getCustomerOtpSecret, normalizeBangladeshMobile, releaseReservedCustomerOtp, reserveVerifiedCustomerOtp } from "../lib/customer-onboarding-otp.server";
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
@@ -80,15 +82,36 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
   const input = Object.fromEntries(form.entries()) as Record<string, unknown>;
   const env = context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string; CUSTOMER_OTP_SECRET?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
+  if (!isSameOrigin(request)) return { error: "Invalid request origin." };
+  const session = await getStaffSession(env as AuthEnv, request);
+  if (!session || !hasPermission(session, "customers.create")) return { error: "Customer create permission required." };
   const bucket = env.CUSTOMER_DOCUMENTS;
   const uploaded: string[] = [];
   let customerCreated = false;
+  let customerCreateAttempted = false;
   const paperlessEkyc = String(form.get("onboarding_ekyc") || "") === "1";
   const onboardingType = String(form.get("onboarding_type") || "");
   let consentText = "";
   let termsVersion = "";
   let otpReservation: { challengeId: string; phoneHash: string } | null = null;
   let signatureBytes: Uint8Array | null = null;
+  const nidBackFile = form.get("nid_back_photo");
+  const hasNidBackImage = nidBackFile instanceof File && nidBackFile.size > 0;
+  let nidBackObjectKey: string | null = null;
+  const files = [{ file: form.get("customer_photo"), kind: "photo", field: "customer_photo_key" }, { file: form.get("nid_photo"), kind: "nid", field: "nid_photo_key" }, { file: form.get("registration_form_photo"), kind: "registration", field: "registration_form_photo_key" }];
+  try {
+    // Validate the complete selection before creating a client or uploading either side.
+    await validateCustomerImageUploads([...files.map(item => item.file), nidBackFile]);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Invalid customer image." };
+  }
+  if ((hasNidBackImage || files.some(item => item.file instanceof File && item.file.size > 0)) && !bucket) {
+    return { error: "Customer document storage is not configured. Please contact the system administrator." };
+  }
+  if (hasNidBackImage) {
+    try { await env.DB.prepare("SELECT id FROM customer_document_history LIMIT 0").all(); }
+    catch { return { error: "NID back history storage is unavailable; the customer was not created." }; }
+  }
   if (paperlessEkyc) {
     if (onboardingType !== "home" && onboardingType !== "corporate_sme") return { error: "Choose Home User or Corporate / SME." };
     if (String(form.get("onboarding_consent") || "") !== "1") return { error: "Customer consent is required for paperless e-KYC." };
@@ -134,9 +157,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     catch{return {error:"KYC storage migration is not installed yet; existing client data remains unchanged."};}
   }
   try {
-    // Auth check before accepting any sensitive customer file.
-    const session = await getStaffSession(env as AuthEnv, request);
-    if (!session) throw new Error("Please sign in before creating a customer.");
+    // The authenticated create permission and complete file selection were checked above.
     if (paperlessEkyc) {
       const secret = getCustomerOtpSecret(env);
       const phone = normalizeBangladeshMobile(String(form.get("phone") || ""));
@@ -150,15 +171,16 @@ export async function action({ context, request }: ActionFunctionArgs) {
       );
       if (!otpReservation) throw new Error("Verify a fresh SMS OTP for this exact phone number before saving signed e-KYC.");
     }
-    const files = [{ file: form.get("customer_photo"), kind: "photo", field: "customer_photo_key" }, { file: form.get("nid_photo"), kind: "nid", field: "nid_photo_key" }, { file: form.get("registration_form_photo"), kind: "registration", field: "registration_form_photo_key" }];
-    if (files.some(x => x.file instanceof File && x.file.size > 0) && !bucket) throw new Error("Customer document storage is not configured. Please contact the system administrator.");
     for (const item of files) {
       if (!(item.file instanceof File) || item.file.size === 0) continue;
-      if (item.file.size > 5 * 1024 * 1024) throw new Error("Each customer image must be 5 MB or smaller.");
-      if (!["image/jpeg", "image/png", "image/webp"].includes(item.file.type)) throw new Error("Only JPG, PNG or WebP images are allowed.");
       const key = "customers/pending/" + crypto.randomUUID() + "-" + item.kind;
       await bucket!.put(key, item.file.stream(), { httpMetadata: { contentType: item.file.type, cacheControl: "private, no-store" } });
       uploaded.push(key); input[item.field] = key;
+    }
+    if (hasNidBackImage && nidBackFile instanceof File) {
+      nidBackObjectKey = "customers/pending/" + crypto.randomUUID() + "-nid-back";
+      await bucket!.put(nidBackObjectKey, nidBackFile.stream(), { httpMetadata: { contentType: nidBackFile.type, cacheControl: "private, no-store" } });
+      uploaded.push(nidBackObjectKey);
     }
     let kycObjectKey:string|null=null;
     let kycNumberCiphertext:string|null=null;
@@ -182,9 +204,15 @@ export async function action({ context, request }: ActionFunctionArgs) {
       });
       uploaded.push(onboardingSignatureKey);
     }
+    customerCreateAttempted = true;
     const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY);
     const customerId = Number(created.meta?.last_row_id || 0);
-    customerCreated = customerId > 0;
+    if (!Number.isSafeInteger(customerId) || customerId < 1) throw new Error("The customer save did not return a valid customer ID.");
+    customerCreated = true;
+    if (customerId > 0 && nidBackObjectKey) {
+      // Append a private back version; the existing front pointer and OCR records stay independent.
+      await nidBackHistoryStatement(env.DB, customerId, nidBackObjectKey, session.staffId).run();
+    }
     if(customerId>0&&kycObjectKey&&hasKycImage&&kycFile instanceof File){
       // Append-only KYC image record; no previous document or object is changed.
       if(usesExtendedKycTable){
@@ -214,7 +242,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
     if (customerId > 0) {
       await env.DB.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?, 'customer_created', ?)")
-        .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role })).run();
+        .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role, nid_front_uploaded: Boolean(input.nid_photo_key), nid_back_uploaded: Boolean(nidBackObjectKey) })).run();
     }
     // Newly created PPPoE customers need a RouterOS provisioning command.
     // Reuse the existing outbound agent; do not alter telemetry or billing.
@@ -238,9 +266,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
     return redirect("/customers");
   } catch (error) {
-    if (!customerCreated && otpReservation) await releaseReservedCustomerOtp(env.DB, otpReservation.challengeId).catch(() => undefined);
-    if (bucket && !customerCreated) await Promise.all(uploaded.map(key => bucket.delete(key).catch(() => undefined)));
-    return { error: customerCreated ? "The customer was created, but a follow-up record failed. Do not submit again; open the saved customer from Client List and contact an administrator." : (error instanceof Error ? error.message : "Customer could not be created") };
+    // A failed response can follow a committed customer insert. Only clean up
+    // before an insert was attempted, so a saved front image is never deleted.
+    if (!customerCreateAttempted && otpReservation) await releaseReservedCustomerOtp(env.DB, otpReservation.challengeId).catch(() => undefined);
+    if (bucket && !customerCreateAttempted) await Promise.all(uploaded.map(key => bucket.delete(key).catch(() => undefined)));
+    const message = error instanceof Error ? error.message : "Customer could not be created";
+    return { error: customerCreated ? "The customer was created, but a follow-up record failed. Do not submit again; open the saved customer from Client List and contact an administrator." : customerCreateAttempted ? message + " Check Client List before retrying; the save result could not be confirmed and uploaded documents have been kept." : message };
   }
 }
 
@@ -468,12 +499,12 @@ export default function NewCustomerPage() {
         <Field label="Occupation" name="occupation"/>
         <Field label="NID / Passport / Birth Cert No." name="nid_number"/>
         <Field label="Reg. Form No." name="registration_form_no"/>
-        <div className="wide" style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:10}}>
+        <div className="wide" style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:10}}>
           <Field label="Profile Photo" name="customer_photo" type="file"/>
-          <Field label="NID / ID Card" name="nid_photo" type="file"/>
           <Field label="Reg. Form / Other" name="registration_form_photo" type="file"/>
         </div>
         <div className="wide"><Field label="Remarks / Special Note" name="special_note" multiline/></div>
+        <CustomerNidDocuments/>
       </Section>
       <section className="new-customer-card new-customer-ocr-card" style={{background:"#fff",border:"1px solid #dce4f0",borderRadius:10,marginBottom:12,padding:"14px 18px",boxShadow:"0 1px 3px rgba(15,35,55,.045)"}}>
         <header style={{display:"flex",alignItems:"center",gap:10,marginBottom:12,color:"#0f172a"}}><span aria-hidden="true" style={{color:"#2563eb",fontSize:20}}>▧</span><strong style={{fontSize:15}}>Smart KYC (NID / ID Card)</strong><span style={{fontSize:11,color:"#6d28d9",background:"#f3e8ff",borderRadius:20,padding:"3px 9px"}}>✨ Smart OCR</span></header>
@@ -549,3 +580,4 @@ export default function NewCustomerPage() {
     </Form>
   </main>;
 }
+

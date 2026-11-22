@@ -83,6 +83,8 @@ jobs:
           node --experimental-vm-modules scripts/test-staff-api-scope.mjs
           node --experimental-vm-modules scripts/test-dashboard-scope.mjs
           node --experimental-vm-modules scripts/test-record-archive-scope.mjs
+          node --experimental-vm-modules scripts/test-customer-nid-documents.mjs
+          node --experimental-vm-modules scripts/test-customer-nid-form-actions.mjs
       - name: Build ERP
         env:
           VITE_JUPITERBD_RELEASE_SHA: ${{ github.sha }}
@@ -125,4 +127,5 @@ jobs:
           done
           echo "::error::Custom-domain release SHA did not match this deployment"
           exit 1
+
 
