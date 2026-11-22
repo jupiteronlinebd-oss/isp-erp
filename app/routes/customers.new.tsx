@@ -408,15 +408,25 @@ function CustomerMapPicker() {
 
 function CustomerAgeField() {
   const [dob,setDob]=useState("");
+  const dobRef=useRef<HTMLInputElement>(null);
+  useEffect(()=>{
+    const el=dobRef.current;
+    if(!el)return;
+    const sync=()=>setDob(el.value);
+    el.addEventListener("input",sync);
+    el.addEventListener("change",sync);
+    sync();
+    return ()=>{el.removeEventListener("input",sync);el.removeEventListener("change",sync);};
+  },[]);
   const age=(()=>{
     if(!/^\d{4}-\d{2}-\d{2}$/.test(dob))return null;
     const date=new Date(dob+"T00:00:00"),today=new Date();
-    if(Number.isNaN(date.getTime())||date>today)return null;
+    if(Number.isNaN(date.getTime())||date>today||date.getFullYear()!==Number(dob.slice(0,4))||date.getMonth()+1!==Number(dob.slice(5,7))||date.getDate()!==Number(dob.slice(8,10)))return null;
     let years=today.getFullYear()-date.getFullYear();
     if(today.getMonth()<date.getMonth()||(today.getMonth()===date.getMonth()&&today.getDate()<date.getDate()))years--;
     return years>=0&&years<=130?years:null;
   })();
-  return <label style={{display:"grid",gap:6,minWidth:0,fontSize:12}}>Date of Birth<input type="date" name="date_of_birth" value={dob} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}</label>;
+  return <label style={{display:"grid",gap:6,minWidth:0,fontSize:12}}>Date of Birth<input ref={dobRef} type="date" name="date_of_birth" value={dob} max={new Date().toLocaleDateString("en-CA")} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}</label>;
 }
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
