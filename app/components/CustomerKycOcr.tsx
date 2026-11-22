@@ -89,7 +89,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
      ocrText=first.data.text||"";
      confidence=Number(first.data.confidence||0);
      detected=detectKycDocumentType(ocrText);
-     if(!detected){
+     if(!detected||confidence<55){
       const bitmap=await createImageBitmap(original);
       try{
        for(const angle of [180,90,270]){
@@ -105,7 +105,11 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
         const rotated=await worker.recognize(canvas);
         const candidate=rotated.data.text||"";
         const candidateType=detectKycDocumentType(candidate);
-        if(candidateType){ocrText=candidate;detected=candidateType;confidence=Number(rotated.data.confidence||0);break;}
+        const candidateConfidence=Number(rotated.data.confidence||0);
+        if(candidateType&&candidateConfidence>confidence){
+         ocrText=candidate;detected=candidateType;confidence=candidateConfidence;
+        }
+        if(detected&&confidence>=70)break;
        }
       }finally{bitmap.close();}
      }
