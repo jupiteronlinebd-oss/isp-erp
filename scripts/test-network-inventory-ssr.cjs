@@ -53,7 +53,7 @@ assert.match(source, /setInventoryRows\(\{source:devices,rows:\(j\.data\|\|\[\]\
 assert.doesNotMatch(source, /useEffect\(\(\)=>\{setRows\(devices\);\},\[devices\]\)/,
   'Post-paint effects must not briefly expose old scoped inventory rows');
 
-assert.match(source, /const savedRouters=routerRows\.source===routers\?routerRows\.rows:routers;/,
+assert.match(source, /const savedRouters=routerAccessDenied\?\[\]:routerRows\.source===routers\?routerRows\.rows:routers;/,
   'A new MikroTik loader snapshot must synchronously supersede cached API inventory');
 assert.match(source, /setRouterRows\(\{source:routers,rows:Array\.isArray\(payload\.data\)\?payload\.data:\[\]\}\)/,
   'Router refresh must be scoped to the loader snapshot that initiated it');
@@ -65,6 +65,20 @@ assert.match(source, /\{stagedAgentToken\?<div role="group"/,
   'The one-time installer must never display with revoked management permission');
 assert.doesNotMatch(source, /\{agentTokenResult\?<div role="group"/,
   'Do not render stale staged credentials after a loader revalidation');
+
+// A live 401/403 is not a transient database failure: discard privileged
+// cached rows and staged installer before the next loader revalidation.
+assert.match(source, /const canManage=serverCanManage&&!routerAccessDenied;/,
+  'Router writes must be disabled after a denied list request');
+assert.match(source, /if\(response\.status===401\|\|response\.status===403\)\{[\s\S]*?setRouterAccessDenied\(true\);setRouterRows\(\{source:routers,rows:\[\]\}\);setAgentTokenResult\(null\);/,
+  'Denied router list reads must hide both cached rows and a staged agent token');
+assert.match(source, /const rows=readAccessDenied\?\[\]:inventoryRows\.source===devices\?inventoryRows\.rows:devices;/,
+  'Denied device list reads must hide cached device rows');
+assert.match(source, /if\(r\.status===401\|\|r\.status===403\)\{[\s\S]*?setReadAccessDenied\(true\);setInventoryRows\(\{source:devices,rows:\[\]\}\);/,
+  'Denied device API requests must drop stale client data');
+assert.match(source, /if\(readAccessDenied\)return <main role="alert"/,
+  'Denied device access must hide edit/delete controls and show a notice');
+
 
 const output = ts.transpileModule(source, {
   fileName: 'module-placeholder.tsx',
