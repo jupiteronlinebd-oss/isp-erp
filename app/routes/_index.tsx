@@ -24,7 +24,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare(`SELECT COUNT(DISTINCT customer_id) AS total FROM invoices WHERE status IN ('unpaid','partial','overdue') AND archived_at IS NULL`).first().then(r=>Number(r?.total||0)).catch(()=>0),
     db.prepare(`SELECT strftime('%Y-%m',created_at,'+6 hours') AS month,COUNT(*) AS total
       FROM customers WHERE strftime('%Y-%m',created_at,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-11 months')
-      GROUP BY strftime('%Y-%m',created_at,'+6 hours') ORDER BY month`).all().then(r=>r.results).catch(()=>[]),
+      GROUP BY strftime('%Y-%m',created_at,'+6 hours') ORDER BY month`).all().then(r=>r.results).catch(()=>null),
     db.prepare(`SELECT
       COALESCE(SUM(i.amount),0) AS billed,
       COALESCE(SUM(CASE WHEN i.status='paid' THEN i.amount ELSE COALESCE(p.received,0) END),0) AS collected,
@@ -164,7 +164,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     tickets:readSupport?tickets:[],
     unpaid:readBilling?unpaid:[],
     unpaidClientCount:readBilling?unpaidClientCount:0,
-    monthly:readCustomers?monthly:[],
+    // Distinguish an actual zero-customer month from an unavailable D1 read.
+    monthly:readCustomers?(monthly??[]):[],
+    monthlyAvailable:readCustomers&&monthly!==null,
     finance:readBilling?finance||{collected:0,due:0,billed:0}:{collected:0,due:0,billed:0},
     billingCounts:readBilling?billingCounts||{billingClients:0,paidClients:0,partialClients:0}:{billingClients:0,paidClients:0,partialClients:0},
     statuses:readCustomers?statuses:[],
@@ -262,7 +264,7 @@ export default function DashboardPage() {
   }, []);
   useEffect(() => { const sync=()=>{const saved=window.localStorage.getItem("jupiter-ui-language"); if(saved==="bn"||saved==="en") setLang(saved);}; sync(); window.addEventListener("jupiter-language-change",sync); return ()=>window.removeEventListener("jupiter-language-change",sync); }, []);
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
-  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions,presence,expiringClients,billingHistory,zoneSummary,recentCollections}=dashboardData ?? ({} as NonNullable<typeof dashboardData>);
+  const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions,presence,expiringClients,billingHistory,zoneSummary,recentCollections,monthlyAvailable}=dashboardData ?? ({} as NonNullable<typeof dashboardData>);
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
   const dashboardExpiredThrough=addUtcCalendarDays(dhakaCalendarDate(new Date()),-1);
   const cards=[
@@ -273,7 +275,7 @@ export default function DashboardPage() {
     ["Unknown / Stale Clients",presence.available?presence.unknown:"—","No recent PPPoE verification","dark","?","/customers?connection_status=unknown"],
     ["Inactive Clients",customerStatusCount("inactive"),"Clients marked inactive","purple","⊗","/customers?status=inactive"],
     ["Waiver Clients",customerStatusCount("waiver"),"Waiver status clients","dark","⊘","/customers?status=waiver"],
-    ["New Client",Number(monthly.find((m:any)=>String(m.month)===dhakaCalendarDate(new Date()).slice(0,7))?.total||0),"Recently registered this month","blue","+","/customers/new"],
+    ["New Client",monthlyAvailable?Number(monthly.find((m:any)=>String(m.month)===dhakaCalendarDate(new Date()).slice(0,7))?.total||0):"Unavailable","Recently registered this month","blue","+","/customers/new"],
     ["Renewed Clients",Number(operations[6]?.total||0),"Clients who paid this month","teal","↻","/billing/collections"],
     ["Deactivated Clients",customerStatusCount("deactivated"),"Deactivated status clients","purple","◉","/customers?status=deactivated"],
     ["Left Clients",customerStatusCount("left"),"Clients marked as left","dark","↩","/customers?status=left"],
@@ -746,7 +748,7 @@ export default function DashboardPage() {
       {showBilling&&<Link to="/billing/list?payment_status=due" className="jbd-executive-card jbd-exec-red"><span className="jbd-exec-label">⚠ Total Overdue Amount</span><strong>{money(finance.due)}</strong><small>{unpaidClientCount} clients with outstanding balances</small></Link>}
     </section>
     <section className="jbd-command-mini" aria-label="Quick operational indicators">
-      {showCustomers&&<Link to="/customers" className="jbd-mini-card"><span>＋ New This Month</span><strong>{Number(monthly.find((m:any)=>String(m.month)===dhakaMonth)?.total||0)}</strong></Link>}
+      {showCustomers&&<Link to="/customers" className="jbd-mini-card"><span>＋ New This Month</span><strong>{monthlyAvailable?Number(monthly.find((m:any)=>String(m.month)===dhakaMonth)?.total||0):"Unavailable"}</strong></Link>}
       {showBilling&&<Link to="/billing/daily-operations" className="jbd-mini-card"><span>◷ Expiring in 3 Days</span><strong>{expiringClients===null?"Unavailable":expiringClients}</strong></Link>}
       {showCustomers&&<Link to="/customers?status=left" className="jbd-mini-card"><span>◉ Left Clients</span><strong>{customerStatusCount("left")}</strong></Link>}
       {showSupport&&<Link to="/tickets" className="jbd-mini-card"><span>🎫 Open Tickets</span><strong>{openTicketCount}</strong></Link>}
@@ -863,10 +865,10 @@ export default function DashboardPage() {
         {!Number(network.total||0)&&<div className="jbd-empty">{hasTelemetryRouters?"HTTPS Router is registered, but no matching Network Inventory record exists. Link the existing router in Network settings to avoid duplicate records.":tr("No network inventory records yet. Add OLTs and network devices from Network configuration.")}</div>}
       </section>}
       {showCustomers&&<section className="jbd-panel" aria-label={tr("Monthly client summary")}>
-        <div className="jbd-panel-head"><h2>👥 {tr("Monthly New Client")}</h2><span className="jbd-pill">{tr("Total")}: {monthly.reduce((n:number,m:any)=>n+Number(m.total||0),0)}</span></div>
+        <div className="jbd-panel-head"><h2>👥 {tr("Monthly New Client")}</h2><span className="jbd-pill">{tr("Total")}: {monthlyAvailable?monthly.reduce((n:number,m:any)=>n+Number(m.total||0),0):"Unavailable"}</span></div>
         <div className="jbd-monthly-client-summary">
           <Link to="/customers" className="jbd-monthly-client-stat" aria-label={tr("View client list for new customers this month")}>
-            <strong>{tr("New clients this month")} ↗</strong><b>{Number(monthly.find((m:any)=>String(m.month)===dhakaMonth)?.total||0)}</b><small>{tr("Registered this month")} · {tr("View all")}</small>
+            <strong>{tr("New clients this month")} ↗</strong><b>{monthlyAvailable?Number(monthly.find((m:any)=>String(m.month)===dhakaMonth)?.total||0):"Unavailable"}</b><small>{tr("Registered this month")} · {tr("View all")}</small>
           </Link>
           <Link to="/customers?status=inactive" className="jbd-monthly-client-stat" aria-label={tr("View current inactive clients")}>
             <strong>{tr("Inactive clients currently")} ↗</strong><b>{customerStatusCount("inactive")}</b><small>{tr("Current status only; not monthly transition count")}</small>
@@ -875,8 +877,8 @@ export default function DashboardPage() {
             <strong>{tr("Left clients currently")} ↗</strong><b>{customerStatusCount("left")}</b><small>{tr("Current status only; not monthly transition count")}</small>
           </Link>
         </div>
-        <div className="jbd-bars">{monthly.slice(-6).map((m:any)=><div className="jbd-bar-col" key={m.month}><span className="jbd-bar-value">{m.total}</span><div className="jbd-bar" style={{height:(Number(m.total)/Math.max(1,...monthly.map((x:any)=>Number(x.total)))*82)+"%"}}/><span className="jbd-bar-label">{fmtMonth(m.month)}</span></div>)}</div>
-        {!monthly.length&&<div className="jbd-empty">{tr("No monthly customer data.")}</div>}
+        {monthlyAvailable&&<div className="jbd-bars">{monthly.slice(-6).map((m:any)=><div className="jbd-bar-col" key={m.month}><span className="jbd-bar-value">{m.total}</span><div className="jbd-bar" style={{height:(Number(m.total)/Math.max(1,...monthly.map((x:any)=>Number(x.total)))*82)+"%"}}/><span className="jbd-bar-label">{fmtMonth(m.month)}</span></div>)}</div>}
+        {!monthlyAvailable?<div className="jbd-empty" role="status">Monthly customer counts unavailable; values are not verified.</div>:!monthly.length&&<div className="jbd-empty">{tr("No monthly customer data.")}</div>}
         <p className="jbd-monthly-history-note">{tr("Monthly inactive/left status transitions require dated verified status history. The cards above show current status counts.")}</p>
       </section>}
     </div>
