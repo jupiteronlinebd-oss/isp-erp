@@ -1,5 +1,5 @@
 import type {ActionFunctionArgs} from "react-router";
-import {getStaffSession,isSameOrigin,refreshStaffGeoVerification,destroyAdminSession,digestHex,isStaffGeoEnforced,type AuthEnv} from "../lib/auth.server";
+import {getStaffSession,isSameOrigin,refreshStaffGeoVerification,destroyAdminSession,digestHex,isStaffGeoEnforced,readSessionToken,type AuthEnv} from "../lib/auth.server";
 import {assessLoginLocation,geoLoginDecision,type GeoMode,type LoginSite} from "../lib/hrm-login-geofence";
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
 export async function loader({request,context}:import("react-router").LoaderFunctionArgs){
@@ -35,7 +35,12 @@ export async function action({request,context}:ActionFunctionArgs){
  const assessment=assessLoginLocation(lat,lon,accuracy,sites);
  const decision=geoLoginDecision(mode,assessment.verdict);
  const ip=request.headers.get("CF-Connecting-IP")||"unknown";
- const sampleKey="auth:geo:sample:"+await digestHex(request.headers.get("Cookie")||"");
+ // Use the authenticated opaque staff session token (bearer or cookie), not Cookie-only.
+ // Native restored sessions may carry only a bearer token; hashing an empty Cookie
+ // previously shared the same sampling key across unrelated staff accounts.
+ const verifiedToken=readSessionToken(request);
+ if(!verifiedToken)return json({success:false,error:"Authenticated session required",should_logout:true},401);
+ const sampleKey="auth:geo:sample:"+await digestHex(verifiedToken);
  const previous=await env.CACHE.get(sampleKey);
  let last:{at:number;verdict:string}|null=null;
  try{last=previous?JSON.parse(previous) as {at:number;verdict:string}:null}catch{}

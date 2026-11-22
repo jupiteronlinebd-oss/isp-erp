@@ -23,4 +23,13 @@ assert 'setAccountType(' not in home and 'setLoginType(' not in home
 assert 'setRememberMe' not in home and 'Remember me?' not in home, 'Do not advertise a remember-me option without secure persistence semantics'
 assert 'onPress={openPasswordRecovery}' in home and '`${ERP_ORIGIN}/forgot-password`' in home, 'Staff recovery control must open the existing password reset flow'
 assert 'Customers: contact your ISP' in home and 'অনুমোদিত সহায়তায় যোগাযোগ করুন' in home, 'Explain that customer portal recovery requires authorized support'
-print("Mobile unified-login contract checks passed")
+geo_route = Path("app/routes/api.session-location.tsx").read_text()
+auth_server = Path("app/lib/auth.server.ts").read_text()
+assert 'export function readSessionToken(request:Request)' in auth_server, 'Reuse the same authenticated staff bearer/cookie token parser'
+assert 'const verifiedToken=readSessionToken(request);' in geo_route, 'Reuse the authenticated bearer/cookie token parser'
+assert 'if(!verifiedToken)return json(' in geo_route, 'Absent token must fail closed before sampling'
+assert 'digestHex(verifiedToken)' in geo_route, 'Audit cache key must hash the actual verified session token'
+assert 'digestHex(request.headers.get("Cookie")||"")' not in geo_route, 'Cookie-only sampling incorrectly coalesces bearer-token mobile staff'
+import subprocess
+subprocess.run(["node", "scripts/test-mobile-geofence-audit.mjs"], check=True)
+print("Mobile unified-login and geofence contract checks passed")
