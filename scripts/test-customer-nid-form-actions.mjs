@@ -11,6 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 let principal = null;
 let createCalls = 0;
 let failCreateResponse = false;
+let lastCreateInput = null;
 const root = process.cwd();
 const modules = new Map();
 const context = vm.createContext({Response, Request, URL, Headers, FormData, File, Blob, crypto, Error, Date, Uint8Array, TextEncoder, TextDecoder, atob, console:{...console,error(){}}});
@@ -34,6 +35,7 @@ const mocks = {
   },
   'db.ts': {createCustomer: async (db,input) => {
     createCalls++;
+    lastCreateInput = {...input};
     const result = await db.prepare('INSERT INTO customers(name,phone,client_code,username,package_id,status,monthly_bill,nid_photo_key,customer_photo_key,registration_form_photo_key) VALUES(?,?,?,?,?,?,?,?,?,?)')
       .bind(String(input.name),String(input.phone),String(input.client_code),String(input.username),Number(input.package_id),'active',1000,input.nid_photo_key??null,input.customer_photo_key??null,input.registration_form_photo_key??null).run();
     if(failCreateResponse)throw new Error('Fixture lost customer creation response');
@@ -146,6 +148,18 @@ principal=actor();
   for(const upload of state.puts)assert.equal(upload.options.httpMetadata.cacheControl,'private, no-store');
   assert.equal(historyRows(state).filter(item=>item.customer_id===created.id&&item.object_key===back).length,1);
   assert.equal(state.deletes.length,0);
+  state.sqlite.close();
+}
+
+// A submitted storage pointer must never attach another customer's private image.
+{
+  const state=fixture(),body=newForm();
+  body.set('nid_photo_key','customers/2/99999999-9999-4999-8999-999999999999-nid');
+  assertSaved(await call(create.action,args(state,body)),'Create with a forged raw NID pointer');
+  assert.equal(lastCreateInput.nid_photo_key,undefined,'Only server-generated upload keys may reach createCustomer');
+  const created=state.sqlite.prepare('SELECT * FROM customers ORDER BY id DESC LIMIT 1').get();
+  assert.equal(created.nid_photo_key,null,'No uploaded front means no private front reference');
+  assert.equal(state.puts.length,0);
   state.sqlite.close();
 }
 

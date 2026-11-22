@@ -81,6 +81,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
   }
   const input = Object.fromEntries(form.entries()) as Record<string, unknown>;
+  // Only this action may assign private object references after a validated
+  // upload. A submitted text field must not point a client at somebody else's image.
+  for (const key of ["customer_photo_key", "nid_photo_key", "registration_form_photo_key"]) delete input[key];
   const env = context.cloudflare.env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string; CUSTOMER_OTP_SECRET?: string; CUSTOMER_DOCUMENTS?: R2Bucket };
   if (!isSameOrigin(request)) return { error: "Invalid request origin." };
   const session = await getStaffSession(env as AuthEnv, request);
