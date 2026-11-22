@@ -81,9 +81,33 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
      workerPath:"/ocr/worker.min.js",langPath:"/ocr",corePath:"/ocr",workerBlobURL:false
     });
     let ocrText="";
-    try{const result=await worker.recognize(original);ocrText=result.data.text||"";}
-    finally{await worker.terminate();}
-    const detected=detectKycDocumentType(ocrText);
+    let detected:KycDocType|null=null;
+    try{
+     // Prefer the original image; retry sideways/upside-down scans only when classification fails.
+     const first=await worker.recognize(original);
+     ocrText=first.data.text||"";
+     detected=detectKycDocumentType(ocrText);
+     if(!detected){
+      const bitmap=await createImageBitmap(original);
+      try{
+       for(const angle of [180,90,270]){
+        const sideways=angle===90||angle===270;
+        const canvas=document.createElement("canvas");
+        canvas.width=sideways?bitmap.height:bitmap.width;
+        canvas.height=sideways?bitmap.width:bitmap.height;
+        const ctx=canvas.getContext("2d");
+        if(!ctx)break;
+        ctx.translate(canvas.width/2,canvas.height/2);
+        ctx.rotate(angle*Math.PI/180);
+        ctx.drawImage(bitmap,-bitmap.width/2,-bitmap.height/2);
+        const rotated=await worker.recognize(canvas);
+        const candidate=rotated.data.text||"";
+        const candidateType=detectKycDocumentType(candidate);
+        if(candidateType){ocrText=candidate;detected=candidateType;break;}
+       }
+      }finally{bitmap.close();}
+     }
+    }finally{await worker.terminate();}
     setKind(detected);
     if(!detected){if(ref.current)ref.current.value="";setPrepared(false);setStatus("Document type could not be verified. Please upload a clearer, upright image. No unverified document or ID details were applied.");return;}
     const extracted=parseKycText(ocrText,detected);setFields(extracted);
