@@ -1,5 +1,5 @@
 import * as Location from 'expo-location';
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import { apiRequest, clearMobileSession, saveMobileSession, storedActorKind, type ActorKind, type MobileIdentity } from '@/lib/api';
 import { shouldEndStaffSession } from './staff-session-policy';
@@ -42,40 +42,75 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
   const [identity, setIdentity] = useState<MobileIdentity | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  // Only retry a saved native session after a transient failure; never grant
+  // access before a fresh successful server identity check.
+  const [retryOnForeground, setRetryOnForeground] = useState(false);
+  // Invalidate older restore requests when the user starts a new login/logout.
+  const sessionRevision = useRef(0);
   const restore = useCallback(async () => {
+    const revision = ++sessionRevision.current;
     try {
       const kind = await storedActorKind();
-      if (kind) setIdentity(await loadIdentity(kind));
-      else if (Platform.OS === 'web') {
-        try { setIdentity(await loadIdentity('staff')); }
-        catch (error) {
+      if (revision !== sessionRevision.current) return;
+      if (kind) {
+        const verified = await loadIdentity(kind);
+        if (revision !== sessionRevision.current) return;
+        setIdentity(verified);
+        setRetryOnForeground(false);
+        setError('');
+      } else if (Platform.OS === 'web') {
+        try {
+          const verified = await loadIdentity('staff');
+          if (revision !== sessionRevision.current) return;
+          setIdentity(verified);
+        } catch (error) {
           // Only an absent staff session permits discovery of a customer cookie.
-          // An outage, permission failure or explicit staff revocation must not
-          // silently switch actors or become a false revocation from client401.
+          // An outage or explicit staff revocation must not switch actors.
           if (!(error instanceof SessionVerificationError && error.status === 401)) throw error;
-          try { setIdentity(await loadIdentity('client')); }
-          catch (clientError) {
-            // No staff cookie and no customer cookie is a normal signed-out
-            // browser visit, not an expired saved native session or outage.
+          try {
+            const verified = await loadIdentity('client');
+            if (revision !== sessionRevision.current) return;
+            setIdentity(verified);
+          } catch (clientError) {
             if (!(clientError instanceof SessionVerificationError && clientError.status === 401)) throw clientError;
+            if (revision !== sessionRevision.current) return;
             setIdentity(null);
           }
         }
+      } else {
+        setRetryOnForeground(false);
       }
     } catch (error) {
-      // Keep the encrypted token during transient network, server or permission
-      // failures. Do not grant access until the backend verifies it on a future
-      // app launch. Only an authenticated 401 or explicit revocation clears it.
+      if (revision !== sessionRevision.current) return;
       if (error instanceof SessionVerificationError && error.revoked) {
         await clearMobileSession();
+        if (revision !== sessionRevision.current) return;
+        setRetryOnForeground(false);
         setError(error.message);
       } else {
+        // Preserve the encrypted token through network/503/permission failures.
+        // A later foreground transition will attempt server verification again.
+        const savedKind = Platform.OS !== 'web' ? await storedActorKind().catch(() => null) : null;
+        if (revision !== sessionRevision.current) return;
+        setRetryOnForeground(Boolean(savedKind));
         setError('Unable to verify saved session. Reopen the app when connected to retry.');
       }
       setIdentity(null);
-    } finally { setLoading(false); }
+    } finally {
+      if (revision === sessionRevision.current) setLoading(false);
+    }
   }, []);
   useEffect(() => { const timer=setTimeout(()=>void restore(),0); return ()=>clearTimeout(timer); }, [restore]);
+  useEffect(() => {
+    if (Platform.OS === 'web' || !retryOnForeground || identity) return;
+    let inFlight = false;
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active' || inFlight) return;
+      inFlight = true;
+      void restore().finally(() => { inFlight = false; });
+    });
+    return () => subscription.remove();
+  }, [retryOnForeground, identity, restore]);
   useEffect(() => {
     if (identity?.kind !== 'staff' || Platform.OS === 'web') return;
     let cancelled = false;
@@ -105,7 +140,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
         if (cancelled || await rejectExpiredSession(status)) return;
         if (!status.ok) return; // Network/server errors must not extend the session.
         const body = await asJson(status);
-        if (cancelled || body.success !== true || body.required !== true) return;
+        if (cancelled || body?.success !== true || body?.required !== true) return;
         const permission = await Location.getForegroundPermissionsAsync();
         if (cancelled) return;
         if (!permission.granted) {
@@ -151,6 +186,8 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
   const login = useCallback(async ({ identifier, password }: LoginInput) => {
     setError('');
     const location = await locationPayload();
+    sessionRevision.current++;
+    setRetryOnForeground(false);
     // A new sign-in attempt must not inherit an earlier pending actor/token.
     // Keep transient restore failures recoverable until the user signs in again.
     setIdentity(null);
@@ -160,7 +197,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       body: JSON.stringify({ identifier: identifier.trim(), password, ...location }),
     });
     const body = await asJson(response);
-    if (!response.ok || !body.success) throw new Error(body.error || 'Sign in failed.');
+    if (!response.ok || body?.success !== true) throw new Error(body?.error || 'Sign in failed.');
     if (body.kind !== 'staff' && body.kind !== 'client') throw new Error('ERP returned an invalid account type.');
     const kind: ActorKind = body.kind;
     await saveMobileSession(kind, body.mobileToken);
@@ -178,6 +215,8 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     }
   }, []);
   const logout = useCallback(async () => {
+    sessionRevision.current++;
+    setRetryOnForeground(false);
     const kind = identity?.kind;
     if (kind) {
       try { await apiRequest(kind === 'staff' ? '/api/logout' : '/api/client/logout', { method: 'POST' }); } catch { /* local sign-out must still complete */ }
