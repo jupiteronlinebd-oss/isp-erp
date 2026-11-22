@@ -46,8 +46,12 @@ const source = fs.readFileSync(path.resolve('app/routes/module-placeholder.tsx')
 // category changes must remount the form; data revalidation must replace cached rows.
 assert.match(source, /<NetworkDeviceInventory key=\{module\}/,
   'Changing OLT/Switch menu cards must remount the inventory state');
-assert.match(source, /useEffect\(\(\)=>\{setRows\(devices\);\},\[devices\]\)/,
-  'Inventory rows must refresh when the server loader supplies updated or unavailable data');
+assert.match(source, /inventoryRows\.source===devices\?inventoryRows\.rows:devices/,
+  'A new server loader snapshot must synchronously take precedence over cached rows');
+assert.match(source, /setInventoryRows\(\{source:devices,rows:\(j\.data\|\|\[\]\)\.filter/,
+  'API refreshes must bind their rows to the loader snapshot that initiated them');
+assert.doesNotMatch(source, /useEffect\(\(\)=>\{setRows\(devices\);\},\[devices\]\)/,
+  'Post-paint effects must not briefly expose old scoped inventory rows');
 const output = ts.transpileModule(source, {
   fileName: 'module-placeholder.tsx',
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
