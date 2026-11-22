@@ -209,6 +209,10 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       // its token on transient failure for same-actor restore, not after revocation.
       if (error instanceof SessionVerificationError && error.revoked) {
         await clearMobileSession();
+      } else {
+        // The login token is stored but still unverified. A later foreground
+        // event may retry the same actor without exposing protected screens.
+        setRetryOnForeground(Platform.OS !== 'web');
       }
       setIdentity(null);
       throw error;
