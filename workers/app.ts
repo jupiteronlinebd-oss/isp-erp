@@ -1121,6 +1121,23 @@ function securityHeaders(response: Response): Response {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
+// React Router requests page loaders and actions through the same URL with a
+// .data suffix. Keep the original request for dispatch and use the document
+// URL for authorization. Raw API endpoints retain their own dispatch rules.
+function documentPath(path: string): string {
+  if (path === "/_root.data") return "/";
+  return !path.startsWith("/api/") && path.endsWith(".data") ? path.slice(0, -5) : path;
+}
+
+function signInRedirect(request: Request, location: "/login" | "/client/login", singleFetch: boolean): Response {
+  if (singleFetch) {
+    return securityHeaders(new Response(null, { status: 204, headers: {
+      "X-Remix-Redirect": location, "X-Remix-Status": "302", "X-Remix-Reload-Document": "true",
+    } }));
+  }
+  return securityHeaders(Response.redirect(new URL(location, request.url), 302));
+}
+
 function requiredPermission(path: string, method: string): string | null {
   if (path === "/network/nms") return "network.nms.view";
   if (path === "/api/nms" || path === "/api/nms/ingest" || path === "/api/nms/agent-config") return null;
@@ -1280,6 +1297,15 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    const page = documentPath(path);
+    if (path === "/__manifest") {
+      // Older open tabs still ask for lazy route patches after a deployment.
+      // Tell their router to load the current document and its bundled manifest.
+      const response = request.method === "GET" || request.method === "HEAD"
+        ? new Response(null, { status: 204, headers: { "X-Remix-Reload-Document": "true" } })
+        : new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
+      return securityHeaders(response);
+    }
     if (path === "/mobile-app/android.apk") {
       if (request.method !== "GET" && request.method !== "HEAD") return securityHeaders(new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } }));
       const object = await env.MOBILE_APP_DOWNLOADS.get("android/jupiterbd-erp-mobile-1.0.0.apk");
@@ -1306,7 +1332,7 @@ export default {
     if (path === "/api/mikrotik/agent/ack") return securityHeaders(await handleMikrotikAgentAck(request,env));
     if (path === "/api/mikrotik/agent/accounting") return securityHeaders(await handleMikrotikAgentAccounting(request,env));
     const publicNetworkAccountingIngest = path.match(/^\/api\/network-accounting-ingest\/(\d+)$/);
-    const isClientOnlyPath = path === "/client" || path === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location" || path === "/api/mobile/client";
+    const isClientOnlyPath = page === "/client" || page === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location" || path === "/api/mobile/client";
 
     if (publicPppoeAgent) return securityHeaders(await handlePppoeAgentWebhook(request,env,Number(publicPppoeAgent[1])));
     if (publicPingTargetPull) return securityHeaders(await handleRouterPingTargetPull(request,env,Number(publicPingTargetPull[1])));
@@ -1328,12 +1354,12 @@ export default {
       const client = await getClientSession(env as AuthEnv, request);
       if (!client) {
         if (path.startsWith("/api/")) return securityHeaders(Response.json({ success: false, error: "Client authentication required" }, { status: 401 }));
-        return securityHeaders(Response.redirect(new URL("/client/login", request.url), 302));
+        return signInRedirect(request, "/client/login", page !== path);
       }
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
-    } else if (!publicPaths.has(path) && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
+    } else if (!publicPaths.has(page) && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
       const sessionLocationRequest = path === "/api/session-location";
       let session: StaffSession | null;
       try {
@@ -1344,24 +1370,24 @@ export default {
       }
       if (!session) {
         if (path.startsWith("/api/")) return securityHeaders(Response.json({ success: false, error: "Authentication required", ...(sessionLocationRequest ? { should_logout: true } : {}) }, { status: 401 }));
-        return securityHeaders(Response.redirect(new URL("/login", request.url), 302));
+        return signInRedirect(request, "/login", page !== path);
       }
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
-      const permission = requiredPermission(path, request.method);
+      const permission = requiredPermission(page, request.method);
       if (permission && !hasPermission(session, permission)) {
         return securityHeaders(Response.json({ success: false, error: "You do not have permission to perform this action", required_permission: permission }, { status: 403 }));
       }
-      const reportReader = path === "/modules/reports" && ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key => hasPermission(session, key));
-      if (path === "/modules/reports" && !reportReader && session.role !== "admin" && session.role !== "super_admin") {
+      const reportReader = page === "/modules/reports" && ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key => hasPermission(session, key));
+      if (page === "/modules/reports" && !reportReader && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Report access permission required" }, { status: 403 }));
       }
       // Every authenticated employee can verify their own session location; the
       // route independently checks current account, policy and fresh GPS evidence.
       const selfPhotoRequest = request.method === "GET" && /^\/api\/hrm\/staff-document\/[1-9]\d*$/.test(path) && new URL(request.url).searchParams.get("selfPhoto") === "1";
-      const ownProfileRequest=((path==="/my-profile" || path==="/my-profile.data") && ["GET","HEAD"].includes(request.method)) || (path==="/api/my-profile" && ["GET","POST","HEAD"].includes(request.method));
-      if (!permission && !/^\/customers\/requests(?:\.data)?$/.test(path) && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && path !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && path !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
+      const ownProfileRequest=((page==="/my-profile") && ["GET","HEAD"].includes(request.method)) || (path==="/api/my-profile" && ["GET","POST","HEAD"].includes(request.method));
+      if (!permission && page !== "/customers/requests" && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && page !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && page !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
     }
