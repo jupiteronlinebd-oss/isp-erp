@@ -94,3 +94,31 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # Read-only verification: a successful Worker upload alone cannot prove the custom domain's release SHA.
+      - name: Verify custom-domain release SHA after deploy
+        env:
+          EXPECTED_RELEASE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          url="https://erp.jupiterbd.net/api/dashboard"
+          for attempt in 1 2 3 4 5; do
+            headers="$(mktemp)"
+            if curl --silent --show-error --connect-timeout 8 --max-time 20 \
+              --header "Cache-Control: no-cache" --dump-header "$headers" \
+              --output /dev/null "$url"; then
+              actual="$(tr -d '\r' < "$headers" | awk 'tolower($1)=="x-jupiter-release-sha:" {value=$2} END {print value}')"
+              if [ "$actual" = "$EXPECTED_RELEASE_SHA" ]; then
+                echo "Verified custom-domain release SHA: $actual"
+                rm -f "$headers"
+                exit 0
+              fi
+              echo "::warning::Custom-domain release SHA mismatch or absent (attempt $attempt/5)"
+            else
+              echo "::warning::Custom domain unreachable during verification (attempt $attempt/5)"
+            fi
+            rm -f "$headers"
+            sleep 10
+          done
+          echo "::error::Custom-domain release SHA did not match this deployment"
+          exit 1
