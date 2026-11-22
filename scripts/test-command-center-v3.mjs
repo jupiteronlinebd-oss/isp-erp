@@ -151,4 +151,33 @@ try {
   ],"Historical invoices/payments must land in correct Dhaka months, excluding archived/pending and earlier months");
 } finally { historyDb.close(); }
 
+
+// Legacy expired-customer KPI must use the same Dhaka day as its linked
+// customers-list filter. Archived clients are not active subscribers.
+// Exercise the exact production SQL with an isolated, in-memory SQLite clock.
+assert.ok(dashboard.includes("const dashboardExpiredThrough=addUtcCalendarDays(dhakaCalendarDate(new Date()),-1);"),
+  "Legacy expired-client link must use yesterday in Asia/Dhaka, not UTC yesterday");
+const expirySqlMatch = dashboard.match(/db\.prepare\("(SELECT COUNT\(\*\) AS total FROM customers WHERE status='active' AND expire_date IS NOT NULL AND archived_at IS NULL AND date\(expire_date\)<date\('now','\+6 hours'\))"\)/);
+assert.ok(expirySqlMatch, "Expired KPI must use a Dhaka calendar-day cutoff and exclude archived customers");
+const expiredDb = new DatabaseSync(":memory:");
+try {
+  expiredDb.exec(`
+    CREATE TABLE customers(id INTEGER PRIMARY KEY, status TEXT, expire_date TEXT, archived_at TEXT);
+    INSERT INTO customers VALUES
+      (1,'active','2026-11-20',NULL),
+      (2,'active','2026-11-21',NULL),
+      (3,'active','2026-11-22',NULL),
+      (4,'active','2026-11-18','2026-11-19'),
+      (5,'inactive','2026-11-18',NULL);
+  `);
+  for (const [now,expected] of [
+    ["2026-11-21 17:59:59",1], // Dhaka November 21
+    ["2026-11-21 18:00:00",2]  // Dhaka November 22
+  ]) {
+    const fixed=expirySqlMatch[1].replace("date('now','+6 hours')","date('"+now+"','+6 hours')");
+    assert.equal(expiredDb.prepare(fixed).get().total,expected,
+      "Expired KPI must follow Asia/Dhaka midnight and exclude archived/inactive records");
+  }
+} finally { expiredDb.close(); }
+
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
