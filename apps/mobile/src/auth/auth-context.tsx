@@ -4,6 +4,15 @@ import { AppState, Platform } from 'react-native';
 import { apiRequest, clearMobileSession, saveMobileSession, storedActorKind, type ActorKind, type MobileIdentity } from '@/lib/api';
 import { shouldEndStaffSession } from './staff-session-policy';
 
+// A temporary API/GPS/transport outage is not evidence of token revocation.
+class SessionVerificationError extends Error {
+  readonly revoked: boolean;
+  constructor(message: string, revoked: boolean) {
+    super(message);
+    this.name = 'SessionVerificationError';
+    this.revoked = revoked;
+  }
+}
 type LoginInput = { identifier: string; password: string };
 type AuthValue = { identity: MobileIdentity | null; loading: boolean; error: string; login(input: LoginInput): Promise<void>; logout(): Promise<void> };
 const AuthContext = createContext<AuthValue | null>(null);
@@ -17,7 +26,12 @@ async function locationPayload() {
 async function loadIdentity(kind: ActorKind): Promise<MobileIdentity> {
   const response = await apiRequest(kind === 'staff' ? '/api/mobile/session' : '/api/client/me');
   const body = await asJson(response);
-  if (!response.ok || !body.success) throw new Error(body.error || 'Session expired. Please sign in again.');
+  if (!response.ok || body?.success !== true) {
+    throw new SessionVerificationError(
+      typeof body?.error === 'string' ? body.error : 'Could not verify saved session.',
+      shouldEndStaffSession(response.status, body),
+    );
+  }
   if (kind === 'staff') return { kind, name: body.user.name, role: body.user.role, staffId: body.user.staffId, permissions: body.permissions || [] };
   return { kind, name: body.customer.name, role: 'client', customerCode: body.customer.customerCode, permissions: ['client.portal.self'] };
 }
@@ -33,8 +47,18 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
         try { setIdentity(await loadIdentity('staff')); }
         catch { setIdentity(await loadIdentity('client')); }
       }
-    } catch { await clearMobileSession(); setIdentity(null); }
-    finally { setLoading(false); }
+    } catch (error) {
+      // Keep the encrypted token during transient network, server or permission
+      // failures. Do not grant access until the backend verifies it on a future
+      // app launch. Only an authenticated 401 or explicit revocation clears it.
+      if (error instanceof SessionVerificationError && error.revoked) {
+        await clearMobileSession();
+        setError(error.message);
+      } else {
+        setError('Unable to verify saved session. Reopen the app when connected to retry.');
+      }
+      setIdentity(null);
+    } finally { setLoading(false); }
   }, []);
   useEffect(() => { const timer=setTimeout(()=>void restore(),0); return ()=>clearTimeout(timer); }, [restore]);
   useEffect(() => {
@@ -127,7 +151,9 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     } catch (error) {
       // A successful login response is not enough: never retain an unusable
       // token if the follow-up authenticated identity check fails.
-      await clearMobileSession();
+      if (error instanceof SessionVerificationError && error.revoked) {
+        await clearMobileSession();
+      }
       setIdentity(null);
       throw error;
     }
