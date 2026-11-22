@@ -1,0 +1,195 @@
+// Execute the real AuthProvider and API helper with isolated React/native/storage/HTTP doubles.
+// No production requests, credentials, location collection, or persistent storage are used.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import vm from 'node:vm';
+const require = createRequire(import.meta.url);
+const ts = require('typescript');
+const TOKEN_A = 'a'.repeat(64);
+const TOKEN_B = 'b'.repeat(64);
+const sessionKey = 'jupiter-mobile-session-v1';
+const staffBody = { success: true, user: { name: 'Staff fixture', role: 'staff', staffId: 11 }, permissions: ['customers.view'] };
+const clientBody = { success: true, customer: { name: 'Client fixture', customerCode: 'C22' } };
+const json = (body, status = 200) => Response.json(body, { status });
+
+function fixture({ os = 'android', saved = null, respond }) {
+  const requests = [];
+  const secure = new Map(saved ? [[sessionKey, JSON.stringify(saved)]] : []);
+  const hooks = [];
+  const effects = [];
+  const timers = new Map();
+  let cursor = 0, timerId = 0, dirty = false, value, clearCalls = 0;
+  const changed = (previous, next) => !previous || !next || previous.length !== next.length || next.some((item, i) => !Object.is(item, previous[i]));
+  const memo = (factory, deps) => {
+    const index = cursor++;
+    if (!hooks[index] || changed(hooks[index].deps, deps)) hooks[index] = { deps, value: factory() };
+    return hooks[index].value;
+  };
+  const react = {
+    createContext: () => ({ Provider: 'AuthProvider' }),
+    useState(initial) {
+      const index = cursor++;
+      if (!hooks[index]) hooks[index] = { value: initial };
+      return [hooks[index].value, next => {
+        hooks[index].value = typeof next === 'function' ? next(hooks[index].value) : next;
+        dirty = true;
+      }];
+    },
+    useMemo: memo,
+    useCallback: (callback, deps) => memo(() => callback, deps),
+    useContext: () => value,
+    useEffect(effect, deps) {
+      const index = cursor++;
+      if (!hooks[index] || changed(hooks[index].deps, deps)) {
+        effects.push(() => { hooks[index]?.cleanup?.(); hooks[index] = { deps, cleanup: effect() }; });
+      }
+    },
+  };
+  const native = { Platform: { OS: os }, AppState: { currentState: 'background', addEventListener: () => ({ remove() {} }) } };
+  const timeout = (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id; };
+  const globals = {
+    Response, Request, Headers, FormData, URL, console, process: { env: {} },
+    setTimeout: timeout, clearTimeout: id => timers.delete(id),
+    setInterval: () => ++timerId, clearInterval() {},
+    fetch: async (url, init) => {
+      const request = { path: new URL(url).pathname, method: init.method || 'GET', authorization: init.headers.get('Authorization'), body: init.body ? JSON.parse(init.body) : null };
+      requests.push(request);
+      return respond(request, requests.length);
+    },
+  };
+  function load(path, imports) {
+    const source = readFileSync(path, 'utf8');
+    const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+    const exports = {};
+    vm.runInNewContext(js, { ...globals, exports, require: id => {
+      if (Object.hasOwn(imports, id)) return imports[id];
+      throw new Error(`Unexpected auth runtime dependency: ${id}`);
+    } }, { filename: path });
+    return exports;
+  }
+  const api = load('apps/mobile/src/lib/api.ts', {
+    'react-native': native,
+    'expo-secure-store': {
+      getItemAsync: async key => secure.get(key) || null,
+      setItemAsync: async (key, data) => { secure.set(key, data); },
+      deleteItemAsync: async key => { secure.delete(key); },
+    },
+  });
+  const clear = api.clearMobileSession;
+  api.clearMobileSession = async () => { clearCalls++; await clear(); };
+  const auth = load('apps/mobile/src/auth/auth-context.tsx', {
+    react,
+    'react/jsx-runtime': { jsx: (type, props) => ({ type, props }) },
+    'react-native': native,
+    'expo-location': {
+      Accuracy: { Balanced: 3 },
+      requestForegroundPermissionsAsync: async () => ({ granted: true }),
+      getForegroundPermissionsAsync: async () => ({ granted: true }),
+      getCurrentPositionAsync: async () => ({ coords: { latitude: 23.7, longitude: 90.4, accuracy: 10 }, timestamp: Date.now() }),
+    },
+    '@/lib/api': api,
+    './staff-session-policy': load('apps/mobile/src/auth/staff-session-policy.ts', {}),
+  });
+  const render = () => { cursor = 0; dirty = false; value = auth.AuthProvider({ children: null }).props.value; };
+  const flush = async () => {
+    for (let turn = 0; turn < 20; turn++) {
+      if (dirty) render();
+      while (effects.length) effects.shift()();
+      for (const [id, timer] of timers) if (timer.delay === 0) { timers.delete(id); timer.callback(); }
+      await new Promise(resolve => setImmediate(resolve));
+      if (!dirty && effects.length === 0 && timers.size === 0) return;
+    }
+    throw new Error('Auth fixture did not settle');
+  };
+  render();
+  return {
+    flush, requests,
+    get value() { if (dirty) render(); return value; },
+    get saved() { const raw = secure.get(sessionKey); return raw ? JSON.parse(raw) : null; },
+    get clearCalls() { return clearCalls; },
+    async login(input) { try { await value.login(input); } finally { await flush(); } },
+  };
+}
+
+for (const failure of [
+  () => json({ success: false, error: 'Temporary outage' }, 503),
+  () => json({ success: false, error: 'Permission denied' }, 403),
+  () => { throw new Error('Network offline'); },
+]) {
+  const app = fixture({ os: 'web', respond: request => request.path === '/api/mobile/session' ? failure() : json({ error: 'No client session' }, 401) });
+  await app.flush();
+  assert.deepEqual(app.requests.map(request => request.path), ['/api/mobile/session'], 'A transient staff verification failure must not probe another actor');
+  assert.equal(app.value.identity, null);
+  assert.equal(app.value.loading, false);
+  assert.match(app.value.error, /Unable to verify saved session/);
+  assert.equal(app.clearCalls, 0, 'A later client401 must not become a false staff revocation');
+}
+
+const webClient = fixture({ os: 'web', respond: request => request.path === '/api/mobile/session' ? json({ error: 'No staff session' }, 401) : json(clientBody) });
+await webClient.flush();
+assert.deepEqual(webClient.requests.map(request => request.path), ['/api/mobile/session', '/api/client/me']);
+assert.equal(webClient.value.identity.kind, 'client', 'A definitive absent staff session may discover the customer cookie');
+const webBlocked = fixture({ os: 'web', respond: () => json({ error: 'Session revoked', should_logout: true }, 403) });
+await webBlocked.flush();
+assert.equal(webBlocked.requests.length, 1, 'An explicit staff revocation must not silently switch to a customer');
+assert.equal(webBlocked.value.identity, null);
+assert.match(webBlocked.value.error, /Session revoked/);
+
+for (const kind of ['staff', 'client']) {
+  const app = fixture({ saved: { kind, token: TOKEN_A }, respond: () => json({ success: false, error: 'Temporary outage' }, 503) });
+  await app.flush();
+  assert.deepEqual(app.saved, { kind, token: TOKEN_A });
+  assert.equal(app.value.identity, null);
+  assert.equal(app.value.loading, false);
+  assert.deepEqual(app.requests.map(request => request.path), [kind === 'staff' ? '/api/mobile/session' : '/api/client/me']);
+}
+for (const [status, body] of [[401, null], [403, { error: 'Session revoked', should_logout: true }]]) {
+  const app = fixture({ saved: { kind: 'staff', token: TOKEN_A }, respond: () => json(body, status) });
+  await app.flush();
+  assert.equal(app.saved, null);
+  assert.equal(app.value.identity, null);
+}
+
+let loginCount = 0;
+const subsequent = fixture({ respond: request => {
+  if (request.path === '/api/mobile/unified-login') {
+    loginCount++;
+    assert.equal(request.authorization, null, 'An explicit new login must never reuse the previous retained bearer');
+    assert.equal(request.body.latitude, 23.7, 'Login still requires GPS');
+    return json({ success: true, kind: loginCount === 1 ? 'staff' : 'client', mobileToken: loginCount === 1 ? TOKEN_A : TOKEN_B });
+  }
+  if (request.path === '/api/mobile/session') return json({ success: false, error: 'Temporary outage' }, 503);
+  assert.equal(request.path, '/api/client/me');
+  assert.equal(request.authorization, `Bearer ${TOKEN_B}`, 'The new identity must be verified only with its own token');
+  return json(clientBody);
+} });
+await subsequent.flush();
+await assert.rejects(subsequent.login({ identifier: 'staff-fixture', password: 'fixture' }), /Temporary outage/);
+assert.deepEqual(subsequent.saved, { kind: 'staff', token: TOKEN_A }, 'A transient post-login check retains the encrypted token for a same-actor restore');
+assert.equal(subsequent.value.identity, null, 'An unverified successful login grants no access');
+await subsequent.login({ identifier: 'client-fixture', password: 'fixture' });
+assert.equal(subsequent.value.identity.kind, 'client');
+assert.deepEqual(subsequent.saved, { kind: 'client', token: TOKEN_B });
+assert.deepEqual(subsequent.requests.map(request => request.path), ['/api/mobile/unified-login', '/api/mobile/session', '/api/mobile/unified-login', '/api/client/me']);
+
+const rejectedLogin = fixture({ saved: { kind: 'staff', token: TOKEN_A }, respond: request => request.path === '/api/mobile/unified-login' ? json({ error: 'Invalid credentials' }, 401) : json({ error: 'Temporary outage' }, 503) });
+await rejectedLogin.flush();
+await assert.rejects(rejectedLogin.login({ identifier: 'another-account', password: 'fixture' }), /Invalid credentials/);
+assert.equal(rejectedLogin.value.identity, null);
+assert.equal(rejectedLogin.saved, null, 'An explicit new login retires the previous pending identity even if new credentials are rejected');
+assert.equal(rejectedLogin.requests.at(-1).authorization, null);
+
+for (const [status, body] of [[401, null], [403, { error: 'Session revoked', should_logout: true }]]) {
+  const app = fixture({ respond: request => request.path === '/api/mobile/unified-login' ? json({ success: true, kind: 'staff', mobileToken: TOKEN_A }) : json(body, status) });
+  await app.flush();
+  await assert.rejects(app.login({ identifier: 'staff-fixture', password: 'fixture' }));
+  assert.equal(app.value.identity, null);
+  assert.equal(app.saved, null, 'Post-login server-confirmed revocation must clear the saved token');
+}
+const verifiedStaff = fixture({ respond: request => request.path === '/api/mobile/unified-login' ? json({ success: true, kind: 'staff', mobileToken: TOKEN_A }) : json(staffBody) });
+await verifiedStaff.flush();
+await verifiedStaff.login({ identifier: 'staff-fixture', password: 'fixture' });
+assert.equal(verifiedStaff.value.identity.kind, 'staff');
+assert.equal(verifiedStaff.value.identity.staffId, 11);
+console.log('Mobile auth runtime: restore actor isolation, transient verification, strict revocation, new-login token isolation and verified identities passed');

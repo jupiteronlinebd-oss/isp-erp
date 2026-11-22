@@ -7,10 +7,12 @@ import { shouldEndStaffSession } from './staff-session-policy';
 // A temporary API/GPS/transport outage is not evidence of token revocation.
 class SessionVerificationError extends Error {
   readonly revoked: boolean;
-  constructor(message: string, revoked: boolean) {
+  readonly status: number;
+  constructor(message: string, revoked: boolean, status: number) {
     super(message);
     this.name = 'SessionVerificationError';
     this.revoked = revoked;
+    this.status = status;
   }
 }
 type LoginInput = { identifier: string; password: string };
@@ -30,6 +32,7 @@ async function loadIdentity(kind: ActorKind): Promise<MobileIdentity> {
     throw new SessionVerificationError(
       typeof body?.error === 'string' ? body.error : 'Could not verify saved session.',
       shouldEndStaffSession(response.status, body),
+      response.status,
     );
   }
   if (kind === 'staff') return { kind, name: body.user.name, role: body.user.role, staffId: body.user.staffId, permissions: body.permissions || [] };
@@ -45,7 +48,13 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       if (kind) setIdentity(await loadIdentity(kind));
       else if (Platform.OS === 'web') {
         try { setIdentity(await loadIdentity('staff')); }
-        catch { setIdentity(await loadIdentity('client')); }
+        catch (error) {
+          // Only an absent staff session permits discovery of a customer cookie.
+          // An outage, permission failure or explicit staff revocation must not
+          // silently switch actors or become a false revocation from client401.
+          if (!(error instanceof SessionVerificationError && error.status === 401)) throw error;
+          setIdentity(await loadIdentity('client'));
+        }
       }
     } catch (error) {
       // Keep the encrypted token during transient network, server or permission
@@ -136,6 +145,10 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
   const login = useCallback(async ({ identifier, password }: LoginInput) => {
     setError('');
     const location = await locationPayload();
+    // A new sign-in attempt must not inherit an earlier pending actor/token.
+    // Keep transient restore failures recoverable until the user signs in again.
+    setIdentity(null);
+    await clearMobileSession();
     const response = await apiRequest('/api/mobile/unified-login', {
       method: 'POST',
       body: JSON.stringify({ identifier: identifier.trim(), password, ...location }),
@@ -149,8 +162,8 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       const verifiedIdentity = await loadIdentity(kind);
       setIdentity(verifiedIdentity);
     } catch (error) {
-      // A successful login response is not enough: never retain an unusable
-      // token if the follow-up authenticated identity check fails.
+      // A successful login response grants no access until verification. Retain
+      // its token on transient failure for same-actor restore, not after revocation.
       if (error instanceof SessionVerificationError && error.revoked) {
         await clearMobileSession();
       }
