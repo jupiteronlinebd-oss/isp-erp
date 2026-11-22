@@ -28,7 +28,7 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
   const issueDateExpr = input.generationMode === "client_billing_date" ? clientIssueDate : "cycle.issue_date";
   const dueDateExpr = input.generationMode === "client_billing_date" ? clientDueDate : "cycle.due_date";
   const clientDueFilter = input.generationMode === "client_billing_date"
-    ? `AND ${clientIssueDate} <= ?`
+    ? `AND (c.billing_start_month IS NULL OR c.billing_start_month <= cycle.period) AND ${clientIssueDate} <= ?`
     : "";
   const statements = [
     db.prepare(`
@@ -41,7 +41,6 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
       FROM customers c
       CROSS JOIN (SELECT ? AS period, ? AS issue_date, ? AS due_date, ? AS run_id, ? AS due_day, ? AS fixed_billing_day) cycle
       WHERE c.archived_at IS NULL
-        AND (c.billing_start_month IS NULL OR c.billing_start_month <= cycle.period)
         AND lower(c.status) = 'active'
         AND round(coalesce(c.monthly_bill, 0), 2) > 0
         ${clientDueFilter}
