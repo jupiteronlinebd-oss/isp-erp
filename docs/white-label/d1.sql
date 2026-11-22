@@ -192,3 +192,29 @@ INSERT OR IGNORE INTO permissions(permission_key,module,action,description) VALU
 ('ui.settings.import','white_label','import','Import UI configuration'),
 ('erp.data.export','white_label','export_data','Export authorized business records'),
 ('erp.data.import','white_label','import_data','Import authorized business records');
+-- Look up selected options from the actual value rows for every supported entity.
+CREATE TRIGGER IF NOT EXISTS erp_ui_keep_selected_options BEFORE INSERT ON erp_ui_revisions
+BEGIN
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM erp_ui_field_values v JOIN erp_ui_field_keys k USING(entity,field_key),
+   json_each(CASE k.value_type WHEN 'multiChoice' THEN v.value_json WHEN 'choice' THEN json_array(json_extract(v.value_json,'$')) ELSE '[]' END) selected
+  WHERE NOT EXISTS(SELECT 1 FROM json_each(NEW.config_json,'$.forms') f,json_each(f.value,'$.sections') s,
+    json_each(s.value,'$.fields') field,json_each(field.value,'$.options') opt
+    WHERE json_extract(f.value,'$.entity')=v.entity AND json_extract(field.value,'$.key')=v.field_key
+      AND json_extract(opt.value,'$.key')=selected.value))
+ THEN RAISE(ABORT,'hide linked menu or option instead of deleting it') END;
+END;
+CREATE TRIGGER IF NOT EXISTS erp_ui_keep_business_menus BEFORE INSERT ON erp_ui_revisions
+BEGIN
+ SELECT CASE WHEN EXISTS(
+   SELECT 1 FROM erp_ui_publication p JOIN erp_ui_revisions r ON r.id=p.revision_id,
+   json_tree(r.config_json,'$.navigation.items') j
+   WHERE j.type='object' AND (
+    (json_extract(CASE WHEN j.type='object' THEN j.value ELSE '{}' END,'$.routeKey') IN ('customers','customers-new') AND EXISTS(SELECT 1 FROM customers))
+    OR (json_extract(CASE WHEN j.type='object' THEN j.value ELSE '{}' END,'$.routeKey') IN ('billing','billing-list') AND EXISTS(SELECT 1 FROM invoices))
+    OR (json_extract(CASE WHEN j.type='object' THEN j.value ELSE '{}' END,'$.routeKey')='billing-collections' AND EXISTS(SELECT 1 FROM payments)))
+   AND NOT EXISTS(SELECT 1 FROM json_tree(NEW.config_json,'$.navigation.items') n WHERE n.type='object'
+    AND json_extract(CASE WHEN n.type='object' THEN n.value ELSE '{}' END,'$.key')=json_extract(CASE WHEN j.type='object' THEN j.value ELSE '{}' END,'$.key')
+    AND json_extract(CASE WHEN n.type='object' THEN n.value ELSE '{}' END,'$.routeKey')=json_extract(CASE WHEN j.type='object' THEN j.value ELSE '{}' END,'$.routeKey')))
+ THEN RAISE(ABORT,'hide linked menu or option instead of deleting it') END;
+END;

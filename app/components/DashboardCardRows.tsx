@@ -1,4 +1,6 @@
 import { Children, Fragment, isValidElement, type ReactElement, type ReactNode } from "react";
+import {useRouteLoaderData} from "react-router";
+import type {StaffUi} from "../lib/ui-catalog";
 import { byDashboardOrder } from "../lib/dashboard-layout";
 
 type RowProps = {className:string; label?:string; heading?:ReactNode; children:ReactNode};
@@ -11,13 +13,17 @@ export function CardRow({className,label,children,heading}:RowProps) {
 
 // Keep matching neighbours in the same responsive grid, including after a move between sections.
 export function DashboardCardRows({children,order}:{children:ReactNode;order:string[]}) {
+  const shell=useRouteLoaderData("root") as {ui?:StaffUi|null}|undefined;
+  const widgets=shell?.ui?.widgets.filter(w=>w.page==="dashboard"&&w.renderer!=="shortcut")||[];
+  const hidden=new Set(widgets.filter(w=>!w.visible).map(w=>w.key));
+  const effectiveOrder=[...new Set([...widgets.map(w=>w.key),...order])];
   const entries=Children.toArray(children).flatMap(row=>{
     if(!isValidElement<RowProps>(row)) return [];
     return Children.toArray(row.props.children).flatMap(card=>
-      isValidElement<CardProps>(card) && !card.props.hidden ? [{row:row.props,card}] : []);
+      isValidElement<CardProps>(card) && !card.props.hidden && !hidden.has(card.props["data-dash-card"]) ? [{row:row.props,card}] : []);
   });
   const runs:{row:RowProps;cards:ReactElement<CardProps>[]}[]=[];
-  for(const entry of byDashboardOrder(entries,order,entry=>entry.card.props["data-dash-card"])) {
+  for(const entry of byDashboardOrder(entries,effectiveOrder,entry=>entry.card.props["data-dash-card"])) {
     const last=runs[runs.length-1];
     if(last?.row===entry.row) last.cards.push(entry.card);
     else runs.push({row:entry.row,cards:[entry.card]});

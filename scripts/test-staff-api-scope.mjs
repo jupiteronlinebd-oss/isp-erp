@@ -39,8 +39,8 @@ async function load(filename) {
     const start = original.indexOf('export async function loader(');
     const end = original.indexOf('export default function CustomersPage()',start);
     assert.ok(start>=0&&end>start,'Customer page loader must remain discoverable');
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|auth.server|sms|list-layout|list-layout.server)";/.test(line));
-    assert.equal(imports.length,7,'Load the page data dependencies from source');
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
+    assert.equal(imports.length,8,'Load the page data dependencies from source');
     original=imports.join('\n')+'\n'+original.slice(start,end);
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});

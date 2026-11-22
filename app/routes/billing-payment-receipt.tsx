@@ -1,3 +1,4 @@
+import {DocumentNotes} from "../components/DocumentNotes";
 import {printedBrand} from "../lib/invoice-presentation";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { useLoaderData } from "react-router";
@@ -37,14 +38,14 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const scope = await getPaymentSettlementScope(env.DB, Number(payment.customer_id), session);
   if (!scope.allowed) throw new Response("Payment outside assigned Branch / POP", { status: 403 });
 
-  return Response.json({ payment,brand:await printedBrand(env.DB) }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json({ payment,brand:await printedBrand(env.DB,"receipt") }, { headers: { "Cache-Control": "no-store" } });
 }
 
 const money = (value: unknown) => "৳" + Number(value || 0).toLocaleString("en-BD", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const text = (value: unknown) => value == null || String(value).trim() === "" ? "—" : String(value);
 
 export default function BillingPaymentReceiptPage() {
-  const { t } = useUiLanguage();
+  const { t,language } = useUiLanguage();
   const { payment,brand } = useLoaderData<typeof loader>() as any;
   return <main className="payment-receipt">
     <style>{`
@@ -65,7 +66,7 @@ export default function BillingPaymentReceiptPage() {
     `}</style>
     <header className="receipt-actions"><a href="/billing/collections">← {t("Back to collections")}</a><button type="button" onClick={() => window.print()}>{t("Print / Save PDF")}</button></header>
     <article className="receipt-sheet">
-      <div className="receipt-top"><div>{brand.showLogo&&<img alt="Jupiter Online Services" src="/jupiter-logo.svg" width="66" height="50" style={{objectFit:"contain"}}/>}<div className="receipt-brand">{t("Jupiter Online Services")}</div>{brand.address&&<div className="receipt-muted" style={{whiteSpace:"pre-line"}}>{brand.address}</div>}<span className="receipt-stamp">{t("APPROVED PAYMENT")}</span></div>
+      <div className="receipt-top"><div>{brand.showLogo&&<img alt={brand.companyName} src={brand.logo} width="66" height="50" style={{objectFit:"contain"}}/>}<div className="receipt-brand">{brand.companyName}</div>{brand.document?.headerNote[language]&&<p>{brand.document.headerNote[language]}</p>}{brand.address&&<div className="receipt-muted" style={{whiteSpace:"pre-line"}}>{brand.address}</div>}<span className="receipt-stamp">{t("APPROVED PAYMENT")}</span></div>
         <div style={{ textAlign: "right" }}><b>{t("Payment Receipt")}</b><h2>JOS-RCPT-{payment.id}</h2><div className="receipt-muted">{t("Payment Date")}: {text(payment.payment_date)}</div></div></div>
       <div className="receipt-grid"><div><small>{t("Customer")}</small><h2>{text(payment.customer_name)}</h2><div>{text(payment.client_code)}{payment.username ? " · " + payment.username : ""}</div><div>{text(payment.mobile_number || payment.phone)}</div><div className="receipt-muted">{text(payment.address)}</div></div>
         <div><small>{t("Invoice")}</small><h2>{text(payment.invoice_number)}</h2><div>{t("Billing Period")}: {text(payment.billing_period)}</div><div className="receipt-muted">{t("Payment Method")}: {text(payment.payment_method)}</div><div className="receipt-muted">{t("Transaction / Reference")}: {text(payment.reference || payment.transaction_id)}</div></div></div>
@@ -74,6 +75,7 @@ export default function BillingPaymentReceiptPage() {
       <div className="receipt-line receipt-total"><span>{t("Invoice Balance Due")}</span><span>{money(payment.balance_due)}</span></div>
       <div className="receipt-grid"><div className="receipt-muted">{t("Received By")}: {text(payment.received_by_name)}</div><div className="receipt-muted">{t("Approved By")}: {text(payment.approved_by_name)}</div></div>
       <p className="receipt-muted">{t("This receipt is available only for an approved and settled payment.")}</p>
+      <DocumentNotes brand={brand} lang={language}/>
     </article>
   </main>;
 }

@@ -1,5 +1,6 @@
 import { bulkActions, columnNames } from "../lib/list-layout";
 import { ListColumns, ListActions, ListCells } from "../components/ListColumns";
+import {mergeTable,tableSettings} from "../lib/ui-table.server";
 import { listForStaff, readListLayout } from "../lib/list-layout.server";
 const customerRemainingDays = (value: string | null | undefined): string => {
   if (!value) return "—";
@@ -44,16 +45,17 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const search = url.searchParams.get("q") || "";
   const requestedStatus = (url.searchParams.get("status") || "").toLowerCase();
   const status = ["active", "inactive", "left", "blocked", "deactivated", "waiver"].includes(requestedStatus) ? requestedStatus : "";
-  const limitParam = (url.searchParams.get("limit") || "100").toLowerCase();
+  const uiTable=await tableSettings(db,"clients");
+  const limitParam = (url.searchParams.get("limit") || String(uiTable?.pageSize||100)).toLowerCase();
   const pageSize = limitParam === "all" ? Number.MAX_SAFE_INTEGER : [10,25,50,100,250,500,1000].includes(Number(limitParam)) ? Number(limitParam) : 100;
   const sortParam = url.searchParams.get("sort") || "default";
   const sort = ["code","username","zone","expire","due"].includes(sortParam) ? sortParam : "default";
   const direction = url.searchParams.get("dir") === "asc" ? "asc" : "desc";
   const clean = (key: string, max = 100) => (url.searchParams.get(key) || "").trim().slice(0,max);
-  const layout = await readListLayout(db,"clients");
+  const layout = await mergeTable(db,"clients",await readListLayout(db,"clients"),uiTable);
   const mayReadColumn = (label:string) => {
     const field = layout.items.find(i=>i.id==="c"+columnNames.clients.indexOf(label));
-    return !field?.permission || hasPermission(session,field.permission);
+    return (!field?.permission || hasPermission(session,field.permission)) && (!field?.resourcePermission||hasPermission(session,field.resourcePermission));
   };
   const filterPayments = (hasPermission(session,"billing.view") || hasPermission(session,"payments.view"))
     && mayReadColumn("Due") && mayReadColumn("Received");

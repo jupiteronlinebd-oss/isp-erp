@@ -9,7 +9,7 @@ export type ListCommands=Record<string,ReactElement<any>|undefined|false>;
 const paint=(i:ListItem):CSSProperties=>({color:i.text||undefined,background:i.background||undefined});
 
 export function ListCells({list,view,row,children}:{list:ListName;view:ListView;row?:any;children:ReactNode}) {
-  const {t}=useUiLanguage(), cells=Children.toArray(children);
+  const {t,language}=useUiLanguage(), cells=Children.toArray(children);
   return <>{view.items.filter(i=>i.place==="column").map(i=>{
     const tone={"--list-text":i.text||undefined,"--list-background":i.background||undefined} as CSSProperties;
     const attrs={"data-list-col":i.id,"data-list-ink":i.text||undefined,"data-list-paper":i.background||undefined,style:tone};
@@ -18,8 +18,8 @@ export function ListCells({list,view,row,children}:{list:ListName;view:ListView;
     if(!isValidElement(node))return null;
     const cell=node as ReactElement<{children:ReactNode;style?:CSSProperties}>;
     let content=cell.props.children;
-    if(!row && i.label!==columnNames[list][index]){
-      content=isValidElement<any>(content)?cloneElement(content,{},t(i.label)):t(i.label);
+    if(!row && (i.label!==columnNames[list][index]||language==="bn"&&i.labelBn)){
+      content=isValidElement<any>(content)?cloneElement(content,{},language==="bn"&&i.labelBn||t(i.label)):language==="bn"&&i.labelBn||t(i.label);
     }
     return cloneElement(cell,{...attrs,key:i.id,style:{...cell.props.style,...tone}},content);
   })}</>;

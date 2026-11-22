@@ -175,7 +175,7 @@ export async function getCustomersPaginated(
 }
 
 /** Insert a customer from an allowlist of profile fields. Use the active package price unless the caller supplies a validated, authorized monthly charge. */
-export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number) {
+export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = []) {
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 150) : "";
   const phone = typeof input.phone === "string" ? input.phone.trim().slice(0, 30) : "";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
@@ -275,7 +275,8 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     ? `VALUES (${placeholders})`
     : `SELECT ${placeholders} FROM customer_entry_layout WHERE id=1 AND revision=?`;
   const insert = db.prepare(`INSERT INTO customers (${columns.join(", ")}) ${fromValues}`);
-  const result = await insert.bind(...(layoutRevision === undefined ? values : [...values, layoutRevision])).run();
+  const statement=insert.bind(...(layoutRevision === undefined ? values : [...values, layoutRevision]));
+  const result=extensions.length?(await db.batch([statement,...extensions]))[0]:await statement.run();
   if (layoutRevision !== undefined && !result.meta.changes) {
     throw new CustomerFieldError("", "The form settings changed. Review the updated fields and save again.");
   }

@@ -1,0 +1,98 @@
+import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "./auth.server";
+import {defaultMenu,defaultUi,capability,type StaffUi} from "./ui-catalog";
+import {validateUi} from "./ui-contract";
+import type {UiConfig,UiNavItem} from "./ui-types";
+
+export type UiEnv=AuthEnv & {BRAND_ASSETS:R2Bucket;BACKUPS:R2Bucket};
+type Snapshot={revision:number;config:UiConfig};
+export async function published(db:D1Database,cache?:KVNamespace):Promise<Snapshot>{
+ let top:{revision_id:number|null}|null;
+ try{top=await db.prepare("SELECT revision_id FROM erp_ui_publication WHERE singleton=1").first<{revision_id:number|null}>();}
+ catch(e){if(!String(e).includes("no such table"))throw e;return {revision:0,config:defaultUi()};}
+ const revision=top?.revision_id||0;
+ if(!revision)return {revision:0,config:defaultUi()};
+ const key="ui:v1:jupiterbd:r:"+revision;
+ if(cache){
+   const cached=await cache.get<Snapshot>(key,"json").catch(()=>null);
+   if(cached?.revision===revision&&cached.config)return cached;
+ }
+ const row=await db.prepare("SELECT config_json FROM erp_ui_revisions WHERE id=?").bind(revision).first<{config_json:string}>();
+ if(!row)throw new Error("Published revision is missing");
+ const config=JSON.parse(row.config_json) as UiConfig;
+ if(cache){const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(row.config_json));
+   await cache.put(key,JSON.stringify({schemaVersion:1,revision,config,sha256:Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("")}),{expirationTtl:86400}).catch(()=>{});}
+ return {revision,config};
+}
+export async function requireUi(env:UiEnv,request:Request,permission:string){
+ const staff=await getStaffSession(env,request);
+ if(!staff||!hasPermission(staff,permission))throw new Response("Permission required",{status:staff?403:401});
+ if(request.method!=="GET"&&(!isSameOrigin(request)||request.method!=="POST"))throw new Response("Invalid request",{status:403});
+ return staff;
+}
+export async function staffProjection(db:D1Database,staff:StaffSession,{revision,config}:Snapshot):Promise<StaffUi>{
+ const entries=revision?(await db.prepare("SELECT p.permission_key FROM erp_ui_capabilities c JOIN permissions p ON p.id=c.permission_id").all<{permission_key:string}>()).results:[];
+ const managed=new Set(entries.map(r=>r.permission_key));
+ const allowed=(kind:string,key:string)=>!managed.has(capability(kind,key))||hasPermission(staff,capability(kind,key));
+ const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>n.visible&&allowed("menu",n.key)).map(n=>({...n,children:menu(n.children)}));
+ const navigation={...config.navigation,items:menu(config.navigation.items)};
+ return {revision,customNav:config.navigation.items.length>0,branding:config.branding,theme:config.theme,navigation,actions:config.actions.filter(a=>a.visible&&allowed("action",a.key)),
+ widgets:config.widgets.map(w=>({...w,visible:w.visible&&allowed("widget",w.key)})),tables:config.tables.map(t=>({...t,columns:t.columns.filter(c=>allowed("column",t.key+"."+c.key))})),
+ helpLocations:config.helpLocations,appearanceOverrides:config.appearanceOverrides};
+}
+export async function configuration(db:D1Database){
+ const snapshot=await published(db);
+ if(snapshot.revision)return snapshot;
+ const initial=await db.prepare("SELECT value FROM settings WHERE key='billing.invoice_brand.v1'").first<{value:string}>();
+ if(initial){const saved=JSON.parse(initial.value);snapshot.config.branding.address=saved.address||"";for(const d of snapshot.config.documents){d.showAddress=!!saved.showAddress;d.showLogo=!!saved.showLogo;}}
+ return snapshot;
+}
+export async function editPage(env:UiEnv,staff:StaffSession){
+ const [state,draft,history]=await Promise.all([configuration(env.DB),
+ env.DB.prepare("SELECT config_json,base_revision,version FROM erp_ui_drafts WHERE actor_id=?").bind(staff.staffId).first<{config_json:string;base_revision:number|null;version:number}>(),
+ env.DB.prepare("SELECT r.id,r.operation,r.created_at,s.name FROM erp_ui_revisions r LEFT JOIN staff s ON s.id=r.actor_id ORDER BY r.id DESC LIMIT 60").all<{id:number;operation:string;created_at:string;name:string}>()]);
+ return {config:draft?JSON.parse(draft.config_json) as UiConfig:state.config,base:draft?draft.base_revision:state.revision||null,version:draft?.version||0,
+ revision:state.revision,history:history.results,permissions:staff.permissions,role:staff.role};
+}
+export async function persist(env:UiEnv,request:Request){
+ const staff=await requireUi(env,request,"ui.customize");
+ const type=request.headers.get("content-type")||"";if(!type.startsWith("application/json"))throw new Response("JSON required",{status:415});
+ if(Number(request.headers.get("content-length")||0)>830000)throw new Response("Settings too large",{status:413});
+ const raw=await request.text();if(raw.length>830000)throw new Response("Settings too large",{status:413});
+ const body=JSON.parse(raw); const {op,base,version}=body;
+ if(!["draft","publish","import","reset","restore"].includes(op)||!(base===null||Number.isSafeInteger(base))||!Number.isSafeInteger(version)||version<0)throw Error("Invalid settings request");
+ const db=env.DB;
+ if(op!=="draft"&&!hasPermission(staff,"ui.publish")||op==="reset"&&!hasPermission(staff,"ui.reset")||op==="import"&&!hasPermission(staff,"ui.settings.import"))throw new Response("Permission required",{status:403});
+ let config:UiConfig;
+ if(op==="restore"){const old=await db.prepare("SELECT config_json FROM erp_ui_revisions WHERE id=?").bind(Number(body.restore)).first<{config_json:string}>();if(!old)throw Error("Revision not found");config=JSON.parse(old.config_json);}
+ else if(op==="reset"){
+  const current=(await published(db)).config;config=defaultUi();
+  const linked=await db.prepare("SELECT DISTINCT entity,field_key FROM erp_ui_field_values UNION SELECT entity,field_key FROM erp_ui_record_links WHERE kind='option'").all<{entity:string;field_key:string}>();
+  const keys=new Set(linked.results.map(v=>v.entity+"."+v.field_key));
+  config.forms=current.forms.map(f=>({...f,sections:f.sections.map(s=>({...s,fields:s.fields.filter(v=>keys.has(f.entity+"."+v.key)).map(v=>({...v,visible:false,required:false}))})).filter(s=>s.fields.length)})).filter(f=>f.sections.length);
+  const links=await db.prepare("SELECT DISTINCT resource_key FROM erp_ui_record_links WHERE kind='menu'").all<{resource_key:string}>();
+  const ids=new Set(links.results.map(v=>v.resource_key));const types=await db.prepare("SELECT EXISTS(SELECT 1 FROM customers) customers,EXISTS(SELECT 1 FROM invoices) invoices,EXISTS(SELECT 1 FROM payments) payments").first<{customers:number;invoices:number;payments:number}>();function protect(items:UiNavItem[]){for(const n of items){if(n.routeKey&&(types?.customers&&["customers","customers-new"].includes(n.routeKey)||types?.invoices&&["billing","billing-list"].includes(n.routeKey)||types?.payments&&n.routeKey==="billing-collections"))ids.add(n.key);protect(n.children);}}protect(current.navigation.items);function keep(items:UiNavItem[]):UiNavItem[]{return items.flatMap(n=>{const children=keep(n.children);return ids.has(n.key)||children.length?[{...n,visible:false,children}]:[];});}
+  if(ids.size){const inherited=defaultMenu();const baseKeys=new Set<string>();function collect(items:UiNavItem[]){for(const n of items){baseKeys.add(n.key);collect(n.children);}}collect(inherited);config.navigation.items=[...inherited,...keep(current.navigation.items).filter(n=>!baseKeys.has(n.key))];}
+ }else{validateUi(body.config);config=body.config;}
+ validateUi(config);
+ const json=JSON.stringify(config);
+ if(new TextEncoder().encode(json).length>800000)throw new Response("Settings too large",{status:413});
+ const assets=[["logo",config.branding.logoAsset],["favicon",config.branding.faviconAsset],["banner",config.branding.bannerAsset],...config.documents.map(d=>["signature",d.signatureAsset])].filter(([,id])=>id);
+ if(assets.length){const matches=await db.batch(assets.map(([purpose,id])=>db.prepare("SELECT 1 FROM erp_ui_assets WHERE asset_id=? AND purpose=?").bind(id,purpose)));if(matches.some(r=>!r.results.length))throw Error("Asset missing or wrong image purpose");}
+ if(op==="draft"){
+ const result=await db.prepare(`INSERT INTO erp_ui_drafts(actor_id,base_revision,config_json,version) SELECT ?,?,?,1 WHERE ?=0 OR EXISTS(SELECT 1 FROM erp_ui_drafts WHERE actor_id=? AND version=?)
+ ON CONFLICT(actor_id) DO UPDATE SET base_revision=excluded.base_revision,config_json=excluded.config_json,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE version=?`)
+ .bind(staff.staffId,base,json,version,staff.staffId,version,version).run();
+ if(!result.meta.changes)throw new Response("Draft changed; reload",{status:409});
+ return {version:version+1,revision:base};}
+ const id=String(body.requestId||"");if(!/^[a-f0-9-]{36}$/i.test(id))throw Error("Invalid publication ID");
+ const replay=await db.prepare("SELECT id,parent_id,operation,actor_id,config_json FROM erp_ui_revisions WHERE request_id=?").bind(id).first<any>();
+ if(replay){if(replay.actor_id!==staff.staffId||replay.parent_id!==base||replay.operation!==op||replay.config_json!==json)throw new Response("Request ID conflict",{status:409});return {revision:replay.id,version:0};}
+ const statements:D1PreparedStatement[]=[];
+ for(const form of config.forms)for(const section of form.sections)for(const f of section.fields)if(f.source==="custom"){
+ statements.push(db.prepare("INSERT INTO erp_ui_field_keys(entity,field_key,value_type) VALUES(?,?,?) ON CONFLICT(entity,field_key) DO UPDATE SET value_type=excluded.value_type WHERE value_type<>excluded.value_type").bind(form.entity,f.key,f.type));}
+ statements.push(db.prepare("INSERT INTO erp_ui_revisions(parent_id,request_id,operation,actor_id,config_json) VALUES(?,?,?,?,?) RETURNING id").bind(base,id,op,staff.staffId,json));
+ const at=statements.length-1;statements.push(db.prepare("DELETE FROM erp_ui_drafts WHERE actor_id=? AND version=?").bind(staff.staffId,version));
+ const result=await db.batch(statements);
+ return {revision:Number((result[at].results[0] as {id:number}).id),version:0};
+}
+

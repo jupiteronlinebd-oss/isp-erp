@@ -1,3 +1,4 @@
+import type {UiConfig, UiDocument} from "./ui-types";
 export const invoiceBrandKey = "billing.invoice_brand.v1";
 export const invoiceBrandPermission = "settings.invoice_brand.manage";
 export const invoiceDefaults = { showLogo: true, showAddress: false, address: "", revision: "" };
@@ -9,9 +10,15 @@ export async function readInvoiceBrand(db: D1Database): Promise<InvoiceBrand> {
   return { showLogo:value.showLogo === true, showAddress:value.showAddress === true,
     address:String(value.address || ""), revision:String(value.revision || "") };
 }
-export async function printedBrand(db:D1Database) {
-  const brand = await readInvoiceBrand(db);
-  return {showLogo:brand.showLogo, address:brand.showAddress ? brand.address : ""};
+export async function printedBrand(db:D1Database,kind:"invoice"|"receipt"="invoice") {
+  let row:{config_json:string}|null=null;
+  try{row=await db.prepare("SELECT config_json FROM erp_ui_publication p JOIN erp_ui_revisions r ON r.id=p.revision_id WHERE p.singleton=1").first<{config_json:string}>();}
+  catch(error){if(!String(error).includes("no such table"))throw error;}
+  if(row){const config=JSON.parse(row.config_json) as UiConfig,brand=config.branding,document=config.documents.find(d=>d.kind===kind)!;
+    return {showLogo:document.showLogo&&brand.logoMode!=="hidden",logo:brand.logoMode==="uploaded"?"/ui-assets/"+brand.logoAsset:"/jupiter-logo.svg",
+      companyName:brand.companyName,address:document.showAddress?brand.address:"",document};}
+  const brand=await readInvoiceBrand(db);
+  return {showLogo:brand.showLogo,address:brand.showAddress?brand.address:"",companyName:"Jupiter Online Services",logo:"/jupiter-logo.svg",document:null as UiDocument|null};
 }
 
 export type PrintedBrand = Awaited<ReturnType<typeof printedBrand>>;

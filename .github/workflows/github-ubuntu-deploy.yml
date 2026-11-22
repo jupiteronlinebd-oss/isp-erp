@@ -7,6 +7,13 @@ on:
       - '**/*.md'
       - 'docs/**'
   workflow_dispatch:
+    inputs:
+      release_schema:
+        description: 'Check or apply only the additive white-label release migrations (0145–0153)'
+        required: false
+        type: choice
+        default: none
+        options: [none, check, apply]
   # Default production workflow: GitHub-hosted Ubuntu, tests and build before deploy.
 
 permissions:
@@ -18,7 +25,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release-schema:
+    if: github.event_name == 'workflow_dispatch' && (inputs.release_schema == 'check' || inputs.release_schema == 'apply')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --include=optional
+      - name: Verify the configured ERP schema and run the selected operation
+        run: python3 scripts/white-label-release-schema.py "$SCHEMA_MODE"
+        env:
+          SCHEMA_MODE: ${{ inputs.release_schema }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
   test-oracle:
+    if: github.event_name == 'push' || inputs.release_schema == 'none' || inputs.release_schema == ''
+
     # Keep Oracle host deferred: run the same compatibility checks on ephemeral GitHub Ubuntu.
     runs-on: ubuntu-latest
     timeout-minutes: 30

@@ -1132,6 +1132,8 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/network/accounting" || path === "/api/network-accounting") return "btrc.accounting.view";
   if (path === "/btrc/settings" || path === "/api/btrc-accounting-settings") return "btrc.accounting.manage";
   const staffPage=path.replace(/\.data$/,"");
+  if(staffPage==="/settings/customizer" || path==="/api/ui-settings" || path==="/api/ui-settings/roles")return "ui.customize";
+  if(path==="/api/ui-settings/assets")return "ui.brand.assets";
   if(staffPage==="/settings/invoice-brand") return "settings.invoice_brand.manage";
   if(staffPage==="/settings/billing-grace") return "settings.billing_grace.manage";
   if(/^\/settings\/list-layout\/(clients|billing)$/.test(staffPage))return "settings.list_layout.manage";
@@ -1331,7 +1333,7 @@ export default {
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
-    } else if (!publicPaths.has(path) && !isPublicInvoice) {
+    } else if (!publicPaths.has(path) && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
       const sessionLocationRequest = path === "/api/session-location";
       let session: StaffSession | null;
       try {

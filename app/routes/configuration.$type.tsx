@@ -1,3 +1,6 @@
+import {getStaffSession,isSameOrigin,type AuthEnv} from "../lib/auth.server";
+import {captureFields,existingValues,fieldInput,fieldWrites,formSections} from "../lib/ui-fields.server";
+import {PublishedFields} from "../components/PublishedFields";
 import { useUiLanguage } from "../lib/use-ui-language";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { Form, useActionData, useLoaderData } from "react-router";
@@ -62,13 +65,15 @@ export async function loader({context,params}:LoaderFunctionArgs){
  }
  const routers=type==="package"?(await db.prepare("SELECT id,name FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY name").all()).results||[]:[];
  const profiles=type==="package"?(await db.prepare("SELECT router_id,profile_name,rate_limit FROM mikrotik_ppp_profiles ORDER BY profile_name").all()).results||[]:[];
- return {type,category,items,parents,routers,profiles,clientTypes,vasServices};
+ const extensionSections=type==="package"?await formSections(db,"package"):[];
+ return {extensionSections,extensionValues:extensionSections.length?await existingValues(db,"package"):{},type,category,items,parents,routers,profiles,clientTypes,vasServices};
 }
 
 export async function action({context,params,request}:ActionFunctionArgs){
  const type=String(params.type||"");
  if(!categories[type]) return Response.json({error:"Invalid configuration category"},{status:400});
  const db=(context.cloudflare.env as Env).DB;
+ if(!isSameOrigin(request))throw new Response("Invalid origin",{status:403});
  const form=await request.formData();
  const intent=String(form.get("intent")||"create");
  const id=Number(form.get("id")||0);
@@ -120,6 +125,8 @@ export async function action({context,params,request}:ActionFunctionArgs){
    if(intent!=="delete" && (!name||!Number.isSafeInteger(speed)||speed<1||speed>100000||!Number.isFinite(price)||price<0||price>100000000||!Number.isSafeInteger(duration)||duration<1||duration>3650||!["active","inactive"].includes(status)))
      return Response.json({error:"Enter a valid name, speed, price, duration and status."},{status:400});
    try{
+  const actor=await getStaffSession(context.cloudflare.env as AuthEnv,request);if(!actor)throw new Response("Unauthorized",{status:401});
+  let extra;try{extra=intent==="delete"?[]:await captureFields(db,"package",fieldInput(form));}catch(e){return Response.json({error:(e as Error).message},{status:400});}
   if(intent==="delete"){
        if(!Number.isSafeInteger(id)||id<1) return Response.json({error:"Invalid package"},{status:400});
        const used=await db.prepare("SELECT id FROM customers WHERE package_id=? UNION ALL SELECT id FROM invoices WHERE package_id=? UNION ALL SELECT id FROM customer_requests WHERE requested_package_id=? LIMIT 1").bind(id,id,id).first();
@@ -127,13 +134,13 @@ export async function action({context,params,request}:ActionFunctionArgs){
        await db.batch([db.prepare("DELETE FROM package_vas_services WHERE package_id=?").bind(id),db.prepare("DELETE FROM packages WHERE id=?").bind(id)]);
      }else if(intent==="update"){
        if(!Number.isSafeInteger(id)||id<1) return Response.json({error:"Invalid package"},{status:400});
-       await db.prepare("UPDATE packages SET name=?,speed_mbps=?,bandwidth_allocation_mb=?,price=?,duration_days=?,description=?,is_active=?,mikrotik_router_id=?,mikrotik_profile_name=?,client_type_id=?,display_on_profile=? WHERE id=?")
-        .bind(name,speed,bandwidthAllocation,price,duration,description||null,status==="active"?1:0,routerId||null,profileName||null,clientTypeId,displayOnProfile,id).run();
-       const statements=[db.prepare("DELETE FROM package_vas_services WHERE package_id=?").bind(id),...vasIds.map(vasId=>db.prepare("INSERT INTO package_vas_services(package_id,vas_service_id,assignment_mode) VALUES(?,?,?)").bind(id,vasId,assignmentMode))];
+       const change=db.prepare("UPDATE packages SET name=?,speed_mbps=?,bandwidth_allocation_mb=?,price=?,duration_days=?,description=?,is_active=?,mikrotik_router_id=?,mikrotik_profile_name=?,client_type_id=?,display_on_profile=? WHERE id=?")
+        .bind(name,speed,bandwidthAllocation,price,duration,description||null,status==="active"?1:0,routerId||null,profileName||null,clientTypeId,displayOnProfile,id);
+       const statements=[change,...fieldWrites(db,"package",actor.staffId,extra,id),db.prepare("DELETE FROM package_vas_services WHERE package_id=?").bind(id),...vasIds.map(vasId=>db.prepare("INSERT INTO package_vas_services(package_id,vas_service_id,assignment_mode) VALUES(?,?,?)").bind(id,vasId,assignmentMode))];
        await db.batch(statements);
      }else{
-       const created=await db.prepare("INSERT INTO packages(name,speed_mbps,bandwidth_allocation_mb,price,duration_days,description,is_active,mikrotik_router_id,mikrotik_profile_name,client_type_id,display_on_profile) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
-        .bind(name,speed,bandwidthAllocation,price,duration,description||null,status==="active"?1:0,routerId||null,profileName||null,clientTypeId,displayOnProfile).run();
+       const insert=db.prepare("INSERT INTO packages(name,speed_mbps,bandwidth_allocation_mb,price,duration_days,description,is_active,mikrotik_router_id,mikrotik_profile_name,client_type_id,display_on_profile) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(name,speed,bandwidthAllocation,price,duration,description||null,status==="active"?1:0,routerId||null,profileName||null,clientTypeId,displayOnProfile);const [created]=await db.batch([insert,...fieldWrites(db,"package",actor.staffId,extra)]);
        const packageId=Number(created.meta?.last_row_id);
        if(vasIds.length){await db.batch(vasIds.map(vasId=>db.prepare("INSERT INTO package_vas_services(package_id,vas_service_id,assignment_mode) VALUES(?,?,?)").bind(packageId,vasId,assignmentMode)));}
      }
@@ -324,6 +331,7 @@ type PackageRecord={operational_id:number;name:string;speed_mbps:number;bandwidt
 type ConfigChoice={id:number;name:string};
 type VasChoice={id:number;name:string;price:number;billing_cycle:string;is_active:number};
 
+function PackageCustomFields({id}:{id?:number}){const data=useLoaderData<typeof loader>();return <PublishedFields sections={data.extensionSections} values={id?data.extensionValues[id]:{}}/>;}
 function PackageForm({item,routers,profiles,clientTypes,vasServices}:{item?:PackageRecord|null;routers:any[];profiles:any[];clientTypes:ConfigChoice[];vasServices:VasChoice[]}){
  const {t}=useUiLanguage();
  const linked=new Set((item?.vas_services||[]).map((x:any)=>Number(x.vas_service_id)));
@@ -346,7 +354,7 @@ function PackageForm({item,routers,profiles,clientTypes,vasServices}:{item?:Pack
   </section>
   <label style={{display:"flex",alignItems:"center",gap:7,fontSize:12}}><input type="checkbox" name="display_on_profile" value="1" defaultChecked={item?item.display_on_profile!==0:true}/>{t("Show on client profile")}</label>
   <label style={compactLabel}>{t("Status")}<select name="status" defaultValue={item?.status||"active"} style={input}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select></label>
-  <button style={button}>{item?t("Save changes"):t("Save package")}</button>
+  <PackageCustomFields id={item?.operational_id}/><button style={button}>{item?t("Save changes"):t("Save package")}</button>
  </Form>;
 }
 

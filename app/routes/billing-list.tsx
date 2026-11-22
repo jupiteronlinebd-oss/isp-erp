@@ -1,6 +1,7 @@
 import { bulkActions } from "../lib/list-layout";
 import { ListColumns, ListActions, ListCells } from "../components/ListColumns";
-import { listForStaff } from "../lib/list-layout.server";
+import {mergeTable,tableSettings} from "../lib/ui-table.server";
+import { listForStaff,readListLayout } from "../lib/list-layout.server";
 import { ConnectionDuration } from "../components/connection-duration";
 import { CustomerConnectionControl } from "../components/customer-connection-control";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -31,7 +32,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const paymentScope = adminScope ? "" : " AND customer_id IN (SELECT id FROM visible_billing_customers)";
   const u = new URL(request.url);
   const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
-  const limitRaw = u.searchParams.get("limit") || "";
+  const uiTable=await tableSettings(db,"billing");
+  const limitRaw = u.searchParams.get("limit") || String(uiTable?.pageSize||100);
   const showAll = limitRaw.toLowerCase() === "all";
   const limitRawNumber = Number(limitRaw) || 100;
   const selectedLimit = PAGE_SIZES.includes(limitRawNumber) ? limitRawNumber : 100;
@@ -135,7 +137,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const integrationEnv=env as Env & {RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string};
   const smsConfigured=Boolean(smsConfig?.apiUrl);
   const emailConfigured=Boolean(integrationEnv.RESEND_API_KEY?.trim()&&integrationEnv.INVOICE_FROM_EMAIL?.trim());
-  return {listView:await listForStaff(db,session,"billing",rows.results),rows:rows.results,summary,total,pages,page:current,limit,showAll,f,billingPeriod,sortKey,sortDirection:sortDirection.toLowerCase(),servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results,auditRows:auditRows.results,canBulk,canPay,canNotify,canSync,smsConfigured,emailConfigured};
+  return {listView:await listForStaff(db,session,"billing",rows.results,await mergeTable(db,"billing",await readListLayout(db,"billing"),uiTable)),rows:rows.results,summary,total,pages,page:current,limit,showAll,f,billingPeriod,sortKey,sortDirection:sortDirection.toLowerCase(),servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results,auditRows:auditRows.results,canBulk,canPay,canNotify,canSync,smsConfigured,emailConfigured};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 const dateText=(v:unknown)=>v?String(v).slice(0,10):"—";

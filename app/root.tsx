@@ -1,3 +1,8 @@
+import {published,staffProjection} from "./lib/ui-settings.server";
+import {imageUrl,routeKey} from "./lib/ui-catalog";
+import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
+import "./styles/ui-customizer.css";
+import {navGroups} from "./lib/ui-navigation";
 import {ErpAppearance} from "./components/ErpAppearance";
 import {validAppearance, appearanceKey, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
@@ -25,12 +30,15 @@ export const meta: MetaFunction = () => [
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const pathname = new URL(request.url).pathname;
+  const runtime = context.cloudflare.env as Env;
+  const snapshot=await published(runtime.DB,runtime.CACHE);
+  const brand=snapshot.revision?{...snapshot.config.branding,address:"",helpline:""}:null;
   if (pathname === "/login" || pathname === "/forgot-password" || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
-    return { appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+    return { ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   }
   const env = context.cloudflare.env as Env;
   const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
-  if (!session) return { appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  if (!session) return { ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const isAdmin=session.role==="admin"||session.role==="super_admin";
   const readBilling=isAdmin||hasPermission(session,"billing.view")||hasPermission(session,"payments.view");
   const readSupport=isAdmin||hasPermission(session,"support.view")||hasPermission(session,"tickets.view");
@@ -55,7 +63,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   ]);
   // The shared layout renders two badges, not a complete business dashboard.
   // Serialize only their authorized scoped values, including on public routes.
-  return { appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
+  return { ui:snapshot.revision?await staffProjection(env.DB,session,snapshot):null,brand,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
 }
@@ -148,139 +156,21 @@ export function Layout({ children }: { children: React.ReactNode }) {
   );
 }
 
-type NavItem = { to: string; label: string; icon?: string; end?: boolean; children?: NavItem[] };
-
-const navGroups: { title: string; items: NavItem[] }[] = [
-  { title: "MAIN MENU", items: [
-    { to: "/", label: "Dashboard", icon: "⌂", end: true },
-    { to: "/customers", label: "Clients", icon: "♙", children: [
-      { to: "/customers/requests", label: "New Request" },
-      { to: "/customers/new", label: "Add New Client" },
-      { to: "/customers", label: "Client List" },
-      { to: "/customers/left", label: "Left Client" },
-      { to: "/customers/scheduler", label: "Scheduler" },
-      { to: "/customers/change-requests", label: "Change Request" },
-      { to: "/modules/client-portal-manage", label: "Portal Manage" }
-    ] },
-    { to: "/billing/list", label: "Billing", icon: "৳", children: [
-      { to: "/billing/list", label: "Billing" },
-      { to: "/billing/collections", label: "Daily Bill Collection" },
-      { to: "/billing/payment-settlements", label: "Payment Settlements" },
-    ] },
-    { to: "/modules/hr-payroll", label: "HR & Payroll", icon: "♧", children: [
-      { to: "/modules/hrm-my-attendance", label: "My Mobile Attendance" },
-      { to: "/modules/hrm-my-payslips", label: "My Payslips" },
-      { to: "/modules/hrm-payroll-payments", label: "Salary Payment Ledger" },
-      { to: "/modules/hrm-final-settlements", label: "Final Settlement" },
-      { to: "/modules/leave", label: "Leave Management" },
-      { to: "/modules/hrm-attendance-report", label: "Attendance Report" },
-      { to: "/modules/hrm-weekly-offs", label: "Weekly Off & Comp Off" },
-      { to: "/modules/hrm-staff", label: "Staff Directory" },
-      { to: "/modules/hrm-locations", label: "Attendance Locations" },
-      { to: "/modules/hrm-attendance-devices", label: "Attendance Devices" },
-      { to: "/modules/hrm-device-enrollment", label: "Biometric Device Enrollment" },
-
-      { to: "/modules/events", label: "Events & Holidays" },
-      { to: "/modules/affiliation", label: "Affiliation" }
-    ] },
-    { to: "/network", label: "Network", icon: "⌘", children: [
-      { to: "/network", label: "Network Diagram" },
-      { to: "/network/traffic-analytics", label: "Network Traffic Analytics", children: [
-        { to: "/network/traffic-graphs", label: "Traffic Graph" },
-      ] },
-      { to: "/network/ip-management", label: "IP Management" },
-      { to: "/network/online-clients", label: "Online Clients Monitoring" },
-      { to: "/modules/mikrotik", label: "MikroTik Server", children: [
-        { to: "/modules/mikrotik", label: "Router Agent Create / Manage" },
-        { to: "/modules/mikrotik/telemetry/setup#mikrotik-agent-setup", label: "Router Telemetry Setup" },
-        { to: "/modules/mikrotik/telemetry/live#mikrotik-operations", label: "Live Telemetry & Ping" },
-        { to: "/network/packet-loss", label: "Packet Loss History" }
-      ] },
-      { to: "/modules/olts", label: "OLT Management", children: [
-        { to: "/network/nms", label: "Enterprise NMS & FTTH" },
-        { to: "/network/olt-dashboard", label: "OLT Dashboard" },
-        { to: "/network/olt-snmp-monitoring", label: "OLT Optical Monitoring" },
-        { to: "/network/olt-router-discovery", label: "OLT Router Auto Discovery" },
-        { to: "/modules/olts", label: "OLT Settings & Devices" },
-        { to: "/network#olt-topology-details", label: "PON / Splitter / ONU Topology" },
-        { to: "/modules/network", label: "Shared OLT / Switch Device Tools" }
-      ] },
-      { to: "/modules/switches", label: "Switch Management", children: [
-        { to: "/modules/switches", label: "Switch Inventory" },
-        { to: "/modules/network", label: "Shared OLT / Switch Device Tools" }
-      ] }
-    ] },
-    { to: "/branches", label: "Branch Management", icon: "▥", children: [
-      {to:"/pop/list",label:"Branch"},
-      {to:"/pop/package",label:"Branch Package"},
-      {to:"/pop/tariff-config",label:"Branch Tariff Config"},
-      {to:"/pop/add",label:"Add Branch"},
-      {to:"/pop/list",label:"Branch List"},
-      {to:"/pop/funding",label:"Branch Funding"},
-      {to:"/pop/payments",label:"Client PGW Payments"},
-      {to:"/pop/settlement",label:"PGW Transaction Settlement"},
-      {to:"/pop/notice",label:"Branch Notice"}
-    ] },
-    { to: "/support", label: "Support & Ticketing", icon: "✉", children: [
-      { to: "/modules/tasks", label: "Task Management" }
-    ] },
-    { to: "/modules/bandwidth-buy", label: "Bandwidth Management", icon: "⇅", children: [
-      { to: "/modules/bandwidth-buy", label: "Bandwidth Buy" },
-      { to: "/modules/bandwidth-sale", label: "Bandwidth Sale" }
-    ] },
-    { to: "/modules/inventory", label: "Inventory", icon: "▦", children: [
-      { to: "/modules/inventory", label: "Inventory Overview" },
-      { to: "/modules/purchase", label: "Purchase" },
-      { to: "/modules/assets", label: "Assets" },
-      { to: "/modules/sales-service", label: "Sales & Service" }
-    ] },
-    { to: "/modules/accounting", label: "Accounting", icon: "৳", children: [
-      { to: "/modules/accounting", label: "Accounting Overview" },
-      { to: "/modules/income", label: "Income" },
-      { to: "/modules/expense", label: "Expense" },
-      { to: "/modules/daily-account", label: "Daily Account" }
-    ] },
-    { to: "/modules/reports", label: "Report", icon: "▥" },
-    { to: "/modules/settings", label: "Settings", icon: "⚙", children: [
-      {to:"/modules/settings",label:"General Settings"},
-      {to:"/settings/invoice-brand",label:"Invoice settings"},
-      {to:"/settings/billing-grace",label:"Default grace period"},
-      {to:"/settings/software-subscription",label:"Software Subscription"},
-      {to:"/settings/payments",label:"Payments / Settlement Modes"},
-      {to:"/settings/automatic-activity",label:"Automatic Activity"},
-      {to:"/modules/configuration",label:"Configuration",children:[
-        {to:"/configuration/zone",label:"Zone"},
-        {to:"/configuration/sub-zone",label:"Sub Zone"},
-        {to:"/configuration/box",label:"Box"},
-        {to:"/configuration/connection-type",label:"Connection Type"},
-        {to:"/configuration/client-type",label:"Client Type"},
-        {to:"/configuration/protocol-type",label:"Protocol Type"},
-        {to:"/configuration/billing-status",label:"Billing Status"},
-        {to:"/configuration/package",label:"Package"},
-        {to:"/configuration/district",label:"District"},
-        {to:"/configuration/upazila",label:"Upazila"}
-      ]},
-      {to:"/modules/vas",label:"VAS"},
-      {to:"/modules/sms",label:"SMS Service"},
-      {to:"/portal-notices",label:"Customer Portal Notices"},
-      {to:"/staff-permissions",label:"Staff & Permissions"},
-      {to:"/security-activity",label:"Security Activity"},
-      {to:"/security-geofence",label:"Employee Geo Security"}
-    ] },
-
-  ]},
-];
-
 export default function App() {
-  const { appearance, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = useLoaderData<typeof loader>() ?? { appearance:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  const { ui,brand,appearance, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = useLoaderData<typeof loader>() ?? { ui:null,brand:null,appearance:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const location = useLocation();
+  useEffect(()=>{if(!brand)return;
+    const favicon=document.querySelector<HTMLLinkElement>("link[rel=icon]")||document.head.appendChild(document.createElement("link"));
+    favicon.rel="icon";favicon.href=imageUrl(brand.faviconMode,brand.faviconAsset,"/jupiter-logo.svg")||"data:,";
+    document.title=brand.companyName+" | ISP ERP";
+  },[brand,location.pathname]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [erpTheme,setErpTheme]=useState<"light"|"dark">("light");
   const [erpAccent,setErpAccent]=useState("blue");
   useEffect(()=>{
     const read=()=>{
       try {
-        const mode=window.localStorage.getItem("jupiter-dashboard-theme");
+        const mode=window.localStorage.getItem("jupiter-dashboard-theme")||ui?.theme.mode;
         setErpTheme(mode==="dark"||(mode==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light");
         const accent=window.localStorage.getItem("jupiter-erp-accent")||"blue";
         setErpAccent(["blue","green","purple","gold","teal","pink","amber","gray"].includes(accent)?accent:"blue");
@@ -292,7 +182,7 @@ export default function App() {
     window.addEventListener("jupiter-theme-change",read);
     window.addEventListener("storage",read);
     return ()=>{media.removeEventListener?.("change",read);window.removeEventListener("jupiter-theme-change",read);window.removeEventListener("storage",read);};
-  },[]);
+  },[ui?.theme.mode]);
 
   useEffect(() => {
     // Refresh staff geofence verification only with previously granted location access.
@@ -368,17 +258,18 @@ export default function App() {
   }, [location.pathname]);
   if (location.pathname === "/login" || location.pathname === "/forgot-password" || location.pathname === "/client/login") return <div data-help-page=""><PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><Outlet context={{ stats }} /></div>;
   return (
-    <div className="j-shell" data-theme={erpTheme} data-accent={erpAccent}>
+    <div className="j-shell" data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+      {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
       {sessionRole && <StaffErpPageAudit />}
       <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
       <aside className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
         <a href="/" className="j-brand" aria-label="JupiterBD ERP dashboard">
-          <span className="j-brand-mark" aria-hidden="true"><img className="j-brand-logo" src="/jupiter-logo.svg?v=20261122-ref" alt="" /></span>
-          <div className="j-brand-identity"><div className="j-brand-name">JupiterBD ERP</div><div className="j-brand-sub">Jupiter Online Services</div></div>
+          {brand?.logoMode!=="hidden"&&<span className="j-brand-mark" aria-hidden="true"><img className="j-brand-logo" src={brand?imageUrl(brand.logoMode,brand.logoAsset,"/jupiter-logo.svg"):"/jupiter-logo.svg?v=20261122-ref"} alt="" /></span>}
+          <div className="j-brand-identity"><div className="j-brand-name">{brand?.companyName||"JupiterBD ERP"}</div><div className="j-brand-sub">{brand?(brand.tagline[uiLanguage]||brand.tagline.en):"Jupiter Online Services"}</div></div>
         </a>
         <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setSidebarOpen(false); }}>
-          {navGroups.map((group) => (
+          {ui?.customNav?<PublishedMenu items={ui.navigation.items} lang={uiLanguage}/>:navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
               <div className="j-nav-label">{t(group.title)}</div>
               {group.items.filter(item=>item.label!=="HR & Payroll"
@@ -419,6 +310,7 @@ export default function App() {
                 >
                   <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.filter(child=>{
+                      if(child.to==="/settings/customizer")return sessionPermissions.includes("*")||sessionPermissions.includes("ui.customize");
                       if(child.to==="/settings/invoice-brand")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.invoice_brand.manage");
                       if(child.to==="/settings/billing-grace")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.billing_grace.manage");
                       if(child.to==="/settings/software-subscription")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.subscription.manage");
@@ -536,7 +428,7 @@ export default function App() {
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
-        <main className="j-content" data-help-page=""><PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats, dashboardTitle, roleLabel }} /></UiLanguageContext.Provider></main>
+        <main className="j-content" data-help-page=""><PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
       </section>
     </div>
   );

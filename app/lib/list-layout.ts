@@ -1,7 +1,7 @@
 export type ListName = "clients" | "billing";
 export type Place = "column" | "toolbar" | "menu" | "selected" | "row" | "row-button";
 export type ListItem = {
-  id: string; label: string; place: Place; enabled: boolean; permission: string;
+  id: string; label: string; labelBn?:string; resourcePermission?:string; place: Place; enabled: boolean; permission: string;
   text: string; background: string; href: string; showByDefault?: boolean;
 };
 export type ListLayout = {revision: number; items: ListItem[]};

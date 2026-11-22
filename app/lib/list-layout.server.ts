@@ -42,12 +42,12 @@ const protectedKeys:Record<string,string[]> = {
 export async function listForStaff(db:D1Database, actor:StaffSession, list:ListName, rows:Record<string,any>[], saved?:ListLayout) {
   const layout=saved||await readListLayout(db,list);
   const permitted=(key:string)=>!key||hasPermission(actor,key);
-  const items=layout.items.filter(i=>i.enabled&&permitted(i.permission)&&permitted(i.id.startsWith("bulk-")?"customers.update":actionRights[i.id]||"")&&
+  const items=layout.items.filter(i=>i.enabled&&permitted(i.resourcePermission||"")&&permitted(i.permission)&&permitted(i.id.startsWith("bulk-")?"customers.update":actionRights[i.id]||"")&&
     (i.id!=="bulk-extend-expiry" || permitted("customers.expiry.extend")) &&
     (i.id!=="receive" || permitted("payments.view")) &&
     (i.id!=="download" || permitted(list==="clients"?"billing.view":"customers.update")));
   for(const i of layout.items){
-    if(i.place!=="column"||permitted(i.permission))continue;
+    if(i.place!=="column"||permitted(i.permission)&&permitted(i.resourcePermission||""))continue;
     const label=columnNames[list][Number(i.id.slice(1))];
     for(const row of rows){
       for(const key of protectedKeys[label]||[])delete row[key];
