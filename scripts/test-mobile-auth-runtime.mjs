@@ -216,6 +216,40 @@ for (const [status, body] of [[401, null], [403, { error: 'Session revoked', sho
   assert.equal(app.value.identity, null);
 }
 
+// Successful login must still require a fresh identity response. If that
+// response temporarily fails, reopening the app should retry the *same*
+// encrypted actor, not force another password login or grant offline access.
+for (const kind of ['staff', 'client']) {
+  for (const status of [403, 503]) {
+    let identityChecks = 0;
+    const identityPath = kind === 'staff' ? '/api/mobile/session' : '/api/client/me';
+    const app = fixture({ respond: request => {
+      if (request.path === '/api/mobile/unified-login') {
+        return json({ success: true, kind, mobileToken: TOKEN_A });
+      }
+      if (request.path === identityPath) {
+        identityChecks++;
+        return identityChecks === 1
+          ? json({ success: false, error: 'Temporary verification failure' }, status)
+          : json(kind === 'staff' ? staffBody : clientBody);
+      }
+      if (request.path === '/api/session-location') return json({ success: true, required: false });
+      throw new Error('Unexpected native auth request: ' + request.path);
+    } });
+    await app.flush();
+    await assert.rejects(app.login({ identifier: 'fixture', password: 'fixture' }), /Temporary verification failure/);
+    assert.equal(app.value.identity, null, 'A failed post-login check must never grant access');
+    assert.deepEqual(app.saved, { kind, token: TOKEN_A });
+    await app.foreground();
+    assert.equal(app.value.identity.kind, kind, 'Foreground retry must restore the same verified actor');
+    assert.equal(app.value.error, '');
+    assert.equal(identityChecks, 2, 'Exactly one identity retry should occur on foreground');
+    assert.equal(app.requests.filter(request => request.path === '/api/mobile/unified-login').length, 1,
+      'Foreground recovery must not repeat credential submission');
+    assert.deepEqual(app.saved, { kind, token: TOKEN_A });
+  }
+}
+
 let loginCount = 0;
 const subsequent = fixture({ respond: request => {
   if (request.path === '/api/mobile/unified-login') {
