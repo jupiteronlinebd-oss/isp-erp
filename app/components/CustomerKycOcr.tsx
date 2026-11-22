@@ -82,10 +82,12 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     });
     let ocrText="";
     let detected:KycDocType|null=null;
+    let confidence=0;
     try{
      // Prefer the original image; retry sideways/upside-down scans only when classification fails.
      const first=await worker.recognize(original);
      ocrText=first.data.text||"";
+     confidence=Number(first.data.confidence||0);
      detected=detectKycDocumentType(ocrText);
      if(!detected){
       const bitmap=await createImageBitmap(original);
@@ -103,7 +105,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
         const rotated=await worker.recognize(canvas);
         const candidate=rotated.data.text||"";
         const candidateType=detectKycDocumentType(candidate);
-        if(candidateType){ocrText=candidate;detected=candidateType;break;}
+        if(candidateType){ocrText=candidate;detected=candidateType;confidence=Number(rotated.data.confidence||0);break;}
        }
       }finally{bitmap.close();}
      }
@@ -111,6 +113,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     setKind(detected);
     if(!detected){if(ref.current)ref.current.value="";setPrepared(false);setStatus("Document type could not be verified. Please upload a clearer, upright image. No unverified document or ID details were applied.");return;}
     const extracted=parseKycText(ocrText,detected);setFields(extracted);
+    if(confidence<55){setStatus("Document detected, but OCR confidence is low. Review the image and enter details manually; no uncertain values were auto-filled.");return;}
     if(extracted.kyc_document_number)setNumber(extracted.kyc_document_number);
     // OCR fills empty profile fields. Existing values change only after explicit review.
     const count=applyScannedFields(extracted,false);
