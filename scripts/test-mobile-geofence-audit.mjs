@@ -47,6 +47,7 @@ const authStubs={
  destroyAdminSession:async(_env,request)=>{revoked.add(auth.readSessionToken(request))},
  digestHex:auth.digestHex,
  isStaffGeoEnforced:async()=>true,
+ staffGeoPolicyMode:async()=>mode,
  readSessionToken:auth.readSessionToken
 };
 const geoStubs={
