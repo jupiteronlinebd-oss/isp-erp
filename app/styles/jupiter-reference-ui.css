@@ -149,11 +149,11 @@
   box-shadow:0 3px 10px #075af238;
 }
 .customer-edit-page .customer-edit-action-bar{box-shadow:0 -6px 24px #19345212!important}
-.customer-edit-page .customer-edit-head h1{margin:8px 0 5px!important;font-size:24px!important;color:#142b4a}
+.customer-edit-page .customer-edit-headline{margin:8px 0 5px!important;font-size:24px!important;color:#142b4a!important}
 
 /* Command Center V3 — use genuine loader data; these rules only adjust the paint. */
 .jbd-dashboard:not([data-theme="dark"]){background:#f4f7fc!important;color:#173253}
-.jbd-dashboard .jbd-command-bar{
+.j-shell .jbd-dashboard .jbd-command-bar{
   background:linear-gradient(105deg,#102656 0%,#1d3975 55%,#213469 100%)!important;
   border-radius:12px!important;border:1px solid #1d477e!important;
   box-shadow:0 5px 19px #122d601f!important;
