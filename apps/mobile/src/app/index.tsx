@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { router } from 'expo-router';
 import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -25,6 +25,10 @@ const sections = [
 const modulePaths:Record<string,string>={customers:'/customers',billing:'/billing/list',support:'/support',network:'/network',hrm:'/modules/hrm-my-attendance',branches:'/branches',reports:'/modules/reports',btrc:'/reports/btrc-dis',olt:'/network/olt-snmp-monitoring',accounting:'/network-accounting',paymentSettings:'/settings/payments'};
 export default function HomeScreen() {
   const { identity, loading, login, logout } = useAuth();
+  // Authenticated customers land in the native dashboard, including after secure session restoration.
+  useEffect(() => {
+    if (identity?.kind === 'client') router.replace('/client');
+  }, [identity?.kind]);
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
