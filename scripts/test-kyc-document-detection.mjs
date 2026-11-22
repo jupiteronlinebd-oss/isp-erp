@@ -55,6 +55,8 @@ assert.equal(compiled.diagnostics?.length||0,0,"KYC component must transpile");
 const componentJs=compiled.outputText
  .replaceAll('"react/jsx-runtime"',JSON.stringify(jsxUrl))
  .replaceAll('"react"',JSON.stringify(reactUrl))
+ .replaceAll('"../lib/use-ui-language"',JSON.stringify(dataUrl('export const useUiLanguage=()=>({language:"en",t:s=>s});')))
+ .replaceAll('"./CustomerFieldIssues"',JSON.stringify(dataUrl('export const CustomerFieldMessage=()=>null;')))
  .replaceAll('"../lib/kyc-ocr.client"',JSON.stringify(parserUrl))
  .replaceAll('"tesseract.js"',JSON.stringify(ocrUrl));
 

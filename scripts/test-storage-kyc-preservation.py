@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read-only schema and source regression checks for non-destructive KYC/storage changes."""
+import re
 from pathlib import Path
 import sqlite3
 ROOT=Path(__file__).resolve().parents[1]
@@ -97,7 +98,7 @@ assert "compressWebP" in component
 assert 'ref={cameraRef}' in component and 'capture="environment"' in component
 assert 'ref={uploadRef}' in component
 assert 'Upload from Gallery / Files' in component and 'Take Photo' in component
-assert component.count('name="kyc_document_image"') == 1
+assert len(re.findall(r'<input\b[^>]*\bname="kyc_document_image"', component)) == 1
 # Both pickers feed the same OCR/compression pipeline and one named form upload.
 assert 'onChange={e=>void changeFile(e)}' in component
 assert 'ref.current.files=transfer.files' in component
