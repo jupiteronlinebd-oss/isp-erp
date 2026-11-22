@@ -52,6 +52,20 @@ assert.match(source, /setInventoryRows\(\{source:devices,rows:\(j\.data\|\|\[\]\
   'API refreshes must bind their rows to the loader snapshot that initiated them');
 assert.doesNotMatch(source, /useEffect\(\(\)=>\{setRows\(devices\);\},\[devices\]\)/,
   'Post-paint effects must not briefly expose old scoped inventory rows');
+
+assert.match(source, /const savedRouters=routerRows\.source===routers\?routerRows\.rows:routers;/,
+  'A new MikroTik loader snapshot must synchronously supersede cached API inventory');
+assert.match(source, /setRouterRows\(\{source:routers,rows:Array\.isArray\(payload\.data\)\?payload\.data:\[\]\}\)/,
+  'Router refresh must be scoped to the loader snapshot that initiated it');
+assert.match(source, /\},\[routers\]\);\s*const buildStagedAgentInstaller=/,
+  'Periodic router refresh must attach to the current loader snapshot');
+assert.match(source, /const stagedAgentToken=canManage&&!routerLoadError&&savedRouters\.some\(/,
+  'Staged Router Agent keys must be hidden as soon as manage/scope validity is lost');
+assert.match(source, /\{stagedAgentToken\?<div role="group"/,
+  'The one-time installer must never display with revoked management permission');
+assert.doesNotMatch(source, /\{agentTokenResult\?<div role="group"/,
+  'Do not render stale staged credentials after a loader revalidation');
+
 const output = ts.transpileModule(source, {
   fileName: 'module-placeholder.tsx',
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -194,6 +208,20 @@ async function verifyNetworkInventoryLoaderFailures() {
   const mikrotik = await load('mikrotik', ['branches']);
   assert.equal(mikrotik.routerLoadError, true);
   assert.equal(mikrotik.canManage, false);
+  const missingRouter = await load('mikrotik', ['routers-prepare']);
+  assert.equal(missingRouter.routerLoadError, true);
+  assert.equal(missingRouter.canManage, false);
+  routeParams = { module: 'mikrotik' };
+  routeData = missingRouter;
+  useRealLanguage = false; language = 'en';
+  const routerHtml = renderToStaticMarkup(React.createElement(exported.default));
+  assert.match(routerHtml, /Router list temporarily unavailable/,
+    'A failed router read must not report that zero routers are registered');
+  assert.match(routerHtml, /Active Routers \(\?\)/,
+    'A failed router read must not show a fabricated zero count');
+  assert.doesNotMatch(routerHtml, /Add \/ Update Router · Test & Save/,
+    'A failed router read must disable router creation');
+
 
   loaderSession = { staffId: 19, role: 'staff', permissions: ['network.switch.view'] };
   const scoped = await load('switches');
