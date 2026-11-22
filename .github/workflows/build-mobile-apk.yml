@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/build-mobile-apk.yml'
+      - 'apps/mobile/**'
 permissions:
   contents: read
 concurrency:

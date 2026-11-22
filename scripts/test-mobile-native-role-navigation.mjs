@@ -131,5 +131,18 @@ const operationsSource = read('apps/mobile/src/app/operations.tsx');
 assert.match(operationsSource, /const canManageSupport = module.key === 'support' && isStaffAdministrator\(identity\)/);
 assert.match(operationsSource, /if \(saveInFlight.current \|\| busy \|\| uncertain \|\| expired \|\| !review\) return/);
 assert.match(operationsSource, /canManageSupport \? ticket =>/);
+// The native customer dashboard must not publish stale refresh responses or duplicate tickets.
+const clientSource = read('apps/mobile/src/app/client.tsx');
+assert.match(clientSource, /const requestSequence=useRef\(0\)/);
+assert.match(clientSource, /const requestId=\+\+requestSequence\.current/);
+for (const setter of ['setData', 'setError', 'setLoading']) {
+  assert.match(clientSource, new RegExp('if\\(requestId===requestSequence\\.current\\)' + setter + '\\('));
+}
+assert.match(clientSource, /clearTimeout\(timer\);requestSequence\.current\+\+/);
+assert.match(clientSource, /const submittingTicket=useRef\(false\)/);
+assert.match(clientSource, /if\(submittingTicket\.current\)return/);
+assert.match(clientSource, /submittingTicket\.current=true;setSending\(true\)/);
+assert.match(clientSource, /finally\{submittingTicket\.current=false;setSending\(false\);\}/);
+console.log('Native customer refresh ordering, unmount cancellation and ticket double-tap lock passed');
 console.log('Native Support create/status validation, review gate, role policy, double-tap lock and expired/uncertain handling passed');
 console.log('Native modules, role navigation, read adapter authorization and credential allowlists passed');
