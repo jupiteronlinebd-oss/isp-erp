@@ -127,6 +127,20 @@ test('alert outside records evidence without revoking or treating request flags 
   assert.equal(f.events()[0].event_type,'geofence_alert');assert.equal(f.verified(),now);f.unchangedSession();
  }finally{f.close()}
 });
+test('current policy changes apply to the same monitored session without replacing its token',async()=>{
+ const f=await fixture();try{
+  let r=await f.call();assert.equal(r.status,200);assert.equal(r.body.required,true);assert.equal(r.body.mode,'alert');
+  f.sqlite.exec("UPDATE staff_geo_login_policies SET mode='disabled' WHERE staff_id=11");
+  r=await f.call({method:'POST',payload:{}});assert.equal(r.status,200);assert.equal(r.body.required,false);
+  f.unchangedSession();assert.equal(f.verified(),now-300_000,'Disabling monitoring does not fabricate a GPS fix');
+  f.sqlite.exec("UPDATE staff_geo_login_policies SET mode='alert' WHERE staff_id=11");
+  r=await f.call();assert.equal(r.status,200);assert.equal(r.body.required,true);assert.equal(r.body.mode,'alert');f.unchangedSession();
+  f.sqlite.exec("UPDATE staff_geo_login_policies SET mode='block' WHERE staff_id=11");
+  r=await f.call();assert.equal(r.status,401);assert.equal(r.body.should_logout,true);assert.equal(f.cache.has(sessionKey),false);
+  assert.equal(f.verified(),undefined);assert.equal(f.events().length,0);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM erp_audit_logs WHERE action='security.geofence.location_timeout'").get().n,1);
+ }finally{f.close()}
+});
 test('current admin promotion and disabled policy immediately stop the GPS requirement',async()=>{
  for(const options of [{role:'admin',mode:'block'},{role:'super_admin',mode:'block'},{mode:'disabled'}]){
   const f=await fixture(options);try{
