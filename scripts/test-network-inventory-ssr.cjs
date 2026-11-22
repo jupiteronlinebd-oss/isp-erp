@@ -10,6 +10,7 @@ const { renderToStaticMarkup } = require('react-dom/server');
 
 let routeParams;
 let routeData;
+let loaderSession = null;
 let language;
 let useRealLanguage = false;
 const localModules = new Map();
@@ -57,7 +58,10 @@ vm.runInNewContext(output, {
     };
     if (specifier === '../components/MikrotikPppoeAgentSetup') return { default: () => null };
     if (specifier === '../lib/mikrotik-router-agent-installer') return { buildMikrotikRouterAgentInstaller: unexpected };
-    if (specifier === '../lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected };
+    if (specifier === '../lib/auth.server') return {
+      getStaffSession: async () => loaderSession,
+      hasPermission: (session, permission) => session.permissions.includes('*') || session.permissions.includes(permission),
+    };
     throw new Error('Unexpected import: ' + specifier);
   },
   console,
@@ -115,3 +119,96 @@ for (const moduleName of ['olts', 'switches']) {
   assert.ok(html.includes('নিবন্ধিত ডিভাইস'));
 }
 console.log('PASS actual network inventory SSR: 16 OLT/Switch, English/Bangla, empty/populated and read-only/manage scenarios plus two real-language-hook renders; no browser globals, HTTP, D1 or device calls.');
+
+ 
+// Exercise the actual route loader with a simulated read-only D1 boundary.
+// An inventory/scope database failure must not become the generic 500 error
+// from clicking a Dashboard card, and it must never expose mutation controls.
+async function verifyNetworkInventoryLoaderFailures() {
+  const branches = [{ id: 1, name: 'Fixture Branch', branch_code: 'FIX' }];
+  const pops = [{ id: 10, name: 'Fixture POP', branch_id: 1 }];
+  const devices = ['olt', 'switch'].map((device_type, index) => ({
+    id: index + 1, device_type, name: 'Fixture ' + device_type, status: 'online',
+    branch_id: 1, pop_id: 10, vendor: null, model: null, management_host: null,
+    management_port: null, serial_number: null, branch_name: 'Fixture Branch',
+    pop_name: 'Fixture POP', notes: null,
+  }));
+  const db = failures => ({
+    prepare(sql) {
+      const table = sql.includes('FROM branches b') ? 'branches'
+        : sql.includes('FROM pops p') ? 'pops'
+        : sql.includes('FROM network_devices d') ? 'devices'
+        : sql.includes('FROM erp_mikrotik_routers r') ? 'routers' : null;
+      assert.ok(table, 'Only the four existing read-only inventory queries are allowed');
+      if (failures.includes(table + '-prepare')) throw Error('Fixture prepare failure');
+      return {
+        bind(...args) {
+          if (table === 'devices' || table === 'routers') assert.equal(args.length, 2);
+          return {
+            async all() {
+              if (failures.includes(table)) throw Error('Fixture read failure');
+              return { results: { branches, pops, devices, routers: [] }[table] };
+            },
+          };
+        },
+      };
+    },
+  });
+  const load = (module, failures = []) => exported.loader({
+    context: { cloudflare: { env: { DB: db(failures) } } },
+    request: { url: 'https://erp.example.invalid/modules/' + module },
+    params: { module },
+  });
+  loaderSession = { staffId: 7, role: 'admin', permissions: ['*'] };
+  const normal = await load('olts');
+  assert.equal(normal.loadError, false);
+  assert.equal(normal.devices.length, 1);
+  assert.equal(normal.devices[0].device_type, 'olt');
+  assert.equal(normal.manageTypes.length, 1);
+  const missingDevice = await load('olts', ['devices']);
+  assert.equal(missingDevice.loadError, true);
+  assert.equal(missingDevice.devices.length, 0);
+  assert.equal(missingDevice.manageTypes.length, 0);
+  const thrownPrepare = await load('olts', ['devices-prepare']);
+  assert.equal(thrownPrepare.loadError, true);
+  assert.equal(thrownPrepare.manageTypes.length, 0);
+  const missingBranch = await load('olts', ['branches']);
+  assert.equal(missingBranch.loadError, true);
+  assert.equal(missingBranch.devices.length, 1, 'Authorized rows remain visible if the device read succeeded');
+  assert.equal(missingBranch.manageTypes.length, 0, 'Branch scope failure must block writes');
+  const missingPop = await load('switches', ['pops-prepare']);
+  assert.equal(missingPop.loadError, true);
+  assert.equal(missingPop.devices.length, 1);
+  assert.equal(missingPop.devices[0].device_type, 'switch');
+  assert.equal(missingPop.manageTypes.length, 0);
+  const mikrotik = await load('mikrotik', ['branches']);
+  assert.equal(mikrotik.routerLoadError, true);
+  assert.equal(mikrotik.canManage, false);
+
+  loaderSession = { staffId: 19, role: 'staff', permissions: ['network.switch.view'] };
+  const scoped = await load('switches');
+  assert.equal(scoped.loadError, false);
+  assert.equal(scoped.devices.length, 1);
+  assert.equal(scoped.devices[0].device_type, 'switch');
+  assert.equal(scoped.allowedTypes.length, 1);
+  assert.equal(scoped.manageTypes.length, 0);
+  const noOlt = await load('olts');
+  assert.equal(noOlt.devices.length, 0);
+  assert.equal(noOlt.manageTypes.length, 0);
+
+  loaderSession = null;
+  await assert.rejects(load('olts'), error => error instanceof Response && error.status === 401,
+    'Unauthenticated visitors must never receive a device inventory fallback');
+  routeParams = { module: 'olts' };
+  routeData = { ...missingDevice, allowedTypes: ['olt'] };
+  useRealLanguage = false; language = 'en';
+  const html = renderToStaticMarkup(React.createElement(exported.default));
+  assert.match(html, /role="alert"/);
+  assert.match(html, /temporarily unavailable/);
+  assert.match(html, /\(unavailable\)/);
+  assert.doesNotMatch(html, /Save Device/);
+  assert.doesNotMatch(html, /Delete \(Archive\)/);
+}
+verifyNetworkInventoryLoaderFailures().then(() => {
+  console.log('PASS OLT/Switch loader: normal, missing devices, synchronous prepare failure, Branch/POP failures, MikroTik read-only fallback, RBAC, 401 and unavailable SSR.');
+}).catch(error => { console.error(error); process.exitCode = 1; });
