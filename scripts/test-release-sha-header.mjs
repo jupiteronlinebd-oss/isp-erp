@@ -15,4 +15,9 @@ assert.ok(worker.includes('headers.set("X-Jupiter-Release-SHA", releaseSha)'), "
 assert.ok(worker.includes('if (/^[0-9a-f]{40}$/i.test(releaseSha))'), "Never emit an unknown or malformed release identifier");
 assert.ok(workflow.includes('VITE_JUPITERBD_RELEASE_SHA: ${{ github.sha }}'), "GitHub Ubuntu build must embed triggering main commit SHA");
 assert.match(workflow, /Deploy Cloudflare Worker \(no D1 migrations\)/, "Release evidence must not enable production database migrations");
+assert.ok(workflow.includes("Verify custom-domain release SHA after deploy"), "Production deployment must verify the custom domain");
+assert.ok(workflow.includes("EXPECTED_RELEASE_SHA: ${{ github.sha }}"), "Release verifier must compare against the exact commit");
+assert.ok(workflow.includes("https://erp.jupiterbd.net/api/dashboard"), "Release verifier must request the custom domain");
+assert.ok(workflow.includes("x-jupiter-release-sha:"), "Release verifier must check the response header");
+assert.ok(workflow.includes("exit 1"), "Release verifier must fail closed on mismatches");
 console.log("PASS: immutable Worker release header is configured without database or token changes");
