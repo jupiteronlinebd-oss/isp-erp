@@ -1,0 +1,274 @@
+// Real unified/staff/client handlers and authentication helpers against isolated
+// SQLite + an in-memory KV double. No credentials, requests or writes leave this
+// process; this does not claim physical Android or production login acceptance.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { stripTypeScriptTypes, createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
+
+const context = vm.createContext({ Response, Request, Headers, URL, Date, crypto, TextEncoder, Uint8Array, console });
+const modules = new Map();
+async function load(file) {
+  const absolute = path.resolve(file);
+  if (modules.has(absolute)) return modules.get(absolute);
+  const module = new vm.SourceTextModule(stripTypeScriptTypes(fs.readFileSync(absolute, 'utf8'), { mode: 'strip' }), { context, identifier: absolute });
+  modules.set(absolute, module);
+  await module.link((specifier, parent) => {
+    const target = path.resolve(path.dirname(parent.identifier), specifier);
+    return load(fs.existsSync(target + '.ts') ? target + '.ts' : target + '.tsx');
+  });
+  return module;
+}
+const unified = await load('app/routes/api.mobile.unified-login.tsx');
+await unified.evaluate();
+const auth = modules.get(path.resolve('app/lib/auth.server.ts')).namespace;
+const clientAuth = modules.get(path.resolve('app/lib/client-auth.server.ts')).namespace;
+const staffRoute = modules.get(path.resolve('app/routes/api.login.tsx')).namespace;
+const clientRoute = modules.get(path.resolve('app/routes/api.client.login.tsx')).namespace;
+const sessionRoute = await load('app/routes/api.mobile.session.tsx'); await sessionRoute.evaluate();
+// Use the full real Worker boundary as well as the real route. Only the final
+// framework dispatcher and unused platform/router dependencies are doubles.
+// This catches a login handler that is correct but unreachable before sign-in.
+const ts = createRequire(import.meta.url)('typescript');
+const workerSource = fs.readFileSync('workers/app.ts', 'utf8')
+  .replaceAll('import.meta.env', '({MODE:"test",VITE_JUPITERBD_RELEASE_SHA:""})');
+const workerCode = ts.transpileModule(workerSource, { fileName: 'workers/app.ts', compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+let delegated = 0;
+const workerExports = {};
+vm.runInNewContext(workerCode, {
+  exports: workerExports,
+  require(id) {
+    if (id === '../app/lib/auth.server') return auth;
+    if (id === '../app/lib/client-auth.server') return clientAuth;
+    if (id === 'react-router') return { createRequestHandler: () => async (request, context) => {
+      delegated++;
+      const pathname = new URL(request.url).pathname;
+      const handler = pathname === '/api/mobile/unified-login' ? unified.namespace.action
+        : pathname === '/api/login' ? staffRoute.action
+        : pathname === '/api/client/login' ? clientRoute.action
+        : pathname === '/api/mobile/session' ? sessionRoute.namespace.loader : null;
+      assert.ok(handler, 'Unexpected route reached the isolated dispatcher: ' + pathname);
+      return handler({ request, context, params: {} });
+    } };
+    return new Proxy({}, { get: () => () => { throw Error('Unexpected Worker dependency: ' + id); } });
+  },
+  Request, Response, Headers, URL, console, crypto, TextEncoder, TextDecoder,
+});
+const worker = workerExports.default;
+
+const sqlite = new DatabaseSync(':memory:');
+sqlite.exec(`
+  CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,email TEXT,role TEXT,is_active INTEGER);
+  CREATE TABLE staff_auth(staff_id INTEGER,password_hash TEXT,password_salt TEXT,iterations INTEGER);
+  CREATE TABLE hrm_staff_account_controls(staff_id INTEGER,login_id TEXT,login_enabled INTEGER,revoked_after_ms INTEGER);
+  CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,client_code TEXT,status TEXT);
+  CREATE TABLE customer_portal_auth(customer_id INTEGER,password_hash TEXT,password_salt TEXT,iterations INTEGER,is_enabled INTEGER);
+  CREATE TABLE staff_login_activity(id INTEGER PRIMARY KEY,staff_id INTEGER,event_type TEXT,ip_address TEXT,user_agent TEXT,latitude REAL,longitude REAL,location_accuracy REAL,actor_type TEXT,actor_id TEXT,actor_label TEXT,actor_identifier TEXT);
+  CREATE TABLE staff_geo_login_policies(staff_id INTEGER,mode TEXT);
+  CREATE TABLE hrm_attendance_locations(id INTEGER,name TEXT,latitude REAL,longitude REAL,radius_m REAL,is_active INTEGER,branch_id INTEGER);
+  CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  CREATE TABLE staff_geo_login_events(staff_id INTEGER,policy_mode TEXT,verdict TEXT,decision TEXT,latitude REAL,longitude REAL,accuracy_m REAL,nearest_location_id INTEGER,nearest_distance_m REAL,ip_address TEXT);
+  CREATE TABLE staff_geo_active_sessions(session_digest TEXT,staff_id INTEGER,last_verified_ms INTEGER);
+  CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT);
+  CREATE TABLE roles(id INTEGER);
+  CREATE TABLE permissions(id INTEGER,permission_key TEXT);
+  CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER);
+  CREATE TABLE role_permissions(role_id INTEGER,permission_id INTEGER,allowed INTEGER);
+  CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER);
+  INSERT INTO permissions VALUES(1,'billing.view'),(2,'customers.view'),(3,'support.view');
+  INSERT INTO roles VALUES(1);
+  INSERT INTO role_permissions VALUES(1,1,1),(1,2,1);
+  INSERT INTO hrm_attendance_locations VALUES(1,'Fixture office',23.8,90.4,200,1,1);
+`);
+const password = ' fixture-only correct password ';
+const hash = await auth.hashPassword(password);
+const staffFixtures = [
+  [1, 'superadmin', 'super_admin', 1, 1], [2, 'admin', 'admin', 1, 1],
+  [3, 'manager', 'manager', 1, 1], [4, 'employee', 'staff', 1, 1],
+  [5, 'reseller', 'reseller', 1, 1], [6, 'locked', 'staff', 1, 0],
+  [7, 'inactive', 'staff', 0, 1], [8, 'collision', 'staff', 1, 1],
+  [9, 'blocked-geo', 'staff', 1, 1], [10, 'geo-staff', 'staff', 1, 1], [11, 'alert-staff', 'staff', 1, 1],
+];
+for (const [id, login, role, active, enabled] of staffFixtures) {
+  sqlite.prepare('INSERT INTO staff VALUES(?,?,?,?,?)').run(id, `Fixture ${id}`, `${login}@example.invalid`, role, active);
+  sqlite.prepare('INSERT INTO staff_auth VALUES(?,?,?,?)').run(id, hash.passwordHash, hash.passwordSalt, hash.iterations);
+  sqlite.prepare('INSERT INTO hrm_staff_account_controls VALUES(?,?,?,0)').run(id, login, enabled);
+  sqlite.prepare('INSERT INTO staff_geo_login_policies VALUES(?,?)').run(id, id === 9 || id === 10 ? 'block' : id === 11 ? 'alert' : 'disabled');
+  sqlite.prepare('INSERT INTO staff_branch_scopes VALUES(?,1,100)').run(id);
+  sqlite.prepare('INSERT INTO staff_role_assignments VALUES(?,1)').run(id);
+}
+sqlite.exec('INSERT INTO hrm_staff_permission_overrides VALUES(3,1,0),(3,3,1)');
+for (const [id, code, status, enabled] of [[101, 'C100', 'active', 1], [102, 'COLLISION', 'active', 1], [103, 'CLIENT-LOCKED', 'active', 0], [104, 'CLIENT-INACTIVE', 'inactive', 1]]) {
+  sqlite.prepare('INSERT INTO customers VALUES(?,?,?,?)').run(id, `Customer ${id}`, code, status);
+  sqlite.prepare('INSERT INTO customer_portal_auth VALUES(?,?,?,?,?)').run(id, hash.passwordHash, hash.passwordSalt, hash.iterations, enabled);
+}
+
+const cache = new Map();
+const cacheWrites = [];
+const sqlCalls = [];
+let failSql = '';
+function statement(sql, args = []) {
+  return {
+    bind(...values) { return statement(sql, values); },
+    async first() { sqlCalls.push({ sql, args }); if (failSql && sql.includes(failSql)) throw Error('Fixture audit unavailable'); return sqlite.prepare(sql).get(...args) ?? null; },
+    async all() { sqlCalls.push({ sql, args }); if (failSql && sql.includes(failSql)) throw Error('Fixture audit unavailable'); return { results: sqlite.prepare(sql).all(...args) }; },
+    async run() { sqlCalls.push({ sql, args }); if (failSql && sql.includes(failSql)) throw Error('Fixture audit unavailable'); const result = sqlite.prepare(sql).run(...args); return { success: true, meta: { changes: Number(result.changes) } }; },
+  };
+}
+const env = { DB: { prepare: statement }, CACHE: {
+  async get(key) { return cache.get(key) ?? null; },
+  async put(key, value, options) { cache.set(key, value); cacheWrites.push({ key, value, options }); },
+  async delete(key) { cache.delete(key); },
+} };
+const makeRequest = (body, headers = {}, url = 'https://erp.example.invalid/api/mobile/unified-login') => new Request(url, {
+  method: 'POST', headers: { Origin: 'https://erp.example.invalid', 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.10', 'User-Agent': 'Isolated fixture', 'X-Jupiter-Mobile': '1', ...headers }, body: JSON.stringify(body),
+});
+const input = (identifier, extras = {}) => ({ identifier, password, latitude: 23.8, longitude: 90.4, accuracy: 10, ...extras });
+const invoke = request => worker.fetch(request, env, { waitUntil() { throw Error('Unexpected background work'); } });
+const signIn = (identifier, extras = {}, headers = {}) => invoke(makeRequest(input(identifier, extras), headers));
+const auditRows = () => sqlite.prepare('SELECT * FROM staff_login_activity ORDER BY id').all();
+const sessionKeys = () => [...cache.keys()].filter(key => key.startsWith('auth:session:') || key.startsWith('client-auth:session:'));
+const reset = () => {
+  cache.clear(); cacheWrites.length = 0; sqlCalls.length = 0; failSql = ''; delegated = 0;
+  sqlite.exec('DELETE FROM staff_login_activity; DELETE FROM staff_geo_active_sessions; DELETE FROM staff_geo_login_events; DELETE FROM erp_audit_logs;');
+};
+const genericFailure = { success: false, error: 'Unable to sign in with these credentials. Contact support if needed.' };
+
+// A correct password for both colliding accounts must never authenticate either.
+// Case/whitespace aliases share the same existing identifier/IP and IP budgets.
+reset();
+const attemptsKey = 'auth:login-attempt:' + await auth.digestHex('198.51.100.10|collision');
+const ipKey = 'auth:login-ip:' + await auth.digestHex('198.51.100.10');
+for (let attempt = 1; attempt <= 8; attempt++) {
+  const response = await signIn(attempt % 2 ? '  CoLLiSiOn  ' : 'collision', { kind: 'client', role: 'super_admin', denyAuthentication: false });
+  assert.equal(response.status, 401);
+  assert.equal(delegated, attempt, 'Exact anonymous login route must reach its handler');
+  assert.deepEqual(await response.json(), genericFailure, 'Ambiguity must not disclose an account type');
+  assert.equal(response.headers.get('Set-Cookie'), null);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.equal(cache.get(attemptsKey), String(attempt)); assert.equal(cache.get(ipKey), String(attempt));
+  assert.equal(auditRows().length, attempt, 'Every valid ambiguous credential attempt is audited');
+  assert.equal(sessionKeys().length, 0, 'Even correct credentials cannot create an ambiguous session');
+}
+assert.equal(sqlCalls.some(({ sql }) => sql.includes('password_hash')), false, 'Ambiguity must skip all password lookups');
+let response = await signIn('COLLISION');
+assert.equal(response.status, 429); assert.equal(response.headers.get('Retry-After'), '900');
+assert.deepEqual(await response.json(), { success: false, error: 'Too many login attempts. Try again in 15 minutes.' });
+assert.equal(auditRows().length, 9, 'Throttled collision uses existing staff failure audit');
+assert.equal(sessionKeys().length, 0);
+assert.ok(cacheWrites.every(write => write.options.expirationTtl === 900));
+assert.ok(auditRows().every(row => row.actor_identifier === 'collision' && row.staff_id === null && row.event_type === 'login_failed'));
+assert.equal(JSON.stringify(auditRows()).includes(password), false, 'Passwords never enter failure audit');
+assert.equal(JSON.stringify(cacheWrites).includes(password), false, 'Passwords never enter throttling storage');
+
+// A saturated shared IP budget also blocks a new identifier without issuing a session.
+reset(); cache.set(ipKey, '40'); response = await signIn('collision');
+assert.equal(response.status, 429); assert.equal(auditRows().length, 1); assert.equal(sessionKeys().length, 0);
+
+// Unknown, wrong, inactive and disabled accounts share a role-neutral failure.
+for (const [identifier, extra] of [['unknown', {}], ['employee', { password: 'wrong' }], ['C100', { password: 'wrong' }], ['locked', {}], ['inactive', {}], ['CLIENT-LOCKED', {}], ['CLIENT-INACTIVE', {}]]) {
+  reset(); response = await signIn(identifier, extra);
+  assert.equal(response.status, 401, identifier); assert.deepEqual(await response.json(), genericFailure, identifier);
+  assert.equal(response.headers.get('Set-Cookie'), null); assert.equal(sessionKeys().length, 0);
+  assert.equal(auditRows().length, 1); assert.equal(auditRows()[0].event_type, 'login_failed');
+}
+reset(); cache.set('client-auth:attempt:' + await auth.digestHex('198.51.100.10|C100'), '8');
+response = await signIn('C100', { password: 'wrong' });
+assert.equal(response.status, 429); assert.deepEqual(await response.json(), { success: false, error: 'Too many login attempts. Try again in 15 minutes.' });
+assert.equal(response.headers.get('Retry-After'), '900'); assert.equal(sessionKeys().length, 0);
+
+// Success comes from stored identity and effective permissions, ignoring caller
+// role/kind/denial flags; bearer and cookie restoration reuse real auth helpers.
+for (const [id, identifier, role] of staffFixtures.slice(0, 5)) {
+  reset(); response = await signIn(identifier, { kind: 'client', role: 'super_admin', denyAuthentication: true });
+  assert.equal(response.status, 200); const body = await response.json();
+  assert.equal(body.kind, 'staff'); assert.equal(body.user.role, role); assert.match(body.mobileToken, /^[0-9a-f]{64}$/);
+  assert.match(response.headers.get('Set-Cookie'), /^jupiter_session=.*HttpOnly; Secure; SameSite=Strict/);
+  const bearer = new Request('https://erp.example.invalid/api/mobile/session', { headers: { Authorization: `Bearer ${body.mobileToken}` } });
+  const principal = await auth.getStaffSession(env, bearer);
+  assert.equal(principal.staffId, id); assert.equal(principal.role, role);
+  const identityResponse = await sessionRoute.namespace.loader({ request: bearer, context: { cloudflare: { env } }, params: {} });
+  const identity = await identityResponse.json();
+  assert.equal(identity.success, true); assert.equal(identity.user.role, role);
+  assert.deepEqual(identity.permissions.sort(), [...principal.permissions].sort());
+  if (role === 'admin' || role === 'super_admin') assert.deepEqual([...principal.permissions], ['*']);
+  if (id === 3) assert.deepEqual([...principal.permissions].sort(), ['customers.view', 'support.view'], 'Server permission overrides remain effective');
+  const cookieRequest = new Request('https://erp.example.invalid/', { headers: { Cookie: `jupiter_session=${body.mobileToken}` } });
+  assert.equal((await auth.getStaffSession(env, cookieRequest)).staffId, id);
+  await auth.destroyStaffSession(env, bearer);
+  assert.equal(await auth.getStaffSession(env, bearer), null, 'Revoked session cannot restore');
+}
+reset(); response = await signIn(' c100 ', { kind: 'staff', role: 'admin' });
+let body = await response.json(); assert.equal(response.status, 200); assert.equal(body.kind, 'client'); assert.equal(body.user, undefined);
+const clientBearer = new Request('https://erp.example.invalid/api/client/me', { headers: { Authorization: `Bearer ${body.mobileToken}` } });
+assert.equal((await clientAuth.getClientSession(env, clientBearer)).customerId, 101);
+const clientCookie = new Request('https://erp.example.invalid/', { headers: { Cookie: `jupiter_client_session=${body.mobileToken}` } });
+assert.equal((await clientAuth.getClientSession(env, clientCookie)).customerId, 101);
+sqlite.exec('UPDATE customer_portal_auth SET is_enabled=0 WHERE customer_id=101');
+assert.equal(await clientAuth.getClientSession(env, clientBearer), null, 'Disabled customer sessions cannot restore');
+sqlite.exec('UPDATE customer_portal_auth SET is_enabled=1 WHERE customer_id=101');
+
+// Keep the original web endpoints successful and caller denial flags inert.
+reset(); response = await invoke(makeRequest({ ...input('employee'), email: 'employee', denyAuthentication: true }, { 'X-Jupiter-Mobile': '0' }, 'https://erp.example.invalid/api/login'));
+body = await response.json(); assert.equal(response.status, 200); assert.equal(body.kind, undefined); assert.equal(body.mobileToken, undefined);
+reset(); response = await invoke(makeRequest({ ...input('C100'), customerCode: 'C100' }, { 'X-Jupiter-Mobile': '0' }, 'https://erp.example.invalid/api/client/login'));
+body = await response.json(); assert.equal(response.status, 200); assert.equal(body.kind, undefined); assert.equal(body.mobileToken, undefined);
+
+// GPS validation remains before failed-credential accounting, exactly as in the
+// existing handlers: malformed/missing location is a 400 validation failure and
+// does not consume credentials or create an audit/session. No bypass is added.
+for (const extras of [{ accuracy: 0 }, { latitude: 200 }, { longitude: undefined }]) {
+  reset(); response = await signIn('collision', extras);
+  assert.equal(response.status, 400); assert.equal(auditRows().length, 0); assert.equal(cacheWrites.length, 0); assert.equal(sessionKeys().length, 0);
+}
+reset(); response = await signIn('blocked-geo', { latitude: 0, longitude: 0 });
+assert.equal(response.status, 403); assert.equal(sessionKeys().length, 0, 'Valid credentials cannot bypass geofence blocking');
+sqlite.exec("UPDATE staff_geo_login_policies SET mode='block' WHERE staff_id=2");
+reset(); response = await signIn('admin', { latitude: 0, longitude: 0 }); assert.equal(response.status, 200, 'Existing administrator geofence exemption is preserved');
+sqlite.exec("UPDATE staff_geo_login_policies SET mode='disabled' WHERE staff_id=2");
+reset(); response = await signIn('geo-staff'); body = await response.json();
+assert.equal(response.status, 200);
+const geoRequest = new Request('https://erp.example.invalid/api/mobile/session', { headers: { Authorization: `Bearer ${body.mobileToken}` } });
+assert.equal((await auth.getStaffSession(env, geoRequest)).staffId, 10);
+sqlite.prepare('UPDATE staff_geo_active_sessions SET last_verified_ms=? WHERE staff_id=10').run(Date.now() - 61_000);
+assert.equal(await auth.getStaffSession(env, geoRequest), null, 'Explicit block-policy GPS expiry prevents session restoration');
+assert.equal(sessionKeys().length, 0);
+const deniedIdentity = await sessionRoute.namespace.loader({ request: geoRequest, context: { cloudflare: { env } }, params: {} });
+assert.equal(deniedIdentity.status, 401);
+reset(); response = await signIn('alert-staff'); body = await response.json();
+assert.equal(response.status, 200);
+const alertRequest = new Request('https://erp.example.invalid/api/mobile/session', { headers: { Authorization: `Bearer ${body.mobileToken}` } });
+sqlite.prepare('UPDATE staff_geo_active_sessions SET last_verified_ms=? WHERE staff_id=11').run(Date.now() - 300_000);
+assert.equal((await auth.getStaffSession(env, alertRequest)).staffId, 11, 'Alert-only GPS delays preserve the authenticated staff session');
+assert.equal(sessionKeys().length, 1);
+assert.equal(sqlite.prepare('SELECT COUNT(*) AS total FROM erp_audit_logs').get().total, 0, 'Alert delays do not create block-expiry events');
+assert.equal((await invoke(alertRequest)).status, 200, 'Worker and identity route accept restored alert-policy staff');
+reset(); response = await signIn('employee'); body = await response.json();
+sqlite.prepare('UPDATE hrm_staff_account_controls SET revoked_after_ms=? WHERE staff_id=4').run(Date.now() + 1);
+assert.equal(await auth.getStaffSession(env, new Request('https://erp.example.invalid/', { headers: { Authorization: `Bearer ${body.mobileToken}` } })), null, 'Revoked-after policy prevents stale staff restoration');
+sqlite.exec('UPDATE hrm_staff_account_controls SET revoked_after_ms=0 WHERE staff_id=4');
+
+// Origin/method/body gates precede database reads; audit failure never mints a token.
+reset(); const noSession = await sessionRoute.namespace.loader({ request: new Request('https://erp.example.invalid/api/mobile/session'), context: { cloudflare: { env } }, params: {} });
+assert.equal(noSession.status, 401); assert.equal(sqlCalls.length, 0);
+for (const [request, status] of [
+  [new Request('https://erp.example.invalid/api/mobile/unified-login'), 405],
+  [makeRequest(input('collision'), { Origin: 'https://other.example.invalid' }), 403],
+  [makeRequest(input('collision'), { 'Content-Type': 'text/plain' }), 415],
+  [makeRequest({ identifier: '', password }), 400],
+]) {
+  reset(); response = await invoke(request); assert.equal(response.status, status); assert.equal(sqlCalls.length, 0); assert.equal(sessionKeys().length, 0);
+}
+for (const pathname of ['/api/mobile/session', '/api/mobile/staff', '/api/mobile/not-a-route', '/api/mobile/unified-login/extra', '/api/mobile/unified-login-extra', '/api/session-location']) {
+  reset(); response = await invoke(new Request('https://erp.example.invalid' + pathname));
+  assert.equal(response.status, 401, 'Adding public login must not expose ' + pathname);
+  assert.equal(delegated, 0, 'Protected/unknown routes must be rejected at the Worker boundary');
+  assert.equal(sqlCalls.length, 0); assert.equal(sessionKeys().length, 0);
+}
+reset(); failSql = 'INSERT INTO staff_login_activity';
+await assert.rejects(signIn('collision'), /Fixture audit unavailable/);
+assert.equal(sessionKeys().length, 0, 'Audit failure must fail closed');
+sqlite.close();
+console.log('PASS actual Worker + unified login: exact public route, protected siblings, collision throttle/audit, neutral failures, server roles/permissions, wrong/unknown/locked accounts, cookie/bearer restoration and revocation, explicit-block expiry versus alert GPS delay, web compatibility and fail-closed audit.');
