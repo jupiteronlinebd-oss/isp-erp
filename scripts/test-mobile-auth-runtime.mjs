@@ -13,7 +13,7 @@ const staffBody = { success: true, user: { name: 'Staff fixture', role: 'staff',
 const clientBody = { success: true, customer: { name: 'Client fixture', customerCode: 'C22' } };
 const json = (body, status = 200) => Response.json(body, { status });
 
-function fixture({ os = 'android', saved = null, respond }) {
+function fixture({ os = 'android', saved = null, respond, foregroundPermissionGranted = true }) {
   const requests = [];
   const secure = new Map(saved ? [[sessionKey, JSON.stringify(saved)]] : []);
   const hooks = [];
@@ -97,7 +97,7 @@ function fixture({ os = 'android', saved = null, respond }) {
     'expo-location': {
       Accuracy: { Balanced: 3 },
       requestForegroundPermissionsAsync: async () => ({ granted: true }),
-      getForegroundPermissionsAsync: async () => ({ granted: true }),
+      getForegroundPermissionsAsync: async () => ({ granted: foregroundPermissionGranted }),
       getCurrentPositionAsync: async () => ({ coords: { latitude: 23.7, longitude: 90.4, accuracy: 10 }, timestamp: Date.now() }),
     },
     '@/lib/api': api,
@@ -193,6 +193,33 @@ assert.ok(recovered.requests.slice(2).every(request => request.path === '/api/se
   'Recovered staff may perform the existing foreground GPS checkpoint, never another login');
 assert.deepEqual(recovered.saved, { kind: 'staff', token: TOKEN_A });
 assert.equal(recovered.clearCalls, 0);
+
+// An advisory/alert-only policy must not logout a staff member when Android
+// temporarily removes foreground GPS permission. Explicit block mode remains
+// strict; neither path grants an unverified identity or fakes a location fix.
+for (const [mode, timeoutEnforced, expectLogout] of [
+  ['alert', false, false],
+  ['block', true, true],
+]) {
+  const app = fixture({
+    saved: { kind: 'staff', token: TOKEN_A },
+    foregroundPermissionGranted: false,
+    respond: request => {
+      if (request.path === '/api/mobile/session') return json(staffBody);
+      if (request.path === '/api/session-location') return json({ success: true, required: true, mode, timeout_enforced: timeoutEnforced });
+      if (request.path === '/api/logout') return json({ success: true });
+      throw new Error('Unexpected permission-check request: ' + request.path);
+    },
+  });
+  await app.flush();
+  assert.equal(app.value.identity?.kind, 'staff');
+  await app.foreground();
+  const logoutCalls = app.requests.filter(request => request.path === '/api/logout');
+  assert.equal(logoutCalls.length, expectLogout ? 1 : 0,
+    'Only explicitly enforced block policy may cause local logout on missing GPS permission');
+  assert.equal(app.value.identity?.kind ?? null, expectLogout ? null : 'staff');
+  assert.deepEqual(app.saved, expectLogout ? null : { kind: 'staff', token: TOKEN_A });
+}
 
 let revokedAttempts = 0;
 const revokedOnRetry = fixture({ saved: { kind: 'staff', token: TOKEN_A }, respond: () => {
