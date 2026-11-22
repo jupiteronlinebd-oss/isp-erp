@@ -1,12 +1,15 @@
 import type {ActionFunctionArgs} from "react-router";
-import {getStaffSession,isSameOrigin,refreshStaffGeoVerification,destroyAdminSession,digestHex,isStaffGeoEnforced,readSessionToken,type AuthEnv} from "../lib/auth.server";
+import {getStaffSession,isSameOrigin,refreshStaffGeoVerification,destroyAdminSession,digestHex,isStaffGeoEnforced,readSessionToken,staffGeoPolicyMode,type AuthEnv} from "../lib/auth.server";
 import {assessLoginLocation,geoLoginDecision,type GeoMode,type LoginSite} from "../lib/hrm-login-geofence";
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
 export async function loader({request,context}:import("react-router").LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;
  const session=await getStaffSession(env,request);
  if(!session)return json({success:false,error:"Session expired",should_logout:true},401);
- return json({success:true,required:await isStaffGeoEnforced(env,request)});
+ const active=await isStaffGeoEnforced(env,request);
+ if(!active)return json({success:true,required:false,timeout_enforced:false});
+ const mode=await staffGeoPolicyMode(env,session.staffId);
+ return json({success:true,required:mode!=="disabled",timeout_enforced:mode==="block"});
 }
 export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST"||!isSameOrigin(request))return json({success:false,error:"Invalid method or origin"},403);
@@ -22,13 +25,9 @@ export async function action({request,context}:ActionFunctionArgs){
    !Number.isFinite(accuracy)||accuracy<=0||accuracy>10000||
    !Number.isFinite(capturedAt)||capturedAt>Date.now()+30_000||capturedAt<Date.now()-30_000)
   return json({success:false,error:"Fresh browser location fix required"},400);
- const policy=await env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(session.staffId).first<{mode:GeoMode}>();
- const mode:GeoMode=policy?.mode==="disabled"||policy?.mode==="block"?policy.mode:"alert";
- // An active session keeps its original GPS requirement until the next login.
- if(mode==="disabled"){
-  if(!(await refreshStaffGeoVerification(env,request)))return json({success:false,error:"Location verification expired",should_logout:true},401);
-  return json({success:true,required:true,mode});
- }
+ const mode:GeoMode=await staffGeoPolicyMode(env,session.staffId);
+ // Disabling a geofence policy must also stop advisory GPS for existing sessions.
+ if(mode==="disabled")return json({success:true,required:false,timeout_enforced:false,mode});
  const sites=(await env.DB.prepare(`SELECT l.id,l.name,l.latitude,l.longitude,l.radius_m FROM hrm_attendance_locations l
  WHERE l.is_active=1 AND (l.branch_id IS NULL OR EXISTS (SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=l.branch_id))
  ORDER BY l.id LIMIT 300`).bind(session.staffId).all<LoginSite>()).results;
@@ -58,5 +57,5 @@ export async function action({request,context}:ActionFunctionArgs){
  }
  if(!(await refreshStaffGeoVerification(env,request)))
   return json({success:false,error:"Location verification expired; sign in again",should_logout:true},401);
- return json({success:true,required:true,verdict:assessment.verdict,decision});
+ return json({success:true,required:true,timeout_enforced:mode==="block",verdict:assessment.verdict,decision});
 }
