@@ -1,4 +1,8 @@
 export const en = {
+  "User management sections": "User management sections",
+  "Application Users": "Application Users",
+  "User Roles & Permissions": "User Roles & Permissions",
+  "Staff accounts and role assignments · passwords are never displayed": "Staff accounts and role assignments · passwords are never displayed",
   "BTRC Traffic Graph": "BTRC Traffic Graph",
   "Traffic Graph": "Traffic Graph",
   "app.dashboard": "Dashboard",
