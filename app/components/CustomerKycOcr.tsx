@@ -113,7 +113,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     setKind(detected);
     if(!detected){if(ref.current)ref.current.value="";setPrepared(false);setStatus("Document type could not be verified. Please upload a clearer, upright image. No unverified document or ID details were applied.");return;}
     const extracted=parseKycText(ocrText,detected);setFields(extracted);
-    if(confidence<55){setStatus("Document detected, but OCR confidence is low. Review the image and enter details manually; no uncertain values were auto-filled.");return;}
+    if(confidence<55){setFields({});setStatus("Document detected, but OCR confidence is low. Review the image and enter details manually; no uncertain values were auto-filled.");return;}
     if(extracted.kyc_document_number)setNumber(extracted.kyc_document_number);
     // OCR fills empty profile fields. Existing values change only after explicit review.
     const count=applyScannedFields(extracted,false);
