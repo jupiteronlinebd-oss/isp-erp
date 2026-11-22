@@ -59,7 +59,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) {
     return Response.json({ success: false, message: "Invalid package" }, { status: 400 });
   }
-  if (dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+  if (dueDate && (!/^\\d{4}-\\d{2}-\\d{2}$/.test(dueDate) ||
+    !Number.isFinite(Date.parse(`${dueDate}T00:00:00.000Z`)) ||
+    new Date(`${dueDate}T00:00:00.000Z`).toISOString().slice(0, 10) !== dueDate)) {
     return Response.json({ success: false, message: "Due date must use YYYY-MM-DD" }, { status: 400 });
   }
 
