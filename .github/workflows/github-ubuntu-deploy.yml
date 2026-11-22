@@ -84,6 +84,8 @@ jobs:
           node --experimental-vm-modules scripts/test-dashboard-scope.mjs
           node --experimental-vm-modules scripts/test-billing-list-scope.mjs
           node scripts/test-sms-preview.mjs
+          node scripts/test-network-inventory-ssr.cjs
+          node scripts/test-route-error-boundary.cjs
           node --experimental-vm-modules scripts/test-record-archive-scope.mjs
           node --experimental-vm-modules scripts/test-customer-nid-documents.mjs
           node --experimental-vm-modules scripts/test-customer-nid-form-actions.mjs
@@ -129,3 +131,4 @@ jobs:
           done
           echo "::error::Custom-domain release SHA did not match this deployment"
           exit 1
+

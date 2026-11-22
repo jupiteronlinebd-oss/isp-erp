@@ -527,6 +527,12 @@ export default function App() {
 export function ErrorBoundary() {
   const error = useRouteError();
   const status = isRouteErrorResponse(error) ? error.status : 500;
+  const title = status === 401 ? "Sign in required"
+    : status === 403 ? "Access denied (403)"
+    : status === 404 ? "Page not found (404)" : "Unexpected Server Error";
+  const message = status === 401 ? "Your session has expired or you are not signed in. Please sign in to continue."
+    : status === 403 ? "Access to this page is restricted. Contact your administrator if you need access."
+    : status === 404 ? "The requested page was not found." : "Please try again or contact support.";
   useEffect(() => {
     console.error("Route Error:", {
       status,
@@ -535,10 +541,12 @@ export function ErrorBoundary() {
   }, [error, status]);
   return (
     <main role="alert" style={{ maxWidth: 640, margin: "10vh auto", padding: 24, fontFamily: "sans-serif" }}>
-      <h1>{status === 404 ? "Page not found (404)" : "Unexpected Server Error"}</h1>
-      <p>{status === 404 ? "The requested page was not found." : "Please try again or contact support."}</p>
+      <h1>{title}</h1>
+      <p>{message}</p>
+      {status === 401 && <p><a href="/login">Sign in</a></p>}
       <a href="/">Return to Dashboard</a>
     </main>
   );
 }
+
 
