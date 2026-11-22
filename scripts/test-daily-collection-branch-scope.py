@@ -85,3 +85,42 @@ assert expiry(8)==[1,8], expiry(8)
 assert expiry(9)==[2], expiry(9)
 assert expiry(10)==[], expiry(10)
 print("PASS: dashboard expiry read uses branch/POP scope and excludes VIP/unmapped/archived/other branches")
+
+
+# Dashboard zone-summary must be Branch/POP scoped BEFORE aggregation, not
+# filtered client-side after company-wide totals were serialized.
+assert 'const scopeAdmin=session.role==="admin"||session.role==="super_admin";' in dashboard
+assert 'const customerScope=scopeAdmin?"1=1":STAFF_CUSTOMER_SCOPE_SQL;' in dashboard
+assert 'const scopeArgs=scopeAdmin?[]:[session.staffId];' in dashboard
+zone_call = dashboard.split("readCustomers?db.prepare(", 1)[1]
+zone_sql = zone_call.split(chr(96), 2)[1]
+assert "bind(...scopeArgs).all()" in zone_call
+scope_placeholder = "$" + "{customerScope}"
+assert "WHERE c.archived_at IS NULL AND " + scope_placeholder in zone_sql
+assert "GROUP BY z.name" in zone_sql
+assert zone_sql.count(scope_placeholder) == 1
+
+db.executescript("""
+ALTER TABLE customers ADD COLUMN box_id INTEGER;
+CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,category TEXT,parent_id INTEGER);
+INSERT INTO config_options VALUES
+ (10,'North','zone',NULL),(11,'North sub','sub-zone',10),(12,'North box','box',11),
+ (20,'South','zone',NULL),(21,'South sub','sub-zone',20),(22,'South box','box',21);
+UPDATE customers SET box_id=12 WHERE id IN (1,3,5,6,7,8,12);
+UPDATE customers SET box_id=22 WHERE id IN (2,9,10);
+""")
+staff_zone_sql = zone_sql.replace(scope_placeholder, predicate)
+admin_zone_sql = zone_sql.replace(scope_placeholder, "1=1")
+def zones(staff):
+    return [(str(row[0]), int(row[1])) for row in db.execute(staff_zone_sql, (staff,))]
+
+assert zones(7) == [("North", 5)], zones(7)
+assert zones(8) == [("North", 4)], zones(8)
+assert zones(9) == [("South", 1)], zones(9)
+assert zones(10) == [], zones(10)
+assert zones(0) == [], zones(0)
+admin_zones = {row[0]: row[1] for row in db.execute(admin_zone_sql)}
+assert admin_zones == {"North": 6, "South": 3, "Unassigned": 2}, admin_zones
+print("PASS: dashboard zone-summary aggregation is Branch/POP scoped, unmapped and archived fail closed")
+
+
