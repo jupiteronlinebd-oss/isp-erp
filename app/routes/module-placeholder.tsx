@@ -426,16 +426,18 @@ function StaffHrmPage(){
 
 function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes,deviceType,loadError}:{devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[];deviceType:"olt"|"switch";loadError:boolean}){
  const { t } = useUiLanguage();
- const [rows,setRows]=useState(devices),[pending,setPending]=useState(false),[message,setMessage]=useState("");
- // A loader revalidation (including a failed read) must replace the previous rows.
- // Do not let a card navigation keep stale inventory in the client-side state.
- useEffect(()=>{setRows(devices);},[devices]);
+ // Keep optimistic API refreshes only for the same server loader snapshot.
+ // A revalidation, permission change or failed read must synchronously show
+ // the new loader's rows, not briefly paint stale cached inventory first.
+ const [inventoryRows,setInventoryRows]=useState<{source:InventoryDevice[];rows:InventoryDevice[]}>({source:devices,rows:devices});
+ const rows=inventoryRows.source===devices?inventoryRows.rows:devices;
+ const [pending,setPending]=useState(false),[message,setMessage]=useState("");
  const [branchSelection,setBranchSelection]=useState("");
  const [editing,setEditing]=useState<InventoryDevice|null>(null);
  const visiblePops=pops.filter((p:any)=>branchSelection&&String(p.branch_id)===branchSelection);
  const readJson=async(r:Response)=>{const contentType=r.headers.get("content-type")||"";if(!contentType.includes("application/json"))throw new Error(r.status===401||r.status===403?"Session expired or permission denied. Please sign in again or contact admin.":`Device API returned an unexpected response (HTTP ${r.status}). Check deployment and API routing.`);return r.json();};
  const input:React.CSSProperties={width:"100%",minWidth:0,height:40,border:"1px solid #d5dee8",borderRadius:8,padding:"0 10px"};
- const reload=async()=>{const r=await fetch("/api/network/devices",{credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Could not reload inventory");setRows((j.data||[]).filter((d:InventoryDevice)=>d.device_type===deviceType&&d.status!=="archived"));};
+ const reload=async()=>{const r=await fetch("/api/network/devices",{credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Could not reload inventory");setInventoryRows({source:devices,rows:(j.data||[]).filter((d:InventoryDevice)=>d.device_type===deviceType&&d.status!=="archived")});};
  const save=async(e:React.FormEvent<HTMLFormElement>)=>{e.preventDefault();const form=e.currentTarget;setPending(true);setMessage("");try{const r=await fetch("/api/network/devices",{method:"POST",body:new FormData(form),credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setMessage(j.message);form.reset();setBranchSelection("");setEditing(null);await reload();}catch(x){setMessage(x instanceof Error?x.message:"Save failed");}finally{setPending(false);}};
  const remove=async(id:number)=>{if(!window.confirm(t("Remove this inventory record?")))return;const f=new FormData();f.set("op","delete");f.set("id",String(id));setPending(true);try{const r=await fetch("/api/network/devices",{method:"POST",body:f,credentials:"same-origin"}),j=await readJson(r);if(!r.ok||!j.success)throw new Error(j.error||"Delete failed");await reload();}catch(x){setMessage(x instanceof Error?x.message:"Delete failed");}finally{setPending(false);}};
  return <main style={{maxWidth:1100,display:"grid",gap:16}}>
