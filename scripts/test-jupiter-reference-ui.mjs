@@ -10,7 +10,7 @@ const edit = read("app/routes/customers.$customerId.edit.tsx");
 const dashboard = read("app/routes/_index.tsx");
 
 // The user's existing logo remains the source of truth for brand identity.
-for (const word of ["JUPITER", "ONLINE SERVICES", "YOUR DIGITAL DREAM"]) {
+for (const word of [">JUP</text>", ">TER</text>", "ONLINE SERVICES", "YOUR DIGITAL DREAM"]) {
   assert.ok(logo.includes(word), "Existing Jupiter logo lost its identity: " + word);
 }
 assert.ok(shell.includes('src="/jupiter-logo.svg"'), "ERP sidebar must retain the approved Jupiter logo asset");
