@@ -1,6 +1,6 @@
 import {useRef,useState} from "react";
 import type {ChangeEvent, CSSProperties} from "react";
-import {parseKycText,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
+import {parseKycText,detectKycDocumentType,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
 
 const box:CSSProperties={border:"1px solid #cbd5e1",borderRadius:10,padding:9,background:"#f8fafc",display:"grid",gap:7};
 const label:CSSProperties={display:"grid",gap:4,fontSize:12,color:"#334155",fontWeight:600};
@@ -39,12 +39,13 @@ async function compressWebP(original:File):Promise<File>{
  }finally{bitmap.close();}
 }
 export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false}:{onBusyChange?:(busy:boolean)=>void;allowUpdatingExisting?:boolean}){
- const [kind,setKind]=useState<KycDocType>("nid_smart");
+ const [kind,setKind]=useState<KycDocType|null>(null);
  const [status,setStatus]=useState("Choose Take Photo or Upload from Gallery / Files, then review extracted details before saving.");
  const [busy,setBusy]=useState(false);
  const [prepared,setPrepared]=useState(false);
  const [number,setNumber]=useState("");
  const [fields,setFields]=useState<KycFields>({});
+ const [uploadedName,setUploadedName]=useState("");
  const ref=useRef<HTMLInputElement>(null); // The sole named file input submitted with the form.
  const cameraRef=useRef<HTMLInputElement>(null);
  const uploadRef=useRef<HTMLInputElement>(null);
@@ -67,13 +68,13 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
   const original=e.target.files?.[0];if(!original)return;
   e.target.value=""; // Selecting the same image again must still trigger processing.
   if(ref.current)ref.current.value=""; // Never submit an older image after a failed replacement.
-  setPrepared(false);setFields({});setStatus("Preparing locally in your browser…");
+  setPrepared(false);setFields({});setKind(null);setUploadedName("");setStatus("Preparing locally in your browser…");
   setBusy(true);onBusyChange?.(true);
   try{
    const compressed=await compressWebP(original);
    if(!ref.current)throw new Error("File input unavailable");
    const transfer=new DataTransfer();transfer.items.add(compressed);ref.current.files=transfer.files;
-   setPrepared(true);setStatus("Image compressed to "+Math.round(compressed.size/1024)+" KB. Reading Bangla and English locally…");
+   setPrepared(true);setUploadedName(original.name);setStatus("Image compressed to "+Math.round(compressed.size/1024)+" KB. Reading Bangla and English locally…");
    try{
     const {createWorker}=await import("tesseract.js");
     const worker=await createWorker("eng+ben",1,{
@@ -82,7 +83,10 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     let ocrText="";
     try{const result=await worker.recognize(original);ocrText=result.data.text||"";}
     finally{await worker.terminate();}
-    const extracted=parseKycText(ocrText,kind);setFields(extracted);
+    const detected=detectKycDocumentType(ocrText);
+    setKind(detected);
+    if(!detected){setStatus("Document uploaded, but its type could not be verified. Please upload a clearer, upright image. No unverified ID details were applied.");return;}
+    const extracted=parseKycText(ocrText,detected);setFields(extracted);
     if(extracted.kyc_document_number)setNumber(extracted.kyc_document_number);
     // OCR fills empty profile fields. Existing values change only after explicit review.
     const count=applyScannedFields(extracted,false);
@@ -100,11 +104,8 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
  return <div className="full" style={box}>
    <strong style={{fontSize:13,color:"#21465e"}}>Smart KYC Document Scan · বাংলা / English</strong>
    <p style={{margin:0,fontSize:11,color:"#475569"}}>NID Smart / Old, Birth Certificate, Passport, Driving License, Student ID, Trade License or TIN. OCR runs on your device using same-origin language files. No external paid OCR API. Scanned text is not stored; only reviewed form values and the private compressed document are saved.</p>
-   <label style={label}>Document Type
-    <select name="kyc_document_type" style={input} value={kind} onChange={e=>{setKind(e.target.value as KycDocType);setFields({});setNumber("");setPrepared(false);if(ref.current)ref.current.value="";}}>
-     {types.map(t=><option key={t.value} value={t.value}>{t.label}</option>)}
-    </select>
-   </label>
+   <input type="hidden" name="kyc_document_type" value={kind||""}/>
+   <div style={{fontSize:12,color:"#334155"}}>Document Type: <strong>{kind?types.find(t=>t.value===kind)?.label:"Auto-detect after scanning"}</strong></div>
    <div style={label}>
     <span>Document Image</span>
     <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
@@ -115,9 +116,10 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     <input ref={uploadRef} type="file" accept="image/jpeg,image/png,image/webp" style={{display:"none"}} disabled={busy} onChange={e=>void changeFile(e)} aria-label="Upload KYC document from gallery or files"/>
     <input ref={ref} name="kyc_document_image" type="file" accept="image/jpeg,image/png,image/webp" style={{display:"none"}} tabIndex={-1} aria-hidden="true"/>
    </div>
-   {kind!=="nid_smart"&&kind!=="nid_old"?<label style={label}>Document Number (check manually)
+   {kind&&kind!=="nid_smart"&&kind!=="nid_old"?<label style={label}>Document Number (check manually)
     <input name="kyc_document_number" style={input} value={number} maxLength={40} onChange={e=>setNumber(e.target.value)} placeholder="Document number / ID / TIN"/>
    </label>:null}
+   {uploadedName&&<div style={{fontSize:12,color:"#334155"}}>Uploaded document: {uploadedName} · {kind?types.find(t=>t.value===kind)?.label:"Type needs verification"}</div>}
    <p role="status" style={{margin:0,color:prepared?"#166534":"#475569",fontSize:12}}>{busy?"Processing…":status}</p>
    {Object.keys(fields).length>0?<div style={{display:"grid",gap:9}}>
     <p style={{margin:0,fontSize:12,color:"#334155"}}>OCR candidates ready: {Object.keys(fields).map(x=>x.replaceAll("_"," ")).join(", ")}. Verify spelling, ID number, date of birth and address.</p>
