@@ -214,7 +214,7 @@ const dashboardBn: Record<string,string> = {
 };
 function DashboardAttendanceCards({isAdmin}:{isAdmin:boolean}){
  const [data,setData]=useState<{staff:number;present:number;absent:number;unconfigured?:number;late:number;hours:number;overtime:number;lunchMinutes:number;lunchDays:number}|null>(null);
- const [month]=useState(()=>new Date(Date.now()+6*3600000).toISOString().slice(0,7));
+ const [month]=useState(()=>dhakaMonth);
  useEffect(()=>{
   let active=true;
   const refresh=()=>{void fetch("/api/hrm/attendance-report?"+(isAdmin?"":"scope=self&")+"month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"}).then(r=>r.ok?r.json():null).then(j=>{if(active&&j?.success)setData(j.summary);}).catch(()=>{});};
@@ -402,18 +402,7 @@ export default function DashboardPage() {
   // Show HTTPS identity counts explicitly without implying inventory synchronization.
   const offlineCount = Number(network.offline || 0);
   const onlineCount = Number(network.online || 0);
-  const demoFinance = Number(finance?.billed || 0) === 0 && Number(finance?.collected || 0) === 0 &&
-    Number(finance?.due || 0) === 0 && Number(operations[8]?.total || 0) === 0 && Number(operations[9]?.total || 0) === 0;
-  const demoFinanceValues: Record<string,string> = {
-    "Monthly Bill":"৳ ২,৫০,০০০","Collected Bill":"৳ ২,২০,০০০","Discount":"৳ ৫,০০০","Total Due":"৳ ৩০,০০০",
-    "Service Sales Invoice":"৳ ১২,০০০","Product Sales Invoice":"৳ ৮,০০০","Income":"৳ ২,৩২,০০০","Expense":"৳ ১,৪৫,০০০"
-  };
   const financeValue = (_label:string,value:string) => value;
-  const demoActivities = [
-    {subject:"নতুন গ্রাহক যোগ করা হয়েছে",customer_name:"Customer Code: C-20456",status:"আজ ০৪:১০ PM"},
-    {subject:"বিল পরিশোধ হয়েছে",customer_name:"Customer: Rahim (C-19876)",status:"আজ ০৩:৫২ PM"},
-    {subject:"গ্রাহক তথ্য আপডেট",customer_name:"Customer: Karim (C-17654)",status:"আজ ০২:৩০ PM"}
-  ];
   const telemetryRouters=(liveTelemetry?.routers||[]).filter((router:any)=>Number(router.is_active)===1);
   const routerFresh=(router:any)=>{if(!router.last_seen_at)return false;const raw=String(router.last_seen_at);const stamp=Date.parse(raw.includes("T")?(raw.endsWith("Z")?raw:raw+"Z"):raw.replace(" ","T")+"Z");return Number.isFinite(stamp)&&Date.now()-stamp<=180000;};
   const liveOnlineRouters=telemetryRouters.filter(routerFresh).length;
@@ -443,6 +432,10 @@ export default function DashboardPage() {
   const recentTickets = (tickets as any[]).slice(0, 3);
   const openTicketCount = (tickets as any[]).filter((ticket:any)=>["open","pending","in_progress"].includes(String(ticket.status||"").trim().toLowerCase())).length;
   const activeSupportTickets = (tickets as any[]).filter((ticket:any)=>["open","pending","in_progress"].includes(String(ticket.status||"").trim().toLowerCase())).slice(0,3);
+  // Match the chart and new-client counters to the Dhaka billing calendar, including UTC month boundaries.
+  const dhakaMonth=dhakaCalendarDate(new Date()).slice(0,7);
+  const [dhakaYear,dhakaMonthNumber]=dhakaMonth.split("-").map(Number);
+  const lastSixDhakaMonths=Array.from({length:6},(_,i)=>new Date(Date.UTC(dhakaYear,dhakaMonthNumber-6+i,1)).toISOString().slice(0,7));
   return <div data-theme={dashboardTheme} data-accent={dashboardAccent} className="jbd-dashboard">
     <style>{`
       .jbd-dashboard{--navy:#082d63;--blue:#0877d5;--purple:#7842bd;--cyan:#00aeef;--ink:#142b49;--muted:#64748b;--line:#dce5ef;background:#eef4fb;color:var(--ink);padding:10px 8px 24px;font-family:inherit}
@@ -750,7 +743,7 @@ export default function DashboardPage() {
       {showBilling&&<Link to="/billing/list?payment_status=due" className="jbd-executive-card jbd-exec-red"><span className="jbd-exec-label">⚠ Total Overdue Amount</span><strong>{money(finance.due)}</strong><small>{unpaidClientCount} clients with outstanding balances</small></Link>}
     </section>
     <section className="jbd-command-mini" aria-label="Quick operational indicators">
-      {showCustomers&&<Link to="/customers" className="jbd-mini-card"><span>＋ New This Month</span><strong>{Number(monthly.find((m:any)=>String(m.month)===new Date(Date.now()+6*3600000).toISOString().slice(0,7))?.total||0)}</strong></Link>}
+      {showCustomers&&<Link to="/customers" className="jbd-mini-card"><span>＋ New This Month</span><strong>{Number(monthly.find((m:any)=>String(m.month)===dhakaMonth)?.total||0)}</strong></Link>}
       {showBilling&&<Link to="/billing/daily-operations" className="jbd-mini-card"><span>◷ Expiring in 3 Days</span><strong>{expiringClients}</strong></Link>}
       {showCustomers&&<Link to="/customers?status=left" className="jbd-mini-card"><span>◉ Left Clients</span><strong>{customerStatusCount("left")}</strong></Link>}
       {showSupport&&<Link to="/tickets" className="jbd-mini-card"><span>🎫 Open Tickets</span><strong>{openTicketCount}</strong></Link>}
@@ -759,7 +752,7 @@ export default function DashboardPage() {
       {(isSuperUser||canViewModule("settings"))&&<Link to="/settings/sms" className="jbd-mini-card"><span>✉ SMS Balance</span><strong>—</strong><small>Balance not available in dashboard loader</small></Link>}
     </section>
     <div className="jbd-reference-row">
-      {showBilling&&<section className="jbd-panel jbd-reference-chart"><div className="jbd-panel-head"><h2>▥ Monthly Billed vs. Collected (Last 6 Months)</h2><Link className="jbd-pill" to="/billing/collections">View details →</Link></div>{<><div className="jbd-chart-legend"><span>■ Billed</span><span>■ Collected</span></div><div className="jbd-billing-bars">{Array.from({length:6},(_,i)=>{const d=new Date();d.setUTCDate(1);d.setUTCMonth(d.getUTCMonth()-5+i);const month=d.toISOString().slice(0,7);return billingHistory.find((row:any)=>String(row.month)===month)||{month,billed:0,collected:0}}).map((m:any)=>{const peak=Math.max(1,...billingHistory.map((v:any)=>Math.max(Number(v.billed||0),Number(v.collected||0))));return <div className="jbd-billing-month" key={String(m.month)} role="group" aria-label={`${String(m.month)}: billed ${money(m.billed)}, collected ${money(m.collected)}`}><div className="jbd-billing-columns" aria-hidden="true"><div title={"Billed "+money(m.billed)} style={{height:(100*Number(m.billed||0)/peak)+"%"}}/><div title={"Collected "+money(m.collected)} style={{height:(100*Number(m.collected||0)/peak)+"%"}}/></div><span>{String(m.month).slice(5)}</span></div>})}</div></>}<div className="jbd-progress-label"><span>Current billed</span><strong>{money(operations[8]?.total)}</strong><span>Collected</span><strong>{money(operations[9]?.total)}</strong></div>{showCustomers&&<div className="jbd-billing-client-summary" aria-label="Current client status and new clients this month"><Link to="/customers" className="jbd-billing-client-stat"><span>＋ New this month</span><strong>{Number(monthly.find((m:any)=>String(m.month)===new Date(Date.now()+6*3600000).toISOString().slice(0,7))?.total||0)}</strong></Link><Link to="/customers?status=active" className="jbd-billing-client-stat"><span>✓ Active clients</span><strong>{customerStatusCount("active")}</strong></Link><Link to="/customers?status=inactive" className="jbd-billing-client-stat"><span>◌ Inactive clients</span><strong>{customerStatusCount("inactive")}</strong></Link><Link to="/customers?status=left" className="jbd-billing-client-stat"><span>↩ Left clients</span><strong>{customerStatusCount("left")}</strong></Link></div>}</section>}
+      {showBilling&&<section className="jbd-panel jbd-reference-chart"><div className="jbd-panel-head"><h2>▥ Monthly Billed vs. Collected (Last 6 Months)</h2><Link className="jbd-pill" to="/billing/collections">View details →</Link></div>{<><div className="jbd-chart-legend"><span>■ Billed</span><span>■ Collected</span></div><div className="jbd-billing-bars">{lastSixDhakaMonths.map(month=>billingHistory.find((row:any)=>String(row.month)===month)||{month,billed:0,collected:0}).map((m:any)=>{const peak=Math.max(1,...billingHistory.map((v:any)=>Math.max(Number(v.billed||0),Number(v.collected||0))));return <div className="jbd-billing-month" key={String(m.month)} role="group" aria-label={`${String(m.month)}: billed ${money(m.billed)}, collected ${money(m.collected)}`}><div className="jbd-billing-columns" aria-hidden="true"><div title={"Billed "+money(m.billed)} style={{height:(100*Number(m.billed||0)/peak)+"%"}}/><div title={"Collected "+money(m.collected)} style={{height:(100*Number(m.collected||0)/peak)+"%"}}/></div><span>{String(m.month).slice(5)}</span></div>})}</div></>}<div className="jbd-progress-label"><span>Current billed</span><strong>{money(operations[8]?.total)}</strong><span>Collected</span><strong>{money(operations[9]?.total)}</strong></div>{showCustomers&&<div className="jbd-billing-client-summary" aria-label="Current client status and new clients this month"><Link to="/customers" className="jbd-billing-client-stat"><span>＋ New this month</span><strong>{Number(monthly.find((m:any)=>String(m.month)===dhakaMonth)?.total||0)}</strong></Link><Link to="/customers?status=active" className="jbd-billing-client-stat"><span>✓ Active clients</span><strong>{customerStatusCount("active")}</strong></Link><Link to="/customers?status=inactive" className="jbd-billing-client-stat"><span>◌ Inactive clients</span><strong>{customerStatusCount("inactive")}</strong></Link><Link to="/customers?status=left" className="jbd-billing-client-stat"><span>↩ Left clients</span><strong>{customerStatusCount("left")}</strong></Link></div>}</section>}
       {(showNetwork||showCustomers)&&<section className="jbd-panel jbd-reference-chart"><div className="jbd-panel-head"><h2>◈ Zone Performance &amp; Optical Health</h2>{showNetwork&&<Link className="jbd-pill" to="/network-olt-dashboard">OLT Dashboard →</Link>}</div>{showCustomers&&zoneSummary.length?<div className="jbd-zone-bars">{zoneSummary.map((z:any,i:number)=><div className="jbd-zone-row" key={i}><div><span>{String(z.name)}</span><strong>{Number(z.active||0)} / {Number(z.total||0)} active</strong></div><div className="jbd-zone-track" role="progressbar" aria-label={`${String(z.name)} active clients`} aria-valuemin={0} aria-valuemax={Math.max(1,Number(z.total||0))} aria-valuenow={Math.min(Math.max(0,Number(z.active||0)),Math.max(1,Number(z.total||0)))}><span aria-hidden="true" style={{width:(100*Number(z.active||0)/Math.max(1,Number(z.total||0)))+"%"}}/></div></div>)}</div>:<p className="jbd-reference-note">No verified zone customer summary available.</p>}{showNetwork&&<div className="jbd-health-grid"><div><span>Routers online</span><strong>{dashboardRouterOnline} / {dashboardRouterCount}</strong></div><div><span>Registered OLTs</span><strong>{Number(network.olts||0)}</strong></div><div><span>Switches online</span><strong>{Number(network.onlineSwitches||0)} / {Number(network.switches||0)}</strong></div></div>}<p className="jbd-reference-note">Weak ONU optical signal counts require verified collector readings.</p></section>}
 
     </div>
