@@ -221,6 +221,45 @@ for (const [mode, timeoutEnforced, expectLogout] of [
   assert.deepEqual(app.saved, expectLogout ? null : { kind: 'staff', token: TOKEN_A });
 }
 
+// A late GPS/heartbeat 401 or block revocation from token A must not
+// clear token B after the same staff member signs in again. A new login
+// must restart foreground checks even when staffId and role did not change.
+for (const [staleStatus, staleBody] of [
+  [401, { error: 'Old session expired' }],
+  [403, { error: 'Old session blocked', should_logout: true }],
+]) {
+  let releaseOldStatus;
+  const oldStatus = new Promise(resolve => { releaseOldStatus = resolve; });
+  const app = fixture({
+    saved: { kind: 'staff', token: TOKEN_A },
+    respond: request => {
+      if (request.path === '/api/mobile/session') return json(staffBody);
+      if (request.path === '/api/mobile/unified-login') return json({ success: true, kind: 'staff', mobileToken: TOKEN_B });
+      if (request.path === '/api/session-location') {
+        return request.authorization === `Bearer ${TOKEN_A}`
+          ? oldStatus : json({ success: true, required: false });
+      }
+      throw new Error('Unexpected stale-checkpoint request: ' + request.path);
+    },
+  });
+  await app.flush();
+  await app.foreground();
+  assert.equal(app.requests.filter(request => request.path === '/api/session-location' && request.authorization === `Bearer ${TOKEN_A}`).length, 1,
+    'Old staff session should have one pending GPS status request');
+  await app.login({ identifier: 'staff-fixture', password: 'fixture' });
+  assert.deepEqual(app.saved, { kind: 'staff', token: TOKEN_B });
+  await app.foreground();
+  assert.ok(app.requests.some(request => request.path === '/api/session-location' && request.authorization === `Bearer ${TOKEN_B}`),
+    'A same-staff re-login must restart foreground GPS checks with its new token');
+  releaseOldStatus(json(staleBody, staleStatus));
+  await new Promise(resolve => setImmediate(resolve));
+  await app.flush();
+  assert.deepEqual(app.saved, { kind: 'staff', token: TOKEN_B }, 'Stale GPS revocation must not erase a newer token');
+  assert.equal(app.value.identity?.kind, 'staff');
+  assert.equal(app.value.error, '', 'Stale GPS response must not show a false logout error');
+  assert.equal(app.clearCalls, 1, 'Only explicit re-login may clear the previous token');
+}
+
 let revokedAttempts = 0;
 const revokedOnRetry = fixture({ saved: { kind: 'staff', token: TOKEN_A }, respond: () => {
   revokedAttempts++;
