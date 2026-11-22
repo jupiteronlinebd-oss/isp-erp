@@ -78,7 +78,8 @@ for(const [id,router,pkg,archived] of [[1,10,null,null],[2,20,null,null],[3,null
 sqlite.exec("INSERT INTO customer_network_devices VALUES(7,20,'active')");
 sqlite.prepare("INSERT INTO payments VALUES(100,1,1,5000,'pending','cash',?,100,100)").run(timestamp);
 let failedQuery='';let queries=0;
-function statement(sql,args=[]){return{bind(...values){return statement(sql,values);},async first(){queries++;if(failedQuery&&sql.includes(failedQuery))throw Error('Fixture D1 read failure');return sqlite.prepare(sql).get(...args)??null;},async all(){queries++;if(failedQuery&&sql.includes(failedQuery))throw Error('Fixture D1 read failure');return{results:sqlite.prepare(sql).all(...args)};}};}
+const executedSql=[];
+function statement(sql,args=[]){return{bind(...values){return statement(sql,values);},async first(){queries++;executedSql.push(sql);if(failedQuery&&sql.includes(failedQuery))throw Error('Fixture D1 read failure');return sqlite.prepare(sql).get(...args)??null;},async all(){queries++;executedSql.push(sql);if(failedQuery&&sql.includes(failedQuery))throw Error('Fixture D1 read failure');return{results:sqlite.prepare(sql).all(...args)};}};}
 const env={DB:{prepare:statement}};
 const call=()=>context.loader({context:{cloudflare:{env}},request:new Request('https://erp.example.invalid/')});
 const layoutCall=()=>context.layoutLoader({context:{cloudflare:{env}},request:new Request('https://erp.example.invalid/portal')});
@@ -109,7 +110,13 @@ for(const [id,customers,total,cash,digital,other,devices,payroll] of [[100,[1,3]
 principal=actor(1,['*'],'admin');const admin=await call();
 assert.equal(admin.stats.customers,6,'Admin retains full unarchived customer visibility');
 assert.equal(admin.operations[3].total,1,'Admin retains existing inventory summary');
-principal=actor(100,['dashboard.view']);const limited=await call();
+// A dashboard-only reader must not execute debt-list or unpaid-client queries.
+// Hiding their loader result is not sufficient authorization for these reads.
+principal=actor(100,['dashboard.view']);const scopedSqlStart=executedSql.length;const limited=await call();
+const hiddenBillingReads=executedSql.slice(scopedSqlStart).filter(sql=>
+  sql.includes('SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS bill') ||
+  sql.includes('SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i JOIN customers c'));
+assert.deepEqual(hiddenBillingReads,[],'Dashboard-only sessions must not execute unpaid customer list/count reads');
 assert.equal(limited.todayCollection,null);assert.equal(limited.billingHistory,null);assert.equal(limited.zoneSummary,null);
 assert.deepEqual(plain(limited.tickets),[]);assert.deepEqual(plain(limited.unpaid),[]);assert.equal(limited.stats.customers,0);
 const limitedLayout=await layoutCall();assert.deepEqual(plain(limitedLayout.stats),{openTickets:null,unpaidInvoices:null});assert.equal(limitedLayout.nextBillDate,null);
