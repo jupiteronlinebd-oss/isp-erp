@@ -188,7 +188,9 @@ await recovered.foreground();
 assert.equal(recovered.value.identity.kind, 'staff', 'Foreground should reverify a retained native session');
 assert.equal(recovered.value.identity.staffId, 11);
 assert.equal(recovered.value.error, '', 'Successful foreground recovery clears the outage warning');
-assert.deepEqual(recovered.requests.map(request => request.path), ['/api/mobile/session', '/api/mobile/session']);
+assert.deepEqual(recovered.requests.slice(0, 2).map(request => request.path), ['/api/mobile/session', '/api/mobile/session']);
+assert.ok(recovered.requests.slice(2).every(request => request.path === '/api/session-location'),
+  'Recovered staff may perform the existing foreground GPS checkpoint, never another login');
 assert.deepEqual(recovered.saved, { kind: 'staff', token: TOKEN_A });
 assert.equal(recovered.clearCalls, 0);
 
