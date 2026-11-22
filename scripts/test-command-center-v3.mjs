@@ -1,9 +1,65 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import ts from "typescript";
 
 const dashboard = readFileSync("app/routes/_index.tsx", "utf8");
 const routes = readFileSync("app/routes.ts", "utf8");
+
+// Check the real route manifest rather than assuming source filenames are URL
+// paths. The catch-all404 route must never make a broken card appear valid.
+const routeAst = ts.createSourceFile("routes.ts", routes, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+const dashboardAst = ts.createSourceFile("_index.tsx", dashboard, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const visit = (node, callback) => { callback(node); ts.forEachChild(node, child => visit(child, callback)); };
+const registeredPaths = [];
+visit(routeAst, node => {
+  if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression)) return;
+  if (node.expression.text === "index") registeredPaths.push("/");
+  if (node.expression.text === "route" && ts.isStringLiteral(node.arguments[0]) && !node.arguments[0].text.includes("*"))
+    registeredPaths.push("/" + node.arguments[0].text);
+});
+const cardTargets = new Set();
+const links = [];
+const addTarget = value => { if (value.startsWith("/") && !value.startsWith("//")) cardTargets.add(new URL(value, "https://erp.example.invalid").pathname); };
+visit(dashboardAst, node => {
+  if (ts.isJsxAttribute(node) && ["to", "href"].includes(node.name.getText(dashboardAst)) && node.initializer)
+    visit(node.initializer, child => { if (ts.isStringLiteral(child)) addTarget(child.text); });
+  // The legacy KPI/finance arrays feed variable Link targets in the same page.
+  if (ts.isStringLiteral(node) && ts.isArrayLiteralExpression(node.parent)) addTarget(node.text);
+  if (ts.isJsxElement(node) && node.openingElement.tagName.getText(dashboardAst) === "Link") {
+    const target = node.openingElement.attributes.properties.find(attribute => ts.isJsxAttribute(attribute) && attribute.name.getText(dashboardAst) === "to");
+    if (target?.initializer && ts.isStringLiteral(target.initializer)) links.push({ to: target.initializer.text, content: node.children.map(child => child.getText(dashboardAst)).join(" ") });
+  }
+});
+const matchesRegisteredRoute = target => registeredPaths.some(pattern => {
+  const expected = pattern.split("/").filter(Boolean), actual = target.split("/").filter(Boolean);
+  return expected.length === actual.length && expected.every((segment, i) => segment.startsWith(":") || segment === actual[i]);
+});
+const missingTargets = [...cardTargets].filter(target => !matchesRegisteredRoute(target));
+assert.ok(cardTargets.size > 30, "Inspect literal actions and legacy card-array destinations");
+assert.deepEqual(missingTargets, [], "Dashboard destinations must exist in app/routes.ts, not fall through to404");
+for (const [label, target] of [
+  ["Open Tickets", "/support"], ["Registered OLTs", "/network/olt-dashboard"],
+  ["OLT Dashboard →", "/network/olt-dashboard"], ["SMS Balance", "/modules/sms"],
+  ["Pending Approvals", "/payments/approvals"], ["Unmatched Payments", "/billing/payment-matching"],
+  ["New Connection Requests", "/customers/requests"], ["Package / Profile Changes", "/customers/change-requests"],
+  ["Staff Attendance", "/modules/hrm-attendance-history"], ["Low-stock items", "/modules/inventory"],
+  ["Registered Switches", "/modules/switches"], ["Monthly Expenses", "/modules/expense"],
+]) {
+  const matches = links.filter(link => link.content.includes(label));
+  assert.ok(matches.length > 0, "Expected operational link: " + label);
+  assert.ok(matches.every(link => link.to === target), label + " must open its existing module");
+}
+const expense = links.find(link => link.content.includes("Monthly Expenses"));
+assert.ok(expense.content.includes('tr("Unavailable")') && expense.content.includes('tr("Expense module is planned")'),
+  "The planned expense module must not claim verified records or a measured monthly value");
+assert.ok(!expense.content.includes("Open verified expense records"));
+let localTranslations;
+visit(dashboardAst, node => { if (ts.isVariableDeclaration(node) && node.name.getText(dashboardAst) === "dashboardBn") localTranslations = node.initializer; });
+for (const text of ["Monthly Expenses", "Unavailable", "Expense module is planned"]) {
+  const translation = localTranslations.properties.find(property => ts.isPropertyAssignment(property) && ts.isStringLiteral(property.name) && property.name.text === text);
+  assert.ok(translation && ts.isStringLiteral(translation.initializer) && /[\u0980-\u09ff]/.test(translation.initializer.text), "New expense state needs Bangla copy: " + text);
+}
 
 assert.ok(routes.includes('route("billing/list", "routes/billing-list.tsx")'), "Billing List route exists");
 assert.ok(routes.includes('route("support", "routes/support.tsx")'), "Support route exists");
@@ -230,5 +286,6 @@ assert.equal(Number([].find(x=>x.month==="2026-11")?.total||0),0,
   "A successful empty month remains a verified zero");
 
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
+
 
 
