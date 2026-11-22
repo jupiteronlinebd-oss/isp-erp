@@ -26,6 +26,7 @@ await unified.evaluate();
 const auth = modules.get(path.resolve('app/lib/auth.server.ts')).namespace;
 const clientAuth = modules.get(path.resolve('app/lib/client-auth.server.ts')).namespace;
 const staffRoute = modules.get(path.resolve('app/routes/api.login.tsx')).namespace;
+assert.deepEqual(Object.keys(staffRoute), ['action'], 'Server-only login helpers must not become extra route exports in the client build');
 const clientRoute = modules.get(path.resolve('app/routes/api.client.login.tsx')).namespace;
 const sessionRoute = await load('app/routes/api.mobile.session.tsx'); await sessionRoute.evaluate();
 // Use the full real Worker boundary as well as the real route. Only the final

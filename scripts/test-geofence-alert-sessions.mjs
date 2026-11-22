@@ -18,7 +18,8 @@ const auth=loadTs('app/lib/auth.server.ts');
 const geo=loadTs('app/lib/hrm-login-geofence.ts');
 const route=loadTs('app/routes/api.session-location.tsx',{'../lib/auth.server':auth,'../lib/hrm-login-geofence':geo});
 // Retain the existing sign-in GPS gate while improving its session regressions.
-assert.ok(readFileSync('app/routes/api.login.tsx','utf8').includes('Location permission and a valid location fix are required to sign in.'));
+assert.ok(readFileSync('app/lib/staff-login.server.ts','utf8').includes('Location permission and a valid location fix are required to sign in.'));
+assert.ok(readFileSync('app/routes/api.login.tsx','utf8').includes('return handleStaffLogin(args);'),'The web route must retain the shared server-side login policy');
 // Exercise the entire real Worker fetch boundary. Only the framework dispatcher
 // and unused external modules are doubles; staff auth and location route are real.
 let dispatched=0;
@@ -310,3 +311,4 @@ let failed=0;
 for(const {name,run} of cases){try{await run();console.log('PASS '+name)}catch(error){failed++;console.error('FAIL '+name+'\n  '+error.message)}}
 console.log(`${cases.length-failed}/${cases.length} real session/location policy regressions passed`);
 if(failed)process.exitCode=1;
+

@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs } from "react-router";
 import { isSameOrigin, type AuthEnv } from "../lib/auth.server";
-import { action as staffLogin, rejectStaffLoginAttempt } from "./api.login";
+import { action as staffLogin } from "./api.login";
+import { rejectStaffLoginAttempt } from "../lib/staff-login.server";
 import { action as clientLogin } from "./api.client.login";
 
 /** Server-side identity resolution. Existing login handlers retain all rate limits,
