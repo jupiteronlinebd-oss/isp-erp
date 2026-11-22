@@ -2,6 +2,7 @@ import * as Location from 'expo-location';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import { apiRequest, clearMobileSession, saveMobileSession, storedActorKind, type ActorKind, type MobileIdentity } from '@/lib/api';
+import { shouldEndStaffSession } from './staff-session-policy';
 
 type LoginInput = { identifier: string; password: string };
 type AuthValue = { identity: MobileIdentity | null; loading: boolean; error: string; login(input: LoginInput): Promise<void>; logout(): Promise<void> };
@@ -50,6 +51,9 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     const rejectExpiredSession = async (response: Response) => {
       if (response.status !== 401 && response.status !== 403) return false;
       const body = await asJson(response);
+      // Only a 401 or the server's explicit geofence/block revocation ends a
+      // native session. An unrelated 403 is not authentication expiry.
+      if (!shouldEndStaffSession(response.status, body)) return false;
       await endSession(typeof body.error === 'string' ? body.error : 'Staff session expired. Please sign in again.');
       return true;
     };
