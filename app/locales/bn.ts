@@ -4149,4 +4149,8 @@ export const bn = {
   "Assigned": "দায়িত্ব দেওয়া হয়েছে",
   "SN": "ক্রম",
   "Created By": "আবেদন লিখেছেন",
+  "This payment is pending approval. This copy is not proof of an approved or settled payment.": "আদায়টি অনুমোদনের অপেক্ষায় আছে। অনুমোদন হলে চূড়ান্ত রসিদ পাবেন।",
+  "Print submission copy": "জমার কপি প্রিন্ট করুন",
+  "Dismiss": "বন্ধ করুন",
+  "Payment and discount exceed outstanding invoice balance": "জমার টাকা ও ছাড়ের যোগফল ইনভয়েসের বকেয়ার চেয়ে বেশি।",
 } as const;

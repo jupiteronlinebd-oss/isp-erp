@@ -1,7 +1,7 @@
 import "../styles/bill-receive.css";
 import { BillReceiveButton } from "../components/BillReceiveButton";
 import { useUiLanguage } from "../lib/use-ui-language";
-import { Form, Link, useFetcher, useLoaderData, useRevalidator } from "react-router";
+import { Form, Link, useNavigate, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
@@ -139,13 +139,14 @@ const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFract
 const csvCell=(v:unknown)=>'"'+String(v??"").replace(/"/g,'""')+'"';
 export default function DailyCollection(){
  const data=useLoaderData<typeof loader>();
- return <CollectionView key={data.initialCustomer?.id??"ledger"} data={data}/>;
+ const [submissionCopy,setSubmissionCopy]=useState<any>(null);
+ return <CollectionView submissionCopy={submissionCopy} setSubmissionCopy={setSubmissionCopy} key={data.initialCustomer?.id??"ledger"} data={data}/>;
 }
-function CollectionView({data}:{data:any}){
+function CollectionView({data,submissionCopy,setSubmissionCopy}:{data:any;submissionCopy:any;setSubmissionCopy:(copy:any)=>void}){
  const {t,language}=useUiLanguage(),bn=language==="bn";
  const linked=data.initialCustomer;
  const pageTotals=(data.payments||[]).reduce((totals:any,p:any)=>({monthlyBill:totals.monthlyBill+Number(p.monthly_bill||0),received:totals.received+Number(p.amount||0),discount:totals.discount+Number(p.discount_amount||0)}),{monthlyBill:0,received:0,discount:0});
- const fetcher=useFetcher<any>(); const revalidator=useRevalidator();
+ const navigate=useNavigate(); const [saving,setSaving]=useState(false); const revalidator=useRevalidator();
  const firstBill=linked?(data.invoices||[]).find((i:any)=>Number(i.customer_id)===Number(linked.id)&&Number(i.amount)>Number(i.received||0)):null;
  const [invoiceId,setInvoiceId]=useState(firstBill?String(firstBill.id):""); const [entryCustomerCode,setEntryCustomerCode]=useState(data.initialCustomer?.client_code||""); const [amount,setAmount]=useState(firstBill?(Number(firstBill.amount)-Number(firstBill.received||0)).toFixed(2):"");
  const [method,setMethod]=useState("cash"); const [reference,setReference]=useState("");
@@ -156,7 +157,6 @@ function CollectionView({data}:{data:any}){
  const [customerModal,setCustomerModal]=useState(Boolean(data.initialCustomer && data.canCreate)); const [customerQuery,setCustomerQuery]=useState("");
  const [customerResults,setCustomerResults]=useState<any[]>([]); const [customerLoading,setCustomerLoading]=useState(false);
  const [selectedCustomer,setSelectedCustomer]=useState<any>(data.initialCustomer||null);
- const [submissionCopy,setSubmissionCopy]=useState<any>(null);
  const [selectedPaymentIds,setSelectedPaymentIds]=useState<number[]>([]);
  const [showApprovalConfirm,setShowApprovalConfirm]=useState(false);
  const [showRejectConfirm,setShowRejectConfirm]=useState(false);
@@ -194,9 +194,45 @@ function CollectionView({data}:{data:any}){
   finally{setBulkBusy(false);}
  };
  useEffect(()=>{if(!customerModal)return;const term=customerQuery.trim();if(term.length<2){setCustomerResults([]);setCustomerLoading(false);return;}const controller=new AbortController();setCustomerLoading(true);const timer=setTimeout(async()=>{try{const response=await fetch("/api/customers?q="+encodeURIComponent(term)+"&page=1&limit=12",{credentials:"same-origin",cache:"no-store",signal:controller.signal});const json=await response.json() as {success?:boolean;data?:any[]};setCustomerResults(response.ok&&json.success?json.data||[]:[]);}catch(e){if(!(e instanceof DOMException&&e.name==="AbortError"))setCustomerResults([]);}finally{if(!controller.signal.aborted)setCustomerLoading(false);}},250);return()=>{clearTimeout(timer);controller.abort();};},[customerModal,customerQuery]);
- useEffect(()=>{if(fetcher.data){setNotice(fetcher.data.success?("Payment saved. Remaining due: "+money(fetcher.data.remaining)):fetcher.data.error||"Payment failed");if(fetcher.data.success){setSubmissionCopy({receiptId:fetcher.data.receipt_id,customerCode:entryCustomerCode.trim()||(selectedCustomer?.client_code||""),customerName:payerName||selectedCustomer?.name||"—",payerPhone,username:selected?.username||selectedCustomer?.username||"—",packageName:selected?.package_name||selectedCustomer?.package_name||"—",monthlyBill:selected?.monthly_bill??selectedCustomer?.monthly_bill??null,invoiceNumber:selected?.invoice_number||"—",invoiceDue:selected?Math.max(0,Number(selected.amount)-Number(selected.received||0)):null,amount:Number(amount||0),discount:Number(discount||0),method,paymentDate,reference:reference.trim()||"—",status:fetcher.data.unmatched?"Unmatched — not settled":"Pending approval"});setInvoiceId("");setEntryCustomerCode(linked?.client_code||"");setAmount("");setReference("");setNotes("");setPayerName(linked?.name||"");setPayerPhone(linked?.phone||"");setSelectedCustomer(linked||null);setCustomerModal(false);setCustomerQuery("");revalidator.revalidate();}}},[fetcher.data]);
- const submit=(e:React.FormEvent<HTMLFormElement>)=>{e.preventDefault();setNotice("");setSubmissionCopy(null);if(linked&&(!selected||Number(selected.customer_id)!==Number(linked.id)||entryCustomerCode!==linked.client_code))return;
- fetcher.submit({...(linked?{linked_customer_id:linked.id}:{}),invoice_id:Number(invoiceId),customer_code:entryCustomerCode.trim()||(selectedCustomer?.client_code||""),payer_name:payerName,payer_phone:payerPhone,amount:Number(amount),discount_amount:Number(discount||0),payment_method:method,reference,notes,payment_date:paymentDate,received_by:receiverId||null},{method:"post",action:"/api/payments",encType:"application/json"});};
+ const submit=async(e:React.FormEvent<HTMLFormElement>)=>{
+   e.preventDefault();
+   if(saving || (linked && (!selected || Number(selected.customer_id)!==Number(linked.id) || entryCustomerCode!==linked.client_code)))return;
+   setSaving(true);
+   setNotice("");
+   try {
+     const response=await fetch("/api/payments",{
+       method:"POST", credentials:"same-origin", headers:{"Content-Type":"application/json"},
+       body:JSON.stringify({...(linked?{linked_customer_id:linked.id}:{}),invoice_id:Number(invoiceId),
+         customer_code:entryCustomerCode.trim()||selectedCustomer?.client_code||"",payer_name:payerName,payer_phone:payerPhone,
+         amount:Number(amount),discount_amount:Number(discount||0),payment_method:method,reference,notes,payment_date:paymentDate,received_by:receiverId||null})
+     });
+     const result=await response.json() as {success?:boolean;error?:string;receipt_id?:string|number;unmatched?:boolean};
+     if(!response.ok || !result.success || !result.receipt_id){
+       setNotice(result.error ? t(result.error) : (bn?"আদায়ের তথ্য যাচাই করুন।":"Check the payment details."));
+       return;
+     }
+     setSubmissionCopy({
+       receiptId:result.receipt_id,customerCode:entryCustomerCode.trim()||selectedCustomer?.client_code||"",
+       customerName:payerName||selectedCustomer?.name||"—",payerPhone,username:selected?.username||selectedCustomer?.username||"—",
+       packageName:selected?.package_name||selectedCustomer?.package_name||"—",monthlyBill:selected?.monthly_bill??selectedCustomer?.monthly_bill??null,
+       invoiceNumber:selected?.invoice_number||"—",invoiceDue:selected?Math.max(0,Number(selected.amount)-Number(selected.received||0)):null,
+       amount:Number(amount),discount:Number(discount||0),method,paymentDate,reference:reference.trim()||"—",
+       status:result.unmatched?"Unmatched — not settled":"Pending approval"
+     });
+     setCustomerModal(false);
+     if(linked){
+       navigate("/billing/collections",{replace:true});
+     }else{
+       setInvoiceId("");setEntryCustomerCode("");setAmount("");setReference("");setNotes("");setDiscount("");
+       setPayerName("");setPayerPhone("");setSelectedCustomer(null);setCustomerQuery("");
+       revalidator.revalidate();
+     }
+   }catch{
+     setNotice(bn?"আদায় নিশ্চিত করা যায়নি। আবার জমা দেওয়ার আগে আদায়ের তালিকা দেখুন।":"Could not confirm the payment. Check the ledger before submitting again.");
+   }finally{
+     setSaving(false);
+   }
+ };
  const updatePayment=async(paymentId:number,values:Record<string,unknown>)=>{const response=await fetch("/api/payments",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({intent:"update",payment_id:paymentId,...values})});const result=await response.json() as {success?:boolean;message?:string;error?:string};setNotice(result.message||result.error||"Update complete");if(response.ok&&result.success)revalidator.revalidate();};
    const pageUrl=(p:number)=>{const params=new URLSearchParams();params.set("page",String(p));params.set("limit",data.showAll?"all":String(data.limit));if(data.initialCustomer?.id)params.set("customer_id",String(data.initialCustomer.id));for(const [k,v] of [["from",data.from],["to",data.to],["period",data.period],["period_value",data.periodValue],["method",data.method],["status",data.status],["received_by",data.receivedBy],["approved_by",data.approvedBy],["entry_by",data.entryBy],["username",data.username],["q",data.q],["zone",data.zone]])if(v)params.set(k,v);return "/billing/collections?"+params.toString();};
   const pageItems=(()=>{if(data.pages<=7)return Array.from({length:data.pages},(_,i)=>i+1);const items=[1];const start=Math.max(2,data.page-1);const end=Math.min(data.pages-1,data.page+1);if(start>2)items.push(0);for(let page=start;page<=end;page++)items.push(page);if(end<data.pages-1)items.push(0);items.push(data.pages);return items;})();
@@ -221,6 +257,7 @@ function CollectionView({data}:{data:any}){
     @media(max-width:1000px){.collection .filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media(max-width:600px){.collection .stats{grid-template-columns:repeat(2,minmax(0,1fr))}.collection .stats .stat:last-child{grid-column:1/-1}.collection .filters{grid-template-columns:1fr}.collection .table-toolbar{align-items:stretch}.collection .table-toolbar form{justify-content:space-between}.collection .table-toolbar input[type=search]{width:100%}}
   `}</style>
+ {submissionCopy&&!customerModal&&!linked&&<><section className="receipt-copy-panel" role="status"><b>{bn?"বিল জমা হয়েছে":"Bill submitted"} · {submissionCopy.customerName} · {money(submissionCopy.amount)}</b><div>{submissionCopy.status.startsWith("Unmatched")?(bn?"গ্রাহক মেলেনি। জমাটি যাচাইয়ের অপেক্ষায়।":"Unmatched payment awaiting review."):t("This payment is pending approval. This copy is not proof of an approved or settled payment.")}</div><button type="button" onClick={()=>window.print()}>{t("Print submission copy")}</button><button type="button" style={{marginLeft:8,background:"#64748b"}} onClick={()=>setSubmissionCopy(null)}>{t("Dismiss")}</button></section><section className="receipt-copy-print" aria-hidden="true"><h1>JupiterBD — Bill Receive Submission Copy</h1><div className="pending-mark">{submissionCopy.status.toUpperCase()}<br/>NOT A PAYMENT RECEIPT</div><table><tbody><tr><th>Submission ID</th><td>{submissionCopy.receiptId||"—"}</td><th>Received date</th><td>{submissionCopy.paymentDate}</td></tr><tr><th>Customer</th><td>{submissionCopy.customerName}</td><th>Customer code</th><td>{submissionCopy.customerCode||"—"}</td></tr><tr><th>PPPoE username</th><td>{submissionCopy.username}</td><th>Payer mobile</th><td>{submissionCopy.payerPhone||"—"}</td></tr><tr><th>Package</th><td>{submissionCopy.packageName}</td><th>Monthly bill</th><td>{submissionCopy.monthlyBill==null?"—":money(submissionCopy.monthlyBill)}</td></tr><tr><th>Invoice</th><td>{submissionCopy.invoiceNumber}</td><th>Payment method</th><td>{submissionCopy.method}</td></tr><tr><th>Amount submitted</th><td>{money(submissionCopy.amount)}</td><th>Discount requested</th><td>{money(submissionCopy.discount)}</td></tr><tr><th>Invoice due before submission</th><td>{submissionCopy.invoiceDue==null?"—":money(submissionCopy.invoiceDue)}</td><th>Reference</th><td>{submissionCopy.reference}</td></tr></tbody></table><p>This document records a payment submission only. The invoice is not settled until an authorized approver completes approval.</p></section></>}
   {!linked&&<><div className="breadcrumb"><span>{t("Billing")}</span><span>›</span><strong>{t("Daily Bill Collection")}</strong></div>
   <header className="head"><div><h1>▤ {t("Daily Bill Collection")} <span className="total-badge">{data.total} {t("records")}</span></h1><div className="muted">{t("Collection Ledger")}</div></div></header>
  <nav className="tabs" aria-label={t("Payment collection type")}><button type="button" className={"tab "+(collectionTab==="collected"?"active":"")} aria-pressed={collectionTab==="collected"} onClick={()=>setCollectionTab("collected")}>{t("Collected Bills")}</button><button type="button" className={"tab "+(collectionTab==="webhook"?"active":"")} aria-pressed={collectionTab==="webhook"} onClick={()=>setCollectionTab("webhook")}>{t("Webhook Payments")}</button><button type="button" className={"tab "+(collectionTab==="paybill"?"active":"")} aria-pressed={collectionTab==="paybill"} onClick={()=>setCollectionTab("paybill")}>{t("Paybill Payments")}</button></nav>
@@ -289,10 +326,10 @@ function CollectionView({data}:{data:any}){
      </div>
      {selected&&<small>{t("Bill Month")} {selected.billing_period||"—"} · {t("Invoice total")} {money(selected.amount)} · {t("Applied / pending")} {money(selected.received)} · {t("Entry By")} {data.entryByName}</small>}
    </details>
-   <footer className="receive-submit"><button data-erp-style="receive-submit" type="submit" disabled={fetcher.state!=="idle"||!entryCustomerCode.trim()||!amount||(linked&&!selected)}>{fetcher.state!=="idle"?t("Saving…"):t("Receive Bill")}</button></footer>
+   <footer className="receive-submit"><button data-erp-style="receive-submit" type="submit" disabled={saving||!entryCustomerCode.trim()||!amount||(linked&&!selected)}>{saving?t("Saving…"):t("Receive Bill")}</button></footer>
  </form>}
  {notice&&<div className="notice" role="status">{notice}</div>}
- {submissionCopy&&<><section className="receipt-copy-panel" role="status"><b>{t("Submission copy ready")}</b><div>{t("This payment is pending approval. This copy is not proof of an approved or settled payment.")}</div><button type="button" onClick={()=>window.print()}>{t("Print submission copy")}</button><button type="button" style={{marginLeft:8,background:"#64748b"}} onClick={()=>setSubmissionCopy(null)}>{t("Dismiss")}</button></section><section className="receipt-copy-print" aria-hidden="true"><h1>JupiterBD — Bill Receive Submission Copy</h1><div className="pending-mark">{submissionCopy.status.toUpperCase()}<br/>NOT A PAYMENT RECEIPT</div><table><tbody><tr><th>Submission ID</th><td>{submissionCopy.receiptId||"—"}</td><th>Received date</th><td>{submissionCopy.paymentDate}</td></tr><tr><th>Customer</th><td>{submissionCopy.customerName}</td><th>Customer code</th><td>{submissionCopy.customerCode||"—"}</td></tr><tr><th>PPPoE username</th><td>{submissionCopy.username}</td><th>Payer mobile</th><td>{submissionCopy.payerPhone||"—"}</td></tr><tr><th>Package</th><td>{submissionCopy.packageName}</td><th>Monthly bill</th><td>{submissionCopy.monthlyBill==null?"—":money(submissionCopy.monthlyBill)}</td></tr><tr><th>Invoice</th><td>{submissionCopy.invoiceNumber}</td><th>Payment method</th><td>{submissionCopy.method}</td></tr><tr><th>Amount submitted</th><td>{money(submissionCopy.amount)}</td><th>Discount requested</th><td>{money(submissionCopy.discount)}</td></tr><tr><th>Invoice due before submission</th><td>{submissionCopy.invoiceDue==null?"—":money(submissionCopy.invoiceDue)}</td><th>Reference</th><td>{submissionCopy.reference}</td></tr></tbody></table><p>This document records a payment submission only. The invoice is not settled until an authorized approver completes approval.</p></section></>}
+
  </div></div>}
  </main>;
 }
