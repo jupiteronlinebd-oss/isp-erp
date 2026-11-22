@@ -10,4 +10,7 @@ assert.match(source, /key: 'olt'/, "OLT navigation must remain discoverable");
 assert.match(source, /key: 'btrc'/, "BTRC reports navigation must remain discoverable");
 assert.match(source, /key: 'reports'/, "Reports navigation must remain discoverable");
 assert.match(source, /router\.push\('\/attendance'\)/, "Attendance should remain a native route");
+assert.match(source, /<Text style=\{styles\.moduleTitle\}>\{t\(item\.label\)\}<\/Text>/, "Staff module labels must respect the selected language");
+assert.match(source, /<Text style=\{styles\.sectionTitle\}>\{t\('Quick actions'\)\}<\/Text>/, "Staff dashboard heading must be translated");
+assert.match(source, /'BTRC Reports':'বিটিআরসি রিপোর্ট'/, "Bangla BTRC module translation must remain available");
 console.log("Mobile native role/navigation guards passed");
