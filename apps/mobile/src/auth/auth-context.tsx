@@ -38,16 +38,70 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
   useEffect(() => { const timer=setTimeout(()=>void restore(),0); return ()=>clearTimeout(timer); }, [restore]);
   useEffect(() => {
     if (identity?.kind !== 'staff' || Platform.OS === 'web') return;
-    const heartbeat = async () => {
-      if (AppState.currentState !== 'active') return;
-      try {
-        const response=await apiRequest('/api/session-heartbeat',{method:'POST'});
-        if (response.status === 401 || response.status === 403) { await clearMobileSession(); setIdentity(null); }
-      } catch { /* transient connectivity loss does not erase the local session */ }
+    let cancelled = false;
+    let checkpointInFlight = false;
+    const endSession = async (message: string) => {
+      if (cancelled) return;
+      await clearMobileSession();
+      if (cancelled) return;
+      setError(message);
+      setIdentity(null);
     };
-    const timer=setInterval(()=>void heartbeat(),4*60*1000);
-    return ()=>clearInterval(timer);
-  },[identity?.kind]);
+    const rejectExpiredSession = async (response: Response) => {
+      if (response.status !== 401 && response.status !== 403) return false;
+      const body = await asJson(response);
+      await endSession(typeof body.error === 'string' ? body.error : 'Staff session expired. Please sign in again.');
+      return true;
+    };
+    const checkpoint = async () => {
+      // Foreground only: no background location collection or geofence bypass.
+      if (cancelled || checkpointInFlight || AppState.currentState !== 'active') return;
+      checkpointInFlight = true;
+      try {
+        const status = await apiRequest('/api/session-location');
+        if (cancelled || await rejectExpiredSession(status)) return;
+        if (!status.ok) return; // Network/server errors must not extend the session.
+        const body = await asJson(status);
+        if (cancelled || body.success !== true || body.required !== true) return;
+        const permission = await Location.getForegroundPermissionsAsync();
+        if (cancelled) return;
+        if (!permission.granted) {
+          try { await apiRequest('/api/logout', { method: 'POST' }); } catch { /* best effort server revocation */ }
+          await endSession('Location permission is required for this staff session.');
+          return;
+        }
+        const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        if (cancelled || AppState.currentState !== 'active') return;
+        const response = await apiRequest('/api/session-location', {
+          method: 'POST',
+          body: JSON.stringify({
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+            accuracy: position.coords.accuracy,
+            captured_at: Date.now(),
+          }),
+        });
+        await rejectExpiredSession(response);
+      } catch { /* A missed GPS fix cannot refresh the server's 60-second location TTL. */ }
+      finally { checkpointInFlight = false; }
+    };
+    // Server location proof expires after 60 s; checkpoint every 25 s while foregrounded.
+    void checkpoint();
+    const timer = setInterval(() => { void checkpoint(); }, 25_000);
+    // Retain the existing activity heartbeat; GPS checks are not a replacement.
+    const heartbeat = async () => {
+      if (cancelled || AppState.currentState !== 'active') return;
+      try {
+        const response = await apiRequest('/api/session-heartbeat', { method: 'POST' });
+        if (!cancelled) await rejectExpiredSession(response);
+      } catch { /* Transient connectivity loss does not erase the local session. */ }
+    };
+    const heartbeatTimer = setInterval(() => { void heartbeat(); }, 4 * 60 * 1000);
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') void checkpoint();
+    });
+    return () => { cancelled = true; clearInterval(timer); clearInterval(heartbeatTimer); subscription.remove(); };
+  }, [identity?.kind]);
   const login = useCallback(async ({ identifier, password }: LoginInput) => {
     setError('');
     const location = await locationPayload();
