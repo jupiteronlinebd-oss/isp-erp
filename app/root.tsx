@@ -350,9 +350,9 @@ export default function App() {
       {sessionRole && <StaffErpPageAudit />}
       <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
       <aside className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
-        <a href="/" className="j-brand" aria-label="Jupiter Online Services dashboard">
-          <img className="j-brand-logo" src="/jupiter-logo.svg" alt="Jupiter Online Services" />
-          <div><div className="j-brand-name">Jupiter Online Services</div><div className="j-brand-sub">ISP Management</div></div>
+        <a href="/" className="j-brand" aria-label="JupiterBD ERP dashboard">
+          <span className="j-brand-mark" aria-hidden="true"><img className="j-brand-logo" src="/jupiter-logo.svg?v=20261122-ref" alt="" /></span>
+          <div className="j-brand-identity"><div className="j-brand-name">JupiterBD ERP</div><div className="j-brand-sub">Jupiter Online Services</div></div>
         </a>
         <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setSidebarOpen(false); }}>
           {navGroups.map((group) => (

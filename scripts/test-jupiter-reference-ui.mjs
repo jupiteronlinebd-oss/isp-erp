@@ -13,7 +13,13 @@ const dashboard = read("app/routes/_index.tsx");
 for (const word of [">JUP</text>", ">TER</text>", "ONLINE SERVICES", "YOUR DIGITAL DREAM"]) {
   assert.ok(logo.includes(word), "Existing Jupiter logo lost its identity: " + word);
 }
-assert.ok(shell.includes('src="/jupiter-logo.svg"'), "ERP sidebar must retain the approved Jupiter logo asset");
+assert.ok(shell.includes('src="/jupiter-logo.svg?v=20261122-ref"'), "ERP sidebar must show the current versioned Jupiter logo asset");
+assert.ok(shell.includes('className="j-brand-mark"'), "ERP sidebar logo needs a legible cropped identity mark");
+assert.ok(shell.includes('<div className="j-brand-name">JupiterBD ERP</div>'), "Use the approved readable sidebar ERP wordmark");
+assert.ok(theme.includes(".j-shell .j-brand-mark .j-brand-logo"), "Reference logo icon crop must override inline legacy styling");
+assert.ok(theme.includes(".j-shell .j-brand-identity .j-brand-name"), "ERP wordmark must be readable at sidebar scale");
+assert.ok(read("app/routes/login.tsx").includes('src="/jupiter-logo.svg?v=20261122-ref"'), "Login must not reuse an outdated cached logo");
+
 assert.ok(shell.includes('import "./styles/jupiter-reference-ui.css";'), "Reference styles must load in the existing ERP layout");
 
 // No replacement form, action route or separate submission endpoint is introduced.
