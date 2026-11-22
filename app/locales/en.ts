@@ -3948,4 +3948,8 @@ export const en = {
   "Assigned": "Assigned",
   "SN": "SN",
   "Created By": "Created By",
+  "This payment is pending approval. This copy is not proof of an approved or settled payment.": "This payment is pending approval. This copy is not proof of an approved or settled payment.",
+  "Print submission copy": "Print submission copy",
+  "Dismiss": "Dismiss",
+  "Payment and discount exceed outstanding invoice balance": "Payment and discount exceed outstanding invoice balance",
 } as const;

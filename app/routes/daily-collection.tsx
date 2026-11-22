@@ -208,7 +208,7 @@ function CollectionView({data,submissionCopy,setSubmissionCopy}:{data:any;submis
      });
      const result=await response.json() as {success?:boolean;error?:string;receipt_id?:string|number;unmatched?:boolean};
      if(!response.ok || !result.success || !result.receipt_id){
-       setNotice(result.error || (bn?"আদায়ের তথ্য যাচাই করুন।":"Check the payment details."));
+       setNotice(result.error ? t(result.error) : (bn?"আদায়ের তথ্য যাচাই করুন।":"Check the payment details."));
        return;
      }
      setSubmissionCopy({
