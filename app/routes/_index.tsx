@@ -22,9 +22,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL
       GROUP BY c.id,c.name,c.phone ORDER BY due DESC LIMIT 20`).all().then(r=>r.results).catch(()=>[]),
     db.prepare(`SELECT COUNT(DISTINCT customer_id) AS total FROM invoices WHERE status IN ('unpaid','partial','overdue') AND archived_at IS NULL`).first().then(r=>Number(r?.total||0)).catch(()=>0),
-    db.prepare(`SELECT strftime('%Y-%m',created_at) AS month,COUNT(*) AS total
-      FROM customers WHERE created_at >= date('now','-11 months','start of month')
-      GROUP BY strftime('%Y-%m',created_at) ORDER BY month`).all().then(r=>r.results).catch(()=>[]),
+    db.prepare(`SELECT strftime('%Y-%m',created_at,'+6 hours') AS month,COUNT(*) AS total
+      FROM customers WHERE strftime('%Y-%m',created_at,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-11 months')
+      GROUP BY strftime('%Y-%m',created_at,'+6 hours') ORDER BY month`).all().then(r=>r.results).catch(()=>[]),
     db.prepare(`SELECT
       COALESCE(SUM(i.amount),0) AS billed,
       COALESCE(SUM(CASE WHEN i.status='paid' THEN i.amount ELSE COALESCE(p.received,0) END),0) AS collected,
@@ -272,7 +272,7 @@ export default function DashboardPage() {
     ["Unknown / Stale Clients",presence.available?presence.unknown:"—","No recent PPPoE verification","dark","?","/customers?connection_status=unknown"],
     ["Inactive Clients",customerStatusCount("inactive"),"Clients marked inactive","purple","⊗","/customers?status=inactive"],
     ["Waiver Clients",customerStatusCount("waiver"),"Waiver status clients","dark","⊘","/customers?status=waiver"],
-    ["New Client",Number(monthly.find((m:any)=>String(m.month)===new Date().toISOString().slice(0,7))?.total||0),"Recently registered this month","blue","+","/customers/new"],
+    ["New Client",Number(monthly.find((m:any)=>String(m.month)===dhakaCalendarDate(new Date()).slice(0,7))?.total||0),"Recently registered this month","blue","+","/customers/new"],
     ["Renewed Clients",Number(operations[6]?.total||0),"Clients who paid this month","teal","↻","/billing/collections"],
     ["Deactivated Clients",customerStatusCount("deactivated"),"Deactivated status clients","purple","◉","/customers?status=deactivated"],
     ["Left Clients",customerStatusCount("left"),"Clients marked as left","dark","↩","/customers?status=left"],
@@ -865,7 +865,7 @@ export default function DashboardPage() {
         <div className="jbd-panel-head"><h2>👥 {tr("Monthly New Client")}</h2><span className="jbd-pill">{tr("Total")}: {monthly.reduce((n:number,m:any)=>n+Number(m.total||0),0)}</span></div>
         <div className="jbd-monthly-client-summary">
           <Link to="/customers" className="jbd-monthly-client-stat" aria-label={tr("View client list for new customers this month")}>
-            <strong>{tr("New clients this month")} ↗</strong><b>{Number(monthly.find((m:any)=>String(m.month)===new Date(Date.now()+6*60*60*1000).toISOString().slice(0,7))?.total||0)}</b><small>{tr("Registered this month")} · {tr("View all")}</small>
+            <strong>{tr("New clients this month")} ↗</strong><b>{Number(monthly.find((m:any)=>String(m.month)===dhakaMonth)?.total||0)}</b><small>{tr("Registered this month")} · {tr("View all")}</small>
           </Link>
           <Link to="/customers?status=inactive" className="jbd-monthly-client-stat" aria-label={tr("View current inactive clients")}>
             <strong>{tr("Inactive clients currently")} ↗</strong><b>{customerStatusCount("inactive")}</b><small>{tr("Current status only; not monthly transition count")}</small>
