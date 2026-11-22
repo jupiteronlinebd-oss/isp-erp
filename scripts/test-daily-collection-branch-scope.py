@@ -92,18 +92,21 @@ print("PASS: dashboard expiry read uses branch/POP scope and excludes VIP/unmapp
 assert 'const scopeAdmin=session.role==="admin"||session.role==="super_admin";' in dashboard
 assert 'const customerScope=scopeAdmin?"1=1":STAFF_CUSTOMER_SCOPE_SQL;' in dashboard
 assert 'const scopeArgs=scopeAdmin?[]:[session.staffId];' in dashboard
-zone_marker = "readCustomers?db.prepare(`SELECT COALESCE(z.name,'Unassigned') AS name,"
-assert dashboard.count(zone_marker) == 1, "expected one permission-gated customer zone-summary query"
-zone_call = dashboard[dashboard.index(zone_marker):]
-zone_sql = zone_call.split(chr(96), 2)[1]
-assert "bind(...scopeArgs).all()" in zone_call
-scope_placeholder = "$" + "{customerScope}"
-assert "WHERE c.archived_at IS NULL AND " + scope_placeholder in zone_sql
-assert "GROUP BY z.name" in zone_sql
+zone_marker = "readBilling && readCustomers ? db.prepare("
+assert dashboard.count(zone_marker) == 1
+balances = dashboard.split("const invoiceBalances = `", 1)[1].split("`;", 1)[0]
+zone_call = dashboard.split(zone_marker, 1)[1]
+zone_sql = zone_call.split(chr(96), 2)[1].replace("${invoiceBalances}", balances)
+scope_placeholder = "${customerScope}"
 assert zone_sql.count(scope_placeholder) == 1
+assert "bind(...scopeArgs)" in zone_call.split(".all<", 1)[0]
 
 db.executescript("""
 ALTER TABLE customers ADD COLUMN box_id INTEGER;
+CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,status TEXT,billing_period TEXT,issue_date TEXT,created_at TEXT,archived_at TEXT);
+CREATE TABLE payments(invoice_id INTEGER,amount REAL,discount_amount REAL,payment_status TEXT);
+INSERT INTO invoices SELECT id,id,100,'partial',strftime('%Y-%m','now','+6 hours'),NULL,NULL,NULL FROM customers;
+INSERT INTO payments SELECT id,25,0,'completed' FROM invoices;
 CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,category TEXT,parent_id INTEGER);
 INSERT INTO config_options VALUES
  (10,'North','zone',NULL),(11,'North sub','sub-zone',10),(12,'North box','box',11),
@@ -114,16 +117,13 @@ UPDATE customers SET box_id=22 WHERE id IN (2,9,10);
 staff_zone_sql = zone_sql.replace(scope_placeholder, predicate)
 admin_zone_sql = zone_sql.replace(scope_placeholder, "1=1")
 def zones(staff):
-    return [(str(row[0]), int(row[1])) for row in db.execute(staff_zone_sql, (staff,))]
+    return [(row[1], row[2], row[3]) for row in db.execute(staff_zone_sql, (staff,))]
 
-assert zones(7) == [("North", 5)], zones(7)
-assert zones(8) == [("North", 4)], zones(8)
-assert zones(9) == [("South", 1)], zones(9)
+assert zones(7) == [("North", 500, 125)], zones(7)
+assert zones(8) == [("North", 400, 100)], zones(8)
+assert zones(9) == [("South", 100, 25)], zones(9)
 assert zones(10) == [], zones(10)
 assert zones(0) == [], zones(0)
-admin_zones = {row[0]: row[1] for row in db.execute(admin_zone_sql)}
-assert admin_zones == {"North": 6, "South": 3, "Unassigned": 2}, admin_zones
-print("PASS: dashboard zone-summary aggregation is Branch/POP scoped, unmapped and archived fail closed")
-
-
-
+admin_zones = {row[1]: (row[2], row[3]) for row in db.execute(admin_zone_sql)}
+assert admin_zones == {"North": (600,150), "South": (300,75), "Unassigned": (200,50)}, admin_zones
+print("PASS: billed and collected zone totals respect Branch/POP scope and archive status")

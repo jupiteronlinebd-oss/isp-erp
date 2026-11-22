@@ -39,12 +39,12 @@ const missingTargets = [...cardTargets].filter(target => !matchesRegisteredRoute
 assert.ok(cardTargets.size > 30, "Inspect literal actions and legacy card-array destinations");
 assert.deepEqual(missingTargets, [], "Dashboard destinations must exist in app/routes.ts, not fall through to404");
 for (const [label, target] of [
-  ["Open Tickets", "/support"], ["Registered OLTs", "/network/olt-dashboard"],
+  ["Open Tickets", "/support"], ["OLTs online / total", "/network/olt-dashboard"],
   ["OLT Dashboard →", "/network/olt-dashboard"], ["SMS Balance", "/modules/sms"],
   ["Pending Approvals", "/payments/approvals"], ["Unmatched Payments", "/billing/payment-matching"],
   ["New Connection Requests", "/customers/requests"], ["Package / Profile Changes", "/customers/change-requests"],
   ["Staff Attendance", "/modules/hrm-attendance-history"], ["Low-stock items", "/modules/inventory"],
-  ["Registered Switches", "/modules/switches"], ["Monthly Expenses", "/modules/expense"],
+  ["Switches online / total", "/modules/switches"], ["Monthly Expenses", "/modules/expense"],
 ]) {
   const matches = links.filter(link => link.content.includes(label));
   assert.ok(matches.length > 0, "Expected operational link: " + label);
@@ -110,7 +110,7 @@ assert.ok(dashboard.includes("const allowedCards=new Set(cardPermissions as stri
 // Dhaka month boundaries must not be derived from the server/browser UTC month or illustrative fixtures.
 assert.match(dashboard,/const dhakaMonth=dhakaCalendarDate\(new Date\(\)\)\.slice\(0,7\)/);
 assert.match(dashboard,/const lastSixDhakaMonths=Array\.from\(\{length:6\}/);
-assert.ok(dashboard.includes('lastSixDhakaMonths.map(month=>billingHistory.find'),"Chart months and KPI must use the same Dhaka calendar");
+assert.ok(dashboard.includes('lastSixDhakaMonths.map(month =>'),"Chart months and KPI must use the same Dhaka calendar");
 assert.doesNotMatch(dashboard,/Date\.now\(\)\+6\*3600000|demoFinanceValues|demoActivities|Customer Code: C-20456/);
 // Missing expiry metrics must not be displayed as a verified zero. This covers
 // failures on older D1 schemas and sessions without billing.view permission.
@@ -165,49 +165,27 @@ assert.ok(dashboard.includes('String(m.month)===dhakaCalendarDate(new Date()).sl
 assert.ok(dashboard.includes('String(m.month)===dhakaMonth'),
   "Monthly client summary must use the shared Dhaka month key");
 
-// Exercise the exact six-month invoiced-versus-collected SQL rather than
-// trusting substring matching. No production D1 data or workflow is touched.
-const historyStart = dashboard.indexOf("SELECT month, SUM(billed) AS billed, SUM(collected) AS collected FROM (");
-const historyClose = dashboard.indexOf(") GROUP BY month ORDER BY month", historyStart);
-assert.ok(historyStart >= 0 && historyClose > historyStart, "V3 history query must be extractable");
-const billingHistorySql = dashboard.slice(historyStart, historyClose + ") GROUP BY month ORDER BY month".length).replaceAll("${customerScope}","1=1");
-const dhakaCutoff = "strftime('%Y-%m','now','+6 hours','start of month','-5 months')";
-assert.equal(billingHistorySql.split(dhakaCutoff).length - 1, 2,
-  "Invoice and payment history must use the same Dhaka six-month cutoff");
-assert.ok(billingHistorySql.includes("strftime('%Y-%m',i.created_at,'+6 hours')"),
-  "Invoice months must use Dhaka dates");
-assert.ok(billingHistorySql.includes("strftime('%Y-%m',p.payment_date,'+6 hours')"),
-  "Payment months must use Dhaka dates");
+// Run the invoice balances used by both the chart and zone ranking. A later receipt
+// or discount applies only to its own invoice, even if it was paid in another month.
+const balances = dashboard.match(/const invoiceBalances = `([\s\S]*?)`;/)[1]
+  .replace("${customerScope}","1=1").replaceAll("'now'", "'2026-11-30 18:10:00'");
 const historyDb = new DatabaseSync(":memory:");
 try {
-  historyDb.exec([
-    "CREATE TABLE customers(id INTEGER PRIMARY KEY);",
-    "CREATE TABLE invoices(id INTEGER PRIMARY KEY,created_at TEXT,amount INTEGER,archived_at TEXT,customer_id INTEGER DEFAULT 1);",
-    "CREATE TABLE payments(id INTEGER PRIMARY KEY,payment_date TEXT,amount INTEGER,payment_status TEXT,customer_id INTEGER DEFAULT 1);",
-    "INSERT INTO invoices(id,created_at,amount,archived_at) VALUES",
-    "(1,'2026-06-30 17:59:59',5,NULL),",
-    "(2,'2026-06-30 18:00:00',10,NULL),",
-    "(3,'2026-11-30 17:59:59',20,NULL),",
-    "(4,'2026-11-30 18:00:00',30,NULL),",
-    "(5,'2026-12-01T00:05:00Z',40,NULL),",
-    "(6,'2026-11-30 18:00:00',100,'archived');",
-    "INSERT INTO payments(id,payment_date,amount,payment_status) VALUES",
-    "(1,'2026-06-30 17:59:59',5,'completed'),",
-    "(2,'2026-06-30 18:00:00',11,'completed'),",
-    "(3,'2026-11-30 17:59:59',22,'completed'),",
-    "(4,'2026-11-30 18:00:00',33,'completed'),",
-    "(5,'2026-12-01T00:05:00Z',44,'completed'),",
-    "(6,'2026-12-01T00:05:00Z',400,'pending');"
-  ].join("\n"));
-  const fixedHistorySql = billingHistorySql.replaceAll(
-    dhakaCutoff, "strftime('%Y-%m','2026-11-30 18:10:00','+6 hours','start of month','-5 months')");
-  assert.deepEqual(historyDb.prepare(fixedHistorySql).all().map(r=>[r.month,r.billed,r.collected]),[
-    ["2026-07",10,11],
-    ["2026-11",20,22],
-    ["2026-12",70,77]
-  ],"Historical invoices/payments must land in correct Dhaka months, excluding archived/pending and earlier months");
-} finally { historyDb.close(); }
-
+  historyDb.exec(`
+    CREATE TABLE customers(id INTEGER PRIMARY KEY, archived_at TEXT, box_id INTEGER);
+    CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INT,amount REAL,status TEXT,billing_period TEXT,issue_date TEXT,created_at TEXT,archived_at TEXT);
+    CREATE TABLE payments(invoice_id INT,amount REAL,discount_amount REAL,payment_status TEXT);
+    INSERT INTO customers VALUES (1,NULL,NULL);
+    INSERT INTO invoices VALUES
+      (1,1,100,'partial','2026-07',NULL,NULL,NULL),
+      (2,1,200,'unpaid',NULL,NULL,'2026-11-30 18:00:00',NULL),
+      (3,1,50,'paid','2026-06',NULL,NULL,NULL),
+      (4,1,999,'unpaid','2026-12',NULL,NULL,'archived');
+    INSERT INTO payments VALUES (1,30,10,'completed'),(1,70,0,'pending');
+  `);
+  assert.deepEqual(historyDb.prepare(balances+" SELECT month,collected,due FROM balances ORDER BY month").all()
+    .map(row=>[row.month,row.collected,row.due]), [["2026-07",30,60],["2026-12",0,200]]);
+} finally {historyDb.close();}
 
 // Legacy expired-customer KPI must use the same Dhaka day as its linked
 // customers-list filter. Archived clients are not active subscribers.
@@ -237,33 +215,19 @@ try {
   }
 } finally { expiredDb.close(); }
 
-// An unavailable/unauthorized six-month read is not a verified zero. An
-// authorized successful empty result still renders genuine zero-height bars.
-assert.ok(dashboard.includes(") GROUP BY month ORDER BY month`).bind(...scopeArgs,...scopeArgs).all().then(r=>r.results).catch(()=>null):Promise.resolve(null),"),
-  "History query errors and non-billing sessions must return null, not fabricated empty data");
-assert.ok(dashboard.includes('{billingHistory===null?<p className="jbd-reference-note" role="status">Billing history unavailable; values are not verified.</p>:<>'),
-  "Failed monthly history reads must show an explicit unavailable state");
-assert.ok(dashboard.includes("lastSixDhakaMonths.map(month=>billingHistory.find((row:any)=>String(row.month)===month)||{month,billed:0,collected:0})"),
-  "Successful empty history reads may still truthfully render zero for missing months");
-
-
-// Read failures are not evidence of an empty customer zone or collection
-// history. Keep the unsupported-schema fallback, but fail closed if it also
-// fails. These assertions preserve both error and genuine-empty UI states.
-assert.ok(dashboard.includes('const scopeAdmin=session.role==="admin"||session.role==="super_admin";') &&
-  dashboard.includes('const customerScope=scopeAdmin?"1=1":STAFF_CUSTOMER_SCOPE_SQL;') &&
-  dashboard.includes('const scopeArgs=scopeAdmin?[]:[session.staffId];') &&
-  dashboard.includes("WHERE c.archived_at IS NULL AND ${customerScope} GROUP BY z.name ORDER BY total DESC LIMIT 6\`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null):Promise.resolve(null)"),
-  "Zone query must be Branch/POP scoped before aggregation and failures remain unavailable");
-assert.ok(dashboard.includes('{showCustomers&&(zoneSummary===null?<p className="jbd-reference-note" role="status">Zone customer summary unavailable; values are not verified.</p>:zoneSummary.length?'),
-  "Zone failure has a distinct accessible status; a successful empty result is separate");
+// An unavailable read must remain distinct from a successful empty result.
+assert.ok(dashboard.includes('billingHistory === null ? <p role="status">'));
+assert.ok(dashboard.includes('?? {month, billed:0, collected:0, due:0}'));
+assert.ok(dashboard.includes('zoneSummary === null ? <p role="status">'));
+assert.ok(dashboard.includes('readBilling && readCustomers ? db.prepare'));
+assert.ok(dashboard.includes('{stalePingCount} of {latestPings.length} targets'));
 const recentRead = dashboard.slice(dashboard.indexOf("SELECT p.id,p.amount,p.payment_date,p.payment_method"),
   dashboard.indexOf("// Expiry in the coming three Dhaka calendar days"));
 assert.ok(recentRead.includes("ORDER BY p.payment_date DESC LIMIT 5\`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null)):Promise.resolve(null)"),
   "Both recent-collection queries must be unavailable on failure, including legacy fallback");
 assert.ok(dashboard.includes('{recentCollections===null?<div className="jbd-empty" role="status">Recent bill collections unavailable; values are not verified.</div>:recentCollections.length?'),
   "Recent collections distinguish query failure from an empty successful query");
-assert.ok(dashboard.includes("No zone customer records found.") && dashboard.includes("No completed collection records found."),
+assert.ok(dashboard.includes("No invoices for this month") && dashboard.includes("No completed collection records found."),
   "Successful empty data retains a truthful zero-record message");
 
 // #510: a failed/unauthorized D1 monthly read is not a verified zero.
