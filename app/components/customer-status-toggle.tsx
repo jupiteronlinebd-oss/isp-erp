@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import { useRevalidator } from "react-router";
 
-export function CustomerStatusToggle({ id, status, allowed }: { id: number; status: string; allowed: boolean }) {
+export function CustomerStatusToggle({ id, status, allowed, face, title, style }: { id: number; status: string; allowed: boolean; face?:ReactNode; title?:string; style?:CSSProperties }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const revalidator = useRevalidator();
@@ -28,9 +28,9 @@ export function CustomerStatusToggle({ id, status, allowed }: { id: number; stat
     } finally { setBusy(false); }
   };
   return <span style={{display:"inline-flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
-    <button type="button" disabled={busy} onClick={() => void toggle()} aria-label={active ? "Set customer billing lifecycle to Inactive (not Internet OFF)" : "Set customer billing lifecycle to Active (not Internet ON)"}
-      style={{border:"1px solid",borderColor:active?"#16a34a":"#dc2626",borderRadius:20,borderWidth:2,padding:"10px 17px",minHeight:42,fontSize:14,fontWeight:800,cursor:busy?"wait":"pointer",background:active?"#dcfce7":"#fee2e2",color:active?"#166534":"#991b1b"}}>
-      {busy ? "Saving…" : <span style={{display:"inline-flex",alignItems:"center",gap:6}}>Customer: {active ? "Active" : "Inactive"}</span>}
+    <button type="button" title={title} disabled={busy} onClick={() => void toggle()} aria-label={active ? "Set customer billing lifecycle to Inactive (not Internet OFF)" : "Set customer billing lifecycle to Active (not Internet ON)"}
+      style={{border:"1px solid",borderColor:active?"#16a34a":"#dc2626",borderRadius:20,borderWidth:2,padding:"10px 17px",minHeight:42,fontSize:14,fontWeight:800,cursor:busy?"wait":"pointer",background:active?"#dcfce7":"#fee2e2",color:active?"#166534":"#991b1b",...style}}>
+      {busy ? "Saving…" : face || <span style={{display:"inline-flex",alignItems:"center",gap:6}}>Customer: {active ? "Active" : "Inactive"}</span>}
     </button>
     {message && <small role="alert" style={{color:"#b91c1c"}}>{message}</small>}
   </span>;

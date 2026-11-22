@@ -173,6 +173,17 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 .j-shell[data-theme] .j-content table [data-list-ink] :is(a,b,small,strong) { color:var(--list-text) !important; }
 .j-shell[data-theme] .j-content table :is(th,td)[data-list-col][data-list-paper] { background:var(--list-background) !important; }
 .list-config-link { margin-inline-start:auto; }
+.list-action-image,.list-action-symbol { display:inline-grid;place-items:center;vertical-align:middle;min-width:1.35em;height:1.35em;margin-inline-end:.2em }
+.list-action-image {width:1.35em;background-position:center;background-size:contain;background-repeat:no-repeat}
+.list-action-caption {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.list-action-checks,.list-icon-editor {min-width:0;margin:0 0 12px;padding:8px;border:1px solid var(--jos-line);border-radius:8px}
+.list-action-checks>div,.list-icon-preview {display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0}
+.list-action-checks>div+div {border-top:1px solid var(--jos-line)}
+.list-action-checks button {color:inherit;background:transparent;border:1px solid var(--jos-line);border-radius:6px}
+.list-action-checks button[aria-pressed=true] {border-color:currentColor;font-weight:bold}
+.list-icon-editor label {display:block;margin-block:8px}
+.list-icon-preview {justify-content:flex-start;width:fit-content;max-width:100%;font-weight:bold}
+.list-icon-preview img {object-fit:contain}
 .list-editor { max-width:850px; margin:12px auto; color:var(--jos-ink); }
 .list-editor-grid { display:grid; grid-template-columns:minmax(200px,1fr) minmax(260px,2fr); gap:12px; }
 .list-editor-grid section { border-radius:12px; padding:16px; border:1px solid var(--jos-line); background:var(--jos-paper); }

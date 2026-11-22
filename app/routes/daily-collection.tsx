@@ -1,6 +1,7 @@
+import "../styles/bill-receive.css";
 import { BillReceiveButton } from "../components/BillReceiveButton";
 import { useUiLanguage } from "../lib/use-ui-language";
-import { Form, useFetcher, useLoaderData, useRevalidator } from "react-router";
+import { Form, Link, useFetcher, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
@@ -58,6 +59,32 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const adminScope=session.role==="admin"||session.role==="super_admin";
  const staffCustomerScopeSql=STAFF_CUSTOMER_SCOPE_SQL;
  const scopeArgs=adminScope?[]:[session.staffId];
+ const initialCustomerId=Number(url.searchParams.get("customer_id"));
+ const initialCustomer=Number.isSafeInteger(initialCustomerId)&&initialCustomerId>0?await db.prepare("SELECT c.id,c.client_code,c.username,c.name,c.phone,c.monthly_bill,c.expire_date,c.billing_status,COALESCE(NULLIF(c.present_address,''),c.address) AS address,z.name AS zone_name,p.name AS package_name FROM customers c LEFT JOIN packages p ON p.id=c.package_id LEFT JOIN config_options bx ON bx.id=c.box_id LEFT JOIN config_options sz ON sz.id=bx.parent_id LEFT JOIN config_options z ON z.id=sz.parent_id WHERE c.id=? AND c.archived_at IS NULL"+(adminScope?"":" AND "+staffCustomerScopeSql)).bind(initialCustomerId,...scopeArgs).first<any>():null;
+ if(url.searchParams.has("customer_id")){
+   if(!initialCustomer)throw new Response("Customer unavailable",{status:404});
+ }
+ const staffStatement=db.prepare(adminScope
+   ?"SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300"
+   :`SELECT s.id,s.name FROM staff s WHERE s.is_active=1 AND EXISTS(
+     SELECT 1 FROM staff_branch_scopes viewer JOIN staff_branch_scopes member
+       ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
+     WHERE viewer.staff_id=? AND member.staff_id=s.id
+   ) ORDER BY s.name LIMIT 300`);
+ const {results:staff}=await (adminScope?staffStatement:staffStatement.bind(...scopeArgs)).all();
+ // Pay-linked customers must not be restricted by the general 500-invoice list.
+ if(initialCustomer){
+   const {results:customerInvoices}=await db.prepare(`
+     SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
+     COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status) IN ('completed','pending')),0) AS received,
+     c.monthly_bill,pkg.name AS package_name,i.billing_period
+     FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN packages pkg ON pkg.id=i.package_id
+     WHERE i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') ${adminScope?"":" AND "+staffCustomerScopeSql}
+     ORDER BY i.due_date ASC,i.id DESC
+   `).bind(initialCustomerId,...scopeArgs).all();
+   return {initialCustomer,invoices:customerInvoices,staff,staffId:session.staffId,entryByName:session.name,
+     canCreate,canAssignReceiver,canBackdate,canDiscount,canEditRemarks};
+ }
  const scopedWhere=[...where,...(adminScope?[]:[staffCustomerScopeSql])];
  const clause=scopedWhere.length?"WHERE "+scopedWhere.join(" AND "):"";
  const scopedArgs=[...args,...scopeArgs];
@@ -98,14 +125,6 @@ export async function loader({context,request}:LoaderFunctionArgs){
   ORDER BY i.due_date ASC,i.id DESC LIMIT 500
  `);
  const {results:invoices}=await (adminScope?invoicesStatement:invoicesStatement.bind(...scopeArgs)).all();
- const staffStatement=db.prepare(adminScope
-   ?"SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300"
-   :`SELECT s.id,s.name FROM staff s WHERE s.is_active=1 AND EXISTS(
-     SELECT 1 FROM staff_branch_scopes viewer JOIN staff_branch_scopes member
-       ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
-     WHERE viewer.staff_id=? AND member.staff_id=s.id
-   ) ORDER BY s.name LIMIT 300`);
- const {results:staff}=await (adminScope?staffStatement:staffStatement.bind(...scopeArgs)).all();
  const zonesStatement=db.prepare(adminScope
    ?"SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name"
    :`SELECT z.id,z.name FROM config_options z WHERE z.category='zone' AND z.status='active'
@@ -114,35 +133,25 @@ export async function loader({context,request}:LoaderFunctionArgs){
         WHERE subzone.parent_id=z.id AND ${staffCustomerScopeSql})
       ORDER BY z.name`);
  const {results:zones}=await (adminScope?zonesStatement:zonesStatement.bind(...scopeArgs)).all();
- const initialCustomerId=Number(url.searchParams.get("customer_id"));
- const initialCustomer=Number.isSafeInteger(initialCustomerId)&&initialCustomerId>0?await db.prepare("SELECT c.id,c.client_code,c.username,c.name,c.phone,c.monthly_bill,c.expire_date,c.billing_status,COALESCE(NULLIF(c.present_address,''),c.address) AS address,z.name AS zone_name,p.name AS package_name FROM customers c LEFT JOIN packages p ON p.id=c.package_id LEFT JOIN config_options bx ON bx.id=c.box_id LEFT JOIN config_options sz ON sz.id=bx.parent_id LEFT JOIN config_options z ON z.id=sz.parent_id WHERE c.id=? AND c.archived_at IS NULL"+(adminScope?"":" AND "+staffCustomerScopeSql)).bind(initialCustomerId,...scopeArgs).first<any>():null;
- // Pay-linked customers must not be restricted by the general 500-invoice list.
- if(initialCustomer){
-   const {results:customerInvoices}=await db.prepare(`
-     SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
-     COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status) IN ('completed','pending')),0) AS received,
-     c.monthly_bill,pkg.name AS package_name,i.billing_period
-     FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN packages pkg ON pkg.id=i.package_id
-     WHERE i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') ${adminScope?"":" AND "+staffCustomerScopeSql}
-     ORDER BY i.due_date ASC,i.id DESC
-   `).bind(initialCustomerId,...scopeArgs).all();
-   const loaded=new Set((invoices||[]).map((invoice:any)=>Number(invoice.id)));
-   for(const invoice of customerInvoices||[])if(!loaded.has(Number(invoice.id)))invoices.push(invoice);
- }
   return {payments,invoices,staff,zones,summary,methodTotals,due,total,page:current,pages,limit,showAll,from,to,period,periodValue,method,status,receivedBy,approvedBy,entryBy,username,q,zone,canApprove,canCreate,canAssignReceiver,canBackdate,canDiscount,canEditRemarks,entryByName:session.name,staffId:session.staffId,initialCustomer};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
 const csvCell=(v:unknown)=>'"'+String(v??"").replace(/"/g,'""')+'"';
 export default function DailyCollection(){
-  const { t } = useUiLanguage();
- const data=useLoaderData<typeof loader>() as any;
+ const data=useLoaderData<typeof loader>();
+ return <CollectionView key={data.initialCustomer?.id??"ledger"} data={data}/>;
+}
+function CollectionView({data}:{data:any}){
+ const {t,language}=useUiLanguage(),bn=language==="bn";
+ const linked=data.initialCustomer;
  const pageTotals=(data.payments||[]).reduce((totals:any,p:any)=>({monthlyBill:totals.monthlyBill+Number(p.monthly_bill||0),received:totals.received+Number(p.amount||0),discount:totals.discount+Number(p.discount_amount||0)}),{monthlyBill:0,received:0,discount:0});
  const fetcher=useFetcher<any>(); const revalidator=useRevalidator();
- const [invoiceId,setInvoiceId]=useState(""); const [entryCustomerCode,setEntryCustomerCode]=useState(data.initialCustomer?.client_code||""); const [amount,setAmount]=useState("");
+ const firstBill=linked?(data.invoices||[]).find((i:any)=>Number(i.customer_id)===Number(linked.id)&&Number(i.amount)>Number(i.received||0)):null;
+ const [invoiceId,setInvoiceId]=useState(firstBill?String(firstBill.id):""); const [entryCustomerCode,setEntryCustomerCode]=useState(data.initialCustomer?.client_code||""); const [amount,setAmount]=useState(firstBill?(Number(firstBill.amount)-Number(firstBill.received||0)).toFixed(2):"");
  const [method,setMethod]=useState("cash"); const [reference,setReference]=useState("");
  const todayDhaka=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka"}).format(new Date());
  const [paymentDate,setPaymentDate]=useState(todayDhaka); const [receiverId,setReceiverId]=useState(String(data.staffId)); const [discount,setDiscount]=useState("");
- const [notes,setNotes]=useState(""); const [payerName,setPayerName]=useState(data.initialCustomer?.name||""); const [payerPhone,setPayerPhone]=useState(""); const [notice,setNotice]=useState("");
+ const [notes,setNotes]=useState(""); const [payerName,setPayerName]=useState(data.initialCustomer?.name||""); const [payerPhone,setPayerPhone]=useState(linked?.phone||""); const [notice,setNotice]=useState("");
  const [collectionTab,setCollectionTab]=useState<"collected"|"webhook"|"paybill">("collected");
  const [customerModal,setCustomerModal]=useState(Boolean(data.initialCustomer && data.canCreate)); const [customerQuery,setCustomerQuery]=useState("");
  const [customerResults,setCustomerResults]=useState<any[]>([]); const [customerLoading,setCustomerLoading]=useState(false);
@@ -154,7 +163,6 @@ export default function DailyCollection(){
  const [rejectReason,setRejectReason]=useState("");
  const [bulkBusy,setBulkBusy]=useState(false);
  const [bulkNotice,setBulkNotice]=useState("");
- useEffect(()=>{const customer=data.initialCustomer;setSelectedCustomer(customer||null);setEntryCustomerCode(customer?.client_code||"");setPayerName(customer?.name||"");setPayerPhone(customer?.phone||"");const firstInvoice=customer?(data.invoices||[]).find((row:any)=>Number(row.customer_id)===Number(customer.id)&&Number(row.amount)>Number(row.received||0)):null;setInvoiceId(firstInvoice?String(firstInvoice.id):"");setAmount(firstInvoice?String(Math.max(0,Number(firstInvoice.amount)-Number(firstInvoice.received||0)).toFixed(2)):"");setCustomerModal(Boolean(customer && data.canCreate));},[data.initialCustomer?.id]);
  const customerInvoices=(data.invoices||[]).filter((x:any)=>selectedCustomer&&Number(x.customer_id)===Number(selectedCustomer.id)&&Number(x.amount)>Number(x.received||0));
  const selected=data.invoices?.find((x:any)=>String(x.id)===invoiceId);
  const pendingPageIds=(data.payments||[]).filter((p:any)=>p.payment_status==="pending").map((p:any)=>Number(p.id));
@@ -186,8 +194,9 @@ export default function DailyCollection(){
   finally{setBulkBusy(false);}
  };
  useEffect(()=>{if(!customerModal)return;const term=customerQuery.trim();if(term.length<2){setCustomerResults([]);setCustomerLoading(false);return;}const controller=new AbortController();setCustomerLoading(true);const timer=setTimeout(async()=>{try{const response=await fetch("/api/customers?q="+encodeURIComponent(term)+"&page=1&limit=12",{credentials:"same-origin",cache:"no-store",signal:controller.signal});const json=await response.json() as {success?:boolean;data?:any[]};setCustomerResults(response.ok&&json.success?json.data||[]:[]);}catch(e){if(!(e instanceof DOMException&&e.name==="AbortError"))setCustomerResults([]);}finally{if(!controller.signal.aborted)setCustomerLoading(false);}},250);return()=>{clearTimeout(timer);controller.abort();};},[customerModal,customerQuery]);
- useEffect(()=>{if(fetcher.data){setNotice(fetcher.data.success?("Payment saved. Remaining due: "+money(fetcher.data.remaining)):fetcher.data.error||"Payment failed");if(fetcher.data.success){setSubmissionCopy({receiptId:fetcher.data.receipt_id,customerCode:entryCustomerCode.trim()||(selectedCustomer?.client_code||""),customerName:payerName||selectedCustomer?.name||"—",payerPhone,username:selected?.username||selectedCustomer?.username||"—",packageName:selected?.package_name||selectedCustomer?.package_name||"—",monthlyBill:selected?.monthly_bill??selectedCustomer?.monthly_bill??null,invoiceNumber:selected?.invoice_number||"—",invoiceDue:selected?Math.max(0,Number(selected.amount)-Number(selected.received||0)):null,amount:Number(amount||0),discount:Number(discount||0),method,paymentDate,reference:reference.trim()||"—",status:fetcher.data.unmatched?"Unmatched — not settled":"Pending approval"});setInvoiceId("");setEntryCustomerCode("");setAmount("");setReference("");setNotes("");setPayerName("");setPayerPhone("");setSelectedCustomer(null);setCustomerModal(false);setCustomerQuery("");revalidator.revalidate();}}},[fetcher.data]);
- const submit=(e:React.FormEvent<HTMLFormElement>)=>{e.preventDefault();setNotice("");setSubmissionCopy(null);fetcher.submit({invoice_id:Number(invoiceId),customer_code:entryCustomerCode.trim()||(selectedCustomer?.client_code||""),payer_name:payerName,payer_phone:payerPhone,amount:Number(amount),discount_amount:Number(discount||0),payment_method:method,reference,notes,payment_date:paymentDate,received_by:receiverId||null},{method:"post",action:"/api/payments",encType:"application/json"});};
+ useEffect(()=>{if(fetcher.data){setNotice(fetcher.data.success?("Payment saved. Remaining due: "+money(fetcher.data.remaining)):fetcher.data.error||"Payment failed");if(fetcher.data.success){setSubmissionCopy({receiptId:fetcher.data.receipt_id,customerCode:entryCustomerCode.trim()||(selectedCustomer?.client_code||""),customerName:payerName||selectedCustomer?.name||"—",payerPhone,username:selected?.username||selectedCustomer?.username||"—",packageName:selected?.package_name||selectedCustomer?.package_name||"—",monthlyBill:selected?.monthly_bill??selectedCustomer?.monthly_bill??null,invoiceNumber:selected?.invoice_number||"—",invoiceDue:selected?Math.max(0,Number(selected.amount)-Number(selected.received||0)):null,amount:Number(amount||0),discount:Number(discount||0),method,paymentDate,reference:reference.trim()||"—",status:fetcher.data.unmatched?"Unmatched — not settled":"Pending approval"});setInvoiceId("");setEntryCustomerCode(linked?.client_code||"");setAmount("");setReference("");setNotes("");setPayerName(linked?.name||"");setPayerPhone(linked?.phone||"");setSelectedCustomer(linked||null);setCustomerModal(false);setCustomerQuery("");revalidator.revalidate();}}},[fetcher.data]);
+ const submit=(e:React.FormEvent<HTMLFormElement>)=>{e.preventDefault();setNotice("");setSubmissionCopy(null);if(linked&&(!selected||Number(selected.customer_id)!==Number(linked.id)||entryCustomerCode!==linked.client_code))return;
+ fetcher.submit({...(linked?{linked_customer_id:linked.id}:{}),invoice_id:Number(invoiceId),customer_code:entryCustomerCode.trim()||(selectedCustomer?.client_code||""),payer_name:payerName,payer_phone:payerPhone,amount:Number(amount),discount_amount:Number(discount||0),payment_method:method,reference,notes,payment_date:paymentDate,received_by:receiverId||null},{method:"post",action:"/api/payments",encType:"application/json"});};
  const updatePayment=async(paymentId:number,values:Record<string,unknown>)=>{const response=await fetch("/api/payments",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({intent:"update",payment_id:paymentId,...values})});const result=await response.json() as {success?:boolean;message?:string;error?:string};setNotice(result.message||result.error||"Update complete");if(response.ok&&result.success)revalidator.revalidate();};
    const pageUrl=(p:number)=>{const params=new URLSearchParams();params.set("page",String(p));params.set("limit",data.showAll?"all":String(data.limit));if(data.initialCustomer?.id)params.set("customer_id",String(data.initialCustomer.id));for(const [k,v] of [["from",data.from],["to",data.to],["period",data.period],["period_value",data.periodValue],["method",data.method],["status",data.status],["received_by",data.receivedBy],["approved_by",data.approvedBy],["entry_by",data.entryBy],["username",data.username],["q",data.q],["zone",data.zone]])if(v)params.set(k,v);return "/billing/collections?"+params.toString();};
   const pageItems=(()=>{if(data.pages<=7)return Array.from({length:data.pages},(_,i)=>i+1);const items=[1];const start=Math.max(2,data.page-1);const end=Math.min(data.pages-1,data.page+1);if(start>2)items.push(0);for(let page=start;page<=end;page++)items.push(page);if(end<data.pages-1)items.push(0);items.push(data.pages);return items;})();
@@ -212,7 +221,7 @@ export default function DailyCollection(){
     @media(max-width:1000px){.collection .filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media(max-width:600px){.collection .stats{grid-template-columns:repeat(2,minmax(0,1fr))}.collection .stats .stat:last-child{grid-column:1/-1}.collection .filters{grid-template-columns:1fr}.collection .table-toolbar{align-items:stretch}.collection .table-toolbar form{justify-content:space-between}.collection .table-toolbar input[type=search]{width:100%}}
   `}</style>
-  <div className="breadcrumb"><span>{t("Billing")}</span><span>›</span><strong>{t("Daily Bill Collection")}</strong></div>
+  {!linked&&<><div className="breadcrumb"><span>{t("Billing")}</span><span>›</span><strong>{t("Daily Bill Collection")}</strong></div>
   <header className="head"><div><h1>▤ {t("Daily Bill Collection")} <span className="total-badge">{data.total} {t("records")}</span></h1><div className="muted">{t("Collection Ledger")}</div></div></header>
  <nav className="tabs" aria-label={t("Payment collection type")}><button type="button" className={"tab "+(collectionTab==="collected"?"active":"")} aria-pressed={collectionTab==="collected"} onClick={()=>setCollectionTab("collected")}>{t("Collected Bills")}</button><button type="button" className={"tab "+(collectionTab==="webhook"?"active":"")} aria-pressed={collectionTab==="webhook"} onClick={()=>setCollectionTab("webhook")}>{t("Webhook Payments")}</button><button type="button" className={"tab "+(collectionTab==="paybill"?"active":"")} aria-pressed={collectionTab==="paybill"} onClick={()=>setCollectionTab("paybill")}>{t("Paybill Payments")}</button></nav>
   <section className="stats"><div className="stat" data-summary="received"><span className="muted">{t("Received")}</span><strong>{money(data.summary?.received)}</strong><span className="muted">{Number(data.summary?.completed_transactions||0)} {t("completed transactions")}</span></div><div className="stat" data-summary="discount"><span className="muted">{t("Discount")}</span><strong>{money(data.summary?.discount)}</strong><span className="muted">{t("Completed transaction discounts")}</span></div><div className="stat" data-summary="due"><span className="muted">{t("Due")}</span><strong>{money(data.due?.due)}</strong><span className="muted">{t("Across unpaid / partial invoices")}</span></div></section>
@@ -239,26 +248,49 @@ export default function DailyCollection(){
   <div className="pages"><span>Showing {data.total?((data.page-1)*data.limit+1):0}–{Math.min(data.page*data.limit,data.total)} of {data.total} records · Page {data.page} of {data.pages}</span><span><a aria-disabled={data.page<=1} href={pageUrl(Math.max(1,data.page-1))}>{t("Previous")}</a>{pageItems.map((page,index)=>page===0?<span className="page-ellipsis" key={`page-ellipsis-${index}`}>…</span>:<a key={page} aria-current={page===data.page?"page":undefined} href={pageUrl(page)}>{page}</a>)}<a aria-disabled={data.page>=data.pages} href={pageUrl(Math.min(data.pages,data.page+1))}>{t("Next")}</a></span></div>
  </section></div>:<section className="panel provider-panel"><h2>{collectionTab==="webhook"?t("Webhook Payment History"):t("Paybill Payment History")}</h2><p className="muted">{collectionTab==="webhook"?"Gateway callback transactions from bKash, Nagad or SSLCommerz will appear here.":"Customer-initiated Paybill transactions from connected payment gateways will appear here."}</p><div className="notice"><b>{t("Provider integration pending.")}</b><br/>এই History tab প্রস্তুত। bKash, Nagad বা SSLCommerz API credentials, webhook URL ও signature verification configure হলে transaction এখানে দেখা যাবে। এখনো gateway সংযুক্ত নেই, তাই কোনো বাস্তব transaction দেখানো হচ্ছে না।</div><div className="tablewrap"><table><thead><tr><th>{t("Date / Time")}</th><th>{t("Gateway")}</th><th>{t("Transaction ID")}</th><th>{t("Customer Code")}</th><th>{t("Customer")}</th><th>{t("Amount")}</th><th>{t("Status")}</th></tr></thead><tbody><tr><td colSpan={7} style={{textAlign:"center",padding:22,color:"#64748b"}}>{t("No gateway transactions yet. History will appear here after API integration.")}</td></tr></tbody></table></div></section>}\n {showRejectConfirm&&<div className="customer-modal" role="dialog" aria-modal="true" aria-label={t("Confirm payment rejection")}><div className="customer-dialog" style={{maxWidth:460}}><div className="modal-head"><h2 style={{margin:0}}>{t("Reject Selected")}</h2><button type="button" onClick={()=>setShowRejectConfirm(false)} aria-label={t("Close")}>✕</button></div><p style={{fontSize:14,lineHeight:1.6}}>আপনি কি নির্বাচিত <b>{selectedPaymentIds.length}টি</b> Pending transaction reject করতে চান?</p><p className="muted">প্রতিটি rejection-এর কারণ audit history-তে থাকবে। Payment record মুছে যাবে না; পরে Rejected filter থেকে দেখা যাবে।</p><label htmlFor="payment-reject-reason">{t("Reason")}</label><textarea id="payment-reject-reason" rows={3} maxLength={500} required value={rejectReason} onChange={e=>setRejectReason(e.target.value)} placeholder={t("Reason for rejecting payment")}/><div style={{display:"flex",justifyContent:"flex-end",gap:8,marginTop:18}}><button type="button" style={{background:"#64748b"}} disabled={bulkBusy} onClick={()=>setShowRejectConfirm(false)}>{t("Cancel")}</button><button type="button" style={{background:"#b91c1c"}} disabled={bulkBusy||!selectedPaymentIds.length||!rejectReason.trim()} onClick={()=>void rejectSelected()}>{bulkBusy?"Rejecting…":t("Reject")}</button></div></div></div>}
  {showApprovalConfirm&&<div className="customer-modal" role="dialog" aria-modal="true" aria-label={t("Confirm selected bill approval")}><div className="customer-dialog" style={{maxWidth:460}}><div className="modal-head"><h2 style={{margin:0}}>{t("Confirm Approval")}</h2><button type="button" onClick={()=>setShowApprovalConfirm(false)} aria-label={t("Close")}>✕</button></div><p style={{fontSize:14,lineHeight:1.6}}>আপনি কি নির্বাচিত <b>{selectedPaymentIds.length}টি</b> Pending transaction অনুমোদন করতে চান?</p><p className="muted">শুধু নির্বাচিত Pending বিলগুলোই approve হবে। আপনার নিজের জমা দেওয়া বিল অনুমোদন করা যাবে না।</p><div style={{display:"flex",justifyContent:"flex-end",gap:8,marginTop:18}}><button type="button" style={{background:"#64748b"}} disabled={bulkBusy} onClick={()=>setShowApprovalConfirm(false)}>{t("Cancel")}</button><button type="button" style={{background:"#15803d"}} disabled={bulkBusy||!selectedPaymentIds.length} onClick={()=>void approveSelected()}>{bulkBusy?"Approving…":"Confirm Approval"}</button></div></div></div>}
- {customerModal&&<div data-bill-receive="" className="customer-modal" role="dialog" aria-modal="true" aria-label={t("Bill Receive")} onClick={e=>{if(e.target===e.currentTarget)setCustomerModal(false);}}><div className="customer-dialog"><div className="modal-head"><h2 style={{margin:0}}>{t("Bill Receive")}</h2><button type="button" onClick={()=>setCustomerModal(false)} aria-label={t("Close")}>✕</button></div>
- <p className="muted">{t("Search by Customer Code, customer name or mobile number.")}</p>
+ </>}
+ {(linked||customerModal)&&<div data-bill-receive="" className={linked?"linked-collection":"customer-modal"} role={linked?"region":"dialog"} aria-modal={linked?undefined:true} aria-label={t("Bill Receive")} onClick={e=>{if(!linked&&e.target===e.currentTarget)setCustomerModal(false);}}><div className="customer-dialog receive-card"><div className="modal-head">{linked?<h1>{t("Bill Receive")}</h1>:<h2 style={{margin:0}}>{t("Bill Receive")}</h2>}{linked?<Link to="/billing/collections">{t("Daily Bill Collection")} ↗</Link>:<button type="button" onClick={()=>setCustomerModal(false)} aria-label={t("Close")}>✕</button>}</div>
+ {!linked&&<><p className="muted">{t("Search by Customer Code, customer name or mobile number.")}</p>
  <label>{t("Search Customer")}</label><input autoFocus value={customerQuery} onChange={e=>{setCustomerQuery(e.target.value);setSelectedCustomer(null);setInvoiceId("");setAmount("");}} placeholder={t("Enter Customer Code / Name / Mobile")} aria-label={t("Search customer")}/>
  {customerLoading&&<p className="muted">{t("Searching customers…")}</p>}
  {!customerLoading&&customerQuery.trim().length>=2&&customerResults.length===0&&<p className="muted">{t("No customer found. Try another code, name or mobile.")}</p>}
  {customerResults.map((customer:any)=><button type="button" className="customer-result" key={customer.id} onClick={()=>{setSelectedCustomer(customer);setEntryCustomerCode(customer.client_code||"");setPayerName(customer.name||"");setPayerPhone(customer.phone||"");setCustomerQuery("");setInvoiceId("");setAmount("");}}><strong>{customer.name}</strong><span>Code: {customer.client_code||"—"} · ID: {customer.id} · Mobile: {customer.phone||"—"}</span><span>PPPoE: {customer.username||"—"} · Package: {customer.package_name||"—"} · Status: {customer.status||"—"}</span></button>)}
- {customerQuery.trim().length<2&&<p className="muted">{t("Enter at least 2 characters to search.")}</p>}
- {selectedCustomer&&<div className="customer-selected"><b>Selected Customer: {selectedCustomer.name}</b><br/>Customer Code: {selectedCustomer.client_code||"—"} · ID: {selectedCustomer.id}<br/>Mobile: {selectedCustomer.phone||"—"} · PPPoE: {selectedCustomer.username||"—"}<br/>Package: {selectedCustomer.package_name||"—"} · Monthly Bill: {money(selectedCustomer.monthly_bill)}{selectedCustomer.zone_name&&<div>{t("Zone")} · {selectedCustomer.zone_name}</div>}{selectedCustomer.address&&<div>{t("Address")} · {selectedCustomer.address}</div>}{selectedCustomer.expire_date&&<div>{t("Expire Date")} · {selectedCustomer.expire_date}</div>}{selectedCustomer.billing_status&&<div>{t("Billing Status")} · {selectedCustomer.billing_status}</div>}<br/>Entry By: {data.entryByName}</div>}
- {data.canCreate&&<><h3 style={{fontSize:15,margin:"16px 0 8px"}}>{t("Payment Details")}</h3><form onSubmit={submit}><label>{t("Customer Code *")}</label><input required maxLength={80} value={entryCustomerCode} onChange={e=>setEntryCustomerCode(e.target.value)} placeholder={t("Enter exact Customer Code (not PPPoE Username)")}/>
- {selectedCustomer&&<button type="button" onClick={()=>{setSelectedCustomer(null);setEntryCustomerCode("");setPayerName("");setPayerPhone("");setInvoiceId("");setAmount("");setCustomerQuery("");}}>{t("Change Customer")}</button>}
- <label>{t("Invoice *")}</label><select required disabled={!selectedCustomer||customerInvoices.length===0} value={invoiceId} onChange={e=>{setInvoiceId(e.target.value);const inv=customerInvoices.find((x:any)=>String(x.id)===e.target.value);if(inv)setAmount(String(Math.max(0,Number(inv.amount)-Number(inv.received||0)).toFixed(2)));}}><option value="">{!selectedCustomer?"Select customer first":customerInvoices.length?"Select outstanding invoice":"No outstanding invoice for this customer"}</option>{customerInvoices.map((i:any)=><option key={i.id} value={i.id}>{i.invoice_number} · Due {money(Number(i.amount)-Number(i.received||0))}</option>)}</select>
- {selected&&<p className="muted">Customer: {selected.customer_name} · {selected.customer_phone}<br/>Customer Code: {selected.client_code||"—"} · PPPoE: {selected.username||"—"}<br/>Package: {selected.package_name||"—"} · Monthly Bill: {money(selected.monthly_bill)} · Bill Month: {selected.billing_period||"—"}<br/>Invoice total: {money(selected.amount)} · Applied / pending: {money(selected.received)} · Due: {money(Number(selected.amount)-Number(selected.received||0))}</p>}
- <label>{t("Received amount (BDT) *")}</label><input type="number" min="0.01" max="100000000" step="0.01" required value={amount} onChange={e=>setAmount(e.target.value)}/>
- {data.canDiscount&&<><label>{t("Discount (BDT)")}</label><input type="number" min="0" max="100000000" step="0.01" value={discount} onChange={e=>setDiscount(e.target.value)}/></>}
- <label>{t("Received Date")}{data.canBackdate?"":" (today only)"}</label><input type="date" required value={paymentDate} min={data.canBackdate?undefined:todayDhaka} max={todayDhaka} onChange={e=>setPaymentDate(e.target.value)} />
- <label>{t("Received By — actual collector")}</label>{data.canAssignReceiver?<select value={receiverId} onChange={e=>setReceiverId(e.target.value)}><option value="">{t("Not assigned")}</option>{data.staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}{Number(s.id)===Number(data.staffId)?" (you)":""}</option>)}</select>:<input readOnly value={data.entryByName+" (logged-in staff)"}/>}
- <label>{t("Payment method *")}</label><select value={method} onChange={e=>setMethod(e.target.value)}><option value="cash">{t("Cash")}</option><option value="bank">{t("Bank")}</option><option value="bkash">{t("bKash")}</option><option value="nagad">{t("Nagad")}</option><option value="rocket">{t("Rocket")}</option><option value="sslcommerz">{t("SSLCommerz")}</option><option value="manual_send_money">{t("Manual Send Money")}</option><option value="other">{t("Other")}</option></select>
- <label>{t("Receive From / Payer Name")}</label><input required value={payerName} onChange={e=>setPayerName(e.target.value)} maxLength={120} placeholder={t("Who paid this bill?")}/><label>{t("Payer Mobile (if different)")}</label><input value={payerPhone} onChange={e=>setPayerPhone(e.target.value)} maxLength={30} placeholder={t("Payer mobile number")}/><label>{t("Transaction / Reference")}</label><input value={reference} onChange={e=>setReference(e.target.value)} maxLength={100} placeholder={t("Optional receipt or transaction reference")}/>
- <label>{t("Note / Remarks")}</label><textarea rows={3} maxLength={500} value={notes} onChange={e=>setNotes(e.target.value)}/>
- <button type="submit" disabled={fetcher.state!=="idle"||!entryCustomerCode.trim()||!amount}>{fetcher.state!=="idle"?"Saving...":"Receive Bill"}</button></form></>}
+ {customerQuery.trim().length<2&&<p className="muted">{t("Enter at least 2 characters to search.")}</p>}</>}
+ {selectedCustomer&&<section className="receive-account" data-erp-style="receive-customer" aria-label={t("Customer")}>
+   <div className="receive-person"><span className="receive-avatar" aria-hidden="true">{String(selectedCustomer.name||"?").trim().slice(0,1)}</span>
+     <div><strong>{selectedCustomer.name}</strong><small>{[selectedCustomer.client_code,selectedCustomer.username!==selectedCustomer.client_code&&selectedCustomer.username,selectedCustomer.phone].filter(Boolean).join(" · ")}</small></div>
+   </div>
+   {selected&&<div className="receive-due"><small>{bn?"ইনভয়েসের বকেয়া":"Invoice due"}</small><strong>{money(Math.max(0,Number(selected.amount)-Number(selected.received||0)))}</strong></div>}
+   <div className="receive-account-links"><details><summary>{bn?"সংযোগের তথ্য":"Connection details"}</summary>
+     <dl>{[[t("Package"),selectedCustomer.package_name],[t("Monthly Bill"),money(selectedCustomer.monthly_bill)],[t("Zone"),selectedCustomer.zone_name],[t("Address"),selectedCustomer.address],[t("Expire Date"),selectedCustomer.expire_date],[t("Billing Status"),selectedCustomer.billing_status]].filter(([,v])=>Boolean(v)).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+   </details>{linked&&<Link to={"/customers/"+linked.id+"?tab=payments"}>{bn?"আদায়ের ইতিহাস":"Payment history"} ↗</Link>}</div>
+ </section>}
+ {linked&&!customerInvoices.length&&<p className="receive-empty" role="status">{bn?"এই গ্রাহকের আদায়যোগ্য ইনভয়েস নেই।":"This customer has no outstanding invoice to collect."}</p>}
+ {data.canCreate&&(!linked||customerInvoices.length>0)&&<form className="receive-form" onSubmit={submit}>
+   {!linked&&<div className="receive-grid"><label>{t("Customer Code *")}<input required maxLength={80} value={entryCustomerCode} onChange={e=>setEntryCustomerCode(e.target.value)} placeholder={t("Enter exact Customer Code (not PPPoE Username)")}/></label>
+     {selectedCustomer&&<button className="receive-change" type="button" onClick={()=>{setSelectedCustomer(null);setEntryCustomerCode("");setPayerName("");setPayerPhone("");setInvoiceId("");setAmount("");setCustomerQuery("");}}>{t("Change Customer")}</button>}</div>}
+   <div className="receive-grid">
+     <label>{t("Invoice *")}<select required disabled={!selectedCustomer||!customerInvoices.length} value={invoiceId} onChange={e=>{
+       const id=e.target.value;setInvoiceId(id);const bill=customerInvoices.find((x:any)=>String(x.id)===id);
+       setAmount(bill?Math.max(0,Number(bill.amount)-Number(bill.received||0)).toFixed(2):"");
+     }}><option value="">{bn?"ইনভয়েস বেছে নিন":"Select invoice"}</option>{customerInvoices.map((i:any)=><option key={i.id} value={i.id}>{i.invoice_number} · {money(Number(i.amount)-Number(i.received||0))}</option>)}</select></label>
+     <label>{t("Received amount (BDT) *")}<input type="number" min="0.01" max="100000000" step="0.01" required value={amount} onChange={e=>setAmount(e.target.value)}/></label>
+     <label>{t("Payment method *")}<select value={method} onChange={e=>setMethod(e.target.value)}>{[["cash","Cash"],["bank","Bank"],["bkash","bKash"],["nagad","Nagad"],["rocket","Rocket"],["sslcommerz","SSLCommerz"],["manual_send_money","Manual Send Money"],["other","Other"]].map(([id,label])=><option key={id} value={id}>{t(label)}</option>)}</select></label>
+     <label>{t("Received Date")}<input type="date" required value={paymentDate} min={data.canBackdate?undefined:todayDhaka} max={todayDhaka} onChange={e=>setPaymentDate(e.target.value)}/></label>
+   </div>
+   <details className="receive-extras" open={!selectedCustomer||undefined}><summary>{bn?"আদায়কারী, ছাড় ও অতিরিক্ত তথ্য":"Collector, discount and other details"}</summary>
+     <div className="receive-grid">
+       <label>{t("Received By — actual collector")}{data.canAssignReceiver?<select value={receiverId} onChange={e=>setReceiverId(e.target.value)}><option value="">{t("Not assigned")}</option>{data.staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select>:<input readOnly value={data.entryByName}/>}</label>
+       {data.canDiscount&&<label>{t("Discount (BDT)")}<input type="number" min="0" max="100000000" step="0.01" value={discount} onChange={e=>setDiscount(e.target.value)}/></label>}
+       <label>{t("Receive From / Payer Name")}<input required value={payerName} onChange={e=>setPayerName(e.target.value)} maxLength={120}/></label>
+       <label>{t("Payer Mobile (if different)")}<input type="tel" value={payerPhone} onChange={e=>setPayerPhone(e.target.value)} maxLength={30}/></label>
+       <label>{t("Transaction / Reference")}<input value={reference} onChange={e=>setReference(e.target.value)} maxLength={100}/></label>
+       <label>{t("Note / Remarks")}<textarea rows={1} maxLength={500} value={notes} onChange={e=>setNotes(e.target.value)}/></label>
+     </div>
+     {selected&&<small>{t("Bill Month")} {selected.billing_period||"—"} · {t("Invoice total")} {money(selected.amount)} · {t("Applied / pending")} {money(selected.received)} · {t("Entry By")} {data.entryByName}</small>}
+   </details>
+   <footer className="receive-submit"><button data-erp-style="receive-submit" type="submit" disabled={fetcher.state!=="idle"||!entryCustomerCode.trim()||!amount||(linked&&!selected)}>{fetcher.state!=="idle"?t("Saving…"):t("Receive Bill")}</button></footer>
+ </form>}
  {notice&&<div className="notice" role="status">{notice}</div>}
  {submissionCopy&&<><section className="receipt-copy-panel" role="status"><b>{t("Submission copy ready")}</b><div>{t("This payment is pending approval. This copy is not proof of an approved or settled payment.")}</div><button type="button" onClick={()=>window.print()}>{t("Print submission copy")}</button><button type="button" style={{marginLeft:8,background:"#64748b"}} onClick={()=>setSubmissionCopy(null)}>{t("Dismiss")}</button></section><section className="receipt-copy-print" aria-hidden="true"><h1>JupiterBD — Bill Receive Submission Copy</h1><div className="pending-mark">{submissionCopy.status.toUpperCase()}<br/>NOT A PAYMENT RECEIPT</div><table><tbody><tr><th>Submission ID</th><td>{submissionCopy.receiptId||"—"}</td><th>Received date</th><td>{submissionCopy.paymentDate}</td></tr><tr><th>Customer</th><td>{submissionCopy.customerName}</td><th>Customer code</th><td>{submissionCopy.customerCode||"—"}</td></tr><tr><th>PPPoE username</th><td>{submissionCopy.username}</td><th>Payer mobile</th><td>{submissionCopy.payerPhone||"—"}</td></tr><tr><th>Package</th><td>{submissionCopy.packageName}</td><th>Monthly bill</th><td>{submissionCopy.monthlyBill==null?"—":money(submissionCopy.monthlyBill)}</td></tr><tr><th>Invoice</th><td>{submissionCopy.invoiceNumber}</td><th>Payment method</th><td>{submissionCopy.method}</td></tr><tr><th>Amount submitted</th><td>{money(submissionCopy.amount)}</td><th>Discount requested</th><td>{money(submissionCopy.discount)}</td></tr><tr><th>Invoice due before submission</th><td>{submissionCopy.invoiceDue==null?"—":money(submissionCopy.invoiceDue)}</td><th>Reference</th><td>{submissionCopy.reference}</td></tr></tbody></table><p>This document records a payment submission only. The invoice is not settled until an authorized approver completes approval.</p></section></>}
  </div></div>}

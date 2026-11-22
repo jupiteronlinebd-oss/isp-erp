@@ -121,7 +121,9 @@ jobs:
       - name: Build ERP
         env:
           VITE_JUPITERBD_RELEASE_SHA: ${{ github.sha }}
-        run: npm run build
+        run: |
+          npm run build
+          node scripts/test-worker-navigation.mjs
       - name: Install mobile dependencies
         run: npm ci --prefix apps/mobile --include=optional
       - name: Build mobile PWA

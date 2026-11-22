@@ -39,28 +39,41 @@ export function ListColumns({list,view}:{list:ListName;view:ListView}) {
   </details>;
 }
 
+function actionFace(item:ListItem, label:string) {
+  if (!item.display || item.display==="text") return label;
+  return <><span className={item.image?"list-action-image":"list-action-symbol"} data-action-icon={item.id} aria-hidden="true">{item.image?null:item.symbol||"◆"}</span>
+    <span className={item.display==="icon"?"list-action-caption":undefined}>{label}</span></>;
+}
 export function ListActions({list,view,commands,selected=0,row,mode}:{list:ListName;view:ListView;commands:ListCommands;selected?:number;row?:any;mode:"page"|"row"}) {
-  const {t}=useUiLanguage();
+  const {t,language}=useUiLanguage();
   function render(i:ListItem):ReactNode {
     if(i.id==="receive" && row){
       const paid=row.list_payment_status==="paid";
       const defaultLabel=t(paid?"Paid":row.list_payment_status==="partial"?"Partially paid":row.list_payment_status==="unpaid"?"Unpaid":"Receive Bill");
-      return <BillReceiveButton key={i.id} id={row.id} paid={paid} label={i.label==="Receive Bill"?defaultLabel:t(i.label)} style={paint(i)}/>;
+      return <BillReceiveButton key={i.id} id={row.id} paid={paid} label={i.label==="Receive Bill"?defaultLabel:t(i.label)} face={actionFace(i,i.label==="Receive Bill"?defaultLabel:t(i.label))} style={paint(i)}/>;
     }
     if(i.href){
       const href=i.href.replaceAll("{id}",encodeURIComponent(String(row?.id||""))).replaceAll("{code}",encodeURIComponent(row?.client_code||row?.username||""));
-      return <Link key={i.id} data-menu-key={list+"-"+i.id} style={paint(i)} to={href}>{t(i.label)}</Link>;
+      return <Link key={i.id} data-menu-key={list+"-"+i.id} style={paint(i)} title={i.display==="icon"?t(i.label):undefined} to={href}>{actionFace(i,t(i.label))}</Link>;
     }
     const control=commands[i.id];
     if(!control)return null;
+    if(i.id==="status" && i.display && i.display!=="text") {
+      const face=actionFace(i,t(i.label));
+      return control.type==="button"
+        ? cloneElement(control,{key:i.id,title:t(i.label),style:{...control.props.style,...paint(i)}},face)
+        : cloneElement(control,{key:i.id,face,title:t(i.label),style:paint(i)});
+    }
     if(i.id==="status")return <span key={i.id} style={paint(i)}>{i.label!=="Customer Status"&&t(i.label)} {control}</span>;
-    return cloneElement(control,{key:i.id,"data-menu-key":list+"-"+i.id,style:{...control.props.style,...paint(i)}},t(i.label));
+    return cloneElement(control,{key:i.id,"data-menu-key":list+"-"+i.id,style:{...control.props.style,...paint(i)}},actionFace(i,t(i.label)));
   }
   const at=(place:Place)=>view.items.filter(i=>i.place===place).map(render).filter(Boolean);
   const menu=(items:ReactNode[],label:string,perRow=false)=>items.length>0&&<details className={perRow?"list-row-actions":"list-menu"}><summary data-menu-key={list+"-"+(perRow?"row-actions":"tools")}>{label}</summary><nav className={perRow?undefined:"list-menu-items"}>{items}</nav></details>;
   if(mode==="row")return <div className="list-row-tools">{at("row-button")}{menu(at("row"),t("Action"),true)}</div>;
   return <div className="list-tools" role="toolbar" aria-label={t(list==="billing"?"Billing list actions":"Client list actions")}>
+    <style>{view.items.filter(i=>i.image&&i.display!=="text").map(i=>
+      '[data-action-icon="'+i.id+'"]{background-image:url("'+i.image+'")}').join("\n")}</style>
     {at("toolbar")}{menu(at("menu"),t("Tools"))}{selected>0&&menu(at("selected"),t("Selected clients")+" ("+selected+")")}
-    {view.canManage&&<Link data-menu-key={list+"-settings"} className="list-config-link" to={"/settings/list-layout/"+list}>⚙ {t("Customize list")}</Link>}
+    {view.canManage&&<><Link data-menu-key={list+"-settings"} className="list-config-link" to={"/settings/list-layout/"+list}>⚙ {t("Customize list")}</Link><Link data-menu-key={list+"-action-settings"} to={"/settings/list-layout/"+list+"?tab=row-actions"}>{language==="bn"?"Action মেনু সাজান":"Customize actions"}</Link></>}
   </div>;
 }

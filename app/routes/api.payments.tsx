@@ -154,6 +154,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if(receiverId!==null&&!await receiverAllowed(receiverId))return Response.json({success:false,error:"Receiving staff member not found in assigned scope"},{status:404});
   const customer = await db.prepare("SELECT id,client_code FROM customers WHERE lower(trim(client_code))=lower(trim(?)) AND archived_at IS NULL LIMIT 1").bind(customerCode)
     .first<{id:number;client_code:string}>();
+  if (input.linked_customer_id !== undefined && (!Number.isSafeInteger(input.linked_customer_id) || !customer || Number(customer.id)!==input.linked_customer_id)) {
+    return Response.json({success:false,error:"Selected customer and payment account do not match."},{status:409});
+  }
   if (!customer) {
     if (reference) {
       const exists = await db.prepare("SELECT id FROM payment_reference_registry WHERE normalized_reference=lower(trim(?))").bind(reference).first();
