@@ -134,7 +134,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const payerPhone = typeof input.payer_phone === "string" ? input.payer_phone.trim().slice(0,30) : "";
   const paymentDate=typeof input.payment_date==="string"?input.payment_date.trim():new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka"}).format(new Date());
   const receiverRaw=input.received_by;
-  const receiverId=receiverRaw===undefined||receiverRaw===""?null:Number(receiverRaw);
+  const receiverId=receiverRaw==null||receiverRaw===""?null:Number(receiverRaw);
   const discount=Number(input.discount_amount||0);
   if (!customerCode) return Response.json({success:false,error:"Customer Code is required. PPPoE Username is not accepted as a substitute."},{status:400});
   if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000) return Response.json({success:false,error:"Enter a valid payment amount"},{status:400});

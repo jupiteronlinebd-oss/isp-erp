@@ -37,7 +37,7 @@ vm.runInNewContext(source,{exports,Request,Response,URL,Intl,Date,console,
  require(id){
    if(id.endsWith(".css"))return {};
    if(id==="react"||id==="react/jsx-runtime")return require(id);
-   if(id==="react-router")return {Link:({to,children})=>React.createElement("a",{href:to},children),useLoaderData:()=>data,useFetcher:()=>({state:"idle"}),useRevalidator:()=>({})};
+   if(id==="react-router")return {Link:({to,children})=>React.createElement("a",{href:to},children),useLoaderData:()=>data,useNavigate:()=>()=>{},useRevalidator:()=>({})};
    if(id.endsWith("auth.server"))return {getStaffSession:async()=>staff,hasPermission:()=>true};
    if(id.endsWith("use-ui-language"))return {useUiLanguage:()=>({t:value=>value,language:"en"})};
    if(id.endsWith("BillReceiveButton")||id.endsWith("customer-branch-scope.server"))return {};
