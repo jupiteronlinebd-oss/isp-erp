@@ -51,4 +51,18 @@ try {
 assert.ok(dashboard.includes('className="jbd-executive-grid"'), "Executive summary remains present");
 assert.ok(dashboard.includes('className="jbd-legacy-details"'), "Existing KPI cards remain available");
 assert.ok(dashboard.includes("const allowedCards=new Set(cardPermissions as string[]);"), "Dashboard card permissions remain enforced");
+// Dhaka month boundaries must not be derived from the server/browser UTC month or illustrative fixtures.
+assert.match(dashboard,/const dhakaMonth=dhakaCalendarDate\(new Date\(\)\)\.slice\(0,7\)/);
+assert.match(dashboard,/const lastSixDhakaMonths=Array\.from\(\{length:6\}/);
+assert.ok(dashboard.includes('lastSixDhakaMonths.map(month=>billingHistory.find'),"Chart months and KPI must use the same Dhaka calendar");
+assert.doesNotMatch(dashboard,/Date\.now\(\)\+6\*3600000|demoFinanceValues|demoActivities|Customer Code: C-20456/);
+const monthKeys=(when)=>{
+  const parts=new Intl.DateTimeFormat("en-US",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit"}).formatToParts(when);
+  const year=Number(parts.find(p=>p.type==="year")?.value);
+  const month=Number(parts.find(p=>p.type==="month")?.value);
+  return Array.from({length:6},(_,i)=>new Date(Date.UTC(year,month-6+i,1)).toISOString().slice(0,7));
+};
+assert.deepEqual(monthKeys(new Date("2026-11-30T17:59:59Z")),["2026-06","2026-07","2026-08","2026-09","2026-10","2026-11"]);
+assert.deepEqual(monthKeys(new Date("2026-11-30T18:00:00Z")),["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"]);
+assert.deepEqual(monthKeys(new Date("2026-12-31T18:00:00Z")),["2026-08","2026-09","2026-10","2026-11","2026-12","2027-01"]);
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
