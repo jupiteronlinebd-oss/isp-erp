@@ -151,4 +151,59 @@ try {
   ],"Historical invoices/payments must land in correct Dhaka months, excluding archived/pending and earlier months");
 } finally { historyDb.close(); }
 
+
+// Legacy expired-customer KPI must use the same Dhaka day as its linked
+// customers-list filter. Archived clients are not active subscribers.
+// Exercise the exact production SQL with an isolated, in-memory SQLite clock.
+assert.ok(dashboard.includes("const dashboardExpiredThrough=addUtcCalendarDays(dhakaCalendarDate(new Date()),-1);"),
+  "Legacy expired-client link must use yesterday in Asia/Dhaka, not UTC yesterday");
+const expirySqlMatch = dashboard.match(/db\.prepare\("(SELECT COUNT\(\*\) AS total FROM customers WHERE status='active' AND expire_date IS NOT NULL AND archived_at IS NULL AND date\(expire_date\)<date\('now','\+6 hours'\))"\)/);
+assert.ok(expirySqlMatch, "Expired KPI must use a Dhaka calendar-day cutoff and exclude archived customers");
+const expiredDb = new DatabaseSync(":memory:");
+try {
+  expiredDb.exec(`
+    CREATE TABLE customers(id INTEGER PRIMARY KEY, status TEXT, expire_date TEXT, archived_at TEXT);
+    INSERT INTO customers VALUES
+      (1,'active','2026-11-20',NULL),
+      (2,'active','2026-11-21',NULL),
+      (3,'active','2026-11-22',NULL),
+      (4,'active','2026-11-18','2026-11-19'),
+      (5,'inactive','2026-11-18',NULL);
+  `);
+  for (const [now,expected] of [
+    ["2026-11-21 17:59:59",1], // Dhaka November 21
+    ["2026-11-21 18:00:00",2]  // Dhaka November 22
+  ]) {
+    const fixed=expirySqlMatch[1].replace("date('now','+6 hours')","date('"+now+"','+6 hours')");
+    assert.equal(expiredDb.prepare(fixed).get().total,expected,
+      "Expired KPI must follow Asia/Dhaka midnight and exclude archived/inactive records");
+  }
+} finally { expiredDb.close(); }
+
+// An unavailable/unauthorized six-month read is not a verified zero. An
+// authorized successful empty result still renders genuine zero-height bars.
+assert.ok(dashboard.includes(") GROUP BY month ORDER BY month`).all().then(r=>r.results).catch(()=>null):Promise.resolve(null),"),
+  "History query errors and non-billing sessions must return null, not fabricated empty data");
+assert.ok(dashboard.includes('{billingHistory===null?<p className="jbd-reference-note" role="status">Billing history unavailable; values are not verified.</p>:<>'),
+  "Failed monthly history reads must show an explicit unavailable state");
+assert.ok(dashboard.includes("lastSixDhakaMonths.map(month=>billingHistory.find((row:any)=>String(row.month)===month)||{month,billed:0,collected:0})"),
+  "Successful empty history reads may still truthfully render zero for missing months");
+
+
+// Read failures are not evidence of an empty customer zone or collection
+// history. Keep the unsupported-schema fallback, but fail closed if it also
+// fails. These assertions preserve both error and genuine-empty UI states.
+assert.ok(dashboard.includes("WHERE c.archived_at IS NULL GROUP BY z.name ORDER BY total DESC LIMIT 6\`).all().then(r=>r.results).catch(()=>null):Promise.resolve(null)"),
+  "Zone query failure and unauthorized sessions must be unavailable, not empty");
+assert.ok(dashboard.includes('{showCustomers&&(zoneSummary===null?<p className="jbd-reference-note" role="status">Zone customer summary unavailable; values are not verified.</p>:zoneSummary.length?'),
+  "Zone failure has a distinct accessible status; a successful empty result is separate");
+const recentRead = dashboard.slice(dashboard.indexOf("SELECT p.id,p.amount,p.payment_date,p.payment_method"),
+  dashboard.indexOf("// Expiry in the coming three Dhaka calendar days"));
+assert.ok(recentRead.includes("ORDER BY p.payment_date DESC LIMIT 5\`).all().then(r=>r.results).catch(()=>null)):Promise.resolve(null)"),
+  "Both recent-collection queries must be unavailable on failure, including legacy fallback");
+assert.ok(dashboard.includes('{recentCollections===null?<div className="jbd-empty" role="status">Recent bill collections unavailable; values are not verified.</div>:recentCollections.length?'),
+  "Recent collections distinguish query failure from an empty successful query");
+assert.ok(dashboard.includes("No zone customer records found.") && dashboard.includes("No completed collection records found."),
+  "Successful empty data retains a truthful zero-record message");
+
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
