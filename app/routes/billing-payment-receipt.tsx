@@ -29,7 +29,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     LEFT JOIN staff se ON se.id=p.entry_by
     LEFT JOIN staff sr ON sr.id=p.received_by
     LEFT JOIN staff sa ON sa.id=p.approved_by
-    WHERE p.id=? AND lower(p.payment_status)='completed'
+    WHERE p.id=? AND lower(p.payment_status)='completed' AND p.approved_at IS NOT NULL
   `).bind(paymentId).first<any>();
   if (!payment) throw new Response("Approved payment receipt not found", { status: 404 });
 
