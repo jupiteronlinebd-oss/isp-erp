@@ -51,8 +51,25 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(/^\d+$/.test(entryBy)){where.push("p.entry_by=?");args.push(Number(entryBy));}
  if(username){where.push("(c.username LIKE ? OR c.client_code LIKE ?)");args.push("%"+username+"%","%"+username+"%");}
  if(q){where.push("(c.name LIKE ? OR c.phone LIKE ? OR c.client_code LIKE ? OR c.username LIKE ? OR i.invoice_number LIKE ? OR p.reference LIKE ? OR p.transaction_id LIKE ? OR p.notes LIKE ?)");args.push(...Array(8).fill("%"+q+"%"));}
- const clause=where.length?"WHERE "+where.join(" AND "):"";
- const count=await db.prepare(`SELECT COUNT(*) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' ${clause}`).bind(...args).first<{total:number}>();
+ // Scope every collection row, count and monetary aggregate before pagination.
+ // Use the existing router -> Branch/POP policy, and fail closed for unmapped clients.
+ const adminScope=session.role==="admin"||session.role==="super_admin";
+ const staffCustomerScopeSql=`EXISTS(
+   SELECT 1 FROM customers scoped_c
+   LEFT JOIN packages scoped_pkg ON scoped_pkg.id=scoped_c.package_id
+   JOIN erp_mikrotik_routers scoped_router
+     ON scoped_router.id=COALESCE(NULLIF(scoped_c.mikrotik_router_id,0),NULLIF(scoped_pkg.mikrotik_router_id,0))
+     AND scoped_router.is_active=1
+   JOIN staff_branch_scopes scoped_staff
+     ON scoped_staff.staff_id=? AND scoped_staff.branch_id=scoped_router.branch_id
+     AND (scoped_staff.pop_id IS NULL OR scoped_staff.pop_id=scoped_router.pop_id)
+   WHERE scoped_c.id=c.id AND scoped_c.archived_at IS NULL
+ )`;
+ const scopeArgs=adminScope?[]:[session.staffId];
+ const scopedWhere=[...where,...(adminScope?[]:[staffCustomerScopeSql])];
+ const clause=scopedWhere.length?"WHERE "+scopedWhere.join(" AND "):"";
+ const scopedArgs=[...args,...scopeArgs];
+ const count=await db.prepare(`SELECT COUNT(*) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' ${clause}`).bind(...scopedArgs).first<{total:number}>();
  const total=Number(count?.total||0); const limit=showAll?Math.max(total,1):selectedLimit; const pages=Math.max(1,Math.ceil(total/limit)); const current=Math.min(page,pages);
  const {results:payments}=await db.prepare(`
    SELECT p.id,p.invoice_id,p.customer_id,p.received_by,p.entry_by,p.approved_by,p.amount,p.discount_amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.payment_status,p.approved_at,p.notes,p.created_at,
@@ -69,7 +86,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   LEFT JOIN packages pkg ON pkg.id=i.package_id
   ${clause}
   ORDER BY p.payment_date DESC,p.id DESC LIMIT ? OFFSET ?
- `).bind(...args,limit,(current-1)*limit).all();
+ `).bind(...scopedArgs,limit,(current-1)*limit).all();
   const paymentIds=(payments as any[]).map(p=>Number(p.id));
   const historyChunks: number[][]=[];
   for(let i=0;i<paymentIds.length;i+=200)historyChunks.push(paymentIds.slice(i,i+200));
@@ -77,20 +94,36 @@ export async function loader({context,request}:LoaderFunctionArgs){
   const historiesByPayment=new Map<number,any[]>();
   for(const batch of histories)for(const history of batch.results as any[]){const list=historiesByPayment.get(Number(history.payment_id))||[];if(list.length<30)list.push(history);historiesByPayment.set(Number(history.payment_id),list);}
   (payments as any[]).forEach((p:any)=>p.change_history=historiesByPayment.get(Number(p.id))||[]);
- const summary=await db.prepare(`SELECT COUNT(*) AS transactions,COUNT(CASE WHEN lower(p.payment_status)='completed' THEN 1 END) AS completed_transactions,COALESCE(SUM(CASE WHEN lower(p.payment_status)='completed' THEN p.amount ELSE 0 END),0) AS received,COALESCE(SUM(CASE WHEN lower(p.payment_status)='completed' THEN p.discount_amount ELSE 0 END),0) AS discount FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' ${clause}`).bind(...args).first();
- const {results:methodTotals}=await db.prepare(`SELECT lower(p.payment_method) AS method,COUNT(CASE WHEN lower(p.payment_status)='completed' THEN 1 END) AS transactions,COALESCE(SUM(CASE WHEN lower(p.payment_status)='completed' THEN p.amount ELSE 0 END),0) AS received FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' ${clause} GROUP BY lower(p.payment_method) ORDER BY received DESC`).bind(...args).all();
- const due=await db.prepare(`SELECT COALESCE(SUM(MAX(0,i.amount-COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status)='completed'),0))),0) AS due FROM invoices i WHERE i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')`).first();
- const {results:invoices}=await db.prepare(`
+ const summary=await db.prepare(`SELECT COUNT(*) AS transactions,COUNT(CASE WHEN lower(p.payment_status)='completed' THEN 1 END) AS completed_transactions,COALESCE(SUM(CASE WHEN lower(p.payment_status)='completed' THEN p.amount ELSE 0 END),0) AS received,COALESCE(SUM(CASE WHEN lower(p.payment_status)='completed' THEN p.discount_amount ELSE 0 END),0) AS discount FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' ${clause}`).bind(...scopedArgs).first();
+ const {results:methodTotals}=await db.prepare(`SELECT lower(p.payment_method) AS method,COUNT(CASE WHEN lower(p.payment_status)='completed' THEN 1 END) AS transactions,COALESCE(SUM(CASE WHEN lower(p.payment_status)='completed' THEN p.amount ELSE 0 END),0) AS received FROM payments p LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' ${clause} GROUP BY lower(p.payment_method) ORDER BY received DESC`).bind(...scopedArgs).all();
+ const dueStatement=db.prepare(`SELECT COALESCE(SUM(MAX(0,i.amount-COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status)='completed'),0))),0) AS due FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') ${adminScope?"":" AND "+staffCustomerScopeSql}`);
+ const due=await (adminScope?dueStatement:dueStatement.bind(...scopeArgs)).first();
+ const invoicesStatement=db.prepare(`
   SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
    COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status) IN ('completed','pending')),0) AS received,
    c.monthly_bill,pkg.name AS package_name,i.billing_period
-  FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN packages pkg ON pkg.id=i.package_id WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')
+  FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN packages pkg ON pkg.id=i.package_id WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') ${adminScope?"":" AND "+staffCustomerScopeSql}
   ORDER BY i.due_date ASC,i.id DESC LIMIT 500
- `).all();
- const {results:staff}=await db.prepare("SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300").all();
- const {results:zones}=await db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all();
+ `);
+ const {results:invoices}=await (adminScope?invoicesStatement:invoicesStatement.bind(...scopeArgs)).all();
+ const staffStatement=db.prepare(adminScope
+   ?"SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300"
+   :`SELECT s.id,s.name FROM staff s WHERE s.is_active=1 AND EXISTS(
+     SELECT 1 FROM staff_branch_scopes viewer JOIN staff_branch_scopes member
+       ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
+     WHERE viewer.staff_id=? AND member.staff_id=s.id
+   ) ORDER BY s.name LIMIT 300`);
+ const {results:staff}=await (adminScope?staffStatement:staffStatement.bind(...scopeArgs)).all();
+ const zonesStatement=db.prepare(adminScope
+   ?"SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name"
+   :`SELECT z.id,z.name FROM config_options z WHERE z.category='zone' AND z.status='active'
+      AND EXISTS(SELECT 1 FROM customers c JOIN config_options box ON box.id=c.box_id AND box.category='box'
+        JOIN config_options subzone ON subzone.id=box.parent_id AND subzone.category='sub-zone'
+        WHERE subzone.parent_id=z.id AND ${staffCustomerScopeSql})
+      ORDER BY z.name`);
+ const {results:zones}=await (adminScope?zonesStatement:zonesStatement.bind(...scopeArgs)).all();
  const initialCustomerId=Number(url.searchParams.get("customer_id"));
- const initialCustomer=Number.isSafeInteger(initialCustomerId)&&initialCustomerId>0?await db.prepare("SELECT c.id,c.client_code,c.username,c.name,c.phone,c.monthly_bill,p.name AS package_name FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL").bind(initialCustomerId).first<any>():null;
+ const initialCustomer=Number.isSafeInteger(initialCustomerId)&&initialCustomerId>0?await db.prepare("SELECT c.id,c.client_code,c.username,c.name,c.phone,c.monthly_bill,p.name AS package_name FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL"+(adminScope?"":" AND "+staffCustomerScopeSql)).bind(initialCustomerId,...scopeArgs).first<any>():null;
  // Pay-linked customers must not be restricted by the general 500-invoice list.
  if(initialCustomer){
    const {results:customerInvoices}=await db.prepare(`
@@ -98,9 +131,9 @@ export async function loader({context,request}:LoaderFunctionArgs){
      COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status) IN ('completed','pending')),0) AS received,
      c.monthly_bill,pkg.name AS package_name,i.billing_period
      FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN packages pkg ON pkg.id=i.package_id
-     WHERE i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')
+     WHERE i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') ${adminScope?"":" AND "+staffCustomerScopeSql}
      ORDER BY i.due_date ASC,i.id DESC
-   `).bind(initialCustomerId).all();
+   `).bind(initialCustomerId,...scopeArgs).all();
    const loaded=new Set((invoices||[]).map((invoice:any)=>Number(invoice.id)));
    for(const invoice of customerInvoices||[])if(!loaded.has(Number(invoice.id)))invoices.push(invoice);
  }
