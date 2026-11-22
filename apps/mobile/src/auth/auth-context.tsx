@@ -88,10 +88,19 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     // Server location proof expires after 60 s; checkpoint every 25 s while foregrounded.
     void checkpoint();
     const timer = setInterval(() => { void checkpoint(); }, 25_000);
+    // Retain the existing activity heartbeat; GPS checks are not a replacement.
+    const heartbeat = async () => {
+      if (cancelled || AppState.currentState !== 'active') return;
+      try {
+        const response = await apiRequest('/api/session-heartbeat', { method: 'POST' });
+        if (!cancelled) await rejectExpiredSession(response);
+      } catch { /* Transient connectivity loss does not erase the local session. */ }
+    };
+    const heartbeatTimer = setInterval(() => { void heartbeat(); }, 4 * 60 * 1000);
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') void checkpoint();
     });
-    return () => { cancelled = true; clearInterval(timer); subscription.remove(); };
+    return () => { cancelled = true; clearInterval(timer); clearInterval(heartbeatTimer); subscription.remove(); };
   }, [identity?.kind]);
   const login = useCallback(async ({ identifier, password }: LoginInput) => {
     setError('');
