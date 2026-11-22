@@ -408,6 +408,7 @@ function StaffHrmPage(){
 
 
 function NetworkDeviceInventory({devices,branches,pops,allowedTypes,manageTypes,deviceType}:{devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[];deviceType:"olt"|"switch"}){
+ const { t } = useUiLanguage();
  const [rows,setRows]=useState(devices),[pending,setPending]=useState(false),[message,setMessage]=useState("");
  const [branchSelection,setBranchSelection]=useState("");
  const [editing,setEditing]=useState<InventoryDevice|null>(null);
@@ -479,3 +480,4 @@ export default function ModulePlaceholder() {
   const item = modules[module] || { title:"Module",description:"ERP module",status:"Not configured" };
   return <div style={{background:"#fff",border:"1px solid #e5eaf2",borderRadius:14,padding:24,maxWidth:760}}><div style={{fontSize:12,color:"#718096"}}>{t("JupiterBD ERP / Module")}</div><h1 style={{fontSize:25,margin:"8px 0"}}>{item.title}</h1><p style={{color:"#64748b"}}>{item.description}</p><div style={{padding:14,background:"#f6f8fc",borderRadius:10,color:"#475569",fontSize:13}}>{item.status}</div><p style={{fontSize:12,color:"#8792a6"}}>{t("This menu remains in navigation. No changes or live actions are available until its page and API are audited and implemented.")}</p></div>;
 }
+

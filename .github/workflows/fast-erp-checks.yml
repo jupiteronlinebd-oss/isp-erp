@@ -122,6 +122,10 @@ jobs:
         run: node scripts/test-client-presence-cards.mjs
       - name: Jupiter reference logo and client form UI preservation
         run: node scripts/test-jupiter-reference-ui.mjs
+      - name: OLT and Switch inventory server rendering
+        run: node scripts/test-network-inventory-ssr.cjs
+      - name: Route error status and recovery links
+        run: node scripts/test-route-error-boundary.cjs
       - name: New Client protocol and package bill preview
         run: node scripts/test-new-client-reference-fields.mjs
       - name: KYC document detection and bilingual names
@@ -136,6 +140,7 @@ jobs:
         run: python scripts/test-customer-connection-queue.py
       - name: Monitoring source diagnostics
         run: node scripts/test-monitoring-source-diagnostics.mjs
+
 
 
 
