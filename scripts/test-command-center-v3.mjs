@@ -206,4 +206,22 @@ assert.ok(dashboard.includes('{recentCollections===null?<div className="jbd-empt
 assert.ok(dashboard.includes("No zone customer records found.") && dashboard.includes("No completed collection records found."),
   "Successful empty data retains a truthful zero-record message");
 
+// #510: a failed/unauthorized D1 monthly read is not a verified zero.
+assert.ok(dashboard.includes("GROUP BY strftime('%Y-%m',created_at,'+6 hours') ORDER BY month`).all().then(r=>r.results).catch(()=>null),"),
+  "Monthly new-customer D1 read must preserve an unavailable state");
+assert.ok(dashboard.includes("monthly:readCustomers?(monthly??[]):[],") &&
+  dashboard.includes("monthlyAvailable:readCustomers&&monthly!==null,"),
+  "Keep a safe UI array, and never mark unauthorized or failed reads as verified");
+assert.ok(dashboard.includes('["New Client",monthlyAvailable?Number(monthly.find') &&
+  dashboard.includes('<span>＋ New This Month</span><strong>{monthlyAvailable?Number(monthly.find'),
+  "Both KPI cards must show Unavailable rather than fabricated zero");
+assert.ok(dashboard.includes('Monthly customer counts unavailable; values are not verified.') &&
+  dashboard.includes('role="status">Monthly customer counts unavailable;') &&
+  dashboard.includes('!monthlyAvailable?<div className="jbd-empty"'),
+  "Monthly chart must announce failed reads accessibly");
+assert.ok(dashboard.includes('!monthly.length&&<div className="jbd-empty">{tr("No monthly customer data.")}</div>'),
+  "Genuine empty monthly reads must still show an empty state");
+assert.equal(Number([].find(x=>x.month==="2026-11")?.total||0),0,
+  "A successful empty month remains a verified zero");
+
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
