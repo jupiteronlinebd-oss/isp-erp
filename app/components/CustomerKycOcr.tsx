@@ -2,10 +2,10 @@ import {useRef,useState} from "react";
 import type {ChangeEvent, CSSProperties} from "react";
 import {parseKycText,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
 
-const box:CSSProperties={border:"1px solid #cbd5e1",borderRadius:12,padding:14,background:"#f8fafc",display:"grid",gap:10};
-const label:CSSProperties={display:"grid",gap:5,fontSize:13,color:"#334155",fontWeight:600};
-const input:CSSProperties={border:"1px solid #cbd5e1",borderRadius:8,padding:"10px 12px",background:"white",width:"100%",boxSizing:"border-box"};
-const pickerButton:CSSProperties={border:"1px solid #21465e",borderRadius:9,padding:"11px 14px",background:"#21465e",color:"#fff",fontWeight:700,cursor:"pointer",fontSize:13};
+const box:CSSProperties={border:"1px solid #cbd5e1",borderRadius:10,padding:9,background:"#f8fafc",display:"grid",gap:7};
+const label:CSSProperties={display:"grid",gap:4,fontSize:12,color:"#334155",fontWeight:600};
+const input:CSSProperties={border:"1px solid #cbd5e1",borderRadius:8,padding:"7px 9px",minHeight:34,fontSize:12,background:"white",width:"100%",boxSizing:"border-box"};
+const pickerButton:CSSProperties={border:"1px solid #21465e",borderRadius:8,padding:"7px 10px",minHeight:34,background:"#21465e",color:"#fff",fontWeight:700,cursor:"pointer",fontSize:12};
 const types:{value:KycDocType;label:string}[]=[
  {value:"nid_smart",label:"Smart National ID (স্মার্ট NID)"},
  {value:"nid_old",label:"Old National ID (পুরোনো NID)"},
@@ -98,8 +98,8 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
   }finally{setBusy(false);onBusyChange?.(false);}
  };
  return <div className="full" style={box}>
-   <strong style={{fontSize:15,color:"#21465e"}}>Smart KYC Document Scan · বাংলা / English</strong>
-   <p style={{margin:0,fontSize:12,color:"#475569"}}>NID Smart / Old, Birth Certificate, Passport, Driving License, Student ID, Trade License or TIN. OCR runs on your device using same-origin language files. No external paid OCR API. Scanned text is not stored; only reviewed form values and the private compressed document are saved.</p>
+   <strong style={{fontSize:13,color:"#21465e"}}>Smart KYC Document Scan · বাংলা / English</strong>
+   <p style={{margin:0,fontSize:11,color:"#475569"}}>NID Smart / Old, Birth Certificate, Passport, Driving License, Student ID, Trade License or TIN. OCR runs on your device using same-origin language files. No external paid OCR API. Scanned text is not stored; only reviewed form values and the private compressed document are saved.</p>
    <label style={label}>Document Type
     <select name="kyc_document_type" style={input} value={kind} onChange={e=>{setKind(e.target.value as KycDocType);setFields({});setNumber("");setPrepared(false);if(ref.current)ref.current.value="";}}>
      {types.map(t=><option key={t.value} value={t.value}>{t.label}</option>)}
@@ -107,7 +107,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    </label>
    <div style={label}>
     <span>Document Image</span>
-    <div style={{display:"flex",flexWrap:"wrap",gap:10}}>
+    <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
      <button type="button" disabled={busy} onClick={()=>cameraRef.current?.click()} style={{...pickerButton,opacity:busy?.6:1}}>📷 Take Photo</button>
      <button type="button" disabled={busy} onClick={()=>uploadRef.current?.click()} style={{...pickerButton,background:"#fff",color:"#21465e",opacity:busy?.6:1}}>🖼 Upload from Gallery / Files</button>
     </div>
