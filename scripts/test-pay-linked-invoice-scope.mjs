@@ -8,7 +8,7 @@ assert.match(s, /const initialCustomerId=Number\(url\.searchParams\.get\("custom
 assert.match(s, /Number\.isSafeInteger\(initialCustomerId\)&&initialCustomerId>0/);
 assert.match(s, /if\(initialCustomer\)\s*\{/);
 assert.match(s, /WHERE i\.customer_id=\? AND i\.archived_at IS NULL AND c\.archived_at IS NULL/);
-assert.match(s, /\.bind\(initialCustomerId\)\.all\(\)/);
+assert.match(s, /\.bind\(initialCustomerId,\.\.\.scopeArgs\)\.all\(\)/);
 assert.match(s, /const loaded=new Set\(/);
 assert.match(s, /if\(!loaded\.has\(Number\(invoice\.id\)\)\)invoices\.push\(invoice\)/);
 assert.match(s, /setSubmissionCopy\(\{receiptId:fetcher\.data\.receipt_id/);
