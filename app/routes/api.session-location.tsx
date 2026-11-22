@@ -38,7 +38,9 @@ export async function action({request,context}:ActionFunctionArgs){
  // Use the authenticated opaque staff session token (bearer or cookie), not Cookie-only.
  // Native restored sessions may carry only a bearer token; hashing an empty Cookie
  // previously shared the same sampling key across unrelated staff accounts.
- const sampleKey="auth:geo:sample:"+await digestHex(readSessionToken(request)||"");
+ const verifiedToken=readSessionToken(request);
+ if(!verifiedToken)return json({success:false,error:"Authenticated session required",should_logout:true},401);
+ const sampleKey="auth:geo:sample:"+await digestHex(verifiedToken);
  const previous=await env.CACHE.get(sampleKey);
  let last:{at:number;verdict:string}|null=null;
  try{last=previous?JSON.parse(previous) as {at:number;verdict:string}:null}catch{}
