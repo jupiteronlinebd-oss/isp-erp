@@ -1,0 +1,213 @@
+/*
+ * Jupiter Online Services reference UI — presentation only.
+ * Shared across the existing ERP shell, client add/edit and Command Center.
+ * No form names, route paths, data, permissions or network behavior are changed.
+ */
+:root{
+  --jos-ref-navy:#0d1d43;
+  --jos-ref-blue:#075af2;
+  --jos-ref-edge:#dce5f1;
+  --jos-ref-ink:#142440;
+}
+/* Compact identity based on the existing Jupiter Online Services logo asset. */
+.j-shell:not([data-theme="dark"]) .j-sidebar{
+  background:linear-gradient(175deg,#111c3e 0%,#0c1731 65%,#112968 100%)!important;
+  color:#e8f2ff!important;
+}
+.j-shell:not([data-theme="dark"]) .j-brand{
+  height:72px!important;min-height:72px!important;flex-basis:72px!important;
+  padding:7px 9px!important;justify-content:flex-start!important;gap:7px!important;
+  background:#0d1d43!important;border-bottom:1px solid #2e4779!important;
+}
+.j-shell:not([data-theme="dark"]) .j-brand-logo{
+  width:57px!important;height:56px!important;flex:0 0 57px!important;
+  object-fit:contain!important;
+}
+.j-shell:not([data-theme="dark"]) .j-brand>div{display:flex!important;flex-direction:column!important;gap:3px!important;min-width:0}
+.j-shell:not([data-theme="dark"]) .j-brand-name{
+  color:#fff!important;font-size:12px!important;line-height:1.25!important;letter-spacing:-.15px;
+}
+.j-shell:not([data-theme="dark"]) .j-brand-sub{color:#90dbff!important;font-size:10px!important;font-weight:750!important}
+.j-shell:not([data-theme="dark"]) .j-nav a.active{
+  background:linear-gradient(100deg,#2270ef,#0956d9)!important;
+  color:#fff!important;box-shadow:0 4px 13px #020f3450!important;
+  border-radius:8px!important;
+}
+.j-shell:not([data-theme="dark"]) .j-nav a:hover,.j-shell:not([data-theme="dark"]) .j-nav summary:hover{
+  background:#ffffff1c!important;color:#fff!important;
+}
+.j-shell:not([data-theme="dark"]) .j-nav a,.j-shell:not([data-theme="dark"]) .j-nav summary{color:#e4eeff!important}
+.j-shell:not([data-theme="dark"]) .j-nav-label{color:#8daacc!important}
+/* The screenshot's light workspace toolbar, without changing existing controls. */
+.j-shell:not([data-theme="dark"]) .j-topbar{
+  background:#fff!important;color:#213752!important;
+  border-bottom:1px solid #dce5f1!important;box-shadow:0 1px 3px #102c4a08!important;
+}
+.j-shell:not([data-theme="dark"]) .j-topbar .j-top-title,.j-shell:not([data-theme="dark"]) .j-topbar .j-top-sub{
+  color:#243754!important;
+}
+.j-shell:not([data-theme="dark"]) .j-top-icon,.j-shell:not([data-theme="dark"]) .j-top-link{
+  color:#173254!important;background:#eef4ff!important;
+}
+.j-shell:not([data-theme="dark"]) .j-language-toggle{background:#f1f5fd!important;border-color:#d5e0f0!important;color:#1c3f69!important}
+.j-shell:not([data-theme="dark"]) .j-top-search{border:1px solid #d7e2ee!important;border-radius:9px!important;box-shadow:0 1px 4px #0b3d7810}
+.j-shell:not([data-theme="dark"]) .j-top-search input{background:#fff!important;color:#1c3150!important}
+
+/* Customer add — preserve the original single submit form and existing fields. */
+.new-customer-page,.customer-edit-page{font-family:Inter,"Hind Siliguri",Arial,sans-serif;color:var(--jos-ref-ink)}
+.new-customer-page .new-customer-card,
+.customer-edit-page .customer-edit-card{
+  background:#fff!important;border:1px solid var(--jos-ref-edge)!important;
+  border-radius:13px!important;box-shadow:0 2px 9px #1934520a!important;
+  margin-bottom:12px!important;overflow:hidden;
+}
+.new-customer-page .new-customer-card>header{
+  padding:15px 18px 10px!important;border-bottom:1px solid #edf1f8!important;
+  background:#fff!important;
+}
+.new-customer-page .new-customer-card>header strong{font-size:15px!important;font-weight:850!important;letter-spacing:-.2px}
+.new-customer-page .registration-grid{
+  gap:13px!important;padding:15px 18px 20px!important;
+}
+.new-customer-page .registration-grid label,
+.customer-edit-page .edit-grid label{color:#23354d!important;font-size:12px!important;font-weight:700!important;line-height:1.35}
+.new-customer-page .registration-grid label>.jos-field-caption{display:inline-block!important;font-size:12px!important;font-weight:750!important}
+.new-customer-page .registration-grid label>.jos-field-caption em{color:#df374d;font-style:normal;margin-left:2px}
+.new-customer-page .registration-grid input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.new-customer-page .registration-grid select,
+.new-customer-page .registration-grid textarea,
+.customer-edit-page .edit-grid input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.customer-edit-page .edit-grid select,
+.customer-edit-page .edit-grid textarea{
+  border:1px solid #d2dbe8!important;border-radius:7px!important;
+  min-height:38px;background:#fff!important;color:#1b3455!important;
+  box-shadow:0 1px 1px #133b6607;
+}
+.new-customer-page .registration-grid input:focus-visible,
+.new-customer-page .registration-grid select:focus-visible,
+.new-customer-page .registration-grid textarea:focus-visible,
+.customer-edit-page .edit-grid input:focus-visible,
+.customer-edit-page .edit-grid select:focus-visible,
+.customer-edit-page .edit-grid textarea:focus-visible{
+  outline:3px solid #bed8ff!important;outline-offset:1px!important;border-color:#1b68e3!important;
+}
+.new-customer-page .registration-grid input[type="file"],
+.customer-edit-page .edit-grid input[type="file"]{
+  display:block;width:100%;min-height:66px;border:1px dashed #b7c8de!important;
+  padding:13px 9px!important;border-radius:9px!important;
+  background:#f9fbfe!important;font-size:11px!important;color:#45607e!important;
+}
+.new-customer-page input[type="file"]::file-selector-button,
+.customer-edit-page input[type="file"]::file-selector-button{
+  margin-right:8px;border:0;border-radius:6px;padding:7px;
+  background:#eaf2ff;color:#165bb4;font-weight:750;cursor:pointer;
+}
+.new-customer-page .new-customer-kyc{border-radius:10px;min-width:0}
+.new-customer-page .new-customer-ocr-card{border-color:#e2ddf4!important}
+.new-customer-page .new-customer-action-bar{
+  background:#fff!important;border-radius:11px!important;box-shadow:0 7px 26px #163e6417!important;
+}
+.new-customer-page .new-customer-action-bar button[type="submit"],
+.customer-edit-page .customer-edit-action-bar button[type="submit"]{
+  background:#075af2!important;border-radius:8px!important;
+  box-shadow:0 3px 9px #0658f333!important;min-height:42px;
+}
+.new-customer-page .new-customer-action-bar button:focus-visible,
+.customer-edit-page .customer-edit-action-bar button:focus-visible{outline:3px solid #93c5fd;outline-offset:2px}
+
+/* Edit shows matching white cards, blue icons and the same four-column rhythm.
+ * Existing accessible tabs, hidden panels, file fields and server action remain. */
+.customer-edit-page .customer-edit-form{
+  background:transparent!important;border:0!important;padding:0!important;
+  display:grid!important;gap:11px!important;
+}
+.customer-edit-page .customer-edit-card>h2{
+  display:flex!important;align-items:center!important;gap:10px!important;
+  margin:0!important;padding:15px 18px 11px!important;background:#fff!important;
+  color:#142b4a!important;border-bottom:1px solid #edf1f8!important;
+  font-size:15px!important;font-weight:850!important;
+}
+.customer-edit-page .customer-edit-card>h2:before{
+  content:"◈";display:inline-grid;place-items:center;
+  width:25px;height:25px;border-radius:7px;background:#e8f2ff;color:#095fce;
+  font-size:18px;flex:0 0 25px;
+}
+.customer-edit-page .edit-grid{
+  grid-template-columns:repeat(4,minmax(0,1fr))!important;
+  gap:13px!important;padding:17px 18px 22px!important;
+}
+.customer-edit-page .customer-edit-tabs{
+  border:1px solid #dfe7f2!important;border-radius:12px!important;
+  background:rgba(255,255,255,.97)!important;padding:8px!important;
+  box-shadow:0 4px 16px #143d670f!important;
+}
+.customer-edit-page .customer-edit-tabs button{
+  border-radius:8px!important;transition:background .15s,color .15s,box-shadow .15s;
+}
+.customer-edit-page .customer-edit-tabs button[aria-selected="true"]{
+  color:#fff!important;background:#075af2!important;border-color:#075af2!important;
+  box-shadow:0 3px 10px #075af238;
+}
+.customer-edit-page .customer-edit-action-bar{box-shadow:0 -6px 24px #19345212!important}
+.customer-edit-page .customer-edit-head h1{margin:8px 0 5px!important;font-size:24px!important;color:#142b4a}
+
+/* Command Center V3 — use genuine loader data; these rules only adjust the paint. */
+.jbd-dashboard:not([data-theme="dark"]){background:#f4f7fc!important;color:#173253}
+.jbd-dashboard .jbd-command-bar{
+  background:linear-gradient(105deg,#102656 0%,#1d3975 55%,#213469 100%)!important;
+  border-radius:12px!important;border:1px solid #1d477e!important;
+  box-shadow:0 5px 19px #122d601f!important;
+}
+.jbd-dashboard .jbd-command-mark{
+  position:relative;display:grid;place-items:center;width:31px;height:31px;
+  font-size:0!important;flex:0 0 31px;border-radius:50%;
+  background:radial-gradient(circle at 30% 25%,#7de6ff 0%,#019bda 48%,#1157bb 100%);
+  transform:rotate(-12deg);
+}
+.jbd-dashboard .jbd-command-mark:after{
+  content:"";position:absolute;inset:7px -8px;border:2px solid #c8f0ff;
+  border-radius:50%;transform:rotate(-35deg);
+}
+.jbd-dashboard:not([data-theme="dark"]) .jbd-executive-card{
+  border:1px solid #d8e3f3!important;border-top:3px solid #cbdaf0!important;
+  box-shadow:0 5px 17px #1b386210!important;border-radius:15px!important;
+}
+.jbd-dashboard:not([data-theme="dark"]) .jbd-exec-purple{background:linear-gradient(140deg,#fff,#f4eeff)!important}
+.jbd-dashboard:not([data-theme="dark"]) .jbd-exec-green{background:linear-gradient(140deg,#fff,#e9f9f2)!important}
+.jbd-dashboard:not([data-theme="dark"]) .jbd-exec-blue{background:linear-gradient(140deg,#fff,#eaf4ff)!important}
+.jbd-dashboard:not([data-theme="dark"]) .jbd-exec-red{background:linear-gradient(140deg,#fff,#fff0f3)!important}
+.jbd-dashboard:not([data-theme="dark"]) .jbd-mini-card,
+.jbd-dashboard:not([data-theme="dark"]) .jbd-ops-panel,
+.jbd-dashboard:not([data-theme="dark"]) .jbd-panel{
+  border:1px solid #dce5f2!important;box-shadow:0 4px 14px #1c3d6a0e!important;
+  background:#fff!important;
+}
+.jbd-dashboard:not([data-theme="dark"]) .jbd-panel{border-top:3px solid var(--dashboard-accent,#1589d6)!important}
+.jbd-dashboard .jbd-executive-card:focus-visible,
+.jbd-dashboard .jbd-mini-card:focus-visible,
+.jbd-dashboard .jbd-ops-panel a:focus-visible{
+  outline:3px solid #60a5fa!important;outline-offset:2px!important;
+}
+@media(max-width:1100px){
+  .new-customer-page .registration-grid,.customer-edit-page .edit-grid{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;
+  }
+}
+@media(max-width:750px){
+  .new-customer-page .registration-grid,.customer-edit-page .edit-grid{
+    grid-template-columns:1fr!important;gap:12px!important;padding:15px!important;
+  }
+  .new-customer-page .registration-grid .wide,
+  .new-customer-page .registration-grid .full{
+    grid-column:1/-1!important;
+  }
+  .new-customer-page .registration-grid .wide[style*="repeat(3"]{
+    grid-template-columns:1fr!important;
+  }
+  .customer-edit-page .customer-edit-tabs{top:0;max-width:100%}
+  .jbd-dashboard .jbd-command-bar{padding:11px!important}
+}
+@media(prefers-reduced-motion:reduce){
+  .jbd-dashboard .jbd-executive-card,.jbd-dashboard .jbd-mini-card,
+  .customer-edit-page .customer-edit-tabs button{transition:none!important}
+}
