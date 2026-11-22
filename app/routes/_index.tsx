@@ -214,7 +214,7 @@ const dashboardBn: Record<string,string> = {
 };
 function DashboardAttendanceCards({isAdmin}:{isAdmin:boolean}){
  const [data,setData]=useState<{staff:number;present:number;absent:number;unconfigured?:number;late:number;hours:number;overtime:number;lunchMinutes:number;lunchDays:number}|null>(null);
- const [month]=useState(()=>dhakaMonth);
+ const [month]=useState(()=>dhakaCalendarDate(new Date()).slice(0,7));
  useEffect(()=>{
   let active=true;
   const refresh=()=>{void fetch("/api/hrm/attendance-report?"+(isAdmin?"":"scope=self&")+"month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"}).then(r=>r.ok?r.json():null).then(j=>{if(active&&j?.success)setData(j.summary);}).catch(()=>{});};
