@@ -118,6 +118,6 @@ assert zones(8) == [("North", 4)], zones(8)
 assert zones(9) == [("South", 1)], zones(9)
 assert zones(10) == [], zones(10)
 assert zones(0) == [], zones(0)
-admin_zones = dict(db.execute(admin_zone_sql).fetchall())
+admin_zones = {row[0]: row[1] for row in db.execute(admin_zone_sql)}
 assert admin_zones == {"North": 6, "South": 3, "Unassigned": 2}, admin_zones
 print("PASS: dashboard zone-summary aggregation is Branch/POP scoped, unmapped and archived fail closed")
