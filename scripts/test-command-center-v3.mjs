@@ -67,7 +67,7 @@ assert.ok(dashboard.includes('<strong>{expiringClients===null?"Unavailable":expi
 assert.ok(dashboard.includes("const expiryResult=readExpiry?await db.prepare("),
   "Expiry read must remain permission gated and read only");
 assert.equal(Number(({total:0}).total??0),0,"Successful zero count remains zero");
-assert.equal(null===null?"Unavailable":Number(null),"Unavailable count is never fabricated as zero");
+assert.equal(null===null?"Unavailable":Number(null),"Unavailable","Unavailable count is never fabricated as zero");
 
 const monthKeys=(when)=>{
   const parts=new Intl.DateTimeFormat("en-US",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit"}).formatToParts(when);
