@@ -63,7 +63,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       db.prepare("SELECT COALESCE(SUM(net_salary),0) AS total FROM payroll WHERE status='pending'").first().catch(()=>null),
       db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE lower(payment_status)='completed'").first().catch(()=>null),
       db.prepare("SELECT COUNT(DISTINCT customer_id) AS total FROM payments WHERE payment_date >= date('now','start of month') AND payment_status='completed'").first().catch(()=>null),
-      db.prepare("SELECT COUNT(*) AS total FROM customers WHERE status='active' AND expire_date IS NOT NULL AND date(expire_date)<date('now')").first().catch(()=>null),
+      db.prepare("SELECT COUNT(*) AS total FROM customers WHERE status='active' AND expire_date IS NOT NULL AND archived_at IS NULL AND date(expire_date)<date('now','+6 hours')").first().catch(()=>null),
       db.prepare("SELECT COALESCE(SUM(monthly_bill),0) AS total FROM customers WHERE status='active'").first().catch(()=>null),
       db.prepare("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE payment_date >= date('now','start of month') AND payment_status='completed'").first().catch(()=>null),
       db.prepare(`SELECT COALESCE(z.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE lower(t.status) IN ('open','pending','in_progress') GROUP BY z.name ORDER BY total DESC LIMIT 8`).all().then(r=>r.results).catch(()=>[]),
@@ -264,7 +264,7 @@ export default function DashboardPage() {
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
   const {stats,tickets,unpaid,unpaidClientCount,monthly,finance,billingCounts,statuses,network,operations,internetChecks,cardPermissions,presence,expiringClients,billingHistory,zoneSummary,recentCollections}=dashboardData ?? ({} as NonNullable<typeof dashboardData>);
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
-  const dashboardExpiredThrough=new Date(Date.now()-24*60*60*1000).toISOString().slice(0,10);
+  const dashboardExpiredThrough=addUtcCalendarDays(dhakaCalendarDate(new Date()),-1);
   const cards=[
     ["Total Client",stats.customers,"All registered clients","blue","♙","/customers"],
     ["Running Clients",stats.activeCustomers,"Active subscriptions","teal","✓","/customers?status=active"],
