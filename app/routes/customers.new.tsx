@@ -248,7 +248,7 @@ const inputStyle: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"bor
 const labelStyle: React.CSSProperties = { display:"grid",gap:6,fontSize:11,color:"#17233b",fontWeight:650,minWidth:0 };
 function Field({label,name,type="text",required=false,placeholder="",multiline=false,children}:any) {
   return <label style={labelStyle}><span className="jos-field-caption">{label}{required&&<em aria-hidden="true"> *</em>}</span>
-    {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={3} style={{...inputStyle,borderRadius:12,resize:"vertical",minHeight:76}}/> : <input name={name} type={type} required={required} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} placeholder={placeholder} style={inputStyle}/>)}
+    {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={3} style={{...inputStyle,borderRadius:12,resize:"vertical",minHeight:76}}/> : <input name={name} type={type} required={required} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}} style={inputStyle}/>)}
   </label>;
 }
 function Section({title,subtitle,children}:any) {
