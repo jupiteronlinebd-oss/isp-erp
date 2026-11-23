@@ -62,7 +62,7 @@ def extended_router_pull_tests():
     assert found, "Router pull query not found in actual TypeScript source"
     grace = (ROOT / "app/lib/customer-grace.ts").read_text(encoding="utf-8")
     grace_sql = re.search(r'export const customerGraceSql = "([^"]+)"', grace).group(1)
-    pull = found.group(1).replace("${customerGraceSql}", grace_sql)
+    pull = found.group(1).replace("${customerGraceSql}", grace_sql).replace('${cascade?"AND q.requested_by_staff_id IS NULL":""}', "")
 
     updated = re.search(
         r'const write=db\.prepare\(\s*"(UPDATE customer_connection_control SET .*?)"\s*\)\.bind',

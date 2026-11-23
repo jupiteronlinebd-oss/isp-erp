@@ -1,0 +1,81 @@
+import {useEffect,useState} from "react";
+import {useUiLanguage} from "../lib/use-ui-language";
+type Mode={mode_key:"direct_rest"|"tunnel_rest"|"outbound_agent"; priority:number;enabled:number;
+  endpoint_url:string|null;health_status:string;latency_ms:number|null;last_checked_at:string|null;
+  last_seen_at:string|null;last_error:string|null;is_active_route:number;username?:string;password?:string};
+const labels={direct_rest:"Mode 1 · Direct REST",tunnel_rest:"Mode 2 · Tunnel REST",outbound_agent:"Mode 3 · Outbound agent"};
+const url="/api/mikrotik/connection-modes";
+export function RouterFailoverSettings({id,name,canManage,onInstall}:{id:number;name:string;canManage:boolean;onInstall?:()=>void}){
+  const {t}=useUiLanguage();
+  const [live,setLive]=useState<Mode[]>([]),[draft,setDraft]=useState<Mode[]|null>(null);
+  const [busy,setBusy]=useState(false),[message,setMessage]=useState("");
+  useEffect(()=>{
+    const controller=new AbortController();
+    let loading=false;
+    async function refresh(){
+      if(loading||document.visibilityState==="hidden")return;
+      loading=true;
+      try{
+        const r=await fetch(url+"?router_id="+id,{signal:controller.signal,cache:"no-store"});
+        const j=await r.json();
+        if(!r.ok||!j.success)throw Error(j.error||"Could not load connections");
+        let latest=j.modes as Mode[];
+        const stale=latest.some(m=>m.enabled && m.mode_key!=="outbound_agent" && (!m.last_checked_at ||
+          Date.now()-Date.parse(m.last_checked_at.replace(" ","T")+"Z")>=30000));
+        if(canManage && stale){
+          const probe=await fetch(url,{method:"POST",signal:controller.signal,headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({op:"test_all",router_id:id})});
+          const checked=await probe.json();
+          if(probe.ok && checked.success)latest=checked.modes;
+        }
+        if(!controller.signal.aborted)setLive(latest);
+      }catch(e){if(!controller.signal.aborted)setMessage(e instanceof Error?e.message:"Connection check failed");}
+      finally{loading=false;}
+    }
+    void refresh();const interval=setInterval(refresh,15000);
+    document.addEventListener("visibilitychange",refresh);
+    return ()=>{controller.abort();clearInterval(interval);document.removeEventListener("visibilitychange",refresh);};
+  },[id,canManage]);
+  const edit=(key:string,fields:Partial<Mode>)=>setDraft(old=>(old??live).map(m=>m.mode_key===key?{...m,...fields}:m));
+  async function send(op:"save"|"test_all"){
+    setBusy(true);setMessage("");
+    try{
+      const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+        op,router_id:id,modes:(draft??live).map(m=>({...m,enabled:!!m.enabled}))})});
+      const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Request failed");
+      setLive(j.modes);if(op==="save")setDraft(null);
+      setMessage(t(op==="save"?"Connection settings saved":"Health check complete"));
+    }catch(e){setMessage(e instanceof Error?e.message:"Request failed");}finally{setBusy(false);}
+  }
+  const active=live.find(m=>m.is_active_route);
+  return <section aria-label={t("Router connection settings")} style={{display:"grid",gap:10,padding:16}}>
+    <h3>{name} · {t("Router connections")}</h3>
+    {live.length>0&&<strong>{active?"⚡ "+t("Active path")+" · "+labels[active.mode_key]:t("No confirmed active path")}</strong>}
+    {(draft??live).map(m=>{
+      const state=live.find(r=>r.mode_key===m.mode_key)??m;
+      const badge=!state.enabled?t("Disabled"):state.health_status==="connected"?"🟢 "+t("Connected"):state.health_status==="stale"?t("Last check expired"):state.health_status==="not_tested"?t("Not tested"):state.health_status==="unreachable"?"⚠️ "+t("Unreachable"):"🔴 "+t("Disconnected");
+      return <fieldset key={m.mode_key} disabled={!canManage||busy} style={{display:"grid",gap:6}}>
+        <legend>{labels[m.mode_key]}</legend><strong>{badge}</strong>
+        <label><input type="checkbox" checked={!!m.enabled} onChange={e=>edit(m.mode_key,{enabled:Number(e.target.checked)})}/> {t("Enabled")}</label>
+        <label>{t("Priority")} <select value={m.priority} onChange={e=>{
+          const n=Number(e.target.value);setDraft((draft??live).map(row=>row===m?{...row,priority:n}:row.priority===n?{...row,priority:m.priority}:row));
+        }}>{[1,2,3].map(n=><option key={n}>{n}</option>)}</select></label>
+        {m.mode_key!=="outbound_agent"&&<>
+          <label>{t("HTTPS REST endpoint")} <input type="url" value={m.endpoint_url??""} placeholder="https://router.example/rest" onChange={e=>edit(m.mode_key,{endpoint_url:e.target.value})}/></label>
+          {canManage&&<details><summary>{t("Set endpoint credentials")}</summary>
+            <label>{t("Username")} <input autoComplete="off" value={m.username??""} onChange={e=>edit(m.mode_key,{username:e.target.value})}/></label>
+            <label>{t("Password")} <input type="password" autoComplete="new-password" value={m.password??""} onChange={e=>edit(m.mode_key,{password:e.target.value})}/></label>
+          </details>}
+          {state.latency_ms!=null&&<small>{t("REST latency")} · {state.latency_ms} ms</small>}
+          {state.last_checked_at&&<small>{t("Last checked")} · {state.last_checked_at} UTC</small>}
+        </>}
+        {m.mode_key==="outbound_agent"&&<small>{t("Last seen")} · {state.last_seen_at?state.last_seen_at+" UTC":t("Never")}</small>}
+        {m.mode_key==="outbound_agent"&&!!state.enabled&&canManage&&onInstall&&<button type="button" onClick={onInstall}>{t("Set up two router scripts")}</button>}
+        {!!state.last_error&&<small>{state.last_error}</small>}
+      </fieldset>;
+    })}
+    {canManage&&<div><button type="button" disabled={busy||!draft} onClick={()=>void send("save")}>{t("Save priorities")}</button>{" "}
+      <button type="button" disabled={busy||!!draft||!live.length} onClick={()=>void send("test_all")}>{t("Test All Connections")}</button></div>}
+    {message&&<span role="status">{message}</span>}
+  </section>;
+}

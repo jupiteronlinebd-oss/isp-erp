@@ -17,6 +17,8 @@ runInNewContext(js, {
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("mikrotik-cascade.server")) return {modesFor:async()=>[]};
+    if (name.endsWith("onu-bridge.server")) return {recordBridgeObservations:async()=>0};
     if (name.endsWith("customer-grace")) return requireGrace();
     if (name.endsWith("pppoe-secret.server")) return { decryptPppoeSecret: async () => "" };
     if (name.endsWith("olt-router-discovery.server")) return { recordRouterOltNeighbors: async () => {} };

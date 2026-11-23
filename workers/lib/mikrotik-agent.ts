@@ -1,3 +1,5 @@
+import { modesFor } from "../../app/lib/mikrotik-cascade.server";
+import { recordBridgeObservations } from "../../app/lib/onu-bridge.server";
 import { customerGraceSql } from "../../app/lib/customer-grace";
 import { decryptPppoeSecret } from "../../app/lib/pppoe-secret.server";
 import { recordRouterOltNeighbors } from "../../app/lib/olt-router-discovery.server";
@@ -29,6 +31,10 @@ function isGlobalIpv6Address(value: unknown): boolean {
   if (halves.length === 1 ? groups.length !== 8 : groups.length >= 8) return false;
   const first = Number.parseInt(groups[0], 16);
   return first >= 0x2000 && first <= 0x3fff;
+}
+
+async function outboundEnabled(db:D1Database,routerId:number){
+  return (await modesFor(db,routerId)).some(m=>m.mode_key==="outbound_agent" && m.enabled===1);
 }
 
 export function createMikrotikAgentToken(): string {
@@ -151,14 +157,14 @@ export async function authenticateMikrotikAgentRequest(request: Request, env: an
       .bind(hash).first<any>();
   }
   const pending = row ? String(row.pendingTokenHash || "") === hash : false;
-  if (!row || (String(row.currentTokenHash) !== hash && !pending) || Number(row.isActive) !== 1 || Number(row.tokenIsActive) !== 1 || row.connectionMode !== "router_agent") {
+  if (!row || (String(row.currentTokenHash) !== hash && !pending) || Number(row.isActive) !== 1 || Number(row.tokenIsActive) !== 1 || (row.connectionMode !== "router_agent" && !(await outboundEnabled(env.DB,row.routerId)))) {
     if (!stagedTokenAvailable) return null;
     const pendingRow = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,
       r.connection_mode AS connectionMode,t.is_active AS tokenIsActive,t.profiles_synced_at AS profilesSyncedAt,
       t.token_hash AS currentTokenHash,t.pending_token_hash AS pendingTokenHash
       FROM mikrotik_router_agent_tokens t JOIN erp_mikrotik_routers r ON r.id=t.router_id WHERE t.pending_token_hash=?`)
       .bind(hash).first<any>();
-    if (!pendingRow || Number(pendingRow.isActive) !== 1 || Number(pendingRow.tokenIsActive) !== 1 || pendingRow.connectionMode !== "router_agent") return null;
+    if (!pendingRow || Number(pendingRow.isActive) !== 1 || Number(pendingRow.tokenIsActive) !== 1 || (pendingRow.connectionMode !== "router_agent" && !(await outboundEnabled(env.DB,pendingRow.routerId)))) return null;
     return { ...pendingRow, routerId: Number(pendingRow.routerId), matchedPendingToken: true } as AgentIdentity;
   }
   return { ...row, routerId: Number(row.routerId) };
@@ -177,10 +183,16 @@ export async function handleMikrotikAgentDiscovery(request:Request,env:any):Prom
  if(raw.length>64000)return Response.json({success:false,error:"Discovery batch too large"},{status:413});
  let body:unknown;
  try{body=JSON.parse(raw);}catch{return Response.json({success:false,error:"Invalid JSON"},{status:400});}
- if(!body||typeof body!=="object"||Array.isArray(body)||!Array.isArray((body as any).records)||(body as any).records.length>128)
-   return Response.json({success:false,error:"Expected <=128 candidate records"},{status:400});
+ if(!body||typeof body!=="object"||Array.isArray(body)||!Array.isArray((body as any).records)||(body as any).records.length>128||((body as any).pppoe_bridge!==undefined&&(!Array.isArray((body as any).pppoe_bridge)||(body as any).pppoe_bridge.length>40)))
+   return Response.json({success:false,error:"Expected <=128 candidates and <=40 PPPoE bridge observations"},{status:400});
  const result=await recordNetworkDiscovery(env.DB,identity.routerId,(body as any).records);
- return Response.json({success:true,...result},{headers:{"Cache-Control":"no-store"}});
+ if(Array.isArray((body as any).pppoe_bridge)){
+   const neighbors=(body as any).records.filter((row:any)=>row?.source==="lldp_mndp");
+   await recordRouterOltNeighbors(env.DB,identity.routerId,neighbors);
+ }
+ const accepted=await recordBridgeObservations(env.DB,identity.routerId,(body as any).pppoe_bridge||[]);
+ return Response.json({success:true,...result,accepted_pppoe_bridge:accepted},{headers:{"Cache-Control":"no-store"}});
+
 }
 
 export async function handleMikrotikAgentPoll(request: Request, env: any): Promise<Response> {
@@ -223,6 +235,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     ]);
     console.warn("Router Agent optional online_since_at missing; heartbeat persisted without uptime metadata", { routerId: identity.routerId });
   }
+
 
   // Read-only RouterOS neighbor discovery. Optional to preserve legacy agent
   // behavior: absence of a new migration or invalid neighbor inventory never
@@ -354,7 +367,9 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
 
   // Keep acknowledgements unambiguous: the RouterOS agent must confirm each
   // requested secret change before the next queued command is sent.
-  const pending = await env.DB.prepare(`SELECT id,customer_id,force_password FROM mikrotik_agent_commands
+  const savedModes=await modesFor(env.DB,identity.routerId);
+  const deliver=!savedModes.length || savedModes.some(m=>m.mode_key==="outbound_agent" && m.enabled===1);
+  const pending = !deliver?{results:[]}:await env.DB.prepare(`SELECT id,customer_id,force_password FROM mikrotik_agent_commands
     WHERE router_id=? AND (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))
     ORDER BY id LIMIT 1`).bind(identity.routerId).all<any>();
   const commands: any[] = [];
@@ -934,6 +949,9 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
       await enqueueMikrotikAgentCommand(env.DB, identity.routerId, applied.customerId);
     }
   }
+  if(acknowledgedClients.length && await outboundEnabled(env.DB,identity.routerId)){
+    await env.DB.prepare("UPDATE mikrotik_router_connection_modes SET is_active_route=CASE WHEN mode_key='outbound_agent' AND enabled=1 THEN 1 ELSE 0 END WHERE router_id=?").bind(identity.routerId).run();
+  }
   if (accepted && !failed) await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_error=NULL WHERE router_id=?").bind(identity.routerId).run();
   return Response.json({ success: true, accepted, failed }, { headers: { "Cache-Control": "no-store" } });
 }
@@ -959,7 +977,7 @@ export async function handleMikrotikAgentAdmin(request: Request, env: any, sessi
   const form = await request.formData(), routerId = Number(form.get("router_id") || 0), action = String(form.get("action") || "");
   if (!Number.isSafeInteger(routerId) || routerId < 1 || action !== "rotate") return Response.json({ success: false, error: "Only staged Router Agent token rotation is supported here." }, { status: 400 });
   const router = await env.DB.prepare("SELECT id,connection_mode,branch_id,pop_id,is_active FROM erp_mikrotik_routers WHERE id=?").bind(routerId).first<any>();
-  if (!router || router.connection_mode !== "router_agent" || Number(router.is_active) !== 1) return Response.json({ success: false, error: "Active Router Agent not found." }, { status: 404 });
+  if (!router || Number(router.is_active) !== 1 || (router.connection_mode !== "router_agent" && !await outboundEnabled(env.DB,routerId))) return Response.json({ success: false, error: "Active Router Agent not found." }, { status: 404 });
   if (!await scopeAllowed(env.DB, session, router.branch_id == null ? null : Number(router.branch_id), router.pop_id == null ? null : Number(router.pop_id))) return Response.json({ success: false, error: "Router is outside your assigned Branch/POP scope." }, { status: 403 });
   const token = await issueMikrotikAgentToken(env.DB, routerId);
   return Response.json({ success: true, router_id: routerId, token, message: "New RouterOS agent token created. Copy it now; it will not be shown again." }, { headers: { "Cache-Control": "no-store" } });
