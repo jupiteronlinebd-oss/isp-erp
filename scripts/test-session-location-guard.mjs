@@ -19,6 +19,7 @@ function monitor({gps='error',permission='unsupported',required=true,getStatus=2
  const navigator={};
  if(gps!=='unsupported')navigator.geolocation={getCurrentPosition(ok,error,options){
   gpsCalls.push({ok,error,options});
+  if(gpsMode==='throw')throw Error('Geolocation provider unavailable');
   if(gpsMode==='success')void Promise.resolve().then(()=>ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:now}));
   if(gpsMode==='error')void Promise.resolve().then(()=>error({code:1}));
  }};
@@ -67,6 +68,16 @@ for(const permission of ['granted','prompt','error']){
  assert.equal(m.redirects.length,0,'Permission API results alone never expire sessions');
  m.cleanup();
 }
+// A synchronous browser geolocation exception must never pin inFlight forever.
+m=monitor({gps:'throw'});await flush();
+assert.equal(m.gpsCalls.length,1,'One initial geolocation invocation');
+assert.equal(m.warnings.at(-1),true,'Synchronous geolocation failure shows a retryable warning');
+assert.equal(m.redirects.length,0,'Browser API failure never ends the staff session');
+assert.ok(m.calls.length>=2,'Server validity is checked after synchronous GPS failure');
+m.setGps('success');await m.advance(20_000);
+assert.ok(m.calls.some(c=>c.options.method==='POST'),'Next interval can recover and submit a fresh fix');
+assert.equal(m.warnings.at(-1),false,'Verified recovery clears the warning');
+m.cleanup();
 m=monitor({gps:'success',permission:'denied'});await flush();
 assert.equal(m.gpsCalls.length,0,'Known permission denial must not issue repeated GPS prompts');
 assert.equal(m.redirects.length,0,'Permission denial alone must not revoke session');
@@ -98,4 +109,4 @@ for(const language of ['en','bn']){
  m=monitor({required:false,initialWarning:true,language});assert.equal(m.rendered.props.role,'status');
  assert.match(m.rendered.props.children,language==='bn'?/লোকেশন/:/Location verification/);m.cleanup();
 }
-console.log('PASS actual location guard: permission prompt/denied/rejected handling, bounded GPS retries, offline/background recovery, explicit revocation only, cleanup and bilingual status.');
+console.log('PASS actual location guard: permission prompt/denied/rejected/synchronous-throw handling, bounded GPS retries, offline/background recovery, explicit revocation only, cleanup and bilingual status.');
