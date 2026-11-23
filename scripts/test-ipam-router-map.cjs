@@ -24,6 +24,7 @@ sql.exec(fs.readFileSync('migrations/0027_cloudflare_network_ingest.sql','utf8')
 sql.exec(fs.readFileSync('migrations/0039_mikrotik_live_telemetry.sql','utf8'));
 sql.exec(fs.readFileSync('migrations/0062_packet_loss_sites.sql','utf8'));
 sql.exec(fs.readFileSync('migrations/0159_ipam_observations.sql','utf8'));
+sql.exec(fs.readFileSync('migrations/0160_ipam_managed_addresses.sql','utf8'));
 function stmt(query,params=[]){return {bind:(...args)=>stmt(query,args),first:async()=>sql.prepare(query).get(...params)??null,
   all:async()=>({results:sql.prepare(query).all(...params)}),run:async()=>{const r=sql.prepare(query).run(...params);return {meta:{changes:r.changes,last_row_id:r.lastInsertRowid}}}};}
 const db={prepare:stmt,batch:async items=>{sql.exec('BEGIN');try{const results=[];for(const s of items)results.push(await s.run());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};
@@ -114,6 +115,7 @@ async function main(){
   assert.equal((await post(api,{},'DELETE','?id='+id)).status,404);
   actor.permissions=['network.view'];assert.equal((await source(9,true,false)).status,403);
 
+  await testAddressManagement();
   const script=buildMikrotikTelemetrySource('https://erp.test/api/network-ingest/4','test','7'),part=script.slice(script.indexOf(':if ($collectDiscovery && (($targetConfig->"ipam")'));
   assert.ok(part.includes('/ppp active')&&part.includes('/ip arp')&&part.includes('/ip dhcp-server lease'));
   assert.ok(part.includes('/queue simple')&&part.includes('/ip firewall mangle'));
@@ -121,5 +123,74 @@ async function main(){
   assert.ok(part.includes('cpu-load] < 70')&&part.includes('$offset+4')&&part.includes('7800'));
   assert.ok(script.includes('josIpamPending')&&!buildMikrotikTelemetrySource('https://erp.test/api/network-ingest/4','test','6').includes('josIpamPending'));
   console.log('PASS mixed public/private discovery, passive evidence, scoped registry, bulk deltas, idle receipts, 50-row paging, retention and bounded collector');
+}
+async function testAddressManagement(){
+  const address=(router_id,ip,command,revision,options={})=>post(api,{operation:'ipam_address',router_id,ip,command,revision,name:'Office AP',fixedMode:'keep',...options});
+  actor={staffId:1,role:'admin',permissions:['*']};
+  const manual='10.90.4.18';
+  assert.equal((await address(4,manual,'add',0,{fixedMode:'erp'})).status,201);
+  assert.equal((await address(4,manual,'add',0)).status,409);
+  let item=(await map('&q=Office%20AP')).rows.find(r=>r.ip===manual);
+  assert.ok(item.manual&&item.fixed);assert.equal(item.seen,null);assert.equal(item.reach,'unknown');
+  assert.equal((await address(4,manual,'edit',1,{name:'Roof AP'})).status,200);
+  assert.equal((await address(4,manual,'remove',1)).status,409);
+  assert.equal((await address(4,manual,'remove',2)).status,200);
+  assert.equal((await ingest({arp:[{ip:manual,state:'reachable'}]},Date.now(),4,'after-remove')).changed,1);
+  assert.equal((await map('&q='+manual)).rows.length,0);
+  assert.equal((await map('&removed=1&q='+manual)).rows[0].displayName,'Roof AP');
+  assert.equal((await address(4,manual,'restore',3)).status,200);
+  assert.equal((await map('&q=Roof%20AP')).rows[0].ip,manual);
+  assert.equal((await address(4,manual,'edit',4,{fixedMode:'router',confirmRouter:true})).status,409);
+  assert.equal((await address(4,'127.0.0.1','add',0)).status,400);
+  const target='10.77.0.2',mac='02:00:00:00:00:12',owner='sample-agent',kind='pppoe';
+  const cmd={fixedMode:'router',confirmRouter:true,mac,owner,kind};
+  actor={staffId:7,role:'staff',permissions:['network.manage','network.view']};
+  assert.equal((await address(4,target,'add',0)).status,404);
+  assert.equal((await address(9,target,'add',0)).status,404);
+  await source(8,true,false);
+  await ingest({ppp:[{ip:target,user:owner,mac}]},Date.now(),8,'agent-fixture');
+  assert.equal((await address(8,target,'edit',0,cmd)).status,403);
+  actor.permissions.push('network.mikrotik.manage');
+  assert.equal((await address(8,target,'edit',0,{...cmd,confirmRouter:false})).status,400);
+  assert.equal((await address(8,target,'edit',0,{...cmd,owner:'another'})).status,409);
+  for(const col of ['host','username','password_ciphertext','connection_mode'])sql.exec('ALTER TABLE erp_mikrotik_routers ADD COLUMN '+col+' TEXT');
+  sql.exec("UPDATE erp_mikrotik_routers SET connection_mode='router_agent' WHERE id=4");
+  sql.exec("CREATE TABLE IF NOT EXISTS mikrotik_router_agent_tokens(router_id,is_active,last_seen_at)");
+  sql.prepare("INSERT INTO mikrotik_router_agent_tokens(router_id,is_active,last_seen_at) VALUES(4,1,?)").run(new Date().toISOString());
+  const pending=await address(8,target,'edit',0,cmd);assert.equal(pending.status,200);assert.equal((await pending.json()).router_state,'queued');
+  const {claimAddressBinding,acknowledgeAddressBinding,applyAddressBinding}=require('../app/lib/ipam-router-binding.server.ts');
+  assert.equal(await claimAddressBinding(db,5),null);
+  const claim=await claimAddressBinding(db,4);assert.equal(claim.owner_tag,'u:'+owner);
+  assert.equal(await claimAddressBinding(db,4),null);
+  assert.equal((await address(8,target,'remove',3)).status,409);
+  const ack={success:true,token:claim.token,kind,owner,ip:target,mac};
+  assert.equal(await acknowledgeAddressBinding(db,5,ack),false);
+  assert.equal(await acknowledgeAddressBinding(db,4,{...ack,ip:manual}),true);
+  const stored=()=>sql.prepare("SELECT router_state,revision FROM ipam_managed_addresses WHERE router_id=8 AND ip_address=?").get(target);
+  assert.equal(stored().router_state,'unconfirmed');
+  assert.equal(await acknowledgeAddressBinding(db,4,ack),false);
+  const retry=await address(8,target,'edit',stored().revision,cmd);assert.equal((await retry.json()).router_state,'queued');
+  const second=await claimAddressBinding(db,4);assert.equal(await acknowledgeAddressBinding(db,4,{...ack,token:second.token}),true);
+  assert.equal(stored().router_state,'verified');
+  assert.equal((await address(8,target,'edit',stored().revision,{fixedMode:'none'})).status,409);
+  const secret={'.id':'*A',name:owner,service:'pppoe',disabled:'false','remote-address':'0.0.0.0'};
+  const session={name:owner,service:'pppoe',address:target,'caller-id':mac};
+  const lease={'.id':'*B','mac-address':mac,'active-mac-address':mac,'active-address':target,address:target,status:'bound',disabled:'false',dynamic:'true'};
+  let sessions=[session],secrets=[secret],leases=[],writes=0,apply=true;
+  const call=async(path,method,body)=>{
+    if(method==='PATCH'){assert.equal(path,'/ppp/secret/*A');assert.deepEqual(body,{'remote-address':target});writes++;if(apply)Object.assign(secret,body);return;}
+    if(method==='POST'){assert.equal(path,'/ip/dhcp-server/lease/make-static');assert.deepEqual(body,{numbers:'*B'});writes++;if(apply)lease.dynamic='false';return;}
+    const url=new URL(path,'https://test.invalid'),rows=url.pathname==='/ppp/active'?sessions:url.pathname==='/ppp/secret'?secrets:leases;
+    return rows.filter(r=>[...url.searchParams].every(([k,v])=>k==='.proplist'||r[k]===v));
+  };
+  const b={ip:target,kind,owner,mac};
+  await applyAddressBinding(call,b);await applyAddressBinding(call,b);assert.equal(writes,1);
+  await assert.rejects(applyAddressBinding(call,{...b,owner:'foreign'}));assert.equal(writes,1);
+  secret['remote-address']='0.0.0.0';apply=false;await assert.rejects(applyAddressBinding(call,b),/readback/);
+  apply=true;sessions=[];secrets=[];leases=[lease];
+  await assert.rejects(applyAddressBinding(call,{...b,kind:'dhcp',mac:'02:00:00:00:01:00'}));
+  await applyAddressBinding(call,{...b,kind:'dhcp'});assert.equal(lease.dynamic,'false');assert.equal(writes,3);
+  const fallback=await ipam.readIpam(db,actor,8,new URLSearchParams('view=summary'),false);assert.equal((await fallback.json()).managementReady,false);
+  console.log('PASS scoped manual and discovered address edits, retention overlays, soft removal, optimistic concurrency, typed REST, agent claim and verified ACK');
 }
 main().catch(err=>{console.error(err);process.exitCode=1;});

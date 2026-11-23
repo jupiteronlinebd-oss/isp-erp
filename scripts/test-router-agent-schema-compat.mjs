@@ -12,11 +12,16 @@ const js = ts.transpileModule(source, {
   fileName: "mikrotik-agent.ts",
 }).outputText;
 const exports = {};
+const bindingCalls=[];
 runInNewContext(js, {
   exports, module: { exports }, crypto: webcrypto, TextEncoder,
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("ipam-router-binding.server")) return {
+      claimAddressBinding:async(_db,id)=>{bindingCalls.push(id);throw Error("D1_ERROR: no such table: ipam_managed_addresses");},
+      acknowledgeAddressBinding:async()=>false,
+    };
     if (name.endsWith("mikrotik-cascade.server")) return {modesFor:async()=>[]};
     if (name.endsWith("onu-bridge.server")) return {recordBridgeObservations:async()=>0};
     if (name.endsWith("mikrotik-collection.server")) return localModule("mikrotik-collection.server");
@@ -95,11 +100,11 @@ function environment({ collectionRaw=null, legacy = false, unexpected = false, m
   return { env: { DB: db }, calls, writes };
 }
 
-function request(value = token) {
+function request(value = token,capability = {}) {
   return new Request("https://erp.jupiterbd.net/api/mikrotik/agent/poll", {
     method: "POST",
     headers: { Authorization: "Bearer " + value, "Content-Type": "application/json" },
-    body: JSON.stringify({ agent_version: "1.0" }),
+    body: JSON.stringify({ agent_version: "1.0", ...capability }),
   });
 }
 
@@ -110,6 +115,11 @@ function request(value = token) {
   const body = await response.json();
   assert.equal(body.success, true);
   assert.equal(body.router_id, 27);
+  assert.deepEqual(bindingCalls,[],"older pollers must never claim bindings");
+  const capable=await exports.handleMikrotikAgentPoll(request(token,{ipam_binding_version:1}),env);
+  assert.equal(capable.status,200,"optional IPAM schema must not block heartbeat or billing");
+  assert.equal((await capable.json()).ipam_binding,null);
+  assert.deepEqual(bindingCalls,[27]);
   assert.equal(body.accounting_due, "false", "do not bypass accounting pacing");
   assert.equal(body.ping_due, "false", "do not run unpaced ping");
   assert.equal(body.telemetry_enabled, "true");

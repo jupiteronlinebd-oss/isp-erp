@@ -6,10 +6,10 @@ export type IpObservation={
   ip:string;macs:string[];interfaces:string[];vlans:number[];users:string[];dhcp:string[];sources:string[];
   subnet:string|null;reach:Reach;latency:number|null;rx:number|null;tx:number|null;bytes:Partial<Record<Category,number>>;conflict:boolean;
 };
-export type MapRow=IpObservation & {seen:string|null;stale:boolean;allocation?:string;allocatedClient?:string;customer?:string};
+export type MapRow=IpObservation & {seen:string|null;stale:boolean;displayName?:string;manual?:boolean;fixed?:boolean;removed?:boolean;revision?:number;routerState?:string;routerNote?:string;allocation?:string;allocatedClient?:string;customer?:string};
 export type IpamSource={id:number;name:string;last_seen_at:string|null;inventory_id:number|null;enabled:number};
 export type IpamMap={rows:MapRow[];grid:MapRow[];cidr:string;subnets:string[];total:number;online:number;offline:number;conflicts:number;rate:number|null;
-  hasNext:boolean;page:number;lastReport:string|null;enabled:boolean;discovery:boolean;heartbeat:string|null};
+  managementReady?:boolean;hasNext:boolean;page:number;lastReport:string|null;enabled:boolean;discovery:boolean;heartbeat:string|null};
 export const ipamFreshMs=15*60000;
 export function ipv4(ip:unknown):number|null {
   if(typeof ip!=="string")return null;

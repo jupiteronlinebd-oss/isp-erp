@@ -118,17 +118,17 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
     '} do={ :log warning "Optional JOS ERP OLT neighbor read unavailable" }',
     '}',
     ':local oltNeighborsJson [:serialize to=json value=$oltNeighbors options=json.no-string-conversion]',
-    ':local pollBody ("{\\"agent_version\\":\\"1.22\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . ",\\"olt_neighbors\\":" . $oltNeighborsJson . "}")',
+    ':local pollBody ("{\\"agent_version\\":\\"1.22\\",\\"ipam_binding_version\\":1,\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . ",\\"olt_neighbors\\":" . $oltNeighborsJson . "}")',
     // RouterOS Fetch is limited to 64 KiB. Drop optional neighbor/profile
     // data BEFORE dropping the complete active PPPoE client snapshot. Sending a
     // partial active list would incorrectly mark missing users offline.
     ':if ([:len $pollBody] > 60000) do={',
-    '  :set pollBody ("{\\"agent_version\\":\\"1.22\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . "}")',
+    '  :set pollBody ("{\\"agent_version\\":\\"1.22\\",\\"ipam_binding_version\\":1,\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . "}")',
     '  :if ([:len $pollBody] > 60000) do={',
-    '    :set pollBody ("{\\"agent_version\\":\\"1.22\\",\\"active_sessions\\":" . $activeJson . "}")',
+    '    :set pollBody ("{\\"agent_version\\":\\"1.22\\",\\"ipam_binding_version\\":1,\\"active_sessions\\":" . $activeJson . "}")',
     '    :if ([:len $pollBody] > 60000) do={',
     '      :log warning "JOS ERP Router Agent active session list exceeds safe request size; sending heartbeat only. No client offline state inferred."',
-    '      :set pollBody "{\\"agent_version\\":\\"1.22\\"}"',
+    '      :set pollBody "{\\"agent_version\\":\\"1.22\\",\\"ipam_binding_version\\":1}"',
     '    }',
     '  }',
     '}',
@@ -235,6 +235,52 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
     '  :local ackBody ("{\\"results\\":" . $resultsJson . "}")',
     '  :onerror ackError in={ /tool fetch url=($api . "/ack") http-method=post http-header-field=$headers http-data=$ackBody output=none check-certificate=yes; :log info "JOS ERP Router Agent command acknowledgement sent" } do={ :log error ("JOS ERP Router Agent acknowledgement failed: " . $ackError) }',
     '}',
+    String.raw`:local binding ($response->"ipam_binding")
+:if ([:typeof $binding]="array") do={
+ :onerror transportIssue in={
+  :local addr [:toip ($binding->"ip")]
+  :local mac [:tostr ($binding->"mac")]
+  :local tag [:tostr ($binding->"owner_tag")]
+  :local owner [:pick $tag 2 [:len $tag]]
+  :local kind [:tostr ($binding->"kind")]
+  :local ack {token=[:tostr ($binding->"token")];success=false;kind=$kind;ip=[:tostr $addr];owner=$owner;mac=$mac}
+  :onerror mismatch in={
+   :if (([:typeof $addr]!="ip") || ([:len $mac]!=17) || ([:pick $tag 0 2]!="u:")) do={ :error "Invalid address binding" }
+   :local sessions [/ppp active find where address=$addr]
+   :local assigned [/ppp secret find where remote-address=$addr]
+   :local leases [/ip dhcp-server lease find where address=$addr]
+   :local bound [/ip dhcp-server lease find where active-address=$addr]
+   :if ($kind="dhcp") do={
+    :if (([:len $sessions]>0) || ([:len $assigned]>0) || ([:len $bound]!=1) || ([:len $leases]>1)) do={ :error "Address owner changed" }
+    :local rid [:pick $bound 0]
+    :if (([:len $leases]=1) && ([:pick $leases 0]!=$rid)) do={ :error "Another DHCP reservation exists" }
+    :if (([/ip dhcp-server lease get $rid status]!="bound") || ([:tostr [/ip dhcp-server lease get $rid active-mac-address]]!=$mac) || [/ip dhcp-server lease get $rid disabled]) do={ :error "Lease changed" }
+    :if ([/ip dhcp-server lease get $rid dynamic]) do={ /ip dhcp-server lease make-static $rid }
+    :local check [/ip dhcp-server lease find where address=$addr]
+    :if ([:len $check]!=1) do={ :error "Lease readback uncertain" }
+    :set rid [:pick $check 0]
+    :if ([/ip dhcp-server lease get $rid dynamic] || ([:tostr [/ip dhcp-server lease get $rid mac-address]]!=$mac)) do={ :error "Static lease not confirmed" }
+   } else={
+    :if (($kind!="pppoe") || ([:len $leases]>0) || ([:len $bound]>0) || ([:len $sessions]!=1)) do={ :error "Address owner changed" }
+    :local sid [:pick $sessions 0]
+    :if (([/ppp active get $sid service]!="pppoe") || ([:tostr [/ppp active get $sid name]]!=$owner) || ([:tostr [/ppp active get $sid caller-id]]!=$mac)) do={ :error "PPPoE session changed" }
+    :local users [/ppp secret find where name=$owner]
+    :if ([:len $users]!=1) do={ :error "Local secret missing or ambiguous" }
+    :local rid [:pick $users 0]
+    :local svc [/ppp secret get $rid service]
+    :if ((($svc!="any") && ($svc!="pppoe")) || [/ppp secret get $rid disabled]) do={ :error "Local secret unavailable" }
+    :foreach other in=$assigned do={ :if ($other!=$rid) do={ :error "Another reservation exists" } }
+    :local prior [:tostr [/ppp secret get $rid remote-address]]
+    :if (($prior!="") && ($prior!="0.0.0.0") && ($prior!=[:tostr $addr])) do={ :error "Different remote address configured" }
+    :if ($prior!=[:tostr $addr]) do={ /ppp secret set $rid remote-address=$addr }
+    :if (([:tostr [/ppp secret get $rid remote-address]]!=[:tostr $addr]) || ([:tostr [/ppp secret get $rid name]]!=$owner)) do={ :error "Secret readback failed" }
+   }
+   :set ($ack->"success") true
+  } do={ :log warning "ERP fixed IP request could not be verified" }
+  :local responseBody [:serialize to=json value={ipam_binding=$ack} options=json.no-string-conversion]
+  /tool fetch url=($api . "/ack") http-method=post http-header-field=$headers http-data=$responseBody output=none check-certificate=yes
+ } do={ :log warning "ERP fixed IP acknowledgement unavailable" }
+}`,
     ':onerror accountingBlockError in={',
     '  :local accountingDue [:tostr ($response->"accounting_due")]',
     '  :if ($accountingDue="true") do={',

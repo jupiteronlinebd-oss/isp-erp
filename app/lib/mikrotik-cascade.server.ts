@@ -55,7 +55,7 @@ export function exposedModes(rows:RouteMode[], router:Router) {
   });
 }
 type Rest = (path:string,method?:string,body?:Record<string,string>)=>Promise<any>;
-async function withRest<T>(env:CascadeEnv,router:Router,mode:RouteMode,work:(call:Rest)=>Promise<T>) {
+export async function withRest<T>(env:CascadeEnv,router:Router,mode:RouteMode,work:(call:Rest)=>Promise<T>) {
   const endpoint=endpointUrl(mode.endpoint_url);
   if (!endpoint) throw Error("Invalid REST endpoint");
   const useInventory=!mode.rest_ciphertext && endpoint===endpointUrl("https://"+router.host+"/rest");

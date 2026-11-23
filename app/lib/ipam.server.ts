@@ -12,7 +12,7 @@ export const inventoryScope = (column:string) => `(?=1 OR EXISTS(SELECT 1 FROM e
   JOIN staff_branch_scopes s ON s.branch_id=m.branch_id AND (s.pop_id IS NULL OR s.pop_id=m.pop_id)
   WHERE m.id=${column} AND m.is_active=1 AND s.staff_id=?))`;
 export const scopeArgs = (session:StaffSession) => [unrestricted(session)?1:0,session.staffId];
-const sourceSql = `SELECT t.id,t.name,coalesce(t.last_seen_at,c.last_seen_at) AS last_seen_at,m.id AS inventory_id,
+export const sourceSql = `SELECT t.id,t.name,coalesce(t.last_seen_at,c.last_seen_at) AS last_seen_at,m.id AS inventory_id,
   EXISTS(SELECT 1 FROM settings WHERE key='${permit}'||t.id AND value='1') AS enabled
   FROM network_ingest_routers t LEFT JOIN erp_mikrotik_routers m ON m.id=t.mikrotik_router_id
   LEFT JOIN network_ingest_credentials c ON c.router_id=t.id WHERE t.is_active=1
@@ -141,12 +141,15 @@ export async function recordIpam(db:D1Database,id:number,input:RecordValue,at:nu
 }
 
 type StoredRow={
-  ip_address:string;ip_number:number;observed_at:number;seen_at:number;reach:IpObservation["reach"];subnet:string|null;latency_ms:number|null;
+  display_name:string|null;manual:number;fixed:number;removed:number;revision:number;router_state:string;router_note:string|null;expires_at:number;
+  ip_address:string;ip_number:number;observed_at:number|null;seen_at:number|null;reach:IpObservation["reach"];subnet:string|null;latency_ms:number|null;
   macs:string;interfaces:string;vlans:string;users:string;dhcp:string;sources:string;conflict:number;rx_bps:number|null;tx_bps:number|null
 } & Partial<Record<`${Lowercase<Category>}_bytes`,number|null>>;
 function present(row:StoredRow,cutoff:number,graph:boolean):MapRow{
-  const stale=row.seen_at<cutoff;
-  const result:MapRow={...emptyIp(row.ip_address),seen:new Date(row.seen_at).toISOString(),stale,subnet:row.subnet,
+  const stale=row.seen_at!==null&&row.seen_at<cutoff;
+  const result:MapRow={...emptyIp(row.ip_address),seen:row.seen_at===null?null:new Date(row.seen_at).toISOString(),stale,subnet:row.subnet,
+    displayName:row.display_name||"",manual:!!row.manual,fixed:!!row.fixed,removed:!!row.removed,revision:row.revision||0,
+    routerState:["dispatch","queued","claimed"].includes(row.router_state)&&row.expires_at<Date.now()?"unconfirmed":row.router_state||"none",routerNote:row.router_note||"",
     reach:stale?"unknown":row.reach,conflict:!stale&&Boolean(row.conflict),macs:JSON.parse(row.macs),interfaces:JSON.parse(row.interfaces),
     vlans:JSON.parse(row.vlans),users:JSON.parse(row.users),dhcp:JSON.parse(row.dhcp),sources:JSON.parse(row.sources)};
   if(!stale&&graph){
@@ -158,7 +161,7 @@ function present(row:StoredRow,cutoff:number,graph:boolean):MapRow{
   }
   return result;
 }
-export async function readIpam(db:D1Database,s:StaffSession,id:number,params:URLSearchParams){
+export async function readIpam(db:D1Database,s:StaffSession,id:number,params:URLSearchParams,managed=true){
   const source=await db.prepare(sourceSql+" AND t.id=?").bind(...scopeArgs(s),id).first<IpamSource>();
   if(!source)return ipamJson({error:"Router unavailable in your Branch/POP."},404);
   const policy=await routerCollection(db,"telemetry",id);
@@ -167,15 +170,29 @@ export async function readIpam(db:D1Database,s:StaffSession,id:number,params:URL
   const today=params.get("today")==="1",kind=params.get("kind")||"all";
   if(!["public","private","all"].includes(kind))return ipamJson({error:"Invalid IP type."},400);
   const start=today?Math.min(midnight,now-ipamFreshMs):now-ipamFreshMs;
+  const removed=params.get("removed")==="1";
+  const managedTable=managed?"ipam_managed_addresses":
+    "(SELECT NULL router_id,NULL ip_number,NULL ip_address,NULL ip_type,NULL display_name,0 manual,0 fixed,0 removed,0 revision,NULL router_state,NULL router_note,0 expires_at WHERE 0)";
   const cte=`WITH evidence AS (
    SELECT h.value n,max(json_extract(e.ipam_hosts,'$[0]')) at FROM network_ingest_events e,json_each(e.ipam_hosts,'$[1]') h
    WHERE e.router_id=? AND e.received_at>=datetime(?/1000,'unixepoch') AND e.ipam_hosts IS NOT NULL GROUP BY h.value
    ${today?`UNION ALL SELECT CAST(h.key AS INTEGER),h.value FROM ipam_daily_presence d,json_each(d.hosts) h
      WHERE d.router_id=? AND d.day>=? AND h.value>=?`:""}),
    confirmations AS MATERIALIZED (SELECT n,max(at) at FROM evidence GROUP BY n),
-   observed AS (SELECT o.*,max(o.observed_at,coalesce(c.at,0)) seen_at FROM ipam_observations o
-   LEFT JOIN confirmations c ON c.n=o.ip_number WHERE o.router_id=?${kind==="all"?"":" AND o.ip_type=?"}) `;
-  const base:(string|number)[]=[id,start,...(today?[id,Math.floor(start/86400000),start]:[]),id,...(kind==="all"?[]:[kind])];
+   addresses AS (
+     SELECT o.ip_number,o.ip_address,o.ip_type FROM ipam_observations o WHERE o.router_id=? ${kind==="all"?"":"AND o.ip_type=?"}
+     UNION ALL SELECT m.ip_number,m.ip_address,m.ip_type FROM ${managedTable} m WHERE m.router_id=? ${kind==="all"?"":"AND m.ip_type=?"}
+       AND (m.manual=1 OR m.fixed=1 OR m.removed=1 OR m.display_name<>'') AND NOT EXISTS(
+       SELECT 1 FROM ipam_observations o WHERE o.router_id=m.router_id AND o.ip_number=m.ip_number)),
+   observed AS (SELECT a.*,o.observed_at,max(o.observed_at,coalesce(c.at,0)) seen_at,o.subnet,coalesce(o.reach,'unknown') reach,
+     coalesce(o.macs,'[]') macs,coalesce(o.interfaces,'[]') interfaces,coalesce(o.vlans,'[]') vlans,coalesce(o.users,'[]') users,
+     coalesce(o.dhcp,'[]') dhcp,coalesce(o.sources,'[]') sources,o.conflict,o.rx_bps,o.tx_bps,o.latency_ms,
+     o.iig_bytes,o.bdix_bytes,o.ggc_bytes,o.fna_bytes,o.cdn_bytes,m.display_name,m.manual,m.fixed,m.removed,m.revision,m.router_state,m.router_note,m.expires_at
+     FROM addresses a LEFT JOIN ipam_observations o ON o.router_id=? AND o.ip_number=a.ip_number
+     LEFT JOIN ${managedTable} m ON m.router_id=? AND m.ip_number=a.ip_number
+     LEFT JOIN confirmations c ON c.n=a.ip_number WHERE coalesce(m.removed,0)=?) `;
+  const typed=kind==="all"?[id]:[id,kind];
+  const base:(string|number)[]=[id,start,...(today?[id,Math.floor(start/86400000),start]:[]),...typed,...typed,id,id,Number(removed)];
   const where=today?"seen_at>=?":"1=1", filterArgs=today?[midnight]:[];
   if(params.get("view")==="summary"){
     const stats=await db.prepare(cte+`SELECT count(*) total,
@@ -185,11 +202,11 @@ export async function readIpam(db:D1Database,s:StaffSession,id:number,params:URL
     const last=await db.prepare(`SELECT max(at) at FROM (
       SELECT (SELECT json_extract(ipam_hosts,'$[0]') FROM network_ingest_events WHERE router_id=? AND ipam_hosts IS NOT NULL ORDER BY received_at DESC LIMIT 1) at
       UNION ALL SELECT max(last_seen) FROM ipam_daily_presence WHERE router_id=?)`).bind(id,id).first<{at:number|null}>();
-    return ipamJson({success:true,...stats,rate:policy.graph?stats?.rate:null,lastReport:last?.at?new Date(last.at).toISOString():null,
+    return ipamJson({success:true,managementReady:managed,...stats,rate:policy.graph?stats?.rate:null,lastReport:last?.at?new Date(last.at).toISOString():null,
       enabled:!!source.enabled,discovery:policy.discovery,heartbeat:source.last_seen_at});
   }
   const q=(params.get("q")||"").trim().toLowerCase().slice(0,100),exact=ipv4(q);
-  const search=!q?"":exact!==null?" AND ip_number=?":` AND (instr(lower(ip_address||' '||macs||' '||interfaces||' '||vlans||' '||users||' '||dhcp),?)>0)`;
+  const search=!q?"":exact!==null?" AND ip_number=?":` AND (instr(lower(coalesce(display_name,'')||' '||ip_address||' '||macs||' '||interfaces||' '||vlans||' '||users||' '||dhcp),?)>0)`;
   const requested=Number(params.get("page")||1);
   if(!Number.isSafeInteger(requested)||requested<1||requested>100000)return ipamJson({error:"Invalid page."},400);
   const args=[...base,...filterArgs,...(q?[exact??q]:[])];
@@ -205,8 +222,8 @@ export async function readIpam(db:D1Database,s:StaffSession,id:number,params:URL
     const archived=new Map(confirmed.results.map(r=>[r.num,r.stamp??0]));
     for(const r of stale){const stamp=archived.get(ipv4(r.ip)!);if(stamp&&stamp>Date.parse(r.seen!))r.seen=new Date(stamp).toISOString();}
   }
-  const cidrs=await db.prepare("SELECT min(ip_address) ip,subnet FROM ipam_observations WHERE router_id=?"+(kind==="all"?"":" AND ip_type=?")+" GROUP BY subnet ORDER BY min(ip_number) LIMIT 64")
-    .bind(id,...(kind==="all"?[]:[kind])).all<{ip:string;subnet:string|null}>();
+  const cidrs=await db.prepare(cte+"SELECT min(ip_address) ip,subnet FROM observed GROUP BY subnet ORDER BY min(ip_number) LIMIT 64")
+    .bind(...base).all<{ip:string;subnet:string|null}>();
   const windows=new Set<string>();
   for(const r of cidrs.results){
     const subnet=subnetRange(r.subnet);windows.add(subnet&&[24,30,31,32].includes(subnet.bits)?subnet.cidr:subnetRange(r.ip+"/24")!.cidr);
@@ -221,6 +238,7 @@ export async function readIpam(db:D1Database,s:StaffSession,id:number,params:URL
   if(cidr&&(!range||![24,30,31,32].includes(range.bits)))return ipamJson({error:"Choose /24, /30, /31 or /32."},400);
   const grid:MapRow[]=range?(await db.prepare(cte+"SELECT * FROM observed WHERE ip_number BETWEEN ? AND ? ORDER BY ip_number")
     .bind(...base,range.low,range.high).all<StoredRow>()).results.map(r=>present(r,cutoff,policy.graph)):[];
+  const hidden = managed && !removed && range && source.inventory_id!==null ? new Set((await db.prepare("SELECT ip_number FROM ipam_managed_addresses WHERE router_id=? AND removed=1 AND ip_number BETWEEN ? AND ?").bind(id,range.low,range.high).all<{ip_number:number}>()).results.map(row=>row.ip_number)) : new Set<number>();
   if(policy.ping&&source.enabled&&policy.discovery&&rows.length){
     // Reuse the existing gateway and operator-selected probe samples without scheduling any extra ping.
     const probes=await db.prepare(`WITH latest AS (
@@ -256,7 +274,7 @@ export async function readIpam(db:D1Database,s:StaffSession,id:number,params:URL
     const gridByIp=new Map(grid.map(r=>[r.ip,r])),pageByIp=new Map(rows.map(r=>[r.ip,r]));
     for(const a of allocations.results){
       const n=ipv4(a.ip_address);if(n===null||(kind!=="all"&&ipType(n)!==kind))continue;
-      if(range&&n>=range.low&&n<=range.high&&!gridByIp.has(a.ip_address)){
+      if(!removed&&!hidden.has(n)&&range&&n>=range.low&&n<=range.high&&!gridByIp.has(a.ip_address)){
         const row={...emptyIp(a.ip_address),seen:null,stale:false};grid.push(row);gridByIp.set(row.ip,row);
       }
       for(const r of [gridByIp.get(a.ip_address),pageByIp.get(a.ip_address)])if(r){
@@ -264,15 +282,15 @@ export async function readIpam(db:D1Database,s:StaffSession,id:number,params:URL
       }
     }
   }
-  if(range&&manual.length){
+  if(range&&manual.length&&!removed){
     const registry=manual.map(n=>({range:subnetRange(n.network_cidr),gateway:n.gateway_ip}));
     const known=new Set(grid.map(r=>r.ip));
     for(let n=range.low;n<=range.high;n++){
-      const ip=dotted(n);if(known.has(ip)||(kind!=="all"&&ipType(n)!==kind))continue;
+      const ip=dotted(n);if(hidden.has(n)||known.has(ip)||(kind!=="all"&&ipType(n)!==kind))continue;
       const plan=registry.find(p=>p.range&&n>=p.range.low&&n<=p.range.high);
       if(plan)grid.push({...emptyIp(ip),stale:false,seen:null,allocation:registry.some(p=>p.gateway===ip)?"reserved":"released"});
     }
   }
-  return ipamJson({success:true,rows,grid: grid.map(({ip,reach,conflict,stale,allocation,seen})=>({ip,reach,conflict,stale,allocation,seen})),
+  return ipamJson({success:true,rows,grid: grid.map(({ip,reach,conflict,stale,allocation,seen,manual,fixed})=>({ip,reach,conflict,stale,allocation,seen,manual,fixed})),
     cidr:range?.cidr??"",subnets:[...windows],page:requested,hasNext:records.results.length>50});
 }

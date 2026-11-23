@@ -22,6 +22,10 @@ runInNewContext(transpile(read("workers/lib/mikrotik-agent.ts")), {
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("ipam-router-binding.server")) return {
+      claimAddressBinding:()=>assert.fail("Accounting attempted to claim an IP binding"),
+      acknowledgeAddressBinding:()=>assert.fail("Accounting attempted to acknowledge an IP binding"),
+    };
     if (name.endsWith("mikrotik-collection.server")) return collection;
     if (name.endsWith("customer-grace")) return grace;
     if (name.endsWith("pppoe-secret.server")) return { decryptPppoeSecret: async () => { throw new Error("Accounting must not decrypt secrets"); } };
