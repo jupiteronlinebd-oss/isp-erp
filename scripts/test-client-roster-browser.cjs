@@ -132,6 +132,8 @@ async function checkMenus(page, name, label) {
     await collect.locator('a[href*="payment-receipt"]').waitFor();
     if(index===4)await page.screenshot({path:path.join(output,label+'-paid-collect.png'),fullPage:false});
     if(index===0){
+      await page.screenshot({path:path.join(output,label+'-paid-month-preview.png'),fullPage:false});
+      const requestsBefore=await page.evaluate(()=>window.__fixtureRequests.length);
       await month.fill('2026-10');
       await page.waitForFunction(()=>document.querySelector('dialog[open].quick-collect-dialog select[required]')?.value==='201');
       assert.equal(await paymentDate.inputValue(),originalPaymentDate,'Bill Month and Payment Date are independent');
@@ -141,7 +143,11 @@ async function checkMenus(page, name, label) {
       await month.fill('2026-09');
       await collect.getByText('No eligible invoice for the selected month.',{exact:true}).waitFor();
       assert.equal(await collect.locator('form').count(),0);
-      assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST').length),0,'Month selection never sends a payment or network request');
+      const observed=await page.evaluate(start=>window.__fixtureRequests.slice(start).filter(request=>request.url!=='/api/session-heartbeat'),requestsBefore);
+      assert.deepEqual(observed,[
+        {url:'/billing/collections?customer_id=1&billing_period=2026-10&collection_request=1',method:'LOADER'},
+        {url:'/billing/collections?customer_id=1&billing_period=2026-09&collection_request=2',method:'LOADER'},
+      ],'Month changes only issue scoped collection reads; the independent shell heartbeat is excluded');
     }
     await page.keyboard.press('Escape');
     await collect.waitFor({state:'hidden'});
