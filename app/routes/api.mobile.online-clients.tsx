@@ -35,11 +35,14 @@ export async function loader(args: LoaderFunctionArgs) {
       } catch { payment.clear(); }
     }
     // Never return the web loader's sensitive network objects or management targets.
+    const canOpenRouter = hasPermission(user,"customers.view") && hasPermission(user,"network.nms.view");
     const clients = data.clients.map(c => ({
       id:c.id, name:c.name, client_code:c.client_code, server_name:c.server_name,
       protocol_type:c.protocol_type, connection_type:c.connection_type,
       zone_name:c.zone_name, sub_zone_name:c.sub_zone_name, box_name:c.box_name,
       package_name:c.package_name, olt_name:c.olt_name,
+      remote_ip:canOpenRouter && c.network?.ip_state==="live" ? c.network.live_pppoe_ip : null,
+      remote_ip_state:canOpenRouter ? c.network?.ip_state ?? "unavailable" : "unavailable",
       live_status:c.live_status, last_checked_at:c.last_checked_at, list_payment_status:payment.get(c.id) ?? null,
     }));
     return Response.json({ success:true, data:clients, options:data.options, stats:data.stats,

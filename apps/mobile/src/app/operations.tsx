@@ -9,6 +9,7 @@ import { MobileShell } from '@/components/mobile-shell';
 import { AppIcon } from '@/components/app-icon';
 import { useMobileLanguage } from '@/lib/mobile-language';
 import { useDisplayLabel } from '@/components/app-display-copy-provider';
+import { CustomerRouterManagementLink } from '@/components/customer-router-management-link';
 import { ReceiveBill } from '@/components/receive-bill';
 import { receiveBillTarget, receiveStatus } from '@/lib/receive-bill';
 
@@ -16,6 +17,7 @@ type Row = Record<string, unknown>;
 type Payload = Record<string, unknown>;
 type Translate = (label: string) => string;
 const bn: Record<string, string> = {
+  'Remote IP':'রিমোট আইপি', 'Router link unavailable':'রাউটারের লিংক পাওয়া যায়নি', 'No configured router link for this live session.':'এই লাইভ সেশনের জন্য রাউটারের লিংক সেট করা নেই।', 'Could not open the router login. Check your network access.':'রাউটারের লগইন খোলা যায়নি। নেটওয়ার্ক অ্যাক্সেস দেখুন।', 'Open known router login for':'অনুমোদিত রাউটার লগইন খুলুন', 'Checking router link…':'রাউটারের লিংক যাচাই হচ্ছে…',
   'Receive Bill':'বিল গ্রহণ', 'Done':'সম্পন্ন', 'Close':'বন্ধ',
   'Loading invoice choices…':'বিলের তালিকা লোড হচ্ছে…', 'Invoice choices temporarily unavailable.':'বিলের তালিকা সাময়িকভাবে পাওয়া যাচ্ছে না।',
   'No eligible invoice for this customer.':'এই গ্রাহকের উপযুক্ত বিল পাওয়া যায়নি।', 'Choose invoice':'বিল বেছে নিন',
@@ -251,7 +253,7 @@ function monitoringStatus(status: unknown, checked: unknown) {
   return Number.isFinite(millis) && millis <= Date.now() && Date.now()-millis <= 300000 ? status : 'Status unavailable';
 }
 
-function DataCard({ module, tab, item, t, onChangeStatus }: { module: string; tab: string; item: Row; t: Translate; onChangeStatus?: (ticket: Row) => void }) {
+function DataCard({ module, tab, item, t, onChangeStatus, openRouter = false }: { module: string; tab: string; item: Row; t: Translate; openRouter?: boolean; onChangeStatus?: (ticket: Row) => void }) {
   if (module === 'customers') return <View style={styles.recordCard}>
     <View style={styles.cardBody}>
       <View style={styles.cardHeader}><View style={styles.cardHeading}><Text selectable style={styles.customerName}>{value(item.name)}</Text><Text selectable style={styles.recordCode}>{t('Client code')}: {value(item.client_code)}</Text></View><View style={styles.amountBlock}><Text selectable style={styles.recordAmount}>{money(item.monthly_bill)}</Text><Text style={styles.amountCaption}>{t('Monthly bill')}</Text><Status status={item.status} t={t}/></View></View>
@@ -270,6 +272,8 @@ function DataCard({ module, tab, item, t, onChangeStatus }: { module: string; ta
       <Detail label="Client Code" content={item.client_code} t={t}/><Detail label="Server" content={item.server_name} t={t}/>
       <Detail label="Protocol" content={item.protocol_type} t={t}/><Detail label="Zone" content={[item.zone_name,item.sub_zone_name,item.box_name].filter(Boolean).join(' / ')} t={t}/>
       <Text style={styles.muted}>{t('Last checked')}: {value(item.last_checked_at)}</Text>
+      <Text style={styles.muted}>{t('Remote IP')}</Text><CustomerRouterManagementLink key={`${item.id}:${item.remote_ip}:${item.remote_ip_state}`}
+        customerId={Number(item.id)} remoteIp={typeof item.remote_ip==='string'?item.remote_ip:null} ipState={String(item.remote_ip_state || 'unavailable')} authorized={openRouter} t={t}/>
       <Status status={monitoringStatus(item.live_status,item.last_checked_at)} t={t}/>{receiveStatus(item.list_payment_status)?<Status status={receiveStatus(item.list_payment_status)} t={t}/>:null}</View>
   </View>;
   if (module === 'billing') return <View style={styles.recordCard}>
@@ -525,7 +529,7 @@ function StaffRecords({ identity, module, language, initialTab, initialQuery, pr
     <View style={styles.moduleToolbar}><Pressable accessibilityRole="button" onPress={() => router.replace('/')} style={styles.toolbarButton}><AppIcon name="back" size={20}/><Text style={styles.toolbarText}>{t('Back')}</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel={t('Refresh')} onPress={() => setRefresh(n => n + 1)} style={styles.toolbarButton}><AppIcon name="refresh" size={20}/><Text style={styles.toolbarText}>{t('Refresh')}</Text></Pressable></View>
     <FlatList data={paginated ? records : records.slice(0, visibleCount)} keyExtractor={(item, index) => `${module.key}:${tab}:${value(item.id || item['Customer ID'] || item.Sl)}:${index}`} renderItem={({ item }) => {
       const target = receiveBillTarget(module.key,tab,item,canReceive);
-      return <View><DataCard module={module.key} tab={tab} item={item} t={t} onChangeStatus={canManageSupport ? ticket => { setSupportNotice(''); setSupportEdit({ kind: 'status', ticket }); } : undefined}/>{target && <Pressable accessibilityRole="button" onPress={() => setReceive(target)} style={styles.outline}><Text style={styles.link}>{t('Receive Bill')}</Text></Pressable>}</View>;
+      return <View><DataCard module={module.key} tab={tab} item={item} t={t} openRouter={hasStaffPermission(identity,'customers.view') && hasStaffPermission(identity,'network.nms.view')} onChangeStatus={canManageSupport ? ticket => { setSupportNotice(''); setSupportEdit({ kind: 'status', ticket }); } : undefined}/>{target && <Pressable accessibilityRole="button" onPress={() => setReceive(target)} style={styles.outline}><Text style={styles.link}>{t('Receive Bill')}</Text></Pressable>}</View>;
     }} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page} ListHeaderComponent={<>{presentation[1]?<Text style={styles.muted}>{presentation[1]}</Text>:null}{header}{monitorSelectors}</>} ListFooterComponent={footer} ListEmptyComponent={loading ? <View style={styles.empty}><ActivityIndicator color="#496f9d"/><Text style={styles.muted}>{t('Loading records…')}</Text></View> : error ? null : <View style={styles.empty}><View style={styles.emptyMark}><Text style={styles.emptyMarkText}>⌕</Text></View><Text style={styles.cardTitle}>{t('No records found')}</Text><Text style={styles.emptyCaption}>{t('No verified records were returned for these filters.')}</Text>{hasFilters && <><Text style={styles.emptyCaption}>{t('Try another search or clear the filters.')}</Text><Pressable accessibilityRole="button" onPress={clearFilters} style={styles.outline}><Text style={styles.link}>{t('Clear filters')}</Text></Pressable></>}</View>} refreshControl={<RefreshControl refreshing={loading} onRefresh={() => setRefresh(n => n + 1)} tintColor="#496f9d"/>}/>
     {canReceive && receive && <ReceiveBill key={`${receive.customerId}:${receive.preferredInvoiceId || ''}`} {...receive} t={t} onClose={() => setReceive(null)}
       onSaved={() => { setReceive(null); setRefresh(n => n+1); }}/>}

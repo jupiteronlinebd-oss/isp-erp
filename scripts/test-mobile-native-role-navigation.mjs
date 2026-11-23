@@ -155,7 +155,7 @@ const operations = loadTs('apps/mobile/src/app/operations.tsx', {
   '@/lib/api': { apiRequest: () => { throw new Error('Unexpected live request'); } },
   '@/lib/staff-modules': modules,
   '@/components/mobile-shell': {}, '@/components/app-icon': {}, '@/lib/mobile-language': {},
-  '@/components/app-display-copy-provider': {}, '@/components/receive-bill': {}, '@/lib/receive-bill': {},
+  '@/components/customer-router-management-link': {}, '@/components/app-display-copy-provider': {}, '@/components/receive-bill': {}, '@/lib/receive-bill': {},
 });
 const createInput = { kind: 'create', customerId: 7, subject: ' Test issue ', description: ' Test details ', priority: 'high' };
 const writes = [];

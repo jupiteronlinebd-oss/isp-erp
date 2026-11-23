@@ -11,13 +11,18 @@ for (const [name, pattern] of [
   ["independent optional data failures", /Promise\.allSettled\(/],
   ["fulfilled result handling", /result\.status === "fulfilled"/],
   ["no-store responses", /Cache-Control": "no-store"/],
-  ["invoice fallback", /invoices: optionalRows\(invoices/],
-  ["ticket fallback", /tickets: optionalRows\(tickets/],
-  ["usage fallback", /usage: optionalRows\(usage/],
-  ["session fallback", /sessions: optionalRows\(sessions/],
+  ["invoice fallback", /invoices: invoiceSection\.rows/],
+  ["ticket fallback", /tickets: ticketSection\.rows/],
+  ["usage fallback", /usage: usageSection\.rows/],
+  ["session fallback", /sessions: sessionSection\.rows/],
 ]) {
   const matches = source.match(pattern);
   assert(matches, `Missing mobile client contract: ${name}`);
   if (name === "customer-scoped optional queries") assert(matches.length >= 4, "All optional queries must be customer-scoped");
 }
 console.log("Mobile client optional-data contract checks passed");
+await import('./test-mobile-client-dashboard-availability.mjs');
+await import('./test-mobile-receive-bill.mjs');
+await import('./test-mobile-online-clients-native.mjs');
+await import('./test-mobile-display-copy.cjs');
+await import('./test-customer-router-management.cjs');

@@ -53,6 +53,7 @@ export default [
   route("network/nms", "routes/nms.tsx"),
   route("network/olt-dashboard", "routes/network-olt-dashboard.tsx"),
   route("api/mobile/display-copy", "routes/api.mobile.display-copy.ts"),
+  route("api/mobile/customer-router-management/:customerId", "routes/api.mobile.customer-router-management.ts"),
   route("api/mobile/online-clients", "routes/api.mobile.online-clients.tsx"),
   route("network/online-clients", "routes/network-online-clients.tsx"),
   route("network/olt-snmp-monitoring", "routes/network-olt-snmp-monitoring.tsx"),

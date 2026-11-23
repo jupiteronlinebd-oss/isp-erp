@@ -32,6 +32,6 @@ for(const [k,t] of [['online','2026-11-23 00:55:00'],['offline','2026-11-23 01:0
 assert.match(ops,/server','Server','servers/);
 assert.match(ops,/protocol','Protocol','protocols/);
 assert.match(ops,/key==='zone'\?\{sub_zone:'',box:''\}/);
-assert.match(fs('workers/app.ts'),/request.method==="GET" && path==="\/api\/mobile\/online-clients"/);
+assert.match(fs('workers/app.ts'),/request.method==="GET" && \(path==="\/api\/mobile\/online-clients"/);
 assert.match(fs('apps/mobile/src/lib/staff-modules.ts'),/onlineClients.*customers.view.*customers.list/);
 console.log('Native monitoring: scope delegated, permissions, route errors, safe projection, fresh/stale/offline data, selectors passed.');
