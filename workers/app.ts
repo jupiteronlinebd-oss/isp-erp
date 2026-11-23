@@ -16,6 +16,7 @@ import { sendSms } from "../app/lib/sms";
 import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
 import { linkedCustomerRouter, customerConnectionRead, requestConnection, pullConnectionCommands, acknowledgeConnectionCommand, validPositive, validState } from "../app/lib/customer-connection.server";
+import { listTelemetryRegistrations, registerScopedHttpsRouter } from "../app/lib/mikrotik-telemetry-registrations.server";
 import { handlePppoeAgentSetup, handlePppoeAgentWebhook } from "../app/lib/pppoe-agent.server";
 import { authenticateMikrotikAgentRequest, handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll, handleMikrotikAgentPing, handleMikrotikAgentDiscovery, handleMikrotikAgentAdmin, enqueueMikrotikAgentCommand } from "./lib/mikrotik-agent";
 import { normalizePingTargetAddress } from "../app/lib/network-ping-target-address";
@@ -241,6 +242,15 @@ async function handleNetworkIngestCredentials(request:Request,env:Env,session:St
 async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
+  if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
+  if(body?.operation==="register_scoped"){
+    const {branch_id:branchId,pop_id:popId=null,registration_id:registrationId=null}=body;
+    const name=typeof body.name==="string"?body.name.trim():"";
+    const validId=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&value>0;
+    if(!name||name.length>80||!validId(branchId)||(popId!==null&&!validId(popId))||(registrationId!==null&&!validId(registrationId)))
+      return Response.json({success:false,error:"Enter a router name and a valid Branch/POP."},{status:400});
+    return registerScopedHttpsRouter(env.DB,session,name,branchId,popId,registrationId);
+  }
   // Reversible removal only. Never deactivate a connected, mapped or credentialed HTTPS router.
   if(body?.operation==="archive"||body?.operation==="restore"){
     if(!networkIsAdmin(session)||!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"Administrator permission required to archive or restore HTTPS routers."},{status:403});
@@ -313,14 +323,17 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
     if(existing)return Response.json({success:true,already_registered:true,router:existing},{headers:{"Cache-Control":"no-store"}});
   }
   if(!name)return Response.json({success:false,error:"Router name or an existing MikroTik inventory router is required."},{status:400});
-  // Preserve existing HTTPS registrations and working telemetry tokens; do not create
-  // ambiguous duplicate active routers when the same display name is submitted.
-  const duplicate=await env.DB.prepare(
-    "SELECT id,name FROM network_ingest_routers WHERE lower(trim(name))=lower(?) AND is_active=1 LIMIT 1"
-  ).bind(name).first<{id:number;name:string}>();
-  if(duplicate)return Response.json({success:false,error:"An active HTTPS router with this name already exists. Select its saved registration rather than creating a duplicate.",existing_router_id:duplicate.id},{status:409,headers:{"Cache-Control":"no-store"}});
-  const result=await env.DB.prepare("INSERT INTO network_ingest_routers (name,mikrotik_router_id,created_by) VALUES (?,?,?)").bind(name,mikrotikRouterId,session.staffId).run();
+  const result=await env.DB.prepare(`INSERT INTO network_ingest_routers (name,mikrotik_router_id,created_by)
+    SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM network_ingest_routers WHERE is_active=1
+      AND lower(trim(name))=lower(?) AND (? IS NULL OR mikrotik_router_id IS NULL OR mikrotik_router_id=?))
+    ON CONFLICT DO NOTHING`).bind(name,mikrotikRouterId,session.staffId,name,mikrotikRouterId,mikrotikRouterId).run();
+  if(Number(result.meta.changes)!==1){
+    const existing=mikrotikRouterId===null?await env.DB.prepare("SELECT min(id) AS id,name,is_active,last_seen_at FROM network_ingest_routers WHERE is_active=1 AND mikrotik_router_id IS NULL AND lower(trim(name))=lower(?) HAVING count(*)=1").bind(name).first():await env.DB.prepare("SELECT id,name,is_active,last_seen_at FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1").bind(mikrotikRouterId).first();
+    if(existing)return Response.json({success:true,already_registered:true,router:existing},{headers:{"Cache-Control":"no-store"}});
+    return Response.json({success:false,error:"An active HTTPS router with this name already exists or requires review. Select its saved registration."},{status:409});
+  }
   return Response.json({success:true,router:{id:result.meta.last_row_id,name,is_active:1,last_seen_at:null,mikrotik_router_id:mikrotikRouterId}},{headers:{"Cache-Control":"no-store"}});
+
 }
 
 async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSession):Promise<Response>{
@@ -991,7 +1004,8 @@ async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:nu
     hiddenIds=new Set((visibility.results||[]).map(v=>Number(v.router_id)));
   }catch{ /* Read-only fallback before additive migration is applied; do not hide any router. */ }
   const data=(rows.results||[]).map((r:any)=>({...r,ui_hidden:hiddenIds.has(Number(r.id))?1:0}));
-  return Response.json({success:true,data,telemetry_online_window_seconds:120},{headers:{"Cache-Control":"no-store"}});
+  const standaloneTelemetry=await listTelemetryRegistrations(db,session.role,true).catch(()=>null);
+  return Response.json({success:true,data,standaloneTelemetry,telemetry_online_window_seconds:120},{headers:{"Cache-Control":"no-store"}});
  }
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
  const form=await request.formData(),op=String(form.get("op")||"");
@@ -1058,7 +1072,6 @@ async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:nu
  if(branchId&&!await db.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branchId).first())return Response.json({success:false,error:"Select an active branch."},{status:400});
  if(popId&&!await db.prepare("SELECT id FROM pops WHERE id=? AND branch_id=?").bind(popId,branchId).first())return Response.json({success:false,error:"Selected POP must belong to the selected branch."},{status:400});
  if(!await networkBranchPopAllowed(db,session,branchId,popId))return Response.json({success:false,error:"Selected Branch/POP is outside your assigned scope."},{status:403});
- if(!await networkBranchPopAllowed(db,session,branchId,popId))return Response.json({success:false,error:"Selected Branch/POP is outside your assigned scope."},{status:403});
  let host:string;try{host=validateRouterHost(rawHost);}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Invalid router address."},{status:400});}
  const existingRouter=await db.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE host=? AND port=?").bind(host,port).first<any>();if(existingRouter&&!await networkBranchPopAllowed(db,session,existingRouter.branch_id==null?null:Number(existingRouter.branch_id),existingRouter.pop_id==null?null:Number(existingRouter.pop_id)))return Response.json({success:false,error:"An existing router with this endpoint is outside your assigned Branch/POP scope."},{status:403});
  try{const result=await testRouterApi(host,port,username,password,timeout),secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY,ciphertext=await encryptRouterPassword(password,secret),now=new Date().toISOString();
@@ -1079,6 +1092,7 @@ async function handleNetworkDevices(request:Request,env:Env,session:StaffSession
  if(!["olt","switch"].includes(type)||!name)return Response.json({success:false,error:"Choose OLT or Switch and enter a device name."},{status:400});
  const managePermission=type==="olt"?"network.olt.manage":"network.switch.manage";if(!networkIsAdmin(session)&&!hasPermission(session,managePermission))return Response.json({success:false,error:"Device-category manage permission required."},{status:403});
  if(id){const existingDevice=await db.prepare("SELECT device_type,branch_id,pop_id FROM network_devices WHERE id=?").bind(id).first<any>();if(!existingDevice)return Response.json({success:false,error:"Device not found."},{status:404});const oldManage=existingDevice.device_type==="olt"?"network.olt.manage":"network.switch.manage";if(!networkIsAdmin(session)&&!hasPermission(session,oldManage))return Response.json({success:false,error:"You cannot move or edit a device outside your category permission."},{status:403});if(!await networkBranchPopAllowed(db,session,existingDevice.branch_id==null?null:Number(existingDevice.branch_id),existingDevice.pop_id==null?null:Number(existingDevice.pop_id)))return Response.json({success:false,error:"Existing device is outside your assigned Branch/POP scope."},{status:403});}
+ if(!await networkBranchPopAllowed(db,session,branchId,popId))return Response.json({success:false,error:"Selected Branch/POP is outside your assigned scope."},{status:403});
  if(port!==null&&(!Number.isInteger(port)||port<1||port>65535))return Response.json({success:false,error:"Invalid management port."},{status:400});
  if(!Number.isInteger(ponPortCount)||ponPortCount<0||ponPortCount>512||(type==="switch"&&ponPortCount!==0))return Response.json({success:false,error:"PON port count must be 0–512 for an OLT and 0 for a Switch."},{status:400});
  if(branchId&&!await db.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branchId).first())return Response.json({success:false,error:"Select an active branch."},{status:400});

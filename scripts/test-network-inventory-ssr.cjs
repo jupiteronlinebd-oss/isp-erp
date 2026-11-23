@@ -20,12 +20,13 @@ function loadLocalTypescript(filename) {
   const values = {};
   localModules.set(absolute, values);
   const javascript = ts.transpileModule(fs.readFileSync(absolute, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    fileName: absolute,
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
   vm.runInNewContext(javascript, {
     exports: values,
     require(specifier) {
-      if (specifier === 'react') return React;
+      if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
       if (!specifier.startsWith('.')) throw new Error('Unexpected language import: ' + specifier);
       const base = path.resolve(path.dirname(absolute), specifier);
       const target = [base + '.ts', path.join(base, 'index.ts')].find(file => fs.existsSync(file));
@@ -55,7 +56,7 @@ assert.doesNotMatch(source, /useEffect\(\(\)=>\{setRows\(devices\);\},\[devices\
 
 assert.match(source, /const savedRouters=routerAccessDenied\?\[\]:routerRows\.source===routers\?routerRows\.rows:routers;/,
   'A new MikroTik loader snapshot must synchronously supersede cached API inventory');
-assert.match(source, /setRouterRows\(\{source:routers,rows:Array\.isArray\(payload\.data\)\?payload\.data:\[\]\}\)/,
+assert.match(source, /setRouterRows\(\{source:routers,rows:Array\.isArray\(payload\.data\)\?payload\.data:\[\],standalone:payload\.standaloneTelemetry\?\?null\}\)/,
   'Router refresh must be scoped to the loader snapshot that initiated it');
 assert.match(source, /\},\[routers\]\);\s*const buildStagedAgentInstaller=/,
   'Periodic router refresh must attach to the current loader snapshot');
@@ -70,7 +71,7 @@ assert.doesNotMatch(source, /\{agentTokenResult\?<div role="group"/,
 // cached rows and staged installer before the next loader revalidation.
 assert.match(source, /const canManage=serverCanManage&&!routerAccessDenied;/,
   'Router writes must be disabled after a denied list request');
-assert.match(source, /if\(response\.status===401\|\|response\.status===403\)\{[\s\S]*?setRouterAccessDenied\(true\);setRouterRows\(\{source:routers,rows:\[\]\}\);setAgentTokenResult\(null\);/,
+assert.match(source, /if\(response\.status===401\|\|response\.status===403\)\{[\s\S]*?setRouterAccessDenied\(true\);setRouterRows\(\{source:routers,rows:\[\],standalone:\[\]\}\);setAgentTokenResult\(null\);/,
   'Denied router list reads must hide both cached rows and a staged agent token');
 assert.match(source, /const rows=readAccessDenied\?\[\]:inventoryRows\.source===devices\?inventoryRows\.rows:devices;/,
   'Denied device list reads must hide cached device rows');
@@ -94,6 +95,8 @@ vm.runInNewContext(output, {
       useUiLanguage: () => useRealLanguage ? loadLocalTypescript('app/lib/use-ui-language.ts').useUiLanguage()
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
     };
+    if (specifier === '../components/NetworkLocationFields') return loadLocalTypescript('app/components/NetworkLocationFields.tsx');
+    if (specifier === '../lib/mikrotik-telemetry-registrations.server') return loadLocalTypescript('app/lib/mikrotik-telemetry-registrations.server.ts');
     if (specifier === '../components/RouterFailoverSettings') return {RouterFailoverSettings:()=>null};
     if (specifier === '../components/MikrotikPppoeAgentSetup') return { default: () => null };
     if (specifier === '../lib/mikrotik-router-agent-installer') return { buildMikrotikRouterAgentInstaller: unexpected };
@@ -226,6 +229,11 @@ async function verifyNetworkInventoryLoaderFailures() {
   }));
   const db = failures => ({
     prepare(sql) {
+      if (sql.includes('FROM network_ingest_routers r')) {
+        assert.equal(loaderSession.role, 'admin', 'Standalone registration lookup is administrator-only');
+        assert.ok(sql.includes('WHERE r.mikrotik_router_id IS NULL'));
+        return {all: async () => ({results:[{id:4,name:'JOS_GW',is_active:1,mikrotik_router_id:null,telemetry_online:0,last_seen_at:null}]})};
+      }
       const table = sql.includes('FROM branches b') ? 'branches'
         : sql.includes('FROM pops p') ? 'pops'
         : sql.includes('FROM network_devices d') ? 'devices'
@@ -251,6 +259,15 @@ async function verifyNetworkInventoryLoaderFailures() {
     params: { module },
   });
   loaderSession = { staffId: 7, role: 'admin', permissions: ['*'] };
+  routeParams = {module:'mikrotik'};
+  useRealLanguage=false; language='en';
+  routeData = await load('mikrotik');
+  const existingInventory={id:4,name:'Existing physical router',host:'router.invalid',port:0,username:'router-agent',
+    branch_id:1,pop_id:10,is_active:1,telemetry_router_id:2,telemetry_online:0};
+  routeData.routers=[existingInventory];
+  const initialHtml = renderToStaticMarkup(React.createElement(exported.default));
+  assert.equal((initialHtml.match(/JOS_GW/g)||[]).length,1);
+  assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('Waiting for first heartbeat'));
   const normal = await load('olts');
   assert.equal(normal.loadError, false);
   assert.equal(normal.devices.length, 1);

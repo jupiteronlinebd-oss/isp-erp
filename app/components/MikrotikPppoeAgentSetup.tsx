@@ -1,3 +1,5 @@
+import {useUiLanguage} from "../lib/use-ui-language";
+import {NetworkLocationFields,type NetworkLocationOptions} from "./NetworkLocationFields";
 import {useCallback,useEffect,useMemo,useState} from "react";
 import {buildPppoeAgentTerminalInstaller,PPPOE_AGENT_SCHEDULER_HOOK} from "../lib/mikrotik-pppoe-agent-template";
 
@@ -9,9 +11,11 @@ const input:React.CSSProperties={width:"100%",padding:"10px 12px",border:"1px so
 const action:React.CSSProperties={padding:"10px 13px",borderRadius:8,border:"1px solid #b6c7d8",fontWeight:700,background:"#f6fafc",cursor:"pointer"};
 const read=async(r:Response)=>{const j=await r.json().catch(()=>({})) as Record<string,any>;if(!r.ok||!j.success)throw new Error(String(j.error||"Request failed (HTTP "+r.status+")"));return j;};
 
-export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Router[];canManage:boolean}){
+export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops,requestedRegistration,onRegistrationChanged}:NetworkLocationOptions & {routers:Router[];canManage:boolean;requestedRegistration:{id:number}|null;onRegistrationChanged:()=>Promise<void>}){
+ const {t}=useUiLanguage();
  const [payload,setPayload]=useState<SetupResult|null>(null);
  const [selected,setSelected]=useState("");
+ useEffect(()=>{if(requestedRegistration)setSelected(String(requestedRegistration.id));},[requestedRegistration]);
  const [webhookName,setWebhookName]=useState("JOS-ERP");
  const [inventoryId,setInventoryId]=useState("");
  const [addRouterName,setAddRouterName]=useState("");
@@ -61,23 +65,32 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
   }catch(e){setError(e instanceof Error?e.message:"Agent action failed");}
   finally{setBusy(false);}
  };
- const addHttpsRouter=async()=>{
-  const name=addRouterName.trim();
+ const refreshRegistrationLists=async()=>{
+  const results=await Promise.allSettled([refresh(),onRegistrationChanged()]);
+  if(results.some(result=>result.status==="rejected"))setError("Registration saved. Refresh the page to load the latest router lists.");
+ };
+ const addHttpsRouter=async(form:HTMLFormElement,legacy?:{id:number;name:string})=>{
+  const name=legacy?.name??addRouterName.trim();
+  const branchId=Number(new FormData(form).get("branch_id"))||null;
+  const popId=Number(new FormData(form).get("pop_id"))||null;
+  const existing=legacy?null:addInventoryRouterId;
   if(!canManage||busy||(!name&&!addInventoryRouterId))return;
-  if(!addInventoryRouterId&&!payload?.can_link){setError("Only administrators can add a standalone HTTPS/CGNAT router. Select an existing inventory router.");return;}
+  if(!existing&&!branchId&&!payload?.can_link){setError("Select your assigned Branch/POP.");return;}
   setBusy(true);setError("");setNotice("");
   try{
    const j=await read(await fetch("/api/network-ingest/routers",{
     method:"POST",credentials:"same-origin",
     headers:{"Content-Type":"application/json",Accept:"application/json"},
-    body:JSON.stringify({name,mikrotik_router_id:addInventoryRouterId?Number(addInventoryRouterId):null})
+    body:JSON.stringify(!existing&&branchId?{operation:"register_scoped",name,branch_id:branchId,pop_id:popId,registration_id:legacy?.id??null}:{name,mikrotik_router_id:addInventoryRouterId?Number(addInventoryRouterId):null})
    }));
    const id=Number(j.router?.id);
    if(!Number.isSafeInteger(id)||id<=0)throw new Error("Router registration returned no valid ID");
-   await refresh();setSelected(String(id));setAddRouterName("");setAddInventoryRouterId("");
+   setSelected(String(id));setAddRouterName("");setAddInventoryRouterId("");
    setNotice(j.already_registered
     ?"This HTTPS router already exists. Selected its saved registration; no credential or scheduler was changed."
-    :"New HTTPS/CGNAT router registered. Select it above to configure the PPPoE Agent. No token, RouterOS script or scheduler was changed.");
+    :String(j.router.name||name)+" · HTTPS #"+id+" registered.");
+   setHttpsTab("active");
+   await refreshRegistrationLists();
   }catch(e){setError(e instanceof Error?e.message:"Could not register HTTPS router");}
   finally{setBusy(false);}
  };
@@ -87,7 +100,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
   setBusy(true);setError("");setNotice("");
   try{
    const j=await read(await fetch("/api/network-ingest/routers",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({operation:"rename",router_id:httpsEditId,name:httpsEditName.trim()})}));
-   await refresh();setHttpsEditId(null);setNotice(String(j.message||"HTTPS Router name saved."));
+   await refreshRegistrationLists();setHttpsEditId(null);setNotice(String(j.message||"HTTPS Router name saved."));
   }catch(e){setError(e instanceof Error?e.message:"HTTPS router edit failed");}
   finally{setBusy(false);}
  };
@@ -98,7 +111,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
   try{
    const j=await read(await fetch("/api/network-ingest/routers",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({operation:op,router_id:id})}));
    if(op==="archive"&&selected===String(id))setSelected("");
-   await refresh();
+   await refreshRegistrationLists();
    setNotice(String(j.message||"Router status updated; no data deleted."));
   }catch(e){setError(e instanceof Error?e.message:"Could not update HTTPS router archive status");}
   finally{setBusy(false);}
@@ -108,12 +121,12 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
   setBusy(true);setError("");setNotice("");
   try{
    await read(await fetch("/api/network-ingest/routers",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({existing_ingest_router_id:agent.router_id,mikrotik_router_id:Number(inventoryId)})}));
-   await refresh();setNotice("Existing telemetry registration linked. The working token and script were not changed.");
+   await refreshRegistrationLists();setNotice("Existing telemetry registration linked. The working token and script were not changed.");
   }catch(e){setError(e instanceof Error?e.message:"Could not link existing telemetry router");}
   finally{setBusy(false);}
  };
  const copy=async(value:string)=>{try{await navigator.clipboard.writeText(value);setNotice("Copied. Keep the agent key and script confidential.");}catch{setError("Clipboard permission denied. Select and copy the code manually.");}};
- return <section style={shell}>
+ return <section id="https-router-setup" style={shell}>
    <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"start",flexWrap:"wrap"}}>
     <div><div style={{fontSize:12,color:"#64748b"}}>MikroTik Server / PPPoE Management</div><h2 style={{fontSize:19,margin:"5px 0"}}>JOS-ERP PPPoE Agent &amp; Webhook</h2><p style={{margin:"5px 0 12px",fontSize:13,color:"#526477",lineHeight:1.5}}>Dedicated outbound HTTPS PPPoE control. Existing MikroTik, telemetry token, 30-second scheduler, billing and customer history remain unchanged.</p></div>
     <button type="button" onClick={()=>void refresh().catch(e=>setError(String(e)))} style={action} disabled={busy}>Refresh Status</button>
@@ -123,19 +136,20 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
    {canManage?<div style={{margin:"14px 0",padding:13,border:"1px solid #bdd8ef",background:"#f4f9fd",borderRadius:10}}>
      <strong style={{fontSize:14}}>Add HTTPS / CGNAT Telemetry Router</strong>
      <p style={{fontSize:12,color:"#475569",margin:"6px 0 10px"}}>Register a new private-IP MikroTik without public API-SSL. This does not issue or rotate a telemetry token, install a script, or affect saved routers. Check the existing list first to avoid duplicates.</p>
-     <form onSubmit={e=>{e.preventDefault();void addHttpsRouter();}} style={{display:"grid",gap:10,gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",alignItems:"end"}}>
+     <form onSubmit={e=>{e.preventDefault();void addHttpsRouter(e.currentTarget);}} style={{display:"grid",gap:10,gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",alignItems:"end"}}>
       <label style={{display:"grid",gap:5,fontSize:13,fontWeight:700}}>New HTTPS Router Name
        <input style={input} value={addRouterName} onChange={e=>setAddRouterName(e.target.value)} placeholder="e.g. New-POP-MikroTik" maxLength={80} required={!addInventoryRouterId} disabled={busy}/>
       </label>
-      <label style={{display:"grid",gap:5,fontSize:13,fontWeight:700}}>Link Existing Inventory Router (optional)
-       <select style={input} value={addInventoryRouterId} onChange={e=>setAddInventoryRouterId(e.target.value)} disabled={busy}>
-        <option value="">Standalone HTTPS / CGNAT Router</option>
-        {routers.filter(r=>r.is_active).map(r=><option key={r.id} value={r.id}>{r.name} (#{r.id})</option>)}
-       </select>
-      </label>
-      <button type="submit" style={{...action,background:"#1e415c",color:"white"}} disabled={busy||(!addRouterName.trim()&&!addInventoryRouterId)||(!addInventoryRouterId&&!payload?.can_link)}>{busy?"Working…":"Add HTTPS Router"}</button>
+      {!addInventoryRouterId&&<NetworkLocationFields branches={branches} pops={pops} allowUnassigned={Boolean(payload?.can_link)}/>}
+      <details onToggle={event=>{if(!event.currentTarget.open)setAddInventoryRouterId("");}}>
+        <summary>{t("Use a router already in inventory")}</summary>
+        <select name="existing_inventory_router" aria-label="Existing inventory router" style={input} value={addInventoryRouterId} onChange={e=>setAddInventoryRouterId(e.target.value)} disabled={busy}>
+          <option value="">{t("Select saved router")}</option>
+          {routers.filter(r=>r.is_active).map(r=><option key={r.id} value={r.id}>{r.name} (#{r.id})</option>)}
+        </select>
+      </details>
+      <button type="submit" style={{...action,background:"#1e415c",color:"white"}} disabled={busy||(!addRouterName.trim()&&!addInventoryRouterId)}>{busy?"Working…":"Add HTTPS Router"}</button>
      </form>
-     {!payload?.can_link?<p style={{fontSize:12,color:"#92400e",margin:"9px 0 0"}}>Standalone HTTPS router registration requires Administrator permission. Scoped users can select an existing inventory router.</p>:null}
      <p style={{fontSize:12,color:"#475569",margin:"9px 0 0"}}>For a new telemetry sender token, use <a href="/network" style={{color:"#0369a1"}}>Network → HTTPS Telemetry Setup</a>. Existing tokens are never automatically rotated.</p>
     </div>:null}
    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(230px,1fr))",gap:12}}>
@@ -201,7 +215,11 @@ export default function MikrotikPppoeAgentSetup({routers,canManage}:{routers:Rou
     {agent.configured?<p style={{fontSize:12,color:"#92400e",margin:0}}>Existing key cannot be displayed again. Rotating invalidates the old PPPoE agent key immediately; it does not rotate the telemetry key. Run the new agent only after validating a test PPPoE account.</p>:null}
     {!agent.linked_inventory_router_id?<div style={{border:"1px solid #fcd34d",borderRadius:9,padding:12,background:"#fffdf3"}}>
       <strong style={{fontSize:13}}>PPPoE customer mapping still required for automatic ON/OFF</strong>
-      <p style={{fontSize:12,margin:"5px 0 8px"}}>Agent Key and Installer work with this existing HTTPS router. PPPoE commands remain Pending until the router has an explicit matching inventory/Customer mapping. Link only the real corresponding inventory record; do not guess or create a duplicate.</p>
+      <p style={{fontSize:12,margin:"5px 0 8px"}}>{t("PPPoE commands remain Pending until a customer is mapped to this router.")} {t("Assign this registration to its location once. If the physical router is already saved, select that record below.")}</p>
+      {payload?.can_link&&branches.length>0&&<form key={agent.router_id} onSubmit={event=>{event.preventDefault();void addHttpsRouter(event.currentTarget,{id:agent.router_id,name:agent.router_name});}}>
+        <NetworkLocationFields branches={branches} pops={pops}/>
+        <button type="submit" disabled={busy} style={action}>{t("Assign location to this router")}</button>
+      </form>}
       {payload?.can_link?<div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
        <select aria-label="Existing API-SSL inventory router" style={{...input,maxWidth:320}} value={inventoryId} onChange={e=>setInventoryId(e.target.value)}><option value="">Choose exact existing inventory router</option>{routers.filter(r=>r.is_active).map(r=><option key={r.id} value={r.id}>{r.name} (#{r.id})</option>)}</select>
        <button type="button" style={action} disabled={busy||!inventoryId} onClick={()=>void linkExisting()}>Link Exact Router</button>

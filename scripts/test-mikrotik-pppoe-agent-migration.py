@@ -88,7 +88,7 @@ print("PPPoE Agent code guards: hashed separate key, CGNAT identity, mapping, TL
 
 # Router-registration UI regressions: ensure HTTPS/CGNAT can be added from MikroTik Server.
 server_page = (ROOT / "app" / "routes" / "module-placeholder.tsx").read_text(encoding="utf-8")
-assert '<MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage}/>' in server_page
+assert '<MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage}' in server_page and 'onRegistrationChanged={reloadRouters}' in server_page
 assert 'Add / Register MikroTik Router (API-SSL)' in server_page
 assert 'Add HTTPS / CGNAT Telemetry Router' in panel
 assert 'Add HTTPS Router' in panel
@@ -120,7 +120,8 @@ assert '"DELETE FROM erp_mikrotik_routers WHERE id=?' not in worker
 assert 'if(op==="delete")return Response.json({success:false' in worker
 assert 'mikrotik.https_router.archived' in worker and 'mikrotik.https_router.restored' in worker
 assert 'mikrotik.router.archived' in worker and 'mikrotik.router.restored' in worker
-assert 'r.is_active' in agent and 'ORDER BY r.is_active DESC,r.name' in agent
+registrations=(ROOT / 'app/lib/mikrotik-telemetry-registrations.server.ts').read_text(encoding='utf-8')
+assert 'listTelemetryRegistrations(db, session.role)' in agent and 'ORDER BY r.is_active DESC,r.name' in registrations
 print("PASS: API-SSL and HTTPS router reversible Remove/Restore, connected-router guards, no destructive delete or token rotation")
 
 
@@ -166,7 +167,7 @@ assert 'Last HTTPS:' in page and 'Heartbeat-based' in page
 assert 'onSubmit={saveMetadata}' in page
 assert 'Hide from API-SSL List' in page and 'Show Again' in page
 assert 'useEffect' in page and '30000' in page
-assert 'CASE WHEN COALESCE(c.last_seen_at,r.last_seen_at)' in agent
+assert 'CASE WHEN COALESCE(c.last_seen_at,r.last_seen_at)' in registrations
 assert 'telemetry_online' in panel and 'Last HTTPS:' in panel
 assert 'onSubmit={renameHttpsRouter}' in panel and 'Archived (' in panel
 

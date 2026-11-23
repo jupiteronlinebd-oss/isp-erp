@@ -49,7 +49,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const placeholders=ids.map(()=>"?").join(",");
  const [obsR,assignedR,candidatesR,inferredR]=await Promise.all([
   ids.length?db.prepare("SELECT o.device_id,o.router_id,r.name AS router_name,o.management_ip,o.advertised_identity,o.advertised_platform,o.mac_address,o.local_interface,o.match_basis,o.last_seen_at,o.seen_count "+
-   "FROM olt_router_observations o JOIN erp_mikrotik_routers r ON r.id=o.router_id WHERE o.device_id IN ("+placeholders+") AND "+
+   "FROM olt_router_observations o JOIN erp_mikrotik_routers r ON r.id=o.router_id JOIN network_devices device ON device.id=o.device_id AND device.branch_id=r.branch_id AND device.pop_id IS r.pop_id WHERE o.device_id IN ("+placeholders+") AND "+
    "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=r.branch_id AND (s.pop_id IS NULL OR s.pop_id=r.pop_id))) "+
    "ORDER BY o.last_seen_at DESC LIMIT 3000").bind(...ids,admin?1:0,session.staffId).all<Observation>().catch(()=>({results:[] as Observation[]})):Promise.resolve({results:[] as Observation[]}),
   ids.length?db.prepare("SELECT m.device_id,ir.name AS router_name,ir.mikrotik_router_id FROM network_ingest_device_map m JOIN network_ingest_routers ir ON ir.id=m.router_id WHERE m.device_id IN ("+placeholders+") AND (?=1 OR EXISTS (SELECT 1 FROM erp_mikrotik_routers r JOIN staff_branch_scopes s ON s.branch_id=r.branch_id AND (s.pop_id IS NULL OR s.pop_id=r.pop_id) WHERE r.id=ir.mikrotik_router_id AND s.staff_id=?))").bind(...ids,admin?1:0,session.staffId).all<Assigned>().catch(()=>({results:[] as Assigned[]})):Promise.resolve({results:[] as Assigned[]}),
@@ -99,13 +99,14 @@ export async function loader({context,request}:LoaderFunctionArgs){
    ).bind(admin?1:0,session.staffId).all<DeviceRow>().catch(()=>({results:[] as DeviceRow[]})),
    db.prepare(
      "SELECT m.device_id,m.router_id,r.name AS router_name FROM network_device_router_links m "+
-     "JOIN erp_mikrotik_routers r ON r.id=m.router_id WHERE m.removed_at IS NULL AND "+
+     "JOIN erp_mikrotik_routers r ON r.id=m.router_id JOIN network_devices d ON d.id=m.device_id AND d.branch_id IS r.branch_id AND d.pop_id IS r.pop_id WHERE m.removed_at IS NULL AND "+
      "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))"
    ).bind(admin?1:0,session.staffId).all<DeviceLink>().catch(()=>({results:[] as DeviceLink[]}))
  ]);
  const newCandidates=candidateRowsResult.results||[];
  const registered=(registeredResult.results||[]).filter(d=>d.device_type==="olt"?canViewOlt:canViewSwitch);
- const deviceLinks=linksResult.results||[];
+ const visibleDevices=new Set(registered.map(d=>d.id));
+ const deviceLinks=(linksResult.results||[]).filter(link=>visibleDevices.has(link.device_id));
  const canManageOlt=admin||hasPermission(session,"network.olt.manage");
  const canManageSwitch=admin||hasPermission(session,"network.switch.manage");
  return {olts,routers,observations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch};
