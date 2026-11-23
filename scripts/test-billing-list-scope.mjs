@@ -396,6 +396,9 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({t:value=>value,language:'en'})};
     if(name.endsWith('/ClientNetworkDetails'))return networkComponents;
     if(name.endsWith('/BrandIcon'))return brandComponents;
+    if(name.endsWith('/CustomerBillsPanel'))return {CustomerBillsPanel:()=>null};
+    if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
+    if(name.endsWith('/customer-updates'))return {subscribeCustomerUpdates:()=>()=>{}};
     if(name.endsWith('/BillingStatusAction'))return {};
     if(name.endsWith('/BillReceiveButton')||name.endsWith('.css'))return {};
     throw Error('Unexpected action renderer dependency: '+name);
@@ -412,6 +415,7 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('/connection-duration'))return {ConnectionDuration:({status})=>React.createElement('span',{'data-observed-duration':status||'unknown'})};
     if(name.endsWith('/ClientNetworkDetails'))return {...networkComponents,ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BrandIcon'))return brandComponents;
+    if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
     if(name.endsWith('/customer-connection-control'))return {CustomerConnectionControl:({observedStatus,details})=>React.createElement('span',{'data-observed-control':observedStatus||'unknown'},React.createElement('details',{'data-control-details':true},details)),CustomerConnectionBulkControl:()=>null};
     if(name.startsWith('../lib/')||name.endsWith('.css'))return {};

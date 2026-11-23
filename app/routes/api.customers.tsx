@@ -30,7 +30,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       await listForStaff(env.DB,session,list,[customer],layout);
     }
     if(!hasPermission(session,"billing.view")&&!hasPermission(session,"payments.view")){delete customer.monthly_bill;delete customer.billing_status;}
-    return Response.json({success:true,customer_id:id,customer},{headers:{"Cache-Control":"no-store"}});
+    return Response.json({success:true,customer_id:id,customer,canViewBilling:hasPermission(session,"billing.view")},{headers:{"Cache-Control":"no-store"}});
   }
   const rawPage = url.searchParams.get("page") ?? "1";
   const rawLimit = url.searchParams.get("limit") ?? "20";

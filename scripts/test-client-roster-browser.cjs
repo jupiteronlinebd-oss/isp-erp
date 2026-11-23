@@ -90,7 +90,8 @@ async function checkMenus(page, name, label) {
       await assertMenuBounds(page,menu.locator(':scope > .roster-menu-panel'),'Action menu');
       assert.deepEqual(await menu.locator('[data-roster-action]').evaluateAll(items=>items.map(item=>item.dataset.rosterAction)),referenceActions,'All three pages expose the same eight canonical actions in the reference order');
       for(const action of referenceActions)assert.equal(await menu.locator(`[data-roster-action="${action}"]`).isVisible(),true,action+' is visible in the open shared Action menu');
-      for(const [action,pathname] of [['extend-date',`/customers/${index+1}/billing-date/expiry`],['edit',`/customers/${index+1}/edit`]]){
+      assert.equal(await menu.locator('[data-roster-action="extend-date"]').getAttribute('aria-haspopup'),'dialog','Expiry now opens the scoped billing settings dialog');
+      for(const [action,pathname] of [['edit',`/customers/${index+1}/edit`]]){
         const href=await menu.locator(`[data-roster-action="${action}"]`).getAttribute('href');
         assert.ok(href,action+' retains its existing customer-scoped route');assert.equal(new URL(href,page.url()).pathname,pathname);
       }
@@ -128,8 +129,16 @@ async function checkMonitoringDetails(page) {
   await details.locator('summary').click();
   await details.getByText('Last Checked',{exact:true}).waitFor();
   await details.getByText('Online duration',{exact:true}).waitFor();
-  const bounds=await details.evaluate(element=>{const box=element.getBoundingClientRect();return{left:box.left,right:box.right,viewport:innerWidth,scrollWidth:element.scrollWidth,clientWidth:element.clientWidth};});
+  // The desktop panel deliberately overlays a wider area than its summary.
+  // Measure the displayed panel and its fields, not the summary's scroll area.
+  const panel=details.locator(':scope>div');
+  const bounds=await panel.evaluate(element=>{const box=element.getBoundingClientRect();return{left:box.left,right:box.right,viewport:innerWidth,scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,clippedFields:[...element.querySelectorAll('dt,dd,small,a')].filter(field=>{const rect=field.getBoundingClientRect();return rect.width<=0||rect.height<=0||rect.left<box.left-1||rect.right>box.right+1||field.scrollWidth>field.clientWidth+1;}).map(field=>field.textContent)};});
   assert.ok(bounds.left>=0&&bounds.right<=bounds.viewport+1&&bounds.scrollWidth<=bounds.clientWidth+1,'Monitoring details retain the diagnostic fields without horizontal clipping');
+  assert.deepEqual(bounds.clippedFields,[],'All Monitoring diagnostic labels, values and links remain visibly inside the panel');
+  if(page.viewportSize().width>1200){
+    const control=await row.locator('[data-roster-group="control"]').boundingBox();
+    assert.ok(control&&bounds.right<=control.x+1,'The diagnostic panel opens away from Internet ON/OFF controls');
+  }
   await details.locator('summary').click();
   assert.equal(await details.getAttribute('open'),null);
 }
@@ -144,7 +153,7 @@ async function checkActionDialogs(page,name,label,readOnly=false){
     if(action==='profile'){
       await dialog.locator('.roster-profile-fields').waitFor();assert.match(await dialog.innerText(),/Rafiqul Islam/);
       assert.equal(await dialog.locator('iframe').count(),0,'Profile content uses the bounded customer read instead of a frame blocked by production headers');
-      if(readOnly)assert.doesNotMatch(await dialog.innerText(),/Monthly Bill|৳/,'The read-only profile response does not invent financial access');
+      if(readOnly){assert.doesNotMatch(await dialog.innerText(),/Monthly Bill|৳/,'The read-only profile response does not invent financial access');assert.equal(await dialog.locator('[data-menu-key="profile-generated-bills-tab"]').count(),0,'Generated Bills requires its independent financial permission');}
     }else if(action==='message'){
       await dialog.locator('textarea').waitFor();await dialog.locator('textarea').fill('Fixture message — do not send');
       const whatsapp=dialog.locator('[data-menu-key="client-message-whatsapp"]'),target=new URL(await whatsapp.getAttribute('href'));
@@ -303,6 +312,135 @@ async function checkSavedCollection(page,name,label){
 }
 async function paletteMetrics(page) {
   return page.evaluate(()=>{const shell=document.querySelector('.j-shell'),active=document.querySelector('.j-sidebar a[aria-current="page"]');return{reference:shell.dataset.listReference||null,header:getComputedStyle(document.querySelector('.j-topbar')).backgroundColor,canvas:getComputedStyle(document.querySelector('.j-content')).backgroundColor,action:getComputedStyle(shell).getPropertyValue('--jos-action').trim(),active:active?{text:active.textContent,color:getComputedStyle(active).color,background:getComputedStyle(active).backgroundImage==='none'?getComputedStyle(active).backgroundColor:getComputedStyle(active).backgroundImage}:null};});
+}
+const updateCounts=page=>page.evaluate(()=>({updates:window.__fixtureUpdates.length,revalidations:window.__revalidations,invoiceReads:window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length}));
+async function settleUpdates(page){await page.waitForFunction(()=>window.__fixtureRevalidationState==='idle');await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,120)));}
+async function assertSingleUpdate(page,before,change){
+  await page.waitForFunction(start=>window.__fixtureUpdates.length>start,before.updates);await settleUpdates(page);
+  const after=await updateCounts(page);assert.equal(after.updates,before.updates+1,'One successful save publishes one deduplicated customer event');
+  assert.equal(after.revalidations,before.revalidations+1,'The real shell performs one loader refresh without a loading/idle loop');
+  const event=await page.evaluate(()=>window.__fixtureUpdates.at(-1));assert.equal(event.customerId,1);assert.equal(event.change,change);
+  return after;
+}
+async function openProfileBills(page){
+  const menu=page.locator('table.client-roster-table tbody>tr').first().locator('.list-row-actions');
+  if(await menu.getAttribute('open')===null)await menu.locator('summary').click();
+  await menu.locator('[data-roster-action="profile"]').click();
+  const profile=page.locator('dialog[data-roster-dialog="profile"]');
+  await profile.locator('[data-menu-key="profile-generated-bills-tab"]').click();
+  const panel=profile.locator('[data-menu-key="customer-generated-bills"]');await panel.locator('tr[data-invoice-id="101"]').waitFor();
+  return {profile,panel};
+}
+async function checkBillingSettingsWorkflow(page,label){
+  const menu=page.locator('table.client-roster-table tbody>tr').first().locator('.list-row-actions');
+  await menu.locator('summary').click();await menu.locator('[data-roster-action="extend-date"]').click();
+  const dialog=page.locator('dialog.cbs-dialog');await dialog.locator('[data-billing-setting="expiry"]').waitFor();
+  assert.equal(await dialog.locator('input[aria-label="Client code"]').inputValue(),'JBD-1001');
+  assert.equal(await dialog.locator('input[aria-label="PPPoE username"]').inputValue(),'rafiq1081');
+  assert.equal(await dialog.locator('[data-billing-setting="expiry"]').inputValue(),'2026-11-28');
+  assert.equal(await dialog.locator('[data-billing-setting="vip"]').isChecked(),false);
+  await dialog.locator('[data-billing-setting="remarks"]').fill('Fixture requested extension and VIP protection.');
+  await dialog.locator('[data-billing-setting="expiry"]').fill('2026-12-05');
+  await dialog.locator('[data-billing-setting="grace"]').fill('2026-12-07');
+  await dialog.locator('[data-billing-setting="vip"]').check();
+  assert.match(await dialog.innerText(),/Bills, dues and collections continue/);
+  await assertMenuBounds(page,dialog,'Expiry/Grace/VIP editor');
+  if(label.endsWith('dark'))assert.notEqual(await dialog.evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(255, 255, 255)');
+  await page.screenshot({path:path.join(output,label+'-settings.png'),fullPage:false});
+  let before=await updateCounts(page);await dialog.locator('[data-menu-key="save-billing-settings"]').click();
+  await dialog.getByText('Customer billing settings saved.',{exact:true}).waitFor();await assertSingleUpdate(page,before,'billing-settings');
+  const saved=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).at(-1));
+  assert.deepEqual(saved.body,{customer_id:1,version:'1'.padStart(64,'0'),changes:{expiry:'2026-12-05',graceUntil:'2026-12-07',isVip:true,remarks:'Fixture requested extension and VIP protection.'}});
+  assert.equal(await dialog.locator('[data-menu-key="save-billing-settings"]').isDisabled(),true,'Unchanged settings cannot be posted twice');
+  for(const outcome of ['conflict','unknown','missing']){
+    await dialog.locator('[data-billing-setting="remarks"]').fill('Fixture '+outcome+' outcome');
+    await page.evaluate(value=>window.__fixtureSettingsOutcome=value,outcome);before=await updateCounts(page);
+    const count=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).length);
+    await dialog.locator('[data-menu-key="save-billing-settings"]').click();await dialog.locator('[data-menu-key="reload-billing-settings"]').waitFor();
+    await assertMenuBounds(page,dialog,'Billing settings validation error');
+    assert.equal(await dialog.locator('[data-menu-key="save-billing-settings"]').isDisabled(),true,'A '+outcome+' outcome requires an explicit reload');
+    await settleUpdates(page);
+    assert.equal((await updateCounts(page)).updates,before.updates,'Unverified settings do not publish a success');
+    assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).length),count+1,'No automatic settings retry');
+    await dialog.locator('[data-menu-key="reload-billing-settings"]').click();await dialog.locator('[data-billing-setting="expiry"]').waitFor();
+  }
+  await dialog.locator('[data-menu-key="close-billing-settings"]').click();await dialog.waitFor({state:'hidden'});await page.keyboard.press('Escape');
+}
+async function checkGeneratedBillsWorkflow(page,label){
+  const {profile,panel}=await openProfileBills(page);
+  await panel.locator('[data-menu-key="profile-generate-bill"]').click();
+  let editor=page.locator('dialog[data-roster-dialog="bill-editor"]');await editor.waitFor({state:'visible'});
+  await editor.locator('[data-menu-key="profile-bill-month"]').fill('2027-01');
+  await editor.locator('[data-menu-key="profile-bill-due-date"]').fill('2027-01-28');
+  await editor.locator('[data-menu-key="profile-bill-package"]').selectOption('2');
+  await editor.locator('[data-menu-key="profile-bill-amount"]').fill('650');
+  await editor.locator('[data-menu-key="profile-bill-remarks"]').fill('Fixture January bill.');
+  assert.equal(await editor.locator('[data-menu-key="profile-bill-update-service"]').count(),0,'Generating one invoice does not change the current package');
+  await assertMenuBounds(page,editor,'Generated bill editor');await page.screenshot({path:path.join(output,label+'-generate-bill.png'),fullPage:false});
+  let before=await updateCounts(page);await editor.locator('button[type="submit"]').click();
+  const row=panel.locator('tr[data-invoice-id="1001"]');await row.waitFor();let after=await assertSingleUpdate(page,before,'invoice');
+  assert.equal(after.invoiceReads,before.invoiceReads+1,'The matching invoice panel reloads once after generation');
+  const created=await page.evaluate(()=>window.__fixtureRequests.find(request=>request.method==='POST'&&request.url==='/api/invoices'));
+  assert.deepEqual(created.body,{customer_id:1,package_id:2,amount:650,notes:'Fixture January bill.',billing_period:'2027-01',due_date:'2027-01-28',notify:false});
+  assert.match(await row.innerText(),/2027-01/);assert.match(await row.innerText(),/Premium 50 Mbps/);assert.match(await row.innerText(),/650/);
+  assert.match(await page.locator('table.client-roster-table tbody>tr').first().locator('.billing-status-button.partial').textContent(),/650/,'The authorized customer roster projection refreshes its new outstanding balance');
+  await row.locator('[data-menu-key="profile-edit-generated-bill"]').click();editor=page.locator('dialog[data-roster-dialog="bill-editor"]');
+  assert.equal(await editor.locator('[data-menu-key="profile-bill-month"]').isDisabled(),true,'An issued invoice keeps its original billing month');
+  const current=editor.locator('[data-menu-key="profile-bill-update-service"]');assert.equal(await current.isChecked(),false,'Changing an invoice never silently changes current service');
+  await editor.locator('[data-menu-key="profile-bill-amount"]').fill('725');await editor.locator('[data-menu-key="profile-bill-remarks"]').fill('Fixture approved invoice revision.');
+  await assertMenuBounds(page,editor,'Issued bill editor');await page.screenshot({path:path.join(output,label+'-edit-bill.png'),fullPage:false});
+  before=await updateCounts(page);await editor.locator('button[type="submit"]').click();await editor.waitFor({state:'hidden'});await assertSingleUpdate(page,before,'invoice');
+  let patch=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='PATCH'&&request.url==='/api/invoices').at(-1));
+  assert.deepEqual(patch.body,{customer_id:1,invoice_id:1001,package_id:2,amount:725,notes:'Fixture approved invoice revision.',expected_snapshot:'fixture-invoice-1001-1',update_current_package:false,expected_customer_snapshot:'fixture-customer-1-1'});
+  assert.match(await row.innerText(),/725/);assert.match(await row.innerText(),/Fixture approved invoice revision/);
+  await row.locator('[data-menu-key="profile-edit-generated-bill"]').click();editor=page.locator('dialog[data-roster-dialog="bill-editor"]');
+  await editor.locator('[data-menu-key="profile-bill-update-service"]').check();await editor.locator('[data-menu-key="profile-bill-amount"]').fill('775');
+  await editor.locator('[data-menu-key="profile-bill-remarks"]').fill('Fixture explicitly changes future service.');
+  assert.match(await editor.innerText(),/Future monthly charge: ৳900/);assert.match(await editor.innerText(),/Router synchronization runs separately/);
+  before=await updateCounts(page);await editor.locator('button[type="submit"]').click();await editor.waitFor({state:'hidden'});await assertSingleUpdate(page,before,'package');
+  patch=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='PATCH'&&request.url==='/api/invoices').at(-1));
+  assert.equal(patch.body.update_current_package,true);assert.equal(patch.body.expected_snapshot,'fixture-invoice-1001-1-next');assert.equal(patch.body.expected_customer_snapshot,'fixture-customer-1-1');
+  assert.match(await panel.innerText(),/Current package updated; check the router sync state/);assert.doesNotMatch(await panel.innerText(),/MikroTik Sync Completed/);
+  assert.match(await page.locator('table.client-roster-table tbody>tr').first().locator('[data-roster-group="package"]').innerText(),/Premium 50 Mbps/,'The same-tab roster refreshes the explicitly changed current package');
+  for(const outcome of ['conflict','unknown']){
+    await row.locator('[data-menu-key="profile-edit-generated-bill"]').click();editor=page.locator('dialog[data-roster-dialog="bill-editor"]');
+    await editor.locator('[data-menu-key="profile-bill-amount"]').fill(outcome==='conflict'?'800':'825');
+    await editor.locator('[data-menu-key="profile-bill-remarks"]').fill('Fixture '+outcome+' invoice response');
+    await page.evaluate(value=>window.__fixtureInvoiceOutcome=value,outcome);before=await updateCounts(page);
+    const count=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='PATCH'&&request.url==='/api/invoices').length);
+    await editor.locator('button[type="submit"]').click();await editor.locator('[role="alert"]').waitFor();
+    await assertMenuBounds(page,editor,'Invoice conflict or unknown outcome');
+    assert.equal(await editor.locator('button[type="submit"]').isDisabled(),true,'A '+outcome+' invoice outcome requires a fresh read');
+    await settleUpdates(page);assert.equal((await updateCounts(page)).updates,before.updates,'An unverified invoice write never publishes success');
+    assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='PATCH'&&request.url==='/api/invoices').length),count+1,'No automatic invoice retry');
+    await editor.locator('header button').click();await editor.waitFor({state:'hidden'});
+    await panel.getByRole('button',{name:'Refresh List',exact:true}).click();
+    await page.waitForFunction(start=>window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length>start,before.invoiceReads);await settleLayout(page);
+  }
+  assert.match(await row.innerText(),/825/,'An explicit read resolves an unknown save without repeating the write');
+  await assertMenuBounds(page,profile,'Profile with generated bills');await page.screenshot({path:path.join(output,label+'-generated-bills.png'),fullPage:false});
+  await profile.locator('header button').first().click();await profile.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&['/api/payments','/api/customer-connection-control','/api/sms-send'].includes(new URL(request.url,location.origin).pathname)).length),0,'Bill/settings edits do not create a payment, send a message or claim router completion');
+}
+async function checkUpdateChannels(page,peer){
+  await Promise.all([page.waitForFunction(()=>window.__fixtureCustomerUpdates&&document.querySelector('table.client-roster-table')),peer.waitForFunction(()=>window.__fixtureCustomerUpdates&&document.querySelector('table.client-roster-table'))]);
+  await Promise.all([settleLayout(page),settleLayout(peer)]);
+  const before=await updateCounts(page),peerBefore=await updateCounts(peer);
+  await page.evaluate(()=>window.__fixtureCustomerUpdates.publishCustomerUpdate(1,'invoice'));
+  await page.waitForFunction(start=>window.__fixtureUpdates.length>start,before.updates);await peer.waitForFunction(start=>window.__fixtureUpdates.length>start,peerBefore.updates);
+  await page.bringToFront();await peer.bringToFront();await Promise.all([settleUpdates(page),settleUpdates(peer)]);
+  const local=await updateCounts(page),remote=await updateCounts(peer);
+  assert.equal(local.updates,before.updates+1);assert.equal(remote.updates,peerBefore.updates+1,'BroadcastChannel and storage deliver one deduplicated cross-tab update');
+  assert.equal(local.revalidations,before.revalidations+1);assert.equal(remote.revalidations,peerBefore.revalidations+1,'A cross-tab update refreshes the other route once');
+  await page.evaluate(()=>{
+    const update=window.__fixtureUpdates.at(-1),channel=new BroadcastChannel('jupiter-customer-updates');
+    window.dispatchEvent(new CustomEvent('jupiter:customer-updated',{detail:update}));channel.postMessage(update);channel.close();
+    localStorage.setItem('jupiter-customer-updates',JSON.stringify(update));localStorage.removeItem('jupiter-customer-updates');
+    for(const invalid of [{...update,nonce:'stale',at:0},{...update,nonce:'wrong-customer',customerId:-1},{...update,nonce:'wrong-kind',change:'secret'}])window.dispatchEvent(new CustomEvent('jupiter:customer-updated',{detail:invalid}));
+  });
+  await Promise.all([settleUpdates(page),settleUpdates(peer)]);
+  assert.deepEqual(await updateCounts(page),local,'Duplicate and invalid events do not cause a same-tab revalidation loop');
+  assert.deepEqual(await updateCounts(peer),remote,'The duplicate cross-tab delivery does not refresh again');
 }
 async function main() {
   const built = await buildPreview(output);
@@ -576,6 +714,28 @@ async function main() {
       }catch(error){failures.push(label+': '+error.message);await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
+    for(const width of [1440,390])for(const theme of ['light','dark']){
+      const label=`customer-workflows-${width}-${theme}`,page=await browser.newPage({viewport:{width,height:width>1000?960:844}}),errors=[];
+      page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(`${origin}/?page=customers&theme=${theme}`);await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
+        await checkBillingSettingsWorkflow(page,label);await checkGeneratedBillsWorkflow(page,label);assert.deepEqual(errors,[]);
+        all.push({name:'customer-workflows',width,theme,errors,updates:await page.evaluate(()=>window.__fixtureUpdates),revalidations:await page.evaluate(()=>window.__revalidations),requests:await page.evaluate(()=>window.__fixtureRequests)});
+        console.log('PASS '+label);
+      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
+    {
+      const context=await browser.newContext({viewport:{width:1440,height:960}}),page=await context.newPage(),peer=await context.newPage(),errors=[];
+      for(const tab of [page,peer]){tab.setDefaultTimeout(10_000);tab.on('pageerror',error=>errors.push(error.message));await tab.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());}
+      try{
+        await Promise.all([page.goto(`${origin}/?page=customers&theme=light`),peer.goto(`${origin}/?page=billing&theme=light`)]);
+        await checkUpdateChannels(page,peer);assert.deepEqual(errors,[]);
+        all.push({name:'customer-update-channels',width:1440,theme:'light',local:await updateCounts(page),crossTab:await updateCounts(peer),errors});console.log('PASS customer-update-channels');
+      }catch(error){failures.push('customer-update-channels: '+error.message);console.error('FAIL '+failures.at(-1));}
+      finally{await context.close();}
+    }
     for(const kind of ['package','status'])for(const width of [1440,390]){
       const from=kind==='package'?'billing':'monitoring',label=`scheduler-${kind}-${width}-light`,page=await browser.newPage({viewport:{width,height:width>1000?960:844}}),errors=[];
       page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
@@ -593,7 +753,10 @@ async function main() {
           assert.match(await scheduler.locator('.scheduler-preview').innerText(),/Premium 50 Mbps.*900\.00/);
           assert.match(await scheduler.locator('.scheduler-preview').innerText(),/Internet remains ON/);
         }else{
-          assert.equal(await scheduler.locator('[data-menu-key="schedule-internet-state"] option[value="on"]').isDisabled(),true);
+          // Playwright's isDisabled() follows the enclosing label to its select;
+          // inspect each native option so this gate checks the no-op option itself.
+          assert.equal(await scheduler.locator('[data-menu-key="schedule-internet-state"] option[value="on"]').evaluate(option=>option.disabled),true,'The current ON setting cannot be scheduled as a no-op');
+          assert.equal(await scheduler.locator('[data-menu-key="schedule-internet-state"] option[value="off"]').evaluate(option=>option.disabled),false,'The different OFF setting remains selectable');
           await scheduler.locator('[data-menu-key="schedule-internet-state"]').selectOption('off');
           assert.match(await scheduler.locator('.scheduler-preview').innerText(),/Scheduled setting: OFF/);
         }

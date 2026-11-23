@@ -7,6 +7,9 @@ import { BillReceiveButton } from "./BillReceiveButton";
 import { ApprovedReceiptLink } from "./BillingStatusAction";
 import { ClientNetworkDetails } from "./ClientNetworkDetails";
 import { BrandIcon } from "./BrandIcon";
+import { CustomerBillsPanel } from "./CustomerBillsPanel";
+import { CustomerBillingSettings } from "./CustomerBillingSettings";
+import { subscribeCustomerUpdates } from "../lib/customer-updates";
 import "../styles/client-roster.css";
 
 export type ListView=ListLayout & {canManage:boolean};
@@ -180,15 +183,18 @@ function rowActionFace(item:ListItem,label:string){
 
 function CustomerProfileBody({customerId}:{customerId:number}){
   const {t}=useUiLanguage(),[data,setData]=useState<Record<string,any>|null>(null),[error,setError]=useState(false);
-  useEffect(()=>{const controller=new AbortController();setData(null);setError(false);
+  const [tab,setTab]=useState<"details"|"invoices">("details"),[revision,setRevision]=useState(0);
+  useEffect(()=>{const controller=new AbortController();setError(false);
     void fetch(`/api/customers?view=profile&customer_id=${customerId}`,{credentials:"same-origin",cache:"no-store",signal:controller.signal})
-      .then(async response=>{const result=await response.json();if(!response.ok||!result.success||result.customer_id!==customerId)throw Error();setData(result.customer);})
+      .then(async response=>{const result=await response.json();if(!response.ok||!result.success||result.customer_id!==customerId)throw Error();setData({...result.customer,can_view_bills:result.canViewBilling===true});})
       .catch(()=>{if(!controller.signal.aborted)setError(true);});return()=>controller.abort();
-  },[customerId]);
-  if(error)return <p role="alert">{t("Customer details unavailable. Open the full profile or try again.")}</p>;
+  },[customerId,revision]);
+  useEffect(()=>subscribeCustomerUpdates(update=>{if(update.customerId===customerId)setRevision(value=>value+1);}),[customerId]);
+  if(error&&!data)return <p role="alert">{t("Customer details unavailable. Open the full profile or try again.")}</p>;
   if(!data)return <p role="status">{t("Loading…")}</p>;
   const fields:[[string,string],...[string,string][]]=[["name","Customer Name"],["client_code","Customer Code"],["username","PPPoE ID"],["phone","Mobile Number"],["address","Registered Address"],["package_name","Package"],["speed_mbps","Speed"],["monthly_bill","Monthly Bill"],["expire_date","Expire Date"],["billing_status","Billing Status"]];
-  return <dl className="roster-profile-fields">{fields.filter(([key])=>data[key]!==undefined).map(([key,label])=><div key={key}><dt>{t(label)}</dt><dd>{data[key]===null||data[key]===""?"—":key==="monthly_bill"?"৳"+Number(data[key]).toLocaleString("en-BD"):String(data[key])}</dd></div>)}</dl>;
+  return <><nav className="roster-profile-tabs" aria-label={t("Client Profile")}><button type="button" aria-current={tab==="details"?"page":undefined} onClick={()=>setTab("details")}>{t("Service Information")}</button>{data.can_view_bills&&<button type="button" data-menu-key="profile-generated-bills-tab" aria-current={tab==="invoices"?"page":undefined} onClick={()=>setTab("invoices")}>{t("Generated Bills")}</button>}</nav>
+    {tab==="invoices"&&data.can_view_bills?<CustomerBillsPanel customerId={customerId} compact/>:<dl className="roster-profile-fields">{fields.filter(([key])=>data[key]!==undefined).map(([key,label])=><div key={key}><dt>{t(label)}</dt><dd>{data[key]===null||data[key]===""?"—":key==="monthly_bill"?"৳"+Number(data[key]).toLocaleString("en-BD"):String(data[key])}</dd></div>)}</dl>}</>;
 }
 
 function CustomerMessageBody({customerId}:{customerId:number}){
@@ -252,6 +258,7 @@ export function ListActions({list,view,commands,selected=0,row,mode,compact=fals
       const defaultLabels:Record<string,string>={"Extend Date":"Extend Expire Date","Received Bill History":"Money Receipt","Edit":"Edit Client"};
       const label=t(mode==="row"&&referenceRow?defaultLabels[i.label]||i.label:i.label);
       const face=mode==="row"&&referenceRow?rowActionFace(i,label):actionFace(i,label);
+      if(mode==="row"&&i.id==="extend-date")return <CustomerBillingSettings key={i.id} customerId={Number(row?.id||row?.customer_id)} customerName={row?.name||row?.client_code||""} allowed variant="menu" from={returnTo||list} label={label} focusField="expiry" triggerProps={{"data-roster-action":"extend-date","data-menu-key":list+"-extend-date",style:paint(i)}}>{face}</CustomerBillingSettings>;
       if(mode==="row"&&["profile","message","history"].includes(i.id))return <CustomerRowDialogAction key={i.id} kind={i.id as "profile"|"message"|"history"} customerId={Number(row?.id||row?.customer_id)} customerName={row?.name||row?.client_code||""} menuKey={list+"-"+i.id} href={href} label={label} face={face} style={paint(i)}/>;
       if(mode==="row"&&i.id==="laser")return <ClientNetworkDetails key={i.id} customerId={Number(row?.id||row?.customer_id)} allowed label={face} modal triggerProps={{"data-roster-action":"laser","data-menu-key":list+"-laser",style:paint(i)}}/>;
       return <Link key={i.id} data-menu-key={list+"-"+i.id} data-roster-action={mode==="row"?i.id:undefined} style={paint(i)} title={i.display==="icon"?label:undefined} to={href}>{face}</Link>;

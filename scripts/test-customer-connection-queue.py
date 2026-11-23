@@ -78,7 +78,7 @@ def extended_router_pull_tests():
         PRAGMA foreign_keys=ON;
         CREATE TABLE customers(
            id INTEGER PRIMARY KEY, username TEXT, package_id INTEGER,
-           archived_at TEXT, status TEXT DEFAULT 'active');
+           archived_at TEXT, status TEXT DEFAULT 'active',is_vip INTEGER DEFAULT 0);
         CREATE TABLE packages(id INTEGER PRIMARY KEY, mikrotik_router_id INTEGER);
         CREATE TABLE erp_mikrotik_routers(
            id INTEGER PRIMARY KEY, branch_id INTEGER, pop_id INTEGER, is_active INTEGER);
@@ -94,7 +94,7 @@ def extended_router_pull_tests():
         INSERT INTO network_ingest_routers VALUES(21,8,1);
         INSERT INTO packages VALUES(10,7);
         INSERT INTO packages VALUES(11,8);
-        INSERT INTO customers VALUES(1,'test_ppp',10,NULL,'active');
+        INSERT INTO customers VALUES(1,'test_ppp',10,NULL,'active',0);
         INSERT INTO invoices VALUES(1,1,1000);
         INSERT INTO payments VALUES(1,1,200);
     """)
@@ -114,6 +114,22 @@ def extended_router_pull_tests():
 
     assert [x["version"] for x in commands(20)] == [1]
     assert commands(21) == [], "Command leaked to a different router"
+
+    # VIP/grace protect automatic queued OFF, without overriding explicit staff OFF.
+    db.execute("UPDATE customers SET is_vip=1 WHERE id=1")
+    assert len(commands(20)) == 1, "VIP must preserve an explicit manual OFF"
+    db.execute("UPDATE customer_connection_control SET requested_by_staff_id=NULL WHERE customer_id=1")
+    assert commands(20) == [], "VIP must block a queued automatic OFF at delivery"
+    db.execute("UPDATE customer_connection_control SET desired_state='on' WHERE customer_id=1")
+    assert len(commands(20)) == 1, "VIP must not block ON"
+    db.execute("UPDATE customer_connection_control SET desired_state='off' WHERE customer_id=1")
+    db.execute("UPDATE customers SET is_vip=0 WHERE id=1")
+    assert len(commands(20)) == 1, "Unprotected automatic OFF remains deliverable"
+    db.execute("INSERT INTO settings VALUES('billing.customer_grace_until.1','2999-12-31')")
+    assert commands(20) == [], "Inclusive customer grace blocks automatic OFF"
+    db.execute("UPDATE customer_connection_control SET requested_by_staff_id=5 WHERE customer_id=1")
+    assert len(commands(20)) == 1, "Grace must preserve an explicit manual OFF"
+    db.execute("DELETE FROM settings WHERE key='billing.customer_grace_until.1'")
 
     # Offline operator updates: only newest version must be exposed on reconnect.
     assert db.execute("""UPDATE customer_connection_control SET desired_state='on',version=2
@@ -141,7 +157,7 @@ def extended_router_pull_tests():
 
     # Duplicate PPPoE IDs must fail closed, even with an otherwise valid router map.
     db.execute("UPDATE customer_connection_control SET desired_state='on',version=4,sync_state='pending' WHERE customer_id=1")
-    db.execute("INSERT INTO customers VALUES(2,'TEST_PPP',11,NULL,'active')")
+    db.execute("INSERT INTO customers VALUES(2,'TEST_PPP',11,NULL,'active',0)")
     assert commands(20) == [], "Duplicate PPPoE identity should block pull"
     db.execute("UPDATE customers SET username='different_user' WHERE id=2")
     assert len(commands(20)) == 1

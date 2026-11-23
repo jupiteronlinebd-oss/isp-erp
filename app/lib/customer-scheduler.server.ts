@@ -3,7 +3,7 @@ import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
 import { requestConnection, type DesiredConnection } from "./customer-connection.server";
 import { listActionGranted, listFieldsGranted, readListLayout } from "./list-layout.server";
 import { columnNames } from "./list-layout";
-import { mergeTable, tableSettings } from "./ui-table.server";
+import { mergeTable, tableSettings, readListPolicyGuard } from "./ui-table.server";
 
 export type ScheduleKind = "package" | "status";
 type Value = string | number | null;
@@ -22,25 +22,11 @@ const admin = (session:StaffSession) => session.role === "admin" || session.role
 export const canSchedule = (session:StaffSession) => requiredPermissions.every(permission => hasPermission(session,permission));
 export const schedulerPermissionError="This schedule is unavailable under the current customer field or action permissions.";
 type SourceAccess={allowed:boolean;condition:string;values:Value[];permissions:string[]};
-const policySchemaSql="SELECT group_concat(name,',') FROM (SELECT name FROM sqlite_master WHERE type='table' AND name IN ('erp_ui_publication','erp_ui_revisions','erp_ui_capabilities') ORDER BY name)";
-async function sourcePolicy(db:D1Database){
- const schema=await db.prepare(policySchemaSql).first<Record<string,string|null>>();
- const names=String(Object.values(schema||{})[0]||"");
- const sql=[policySchemaSql,
-  "SELECT value FROM settings WHERE key='staff_list_layout_v1:clients'",
-  "SELECT value FROM settings WHERE key='staff_list_layout_v1:billing'"];
- if(names.split(',').includes('erp_ui_publication'))sql.push("SELECT revision_id FROM erp_ui_publication WHERE singleton=1");
- if(names.includes('erp_ui_publication')&&names.includes('erp_ui_revisions'))sql.push("SELECT json_extract(r.config_json,'$.tables') FROM erp_ui_publication p JOIN erp_ui_revisions r ON r.id=p.revision_id WHERE p.singleton=1");
- if(names.split(',').includes('erp_ui_capabilities'))sql.push("SELECT json_group_array(json_array(resource_kind,resource_key,verb,permission_id)) FROM (SELECT resource_kind,resource_key,verb,permission_id FROM erp_ui_capabilities WHERE resource_kind IN ('column','action') ORDER BY resource_kind,resource_key,verb,permission_id)");
- const rows=await Promise.all(sql.map(query=>db.prepare(query).first<Record<string,Value>>()));
- const values=rows.map(row=>Object.values(row||{})[0]??null);
- return {condition:sql.map(query=>"("+query+") IS ?").join(" AND "),values,stamp:JSON.stringify(values)};
-}
 /** Same source/action grants as the roster. Hiding a control is presentation,
  * never a new authorization rule. A policy publish during execution fails CAS.
  */
 export async function schedulerSourceAccess(db:D1Database,actor:StaffSession,kind:ScheduleKind):Promise<SourceAccess>{
- const before=await sourcePolicy(db),permissions=new Set<string>(requiredPermissions);let allowed=canSchedule(actor);
+ const before=await readListPolicyGuard(db),permissions=new Set<string>(requiredPermissions);let allowed=canSchedule(actor);
  for(const list of ["clients","billing"] as const){
   const layout=await mergeTable(db,list,await readListLayout(db,list),await tableSettings(db,list));
   const fields=["Customer Name","ID / PPPoE","ID / PPPoE Username","Server","M.Status / Last Seen","Internet ON/OFF",
@@ -53,7 +39,7 @@ export async function schedulerSourceAccess(db:D1Database,actor:StaffSession,kin
    if(item.resourcePermission)permissions.add(item.resourcePermission);
   }
  }
- const after=await sourcePolicy(db);
+ const after=await readListPolicyGuard(db);
  return {allowed:allowed&&before.stamp===after.stamp,condition:after.condition,values:after.values,permissions:[...permissions]};
 }
 export const schedulerUnavailable = "Automatic scheduling needs the reviewed scheduler database update. Existing appointments remain available. No schedule or router change has been made.";

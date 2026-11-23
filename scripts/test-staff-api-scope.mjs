@@ -20,6 +20,8 @@ const auth = {
   getStaffSession: async () => principal,
   hasPermission: (actor, key) => !!actor && (actor.permissions.includes('*') || actor.permissions.includes(key)),
   isSameOrigin: request => request.headers.get('Origin') === new URL(request.url).origin,
+  currentStaffPermissions: async () => principal?.permissions || [],
+  digestHex: async value => Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))).toString('hex'),
 };
 const mocks = {
   'auth.server.ts': auth,

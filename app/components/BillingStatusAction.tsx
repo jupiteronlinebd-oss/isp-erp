@@ -4,6 +4,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { ListActionDisclosure, restoreDisclosureFocus } from "./ListColumns";
 import { PaymentMethodBadge } from "./BrandIcon";
 import "../styles/billing-status-action.css";
+import { publishCustomerUpdate } from "../lib/customer-updates";
 
 export type BillingStatusActionProps = {
   customerId: number;
@@ -94,7 +95,7 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
       {props.allowed && <span className="billing-status-hover" aria-hidden="true">{actionLabel}</span>}</button>}
     {submitted && <small className="billing-pending-note" role="status">{bn ? "আদায় জমা হয়েছে · অনুমোদনের অবস্থা দেখুন" : "Payment submitted · Check approval"}</small>}
     {open && <QuickCollectDialog key={identity} {...props}
-      onClose={() => setOpenFor(null)} onSubmitted={() => { setSubmittedFor(currentLedger); props.onUpdated?.(); }} />}
+      onClose={() => setOpenFor(null)} onSubmitted={() => { setSubmittedFor(currentLedger); publishCustomerUpdate(props.customerId, "payment"); props.onUpdated?.(); }} />}
   </div>;
 }
 

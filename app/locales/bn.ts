@@ -4482,4 +4482,8 @@ export const bn = {
   "Delivery could not be confirmed. Check the gateway before sending again.": "বার্তা পৌঁছানো নিশ্চিত করা যায়নি। আবার পাঠানোর আগে গেটওয়ের অবস্থা দেখুন।",
   "Customer details unavailable. Open the full profile or try again.": "গ্রাহকের তথ্য পাওয়া যাচ্ছে না। পূর্ণ প্রোফাইল খুলুন অথবা আবার চেষ্টা করুন।",
   "Internet requests wait for router acknowledgement. Billing status is unchanged.": "ইন্টারনেটের নির্দেশ রাউটারের নিশ্চিতকরণের অপেক্ষায় থাকে। বিলিংয়ের অবস্থা অপরিবর্তিত থাকে।",
+  "Generated Bills": "তৈরি করা বিল",
+  "Bill Amount": "বিলের পরিমাণ",
+  "Billing Month": "বিলের মাস",
+  "Retry": "আবার চেষ্টা করুন",
 } as const;

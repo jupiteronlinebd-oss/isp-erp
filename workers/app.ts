@@ -1191,6 +1191,7 @@ function requiredPermission(path: string, method: string): string | null {
   if(/^\/settings\/list-layout\/(clients|billing)$/.test(staffPage))return "settings.list_layout.manage";
   if(/^\/customers\/\d+\/billing-date\/expiry$/.test(staffPage))return "customers.expiry.extend";
   if(/^\/customers\/\d+\/billing-date\/grace$/.test(staffPage))return "customers.grace.manage";
+  if(/^\/customers\/\d+\/billing-date\/settings$/.test(staffPage))return "customers.view";
   if(staffPage==="/customers/requests")return null; // The route enforces create, view and assignment independently.
   if (path === "/api/erp-appearance") return "settings.appearance.manage";
   if (path === "/staff-permissions") return "roles.manage";
@@ -1266,7 +1267,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path.startsWith("/billing") || path === "/api/invoices") {
     if (method === "DELETE" || /\/(delete|cancel)(\/|$)/i.test(path)) return "billing.delete_invoice";
     if (method !== "GET" && method !== "HEAD") {
-      if (path === "/api/invoices") return "billing.create_invoice";
+      if (path === "/api/invoices") return method === "PATCH" ? "billing.update_invoice" : "billing.create_invoice";
       return "billing.update_invoice";
     }
     return "billing.view";

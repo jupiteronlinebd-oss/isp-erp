@@ -74,6 +74,68 @@ function entryData(id,params){
 }
 window.__fixtureRequests=[];
 const fixtureConnectionState=new Map();
+const fixtureInvoiceProfiles=new Map();
+const fixtureBillingSettings=new Map();
+let fixtureInvoiceSequence=1000;
+const fixturePackages=[{id:1,name:'Basic 20 Mbps',price:500,can_update_current:true},{id:2,name:'Premium 50 Mbps',price:900,can_update_current:true}];
+const canReadFixtureBilling=()=>!readOnlyMonitoring&&!hiddenBillingMonitoring&&savedState?.canReadFinance!==false;
+function invoiceProfile(id){
+ if(fixtureInvoiceProfiles.has(id))return fixtureInvoiceProfiles.get(id);
+ const row=rows.find(item=>item.id===id);if(!row)return null;
+ const invoices=[{id:100+id,customer_id:id,invoice_number:'JBD-2026-'+id,package_id:1,package_name:'Basic 20 Mbps',amount:500,notes:'Original fixture bill',status:'paid',issue_date:'2026-11-01',due_date:'2026-11-28',paid_date:'2026-11-02',billing_period:'2026-11',completed_amount:500,completed_discount:0,pending_amount:0,pending_discount:0,due:0,reserved_balance:500,minimum_amount:500,financial_editable:true,edit_restriction:null,edit_snapshot:'fixture-invoice-'+(100+id)+'-1'}];
+ const profile={success:true,customer_id:id,customer:{id,name:row.name,client_code:row.client_code,username:row.username,package_id:1,package_name:'Basic 20 Mbps',monthly_bill:500,status:'active',due:0,customer_snapshot:'fixture-customer-'+id+'-1'},invoices,packages:fixturePackages,canCreate:true,canEdit:true,canUpdateCurrentPackage:true,limit:200};
+ fixtureInvoiceProfiles.set(id,profile);return profile;
+}
+function profileInvoiceRequest(method,u,body){
+ if(!canReadFixtureBilling())return Response.json({success:false,message:'Billing is not available to this fixture role.'},{status:403});
+ const id=Number(method==='GET'?u.searchParams.get('customer_id'):body?.customer_id),profile=invoiceProfile(id);
+ if(!profile)return Response.json({success:false,message:'Customer unavailable'},{status:404});
+ if(method==='GET')return Response.json(profile);
+ const outcome=window.__fixtureInvoiceOutcome;window.__fixtureInvoiceOutcome=null;
+ if(outcome==='conflict')return Response.json({success:false,message:'The bill changed. Refresh and reopen its latest version.'},{status:409});
+ const pkg=fixturePackages.find(item=>item.id===body?.package_id)||null;
+ let invoice;
+ if(method==='POST'){
+  if(body?.notify!==false||!/^20\d\d-\d\d$/.test(body?.billing_period||''))return Response.json({success:false,message:'Expected an explicit month with notifications disabled.'},{status:400});
+  if(profile.invoices.some(item=>item.billing_period===body.billing_period))return Response.json({success:false,message:'This billing month already exists.'},{status:409});
+  const invoiceId=++fixtureInvoiceSequence;
+  invoice={id:invoiceId,customer_id:id,invoice_number:'JBD-FIX-'+invoiceId,package_id:pkg?.id??null,package_name:pkg?.name??null,amount:body.amount,notes:body.notes,status:'unpaid',issue_date:body.billing_period+'-01',due_date:body.due_date,paid_date:null,billing_period:body.billing_period,completed_amount:0,completed_discount:0,pending_amount:0,pending_discount:0,due:body.amount,reserved_balance:0,minimum_amount:0,financial_editable:true,edit_restriction:null,edit_snapshot:'fixture-invoice-'+invoiceId+'-1'};
+  profile.invoices.unshift(invoice);
+ }else if(method==='PATCH'){
+  invoice=profile.invoices.find(item=>item.id===body?.invoice_id);
+  if(!invoice)return Response.json({success:false,message:'Invoice unavailable for this customer.'},{status:404});
+  if(body.expected_snapshot!==invoice.edit_snapshot||body.expected_customer_snapshot!==profile.customer.customer_snapshot)return Response.json({success:false,message:'The saved invoice or service changed.'},{status:409});
+  if(body.amount<invoice.minimum_amount||!body.notes?.trim())return Response.json({success:false,message:'A revision requires valid allocations and remarks.'},{status:400});
+  Object.assign(invoice,{package_id:pkg?.id??null,package_name:pkg?.name??null,amount:body.amount,notes:body.notes,due:body.amount-invoice.completed_amount-invoice.completed_discount,edit_snapshot:invoice.edit_snapshot+'-next'});
+  invoice.status=invoice.due===0?'paid':invoice.completed_amount>0?'partial':'unpaid';
+  if(body.update_current_package){
+   if(!pkg?.can_update_current)return Response.json({success:false,message:'Current service change unavailable.'},{status:409});
+   Object.assign(profile.customer,{package_id:pkg.id,package_name:pkg.name,monthly_bill:pkg.price,customer_snapshot:profile.customer.customer_snapshot+'-next'});
+   Object.assign(rows.find(item=>item.id===id),{package_id:pkg.id,package_name:pkg.name,monthly_bill:pkg.price});
+  }
+ }else return Response.json({success:false,message:'Unsupported fixture method'},{status:405});
+ profile.customer.due=profile.invoices.reduce((sum,item)=>sum+item.due,0);
+ const received=profile.invoices.reduce((sum,item)=>sum+item.completed_amount,0);
+ Object.assign(rows.find(item=>item.id===id),{due:profile.customer.due,received,list_payment_status:profile.customer.due>0?(received>0?'partial':'unpaid'):'paid'});
+ if(outcome==='unknown')throw new TypeError('Fixture lost the response after saving the exact invoice.');
+ return Response.json({success:true,customer_id:id,invoice_id:invoice.id,invoice,invoice_number:invoice.invoice_number,current_package_updated:Boolean(body.update_current_package),router_sync:body.update_current_package?'queued':'unchanged',...(body.update_current_package?{current_package:{id:pkg.id,name:pkg.name,monthly_bill:pkg.price}}:{}),message:method==='POST'?'Bill generated.':'Bill updated.'},{status:method==='POST'?201:200});
+}
+function billingSettingsRequest(url,payload){
+ const u=new URL(url,'https://fixture.invalid'),match=u.pathname.match(/^\/customers\/(\d+)\/billing-date\/settings$/),id=Number(match?.[1]),row=rows.find(item=>item.id===id);
+ if(!row)return {success:false,customer_id:id,error:'Customer unavailable'};
+ if(!fixtureBillingSettings.has(id))fixtureBillingSettings.set(id,{success:true,customer_id:id,customer:{id,name:row.name,client_code:row.client_code,username:row.username},values:{expiry:'2026-11-28',graceUntil:null,isVip:false,remarks:'Original fixture billing note'},editable:{expiry:true,graceUntil:true,isVip:true,remarks:true},today:'2026-11-24',expiryMin:'2026-11-28',version:'1'.padStart(64,'0')});
+ const settings=fixtureBillingSettings.get(id);
+ if(payload){
+  const outcome=window.__fixtureSettingsOutcome;window.__fixtureSettingsOutcome=null;
+  if(outcome==='conflict'||payload.customer_id!==id||payload.version!==settings.version)return {success:false,customer_id:id,error:'Settings changed. Reload before trying again.'};
+  for(const key of Object.keys(payload.changes||{}))if(!settings.editable[key])return {success:false,customer_id:id,error:'This field is not editable.'};
+  Object.assign(settings.values,payload.changes);settings.version=(parseInt(settings.version.slice(-8),16)+1).toString(16).padStart(64,'0');
+  Object.assign(row,{expire_date:settings.values.expiry,is_vip:settings.values.isVip?1:0,grace_until:settings.values.graceUntil,billing_remarks:settings.values.remarks});
+  if(outcome==='unknown')throw new TypeError('Fixture lost the response after saving billing settings.');
+  if(outcome==='missing')return null;
+ }
+ return JSON.parse(JSON.stringify(settings));
+}
 window.fetch=async(url,options={})=>{
  const method=(options.method||'GET').toUpperCase(),u=new URL(String(url),'https://fixture.invalid');
  let body=null;try{body=typeof options.body==='string'?JSON.parse(options.body):null;}catch{}
@@ -83,8 +145,9 @@ window.fetch=async(url,options={})=>{
   if(!row)return Response.json({success:false,error:'Customer unavailable'},{status:404});
   const customer=Object.fromEntries(['name','client_code','username','phone','address','package_name','speed_mbps'].map(key=>[key,row[key]]));
   if(!readOnlyMonitoring&&!hiddenBillingMonitoring&&savedState?.canReadFinance!==false)Object.assign(customer,{monthly_bill:row.monthly_bill,expire_date:row.expire_date,billing_status:row.billing_status});
-  return Response.json({success:true,customer_id:id,customer});
+  return Response.json({success:true,customer_id:id,customer,canViewBilling:canReadFixtureBilling()});
  }
+ if(u.pathname==='/api/invoices')return profileInvoiceRequest(method,u,body);
  if(u.pathname==='/api/sms-send'){
   if(method!=='GET')return Response.json({success:false,error:'Visual tests must not send messages'},{status:403});
   const id=Number(u.searchParams.get('customer_id')),row=rows.find(item=>item.id===id);
@@ -115,13 +178,37 @@ const navLink=({to,children,end,className,...props})=>{
  const active=routePath===target||(!end&&target!=='/'&&routePath.startsWith(target+'/'));
  return React.createElement('a',{...props,href,'aria-current':active?'page':undefined,className:typeof className==='function'?className({isActive:active,isPending:false}):[className,active?'active':''].filter(Boolean).join(' ')},children);
 };
-const revalidator={state:'idle',revalidate(){window.__revalidations=(window.__revalidations||0)+1}};
+// Exercise the real shell invalidation effect through loading/idle renders,
+// rather than a no-op counter that could conceal a revalidation loop.
+window.__revalidations=0;window.__fixtureRevalidationState='idle';
+let revalidationSnapshot={state:'idle',revision:0};const revalidationListeners=new Set();
+const revalidate=()=>{
+ window.__revalidations++;
+ revalidationSnapshot={...revalidationSnapshot,state:'loading'};window.__fixtureRevalidationState='loading';
+ for(const listener of revalidationListeners)listener();
+ setTimeout(()=>{revalidationSnapshot={state:'idle',revision:revalidationSnapshot.revision+1};window.__fixtureRevalidationState='idle';for(const listener of revalidationListeners)listener();},0);
+};
+const useFixtureRevalidator=()=>{const snapshot=React.useSyncExternalStore(React.useCallback(listener=>{revalidationListeners.add(listener);return()=>revalidationListeners.delete(listener)},[]),()=>revalidationSnapshot,()=>revalidationSnapshot);return React.useMemo(()=>({state:snapshot.state,revalidate}),[snapshot]);};
 const Router={
  Link:link,NavLink:navLink,Form:({children,navigate,reloadDocument,...props})=>React.createElement('form',{...props,onSubmit:event=>event.preventDefault()},children),
- useLoaderData:()=>React.useContext(DataContext),useActionData:()=>undefined,useRouteLoaderData:()=>rootData,useLocation:()=>routeLocation,useSearchParams:()=>[new URLSearchParams(),()=>{}],useNavigate:()=>()=>{},useNavigation:()=>({state:'idle'}),useRevalidator:()=>revalidator,useRouteError:()=>null,isRouteErrorResponse:()=>false,
+ useLoaderData:()=>React.useContext(DataContext),useActionData:()=>undefined,useRouteLoaderData:()=>rootData,useLocation:()=>routeLocation,useSearchParams:()=>[new URLSearchParams(),()=>{}],useNavigate:()=>()=>{},useNavigation:()=>({state:'idle'}),useRevalidator:useFixtureRevalidator,useRouteError:()=>null,isRouteErrorResponse:()=>false,
  Outlet:()=>React.createElement(DataContext.Provider,{value:routeData},React.createElement(Route)),
  Meta:()=>React.createElement('title',null,'JupiterBD — local UI fixture'),Links:()=>React.createElement('style',{'data-fixture-styles':true},styleText),Scripts:()=>null,ScrollRestoration:()=>null,
- useFetcher:()=>{const [data,setData]=React.useState();const load=React.useCallback(async(url)=>{window.__fixtureRequests.push({url,method:'LOADER'});const params=new URL(url,'https://fixture.invalid').searchParams,id=Number(params.get('customer_id'));setData(params.get('view')==='approved-receipt'?{customer_id:id,billing_period:params.get('billing_period'),receipt_payment_id:params.has('billing_period')?(rows.find(row=>row.id===id)?.period_receipt_payment_id??null):(Number(rows.find(row=>row.id===id)?.received)>0?id:null)}:entryData(id,params));},[]);return{data,state:'idle',load}}
+ useFetcher:()=>{
+  const [data,setData]=React.useState(),[state,setState]=React.useState('idle');
+  const load=React.useCallback(async(url)=>{
+   window.__fixtureRequests.push({url,method:'LOADER'});setState('loading');
+   try{const u=new URL(url,'https://fixture.invalid'),params=u.searchParams,id=Number(params.get('customer_id'));
+    const result=/\/billing-date\/settings$/.test(u.pathname)?billingSettingsRequest(url):params.get('view')==='approved-receipt'?{customer_id:id,billing_period:params.get('billing_period'),receipt_payment_id:params.has('billing_period')?(rows.find(row=>row.id===id)?.period_receipt_payment_id??null):(Number(rows.find(row=>row.id===id)?.received)>0?id:null)}:entryData(id,params);
+    await Promise.resolve();setData(result);
+   }finally{setState('idle');}
+  },[]);
+  const submit=React.useCallback(async(body,options)=>{
+   const url=options.action;window.__fixtureRequests.push({url,method:options.method.toUpperCase(),body});setState('submitting');
+   try{await new Promise(resolve=>setTimeout(resolve,20));setData(billingSettingsRequest(url,body));}finally{setState('idle');}
+  },[]);
+  return{data,state,load,submit};
+ }
 };
 const initialItems=__r('app/lib/list-layout.ts').initialItems;
 const options={staff:[],boxes:[],zones:[{id:1,name:'Sadhona'}],subZones:[],packages:[],servers:[],protocols:[],profiles:[],clientTypes:[],connectionTypes:[],billingStatuses:[]};
@@ -174,3 +261,6 @@ const scheduler={kind:scheduleKind,customerId:1,back:scheduleFrom==='billing'?'/
  customer:{id:1,name:rows[0].name,username:rows[0].username,desired_state:'on',...(scheduleKind==='package'?{package_id:1,package_name:'Basic 20 Mbps',monthly_bill:500}:{})},
  eligibility:null,packages:scheduleKind==='package'?[{id:2,name:'Premium 50 Mbps',price:900,mikrotik_router_id:10,mikrotik_profile_name:'premium'}]:[],schedules:[],snapshotKey:'fixture-snapshot',number:'JBD-SCH-00000000-0000-4000-8000-000000000001',customers:[],staff:[],canWrite:true};
 const routeData=page==='scheduler'?scheduler:page==='billing'?billing:page==='monitoring'?monitoring:clients;
+window.__fixtureUpdates=[];
+window.__fixtureCustomerUpdates=__r('app/lib/customer-updates.ts');
+window.__fixtureCustomerUpdates.subscribeCustomerUpdates(update=>window.__fixtureUpdates.push(update));
