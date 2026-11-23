@@ -46,7 +46,14 @@ for (const [path,login] of [
   assert.equal(res.headers.get("X-Remix-Reload-Document"),"true");
   assert.equal(await res.text(),"");
 }
-for (const path of ["/login.data", "/client/login.data", "/client/register.data", "/forgot-password.data"]) {
+// The legacy client login URL now redirects to the same unified /login page.
+// In React Router single-fetch transport that redirect uses status 202,
+// unlike the other public pages which return a normal 200 data response.
+const clientLoginAlias=await request("/client/login.data");
+assert.equal(clientLoginAlias.status,202,"/client/login.data");
+assert.match(clientLoginAlias.headers.get("content-type")||"",/text\/x-script/);
+assert.match(await clientLoginAlias.text(),/\/login/);
+for (const path of ["/login.data", "/client/register.data", "/forgot-password.data"]) {
   const response=await request(path);
   assert.equal(response.status,200,path);
   assert.equal(response.headers.get("X-Remix-Response"),"yes");
