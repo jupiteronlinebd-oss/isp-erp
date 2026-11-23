@@ -1,6 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from '../lib/auth.server';
-import { EMPTY_PUBLISHED, readDraft, readPublished, verifyDisplayCopy } from '../../apps/mobile/src/lib/app-display-copy';
+import { EMPTY_PUBLISHED, readDraft, readPublished, verifyDisplayCopy } from '../lib/mobile-display-copy-contract';
 
 const PUBLISHED_KEY = 'mobile.display_copy.v1.published';
 const staffKey = (id: number) => 'mobile.display_copy.v1.draft.' + id;

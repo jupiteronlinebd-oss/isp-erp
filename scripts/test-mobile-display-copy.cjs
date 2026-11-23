@@ -16,7 +16,11 @@ function compile(file, imports = {}) {
   });
   return module.exports;
 }
-const copy = compile('apps/mobile/src/lib/app-display-copy.ts');
+const nativeContract = 'apps/mobile/src/lib/app-display-copy.ts';
+const workerContract = 'app/lib/mobile-display-copy-contract.ts';
+assert.equal(fs.readFileSync(path.join(root, nativeContract), 'utf8'), fs.readFileSync(path.join(root, workerContract), 'utf8'),
+  'Worker and native copy contracts must stay byte-identical without cross-importing Expo');
+const copy = compile(workerContract);
 const actors = {
   admin: { staffId: 1, role: 'admin', permissions: ['*'] },
   second: { staffId: 2, role: 'super_admin', permissions: ['*'] },
@@ -34,7 +38,7 @@ const route = compile('app/routes/api.mobile.display-copy.ts', {
     hasPermission(actor, key) { return actor.permissions.includes('*') || actor.permissions.includes(key); },
     isSameOrigin(request) { return request.headers.get('origin') === new URL(request.url).origin; },
   },
-  '../../apps/mobile/src/lib/app-display-copy': copy,
+  '../lib/mobile-display-copy-contract': copy,
 });
 const db = new DatabaseSync(':memory:');
 db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); INSERT INTO settings VALUES('payments_live_enabled','unchanged'),('role_policy','unchanged'),('other_brand','unchanged')");
