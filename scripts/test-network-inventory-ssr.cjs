@@ -410,6 +410,7 @@ async function verifyGlobalNetworkNavigation() {
       if(specifier==='./ui-navigation')return loadLocalTypescript('app/lib/ui-navigation.ts');
       if(specifier==='./auth.server')return {hasPermission:(session,permission)=>session.permissions.includes('*')||session.permissions.includes(permission)};
       if(specifier==='./ui-contract')return {validateUi:unexpected};
+      if(specifier==='./bill-receive-design')return loadLocalTypescript('app/lib/bill-receive-design.ts');
       throw new Error('Unexpected UI projection import: '+specifier);
     },
   });

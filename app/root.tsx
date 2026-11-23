@@ -26,6 +26,7 @@ import "./styles/jupiter-reference-ui.css";
 import "./styles/jupiter-brand.css";
 import "./styles/erp-responsive.css";
 import "./styles/client-list-shell.css";
+import { useCustomerUpdates } from "./lib/customer-updates";
 
 // Sidebar navigation: Report > BTRC and Tutorials at bottom; UI-only change. Production build revalidation.
 export const meta: MetaFunction = () => [
@@ -184,6 +185,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   const { ui,brand,appearance, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = useLoaderData<typeof loader>() ?? { ui:null,brand:null,appearance:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  useCustomerUpdates(Boolean(sessionRole));
   const location = useLocation();
   useEffect(()=>{if(!brand)return;
     const favicon=document.querySelector<HTMLLinkElement>("link[rel=icon]")||document.head.appendChild(document.createElement("link"));

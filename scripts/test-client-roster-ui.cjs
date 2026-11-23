@@ -17,7 +17,7 @@ function load(file) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
   vm.runInNewContext(output, { exports, console, require(name) {
-    if (name === 'react' || name === 'react/jsx-runtime') return require(name);
+    if (name === 'react' || name === 'react/jsx-runtime' || name === 'react-dom') return require(name);
     if (name === 'react-router') return { Link: ({ to, children, ...props }) => React.createElement('a', { ...props, href: to }, children) };
     if (name.endsWith('/use-ui-language')) return { useUiLanguage: () => ({ language, t: value => value }) };
     if (name.endsWith('.css')) return {};

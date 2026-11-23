@@ -118,7 +118,7 @@
 .quick-collect-content>header :is(h2,small){color:var(--receive-on-accent)}
 .j-shell[data-theme="dark"] .j-content .quick-collect-dialog .quick-collect-content>header h2{color:var(--receive-on-accent)!important}
 .quick-collect-content>header .quick-collect-close{background:transparent;color:var(--receive-on-accent)}
-.quick-collect-customer.quick-collect-extra{display:grid;gap:4px}
+.quick-collect-customer.quick-collect-extra{display:grid;gap:4px;border-inline-start:3px solid var(--receive-cyan)}
 .quick-collect-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:10px;row-gap:2px}
 .quick-collect-fact{display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.05fr);align-items:center;gap:3px;min-width:0}
 .quick-collect-fact>span{font-size:10px;font-weight:700;color:var(--receive-muted);text-transform:uppercase}

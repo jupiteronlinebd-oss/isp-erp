@@ -5,6 +5,7 @@ import { sendInvoiceEmail } from "../lib/email";
 import {captureFields,fieldWrites} from "../lib/ui-fields.server";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
+import { editIssuedInvoice, invoiceCreationGuard, invoiceEditorFailure, invoicePeriod, profileInvoices } from "../lib/invoice-editor.server";
 
 /**
  * Permission-checked invoice list/create API.
@@ -15,6 +16,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env & AuthEnv;
   const session = await getStaffSession(env, request);
   if (!session || !hasPermission(session, "billing.view")) return Response.json({ success: false, message: "Billing view permission required" }, { status: session ? 403 : 401 });
+  const url = new URL(request.url);
+  if (url.searchParams.get("view") === "profile") {
+    try { return Response.json(await profileInvoices(env.DB, session, url.searchParams.get("customer_id")), { headers: { "Cache-Control": "no-store" } }); }
+    catch (error) { return invoiceEditorFailure(error); }
+  }
   const data = await getInvoices(env.DB, session);
   return Response.json(
     { success: true, data },
@@ -23,14 +29,16 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
-  if (request.method !== "POST") {
+  const authorizationStartedAt = Date.now();
+  if (request.method !== "POST" && request.method !== "PATCH") {
     return Response.json({ success: false, message: "Method not allowed" }, { status: 405 });
   }
   if (!isSameOrigin(request)) return Response.json({ success: false, message: "Invalid request origin" }, { status: 403 });
   const env = context.cloudflare.env as Env & AuthEnv;
   const session = await getStaffSession(env, request);
   if (!session) return Response.json({ success: false, message: "Authentication required" }, { status: 401 });
-  if (!hasPermission(session, "billing.create_invoice")) return Response.json({ success: false, message: "Invoice creation permission required" }, { status: 403 });
+  const permission = request.method === "PATCH" ? "billing.update_invoice" : "billing.create_invoice";
+  if (!hasPermission(session, permission)) return Response.json({ success: false, message: request.method === "PATCH" ? "Invoice update permission required" : "Invoice creation permission required" }, { status: 403 });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
     return Response.json({ success: false, message: "JSON request body required" }, { status: 415 });
   }
@@ -46,11 +54,19 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   const input = body as Record<string, unknown>;
+  if (request.method === "PATCH") {
+    try { return Response.json(await editIssuedInvoice(env.DB, session, input, authorizationStartedAt), { headers: { "Cache-Control": "no-store" } }); }
+    catch (error) { return invoiceEditorFailure(error); }
+  }
   const customerId = Number(input.customer_id);
   const amount = Number(input.amount);
   const packageId = input.package_id == null || input.package_id === "" ? null : Number(input.package_id);
   const dueDate = typeof input.due_date === "string" ? input.due_date.trim() : "";
   const notes = typeof input.notes === "string" ? input.notes.trim().slice(0, 1000) : null;
+  const billingPeriod = input.billing_period == null ? null : invoicePeriod(input.billing_period);
+  if (input.billing_period != null && !billingPeriod) return Response.json({ success: false, message: "Billing month must use YYYY-MM between 2000 and 2100" }, { status: 400 });
+  if (input.notify !== undefined && typeof input.notify !== "boolean") return Response.json({ success: false, message: "Notification choice must be true or false" }, { status: 400 });
+  const notify = input.notify !== false;
 
   if (!Number.isSafeInteger(customerId) || customerId <= 0) {
     return Response.json({ success: false, message: "Valid customer is required" }, { status: 400 });
@@ -58,6 +74,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000) {
     return Response.json({ success: false, message: "Invalid invoice amount" }, { status: 400 });
   }
+  if (Math.abs(amount * 100 - Math.round(amount * 100)) > 0.00001) return Response.json({ success: false, message: "Invoice amount must use at most two decimal places" }, { status: 400 });
   if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) {
     return Response.json({ success: false, message: "Invalid package" }, { status: 400 });
   }
@@ -89,22 +106,31 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   let extra;try{extra=await captureFields(env.DB,"billing",input.custom_fields);}catch(e){return Response.json({success:false,message:(e as Error).message},{status:400});}
+  let createGuard;
+  try { createGuard = await invoiceCreationGuard(env.DB, session, authorizationStartedAt, billingPeriod !== null); }
+  catch (error) { return invoiceEditorFailure(error); }
   const invoiceNumber = `JBD-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   // Recheck lifecycle inside the transaction to close the preflight race.
   // Invoice and audit commit together; existing invoice/payment history is untouched.
   const auditDetails = JSON.stringify({
     source: "manual", customer_id: customerId, invoice_number: invoiceNumber,
-    amount, package_id: packageId, due_date: dueDate || null
+    amount, package_id: packageId, due_date: dueDate || null, billing_period: billingPeriod, notifications_requested: notify
   });
   let result: D1Result;
   try {
     const statements = await env.DB.batch([
       env.DB.prepare(`
-        INSERT INTO invoices (invoice_number, customer_id, package_id, amount, status, due_date, notes)
-        SELECT ?, c.id, ?, ?, 'unpaid', ?, ?
+        INSERT INTO invoices (invoice_number, customer_id, package_id, amount, status, due_date, notes, billing_period)
+        SELECT ?, c.id, ?, ?, 'unpaid', ?, ?, ?
         FROM customers c
-        WHERE c.id=? AND c.archived_at IS NULL AND lower(trim(c.status))='active' ${scopeSql}
-      `).bind(invoiceNumber, packageId, amount, dueDate || null, notes || null, customerId, ...scopeArgs),
+        WHERE c.id=? AND c.archived_at IS NULL AND lower(trim(c.status))='active' ${scopeSql} AND ${createGuard.sql}
+        ${billingPeriod ? "AND NOT EXISTS(SELECT 1 FROM invoices previous WHERE previous.customer_id=c.id AND COALESCE(previous.billing_period,substr(previous.issue_date,1,7))=?)" : ""}
+        ${packageId ? `AND EXISTS(SELECT 1 FROM packages selected LEFT JOIN erp_mikrotik_routers selected_router ON selected_router.id=selected.mikrotik_router_id
+          WHERE selected.id=? ${billingPeriod ? "AND selected.is_active=1" : ""} AND (
+            EXISTS(SELECT 1 FROM staff WHERE id=? AND role IN ('admin','super_admin')) OR selected.is_active=1 AND selected_router.is_active=1 AND EXISTS(
+              SELECT 1 FROM staff_branch_scopes target_scope WHERE target_scope.staff_id=? AND target_scope.branch_id=selected_router.branch_id
+                AND (target_scope.pop_id IS NULL OR target_scope.pop_id=selected_router.pop_id))))` : ""}
+      `).bind(invoiceNumber, packageId, amount, dueDate || null, notes || null, billingPeriod, customerId, ...scopeArgs, ...createGuard.values, ...(billingPeriod ? [billingPeriod] : []), ...(packageId ? [packageId, session.staffId, session.staffId] : [])),
       ...fieldWrites(env.DB,"billing",session.staffId,extra),
       env.DB.prepare(`
         INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
@@ -114,9 +140,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
     ]);
     result = statements[0];
     if (Number(result.meta?.changes || 0) !== 1 || Number(statements.at(-1)?.meta?.changes || 0) !== 1) {
-      return Response.json({ success: false, message: "Customer became inactive or invoice was not created; refresh and retry" }, { status: 409 });
+      return Response.json({ success: false, message: billingPeriod ? "A bill may already exist for this month, or customer permissions changed. Refresh the issued bills before retrying." : "Customer became inactive, permissions changed, or invoice was not created; refresh and retry" }, { status: 409 });
     }
   } catch (error) {
+    if (billingPeriod && /unique constraint failed: invoices\.customer_id, invoices\.billing_period/i.test(String(error)))
+      return Response.json({ success: false, message: "A bill already exists for this customer and month. Edit that bill instead of creating a duplicate.", customer_id: customerId }, { status: 409, headers: { "Cache-Control": "no-store" } });
     console.error("Manual invoice transaction failed", error);
     return Response.json({ success: false, message: "Invoice and audit could not be saved; no invoice was issued" }, { status: 503 });
   }
@@ -138,6 +166,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
   } catch {
     console.error("Manual invoice link unavailable after commit", { invoiceId });
   }
+  if (!notify) return Response.json({
+    success: true, message: "Invoice created", customer_id: customerId, invoice_id: invoiceId,
+    invoice_number: invoiceNumber, billing_period: billingPeriod, invoice_url: invoiceUrl, invoice_link_ready: !!invoiceUrl,
+    notifications_requested: false, sms_sent: false, email_sent: false, email_status: "not_requested", meta: result.meta
+  }, { status: 201, headers: { "Cache-Control": "no-store" } });
   const smsMessage = invoiceUrl
     ? `JupiterBD: Invoice ${invoiceNumber} for BDT ${amount.toFixed(2)} is generated. Due: ${dueDate || "Please check invoice"}. View/download: ${invoiceUrl}`
     : "";
@@ -175,7 +208,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     emailResult.error || null);
 
   return Response.json(
-    { success: true, message: "Invoice created", invoice_number: invoiceNumber, invoice_url: invoiceUrl, invoice_link_ready: !!invoiceUrl, sms_sent: smsResult.success, email_sent: emailResult.success, email_status: emailResult.success ? "sent" : (emailResult.error?.startsWith("Email provider not configured") ? "not_configured" : "failed"), meta: result.meta },
+    { success: true, message: "Invoice created", customer_id: customerId, invoice_id: invoiceId, invoice_number: invoiceNumber, billing_period: billingPeriod, notifications_requested: true, invoice_url: invoiceUrl, invoice_link_ready: !!invoiceUrl, sms_sent: smsResult.success, email_sent: emailResult.success, email_status: emailResult.success ? "sent" : (emailResult.error?.startsWith("Email provider not configured") ? "not_configured" : "failed"), meta: result.meta },
     { status: 201, headers: { "Cache-Control": "no-store" } }
   );
 }

@@ -108,7 +108,7 @@ const monthTags={referenced_months:["2026-12","2026-01","2026-12"]};
 const beforeAdd=counts();
 assert.equal((await pay(525,{...rowContext,...monthTags,expected_remaining_paisa:0})).status,409,"New metadata is rejected safely before additive schema is available");
 assert.deepEqual(counts(),beforeAdd);
-db.exec(readFileSync("migrations/0161_payment_referenced_months.sql","utf8"));
+db.exec(readFileSync("migrations/0162_payment_referenced_months.sql","utf8"));
 assert.equal(db.prepare("SELECT COUNT(*) n FROM payments WHERE referenced_months_json IS NOT NULL").get().n,0);
 assert.throws(()=>db.exec("UPDATE payments SET referenced_months_json = 'broken'"),/CHECK constraint/);
 const beforeTags=counts(), nextInvoice=db.prepare("SELECT * FROM invoices WHERE id=2").get();

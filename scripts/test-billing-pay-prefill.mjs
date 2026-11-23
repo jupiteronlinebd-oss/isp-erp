@@ -125,7 +125,7 @@ for(const [period,periodValue,from,to] of [['daily','2026-11-14','2026-11-14','2
  assert.ok(forms.every(form=>!formInputs(form).has('customer_id')),'Main filter also omits an absent linked-customer ID');
 }
 await assert.rejects(ledger('customer_id='),error=>error.status===404,'Invalid explicit customer IDs still fail closed');
-db.exec(readFileSync("migrations/0161_payment_referenced_months.sql","utf8"));
+db.exec(readFileSync("migrations/0162_payment_referenced_months.sql","utf8"));
 db.prepare("UPDATE payments SET referenced_months_json=? WHERE id=1").run('["2026-10","2026-12"]');
 data=await ledger("period=daily&period_value=2026-11-14");
 assert.equal(data.referencedMonthsAvailable,true);

@@ -9,7 +9,8 @@ export type ListItem = ActionAppearance & {
   id: string; label: string; labelBn?:string; resourcePermission?:string; place: Place; enabled: boolean; permission: string;
   text: string; background: string; href: string; showByDefault?: boolean;
 };
-export type ListLayout = {revision: number; items: ListItem[]; rosterVersion?:4; rosterOrder?:"reference"|"custom"};
+export type ListLayout = {revision: number; items: ListItem[]; rosterVersion?:4; rosterOrder?:"reference"|"custom"; rosterActionsVersion?:1};
+export const rosterActionIds = ["profile","extend-date","message","package-scheduler","status-scheduler","history","laser","edit"] as const;
 export const listPaths = {clients:"/customers", billing:"/billing/list"};
 export const isList = (value: unknown): value is ListName => value === "clients" || value === "billing";
 export const bulkActions:Record<string,string> = {
@@ -43,6 +44,10 @@ export function initialItems(list:ListName) {
     action("status","Customer Status","row"),
     action("extend-date","Extend Date","row","/customers/{id}/billing-date/expiry?from="+list),
     action("grace-date","Customer grace period","row","/customers/{id}/billing-date/grace?from="+list),
+    action("message","Send SMS / WhatsApp","row","/customers/{id}?tab=messages"),
+    action("package-scheduler","Package Scheduler","row","/customers/scheduler?customer_id={id}&kind=package"),
+    action("status-scheduler","Status Scheduler","row","/customers/scheduler?customer_id={id}&kind=status"),
+    action("laser","OLT Laser Check","row","/customers/{id}?tab=network"),
   ];
   if(list==="billing") links.push(action("changelog","Customer Change Log","row","/customers/{id}?tab=changelog"),action("statuslog","Customer Enable/Disable Log","row","/customers/{id}?tab=statuslog"));
   const top = list==="clients" ? [action("new","Add Customer","toolbar","/customers/new"),action("import","Bulk Import Preview","menu","/customers/bulk-import")] : [];
@@ -60,6 +65,17 @@ export function initialItems(list:ListName) {
  * Explicit V4 edits remain customizable; inherited layouts use the V4 defaults.
  */
 export function normalizeRosterLayout(list:ListName, layout:ListLayout):ListLayout {
+  // Older saved menus predate the reference actions. Upgrade their actions
+  // separately from column customization, before applying staff permissions.
+  // Original IDs/hrefs stay valid so existing saved configurations still load.
+  if(layout.rosterActionsVersion!==1){
+    const defaults=initialItems(list),existing=new Map(layout.items.map(item=>[item.id,item]));
+    const canonical=new Set<string>(rosterActionIds);
+    const items=layout.items.filter(item=>!canonical.has(item.id)).map(item=>
+      ["row","row-button"].includes(item.place)&&item.id!=="receive"&&!item.id.startsWith("link_")?{...item,enabled:false}:item);
+    for(const id of rosterActionIds){const item=existing.get(id)||defaults.find(item=>item.id===id)!;items.push({...item,place:"row",enabled:true});}
+    layout={...layout,rosterActionsVersion:1,items};
+  }
   if(layout.rosterVersion===4 && layout.rosterOrder==="custom")return layout;
   const required=initialItems(list).filter(item=>item.place==="column"&&item.showByDefault!==false);
   const requiredIds=new Set(required.map(item=>item.id));

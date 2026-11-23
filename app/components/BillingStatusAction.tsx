@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useFetcher } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
-import { ListActionDisclosure } from "./ListColumns";
+import { ListActionDisclosure, restoreDisclosureFocus } from "./ListColumns";
 import { useBillReceiveAppearance } from "./bill-receive-appearance";
 import { ReferencedMonthsField } from "./ReferencedMonthsField";
 import { PaymentMethodBadge } from "./BrandIcon";
 import "../styles/billing-status-action.css";
+import { publishCustomerUpdate } from "../lib/customer-updates";
 
 export type BillingStatusActionProps = {
   customerId: number;
@@ -31,7 +32,7 @@ const ledgerKey = (props: BillingStatusActionProps) => JSON.stringify([props.cus
   props.status, props.due ?? null, props.received ?? null, props.receiptPaymentId ?? null]);
 
 type ApprovedReceiptData = { customer_id: number; billing_period: string | null; receipt_payment_id: number | null };
-function ApprovedReceiptLink({ customerId, period }: { customerId: number; period?: string }) {
+export function ApprovedReceiptLink({ customerId, period }: { customerId: number; period?: string }) {
   const { language } = useUiLanguage();
   const bn = language === "bn";
   const fetcher = useFetcher<ApprovedReceiptData>();
@@ -96,7 +97,7 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
       {props.allowed && <span className="billing-status-hover" aria-hidden="true">{actionLabel}</span>}</button>}
     {submitted && <small className="billing-pending-note" role="status">{bn ? "আদায় জমা হয়েছে · অনুমোদনের অবস্থা দেখুন" : "Payment submitted · Check approval"}</small>}
     {open && <QuickCollectDialog key={identity} {...props}
-      onClose={() => setOpenFor(null)} onSubmitted={() => { setSubmittedFor(currentLedger); props.onUpdated?.(); }} />}
+      onClose={() => setOpenFor(null)} onSubmitted={() => { setSubmittedFor(currentLedger); publishCustomerUpdate(props.customerId, "payment"); props.onUpdated?.(); }} />}
   </div>;
 }
 
@@ -181,7 +182,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
     const previous = document.activeElement as HTMLElement | null;
     dialog.current?.showModal();
     void fetcher.load(loadMonthUrl(props.period || null));
-    return () => { mounted.current = false; previous?.focus(); };
+    return () => { mounted.current = false; restoreDisclosureFocus(previous); };
   }, [props.customerId, props.period]);
   useEffect(() => {
     if (!ready) return;

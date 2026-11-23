@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
 
 type State = "on" | "off";
@@ -12,7 +12,7 @@ type AgentStatus = {router_name:string;connection_mode:string;agent_version:stri
 type Read = {success:boolean; data:Control|null; router_mapped:boolean; pppoe_unique:boolean; agent?:AgentStatus|null; error?:string};
 
 /** Internet control: never calls the customer Active/Inactive billing lifecycle API. */
-export function CustomerConnectionControl({customerId,customerName,customerCode,lazy=false,allowed=true,observedStatus,compact=false}:{customerId:number;customerName?:string;customerCode?:string;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;compact?:boolean}){
+export function CustomerConnectionControl({customerId,customerName,customerCode,lazy=false,allowed=true,observedStatus,compact=false,details}:{customerId:number;customerName?:string;customerCode?:string;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;compact?:boolean;details?:ReactNode}){
  const {t}=useUiLanguage();
  const [control,setControl]=useState<Control|null>(null);
  const [loaded,setLoaded]=useState(false);
@@ -188,7 +188,7 @@ export function CustomerConnectionControl({customerId,customerName,customerCode,
    :control?.sync_state==="pending"?t("Pending Sync"):agent&&agent.agent_online!==1?t("Agent offline"):t("Details");
  const detailsColor=error||blockedMessage||control?.sync_state==="failed"||agent?.command_status==="failed"
    ?"var(--connection-negative, #b42318)":control?.sync_state==="pending"?"var(--jos-due, #865025)":"var(--jos-muted, #64748b)";
- const hasDiagnostics=Boolean(stateDescription||blockedMessage||agent||error);
+ const hasDiagnostics=Boolean(stateDescription||blockedMessage||agent||error||details);
  const diagnostics=<>
   {compact&&stateDescription&&<small aria-live="polite">{stateDescription}</small>}
   {blockedMessage&&<small role="status" style={{color:"var(--connection-negative, #b42318)"}}>{blockedMessage}</small>}
@@ -201,6 +201,7 @@ export function CustomerConnectionControl({customerId,customerName,customerCode,
   {control&&control.sync_state!=="synced"&&mapped&&unique&&
    <button type="button" data-menu-key="internet-retry-sync" onClick={()=>void requestState(control.desired_state)} disabled={busy} style={{alignSelf:"start",justifySelf:"start",padding:"5px 8px",fontSize:11,border:"1px solid var(--jos-line, #94a3b8)",borderRadius:6,background:"var(--jos-paper, #fff)",color:"var(--jos-ink, #334155)"}}>{t("Retry Sync")}</button>}
   {error&&<small role="alert" style={{color:"var(--connection-negative, #b91c1c)"}}>{error}</small>}
+  {details}
  </>;
  return <div ref={root} className={"connection-control"+(compact?" connection-control-compact":"")} aria-label="Internet connection ON/OFF" style={{display:"inline-flex",alignItems:"flex-start",flexDirection:"column",gap:compact?3:4,maxWidth:compact?144:235,lineHeight:1.25}}>
   <button type="button" role="switch" data-menu-key="internet-onoff" data-connection-state={connectionState} aria-label={`${customerIdentity} · ${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}; ${t("Actual connection")}: ${t(actualStatus)}; ${t("click to request")} ${displayed==="on"?"OFF":"ON"}`}
@@ -214,7 +215,7 @@ export function CustomerConnectionControl({customerId,customerName,customerCode,
   </button>
   {syncComplete&&<div className="connection-sync-toast" role="status" aria-live="polite"><span>{t("MikroTik Sync Completed!")}</span><button type="button" data-menu-key="dismiss-sync-notice" aria-label={t("Close")} onClick={()=>setSyncComplete(false)}>×</button></div>}
   {displayed===null&&<small className="connection-config-unknown" role="status" style={{fontSize:10,color:"var(--jos-muted, #64748b)"}}>{t("PPPoE desired state")}: {t("Unknown")}</small>}
-  <small role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} title={`${t("Actual connection")}: ${t(actualStatus)}`} style={{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{t(compact?"Actual":"Actual connection")}: {t(actualStatus)}</small>
+  <small className="connection-actual-status" role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} title={`${t("Actual connection")}: ${t(actualStatus)}`} style={{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{compact?<><span aria-hidden="true">● </span>{t(actualStatus)}</>:<>{t("Actual connection")}: {t(actualStatus)}</>}</small>
   {busy&&<small aria-live="polite" style={{fontSize:11,color:"var(--jos-due, #865025)"}}>{t("Saving…")}</small>}
   {compact?hasDiagnostics&&<details className="connection-sync-details" style={{maxWidth:"100%",fontSize:11}}>
    <summary data-menu-key="internet-sync-details" style={{cursor:"pointer",color:detailsColor,fontSize:10,fontWeight:650}} title={stateDescription||blockedMessage||error||t("Internet connection ON/OFF")}><span aria-live="polite">{detailsLabel}</span></summary>

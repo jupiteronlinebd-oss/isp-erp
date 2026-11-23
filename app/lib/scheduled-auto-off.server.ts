@@ -87,7 +87,8 @@ export async function runScheduledAutoOff(db:D1Database,when:Date,enqueue:Enqueu
       const saved=await db.prepare(`
         INSERT OR IGNORE INTO customer_connection_control
           (customer_id,desired_state,sync_state,version,requested_pppoe_username,requested_by_staff_id)
-        SELECT c.id,'off','pending',1,?,NULL FROM customers c WHERE c.id=? AND COALESCE(${customerGraceSql},'')<?
+        SELECT c.id,'off','pending',1,?,NULL FROM customers c WHERE c.id=? AND c.archived_at IS NULL
+          AND COALESCE(c.is_vip,0)=0 AND COALESCE(${customerGraceSql},'')<?
         ON CONFLICT(customer_id) DO UPDATE SET version=version+1,requested_pppoe_username=excluded.requested_pppoe_username,
           sync_state='pending',retry_count=0,next_retry_at=NULL,last_error=NULL,requested_at=datetime('now')
         WHERE requested_by_staff_id IS NULL AND desired_state='off' AND sync_state='failed' AND requested_pppoe_username IS NULL
