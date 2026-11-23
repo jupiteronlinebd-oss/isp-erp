@@ -94,6 +94,7 @@ vm.runInNewContext(output, {
       useUiLanguage: () => useRealLanguage ? loadLocalTypescript('app/lib/use-ui-language.ts').useUiLanguage()
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
     };
+    if (specifier === '../components/RouterFailoverSettings') return {RouterFailoverSettings:()=>null};
     if (specifier === '../components/MikrotikPppoeAgentSetup') return { default: () => null };
     if (specifier === '../lib/mikrotik-router-agent-installer') return { buildMikrotikRouterAgentInstaller: unexpected };
     if (specifier === '../lib/auth.server') return {

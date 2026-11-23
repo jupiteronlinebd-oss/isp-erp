@@ -31,10 +31,10 @@ assert "/ip neighbor print as-value" in agent
 assert "olt_neighbors" in agent and "agent_version" in agent
 # A reinstallation onto an existing v1.17 script must upgrade the whole verified Agent,
 # not only substitute the staged key as in the previous buggy installer.
-assert agent.count("sourceBlock,") >= 2, "Both the new and existing script branches must receive v1.21 source"
+assert agent.count("source=$newSource") == 4 and agent.count("sourceBlock,") == 2, "Both the new and existing script branches must receive v1.22 source"
 assert "if ([:len $scriptIds]=1) do={" in agent
 assert "source=$oldSource" in agent, "Previous source must remain recoverable on installer failure"
-assert "Router Agent updated to 1.21" in agent
+assert "Router Agent updated to 1.22" in agent
 assert "Agent source verification failed; original script restored" in agent
 assert "installedSource" in agent and "olt_neighbors" in agent
 assert "Existing Router Agent script endpoint did not match" in agent

@@ -1,5 +1,87 @@
 import { buildMikrotikTelemetrySource } from "./mikrotik-telemetry-source";
 
+// Quote the program once for both add and upgrade. Escape RouterOS variable interpolation.
+function installerSource(source:string):string {
+  const lines=source.split("\n").map((line,i,all)=>
+    JSON.stringify(i+1===all.length?line:line+"\n").replace(/\$/g,()=>"\\$"));
+  return "  :local newSource ("+lines.join(" . \\\n    ")+");\n  :local checkedProgram [:parse $newSource];";
+}
+
+function discoveryLines():string[]{
+  return [
+    ':onerror optionalDiscoveryError in={',
+    '  :global jbdDiscoveryUptime',
+    '  :local up [/system resource get uptime]',
+    '  :if ([:typeof $jbdDiscoveryUptime]="nothing") do={ :set jbdDiscoveryUptime 0s }',
+    '  :if (($up < $jbdDiscoveryUptime) || (($up - $jbdDiscoveryUptime) >= 5m)) do={',
+    '    :set jbdDiscoveryUptime $up',
+    '    :local discovered [:toarray ""]',
+    '    :local n 0',
+    '    :onerror lldpError in={',
+    '      :local peers [/ip neighbor print as-value proplist=address,mac-address,identity,interface,platform]',
+    '      :global jbdNeighborOffset',
+    '      :if (([:typeof $jbdNeighborOffset]!="num") || ($jbdNeighborOffset>=[:len $peers])) do={ :set jbdNeighborOffset 0 }',
+    '      :local stop ($jbdNeighborOffset+60)',
+    '      :local chunk [:pick $peers $jbdNeighborOffset $stop]',
+    '      :set jbdNeighborOffset $stop',
+    '      :foreach peer in=$chunk do={',
+    '        :if ($n<60) do={',
+    '          :set discovered ($discovered,{source="lldp_mndp";address=[:tostr ($peer->"address")];mac=[:tostr ($peer->"mac-address")];identity=[:tostr ($peer->"identity")];platform=[:tostr ($peer->"platform")];interface=[:tostr ($peer->"interface")]})',
+    '          :set n ($n+1)',
+    '        }',
+    '      }',
+    '    } do={ :log warning "Optional LLDP/MNDP scan unavailable" }',
+    '    :local a 0',
+    '    :onerror arpError in={',
+    '      :local arpRows [/ip arp print as-value proplist=address,mac-address,interface]',
+    '      :global jbdArpOffset',
+    '      :if (([:typeof $jbdArpOffset]!="num") || ($jbdArpOffset>=[:len $arpRows])) do={ :set jbdArpOffset 0 }',
+    '      :local stop ($jbdArpOffset+60)',
+    '      :local chunk [:pick $arpRows $jbdArpOffset $stop]',
+    '      :set jbdArpOffset $stop',
+    '      :foreach arp in=$chunk do={',
+    '        :if ($a<60) do={',
+    '          :local hw [:tostr ($arp->"mac-address")]',
+    '          :if ([:len $hw]>0) do={',
+    '            :set discovered ($discovered,{source="arp";address=[:tostr ($arp->"address")];mac=$hw;identity="";platform="";interface=[:tostr ($arp->"interface")]})',
+    '            :set a ($a+1)',
+    '          }',
+    '        }',
+    '      }',
+    '    } do={ :log warning "Optional ARP read unavailable" }',
+    ':local pppoeBridgeRows [:toarray ""]',
+    ':global jbdBridgeOffset',
+    ':local sessions [/ppp active find where service="pppoe"]',
+    ':if (([:typeof $jbdBridgeOffset]!="num") || ($jbdBridgeOffset>=[:len $sessions])) do={ :set jbdBridgeOffset 0 }',
+    ':local end ($jbdBridgeOffset+40)',
+    ':if ($end>[:len $sessions]) do={ :set end [:len $sessions] }',
+    ':onerror pppoeBridgeReadError in={',
+    '  :foreach activeId in=[:pick $sessions $jbdBridgeOffset $end] do={',
+    '      :local pppName [:tostr [/ppp active get $activeId name]]',
+    '      :local callerMac [:tostr [/ppp active get $activeId caller-id]]',
+    '      :if ([:len $pppName]>0 && [:len $callerMac]>0) do={',
+    '        :local bridgeInterface ""',
+    '        :local vlanId ""',
+    '        :local bridgeHostIds [/interface bridge host find where mac-address=$callerMac]',
+    '        :if ([:len $bridgeHostIds]=1) do={',
+    '          :local bridgeHost [:pick $bridgeHostIds 0]',
+    '          :set bridgeInterface [:tostr [/interface bridge host get $bridgeHost on-interface]]',
+    '          :set vlanId [:tostr [/interface bridge host get $bridgeHost vid]]',
+    '        }',
+    '        :set pppoeBridgeRows ($pppoeBridgeRows,{pppoe_username=$pppName;caller_id_mac=$callerMac;bridge_interface=$bridgeInterface;vlan_id=$vlanId})',
+    '      }',
+    '  }',
+    '  :set jbdBridgeOffset $end',
+    '} do={ :log warning "Optional PPPoE bridge mapping read unavailable" }',
+    ':local discoveryBody [:serialize to=json value={records=$discovered;pppoe_bridge=$pppoeBridgeRows} options=json.no-string-conversion]',
+    '    :if ([:len $discoveryBody]<60000) do={',
+    '      :onerror discoveryPostError in={ /tool fetch url=($api . "/discovery") http-method=post http-header-field=$headers http-data=$discoveryBody output=none check-certificate=yes } do={ :log warning ("Optional discovery upload failed: " . $discoveryPostError) }',
+    '    }',
+    '  }',
+    '} do={ :log warning ("Optional Router Agent discovery block skipped: " . $optionalDiscoveryError) }',
+  ];
+}
+
 function routerAgentSourceLines(token: string, api: string, includePing: boolean): string[] {
   const lines = [
     ':if ([:len [/system script job find where script="jos-erp-router-agent"]] > 1) do={ :return }',
@@ -33,17 +115,17 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
     '  }',
     '} do={ :log warning "Optional JOS ERP OLT neighbor read unavailable" }',
     ':local oltNeighborsJson [:serialize to=json value=$oltNeighbors options=json.no-string-conversion]',
-    ':local pollBody ("{\\"agent_version\\":\\"1.21\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . ",\\"olt_neighbors\\":" . $oltNeighborsJson . "}")',
+    ':local pollBody ("{\\"agent_version\\":\\"1.22\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . ",\\"olt_neighbors\\":" . $oltNeighborsJson . "}")',
     // RouterOS Fetch is limited to 64 KiB. Drop optional neighbor/profile
     // data BEFORE dropping the complete active PPPoE client snapshot. Sending a
     // partial active list would incorrectly mark missing users offline.
     ':if ([:len $pollBody] > 60000) do={',
-    '  :set pollBody ("{\\"agent_version\\":\\"1.21\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . "}")',
+    '  :set pollBody ("{\\"agent_version\\":\\"1.22\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . "}")',
     '  :if ([:len $pollBody] > 60000) do={',
-    '    :set pollBody ("{\\"agent_version\\":\\"1.21\\",\\"active_sessions\\":" . $activeJson . "}")',
+    '    :set pollBody ("{\\"agent_version\\":\\"1.22\\",\\"active_sessions\\":" . $activeJson . "}")',
     '    :if ([:len $pollBody] > 60000) do={',
     '      :log warning "JOS ERP Router Agent active session list exceeds safe request size; sending heartbeat only. No client offline state inferred."',
-    '      :set pollBody "{\\"agent_version\\":\\"1.21\\"}"',
+    '      :set pollBody "{\\"agent_version\\":\\"1.22\\"}"',
     '    }',
     '  }',
     '}',
@@ -242,51 +324,19 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
     '    } else={ :log warning ("JOS ERP PPPoE snapshot incomplete; counters missing for " . $skippedStats . " active session(s).") }',
     '  }',
     '} do={ :log warning ("JOS ERP accounting block skipped; command poll remains active: " . $accountingBlockError) }',
-    // Optional, read-only LLDP/MNDP + ARP inventory. Isolated from PPPoE poll/ACK.
-    // Sample a small bounded batch at most once per 5 minutes per router uptime.
-    ':onerror optionalDiscoveryError in={',
-    '  :global jbdDiscoveryUptime',
-    '  :local up [/system resource get uptime]',
-    '  :if ([:typeof $jbdDiscoveryUptime]="nothing") do={ :set jbdDiscoveryUptime 0s }',
-    '  :if (($up < $jbdDiscoveryUptime) || (($up - $jbdDiscoveryUptime) >= 5m)) do={',
-    '    :set jbdDiscoveryUptime $up',
-    '    :local discovered [:toarray ""]',
-    '    :local n 0',
-    '    :onerror lldpError in={',
-    '      :local peers [/ip neighbor print as-value proplist=address,mac-address,identity,interface,platform]',
-    '      :foreach peer in=$peers do={',
-    '        :if ($n<60) do={',
-    '          :set discovered ($discovered,{source="lldp_mndp";address=[:tostr ($peer->"address")];mac=[:tostr ($peer->"mac-address")];identity=[:tostr ($peer->"identity")];platform=[:tostr ($peer->"platform")];interface=[:tostr ($peer->"interface")]})',
-    '          :set n ($n+1)',
-    '        }',
-    '      }',
-    '    } do={ :log warning "Optional LLDP/MNDP scan unavailable" }',
-    '    :local a 0',
-    '    :onerror arpError in={',
-    '      :local arpRows [/ip arp print as-value proplist=address,mac-address,interface]',
-    '      :foreach arp in=$arpRows do={',
-    '        :if ($a<60) do={',
-    '          :local hw [:tostr ($arp->"mac-address")]',
-    '          :if ([:len $hw]>0) do={',
-    '            :set discovered ($discovered,{source="arp";address=[:tostr ($arp->"address")];mac=$hw;identity="";platform="";interface=[:tostr ($arp->"interface")]})',
-    '            :set a ($a+1)',
-    '          }',
-    '        }',
-    '      }',
-    '    } do={ :log warning "Optional ARP read unavailable" }',
-    '    :local discoveryJson [:serialize to=json value=$discovered options=json.no-string-conversion]',
-    ':local discoveryBody [:serialize to=json value={records=$discovered} options=json.no-string-conversion]',
-    '    :if ([:len $discoveryBody]<60000) do={',
-    '      :onerror discoveryPostError in={ /tool fetch url=($api . "/discovery") http-method=post http-header-field=$headers http-data=$discoveryBody output=none check-certificate=yes } do={ :log warning ("Optional discovery upload failed: " . $discoveryPostError) }',
-    '    }',
-    '  }',
-    '} do={ :log warning ("Optional Router Agent discovery block skipped: " . $optionalDiscoveryError) }',
+    ...(includePing ? discoveryLines() : []),
   ];
   if (!includePing) {
     const pingStart = lines.indexOf(':onerror routerPingBlockError in={');
     const pingEnd = lines.indexOf(':local results [:toarray ""]');
+    const neighborsStart=lines.indexOf(':local oltNeighbors [:toarray ""]');
+    const neighborsEnd=lines.findIndex(line=>line.startsWith(":local pollBody "));
+    if(neighborsStart<0||neighborsEnd<=neighborsStart)throw new Error("Missing legacy neighbor collector");
     if (pingStart < 0 || pingEnd <= pingStart) throw new Error("Router Agent ping block boundary was not found.");
     lines.splice(pingStart, pingEnd - pingStart);
+    const minimalPoll=lines.find(line=>line.includes(":set pollBody ")&&line.includes("profiles")&&!line.includes("olt_neighbors"));
+    if(!minimalPoll)throw new Error("Missing compact poll payload");
+    lines.splice(neighborsStart,neighborsEnd-neighborsStart+1,minimalPoll.trim().replace(":set pollBody",":local pollBody"));
   }
   return lines;
 }
@@ -302,8 +352,10 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
     throw new Error("A valid HTTPS ERP origin is required for the telemetry installer.");
   }
   const endpoint = parsed.origin + "/api/network-ingest/" + routerId;
-  const monitorSource = buildMikrotikTelemetrySource(endpoint, token, "7");
-  const sourceBlock = monitorSource.split("\n").map(line => "      " + line).join("\n");
+  const collector=[":local api "+JSON.stringify(parsed.origin+"/api/mikrotik/agent"),
+    ':local headers ("Authorization: Bearer " . $token . ",Content-Type: application/json")',...discoveryLines()];
+  const monitorSource = buildMikrotikTelemetrySource(endpoint, token, "7")+"\n"+collector.join("\n");
+  const sourceBlock = installerSource(monitorSource);
   return [
     "{",
     '  :local scriptName "jos-erp-telemetry-heartbeat";',
@@ -312,6 +364,7 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
     '  :local expectedEndpoint "/api/network-ingest/' + routerId + '";',
     '  :if ([:len $replacementToken] != 70) do={:error "Invalid Router Agent key; no telemetry changes made"};',
     '  :if ([:pick $replacementToken 0 6] != "josmt_") do={:error "Invalid Router Agent key; no telemetry changes made"};',
+    sourceBlock,
     '  :local scriptIds [/system script find where name=$scriptName];',
     '  :local schedulerIds [/system scheduler find where name=$schedulerName];',
     '  :if ([:len $scriptIds]>1) do={:error "More than one telemetry script found; no changes made"};',
@@ -331,9 +384,7 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
     '    :if ([:typeof $secondMarkerPos]!="nil") do={:error "Multiple telemetry token declarations found; no changes made"};',
     '    :local oldPolicy [/system script get $scriptId policy];',
     '    :onerror upgradeTelemetryError in={',
-    '      /system script set $scriptId policy=ftp,read,test source={',
-    sourceBlock,
-    '      };',
+    '      /system script set $scriptId policy=ftp,read,test source=$newSource;',
     '    } do={',
     '      /system script set $scriptId policy=$oldPolicy source=$oldSource;',
     '      :error ("Telemetry source upgrade failed; previous source restored: " . $upgradeTelemetryError);',
@@ -345,9 +396,7 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
     '    }',
     '    :put "Updated read-only telemetry script; its current scheduler interval and start time remain unchanged.";',
     '  } else={',
-    '    /system script add name=$scriptName policy=ftp,read,test source={',
-    sourceBlock,
-    '    };',
+    '    /system script add name=$scriptName policy=ftp,read,test source=$newSource;',
     '    :put "Added the read-only telemetry script.";',
     '  }',
     '  :if ([:len $schedulerIds]=0) do={',
@@ -358,7 +407,7 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
   ].join("\n");
 }
 
-export function buildMikrotikRouterAgentInstaller(token: string, origin: string, telemetryRouterId?: number | null): string {
+export function buildMikrotikRouterAgentInstaller(token: string, origin: string, telemetryRouterId?: number | null, part: "both"|"monitor"|"pppoe"="both"): string {
   if (!/^josmt_[0-9a-f]{64}$/.test(token)) throw new Error("The staged key format is invalid.");
   let api: string;
   try {
@@ -372,7 +421,7 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
   const monitorRouterId = telemetryRouterId == null ? null : Number(telemetryRouterId);
   if (monitorRouterId !== null && (!Number.isSafeInteger(monitorRouterId) || monitorRouterId < 1)) throw new Error("A valid linked telemetry router is required.");
   const source = routerAgentSourceLines(token, api, monitorRouterId === null).join("\n");
-  const sourceBlock = source.split("\n").map(line => "      " + line).join("\n");
+  const sourceBlock = installerSource(source);
   const agentInstaller = [
     "{",
     '  :local scriptName "jos-erp-router-agent";',
@@ -380,6 +429,7 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '  :local replacementToken "' + token + '";',
     '  :if ([:len $replacementToken] != 70) do={:error "Invalid staged token; no changes made"};',
     '  :if ([:pick $replacementToken 0 6] != "josmt_") do={:error "Invalid Router Agent token; no changes made"};',
+    sourceBlock,
     '  :local scriptIds [/system script find where name=$scriptName];',
     '  :local schedulerIds [/system scheduler find where name=$schedulerName];',
     '  :if ([:len $scriptIds]>1) do={:error "More than one Router Agent script found; no changes made"};',
@@ -406,34 +456,31 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '    :local oldToken [:pick $oldSource $tokenStart $tokenEnd];',
     '    :if (([:len $oldToken]!=70) || ([:pick $oldToken 0 6]!="josmt_")) do={:error "Existing Router Agent token format did not match; no changes made"};',
     '    :onerror upgradeError in={',
-    '      /system script set $scriptId source={',
-    sourceBlock,
-    '      };',
+    '      /system script set $scriptId source=$newSource;',
     '    } do={',
     '      /system script set $scriptId source=$oldSource;',
     '      :error ("Router Agent upgrade failed; previous script restored: " . $upgradeError);',
     '    };',
     '    :local installedSource [/system script get $scriptId source];',
-    '    :if (([:typeof [:find $installedSource "1.21"]]="nil") || ([:typeof [:find $installedSource "olt_neighbors"]]="nil") || ([:typeof [:find $installedSource "accounting_due"]]="nil") || ([:typeof [:find $installedSource "/ack"]]="nil")) do={',
+    '    :if (([:typeof [:find $installedSource "1.22"]]="nil") || ([:typeof [:find $installedSource "/poll"]]="nil") || ([:typeof [:find $installedSource "accounting_due"]]="nil") || ([:typeof [:find $installedSource "/ack"]]="nil")) do={',
     '      /system script set $scriptId source=$oldSource;',
     '      :error "Agent source verification failed; original script restored";',
     '    };',
-    '    :put "Router Agent updated to 1.21. Existing scheduler and other scripts unchanged.";',
+    '    :put "Router Agent updated to 1.22. Existing scheduler and other scripts unchanged.";',
     '  } else={',
-    '    /system script add name=$scriptName policy=ftp,read,write,test,password source={',
-    sourceBlock,
-    '    };',
+    '    /system script add name=$scriptName policy=ftp,read,write,test,password source=$newSource;',
     '    :put "Added the separate Router Agent script; existing scripts were not changed.";',
     '  }',
     '  :if ([:len $schedulerIds]=0) do={',
-    '    /system scheduler add name=$schedulerName interval=10s start-time=startup on-event="/system script run jos-erp-router-agent" policy=ftp,read,write,test,password;',
+    '    /system scheduler add name=$schedulerName interval=15s start-time=startup on-event="/system script run jos-erp-router-agent" policy=ftp,read,write,test,password;',
     '    :put "Added the Router Agent scheduler; existing schedulers were not changed.";',
     '  } else={',
     '    :put "Existing Router Agent scheduler was left unchanged.";',
     '  }',
     "}",
   ].join("\n");
-  if (monitorRouterId === null) return agentInstaller;
+  if (part==="pppoe" || monitorRouterId === null) return agentInstaller;
   const telemetryInstaller = buildMikrotikTelemetryInstallerBlock(token, origin, monitorRouterId);
+  if(part==="monitor")return telemetryInstaller;
   return telemetryInstaller + "\n\n" + agentInstaller;
 }

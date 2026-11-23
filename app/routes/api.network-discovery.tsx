@@ -1,3 +1,4 @@
+import {advertisedVendor} from "../lib/network-vendor";
 import type {ActionFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
 const res=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
@@ -80,9 +81,9 @@ export async function action({context,request}:ActionFunctionArgs){
    // The address, branch and POP come from authenticated router evidence and
    // are never automatically elevated into proof of a physical topology.
    const inserted=await db.prepare(
-     "INSERT INTO network_devices(type,device_type,name,ip_address,management_host,management_port,branch_id,pop_id,mac_address,status,notes,created_by) "+
-     "VALUES(?,?,?,?,?,?,?,?,?,'unknown',?,?) RETURNING id"
-   ).bind(type,type,name,address,address,port,candidate.branch_id,candidate.pop_id,candidate.mac_address||null,
+     "INSERT INTO network_devices(type,device_type,name,ip_address,management_host,management_port,branch_id,pop_id,mac_address,vendor,status,notes,created_by) "+
+     "VALUES(?,?,?,?,?,?,?,?,?,?,'unknown',?,?) RETURNING id"
+   ).bind(type,type,name,address,address,port,candidate.branch_id,candidate.pop_id,candidate.mac_address||null,advertisedVendor(candidate.identity,candidate.platform),
      "Approved discovery candidate #"+candidate.id+" ("+candidate.source+", not independently verified physical topology)",session.staffId)
     .first<{id:number}>();
    if(!inserted?.id)return res({success:false,error:"Device creation failed"},500);

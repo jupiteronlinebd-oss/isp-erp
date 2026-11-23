@@ -100,3 +100,6 @@ jobs:
       - name: Verify built Worker login and navigation behavior
         run: node scripts/test-worker-navigation.mjs
 
+      - name: Verify MikroTik failover and ONU mapping
+        run: node scripts/test-mikrotik-discovery-cascade.cjs
+

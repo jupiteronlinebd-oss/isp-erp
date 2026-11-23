@@ -1,3 +1,4 @@
+import {advertisedVendor} from "../lib/network-vendor";
 import { UiText } from "../components/UiText";
 import type { LoaderFunctionArgs } from "react-router";
 import { useState } from "react";
@@ -274,7 +275,7 @@ export default function OltRouterDiscovery(){
     <tbody>{newCandidates.map(c=><tr key={c.id} style={{borderBottom:"1px solid #e2e8f0"}}>
      <td style={{padding:10}}>{c.router_name}</td>
      <td style={{padding:10}}>{c.source==="arp"?"ARP":"LLDP/MNDP"} <UiText value={"·"} leadingSpace trailingSpace />{c.device_type_hint==="unknown"?"Unverified":c.device_type_hint.toUpperCase()}</td>
-     <td style={{padding:10}}><strong>{c.identity||"—"}</strong><div>{c.platform||"—"}</div></td>
+     <td style={{padding:10}}><strong>{c.identity||"—"}</strong><div>{[advertisedVendor(c.identity,c.platform),c.platform].filter((v,i,a)=>v&&a.indexOf(v)===i).join(" · ")||"—"}</div></td>
      <td style={{padding:10}}>{c.management_ip||"—"}<div style={small}>{c.mac_address||"—"}</div></td>
      <td style={{padding:10}}>{c.evidence}<div style={small}>{bd(c.last_seen_at)} <UiText value={"·"} leadingSpace trailingSpace />{c.seen_count} <UiText value={"observations"} leadingSpace /></div></td>
      <td style={{padding:10,whiteSpace:"nowrap"}}>
