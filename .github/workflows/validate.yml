@@ -91,4 +91,6 @@ jobs:
 
       - name: Build application
         run: npm run build
+      - name: Verify built Worker login and navigation behavior
+        run: node scripts/test-worker-navigation.mjs
 
