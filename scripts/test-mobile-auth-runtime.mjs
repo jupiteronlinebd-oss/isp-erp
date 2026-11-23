@@ -378,4 +378,36 @@ await verifiedStaff.flush();
 await verifiedStaff.login({ identifier: 'staff-fixture', password: 'fixture' });
 assert.equal(verifiedStaff.value.identity.kind, 'staff');
 assert.equal(verifiedStaff.value.identity.staffId, 11);
+// An explicit logout POST for token A may finish after a new login for B.
+// Its bearer must remain A, and its late response must not erase B's storage,
+// authenticated actor or permission-scoped navigation.
+let finishOldLogout;
+const oldLogoutResponse = new Promise(resolve => { finishOldLogout = resolve; });
+const delayedLogout = fixture({
+  saved: { kind: 'staff', token: TOKEN_A },
+  respond: request => {
+    if (request.path === '/api/mobile/session') return json(staffBody);
+    if (request.path === '/api/logout') return oldLogoutResponse;
+    if (request.path === '/api/mobile/unified-login') return json({ success: true, kind: 'client', mobileToken: TOKEN_B });
+    if (request.path === '/api/client/me') return json(clientBody);
+    throw Error('Unexpected concurrent logout request: ' + request.path);
+  },
+});
+await delayedLogout.flush();
+assert.equal(delayedLogout.value.identity?.kind, 'staff');
+const pendingOldLogout = delayedLogout.value.logout();
+await new Promise(resolve => setImmediate(resolve));
+const oldLogoutCall = delayedLogout.requests.find(request => request.path === '/api/logout');
+assert.equal(oldLogoutCall?.authorization, `Bearer ${TOKEN_A}`, 'Old logout may revoke only its own original token');
+assert.equal(delayedLogout.saved, null, 'Explicit logout clears local token without waiting for network');
+await delayedLogout.login({ identifier: 'client-fixture', password: 'fixture' });
+assert.deepEqual(delayedLogout.saved, { kind: 'client', token: TOKEN_B });
+assert.equal(delayedLogout.value.identity?.kind, 'client');
+finishOldLogout(json({ success: true }));
+await pendingOldLogout;
+await delayedLogout.flush();
+assert.deepEqual(delayedLogout.saved, { kind: 'client', token: TOKEN_B }, 'Late old logout cannot erase fresh login');
+assert.equal(delayedLogout.value.identity?.kind, 'client', 'Late old logout cannot clear fresh actor');
+assert.equal(delayedLogout.value.error, '', 'Late old logout cannot show a stale error');
+
 console.log('Mobile auth runtime: web discovery, transient restore, foreground revalidation, confirmed revocation, new-login isolation and verified identities passed');
