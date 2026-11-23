@@ -40,6 +40,13 @@ async function metrics(page) {
       const range = document.createRange(); range.selectNodeContents(element);
       return range.getClientRects().length > 1;
     }).map(element => element.textContent);
+    const paymentInk=[...table.querySelectorAll('.billing-status-button.paid,.billing-status-button.unpaid')].filter(visible).map(element=>({status:element.classList.contains('paid')?'paid':'unpaid',colors:[element,...element.querySelectorAll('span')].filter(visible).map(node=>getComputedStyle(node).color)}));
+    const monitoringLinkProblems=[...table.querySelectorAll('.ocm-monitor-link')].filter(visible).flatMap(element=>{
+      const text=[...element.childNodes].find(node=>node.nodeType===Node.TEXT_NODE&&node.textContent.trim()),range=document.createRange();
+      if(text)range.selectNodeContents(text);
+      const box=element.getBoundingClientRect(),cell=element.closest('td').getBoundingClientRect(),lines=text?range.getClientRects().length:0;
+      return lines!==1||box.left<cell.left-1||box.right>cell.right+1||element.scrollWidth>element.clientWidth+1?[{text:element.textContent.trim(),lines,left:box.left,right:box.right,cellLeft:cell.left,cellRight:cell.right}]:[];
+    });
     return {
       viewport: innerWidth, documentWidth: document.documentElement.scrollWidth, bodyWidth: document.body.scrollWidth,
       searches: [...document.querySelectorAll('input[type="search"],input[name="q"]')].filter(visible).length,
@@ -49,7 +56,7 @@ async function metrics(page) {
       tallestRowCells:tallestRow?[...tallestRow.children].map(cell=>({group:cell.dataset.rosterGroup||'select',width:Math.round(cell.getBoundingClientRect().width),contentHeight:Math.round(cell.firstElementChild?.getBoundingClientRect().height||0)})):[],
       rowWidths: rows.map(row => Math.round(row.getBoundingClientRect().width)),
       groupOverflows: mobileGroups.filter(element => element.getBoundingClientRect().right > innerWidth + 1).map(element => element.dataset.rosterGroup),
-      controlBounds, controlOverflows: controlBounds.filter(control => control.overflow), wrappedSwitchLabels,
+      controlBounds, controlOverflows: controlBounds.filter(control => control.overflow), wrappedSwitchLabels,paymentInk,monitoringLinkProblems,
       billingStatusCount: table.querySelectorAll('.billing-status-button').length,
       legacyReceiveCount: table.querySelectorAll('.bill-receive-button').length,
       mobileHeader: (()=>{const header=document.querySelector('.j-topbar'),brand=document.querySelector('.j-list-mobile-brand');const box=header.getBoundingClientRect();return{height:Math.round(box.height),brand:brand?.textContent,brandWidth:brand?.clientWidth,brandScrollWidth:brand?.scrollWidth,brandVisible:brand?visible(brand):false};})(),
@@ -172,6 +179,8 @@ async function main() {
         assert.ok(measured.bodyWidth <= width + 1, `Body overflows: ${measured.bodyWidth}px at ${width}px`);
         assert.deepEqual(measured.controlOverflows, [], 'Connection and payment buttons fit their own cells without clipped labels');
         assert.deepEqual(measured.wrappedSwitchLabels, [], 'ON and OFF labels remain on one line');
+        assert.deepEqual(measured.monitoringLinkProblems,[],'Monitoring labels stay on one line and inside their action cell');
+        for(const button of measured.paymentInk)for(const color of button.colors)assert.equal(color,'rgb(255, 255, 255)',`${button.status} keeps readable white default text in both themes`);
         if (width < 500) {
           assert.deepEqual(measured.groupOverflows, [], 'Card fields and controls remain inside mobile viewport');
           assert.ok(measured.mobileHeader.height<=66,'Phone header stays on one compact row');
@@ -248,7 +257,8 @@ async function main() {
         await page.locator('table.client-roster-table tbody>tr').first().waitFor();
         await settleLayout(page);
         const measured=await metrics(page);
-        all.push({name:'monitoring',width,theme:'light',permission,...measured,errors});
+        const requests=await page.evaluate(()=>window.__fixtureRequests);
+        all.push({name:'monitoring',width,theme:'light',permission,...measured,requests,errors});
         await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
         assert.deepEqual(errors,[]);
         assert.equal(measured.rowCount,5,'Read-only monitoring retains the scoped customer roster');
@@ -261,7 +271,15 @@ async function main() {
         assert.equal(await page.locator('button[data-menu-key="client-bandwidth-details"]').count(),permission==='read-only'?0:5);
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Permission changes do not overflow the layout');
         assert.deepEqual(measured.controlOverflows,[]);
-        assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'||request.url.startsWith('/api/nms')||request.url.includes('view=approved-receipt')).length),0,'Opening a restricted monitoring page triggers no payment, receipt or per-row network request');
+        // The actual authenticated shell audits page views and renews its
+        // session. Those two known POSTs are distinct from row operations.
+        const forbidden=requests.filter(request=>{
+          const url=new URL(request.url,origin),method=request.method.toUpperCase();
+          const allowedShellWrite=method==='POST'&&['/api/hrm/erp-page-view','/api/session-heartbeat'].includes(url.pathname);
+          const unexpectedWrite=!['GET','HEAD','LOADER'].includes(method)&&!allowedShellWrite;
+          return unexpectedWrite||['/api/nms','/api/payments','/api/pay','/billing/collections'].includes(url.pathname)||url.searchParams.get('view')==='approved-receipt'||permission==='read-only'&&url.pathname==='/api/customer-connection-control';
+        });
+        assert.deepEqual(forbidden,[],'Opening a restricted monitoring page triggers no payment/receipt lookup, network-details read or unauthorized row write');
         console.log('PASS '+label+' '+JSON.stringify(measured));
       }catch(error){failures.push(label+': '+error.message);await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}

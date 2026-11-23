@@ -1,8 +1,8 @@
 .billing-status-action{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:4px;max-width:100%}
 .billing-status-button{box-sizing:border-box;display:inline-grid!important;grid-template-columns:1fr;align-items:center;justify-content:center;gap:7px;min-height:34px;min-width:112px;max-width:100%;width:auto;padding:6px 12px!important;border:1px solid #9ba5b8!important;border-bottom-width:3px!important;border-radius:8px!important;color:var(--billing-status-custom-color,#fff)!important;font-family:inherit;font-size:12px;font-weight:750;line-height:1.25;white-space:nowrap;box-shadow:inset 0 1px 0 #ffffff70,0 2px 3px #17255424;cursor:pointer;list-style:none;transition:transform .12s ease,filter .12s ease,box-shadow .12s ease}
 .billing-status-button::-webkit-details-marker{display:none}
-.billing-status-button.paid{display:inline-flex!important;background:var(--billing-status-custom-background,linear-gradient(#21a35f,#087944))!important;border-color:#0e8049!important}
-.billing-status-button.unpaid{background:var(--billing-status-custom-background,linear-gradient(#f65d65,#d52235))!important;border-color:#c12739!important}
+.billing-status-button.paid{display:inline-flex!important;background:var(--billing-status-custom-background,linear-gradient(#128148,#087944))!important;border-color:#0e8049!important}
+.billing-status-button.unpaid{background:var(--billing-status-custom-background,linear-gradient(#d52235,#bf2235))!important;border-color:#c12739!important}
 .billing-status-button.partial{background:var(--billing-status-custom-background,linear-gradient(#f2b640,#c9850b))!important;border-color:#b77a0c!important;color:var(--billing-status-custom-color,#342108)!important}
 .billing-status-button.no-invoice{background:var(--billing-status-custom-background,var(--jos-wash,#edf2f7))!important;color:var(--billing-status-custom-color,var(--jos-muted,#64748b))!important}
 .j-shell[data-theme] .j-content .billing-status-button{color:var(--billing-status-custom-color,#fff)!important;border-bottom-width:3px!important}
