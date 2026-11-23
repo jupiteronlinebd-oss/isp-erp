@@ -291,3 +291,68 @@ void (async () => {
   assert.equal(apiCalls, 0, 'Optional UI tests must never access a real service');
   console.log('PASS actual root loader: public/staff navigation survives optional publication or scoped UI projection failures without broadening permissions.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+
+// BTRC menu and CSV resource must fail closed on session-store errors without
+// misreporting them as expiry. Run the actual read-only route implementations.
+(async () => {
+  for (const [filename, name] of [
+    ['app/routes/btrc-client-detail.tsx', 'loader'],
+    ['app/lib/btrc-client-detail-csv.server.ts', 'downloadBtrcClientCsv'],
+  ]) {
+    const isPage = name === 'loader';
+    let fault = 'store', reportReads = 0;
+    const fixture = { permissions: ['btrc.dis.view', 'btrc.dis.export'] };
+    const exported = {};
+    const js = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+      fileName: filename,
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText;
+    vm.runInNewContext(js, {
+      exports: exported, URL, Response, Request,
+      require(specifier) {
+        if (specifier.endsWith('/auth.server')) return {
+          async getStaffSession(_env, _request, touch, options) {
+            assert.equal(touch, false);
+            assert.equal(options?.throwOnError, true);
+            if (fault === 'store') throw new Error('Private session store failure');
+            if (fault === 'expired') return null;
+            return fixture;
+          },
+          hasPermission: (session, permission) => session.permissions.includes(permission),
+        };
+        if (specifier.endsWith('/btrc-client-report-data')) return {
+          readFilters: () => { reportReads++; return {}; },
+          validDate: () => true, validMonth: () => true,
+          headers: ['fixture'], csvCell: value => value,
+          whereFor: () => ({sql: '', values: []}), selectSql: 'SELECT fixture', baseSql: ' FROM fixture',
+        };
+        if (specifier === 'react-router' || specifier.endsWith('/use-ui-language')) return {};
+        if (specifier === 'react/jsx-runtime') return require(specifier);
+        throw new Error('Unexpected BTRC route import: ' + specifier);
+      },
+    });
+    const env = {DB: {prepare() {
+      assert.equal(fault, 'healthy', 'Never query report data before authorization');
+      return {bind: () => ({all: async () => ({results: []})})};
+    }}};
+    const request = new Request('https://erp.jupiterbd.net/reports/btrc-client-detail' + (isPage ? '?format=csv' : '.csv'));
+    const load = () => exported[name]({request, context: {cloudflare: {env}}});
+    await assert.rejects(load(), asyncError => asyncError instanceof Response &&
+      asyncError.status === 503 && asyncError.headers.get('Cache-Control') === 'no-store');
+    fault = 'expired';
+    await assert.rejects(load(), error => error instanceof Response && error.status === 401);
+    fault = 'healthy';
+    fixture.permissions = [];
+    await assert.rejects(load(), error => error instanceof Response && error.status === 403);
+    assert.equal(reportReads, 0, 'No report reads for unavailable, expired or denied session');
+    fixture.permissions = ['btrc.dis.view'];
+    await assert.rejects(load(), error => error instanceof Response && error.status === 403);
+    fixture.permissions.push('btrc.dis.export');
+    const result = await load();
+    assert.equal(result.status, isPage ? 302 : 200);
+    if (isPage) assert.match(result.headers.get('Location'), /btrc-client-detail\.csv/);
+    else assert.match(result.headers.get('Content-Type'), /text\/csv/);
+  }
+  console.log('PASS BTRC detail and CSV: retryable auth-store outage, real expiry and permission denial remain distinct.');
+})().catch(error => { console.error(error); process.exitCode = 1; });
