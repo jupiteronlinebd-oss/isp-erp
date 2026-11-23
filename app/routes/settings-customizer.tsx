@@ -1,6 +1,8 @@
 import {useRef,useState} from "react";
 import {Link,useLoaderData,useRevalidator,type LoaderFunctionArgs} from "react-router";
 import {editPage,requireUi,type UiEnv} from "../lib/ui-settings.server";
+import {BillReceiveDesignEditor,BillReceiveDesignPreview} from "../components/BillReceiveDesignEditor";
+import {assertBillReceiveDesign} from "../lib/bill-receive-design";
 import {UiEditor} from "../components/UiEditor";
 import {paintStyle} from "../components/PublishedUi";
 import {LoginDesignPreview} from "../components/LoginDesignPreview";
@@ -9,20 +11,23 @@ import {useUiLanguage} from "../lib/use-ui-language";
 import {downloadSettings,readSettings} from "../lib/ui-files.client";
 import {RolesPanel} from "../components/UiRoles";
 import type {UiConfig} from "../lib/ui-types";
-export async function loader({request,context}:LoaderFunctionArgs){const env=context.cloudflare.env as UiEnv;return {...await editPage(env,await requireUi(env,request,"ui.customize")),initialTab:new URL(request.url).searchParams.get("tab")==="login"?8:0};}
+const initialTabFor=(tab:string|null)=>tab==="login"?8:tab==="bill-receive"?9:0;
+export async function loader({request,context}:LoaderFunctionArgs){const env=context.cloudflare.env as UiEnv;return {...await editPage(env,await requireUi(env,request,"ui.customize")),initialTab:initialTabFor(new URL(request.url).searchParams.get("tab"))};}
 const modules=[
  ["Brand identity","ব্র্যান্ড পরিচিতি",["branding"]],["Dashboard cards","ড্যাশবোর্ড কার্ড",["widgets"]],["Navigation","মেনু ও নেভিগেশন",["navigation","actions","helpLocations"]],
  ["Theme & typography","থিম ও ফন্ট",["theme","appearanceOverrides"]],["Roles & access","রোল ও অনুমতি",[]],["Forms & tables","ফর্ম ও তালিকা",["forms","tables"]],
- ["Invoices & receipts","ইনভয়েস ও রসিদ",["documents"]],["Backup & history","ব্যাকআপ ও ইতিহাস",[]],["Login page","লগইন পেজ",["branding"]]
+ ["Invoices & receipts","ইনভয়েস ও রসিদ",["documents"]],["Backup & history","ব্যাকআপ ও ইতিহাস",[]],["Login page","লগইন পেজ",["branding"]],["Bill Receive","বিল গ্রহণ",[]]
 ] as const;
 export default function Customizer(){
  const data=useLoaderData<typeof loader>(),{language}=useUiLanguage(),bn=language==="bn",l=(en:string,bd:string)=>bn?bd:en;
  const revalidator=useRevalidator(),[tab,setTab]=useState(data.initialTab),[config,setConfig]=useState(data.config),[version,setVersion]=useState(data.version),[base,setBase]=useState(data.base),[dirty,setDirty]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[night,setNight]=useState(false);
+ const [billLanguage,setBillLanguage]=useState<"bn"|"en">(language==="bn"?"bn":"en");
  const previousRequest=useRef({signature:"",id:""});
  const can=(p:string)=>data.permissions.includes("*")||data.permissions.includes(p);
  const changed=(c:UiConfig)=>{setConfig(c);setDirty(true);setMessage("");};
+ const designError=(()=>{try{if(config.billReceiveDesign!==undefined)assertBillReceiveDesign(config.billReceiveDesign);return false;}catch{return true;}})();
  async function save(op:string,next=config,restore?:number){
-  if(busy)return;setBusy(true);setMessage("");
+  if(busy||((op==="draft"||op==="publish")&&designError))return;setBusy(true);setMessage("");
   try{
    const payload={op,config:next,version,base,restore};const signature=JSON.stringify(payload);
    if(previousRequest.current.signature!==signature)previousRequest.current={signature,id:crypto.randomUUID()};
@@ -39,11 +44,13 @@ export default function Customizer(){
  const preset=config.theme.presets.find(v=>v.key===config.theme.activePreset)||config.theme.presets[0];
  const palette=preset?.[night?"dark":"light"],logo=imageUrl(config.branding.logoMode,config.branding.logoAsset,"/jupiter-logo.svg");
  return <main className="uc"><header className="uc-title"><div><small>{l("Settings","সেটিংস")} / {l("Workspace","ওয়ার্কস্পেস")}</small><h1>{l("ERP Customizer","ইআরপি কাস্টমাইজার")}</h1></div><div className="uc-actions">
- <button disabled={busy||!dirty} onClick={()=>save("draft")}>{l("Save draft","খসড়া রাখুন")}</button>
- {can("ui.publish")&&<button className="uc-primary" disabled={busy||(!dirty&&!version)} onClick={()=>save("publish")}>{l("Publish","প্রকাশ করুন")}</button>}</div></header>
+ <button disabled={busy||!dirty||designError} onClick={()=>save("draft")}>{l("Save draft","খসড়া রাখুন")}</button>
+ {can("ui.publish")&&<button className="uc-primary" disabled={busy||(!dirty&&!version)||designError} onClick={()=>save("publish")}>{l("Publish","প্রকাশ করুন")}</button>}</div></header>
+ {designError&&<p className="uc-status" role="alert">{l("Check Bill Receive labels and contrast before saving. The preview uses safe defaults.","সংরক্ষণের আগে বিল গ্রহণের লেখা ও রঙের কনট্রাস্ট দেখুন। প্রিভিউতে নিরাপদ রং ও লেখা ব্যবহার হচ্ছে।")}</p>}
  {message&&<p className="uc-status" role="status">{message}</p>}
  <div className={"uc-workspace"+(tab===8?" uc-login-workspace":"")}><aside className="uc-tabs">{modules.map(([en,bd],i)=><button key={en} aria-current={tab===i?"page":undefined} onClick={()=>setTab(i)}>{l(en,bd)}</button>)}</aside>
  <section className="uc-panel"><h2>{modules[tab][bn?1:0]}</h2>{tab===8&&<LoginDesignPreview branding={config.branding} theme={config.theme} bn={bn} night={night}/>}{modules[tab][2].map(section=><UiEditor key={section} section={section} loginPage={tab===8} config={config} bn={bn} canUpload={can("ui.brand.assets")} onChange={changed}/>)}
+ {tab===9&&<BillReceiveDesignEditor config={config.billReceiveDesign??{}} bn={bn} night={night} lang={billLanguage} onLanguage={setBillLanguage} onChange={v=>changed({...config,billReceiveDesign:v})}/>}
  {tab===4&&<RolesPanel bn={bn} administrator={["admin","super_admin"].includes(data.role)}/>}
  {tab===6&&can("settings.invoice_brand.manage")&&<div className="uc-tools"><Link to="/settings/invoice-brand">{l("Upload or change invoice logo","ইনভয়েসের লোগো আপলোড বা পরিবর্তন করুন")}</Link></div>}
  {tab===5&&<div className="uc-tools"><Link to="/settings/list-layout/clients">{l("Client List columns & actions","গ্রাহক তালিকার কলাম ও অ্যাকশন")}</Link><Link to="/settings/list-layout/billing">{l("Billing List columns & actions","বিল তালিকার কলাম ও অ্যাকশন")}</Link><Link to="/customers/new">{l("Client form","গ্রাহক ফর্ম")}</Link></div>}
@@ -52,7 +59,7 @@ export default function Customizer(){
  <Link to="/backup-settings">{l("Database backups","ডেটাবেস ব্যাকআপ")}</Link></div><h3>{l("Publication history","প্রকাশের ইতিহাস")}</h3>{data.history.map(h=><div className="uc-log" key={h.id}><b>#{h.id} · {h.operation}</b><span>{h.name} · {h.created_at} UTC</span>{can("ui.publish")&&<button disabled={busy} onClick={()=>window.confirm(l("Restore this revision?","এই সংস্করণ ফিরিয়ে আনবেন?"))&&save("restore",config,h.id)}>{l("Restore","ফিরিয়ে আনুন")}</button>}</div>)}
  {can("ui.reset")&&can("ui.publish")&&<button disabled={busy} onClick={()=>window.confirm(l("Reset the published layout to defaults?","প্রকাশিত লেআউট ডিফল্টে ফেরাবেন?"))&&save("reset")}>{l("Reset UI to default","ডিফল্ট ডিজাইনে ফিরুন")}</button>}</>}
  </section><aside className="uc-preview"><header><h2>{l("Preview","প্রিভিউ")}</h2><button onClick={()=>setNight(!night)}>{night?"☾ Dark":"☀ Normal"}</button></header>
- {palette&&<div className="uc-sample" style={{background:palette.background,color:palette.text,fontFamily:config.theme.typography.fontFamily}}>
+ {tab===9?<BillReceiveDesignPreview config={config.billReceiveDesign??{}} bn={billLanguage==="bn"} night={night}/>:palette&&<div className="uc-sample" style={{background:palette.background,color:palette.text,fontFamily:config.theme.typography.fontFamily}}>
  <header style={{background:palette.header,color:palette.headerText}}>{logo&&<img src={logo} alt=""/>}<strong>{config.branding.companyName}</strong></header>
  <div style={{background:palette.sidebar,color:palette.sidebarText}}>{config.branding.tagline[language]}</div>
  <article style={{background:palette.card,...paintStyle(config.widgets.find(w=>w.visible)?.style||config.theme.defaultCard)}}><small>{l("Monthly bill","মাসিক বিল")}</small><strong style={{fontSize:config.theme.typography.cardNumber.size,fontWeight:config.theme.typography.cardNumber.weight}}>৳ 525</strong></article></div>}

@@ -14,11 +14,9 @@ assert.match(s, /WHERE i\.customer_id=\? AND i\.archived_at IS NULL AND c\.archi
 assert.match(s, /const scopeArgs=adminScope\?\[\]:\[session\.staffId\]/);
 assert.match(s, /COALESCE\(i\.billing_period,substr\(i\.issue_date,1,7\)\)=\?[^]*?\$\{adminScope\?"":" AND "\+staffCustomerScopeSql\}[^]*?\.bind\(initialCustomerId,\.\.\.\(entryPeriod\?\[entryPeriod\]:\[\]\),\.\.\.scopeArgs\)\.all\(\)/, "Bind customer first, the optional invoice month second, and the authenticated staff scope last");
 assert.ok(s.includes("invoices:customerInvoices"), "Linked customer receives only the customer-specific invoice query");
-assert.match(s, /setSubmissionCopy\(\{\s*receiptId:result\.receipt_id/);
-assert.match(s, /Pending approval/);
-assert.match(s, /This copy is not proof of an approved or settled payment\./);
-assert.match(s, /NOT A PAYMENT RECEIPT/);
-assert.match(s, /onClick=\{\(\)=>window\.print\(\)\}/);
+assert.match(s, /<QuickCollectDialog key=/);
+assert.match(s, /data-collection-row-receive=""/);
+assert.doesNotMatch(s, /<BillReceiveButton|className="receive-form"|navigate\("\/billing\/collections\?customer_id=/);
 console.log("Pay-linked customer invoice scope checks passed");
 
 const db=new DatabaseSync(":memory:");

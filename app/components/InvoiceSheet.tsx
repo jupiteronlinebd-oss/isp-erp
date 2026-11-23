@@ -2,10 +2,12 @@ import {DocumentNotes} from "./DocumentNotes";
 import {invoiceTotals,type PrintedBrand,type PrintedInvoice} from "../lib/invoice-presentation";
 import {translateText,type UiLanguage} from "../locales";
 
-export function InvoiceSheet({invoice,brand,language,token}:{token?:string;invoice:PrintedInvoice;brand:PrintedBrand;language:UiLanguage}) {
+export function InvoiceSheet({invoice,brand,language,token,usePersistedStatus}:{usePersistedStatus?:boolean;token?:string;invoice:PrintedInvoice;brand:PrintedBrand;language:UiLanguage}) {
   const t=(text:string)=>translateText(text,language);
   const money=(n:number)=>"৳ "+Number(n).toLocaleString(language==="bn"?"bn-BD":"en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
-  const {payments,paid,discount,due,status}=invoiceTotals(invoice);
+  const {payments,paid,discount,due,status:balanceStatus}=invoiceTotals(invoice);
+  const persisted:Record<string,string>={paid:"Paid",partial:"Partially paid",unpaid:"Due",overdue:"Overdue"};
+  const status=usePersistedStatus?(persisted[invoice.status.toLowerCase()]||invoice.status):balanceStatus;
   const date=(s:string)=>s?.slice(0,10)||"—";
   return <article className="jos-invoice">
     <header className="ji-head"><div className="ji-identity">{brand.showLogo&&<img src={brand.logo} alt={brand.companyName}/>}

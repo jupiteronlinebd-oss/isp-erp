@@ -30,6 +30,9 @@ function statement(sql,bindings=[]){
 }
 const sqlSource=readFileSync("app/routes/daily-collection.tsx","utf8");
 const source=ts.transpileModule(sqlSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+const metadataSource=readFileSync("app/lib/payment-referenced-months.ts","utf8");
+const metadataExports={};
+vm.runInNewContext(ts.transpileModule(metadataSource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:metadataExports});
 let data;
 const exports={};
 const staff={role:"admin",staffId:1,name:"Cashier",permissions:["*"]};
@@ -38,9 +41,11 @@ vm.runInNewContext(source,{exports,Request,Response,URL,URLSearchParams,Intl,Dat
    if(id.endsWith(".css"))return {};
    if(id==="react"||id==="react/jsx-runtime")return require(id);
    if(id==="react-router")return {Form:props=>React.createElement("form",props),Link:({to,children})=>React.createElement("a",{href:to},children),useLoaderData:()=>data,useNavigate:()=>()=>{},useRevalidator:()=>({})};
-   if(id.endsWith("auth.server"))return {getStaffSession:async()=>staff,hasPermission:()=>true};
+   if(id.endsWith("auth.server"))return {getStaffSession:async()=>staff,hasPermission:(session,permission)=>session.permissions.includes("*")||session.permissions.includes(permission)};
    if(id.endsWith("use-ui-language"))return {useUiLanguage:()=>({t:value=>value,language:"en"})};
-   if(id.endsWith("BillReceiveButton"))return {BillReceiveButton:()=>null};
+   if(id.endsWith("ui-settings.server"))return {requirePrint:async()=>{}};
+   if(id.endsWith("payment-referenced-months"))return metadataExports;
+   if(id.endsWith("BillingStatusAction"))return {QuickCollectDialog:props=>React.createElement("span",{"data-shared-customer":props.customerId})};
    if(id.endsWith("customer-branch-scope.server"))return {};
    throw Error("Unexpected dependency "+id);
  }});
@@ -54,14 +59,18 @@ assert.equal((await load(2)).invoices[0].billing_period,'2026-01','An explicit b
 db.exec('UPDATE invoices SET billing_period=NULL WHERE id=502');
 const linked=renderToStaticMarkup(React.createElement(exports.default));
 assert.match(linked,/Second account/);
-assert.match(linked,/ONLY-SECOND/);
-assert.match(linked,/value="50\.00"/);
+assert.match(linked,/data-shared-customer="2"/);
 assert.match(linked,/TWO/);
-assert.doesNotMatch(linked,/First account|Collection Ledger|Search customer/i);
+assert.doesNotMatch(linked,/First account|Collection Ledger|receive-form/i);
+staff.permissions=["payments.view"];
+data=await load(2);
+const viewer=renderToStaticMarkup(React.createElement(exports.default));
+assert.doesNotMatch(viewer,/data-shared-customer|class="receive-form"/);
+staff.permissions=["*"];
 data=await load(3);
 const paid=renderToStaticMarkup(React.createElement(exports.default));
 assert.match(paid,/Third account/);
-assert.match(paid,/no outstanding invoice/i);
+assert.match(paid,/data-shared-customer="3"/);
 assert.match(paid,/\/customers\/3\?tab=payments/);
 assert.doesNotMatch(paid,/<button type="submit"|Second account/);
 for(const id of [0,4,999])await assert.rejects(load(id),error=>error.status===404);
@@ -116,5 +125,17 @@ for(const [period,periodValue,from,to] of [['daily','2026-11-14','2026-11-14','2
  assert.ok(forms.every(form=>!formInputs(form).has('customer_id')),'Main filter also omits an absent linked-customer ID');
 }
 await assert.rejects(ledger('customer_id='),error=>error.status===404,'Invalid explicit customer IDs still fail closed');
+db.exec(readFileSync("migrations/0162_payment_referenced_months.sql","utf8"));
+db.prepare("UPDATE payments SET referenced_months_json=? WHERE id=1").run('["2026-10","2026-12"]');
+data=await ledger("period=daily&period_value=2026-11-14");
+assert.equal(data.referencedMonthsAvailable,true);
+const savedTagRow=db.prepare("SELECT referenced_months_json FROM payments WHERE id=1").get();
+assert.equal(savedTagRow.referenced_months_json,'["2026-10","2026-12"]');
+assert.deepEqual(Array.from(metadataExports.readReferencedMonths(savedTagRow.referenced_months_json)),["2026-10","2026-12"]);
+const publicTaggedPayment=data.payments.find(payment=>payment.id===1);
+assert.ok(publicTaggedPayment,"Expected the fixture's exact authorized payment in the scoped ledger");
+assert.deepEqual(Array.from(publicTaggedPayment.referenced_months),["2026-10","2026-12"]);
+assert.equal(publicTaggedPayment.referenced_months_json,undefined,"Only sanitized tags are exposed");
+assert.match(renderToStaticMarkup(React.createElement(exports.default)),/Referenced months: 2026-10, 2026-12 · Not separate invoice payments/);
 db.close();
 console.log('PASS actual Daily Collection GET forms: native local submit, historical daily/monthly/yearly periods and zone/staff filters retained, no empty customer_id, real loader round trips.');

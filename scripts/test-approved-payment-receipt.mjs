@@ -16,4 +16,7 @@ assert.ok(route.includes("getPaymentSettlementScope(env.DB, Number(payment.custo
 assert.ok(route.includes("if (!scope.allowed)"), "out-of-scope receipt requests fail closed");
 assert.ok(route.includes('"Cache-Control": "no-store"'), "receipt response is not cached");
 assert.match(collection, /p\.payment_status==="completed"&&p\.approved_at&&p\.invoice_id&&<a href=\{\"\/billing\/payment-receipt\?payment_id=\"/);
+assert.ok(route.indexOf("if (!scope.allowed)")<route.indexOf("SELECT referenced_months_json"),"Reference tags are loaded only after the approved receipt scope check");
+assert.match(route,/Referenced months \(receipt note only\)/);
+assert.match(route,/Not separate invoice payments/);
 console.log("PASS: approved payment receipt authorization, status, scope, cache, and UI guards");

@@ -32,7 +32,7 @@ export const fonts=["system-ui","Arial","Inter","Roboto","Nirmala UI","Georgia",
 export function imageUrl(mode:string,id:string|null,fallback:string){return mode==="uploaded"&&id?"/ui-assets/"+id:mode==="builtin"?fallback:"";}
 export const capability=(kind:string,key:string,verb="view")=>"ui.resource."+kind+"."+key+"."+verb;
 export type PublicUi={revision:number;branding:UiConfig["branding"];theme:UiConfig["theme"]};
-export type StaffUi=PublicUi & {customNav:boolean} & Pick<UiConfig,"navigation"|"widgets"|"actions"|"tables"|"helpLocations"|"appearanceOverrides">;
+export type StaffUi=PublicUi & {customNav:boolean} & Pick<UiConfig,"navigation"|"widgets"|"actions"|"tables"|"helpLocations"|"appearanceOverrides"|"billReceiveDesign">;
 
 
 export function loginIdentity(brand:UiBrand|null|undefined, language:"en"|"bn"){

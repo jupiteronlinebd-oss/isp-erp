@@ -239,25 +239,26 @@ async function assertReceiveBrand(dialog,label){
     const primary=element.querySelector('.quick-collect-sticky button[type="submit"]');
     const panel=element.querySelector('.quick-collect-customer');
     const entry=element.querySelector('input[type=month]');
-    return {theme,heading:style(title).color,background:style(element).backgroundColor,body:style(element).color,
+    return {theme,heading:style(title).color,headingBg:style(title.closest("header")).backgroundColor,background:style(element).backgroundColor,body:style(element).color,
       accent:style(panel).borderInlineStartColor,cta:style(primary).backgroundColor,ctaInk:style(primary).color,
       ctaHovered:primary.matches(':hover'),entryLine:style(entry).borderTopColor,entryBg:style(entry).backgroundColor};
   });
   const expected=palette.theme==='dark'
-    ? {heading:'rgb(241, 169, 242)',background:'rgb(25, 23, 41)',accent:'rgb(83, 204, 248)',hover:'rgb(152, 47, 153)'}
-    : {heading:'rgb(140, 37, 142)',background:'rgb(255, 255, 255)',accent:'rgb(0, 152, 210)',hover:'rgb(112, 32, 113)'};
+    ? {heading:'rgb(255, 255, 255)',background:'rgb(25, 23, 41)',accent:'rgb(83, 204, 248)',hover:'rgb(152, 47, 153)'}
+    : {heading:'rgb(255, 255, 255)',background:'rgb(255, 255, 255)',accent:'rgb(0, 152, 210)',hover:'rgb(112, 32, 113)'};
   for(const key of ['heading','background','accent'])assert.equal(palette[key],expected[key],label+' '+key+' matches logo palette');
   assert.equal(palette.cta,palette.ctaHovered?expected.hover:'rgb(140, 37, 142)');
   const lum=color=>color.match(/\d+/g).map(x=>Number(x)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((v,x,i)=>v+x*[.2126,.7152,.0722][i],0);
   const contrast=(a,b)=>{const levels=[lum(a),lum(b)].sort((x,y)=>y-x);return(levels[0]+.05)/(levels[1]+.05);};
-  for(const [fg,bg] of [[palette.heading,palette.background],[palette.body,palette.background],[palette.ctaInk,palette.cta]])assert.ok(contrast(fg,bg)>=4.5,label+' text meets 4.5:1 contrast');
+  for(const [fg,bg] of [[palette.heading,palette.headingBg],[palette.body,palette.background],[palette.ctaInk,palette.cta]])assert.ok(contrast(fg,bg)>=4.5,label+' text meets 4.5:1 contrast');
   assert.ok(contrast(palette.entryLine,palette.entryBg)>=3,label+' input outline meets 3:1 contrast');
 }
 async function checkSavedCollection(page,name,label){
   const rows=page.locator('table.client-roster-table tbody>tr'),paid=rows.first().locator('.billing-status-menu');
   await paid.locator('summary').click();await paid.locator('[data-menu-key="collect-payment-advance"]').click();
-  let dialog=page.locator('dialog.quick-collect-dialog');await dialog.locator('[data-collection-invoice]').waitFor();
+  let dialog=page.locator('dialog.quick-collect-dialog');await dialog.locator('[data-collection-invoice]').waitFor({state:'attached'});
   assert.equal(await dialog.locator('[data-collection-invoice]').inputValue(),'101','A paid customer keeps an exact existing invoice for advance allocation');
+  assert.equal(await dialog.locator('[data-collection-print-invoice]').getAttribute('href'),'/billing/invoices/print?invoice_id=101&customer_id=1');
   assert.equal(await dialog.locator('input[type="month"]').inputValue(),'2026-11','Paid starts with the true invoice month');
   assert.equal(await dialog.locator('[data-collection-amount]').inputValue(),'','A paid invoice does not prefill a fabricated amount');
   await dialog.locator('[data-collection-amount]').fill('125');
@@ -274,15 +275,19 @@ async function checkSavedCollection(page,name,label){
     assert.equal(await dialog.locator(`svg[data-brand="${method}"]`).count(),1,'The chosen payment method uses its real local symbol');
   }
   const advanced=dialog.locator('.quick-collect-extra');
-  await advanced.locator('summary').click();
-  assert.match(await advanced.innerText(),/Received By/);
-  const receiver=advanced.locator('select');
+  assert.equal(await advanced.isVisible(),true);
+  assert.match(await advanced.innerText(),/Received By/i);
+  const receiver=advanced.locator('[data-collection-receiver]');
   assert.equal(await receiver.inputValue(),'19','Received By defaults to the authenticated staff');
   await receiver.selectOption('20');
   assert.equal(await receiver.inputValue(),'20','Already scoped staff can be selected');
-  assert.equal(await advanced.locator('input[type="number"]').count(),0,'Advance-only cannot apply discount');
-  assert.match(await advanced.innerText(),/VAT is not tracked/);
-  await advanced.locator('summary').click();
+  assert.equal(await dialog.locator('input[aria-label="Discount"]').count(),0,'Advance-only cannot apply discount');
+  assert.match(await dialog.innerText(),/VAT is not tracked/);
+  assert.equal(await advanced.isVisible(),true);
+  const cash=dialog.locator('[data-collection-cash]');
+  await cash.click();
+  assert.equal(await cash.getAttribute('aria-pressed'),'true');
+  assert.equal(await dialog.locator('[data-collection-method]').inputValue(),'cash');
   await page.screenshot({path:path.join(output,label+'-paid-advance.png'),fullPage:false});
   await dialog.locator('.quick-collect-close').click();await page.keyboard.press('Escape');
   const noInvoice=rows.nth(3).locator('.billing-status-button.no-invoice');
@@ -308,7 +313,7 @@ async function checkSavedCollection(page,name,label){
     ]);
     assert.equal(await dialog.locator('[data-collection-amount]').inputValue(),'400.00');
     assert.equal(await dialog.locator('[data-allocation="due"]').innerText(),'৳0');
-    assert.match(await dialog.innerText(),/JBD-OCT-4/);await dialog.locator('.quick-collect-close').click();
+    assert.equal(await dialog.locator('select[data-collection-invoice]').count(),0);await dialog.locator('.quick-collect-close').click();
   }
 }
 async function paletteMetrics(page) {
@@ -519,11 +524,13 @@ async function main() {
           await page.locator('.billing-status-button.unpaid').first().click();
           const dialog = page.locator('dialog.quick-collect-dialog'); await dialog.waitFor({ state: 'visible' });
           await dialog.locator('form').waitFor();
-          assert.match(await dialog.locator('.quick-collect-options').innerText(), /unavailable in this form/);
+          assert.match(await dialog.locator('.quick-collect-options').innerText(), /Set Next Billing Date.*Unavailable.*Send SMS.*Unavailable/s);
           assert.equal(await dialog.locator('input[type="checkbox"]:checked').count(), 0);
-          assert.match(await dialog.locator('[data-collection-client-code]').innerText(),/^Client Code:\s*JBD-1002$/);
+          assert.match(await dialog.locator('[data-collection-client-code]').innerText(),/^JBD-1002$/);
           const note=dialog.locator('.quick-collect-note textarea');
           assert.equal(await note.isVisible(),true,'Remarks is visible without expanding Collection details');
+          assert.equal(await dialog.locator('[data-collection-cash]').getAttribute('aria-pressed'),'true','Cash starts visibly selected');
+          assert.equal(await dialog.locator('input[aria-label="Discount"]').isVisible(),true,'Authorized discount is visible');
           assert.equal(await note.getAttribute('required'),null,'Remarks remains optional');
           await note.focus();await page.keyboard.type('Fixture keyboard note');
           assert.equal(await note.inputValue(),'Fixture keyboard note');
@@ -611,6 +618,54 @@ async function main() {
         }
         assert.deepEqual(errors,[]);console.log('PASS '+label+' '+JSON.stringify(measured));
       }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
+    for(const width of [390,1440]){
+      const page=await browser.newPage({viewport:{width,height:900}}),label='daily-'+width;
+      const fixtureErrors=[];page.on('pageerror',error=>fixtureErrors.push(error.message));
+      page.setDefaultTimeout(10_000);
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(origin+'/?page=daily&theme=light');
+        const ledger=page.locator('.collection'),trigger=ledger.locator('[data-collection-row-receive]');
+        await trigger.waitFor();
+        assert.match(await ledger.innerText(),/To invoice:.*500.*Advance:.*100/);
+        const current=page.url();
+        await page.screenshot({path:path.join(output,label+'-ledger.png'),fullPage:false});
+        await trigger.click();
+        const modal=page.locator('dialog[open].quick-collect-dialog');
+        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='101');
+        assert.equal(await modal.locator('select[data-collection-invoice]').count(),0);
+        assert.equal(await modal.locator('[data-collection-cash]').getAttribute('aria-pressed'),'true');
+        assert.equal(await modal.locator('.quick-collect-extra').isVisible(),true);
+        await modal.locator('[data-collection-amount]').fill('125');
+        assert.equal(await modal.locator('[data-allocation="advance"]').innerText(),'৳125');
+        await page.screenshot({path:path.join(output,label+'-receive.png'),fullPage:false});
+        await modal.locator('.quick-collect-close').click();
+        assert.equal(page.url(),current);
+        await ledger.locator('.receive-cta').click();
+        await ledger.locator('.customer-modal input').fill('Mamun');
+        await ledger.locator('[data-collection-customer-result]').first().click();
+        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='102');
+        assert.equal(page.url(),current);
+        await modal.locator('.quick-collect-close').click();
+        assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
+        console.log('PASS '+label+' exact same-page shared receive modal from ledger row and standalone picker');
+      }catch(error){failures.push(label+': '+error.message+' '+fixtureErrors.join('; '));console.error('FAIL '+failures.at(-1));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:false}).catch(()=>{});}
+      finally{await page.close();}
+    }
+    for(const [id,state] of [[101,'Paid'],[102,'Due']]){
+      const page=await browser.newPage({viewport:{width:920,height:960}}),label='invoice-print-'+state.toLowerCase();
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(origin+'/?page=print&invoice_id='+id);
+        const sheet=page.locator('.jos-invoice');
+        await sheet.waitFor();
+        assert.equal(await sheet.count(),1);
+        assert.equal(await sheet.locator('.ji-number h2').innerText(),'JBD-2026-'+(id-100));
+        assert.equal(await sheet.locator('.ji-status').innerText(),state);
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+      }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
     for(const name of ['customers','billing']){

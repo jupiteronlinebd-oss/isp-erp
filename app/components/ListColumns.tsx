@@ -242,14 +242,14 @@ function CustomerRowDialogAction({kind,customerId,customerName,href,label,face,s
     {kind!=="message"&&<footer><Link to={href}>{t(kind==="history"?"Payment History":"Open full page")} ↗</Link></footer>}
   </dialog>,trigger.current?.closest(".j-shell")||document.body)}</>;
 }
-export function ListActions({list,view,commands,selected=0,row,mode,compact=false,exclude=[],returnTo}:{list:ListName;view:ListView;commands:ListCommands;selected?:number;row?:any;mode:"page"|"row";compact?:boolean;exclude?:string[];returnTo?:"clients"|"billing"|"monitoring"}) {
+export function ListActions({list,view,commands,selected=0,row,mode,compact=false,exclude=[],receiveAllowed=false,receivePeriod,returnTo}:{list:ListName;view:ListView;commands:ListCommands;selected?:number;row?:any;mode:"page"|"row";compact?:boolean;exclude?:string[];receiveAllowed?:boolean;receivePeriod?:string;returnTo?:"clients"|"billing"|"monitoring"}) {
   const {t,language}=useUiLanguage();
   const referenceRow=view.rosterActionsVersion===1||view.rosterOrder==="reference"||view.revision===0;
   function render(i:ListItem):ReactNode {
     if(i.id==="receive" && row){
       const paid=row.list_payment_status==="paid";
       const defaultLabel=t(paid?"Paid":row.list_payment_status==="partial"?"Partially paid":row.list_payment_status==="unpaid"?"Unpaid":"Receive Bill");
-      return <BillReceiveButton key={i.id} id={row.id} paid={paid} label={i.label==="Receive Bill"?defaultLabel:t(i.label)} face={actionFace(i,i.label==="Receive Bill"?defaultLabel:t(i.label))} style={paint(i)}/>;
+      return <BillReceiveButton key={i.id} id={Number(row.id)} paid={paid} allowed={receiveAllowed} period={receivePeriod} customerName={row.name} customerCode={row.client_code} phone={row.mobile_number||row.phone} label={i.label==="Receive Bill"?defaultLabel:t(i.label)} face={actionFace(i,i.label==="Receive Bill"?defaultLabel:t(i.label))} style={paint(i)}/>;
     }
     if(i.href){
       let href=i.href.replaceAll("{id}",encodeURIComponent(String(row?.id||row?.customer_id||""))).replaceAll("{code}",encodeURIComponent(row?.client_code||row?.username||""));

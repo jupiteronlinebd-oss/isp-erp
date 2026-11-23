@@ -1,3 +1,4 @@
+import { BillReceiveButton } from "../components/BillReceiveButton";
 import {attachEntryValues,entryValueTable} from "../lib/customer-entry-storage";
 import {readEntryLayout} from "../lib/customer-entry.server";
 import { ConnectionDuration } from "../components/connection-duration";
@@ -253,7 +254,7 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,usageFrom,usageFro
    .bind(id).first<any>().catch(() => null);
  const customData:Record<string,string>=JSON.parse(customer.custom_form_data||"{}");
  const extraRows=Object.keys(customData).length?(await readEntryLayout(db)).fields.filter(f=>f.kind!=="standard" && customData[f.id]!==undefined).map(f=>[f.label,customData[f.id]] as [string,string]):[];
- return {canViewInvoices,canViewPayments,extraRows,customer,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments:canViewNid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
+ return {canReceivePayment:Boolean(staff&&hasPermission(staff,"payments.view")&&hasPermission(staff,"payments.create")),canViewInvoices,canViewPayments,extraRows,customer,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments:canViewNid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
 }
 const money=(v:any)=>v==null||v===""?"—":"৳"+Number(v).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
@@ -340,7 +341,7 @@ function CustomerTrafficGraph({samples,customer}:{samples:CustomerTrafficSample[
 
 export default function CustomerProfile(){
    const { t } = useUiLanguage();
-const {canViewInvoices,canViewPayments,extraRows,customer:c,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
+const {canReceivePayment,canViewInvoices,canViewPayments,extraRows,customer:c,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
  const revalidator=useRevalidator();
  const navigation=useNavigation();
  const [params,setParams]=useSearchParams();
@@ -533,7 +534,7 @@ const {canViewInvoices,canViewPayments,extraRows,customer:c,payments,tickets,usa
  {!rangeValid&&<span role="alert">{t("Start date must not be after end date.")}</span>}
  {["remarks","sales"].includes(active)&&<small>{t("Historical records are not yet available for this tab; dates will apply when its data source is connected.")}</small>}
  </form>}
- {active==="invoices"&&(canViewInvoices?<CustomerBillsPanel customerId={Number(c.id)} from={from} to={to} initialQuery={params.get("invoice_q")||""} initialStatus={invoiceStatusFilter}/>:<p role="alert">{t("Billing view permission required")}</p>)}
+ {active==="invoices"&&(canViewInvoices?<><BillReceiveButton id={Number(c.id)} paid={false} allowed={canReceivePayment} customerName={String(c.name||"")} customerCode={String(c.client_code||"")} phone={String(c.mobile_number||c.phone||"")} label={t("Receive Bill")} /><CustomerBillsPanel customerId={Number(c.id)} from={from} to={to} initialQuery={params.get("invoice_q")||""} initialStatus={invoiceStatusFilter}/></>:<p role="alert">{t("Billing view permission required")}</p>)}
  {active==="payments"&&canViewPayments&&section("Received Bill History",<Table headers={["Payment Date","Entry Time","Amount","Method","Transaction ID","Invoice ID","Entry By","Received By","Approved By","Status"]} rows={paymentRows}/>)}
  {active==="tickets"&&section("Complain History",<Table headers={["Ticket","Subject","Priority","Status","Created","Updated"]} rows={ticketRows}/>)}
  {active==="usage"&&<>{section("Recorded Traffic Usage",usageSummary)}{section("Daily Data Usage",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows} empty="No usage telemetry recorded for this customer."/>)}{section("Session History",<Table headers={["Start","End","Duration","Download","Upload","IP","Status"]} rows={sessionRows} empty="No MikroTik/RADIUS session history available."/>)}</>}
@@ -575,4 +576,3 @@ const {canViewInvoices,canViewPayments,extraRows,customer:c,payments,tickets,usa
  {active==="sales"&&section("Product & Service Sales Invoices",<p className="cp-muted">{t("A separate product/service sales invoice source is not yet available in the database. Billing invoices appear in the Generated & Updated Bill/Invoices tab and are not duplicated here.")}</p>)}
  </div></section></div></main>;
 }
-
