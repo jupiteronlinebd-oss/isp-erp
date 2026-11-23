@@ -53,8 +53,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer
       ON viewer.branch_id=member.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
     WHERE member.staff_id=s.id AND viewer.staff_id=?)`;
+  // Optional dashboard reads may be unavailable on a partially upgraded D1 schema.
+  // Keep the authenticated page usable without inventing financial/customer zeros.
   const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, billingCounts, statuses, network, operations, presence] = await Promise.all([
-    getDashboardStats(db,session,{customers:readCustomers,invoices:readBilling,payments:readBilling,support:readSupport,network:readNetwork,staff:readPayroll}),
+    getDashboardStats(db,session,{customers:readCustomers,invoices:readBilling,payments:readBilling,support:readSupport,network:readNetwork,staff:readPayroll}).catch(() => null),
     readSupport?getTickets(db,session).catch(() => []):Promise.resolve([]),
     readBilling?db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS bill,COALESCE(SUM(MAX(0,i.amount-COALESCE(p.received,0))),0) AS due
       FROM invoices i JOIN customers c ON c.id=i.customer_id
@@ -114,22 +116,22 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       readSupport?db.prepare(`SELECT COALESCE(s.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN staff s ON s.id=t.assigned_to WHERE lower(t.status) IN ('resolved','closed') AND ${customerScope} GROUP BY s.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
       readSupport?db.prepare(`SELECT t.subject AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id WHERE t.created_at >= date('now','start of month') AND ${customerScope} GROUP BY t.subject ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([])
     ]),
-    readCustomers?getCustomerPresenceCounts(db,session):Promise.resolve({total:0,online:0,offline:0,unknown:0,available:false})
+    readCustomers?getCustomerPresenceCounts(db,session).catch(() => ({total:0,online:0,offline:0,unknown:0,available:false})):Promise.resolve({total:0,online:0,offline:0,unknown:0,available:false})
   ]);
   // Scope the serialized loader payload by the staff member's read permissions.
   // A hidden card must never be the only protection for sensitive dashboard data.
   // Enumerate every returned field. Spreading all stats would serialize
   // hidden billing, support or staff totals for a dashboard-only user.
   const scopedStats={
-    customers:readCustomers?stats.customers:0,
-    activeCustomers:readCustomers?stats.activeCustomers:0,
-    invoices:readBilling?stats.invoices:0,
-    unpaidInvoices:readBilling?stats.unpaidInvoices:0,
-    payments:readBilling?stats.payments:0,
-    openTickets:readSupport?stats.openTickets:0,
-    devices:readNetwork?stats.devices:0,
-    onlineDevices:readNetwork?stats.onlineDevices:0,
-    staff:readPayroll?stats.staff:0
+    customers:readCustomers?stats?.customers??null:0,
+    activeCustomers:readCustomers?stats?.activeCustomers??null:0,
+    invoices:readBilling?stats?.invoices??null:0,
+    unpaidInvoices:readBilling?stats?.unpaidInvoices??null:0,
+    payments:readBilling?stats?.payments??null:0,
+    openTickets:readSupport?stats?.openTickets??null:0,
+    devices:readNetwork?stats?.devices??null:0,
+    onlineDevices:readNetwork?stats?.onlineDevices??null:0,
+    staff:readPayroll?stats?.staff??null:0
   };
   const scopedOperations=operations.map((value:any,index:number)=>{
     if([0,1,2].includes(index))return readPop?value:{total:0};

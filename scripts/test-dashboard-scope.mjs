@@ -216,6 +216,27 @@ try {
     'Root badge failure is unavailable, never a 500 or fabricated 0');
   assert.equal(degraded.sessionRole,'manager','Degraded chrome must retain authenticated role');
 } finally { context.getDashboardStats=originalBadgeStats; }
+// Dashboard module totals are optional display data, not a reason to abort an
+// otherwise authenticated page. Missing values stay null, not fabricated zero.
+principal=actor(100,['dashboard.view','customers.view','billing.view','network.view','support.view']);
+context.getDashboardStats=async()=>{throw Error('Fixture optional dashboard aggregate unavailable');};
+try {
+  const degraded=await call();
+  assert.equal(degraded.stats.customers,null,'Unavailable customer count stays unknown');
+  assert.equal(degraded.stats.unpaidInvoices,null,'Unavailable billing count stays unknown');
+  assert.equal(degraded.stats.openTickets,null,'Unavailable ticket count stays unknown');
+  assert.equal(degraded.stats.onlineDevices,null,'Unavailable network count stays unknown');
+  assert.equal(degraded.dashboardRole,'manager','Dashboard failure must not revoke authenticated role');
+  assert.equal(degraded.todayCollection?.total,400,'Independent scoped collection still displays verified values');
+  assert.ok(degraded.cardPermissions.includes('dashboard.view'),'Existing RBAC payload is preserved');
+} finally { context.getDashboardStats=originalBadgeStats; }
+const originalPresence=context.getCustomerPresenceCounts;
+context.getCustomerPresenceCounts=async()=>{throw Error('Fixture PPPoE presence source unavailable');};
+try {
+  const degraded=await call();
+  assert.equal(degraded.presence.available,false,'Failed presence read must be marked unverified');
+  assert.equal(degraded.stats.customers,2,'Other scoped aggregates remain usable');
+} finally { context.getCustomerPresenceCounts=originalPresence; }
 failedQuery='SELECT value FROM settings WHERE key=?';
 const missingAppearance=await layoutCall();
 assert.equal(missingAppearance.appearance,null,'Appearance lookup failure must not break authorized page layout');
