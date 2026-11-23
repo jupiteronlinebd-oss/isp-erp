@@ -170,7 +170,7 @@ const [data, setData] = useState<Payload | null>(null);
           headers: { Accept: "application/json" },
           cache: "no-store"
         });
-        const j = await r.json();
+        const j = await r.json() as {success?:boolean; mode?:string; targets?:unknown[]; checked_at?:string; error?:string};
         if (!r.ok || !j.success) throw new Error(j.error || "Live RouterOS monitoring unavailable.");
         if (active) {
           setMonitoring({

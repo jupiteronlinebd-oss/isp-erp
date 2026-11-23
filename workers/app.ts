@@ -170,8 +170,9 @@ async function handleNetworkMonitoring(request:Request,env:Env,session:StaffSess
     }
     if(!routers.length)return Response.json({success:true,mode:"unconfigured",message:"No MikroTik routers are assigned to your permitted Branch/POP scope.",checked_at:new Date().toISOString(),routers:[],targets:[]},{headers:{"Cache-Control":"no-store"}});
     const results:any[]=[];
-    for(const router of routers){
-      if(!parseCollection(router.collection).ping)continue;
+    const enabled=routers.filter(router=>parseCollection(router.collection).ping);
+    for(const router of enabled){
+      if(router.port<=0||!router.password_ciphertext)continue;
       const targets:any[]=[];
       const password=await decryptRouterPassword(router.password_ciphertext,secret);
       try{
@@ -194,7 +195,7 @@ async function handleNetworkMonitoring(request:Request,env:Env,session:StaffSess
       results.push({id:router.id,name:router.name,host:router.host,version:router.routeros_version,targets:probes});
     }
     const measuredTargets=results.flatMap(r=>r.targets);
-    const mode=!results.length?"paused":measuredTargets.some(p=>typeof p.online==="boolean")?"live":"unavailable";
+    const mode=!enabled.length?"paused":measuredTargets.some(p=>typeof p.online==="boolean")?"live":"unavailable";
     return Response.json({success:true,mode,checked_at:new Date().toISOString(),routers:results,targets:measuredTargets},{headers:{"Cache-Control":"no-store"}});
   }catch(error){return Response.json({success:false,error:"Router-originated monitoring failed. Verify router API-SSL reachability and credentials."},{status:503,headers:{"Cache-Control":"no-store"}});}
 }

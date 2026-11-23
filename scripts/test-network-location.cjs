@@ -86,6 +86,26 @@ async function test() {
   assert.equal((await controls.manageRouterCollection(db,staff(7),'telemetry',40)).status,404);
   assert.equal(controls.validCollection({...off,graph:'false'}),false);
   assert.equal(scalar('SELECT count(*) FROM erp_audit_logs'),1);
+  const env={DB:db};
+  let actor=staff(7),manage=true;
+  const api=compiled(read('app/routes/api.mikrotik.collection.ts'),{require:name=>name.includes('auth.server')?{
+    getStaffSession:async()=>actor,hasPermission:(_,key)=>key.endsWith('.manage')?manage:true,
+    isSameOrigin:req=>req.headers.get('Origin')===new URL(req.url).origin
+  }:controls});
+  const endpoint='https://erp.example/api/mikrotik/collection?kind=inventory&id='+first.router.mikrotik_router_id;
+  const readPolicy=()=>api.loader({request:new Request(endpoint),context:{cloudflare:{env}}});
+  const post=(body,origin='https://erp.example')=>api.action({context:{cloudflare:{env}},request:new Request(endpoint,{
+    method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)
+  })});
+  const initial=await (await readPolicy()).json();
+  assert.deepEqual(initial.policy,off);
+  assert.equal((await post({expected:initial.version,policy:on},'https://other.example')).status,403);
+  assert.equal((await post({expected:initial.version,policy:{...off,graph:1}})).status,400);
+  manage=false;assert.equal((await post({expected:initial.version,policy:on})).status,403);
+  manage=true;actor=staff(8);assert.equal((await readPolicy()).status,404);
+  actor=staff(7);assert.equal((await post({expected:initial.version,policy:mixed})).status,200);
+  assert.deepEqual((await (await readPolicy()).json()).policy,mixed);
+  actor=null;assert.equal((await readPolicy()).status,401);
   const assigned=await register(admin,'Legacy',2,21,40);
   assert.equal(assigned.router.id,40);
   assert.deepEqual(await controls.routerCollection(db,'inventory',assigned.router.mikrotik_router_id),mixed);

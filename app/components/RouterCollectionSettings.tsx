@@ -20,6 +20,8 @@ export function CollectionPresetField() {
 
 type Saved = { policy: CollectionPolicy; version: string | null };
 
+type CollectionReply = (Saved & { success: true; error?: never }) | { success: false; error?: string };
+
 export function RouterCollectionSettings({ kind, id, name, canManage }: {
   kind: RouterKind; id: number; name: string; canManage: boolean;
 }) {
@@ -37,7 +39,7 @@ export function RouterCollectionSettings({ kind, id, name, canManage }: {
     async function read() {
       try {
         const response = await fetch(url, { signal: controller.signal, cache: "no-store" });
-        const body = await response.json();
+        const body = await response.json() as CollectionReply;
         if (!response.ok || !body.success) throw new Error(body.error || "Unable to load settings");
         if (!controller.signal.aborted) { setSaved(body); setDraft(body.policy); }
       } catch (err) {
@@ -53,7 +55,7 @@ export function RouterCollectionSettings({ kind, id, name, canManage }: {
     try {
       const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ policy: draft, expected: saved.version }) });
-      const body = await response.json();
+      const body = await response.json() as CollectionReply;
       if (!response.ok || !body.success) {
         if ([401,403,404,409].includes(response.status)) { setSaved(null); setDraft(null); }
         throw new Error(body.error || "Unable to save settings");

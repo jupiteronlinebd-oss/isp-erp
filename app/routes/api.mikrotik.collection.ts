@@ -13,9 +13,12 @@ async function handle(request:Request,env:AuthEnv,write:boolean){
   if(!write)return manageRouterCollection(env.DB,session,kind,id);
   if(request.method!=="POST")return fail("POST required.",405);
   if(!isSameOrigin(request))return fail("Cross-origin request blocked.",403);
-  let body;try{body=await request.json();}catch{return fail("Invalid JSON.",400);}
-  if(!validCollection(body?.policy)||(body.expected!==null&&(typeof body.expected!=="string"||body.expected.length>512)))return fail("Invalid collection settings.",400);
-  return manageRouterCollection(env.DB,session,kind,id,{policy:body.policy,expected:body.expected});
+  let input: unknown;
+  try { input=await request.json(); } catch { return fail("Invalid JSON.",400); }
+  if(!input || typeof input!=="object" || !("policy" in input) || !("expected" in input))return fail("Invalid collection settings.",400);
+  const {policy,expected}=input;
+  if(!validCollection(policy)||(expected!==null&&(typeof expected!=="string"||expected.length>512)))return fail("Invalid collection settings.",400);
+  return manageRouterCollection(env.DB,session,kind,id,{policy,expected});
 }
 export function loader({request,context}:LoaderFunctionArgs){return handle(request,context.cloudflare.env as AuthEnv,false);}
 export function action({request,context}:ActionFunctionArgs){return handle(request,context.cloudflare.env as AuthEnv,true);}
