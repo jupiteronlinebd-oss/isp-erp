@@ -176,15 +176,19 @@ def verify_single_onoff_control():
     # The approved V4 switch displays two ON/OFF segments rather than the old
     # text-only PPPoE button. Confirm both configured states and the accessible
     # Unknown state while preserving the single actual switch and audit flow.
-    assert 'displayed==="on"?"#15803d":"transparent"' in component, "ON segment must be green only for requested ON"
-    assert 'displayed==="off"?"#dc2626":"transparent"' in component, "OFF segment must be red only for requested OFF"
-    assert 'aria-label={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}' in component, "Announce requested ON/OFF/Unknown state on the switch"
+    assert 'displayed==="on"?(confirmed?"#15803d":"#64748b"):"transparent"' in component, "Only confirmed ON is green; pending/disconnected ON is gray"
+    assert 'displayed==="off"?(confirmed?"#dc2626":"#64748b"):"transparent"' in component, "Only confirmed OFF is red; pending/disconnected OFF is gray"
+    assert 'const confirmed=connectionState==="on"||connectionState==="off";' in component
+    assert 'agent&&agent.agent_online!==1?"disconnected"' in component and 'data-connection-state={connectionState}' in component
+    assert 'aria-label={`${customerIdentity} · ${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}' in component, "Announce customer identity and requested ON/OFF/Unknown state on the switch"
+    single_control = component.split('export function CustomerConnectionBulkControl')[0]
+    assert 'window.confirm' not in single_control, "Per-client ON/OFF sends its guarded request directly"
     assert 't("Actual connection")' in component and 'observed==="off"?"Offline":"Unknown"' in component, "Show live connectivity separately, including Unknown"
     assert 'background:"var(--jos-paper, #fff)"' in component, "Use the ERP theme background rather than implying a live connection state with button color"
     assert 't(actualStatus)' in component and '#166534' in component and '#b4232c' in component and '#64748b' in component, "Live Online/Offline/Unknown use green/red/neutral"
     assert "Pending Sync" in component and "Sync failed" in component and "Synced" in component
     assert 'observedStatus' in component, "Preserve original switch and live status"
-    assert 'const switchable=Boolean(allowed&&!busy&&loaded&&mapped&&unique);' in component, "Block actions without verified router mapping and unique PPPoE login"
+    assert 'const switchable=Boolean(allowed&&!busy&&loaded&&mapped&&unique&&Number.isSafeInteger(customerId)&&customerId>0);' in component, "Block actions without valid customer identity, verified router mapping and unique PPPoE login"
     assert 'onClick={()=>void requestState(displayed==="on"?"off":"on")}' in component, "Unknown switch should request Internet ON"
     assert "if(!allowed)return;" in component and "if(lazy||!allowed)return;" not in component, "Hydrate saved ON/OFF even for lazy rows"
     assert "const displayed:State|null=optimistic??desired;" in component, "Do not infer configured PPPoE state from observed connectivity"

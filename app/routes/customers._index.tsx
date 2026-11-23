@@ -16,7 +16,8 @@ const customerRemainingDays = (value: string | null | undefined): string => {
 
 import { ConnectionDuration } from "../components/connection-duration";
 import { CustomerConnectionControl } from "../components/customer-connection-control";
-import { ClientNetworkDetails, ClientTrafficSparkline } from "../components/ClientNetworkDetails";
+import { ClientNetworkDetails, ClientRemoteIpLink, ClientTrafficSparkline } from "../components/ClientNetworkDetails";
+import { BrandIcon } from "../components/BrandIcon";
 import { BillingStatusAction } from "../components/BillingStatusAction";
 import { CustomerStatusToggle } from "../components/customer-status-toggle";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -99,6 +100,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const data = customerRows.map((row: any) => {
     const observation = observations?.observations.get(Number(row.id));
     return { ...row, live_traffic: observation ? {
+      live_pppoe_ip: observation.ip_state==="live"?observation.live_pppoe_ip:null, ip_state:observation.ip_state,
       download_bps: observation.download_bps, upload_bps: observation.upload_bps,
       sampled_at: observation.rate_sampled_at, is_fresh: Boolean(observation.rate_sampled_at),
       rate_history: observation.rate_history || [],
@@ -201,10 +203,10 @@ const clientGroups:ListGroup[]=[
  {id:"status",label:"Status",columns:[22,20],secondary:[19]},
  {id:"actions",label:"Action",columns:[24]},
 ];
-function whatsAppUrl(value:string){const digits=String(value).replace(/\D/g,"");return "https://wa.me/"+(digits.startsWith("0")?"88"+digits:digits);}
-function CopyClientValue({label,value}:{label:string;value?:string|null}){
+function whatsAppUrl(value:string){const digits=String(value).replace(/\D/g,"");const number=/^01\d{9}$/.test(digits)?"88"+digits:digits;return /^\d{8,15}$/.test(number)?"https://wa.me/"+number:null;}
+function CopyClientValue({label,value,remote}:{label:string;value?:string|null;remote?:{ip?:string|null;state?:string}}){
  const {t}=useUiLanguage();const [copied,setCopied]=useState(false);
- return <span className="roster-code">{label}: <button className="roster-copy" type="button" disabled={!value} title={t("Copy")} onClick={async()=>{try{await navigator.clipboard.writeText(value||"");setCopied(true);}catch{setCopied(false);}}}>{value||"—"} <span aria-hidden="true">{copied?"✓":"▣"}</span></button><span className="sr-only" role="status">{copied?t("Copied"):""}</span></span>;
+ return <span className="roster-code">{label}: {remote?<ClientRemoteIpLink ip={remote.ip} state={remote.state} sourceColumns={["c18","c19"]}>{value||"—"}</ClientRemoteIpLink>:<span>{value||"—"}</span>} <button className="roster-copy" type="button" disabled={!value} title={t("Copy")+" "+label} aria-label={t("Copy")+" "+label} onClick={async()=>{try{await navigator.clipboard.writeText(value||"");setCopied(true);}catch{setCopied(false);}}}><span aria-hidden="true">{copied?"✓":"▣"}</span></button><span className="sr-only" role="status">{copied?t("Copied"):""}</span></span>;
 }
 
 export default function CustomersPage() {
@@ -543,9 +545,9 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     {canSelect && <td className="roster-select"><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
                     <GroupedListCells groups={clientGroups} list="clients" view={listView} row={customer}>
                     <td><CopyClientValue label={t("Code")} value={customer.client_code}/></td>
-                    <td><CopyClientValue label="PPP" value={customer.username}/></td>
+                    <td><CopyClientValue label="PPP" value={customer.username} remote={canShowNetworkDetails?{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}:undefined}/></td>
                     <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}{sourceFieldVisible("c20")&&<i className={"roster-presence-dot "+String(customer.connection_status||"unknown")} data-list-col="c20"/>}</span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
-                    <td><div className="roster-phone">{customer.mobile_number||customer.phone||"—"}{(customer.mobile_number||customer.phone)&&<a href={whatsAppUrl(customer.mobile_number||customer.phone)} target="_blank" rel="noreferrer" aria-label={t("Open WhatsApp")} title={t("Open WhatsApp")}>↗</a>}</div></td>
+                    <td><div className="roster-phone">{customer.mobile_number||customer.phone||"—"}{whatsAppUrl(customer.mobile_number||customer.phone||"")&&<a href={whatsAppUrl(customer.mobile_number||customer.phone)!} target="_blank" rel="noopener noreferrer" aria-label={t("Open WhatsApp")} title={t("Open WhatsApp")}><BrandIcon brand="whatsapp"/></a>}</div></td>
                     <td><span className="roster-code">⌖ {[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" · ")||t("Not assigned")}</span></td>
                     <td>{customer.client_type||"—"}</td>
                     <td>{customer.connection_type||"—"}</td>
@@ -565,7 +567,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <td><span className={"roster-presence "+String(customer.connection_status||"unknown")}>{localizedKnownStatus(customer.connection_status||"unknown")}</span></td>
                     <td>{customerRemainingDays(customer.expire_date)}</td>
                     <td><div title={t("Billing status")+": "+localizedKnownStatus(customer.billing_status)}>{filterPayments?<BillingStatusAction customerId={Number(customer.id)} customerCode={customer.client_code||customer.username||""} customerName={customer.name||""} phone={customer.mobile_number||customer.phone||undefined} due={customer.due} received={customer.received} expiry={customer.expire_date} status={customer.list_payment_status||"no-invoice"} style={{color:receiveAction?.text||undefined,background:receiveAction?.background||undefined}} allowed={mayCollect} canViewPayments={canViewPayments} canEditPayment={canEditPayment} onUpdated={()=>revalidator.revalidate()}/>:<span className={"customer-status "+String(customer.billing_status||"pending")}>{localizedKnownStatus(customer.billing_status||"pending")}</span>}</div></td>
-                    <td><CustomerConnectionControl customerId={Number(customer.id)} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact/></td>
+                    <td><CustomerConnectionControl customerId={Number(customer.id)} customerName={customer.name||""} customerCode={customer.client_code||customer.username||""} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact/></td>
                     <td><ListActions list="clients" mode="row" view={listView} row={customer} exclude={["receive"]} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
                     </GroupedListCells>
                   </tr>

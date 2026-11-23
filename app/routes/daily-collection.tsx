@@ -16,6 +16,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(!session || !hasPermission(session,"payments.view")) throw new Response("Payment view permission required",{status:403});
  const canApprove=hasPermission(session,"payments.approve");
  const canCreate=hasPermission(session,"payments.create");
+ const canCreateInvoice=hasPermission(session,"billing.view")&&hasPermission(session,"billing.create_invoice");
  const canAssignReceiver=hasPermission(session,"payments.assign_receiver");
  const canBackdate=hasPermission(session,"payments.date.backdate");
  const canDiscount=hasPermission(session,"payments.discount.apply");
@@ -106,7 +107,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
    const entryRequest=url.searchParams.get("collection_request");
    return {initialCustomer,invoices:customerInvoices,entry_period:entryPeriod,
      entry_request:entryRequest!==null&&/^[1-9]\d{0,9}$/.test(entryRequest)?entryRequest:null,staff,staffId:session.staffId,entryByName:session.name,
-     canCreate,canAssignReceiver,canBackdate,canDiscount,canEditRemarks};
+     canCreate,canCreateInvoice,canAssignReceiver,canBackdate,canDiscount,canEditRemarks};
  }
  const scopedWhere=[...where,...(adminScope?[]:[staffCustomerScopeSql])];
  const clause=scopedWhere.length?"WHERE "+scopedWhere.join(" AND "):"";

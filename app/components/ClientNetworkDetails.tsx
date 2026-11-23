@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
 
 export type RatePoint={sampled_at:string;download_bps:number|null;upload_bps:number|null};
@@ -13,6 +13,33 @@ const stamp=(value:string|null)=>{
  return Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(iso)?iso:iso+"Z");
 };
 const date=(value:string|null)=>Number.isFinite(stamp(value))?new Date(stamp(value)).toLocaleString("en-GB",{timeZone:"Asia/Dhaka",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}):"—";
+
+function remoteIpHref(value:string):string|null{
+ const ipv4=value.split(".");
+ if(ipv4.length===4&&ipv4.every(part=>/^(?:0|[1-9]\d{0,2})$/.test(part)&&Number(part)<=255))return `http://${value}/`;
+ const ipv6=value.startsWith("[")&&value.endsWith("]")?value.slice(1,-1):value;
+ if(!ipv6.includes(":")||!/^[\da-fA-F:.]+$/.test(ipv6))return null;
+ // URL's IPv6 parser verifies compression, group count and embedded IPv4.
+ // The character gate excludes domains, credentials, ports, scopes and paths.
+ try{return new URL(`http://[${ipv6}]/`).href;}catch{return null;}
+}
+
+/** Open only the verified current-session IP; never substitute an allocation. */
+export function ClientRemoteIpLink({ip,state,children,sourceColumns}:{ip?:string|null;state?:string;children?:ReactNode;sourceColumns?:string[]}){
+ const {t}=useUiLanguage(),label=typeof ip==="string"?ip.trim():"";
+ const href=state==="live"&&label?remoteIpHref(label):null;
+ const content=children??(label||"—");
+ if(!href)return <span className="client-remote-ip" data-ip-state={state||"unknown"} title={t(state==="stale"?"Stale observation":"No current PPPoE IP")}>{content}</span>;
+ const link=<a className="client-remote-ip-link" data-menu-key="client-remote-ip" data-ip-state="live" href={href} target="_blank" rel="noopener noreferrer" title={t("Live PPPoE IP")+": "+label}>{content}</a>;
+ const sources=[...new Set(sourceColumns||[])];
+ if(children==null||!sources.length)return link;
+ // Visibility belongs to the underlying network fields while the username
+ // remains readable. Permission checks must happen before an IP is passed in.
+ return <span className="client-remote-username" data-remote-columns={sources.join(" ")}>
+  <span className="client-remote-fallback">{content}</span>
+  {sources.reduceRight<ReactNode>((node,column)=><span data-list-col={column}>{node}</span>,link)}
+ </span>;
+}
 
 // Two disclosures on the same row share only an outstanding read. Results are
 // not retained across closes, navigation, staff changes or permission changes.

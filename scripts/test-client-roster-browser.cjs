@@ -92,65 +92,13 @@ async function checkMenus(page, name, label) {
       await page.keyboard.press('Escape');
       assert.equal(await menu.getAttribute('open'),null,'Escape closes the native Action disclosure');
     }
-    await row.locator('button[data-menu-key="billing-status-paid"]').click();
-    const collect=page.locator('dialog[open].quick-collect-dialog');
-    const cust=await row.innerText();
-    await collect.waitFor({state:'visible'});
-    const headingId=await collect.getAttribute('aria-labelledby');
-    assert.match(headingId,/^quick-collect-title-\d+$/,'Open dialog references its actual row-scoped heading');
-    const heading=collect.locator('h2[id="'+headingId+'"]');
-    await heading.waitFor({state:'visible'});
-    // The shell injects a global Help button inside eligible headings.
-    const headingText=await heading.evaluate(element=>{
-      const copy=element.cloneNode(true);
-      copy.querySelectorAll('[data-page-help]').forEach(help=>help.remove());
-      return copy.textContent.trim();
-    });
-    assert.equal(headingText,'Receive Bill');
-    assert.ok(cust.includes(await collect.locator('.quick-collect-customer > div:first-child > strong').innerText()),'Paid opens the selected customer form');
-    const invoice=collect.locator('select[required]');
-    await invoice.waitFor();
-    await page.waitForFunction(expected=>document.querySelector('dialog[open].quick-collect-dialog select[required]')?.value===expected,String(101+index));
-    assert.equal(await invoice.inputValue(),String(101+index),'The exact clicked fixture customer supplies the selected invoice');
-    const month=collect.locator('input[type="month"]');
-    const paymentDate=collect.locator('input[type="date"]');
-    assert.equal(await month.inputValue(),'2026-11','Default month matches rendered invoice or Billing List period');
-    const originalPaymentDate=await paymentDate.inputValue();
-    assert.match(originalPaymentDate,/^\d{4}-\d{2}-\d{2}$/);
-    assert.match(await collect.locator('.quick-collect-options').innerText(),/Auto-unblock MikroTik PPPoE and SMS receipts are unavailable/);
-    assert.equal(await collect.locator('input[type="checkbox"]').count(),0,'Unsupported settings cannot be submitted');
-    if(index===0){
-      const formWidth=await collect.evaluate(element=>Math.round(element.getBoundingClientRect().width));
-      assert.ok(formWidth<=Math.min(501,page.viewportSize().width-10),'Compact modal fits the current viewport');
-      const primary=collect.locator('button[type="submit"]');
-      const box=await primary.boundingBox();
-      assert.ok(box&&box.height>=43&&box.y>=0&&box.y+box.height<=page.viewportSize().height,'Primary action is reachable without scrolling the background');
-    }
-    await collect.getByText('This collection will be submitted as an advance for approval.',{exact:true}).waitFor();
-    await collect.getByText('Receipt and payment history',{exact:true}).click();
-    if(name!=='billing')await collect.getByRole('button',{name:'Find approved receipt'}).click();
-    await collect.locator('a[href*="payment-receipt"]').waitFor();
-    if(index===4)await page.screenshot({path:path.join(output,label+'-paid-collect.png'),fullPage:false});
-    if(index===0){
-      await page.screenshot({path:path.join(output,label+'-paid-month-preview.png'),fullPage:false});
-      const requestsBefore=await page.evaluate(()=>window.__fixtureRequests.length);
-      await month.fill('2026-10');
-      await page.waitForFunction(()=>document.querySelector('dialog[open].quick-collect-dialog select[required]')?.value==='201');
-      assert.equal(await paymentDate.inputValue(),originalPaymentDate,'Bill Month and Payment Date are independent');
-      assert.equal(await collect.locator('input[type="number"]').first().inputValue(),'275.00');
-      assert.equal(await collect.getByText('This collection will be submitted as an advance for approval.',{exact:true}).count(),0,'A historical due invoice is not treated as an advance');
-      assert.equal(await collect.locator('a[href*="payment-receipt"]').count(),0,'Changing the month clears the previously approved receipt');
-      await month.fill('2026-09');
-      await collect.getByText('No eligible invoice for the selected month.',{exact:true}).waitFor();
-      assert.equal(await collect.locator('form').count(),0);
-      const observed=await page.evaluate(start=>window.__fixtureRequests.slice(start).filter(request=>request.url!=='/api/session-heartbeat'),requestsBefore);
-      assert.deepEqual(observed,[
-        {url:'/billing/collections?customer_id=1&billing_period=2026-10&collection_request=1',method:'LOADER'},
-        {url:'/billing/collections?customer_id=1&billing_period=2026-09&collection_request=2',method:'LOADER'},
-      ],'Month changes only issue scoped collection reads; the independent shell heartbeat is excluded');
-    }
+    const paid=row.locator('.billing-status-menu');
+    await paid.locator('summary').click();
+    await paid.locator('a[href*="payment-receipt"]').waitFor();
+    await assertMenuBounds(page,paid.locator(':scope > .roster-menu-panel'),'Paid receipt menu');
+    if(index===4)await page.screenshot({path:path.join(output,label+'-paid-menu.png'),fullPage:false});
     await page.keyboard.press('Escape');
-    await collect.waitFor({state:'hidden'});
+    assert.equal(await paid.getAttribute('open'),null,'Escape closes Paid and restores its trigger focus');
   }
   if(name!=='billing')assert.ok(await page.evaluate(()=>window.__fixtureRequests.some(request=>request.url.includes('view=approved-receipt'))),'An aggregate payment status resolves its approved receipt when opened');
 }
@@ -181,19 +129,101 @@ async function checkVisibility(page, name) {
   assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Hiding the last visible field hides its entire group and heading');
   assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),0,'Nested optical source markers honor Server visibility');
   assert.equal(await page.locator('.client-traffic-sparkline:visible').count(),0,'Nested traffic source markers honor Server visibility');
+  assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),0,'Hiding the network source also hides derived remote-IP links');
+  assert.equal(await page.locator('.client-remote-fallback:visible').first().innerText(),'rafiq1081','The PPPoE username remains readable when its network source is hidden');
   await page.reload();await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
   assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Saved visibility survives a reload');
   await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('Server',{exact:true}).check();
   await page.locator('.list-columns>summary').click();await settleLayout(page);
   assert.equal(await page.locator('table.client-roster-table tbody [data-roster-group="network"]:visible').count(),5,'Restoring a source field restores every group');
   assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),5);
+  assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3,'Only three fresh session IPs regain username links');
   if((await page.viewportSize()).width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1);
+}
+async function checkRemoteIpLinks(page) {
+  const rows=page.locator('table.client-roster-table tbody>tr');
+  for(const [index,text,href] of [[0,'rafiq1081','http://100.64.1.11/'],[2,'fatema3001','http://[2001:db8::13]/']]){
+    const link=rows.nth(index).locator('a[data-menu-key="client-remote-ip"]:visible');
+    assert.equal(await link.innerText(),text,'The username itself is the live-IP link');
+    assert.equal(await link.getAttribute('href'),href);
+    assert.equal(await link.getAttribute('target'),'_blank');
+    assert.equal(await link.getAttribute('rel'),'noopener noreferrer');
+  }
+  for(const index of [1,4])assert.equal(await rows.nth(index).locator('a[data-menu-key="client-remote-ip"]').count(),0,'Offline or stale observations never create a remote link');
+  assert.equal(await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3);
+  assert.equal(await rows.locator('svg[data-brand="whatsapp"]').count(),5,'Each permitted phone uses the real local WhatsApp icon');
+}
+async function checkDirectConnectionToggle(page,label){
+  const row=page.locator('table.client-roster-table tbody>tr').first(),button=row.locator('button[role="switch"]');
+  await button.scrollIntoViewIfNeeded();await row.locator('button[data-connection-state="on"]').waitFor();
+  const confirmations=[],listener=dialog=>{confirmations.push(dialog.type());void dialog.dismiss();};page.on('dialog',listener);
+  await button.click();await row.locator('button[data-connection-state="pending"]').waitFor();await settleLayout(page);
+  const requests=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&new URL(request.url,location.origin).pathname==='/api/customer-connection-control'));
+  assert.deepEqual(confirmations,[],'A single Internet ON/OFF click never opens a native confirmation');
+  assert.equal(await page.locator('dialog[open]').count(),0,'A single Internet ON/OFF click never opens an application confirmation');
+  assert.equal(requests.length,1,'One click submits one guarded router request');
+  assert.deepEqual(requests[0].body,{customer_id:1,desired_state:'off',expected_version:7});
+  assert.equal(await button.locator('span').nth(1).evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
+  assert.equal(await row.locator('.connection-sync-toast').count(),0,'Queue acceptance never claims MikroTik Sync Completed');
+  await page.screenshot({path:path.join(output,label+'-connection-pending.png'),fullPage:false});page.off('dialog',listener);
+}
+async function checkSavedCollection(page,name,label){
+  const rows=page.locator('table.client-roster-table tbody>tr'),paid=rows.first().locator('.billing-status-menu');
+  await paid.locator('summary').click();await paid.locator('[data-menu-key="collect-payment-advance"]').click();
+  let dialog=page.locator('dialog.quick-collect-dialog');await dialog.locator('[data-collection-invoice]').waitFor();
+  assert.equal(await dialog.locator('[data-collection-invoice]').inputValue(),'101','A paid customer keeps an exact existing invoice for advance allocation');
+  assert.equal(await dialog.locator('input[type="month"]').inputValue(),'2026-11','Paid starts with the true invoice month');
+  assert.equal(await dialog.locator('[data-collection-amount]').inputValue(),'','A paid invoice does not prefill a fabricated amount');
+  await dialog.locator('[data-collection-amount]').fill('125');
+  assert.equal(await dialog.locator('[data-allocation="applied"]').innerText(),'৳0');
+  assert.equal(await dialog.locator('[data-allocation="advance"]').innerText(),'৳125');
+  for(const method of ['cash','bkash','nagad']){
+    await dialog.locator('[data-collection-method]').selectOption(method);
+    assert.equal(await dialog.locator(`svg[data-brand="${method}"]`).count(),1,'The chosen payment method uses its real local symbol');
+  }
+  const advanced=dialog.locator('.quick-collect-extra');
+  await advanced.locator('summary').click();
+  assert.match(await advanced.innerText(),/Received By/);
+  const receiver=advanced.locator('select');
+  assert.equal(await receiver.inputValue(),'19','Received By defaults to the authenticated staff');
+  await receiver.selectOption('20');
+  assert.equal(await receiver.inputValue(),'20','Already scoped staff can be selected');
+  assert.equal(await advanced.locator('input[type="number"]').count(),0,'Advance-only cannot apply discount');
+  assert.match(await advanced.innerText(),/VAT is not tracked/);
+  await advanced.locator('summary').click();
+  await page.screenshot({path:path.join(output,label+'-paid-advance.png'),fullPage:false});
+  await dialog.locator('.quick-collect-close').click();await page.keyboard.press('Escape');
+  const noInvoice=rows.nth(3).locator('.billing-status-button.no-invoice');
+  assert.equal(await noInvoice.isEnabled(),true,'No invoice can open the authorized customer collection workflow');
+  await noInvoice.click();dialog=page.locator('dialog.quick-collect-dialog');
+  await dialog.locator('[data-menu-key="create-customer-bill"]').waitFor();
+  assert.equal(await dialog.locator('form').count(),0,'A customer without any invoice cannot submit a fabricated invoice payment');
+  assert.equal(await dialog.locator('[data-menu-key="create-customer-bill"]').getAttribute('href'),'/billing?customer_id=4');
+  await page.screenshot({path:path.join(output,label+'-no-invoice.png'),fullPage:false});await dialog.locator('.quick-collect-close').click();
+  assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url==='/api/payments').length),0,'Opening Paid and No invoice workflows does not submit a payment');
+  if(name==='billing'){
+    const url=new URL(page.url());url.searchParams.set('entry','other-month');await page.goto(url.href);
+    await page.locator('table.client-roster-table tbody>tr').nth(3).locator('.billing-status-button.no-invoice').click();
+    dialog=page.locator('dialog.quick-collect-dialog');
+    await dialog.getByText('No eligible invoice for the selected month. Choose another month.',{exact:true}).waitFor();
+    assert.equal(await dialog.locator('input[type="month"]').inputValue(),'2026-11');
+    assert.equal(await dialog.locator('form').count(),0,'No invoice from another month leaks into the selected month');
+    const requestsBefore=await page.evaluate(()=>window.__fixtureRequests.length);
+    await dialog.locator('input[type="month"]').fill('2026-10');
+    await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='204');
+    assert.deepEqual(await page.evaluate(start=>window.__fixtureRequests.slice(start).filter(request=>request.url!=='/api/session-heartbeat').map(({url,method})=>({url,method})),requestsBefore),[
+      {url:'/billing/collections?customer_id=4&billing_period=2026-10&collection_request=1',method:'LOADER'}
+    ]);
+    assert.equal(await dialog.locator('[data-collection-amount]').inputValue(),'400.00');
+    assert.equal(await dialog.locator('[data-allocation="due"]').innerText(),'৳0');
+    assert.match(await dialog.innerText(),/JBD-OCT-4/);await dialog.locator('.quick-collect-close').click();
+  }
 }
 async function paletteMetrics(page) {
   return page.evaluate(()=>{const shell=document.querySelector('.j-shell'),active=document.querySelector('.j-sidebar a[aria-current="page"]');return{reference:shell.dataset.listReference||null,header:getComputedStyle(document.querySelector('.j-topbar')).backgroundColor,canvas:getComputedStyle(document.querySelector('.j-content')).backgroundColor,action:getComputedStyle(shell).getPropertyValue('--jos-action').trim(),active:active?{text:active.textContent,color:getComputedStyle(active).color,background:getComputedStyle(active).backgroundImage==='none'?getComputedStyle(active).backgroundColor:getComputedStyle(active).backgroundImage}:null};});
 }
 async function main() {
-  const built = buildPreview(output);
+  const built = await buildPreview(output);
   const { server, origin } = await serve();
   const all = [], failures = [];
   let browser;
@@ -247,6 +277,7 @@ async function main() {
           assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
         }
         if(width===1440||width===390){
+          await checkRemoteIpLinks(page);
           await checkMenus(page,name,label);
           if(name==='monitoring')await checkMonitoringDetails(page);
           else await checkVisibility(page,name);
@@ -261,6 +292,7 @@ async function main() {
           await page.screenshot({ path: path.join(output, label + '-optical.png'), fullPage: false });
           await network.getByRole('button', { name: 'Close', exact: true }).click();
         }
+        if(width===1440&&theme==='light')await checkDirectConnectionToggle(page,label);
         if (width === 390) {
           await page.locator('.billing-status-button.unpaid').first().click();
           const dialog = page.locator('dialog.quick-collect-dialog'); await dialog.waitFor({ state: 'visible' });
@@ -283,6 +315,70 @@ async function main() {
         await page.screenshot({ path: path.join(output, label + '-failure.png'), fullPage: true }).catch(() => {});
         console.error('FAIL ' + failures.at(-1));
       } finally { await page.close(); }
+    }
+    const savedCases=[];
+    for(const name of ['customers','billing']){
+      for(const width of [1910,390])for(const theme of ['light','dark'])savedCases.push({name,width,theme,layout:'legacy',denied:false});
+      for(const layout of ['legacy-disabled','legacy-published','legacy-local'])savedCases.push({name,width:1910,theme:'light',layout,denied:false});
+      for(const width of [1910,390])savedCases.push({name,width,theme:'light',layout:'legacy',denied:true});
+    }
+    for(const test of savedCases){
+      const {name,width,theme,layout,denied}=test,label=`${name}-${width}-${theme}-${layout}${denied?'-denied':''}`;
+      const page=await browser.newPage({viewport:{width,height:width>1000?960:844}}),errors=[];page.setDefaultTimeout(10_000);
+      page.on('pageerror',error=>errors.push(error.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(`${origin}/?page=${name}&theme=${theme}&layout=${layout}${denied?'&permissions=fields-denied':''}`);
+        await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
+        const measured=await metrics(page),projected=await page.evaluate(()=>{
+          const state=window.__fixtureSavedState,list=state.table.key;
+          return {revision:state.view.revision,version:state.view.rosterVersion,order:state.view.rosterOrder,raw:state.raw,columns:state.view.items.filter(item=>item.place==='column'),queries:state.queries.map(query=>query.sql),oldHidden:JSON.parse(localStorage.getItem(state.legacyKey)),expectedOldHidden:state.legacyHidden,newHidden:localStorage.getItem(`jupiter-list-columns:v4:${list}:7`),network:state.canReadNetwork,finance:state.canReadFinance};
+        });
+        all.push({...test,...measured,projected,errors});await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+        assert.deepEqual(errors,[]);assert.equal(projected.revision,7,'An old saved revision is preserved');
+        assert.equal(projected.version,4);assert.equal(projected.order,'reference','Restored source order reaches the actual route');
+        assert.ok(projected.queries.some(sql=>sql.includes('FROM settings WHERE key='))&&projected.queries.some(sql=>sql.includes('erp_ui_publication'))&&projected.queries.some(sql=>sql.includes('erp_ui_capabilities')),'Fixtures use the real saved-layout, publication and capability projection');
+        assert.deepEqual(projected.oldHidden,projected.expectedOldHidden,'Legacy local visibility remains intact instead of being destructively rewritten');
+        assert.equal(projected.newHidden,null,'V4 presentation starts independently of the old hidden list');
+        assert.deepEqual(projected.columns.slice(0,3).map(item=>item.id),['c2','c1','c0']);
+        assert.equal(projected.columns.find(item=>item.id==='c1').label,'Subscriber ID','Custom saved labels survive the upgrade');
+        assert.equal(projected.columns.find(item=>item.id==='c1').text,'#174b85');
+        assert.equal(projected.columns.find(item=>item.id==='c1').background,'#e4efff');
+        assert.equal(measured.rowCount,5);assert.equal(measured.searches,1);assert.equal(measured.legacyReceiveCount,0);
+        assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Saved settings do not overflow the page');
+        assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
+        if(width<500)assert.deepEqual(measured.groupOverflows,[]);
+        const table=page.locator('table.client-roster-table'),list=name==='customers'?'clients':'billing';
+        assert.deepEqual(await table.locator('tbody>tr').first().locator('[data-roster-group="identity"] .roster-group-content > .roster-field').evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),['c2','c1','c0'],'A saved Code-first layout is rendered name-first');
+        assert.equal(await page.locator(`[data-menu-key="${list}-profile"]:visible`).count(),0,'Legacy standalone profile buttons are consolidated in Action');
+        assert.equal(await page.locator(`[data-menu-key="${list}-refresh"]:visible`).count(),0,'Legacy Refresh stays in the compact overflow menu');
+        assert.equal(await page.locator(`[data-menu-key="${list}-export"]:visible`).count(),1,'Saved revisions retain the compact Export toolbar');
+        if(denied){
+          assert.equal(projected.network,false);assert.equal(projected.finance,false);
+          assert.equal(measured.controlCount,0,'Restoration does not restore denied source controls');
+          assert.equal(measured.billingStatusCount,0,'Restoration does not bypass denied billing fields');
+          assert.equal(await table.locator('[data-roster-group="network"]').count(),0);
+          assert.equal(await table.locator('a[data-menu-key="client-remote-ip"]').count(),0);
+          assert.equal(await table.locator('[data-menu-key="client-optical-details"]').count(),0);
+          assert.doesNotMatch(await table.innerText(),/JOS-R5|100\.64\.1\.|2001:db8/);
+          const requests=await page.evaluate(()=>window.__fixtureRequests.filter(request=>/\/api\/(?:nms|customer-connection-control|payments)(?:\?|$)|\/billing\/collections/.test(request.url)));
+          assert.deepEqual(requests,[],'Denied saved fields make no network, payment or receipt request');
+        }else{
+          assert.equal(projected.network,true);assert.equal(projected.finance,true);
+          assert.equal(measured.controlCount,5,'All five permitted controls are restored despite legacy hiding');
+          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator('tbody [data-roster-group="network"]:visible').count(),5);
+          await checkRemoteIpLinks(page);
+          if(layout==='legacy'){
+            await checkMenus(page,name,label);
+            const first=table.locator('tbody>tr').first().locator('.list-row-actions');await first.locator('summary').click();
+            for(const title of ['View Profile','Extend Expire Date','Money Receipt','Edit Client'])assert.equal(await first.getByText(title,{exact:true}).isVisible(),true);
+            await page.keyboard.press('Escape');
+            if(width===390){await checkSavedCollection(page,name,label);await checkVisibility(page,name);}
+          }
+        }
+        assert.deepEqual(errors,[]);console.log('PASS '+label+' '+JSON.stringify(measured));
+      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
     }
     for(const published of ['default','custom']){
       const page=await browser.newPage({viewport:{width:1440,height:960}}),label='customers-1440-published-'+published;
