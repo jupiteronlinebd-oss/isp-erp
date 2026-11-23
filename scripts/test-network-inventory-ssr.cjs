@@ -27,7 +27,7 @@ function loadLocalTypescript(filename) {
     exports: values, Response,
     require(specifier) {
       if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
-      if (specifier === 'react-router') return {useLoaderData:()=>routeData};
+      if (specifier === 'react-router') return {Link:require('react-router').Link,useLoaderData:()=>routeData};
       if (!specifier.startsWith('.')) throw new Error('Unexpected language import: ' + specifier);
       const base = path.resolve(path.dirname(absolute), specifier);
       const target = [base + '.ts', base + '.tsx', path.join(base, 'index.ts')].find(file => fs.existsSync(file));
@@ -277,6 +277,16 @@ async function verifyNetworkInventoryLoaderFailures() {
   routeData = {...routeData,canEditTelemetry:false};
   assert.doesNotMatch(standaloneAction(renderToStaticMarkup(React.createElement(exported.default))), /<button/);
 
+  const agentSetup=loadLocalTypescript('app/components/MikrotikPppoeAgentSetup.tsx').default;
+  const panel=loadLocalTypescript('app/components/RouterCollectionSettings.tsx').RouterCollectionSettings;
+  for(const telemetryId of [null,1]){
+    const extra={routers:[],canManage:true,branches:[],pops:[],requestedRegistration:null,onRegistrationChanged:unexpected};
+    const html=renderToStaticMarkup(React.createElement(require('react-router').MemoryRouter,null,
+      telemetryId&&React.createElement(panel,{id:2,kind:'inventory',name:'Router',canManage:true,telemetryId}),
+      React.createElement(agentSetup,{...extra,setupVisibleInSettings:!!telemetryId})));
+    const links=Array.from(html.matchAll(/href="([^"]*\/modules\/mikrotik\/telemetry\/setup[^"]*)"/g),m=>m[1]);
+    assert.deepEqual(links,[telemetryId?'/modules/mikrotik/telemetry/setup?router_id=1#mikrotik-agent-setup':'/modules/mikrotik/telemetry/setup#mikrotik-agent-setup']);
+  }
   const {navGroups,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
   const network=navGroups[0].items.find(item=>item.label==='Network');
   assert.deepEqual(Array.from(network.children.slice(0,5),item=>item.label),['Network Diagram','IP Management','MikroTik','OLT Management','Switch Management']);
