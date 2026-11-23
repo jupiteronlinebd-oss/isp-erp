@@ -61,7 +61,10 @@ export function parseCertificateDigests(output) {
   // apksigner emits either numbered signers or SDK-range labels for signing
   // certificate rotation, including Android preview '(dev release=true)' labels.
   // Source stamps and public keys are not signers.
-  const digests = [...output.matchAll(/^Signer (?:#\d+|\(minSdkVersion=\d+(?: \(dev release=true\))?(?:,\s*maxSdkVersion=\d+)?\)) certificate SHA-256 digest: ([a-f0-9]{64})\s*$/gmi)]
+  // SDK 37.0.0 prefixes signers with the scheme (e.g. V2 Signer: or
+  // V3.0 Signer:) rather than "Signer #1". Never accept Source Stamp or
+  // public-key digests as APK signing certificates.
+  const digests = [...output.matchAll(/^(?:Signer (?:#\d+|\(minSdkVersion=\d+(?: \(dev release=true\))?(?:,\s*maxSdkVersion=\d+)?\))|V(?:1|2|3(?:\.\d+)?|4)(?: Hybrid (?:Classical|PQC))? Signer:) certificate SHA-256 digest: ([a-f0-9]{64})\s*$/gmi)]
     .map(match => match[1].toLowerCase());
   if (!digests.length) throw Error('apksigner did not report any signer certificate SHA-256 fingerprints.');
   return [...new Set(digests)];
