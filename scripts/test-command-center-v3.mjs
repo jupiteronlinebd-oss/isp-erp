@@ -10,6 +10,13 @@ const routes = readFileSync("app/routes.ts", "utf8");
 // paths. The catch-all404 route must never make a broken card appear valid.
 const routeAst = ts.createSourceFile("routes.ts", routes, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 const dashboardAst = ts.createSourceFile("_index.tsx", dashboard, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+// A transient KV/D1 staff-session read must not be labelled as an expired
+// login when the user opens another Dashboard card. The shared loader handles
+// 503 separately, and only an actually absent session gets a 401.
+assert.ok(dashboard.includes('getStaffSession(env as AuthEnv, request, false, {throwOnError:true})'),
+  "Dashboard must propagate transient authentication-store errors instead of silently returning null");
+assert.ok(dashboard.includes('throw new Response("Session verification temporarily unavailable", {status:503})'),
+  "Dashboard auth-store outage must not claim session expiry");
 const visit = (node, callback) => { callback(node); ts.forEachChild(node, child => visit(child, callback)); };
 const registeredPaths = [];
 visit(routeAst, node => {

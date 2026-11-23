@@ -59,7 +59,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   }
   const env = context.cloudflare.env as Env;
-  const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
+  // Fail closed on session-store/DB outages without falsely declaring logout.
+  // An actually missing or revoked session still returns null as before.
+  const session = await getStaffSession(env as AuthEnv, request, false, {throwOnError:true})
+    .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503}); });
   if (!session) return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const isAdmin=session.role==="admin"||session.role==="super_admin";
   const readBilling=isAdmin||hasPermission(session,"billing.view")||hasPermission(session,"payments.view");

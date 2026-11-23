@@ -53,7 +53,7 @@ for (const key of ["jbd-command-bar", "jbd-executive-grid", "jbd-command-mini", 
   assert.ok(dashboard.includes(key), "Command Center section not retained: " + key);
 }
 assert.match(dashboard, /getDashboardStats\(db,\s*session,\s*\{customers:readCustomers,invoices:readBilling,payments:readBilling,support:readSupport,network:readNetwork,staff:readPayroll\}\)/, "Live dashboard metrics must retain authenticated Branch/POP scope and module read gates");
-assert.match(dashboard, /const session = await getStaffSession\(env as AuthEnv,\s*request\)/, "Live dashboard principal must come from server authentication");
+assert.match(dashboard, /const session = await getStaffSession\(env as AuthEnv,\s*request,\s*false,\s*\{throwOnError:true\}\)/, "Live dashboard principal must come from explicit server authentication (without treating KV/D1 outages as logout)");
 assert.match(dashboard, /if\s*\(!session\)\s*throw new Response\(/, "Anonymous requests must stop before live dashboard reads");
 assert.ok(theme.includes(".jbd-dashboard:not([data-theme=\"dark\"])"), "Dashboard must preserve dark-mode design");
 assert.ok(theme.includes("@media(max-width:750px)"), "Client forms and dashboard must remain responsive");

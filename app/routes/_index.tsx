@@ -24,7 +24,10 @@ type ZoneCollection = {id:number; name:string; billed:number; collected:number};
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const db = env.DB;
-  const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
+  // Fail closed on session-store/DB outages without falsely declaring logout.
+  // An actually missing or revoked session still returns null as before.
+  const session = await getStaffSession(env as AuthEnv, request, false, {throwOnError:true})
+    .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503}); });
   if (!session) throw new Response("Authentication required", {status:401});
   if (!hasPermission(session,"dashboard.view")) throw new Response("Dashboard view permission required", {status:403});
   const permissions=session.permissions;
