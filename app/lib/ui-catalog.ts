@@ -1,6 +1,6 @@
 import defaults from "../../docs/white-label/jupiter-defaults.json";
 import type { UiConfig,UiNavItem,UiLabel,UiBrand } from "./ui-types";
-import {navGroups,type NavItem} from "./ui-navigation";
+import {navGroups,mikrotikWorkspaceTabs,type NavItem} from "./ui-navigation";
 import {translateText} from "../locales";
 
 export const defaultLoginDesign=defaults.branding.loginDesign;
@@ -10,6 +10,11 @@ export const routeKey=(path:string)=>path==="/"?"dashboard":path.replace(/^\//,"
 const allRoutes=new Map<string,{path:string;name:string}>();
 function catalog(items:NavItem[]){for(const item of items){allRoutes.set(routeKey(item.to),{path:item.to,name:item.label});if(item.children)catalog(item.children);}}
 navGroups.forEach(group=>catalog(group.items));
+// Preserve published widget destinations and existing bookmarks after moving these items into tabs.
+for(const tab of mikrotikWorkspaceTabs.slice(1)){
+  const path=tab.to+("anchor" in tab?tab.anchor:"");
+  allRoutes.set(routeKey(path),{path,name:tab.label});
+}
 for(const [path,name] of [["/settings/list-layout/clients","Client list settings"],["/settings/list-layout/billing","Billing list settings"],["/my-profile","My Profile"],["/billing","Invoices"],["/backup-settings","Backup"],["/customers/new","Add New Client"]])allRoutes.set(routeKey(path),{path,name});
 export const destinations=Object.fromEntries(allRoutes);
 export function defaultMenu(){

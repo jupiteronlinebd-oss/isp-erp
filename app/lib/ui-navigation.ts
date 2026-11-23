@@ -1,5 +1,12 @@
 export type NavItem = { to: string; label: string; icon?: string; end?: boolean; children?: NavItem[] };
 
+export const mikrotikWorkspaceTabs = [
+  {to:"/modules/mikrotik", label:"Router Agent Create / Manage"},
+  {to:"/modules/mikrotik/telemetry/setup", label:"Router Telemetry Setup", anchor:"#mikrotik-agent-setup"},
+  {to:"/modules/mikrotik/telemetry/live", label:"Live Telemetry & Ping", anchor:"#mikrotik-operations"},
+  {to:"/network/packet-loss", label:"Packet Loss History"}
+] as const;
+
 export const navGroups: { title: string; items: NavItem[] }[] = [
   { title: "MAIN MENU", items: [
     { to: "/", label: "Dashboard", icon: "⌂", end: true },
@@ -40,11 +47,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       ] },
       { to: "/network/ip-management", label: "IP Management" },
       { to: "/network/online-clients", label: "Online Clients Monitoring" },
-      { to: "/modules/mikrotik", label: "MikroTik Server", children: [
-        { to: "/modules/mikrotik", label: "Router Agent Create / Manage" },
-        { to: "/modules/mikrotik/telemetry/live#mikrotik-operations", label: "Live Telemetry & Ping" },
-        { to: "/network/packet-loss", label: "Packet Loss History" }
-      ] },
+      { to: "/modules/mikrotik", label: "MikroTik Agent Create / Manage" },
       { to: "/modules/olts", label: "OLT Management", children: [
         { to: "/network/nms", label: "Enterprise NMS & FTTH" },
         { to: "/network/olt-dashboard", label: "OLT Dashboard" },

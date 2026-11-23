@@ -271,12 +271,16 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('Waiting for first heartbeat'));
   const standaloneAction = html => html.match(/<tr[^>]*data-registration-type="standalone-https"[^>]*>([\s\S]*?)<\/tr>/)?.[1] ?? '';
   assert.match(standaloneAction(initialHtml), /<button[^>]*>Edit<\/button>/);
-  assert.ok(initialHtml.includes('/modules/mikrotik/telemetry/setup#mikrotik-agent-setup'));
   routeData = {...routeData,canEditTelemetry:false};
   assert.doesNotMatch(standaloneAction(renderToStaticMarkup(React.createElement(exported.default))), /<button/);
 
   const sidebar=JSON.stringify(loadLocalTypescript('app/lib/ui-navigation.ts').navGroups);
-  assert.ok(sidebar.includes('/modules/mikrotik/telemetry/live#mikrotik-operations'));
+  assert.ok(sidebar.includes('MikroTik Agent Create / Manage'));
+  assert.ok(!sidebar.includes('/modules/mikrotik/telemetry/live'));
+  assert.ok(!sidebar.includes('/network/packet-loss'));
+  const tabs=loadLocalTypescript('app/lib/ui-navigation.ts').mikrotikWorkspaceTabs;
+  assert.equal(tabs.length,4);
+  assert.ok(tabs.some(tab=>tab.to==='/network/packet-loss'));
   assert.ok(!sidebar.includes('/modules/mikrotik/telemetry/setup'));
   const telemetry=loadLocalTypescript('app/routes/modules-mikrotik-telemetry.tsx');
   for(const section of ['setup','live']){

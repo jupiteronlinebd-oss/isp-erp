@@ -5,7 +5,7 @@ import {validateUi} from "./lib/ui-contract";
 import {imageUrl,routeKey,loginIdentity} from "./lib/ui-catalog";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
-import {navGroups} from "./lib/ui-navigation";
+import {navGroups,mikrotikWorkspaceTabs} from "./lib/ui-navigation";
 import {ErpAppearance} from "./components/ErpAppearance";
 import {validAppearance, appearanceKey, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
@@ -442,7 +442,11 @@ export default function App() {
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
-        <main className="j-content" data-help-page="">{pageTools}<UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
+        <main className="j-content" data-help-page="">{pageTools}<UiLanguageContext.Provider value={uiLanguage}>
+          {mikrotikWorkspaceTabs.some(tab=>tab.to===location.pathname.replace(/\/$/,""))&&<nav className="mikrotik-workspace-tabs" aria-label={t("MikroTik Server")}>
+            {mikrotikWorkspaceTabs.map(tab=><NavLink key={tab.to} data-menu-key={tab.to} to={tab.to} end>{t(tab.label)}</NavLink>)}
+          </nav>}
+          <Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
       </section>
     </div>
   );

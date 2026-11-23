@@ -1,4 +1,5 @@
 export const en = {
+  "MikroTik Agent Create / Manage": "MikroTik Agent Create / Manage",
   "This registration is unavailable for editing.": "This registration is unavailable for editing.",
   "Save name": "Save name",
   "Save the name before assigning a location.": "Save the name before assigning a location.",
