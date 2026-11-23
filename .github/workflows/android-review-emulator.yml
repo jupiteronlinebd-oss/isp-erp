@@ -49,8 +49,14 @@ jobs:
           test -x "$sdkmanager"
           tools="$(dirname "$sdkmanager")"
           echo "$tools" >> "$GITHUB_PATH"
-          "$sdkmanager" --sdk_root="$sdk" --install 'emulator' 'platform-tools' 'system-images;android-35;google_apis;x86_64'
-          printf 'no\n' | "$tools/avdmanager" create avd --force --name jupiter-qa --package 'system-images;android-35;google_apis;x86_64' --device pixel_6
+          # GitHub runner ships emulator and adb: do not upgrade those tools.
+          test -x "$sdk/emulator/emulator" && test -x "$sdk/platform-tools/adb"
+          "$sdk/emulator/emulator" -version
+          image='system-images;android-35;google_apis;x86_64'
+          if [[ ! -f "$sdk/system-images/android-35/google_apis/x86_64/package.xml" ]]; then
+            "$sdkmanager" --sdk_root="$sdk" --install "$image"
+          fi
+          printf 'no\n' | "$tools/avdmanager" create avd --force --name jupiter-qa --package "$image" --device pixel_6
       - name: Build exact source with disposable pinned QA overlay
         shell: bash
         run: |
