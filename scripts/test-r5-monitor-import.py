@@ -37,13 +37,16 @@ ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 def command(line):
+    marker = secrets.token_hex(6)
     guest.send(line + "\r")
-    guest.expect(prompt)
+    guest.send(f':put ("R5-DONE-" . "{marker}")\r')
+    guest.expect_exact("R5-DONE-" + marker)
     result = ansi.sub("", guest.before).replace("\r", "")
+    guest.expect(prompt)
     match = errors.search(result)
     if match:
         start = result.rfind("#line", 0, match.start())
-        raise AssertionError(result[max(start, match.start() - 650):match.end() + 200])
+        raise AssertionError(repr(result[max(0, start, match.start() - 650):match.end() + 500]))
     return result
 
 
