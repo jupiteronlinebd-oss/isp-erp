@@ -42,6 +42,7 @@ const inputStyle:React.CSSProperties={width:"100%",padding:"10px 11px",minWidth:
 const buttonStyle:React.CSSProperties={border:"1px solid #cbd5e1",borderRadius:8,padding:"9px 12px",background:"#fff",color:"#173047",cursor:"pointer",fontSize:12,fontWeight:700};
 
 function Graph({points,unit,mode}: {points:Point[];unit:TrafficUnit;mode:"raw"|"hourly_avg"|"daily_avg"|"lifetime_avg"}){
+ const {t}=useUiLanguage();
  const data=useMemo(()=>validPoints(points),[points]);
  const high=Math.max(1,...data.flatMap(p=>[Number(p.rx_bps),Number(p.tx_bps)]));
  const maxObserved=Math.max(high,...data.flatMap(p=>[Number(p.peak_rx_bps??p.rx_bps),Number(p.peak_tx_bps??p.tx_bps)]));

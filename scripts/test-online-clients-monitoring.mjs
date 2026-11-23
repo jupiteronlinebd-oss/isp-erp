@@ -1,0 +1,262 @@
+// Run the actual loader/helper SQL against isolated SQLite, plus real React SSR
+// and the route's refresh effect. No network, production D1 or router writes.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
+const require=createRequire(import.meta.url);
+const ts=require('typescript'),React=require('react');
+const {renderToStaticMarkup}=require('react-dom/server');
+let principal=null,routeData,effects=[],refreshes=0,resolveRefresh;
+const navigation={state:'idle'};
+const revalidator={state:'idle',revalidate:()=>{refreshes++;return new Promise(resolve=>{resolveRefresh=resolve;});}};
+let interval,cleared=0;
+const listeners=new Map();
+const document={visibilityState:'visible',addEventListener:(event,fn)=>listeners.set(event,fn),removeEventListener:(event,fn)=>{assert.equal(listeners.get(event),fn);listeners.delete(event);}};
+const window={setInterval(fn,ms){assert.equal(ms,30_000);interval=fn;return 7;},clearInterval(id){assert.equal(id,7);cleared++;}};
+const modules=new Map();
+function load(file){
+  file=path.resolve(file);
+  if(modules.has(file))return modules.get(file);
+  const exported={};modules.set(file,exported);
+  const javascript=ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+  vm.runInNewContext(javascript,{
+    exports:exported,Date,URL,URLSearchParams,Response,Request,Intl,console,window,document,
+    require(specifier){
+      if(specifier==='react')return {...React,useEffect:fn=>effects.push(fn)};
+      if(specifier==='react/jsx-runtime')return require(specifier);
+      if(specifier==='react-router')return {
+        Form:({children,...props})=>React.createElement('form',props,children),
+        Link:({children,to,...props})=>React.createElement('a',{...props,href:to},children),
+        redirect:location=>new Response(null,{status:302,headers:{Location:location}}),
+        useLoaderData:()=>routeData,useRevalidator:()=>revalidator,useNavigation:()=>navigation,
+      };
+      if(specifier.endsWith('/auth.server'))return {getStaffSession:async()=>principal,hasPermission:(actor,key)=>actor.permissions.includes('*')||actor.permissions.includes(key)};
+      assert.ok(specifier.startsWith('.'),'No external service imports');
+      const base=path.resolve(path.dirname(file),specifier);
+      const resolved=[base+'.ts',base+'.tsx',path.join(base,'index.ts')].find(candidate=>fs.existsSync(candidate));
+      assert.ok(resolved,'Resolve '+specifier);return load(resolved);
+    },
+  },{filename:file});
+  return exported;
+}
+const route=load('app/routes/network-online-clients.tsx');
+const {loadClientNetworkObservations}=load('app/lib/online-client-monitoring.server.ts');
+const {UiLanguageContext}=load('app/lib/ui-language-context.ts');
+const sqlite=new DatabaseSync(':memory:');
+sqlite.exec(`
+  CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,phone TEXT,client_code TEXT,username TEXT,
+    package_id INTEGER,mikrotik_router_id INTEGER,archived_at TEXT,box_id INTEGER,server_name TEXT,
+    protocol_type TEXT,connection_type TEXT,mikrotik_profile TEXT);
+  CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,mikrotik_router_id INTEGER);
+  CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
+  CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
+  CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  CREATE TABLE customer_network_devices(id INTEGER PRIMARY KEY,customer_id INTEGER,router_id INTEGER,status TEXT,ip_address TEXT,updated_at TEXT);
+  CREATE TABLE ip_address_allocations(id INTEGER PRIMARY KEY,customer_id INTEGER,status TEXT,ip_address TEXT);
+  CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY,connection_status TEXT,last_checked_at TEXT,online_since TEXT,offline_since TEXT,last_session_id TEXT);
+  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT);
+  CREATE TABLE network_devices(id INTEGER PRIMARY KEY,name TEXT,device_type TEXT,type TEXT,branch_id INTEGER,pop_id INTEGER);
+  CREATE TABLE olt_pon_ports(id INTEGER PRIMARY KEY,device_id INTEGER);
+  CREATE TABLE pon_port_customers(customer_id INTEGER,pon_port_id INTEGER);
+  INSERT INTO erp_mikrotik_routers VALUES(10,1,100,1),(11,1,101,1),(20,2,200,1);
+  INSERT INTO network_ingest_routers VALUES(101,10,1),(102,11,1),(201,20,1);
+  INSERT INTO packages VALUES(1,'Fixture package',10);
+  INSERT INTO staff_branch_scopes VALUES(100,1,100),(101,1,NULL),(200,2,200);
+  INSERT INTO network_devices VALUES(10,'North OLT','olt','olt',1,100),(20,'Foreign OLT','olt','olt',2,200);
+  INSERT INTO olt_pon_ports VALUES(10,10),(20,20);
+  INSERT INTO config_options VALUES(1,'North zone',NULL,'zone','active'),(2,'North subzone',1,'sub-zone','active'),(3,'North box',2,'box','active'),
+    (11,'Foreign zone',NULL,'zone','active'),(12,'Foreign subzone',11,'sub-zone','active'),(13,'Foreign box',12,'box','active');
+`);
+sqlite.exec(fs.readFileSync('migrations/0048_client_usage_btrc_accounting.sql','utf8'));
+const now=Date.now(),time=seconds=>new Date(now+seconds*1000).toISOString();
+function customer(id,options={}){
+  const o={router:10,package:null,username:'client-'+id,protocol:'pppoe',archived:null,box:3,server:'North server',connection:'Fiber',...options};
+  sqlite.prepare('INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,o.name||'Client '+id,'01700000000','FIX-'+id,o.username,o.package,o.router,o.archived,o.box,o.server,o.protocol,o.connection,'Fixture profile');
+  sqlite.prepare('INSERT INTO customer_connection_state VALUES(?,?,?,?,?,?)').run(id,'online',time(-5),time(-600),null,'session-'+id);
+  sqlite.prepare('INSERT INTO pon_port_customers VALUES(?,?)').run(id,o.router===20?20:10);
+}
+customer(1,{username:'shared'});
+customer(2,{router:20,username:'shared',name:'Foreign subscriber',box:13,server:'Foreign server',connection:'Foreign cable'});
+customer(3,{router:null,package:1});
+customer(4,{router:11});
+customer(5,{router:null});
+customer(6,{archived:time(-500)});
+customer(7);
+sqlite.exec("INSERT INTO customer_network_devices VALUES(7,7,20,'active','198.51.100.70',CURRENT_TIMESTAMP)");
+sqlite.exec("INSERT INTO customer_network_devices VALUES(1,1,10,'active','192.0.2.99',CURRENT_TIMESTAMP)");
+let failedQuery='',queries=[];
+function statement(sql,args=[]){
+  assert.match(sql.trim(),/^(SELECT|WITH)\b/,'Monitoring cannot mutate the database');
+  const execute=()=>{
+    assert.ok(args.length<=100,'D1 parameter limit');queries.push({sql,args});
+    if(failedQuery&&sql.includes(failedQuery))throw Error('Private fixture database failure');
+    return sqlite.prepare(sql).all(...args);
+  };
+  return {bind(...values){return statement(sql,values);},async all(){return {results:execute()};},async first(){return execute()[0]||null;}};
+}
+const db={prepare:statement};
+const actor=(staffId,role='staff',permissions=['customers.view'])=>({staffId,role,permissions});
+const call=(query='')=>route.loader({context:{cloudflare:{env:{DB:db}}},request:new Request('https://erp.example.invalid/network/online-clients'+query)});
+const read=(ids=[1],allBranches=true)=>loadClientNetworkObservations(db,ids,{staffId:100,allBranches},allBranches,now);
+const plain=value=>JSON.parse(JSON.stringify(value));
+function clearAccounting(){sqlite.exec('DELETE FROM network_pppoe_usage_samples; DELETE FROM network_pppoe_sessions;');}
+function session(customerId=1,options={}){
+  const o={router:101,username:customerId===1?'shared':'client-'+customerId,id:'session-'+customerId,ip:'192.0.2.'+customerId,seen:time(-30),start:time(-600),status:'active',ended:null,...options};
+  const result=sqlite.prepare(`INSERT INTO network_pppoe_sessions(router_id,customer_id,pppoe_username,session_id,remote_ip,started_at,last_seen_at,status,ended_at,source_event_id)
+    VALUES(?,?,?,?,?,?,?,?,?,'fixture')`).run(o.router,customerId,o.username,o.id,o.ip,o.start,o.seen,o.status,o.ended);
+  return {rowId:Number(result.lastInsertRowid),...o,customerId};
+}
+function sample(s,seconds,upload,download,options={}){
+  const o={router:s.router,customer:s.customerId,username:s.username,id:s.id,...options};
+  sqlite.prepare(`INSERT INTO network_pppoe_usage_samples(router_id,customer_id,pppoe_username,session_id,remote_ip,upload_bytes_total,download_bytes_total,sampled_at,source_event_id)
+    VALUES(?,?,?,?,?,?,?,?,?)`).run(o.router,o.customer,o.username,o.id,s.ip,upload,download,time(seconds),'sample-'+seconds);
+}
+
+// Authentication, real Branch/POP SQL, counts and all customer-derived filters.
+queries=[];
+await assert.rejects(call(),error=>error instanceof Response&&error.status===302);
+principal=actor(100,'staff',[]);
+await assert.rejects(call(),error=>error instanceof Response&&error.status===403);
+assert.equal(queries.length,0,'Deny before any customer read');
+for(const [staff,expected] of [[100,[3,1]],[101,[4,3,1]],[200,[2]],[900,[]]]){
+  principal=actor(staff);const data=await call();
+  assert.deepEqual(plain(data.clients.map(row=>row.id)),expected);
+  assert.equal(data.stats.total,expected.length);assert.equal(data.matching,expected.length);
+  assert.equal(data.canViewAllocatedIp,false);
+  assert.ok(data.clients.every(row=>row.network.allocated_ip===null),'No saved IP in staff loader JSON');
+  if(staff===100){
+    assert.deepEqual(plain(data.options.servers),['North server']);
+    assert.deepEqual(plain(data.options.zones.map(row=>row.name)),['North zone']);
+    assert.deepEqual(plain(data.options.subZones.map(row=>row.name)),['North subzone']);
+    assert.deepEqual(plain(data.options.boxes.map(row=>row.name)),['North box']);
+    assert.ok(!JSON.stringify(data).includes('Foreign'),'No foreign filter metadata');
+  }
+}
+principal=actor(100);
+assert.equal((await call('?q=Foreign')).matching,0);
+await assert.rejects(call('?olt=20'),error=>error.status===403);
+principal=actor(100,'staff',['customers.view','network.olt.view']);
+await assert.rejects(call('?olt=20'),error=>error.status===403);
+assert.equal((await call('?olt=10')).matching,2);
+assert.equal((await call('?server=Foreign+server')).stats.total,0);
+assert.equal((await call('?zone=11')).matching,0);
+
+// Same username on two routers is valid, but every observed address stays with
+// the current customer+router+username. Saved allocations never masquerade live.
+clearAccounting();
+const good=session();sample(good,-90,1_000_000,2_000_000);sample(good,-30,1_750_000,3_500_000);
+session(2,{router:201,username:'shared',ip:'198.51.100.77'});
+session(3);
+let data=await read([1,2,3]);
+assert.equal(data.observations.get(1).live_pppoe_ip,'192.0.2.1');
+assert.equal(data.observations.get(2).live_pppoe_ip,'198.51.100.77');
+assert.equal(data.observations.get(3).live_pppoe_ip,'192.0.2.3','NULL router inherits current package mapping');
+assert.equal(data.observations.get(1).allocated_ip,'192.0.2.99');
+assert.equal(data.observations.get(1).upload_bps,100_000);
+assert.equal(data.observations.get(1).download_bps,200_000);
+data=await read([1,2],false);
+assert.equal(data.observations.get(2).live_pppoe_ip,null,'Recheck scope even with a foreign ID supplied internally');
+assert.equal(data.observations.get(1).allocated_ip,null);
+principal=actor(1,'admin',['*']);
+routeData=await call();
+const previewData=routeData;
+
+for(const [name,options] of [
+  ['wrong router',{router:201}],['renamed username',{username:'old-name'}],
+  ['stale session',{seen:time(-301)}],['future session',{seen:time(60)}],
+  ['closed session',{status:'closed',ended:time(-20)}],
+]){
+  clearAccounting();session(1,options);const row=(await read()).observations.get(1);
+  assert.equal(row.live_pppoe_ip,null,name);assert.equal(row.upload_bps,null,name);
+}
+clearAccounting();session();session(1,{id:'second-session',ip:'192.0.2.2',seen:time(-25)});
+sqlite.prepare('UPDATE customer_connection_state SET last_session_id=NULL WHERE customer_id=1').run();
+assert.equal((await read()).observations.get(1).ip_state,'ambiguous');
+sqlite.prepare("UPDATE customer_connection_state SET last_session_id='session-1' WHERE customer_id=1").run();
+clearAccounting();session();
+sqlite.prepare("UPDATE customer_connection_state SET connection_status='offline',last_checked_at=? WHERE customer_id=1").run(time(-10));
+assert.equal((await read()).observations.get(1).live_pppoe_ip,null,'Newer verified offline beats older active accounting');
+sqlite.prepare("UPDATE customer_connection_state SET connection_status='online',last_session_id='different-session' WHERE customer_id=1").run();
+assert.equal((await read()).observations.get(1).live_pppoe_ip,null,'Newer PPP session ID invalidates old IP');
+sqlite.prepare("UPDATE customer_connection_state SET last_session_id='session-1' WHERE customer_id=1").run();
+sqlite.prepare('UPDATE customers SET mikrotik_router_id=20 WHERE id=1').run();
+assert.equal((await read()).observations.get(1).live_pppoe_ip,null,'Reassignment hides historical router address');
+sqlite.prepare('UPDATE customers SET mikrotik_router_id=10 WHERE id=1').run();
+customer(8,{username:' SHARED '});
+assert.equal((await read()).observations.get(1).live_pppoe_ip,null,'Ambiguous customer identity on one router is withheld');
+sqlite.prepare('UPDATE customers SET archived_at=? WHERE id=8').run(time(-1));
+sqlite.prepare('UPDATE customers SET mikrotik_router_id=0 WHERE id=3').run();
+assert.equal((await read([3])).observations.get(3).live_pppoe_ip,null,'Explicit zero router does not inherit a package');
+sqlite.prepare('UPDATE customers SET mikrotik_router_id=NULL WHERE id=3').run();
+
+// Rates use actual elapsed time in the same session. Unknown is never zero.
+for(const [name,configure] of [
+  ['first sample',s=>sample(s,-30,1000,2000)],
+  ['counter reset',s=>{sample(s,-90,2000,3000);sample(s,-30,1000,2000);}],
+  ['future timestamp',s=>{sample(s,-30,1000,2000);sample(s,30,2000,3000);}],
+  ['foreign session',s=>{sample(s,-90,1000,2000,{id:'another'});sample(s,-30,2000,3000);}],
+  ['wrong username',s=>{sample(s,-90,1000,2000,{username:'other'});sample(s,-30,2000,3000);}],
+  ['previous counter predates this session',s=>{sample(s,-90,1000,2000);sample(s,-30,2000,3000);sqlite.prepare('UPDATE network_pppoe_sessions SET started_at=? WHERE id=?').run(time(-60),s.rowId);}],
+  ['sample gap too long',s=>{sample(s,-300,1000,2000);sample(s,-30,2000,3000);}],
+]){
+  clearAccounting();const s=session();configure(s);const row=(await read()).observations.get(1);
+  assert.equal(row.upload_bps,null,name);assert.equal(row.download_bps,null,name);
+}
+clearAccounting();const zero=session();sample(zero,-90,1000,2000);sample(zero,-30,1000,2000);
+assert.equal((await read()).observations.get(1).upload_bps,0,'Two equal valid counters establish a measured zero');
+
+// Optional schema/telemetry failures leave the existing authorized roster usable.
+principal=actor(100);
+failedQuery='network_pppoe_sessions';data=await call();
+assert.equal(data.stats.total,2);assert.equal(data.availability.sessions,false);
+assert.ok(data.clients.every(row=>row.network.live_pppoe_ip===null));
+assert.ok(!JSON.stringify(data).includes('Private fixture'));
+failedQuery='network_pppoe_usage_samples';data=await call();
+assert.equal(data.clients.find(row=>row.id===1).network.live_pppoe_ip,'192.0.2.1');
+assert.equal(data.availability.usage,false);
+failedQuery='ip_address_allocations';principal=actor(1,'admin',['*']);data=await call();
+assert.equal(data.availability.allocations,false);assert.ok(data.clients.length>0);
+failedQuery='';
+sqlite.prepare('UPDATE customer_connection_state SET last_checked_at=? WHERE customer_id=1').run(time(60));
+assert.equal((await call()).clients.find(row=>row.id===1).live_status,'unknown','Future presence is not verified online');
+sqlite.prepare('UPDATE customer_connection_state SET last_checked_at=? WHERE customer_id=1').run(time(-5));
+
+// Actual bilingual page renders and explicit per-client existing monitoring link.
+routeData=previewData;
+let preview='';
+for(const language of ['en','bn']){
+  effects=[];
+  const html=renderToStaticMarkup(React.createElement(UiLanguageContext.Provider,{value:language},React.createElement(route.default)));
+  assert.ok(html.includes(language==='en'?'Live PPPoE IP':'লাইভ PPPoE IP'));
+  assert.ok(html.includes(language==='en'?'Saved allocation, not live IP':'সংরক্ষিত বরাদ্দ, লাইভ IP নয়'));
+  assert.ok(html.includes('192.0.2.1')&&html.includes('192.0.2.99'));
+  assert.ok(html.includes('href="/customers/1?tab=monitoring"'));
+  assert.ok(html.includes('data-erp-style="item:client-monitoring-results"'));
+  if(language==='en')preview=html;
+}
+// Capture and run the actual useEffect callback with controlled document/timers.
+const cleanup=effects.at(-1)();
+assert.equal(listeners.has('visibilitychange'),true);
+const tick=async()=>{interval();await new Promise(setImmediate);};
+document.visibilityState='hidden';await tick();assert.equal(refreshes,0);
+document.visibilityState='visible';navigation.state='loading';await tick();assert.equal(refreshes,0);
+navigation.state='idle';revalidator.state='loading';await tick();assert.equal(refreshes,0);
+revalidator.state='idle';await tick();assert.equal(refreshes,1);
+await tick();assert.equal(refreshes,1,'Do not overlap a pending refresh');
+resolveRefresh();await new Promise(setImmediate);await tick();assert.equal(refreshes,2);
+resolveRefresh();await new Promise(setImmediate);cleanup();assert.equal(cleared,1);assert.equal(listeners.size,0);
+await tick();assert.equal(refreshes,2,'No refresh after unmount');
+
+// Full 100-row page plus authorized OLT mapping stays below D1 bind limits.
+for(let id=100;id<205;id++)customer(id);
+principal=actor(1,'admin',['*']);data=await call();assert.equal(data.clients.length,100);assert.equal(data.totalPages,2);
+assert.equal((await call('?page=2')).clients.length,data.stats.total-100);
+assert.ok(queries.every(query=>query.args.length<=100));
+if(process.env.ERP_MONITORING_PREVIEW){
+  const css='body{font-family:Arial,sans-serif;margin:0;padding:20px;background:#f5f7fb;color:#172033}*{box-sizing:border-box}a{color:inherit;text-decoration:none}button,input,select{font:inherit}';
+  fs.writeFileSync(process.env.ERP_MONITORING_PREVIEW,'<!doctype html><meta charset="utf-8"><title>Online Clients Monitoring — isolated fixture preview</title><style>'+css+'</style>'+preview);
+}
+console.log('PASS online client monitoring: actual SQLite loader scopes/filter counts, router+customer identity, freshness and ambiguity, measured same-session rates, optional-schema degradation, bilingual SSR, existing Monitoring links and 30-second visible/idle refresh cleanup.');
