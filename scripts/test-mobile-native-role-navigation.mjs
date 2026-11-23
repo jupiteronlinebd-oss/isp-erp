@@ -67,9 +67,11 @@ assert.match(nativeAuth, /setIdentity\(null\);[\s\S]*?finally \{[\s\S]*?setLoadi
 const loginFlow = nativeAuth.split('const login = useCallback(')[1]?.split('const logout = useCallback(')[0];
 assert.ok(loginFlow, 'Native login flow must remain present');
 assert.match(loginFlow, /await saveMobileSession\(kind, body\.mobileToken\);/);
-assert.match(loginFlow, /const verifiedIdentity = await loadIdentity\(kind\);\s*setIdentity\(verifiedIdentity\);/,
+assert.match(loginFlow, /const revision = \+\+sessionRevision\.current;[\s\S]*?const response = await apiRequest\('\/api\/mobile\/unified-login'/,
+  'A new sign-in must invalidate previous asynchronous auth transitions before sending credentials');
+assert.match(loginFlow, /const verifiedIdentity = await loadIdentity\(kind\);\s*if \(revision !== sessionRevision\.current\) return;\s*setIdentity\(verifiedIdentity\);/,
   'Only successfully revalidated identities may enter an authenticated native route');
-assert.match(loginFlow, /catch \(error\) \{[\s\S]*?if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);\s*\}[\s\S]*?setIdentity\(null\);\s*throw error;/,
+assert.match(loginFlow, /catch \(error\) \{\s*if \(revision !== sessionRevision\.current\) return;[\s\S]*?if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);\s*if \(revision !== sessionRevision\.current\) return;\s*\}[\s\S]*?setIdentity\(null\);\s*throw error;/,
   'Failed post-login verification must keep identity null and clear stored credentials on revocation');
 const restoreFlow = nativeAuth.split('const restore = useCallback(')[1]?.split('useEffect(() => { const timer')[0];
 assert.ok(restoreFlow, 'Native session restoration flow must remain present');
