@@ -1,12 +1,13 @@
 import type { LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
-import { getAdminSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { PAGE_SIZE, headers, readFilters, validDate, validMonth, whereFor, baseSql, selectSql, toRow } from "../lib/btrc-client-report-data";
 
 
 export async function loader({request,context}:LoaderFunctionArgs){
- const env=context.cloudflare.env as AuthEnv;const session=await getAdminSession(env,request);
+ const env=context.cloudflare.env as AuthEnv;const session=await getStaffSession(env,request,false,{throwOnError:true})
+  .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503,headers:{"Cache-Control":"no-store"}}); });
  if(!session)throw new Response("Unauthorized",{status:401});
  if(!hasPermission(session,"btrc.dis.view"))throw new Response("Forbidden",{status:403});
  const url=new URL(request.url);const f=readFilters(url);
