@@ -234,14 +234,20 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     }
   }, []);
   const logout = useCallback(async () => {
-    sessionRevision.current++;
+    const revision = ++sessionRevision.current;
     setRetryOnForeground(false);
     const kind = identity?.kind;
-    if (kind) {
-      try { await apiRequest(kind === 'staff' ? '/api/logout' : '/api/client/logout', { method: 'POST' }); } catch { /* local sign-out must still complete */ }
-    }
+    // Start old-token revocation before queueing the local SecureStore clear.
+    // apiRequest snapshots the bearer in the serialized storage read; a later
+    // login cannot make this logout revoke its new token.
+    const revoke = kind
+      ? apiRequest(kind === 'staff' ? '/api/logout' : '/api/client/logout', { method: 'POST' }).catch(() => null)
+      : null;
+    // Local logout must not wait for an unreliable network. A newer login's
+    // clear/save are queued *after* this deletion, never erased by it.
     await clearMobileSession();
-    setIdentity(null);
+    if (revision === sessionRevision.current) setIdentity(null);
+    if (revoke) await revoke;
   }, [identity]);
   const value = useMemo(() => ({ identity, loading, error, login: async (input: LoginInput) => { try { await login(input); } catch (e) { const message = e instanceof Error ? e.message : 'Sign in failed.'; setError(message); throw e; } }, logout }), [identity, loading, error, login, logout]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
