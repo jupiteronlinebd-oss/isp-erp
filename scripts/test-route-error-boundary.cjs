@@ -72,7 +72,11 @@ console.log('PASS actual shared ErrorBoundary:401 sign-in,403 access denied,404 
 void (async () => {
   let fault = 'publication';
   const staff = { staffId: 9, name: 'Scoped staff fixture', email: 'staff@example.invalid', role: 'staff', permissions: [] };
-  const fixtureUi = { revision: 4, config: { branding: { name: 'Fixture' }, theme: { mode: 'light' } } };
+  const fixtureUi = { revision: 4, config: {
+    branding: { companyName: 'Fixture', tagline: { en: 'Fixture', bn: 'Fixture' } },
+    theme: { mode: 'light', activePreset: 'default', presets: [] },
+    navigation: { items: [] }, actions: [], widgets: [], tables: []
+  } };
   const scopedUi = { revision: 4, navigation: { items: [] }, actions: [] };
   let sessionChecks = 0, projectionChecks = 0;
   const rootExports = {};
@@ -85,6 +89,8 @@ void (async () => {
       if (name === './lib/ui-settings.server') return {
         async published() {
           if (fault === 'publication') throw new Error('D1 publication read failed');
+          if (fault === 'malformed') return { revision: 4, config: { branding: null, theme: null } };
+          if (fault === 'missing-tagline') return { revision: 4, config: { ...fixtureUi.config, branding: { companyName: 'Incomplete' } } };
           return fixtureUi;
         },
         async staffProjection() {
@@ -134,6 +140,20 @@ void (async () => {
   assert.deepEqual(Array.from(failedPublication.sessionPermissions), [], 'Do not add permissions as a fallback');
   assert.equal(projectionChecks, 0, 'No projection should run for an absent publication');
 
+  // Previous root fallback caught thrown reads, but not a *returned* corrupt
+  // cached JSON snapshot (brand.tagline/theme access could still throw).
+  for (const bad of ['malformed', 'missing-tagline']) {
+    fault = bad;
+    const publicFallback = await load('/login');
+    assert.equal(publicFallback.brand, null, 'Public login must survive invalid cached branding');
+    const staffFallback = await load('/dashboard');
+    assert.equal(staffFallback.brand, null);
+    assert.equal(staffFallback.ui, null, 'Never publish partial, unscoped UI settings');
+    assert.equal(staffFallback.sessionRole, 'staff', 'Invalid UI config must not revoke staff session');
+    assert.deepEqual(Array.from(staffFallback.sessionPermissions), [], 'No privilege escalation during fallback');
+    assert.equal(projectionChecks, 0, 'Invalid UI snapshot must not run projection');
+  }
+
   fault = 'projection';
   const failedProjection = await load('/dashboard');
   assert.equal(failedProjection.ui, null, 'Failed permission-scoped customization must not be exposed');
@@ -144,7 +164,7 @@ void (async () => {
   assert.equal(healthy.ui, scopedUi, 'Healthy scoped customization must remain unchanged');
   assert.equal(healthy.sessionRole, 'staff');
   assert.equal(projectionChecks, 2);
-  assert.equal(sessionChecks, 3);
+  assert.equal(sessionChecks, 5);
   assert.equal(apiCalls, 0, 'Optional UI tests must never access a real service');
   console.log('PASS actual root loader: public/staff navigation survives optional publication or scoped UI projection failures without broadening permissions.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
