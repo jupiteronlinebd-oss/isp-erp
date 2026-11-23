@@ -9,7 +9,7 @@ export default function SessionLocationGuard(){
  const [unavailable,setUnavailable]=useState(false);
  useEffect(()=>{
   let mounted=true,inFlight=false,probing=false,required:boolean|null=null,expired=false;
-  let gpsAttempt=0,gpsStartedAt=0;
+  let gpsAttempt=0,gpsStartedAt=0,probeAttempt=0,probeStartedAt=0;
   type Status={success?:boolean;required?:boolean;should_logout?:boolean};
   const notice=(value:boolean)=>{if(mounted&&!expired)setUnavailable(value);};
   const observe=(response:Response,data:Status,locationVerified=false)=>{
@@ -31,15 +31,26 @@ export default function SessionLocationGuard(){
    return true;
   };
   const probe=async(retryLocation=false)=>{
-   if(!mounted||expired||probing)return;
+   if(!mounted||expired)return;
+   // A stalled GET must not freeze GPS policy checks indefinitely. Invalidate
+   // the older response before re-probing, just as we do for stalled GPS fixes.
+   if(probing){
+    if(Date.now()-probeStartedAt<40_000)return;
+    probeAttempt++;
+    probing=false;
+    notice(true);
+   }
    probing=true;
+   probeStartedAt=Date.now();
+   const attempt=++probeAttempt;
+   const current=()=>mounted&&!expired&&probeAttempt===attempt;
    try{
     const response=await fetch("/api/session-location",{method:"GET",credentials:"same-origin",cache:"no-store"});
     const data=await response.json() as Status;
-    if(!mounted||expired)return;
+    if(!current())return;
     if(observe(response,data)&&required&&retryLocation)tick();
-   }catch{notice(true);}
-   finally{probing=false;}
+   }catch{if(current())notice(true);}
+   finally{if(current())probing=false;}
   };
   const tick=async()=>{
    if(!mounted||expired||document.visibilityState==="hidden")return;
@@ -109,6 +120,10 @@ export default function SessionLocationGuard(){
     // Discard callbacks started in a previous foreground session.
     gpsAttempt++;
     inFlight=false;
+    // The previous tab's slow GET must not overwrite foreground policy state
+    // or prevent a fresh session check after returning from the background.
+    probeAttempt++;
+    probing=false;
     required=null;
     void probe(true);
    }
