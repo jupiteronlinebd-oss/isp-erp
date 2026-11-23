@@ -61,7 +61,8 @@
   :local eventPos [$findUnique $original ":local eventBase "]
   :local heartbeatPos [$findUnique $original ":local hb "]
   :local nextLine [:find $original "\n" $heartbeatPos]
-  :local sendPos [$findUnique $original "http-data=\$hb "]
+  :local hbMarker "http-data=\$hb "
+  :local sendPos [$findUnique $original $hbMarker]
   :if (([:typeof $nextLine]!="num") || ($keyPos>=$heartbeatPos) || ($endpointPos>=$heartbeatPos) || ($eventPos>=$heartbeatPos) || ($sendPos<=$nextLine)) do={ :error "Unrecognized heartbeat layout" }
   :local pos ($nextLine+1)
   :set proposed $original
@@ -69,13 +70,15 @@
   # Disable only the recognized old sampler. The original lines stay inside a reversible guard.
   :if ([:typeof [:find $proposed "traffic_sample"]]="num") do={
    :local a [$findUnique $proposed ":global jupiterTrafficRx 0"]
-   :local z [$findUnique $proposed "http-data=\$trafficEvent check-certificate=yes output=none"]
-   :set z ($z+[:len "http-data=\$trafficEvent check-certificate=yes output=none"])
+   :local trafficEndMarker "http-data=\$trafficEvent check-certificate=yes output=none"
+   :local z [$findUnique $proposed $trafficEndMarker]
+   :set z ($z+[:len $trafficEndMarker])
    :if (($a<=$sendPos) || ($z<=$a) || (($z-$a)>1400) || ([:typeof [:find [:pick $proposed $a $z] "/interface monitor-traffic aggregate once"] ]!="num")) do={ :error "Unrecognized traffic sampler; original kept" }
    :set proposed [$guardRegion $proposed $a $z $startTag $endTag]
   }
   :if ([:typeof [:find $proposed "josIpamPending"]]="num") do={
-   :local a [$findUnique $proposed ":if (\$collectDiscovery && ((\$targetConfig->\"ipam\")"]
+   :local ipamMarker ":if (\$collectDiscovery && ((\$targetConfig->\"ipam\")"
+   :local a [$findUnique $proposed $ipamMarker]
    :local tail "} do={ :log warning \"ERP IPAM sample skipped\" }"
    :local z [$findUnique $proposed $tail]
    :local tailLine [:find $proposed "\n" ($z+[:len $tail]-1)]
@@ -94,8 +97,10 @@
    :local z $lineEnd
    :if ($lastChar="\r") do={ :set z ($z-1) }
    :if ([:pick $proposed ($z-1) $z]!="]") do={ :error "Custom target list request; original kept" }
-   :set proposed [$insertAt $proposed $z ":set josR5SharedReply \$targetResponse\n}\n:local targetResponse \$josR5SharedReply" $startTag $endTag]
-   :set proposed [$insertAt $proposed $a ":if ([:typeof \$josR5SharedReply]!=\"array\") do={" $startTag $endTag]
+   :local reuseReply ":set josR5SharedReply \$targetResponse\n}\n:local targetResponse \$josR5SharedReply"
+   :set proposed [$insertAt $proposed $z $reuseReply $startTag $endTag]
+   :local checkReply ":if ([:typeof \$josR5SharedReply]!=\"array\") do={"
+   :set proposed [$insertAt $proposed $a $checkReply $startTag $endTag]
   }
   :local payload (":local josR5SharedReply\n" . \
    "{\n" . \
