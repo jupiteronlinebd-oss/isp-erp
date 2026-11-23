@@ -37,12 +37,9 @@ ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 def command(line):
-    marker = secrets.token_hex(6)
     guest.send(line + "\r")
-    guest.send(f':put ("R5-DONE-" . "{marker}")\r')
-    guest.expect_exact("R5-DONE-" + marker)
-    result = ansi.sub("", guest.before).replace("\r", "")
     guest.expect(prompt)
+    result = ansi.sub("", guest.before).replace("\r", "")
     match = errors.search(result)
     if match:
         start = result.rfind("#line", 0, match.start())
@@ -77,19 +74,19 @@ try:
     command("/system identity set name=JOS-R5")
     command("/ip address add address=10.0.2.19/24 interface=ether1")
     for filename in ("fixture.txt", "update.rsc"):
-        command(f"/tool fetch url=http://10.0.2.100/{filename} dst-path={filename}")
+        require_output(f':put ([/tool fetch url=http://10.0.2.100/{filename} dst-path={filename} as-value]->"status")', "finished")
     script = '[/system script find where name="jos-erp-telemetry-heartbeat"]'
-    digest = f":put [:convert [/system script get {script} source] from=raw transform=sha512 to=hex]"
+    digest = f':put ([:convert [/system script get {script} source] from=raw transform=sha512 to=hex]="{fixture_digest}")'
     command('/system script add name=jos-erp-telemetry-heartbeat source=[/file get fixture.txt contents]')
-    require_output(digest, fixture_digest)
+    require_output(digest, "true")
     command("/import update.rsc verbose=yes dry-run")
-    require_output(digest, fixture_digest)
+    require_output(digest, "true")
     print("RouterOS 7.24.5 dry-run passed", flush=True)
     require_output("/import update.rsc", "JOS-R5 monitor updated")
     require_output("/import update.rsc", "already installed")
     command(":global josR5Restore true")
     require_output("/import update.rsc", "Previous JOS-R5 monitor restored")
-    require_output(digest, fixture_digest)
+    require_output(digest, "true")
     print("Install, repeat import, and byte-for-byte restoration passed")
 except pexpect.ExceptionPexpect:
     print("Last guest output:", ansi.sub("", guest.before or "")[-700:], file=sys.stderr)
