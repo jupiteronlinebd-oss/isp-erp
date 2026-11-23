@@ -768,16 +768,19 @@ async function main() {
     for(const {width,mobile} of [{width:390,mobile:true},{width:980,mobile:false},{width:1280,mobile:false}])for(const theme of ['light','dark']){
       const pair={}, label='bill-receive-entry-parity-'+width+'-'+theme;
       try{
-        for(const entry of ['billing','daily']){
+        for(const entry of (width===390?['billing','daily','customers','monitoring']:['billing','daily'])){
           const page=await browser.newPage({viewport:{width,height:900},isMobile:mobile,hasTouch:true,deviceScaleFactor:1});
           try{
             await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
             await page.goto(origin+'/?page='+entry+'&theme='+theme+'&references=enabled&collection-parity=1');
-            await (entry==='billing'
-              ? page.locator('table.client-roster-table tbody>tr').nth(1).locator('.billing-status-button')
-              : page.locator('.collection .tablewrap .bill-receive-button').first()).click();
+            const trigger=entry==='daily'
+              ? page.locator('.collection .tablewrap .bill-receive-button').first()
+              : page.locator('table.client-roster-table tbody>tr').nth(1).locator('.billing-status-button');
+            const insideUrl=page.url();
+            await trigger.click();
             const dialog=page.locator('dialog[open].quick-collect-dialog');
             await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==="102");
+            assert.equal(await dialog.evaluate(node=>node.parentElement.matches('.j-shell')),true,'Native modal stays in the themed shell, outside all route and parent-table styles');
             const measure=await dialog.evaluate(el=>{
               const v=el.ownerDocument.defaultView, style=n=>v.getComputedStyle(n);
               const props=(n,keys)=>Object.fromEntries(keys.map(p=>[p,style(n)[p]]));
@@ -801,10 +804,14 @@ async function main() {
             }
             pair[entry]=measure;
             await dialog.screenshot({path:path.join(output,label+'-'+entry+'.png')});
+            await page.keyboard.press('Escape');
+            await dialog.waitFor({state:'hidden'});
+            assert.equal(await trigger.evaluate(el=>el===document.activeElement),true,'Escape restores exact original trigger focus');
+            assert.equal(page.url(),insideUrl);
             assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
           }finally{await page.close();}
         }
-        assert.deepEqual(pair.daily,pair.billing,'same role, theme, amount and exact invoice render identically across entry paths');
+        for(const [entry,metrics] of Object.entries(pair))assert.deepEqual(metrics,pair.billing,entry+': same role, theme, amount and exact invoice render identically across entry paths');
         fs.writeFileSync(path.join(output,label+'.json'),JSON.stringify(pair,null,2));
       }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
     }

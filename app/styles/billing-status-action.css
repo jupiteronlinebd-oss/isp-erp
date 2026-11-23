@@ -49,11 +49,11 @@
   color-scheme:dark;
 }
 /* The ERP dark shell otherwise forces common HTML surfaces and headings to its generic colors. */
-.j-shell[data-theme="dark"] .j-content .quick-collect-dialog{background-color:var(--receive-paper)!important;color:var(--receive-ink)!important;border-color:var(--receive-card-line)!important}
-.j-shell[data-theme="dark"] .j-content .quick-collect-dialog h2{color:var(--receive-heading)!important}
-.j-shell[data-theme="dark"] .j-content .quick-collect-dialog :is(.quick-collect-customer,.quick-collect-empty,.quick-collect-allocation){background-color:var(--receive-wash)!important;color:var(--receive-ink)!important;border-color:var(--receive-card-line)!important}
-.j-shell[data-theme="dark"] .j-content .quick-collect-dialog .quick-collect-customer{border-inline-start-color:var(--receive-cyan)!important}
-.j-shell[data-theme="dark"] .j-content .quick-collect-dialog :is(input,select,textarea){background:var(--receive-input)!important;color:var(--receive-ink)!important;border-color:var(--receive-line)!important}
+.j-shell[data-theme="dark"] .quick-collect-dialog{background-color:var(--receive-paper)!important;color:var(--receive-ink)!important;border-color:var(--receive-card-line)!important}
+.j-shell[data-theme="dark"] .quick-collect-dialog h2{color:var(--receive-heading)!important}
+.j-shell[data-theme="dark"] .quick-collect-dialog :is(.quick-collect-customer,.quick-collect-empty,.quick-collect-allocation){background-color:var(--receive-wash)!important;color:var(--receive-ink)!important;border-color:var(--receive-card-line)!important}
+.j-shell[data-theme="dark"] .quick-collect-dialog .quick-collect-customer{border-inline-start-color:var(--receive-cyan)!important}
+.j-shell[data-theme="dark"] .quick-collect-dialog :is(input,select,textarea){background:var(--receive-input)!important;color:var(--receive-ink)!important;border-color:var(--receive-line)!important}
 .quick-collect-dialog::backdrop{background:#16102980;backdrop-filter:blur(3px)}
 .quick-collect-content{padding:14px 16px 0}
 .quick-collect-content header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;padding:0 0 7px;border-bottom:2px solid var(--receive-cyan)}
@@ -114,7 +114,7 @@
 
 .quick-collect-content>header{background:var(--receive-purple);color:var(--receive-on-accent);padding:5px 9px 5px 11px;border-radius:8px 8px 4px 4px}
 .quick-collect-content>header :is(h2,small){color:var(--receive-on-accent)}
-.j-shell[data-theme="dark"] .j-content .quick-collect-dialog .quick-collect-content>header h2{color:var(--receive-on-accent)!important}
+.j-shell[data-theme="dark"] .quick-collect-dialog .quick-collect-content>header h2{color:var(--receive-on-accent)!important}
 .quick-collect-content>header .quick-collect-close{background:transparent;color:var(--receive-on-accent)}
 .quick-collect-customer.quick-collect-extra{display:grid;gap:4px;border-inline-start:3px solid var(--receive-cyan)}
 .quick-collect-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:10px;row-gap:2px}
@@ -128,7 +128,7 @@
 .quick-collect-amount-table table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:12px}
 .quick-collect-amount-table table :is(th,td){padding:3px 6px;border-bottom:1px solid var(--receive-card-line);text-align:start;overflow-wrap:anywhere}
 .quick-collect-amount-table thead th{background:var(--receive-purple);color:var(--receive-on-accent);font-weight:800}
-.j-shell[data-theme="dark"] .j-content .quick-collect-dialog .quick-collect-amount-table thead th{background:var(--receive-purple)!important;color:var(--receive-on-accent)!important}
+.j-shell[data-theme="dark"] .quick-collect-dialog .quick-collect-amount-table thead th{background:var(--receive-purple)!important;color:var(--receive-on-accent)!important}
 .quick-collect-amount-table td :is(input,textarea){min-height:32px}
 .quick-collect-amount-table tr:nth-child(even){background:var(--receive-wash)}
 .quick-collect-unavailable{display:flex;gap:6px 12px;flex-wrap:wrap}

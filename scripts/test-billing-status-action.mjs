@@ -78,12 +78,13 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
     throw new Error("Unexpected month field import "+name);
   }});
   vm.runInNewContext(compiled.outputText, {
-    exports, URL, document: { activeElement: { focus() {} } }, Intl, Date, Number,
+    exports, URL, document: { activeElement: { focus() {} }, querySelector:()=>({}) }, Intl, Date, Number,
     fetch(url, options) { calls.push({ url, options }); return new Promise((resolve, rejectPromise) => posts.push(() => reject ? rejectPromise(new Error("uncertain response")) : resolve(Response.json(body, { status })))); },
     require(name) {
       if (name === "react") return react;
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "react-router") return { useFetcher: () => fetcher };
+      if (name === "react-dom") return { createPortal:child=>child };
       if (name === "./ListColumns") return { ListActionDisclosure: disclosure, restoreDisclosureFocus() {} };
       if (name === "../lib/customer-updates") return { publishCustomerUpdate(customerId,change) { published.push({customerId,change}); } };
       if (name === "./BrandIcon") return brandExports;

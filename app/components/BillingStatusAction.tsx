@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useFetcher } from "react-router";
+import { createPortal } from "react-dom";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { ListActionDisclosure, restoreDisclosureFocus } from "./ListColumns";
 import { useBillReceiveAppearance } from "./bill-receive-appearance";
@@ -129,6 +130,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
   const fact=(label:string,value:ReactNode)=><div className="quick-collect-fact"><span>{label}</span><div>{value??"—"}</div></div>;
   const fetcher = useFetcher<CollectionEntryData>();
   const dialog = useRef<HTMLDialogElement>(null);
+  const [portalHost,setPortalHost]=useState<HTMLElement|null>(null);
   const noteInput = useRef<HTMLTextAreaElement>(null);
   const initialized = useRef<string | null>(null);
   const nextRequest = useRef(0);
@@ -176,13 +178,16 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
   const remarkHint = `quick-collect-remark-hint-${props.customerId}`;
   const appliedCents = showAllocation ? Math.min(cashCents, Math.max(0, dueCents - discountCents)) : 0;
 
+  // Route tables and form rules must not apply to the dialog; keep the ERP theme ancestor.
+  useEffect(() => { setPortalHost(document.querySelector<HTMLElement>(".j-shell") ?? document.body); }, []);
   useEffect(() => {
+    if (!portalHost) return;
     mounted.current = true;
     const previous = document.activeElement as HTMLElement | null;
     dialog.current?.showModal();
     void fetcher.load(loadMonthUrl(props.period || null));
     return () => { mounted.current = false; restoreDisclosureFocus(previous); };
-  }, [props.customerId, props.period]);
+  }, [portalHost, props.customerId, props.period]);
   useEffect(() => {
     if (!ready) return;
     const key = monthRequest.token || "initial";
@@ -248,7 +253,8 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
     }
   };
 
-  return <dialog ref={dialog} style={appearance.style} className="quick-collect-dialog" aria-labelledby={`quick-collect-title-${props.customerId}`}
+  if (!portalHost) return null;
+  return createPortal(<dialog ref={dialog} style={appearance.style} className="quick-collect-dialog" aria-labelledby={`quick-collect-title-${props.customerId}`}
     onCancel={event => { if (posting.current) event.preventDefault(); else props.onClose(); }}
     onClose={() => { if (!posting.current) props.onClose(); }}>
     <div className="quick-collect-content" data-menu-key="quick-collect">
@@ -362,5 +368,5 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
         {uncertain && <a href={collectionUrl(props.customerId)}>{bn ? "সম্পূর্ণ আদায় পেজ খুলুন" : "Open full collection page"}</a>}
       </>}
     </div>
-  </dialog>;
+  </dialog>,portalHost);
 }
