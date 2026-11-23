@@ -260,7 +260,7 @@ for(const client of previewData.clients){
 }
 assert.ok(!pageHtml.includes('ocm-cards'),'No hidden duplicate mobile markup');
 const rosterCss=fs.readFileSync('app/styles/client-roster.css','utf8');
-assert.match(rosterCss,/@media\(max-width:1000px\)/);
+assert.match(rosterCss,/@media\(max-width:1200px\)/,'Card layout starts before desktop controls become cramped');
 assert.match(rosterCss,/\.client-roster-table tbody>tr\{[^}]*display:grid/,'One table becomes cards at phone width');
 assert.match(pageHtml,/@media\(max-width:600px\)[\s\S]*?\.ocm-stats\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
 assert.match(pageHtml,/<details class="ocm-advanced">/,'Advanced filters initially collapsed');
