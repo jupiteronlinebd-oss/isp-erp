@@ -215,11 +215,24 @@ test('missing or rejected GPS yields 400 without expiry, evidence, or verificati
  for(const mode of ['alert','block']){
   const f=await fixture({mode,age:mode==='block'?20_000:300_000});try{
    const before=f.verified(),valid={latitude:23.71,longitude:90.41,accuracy:20,captured_at:now};
-   for(const payload of [{},{...valid,latitude:91},{...valid,longitude:-181},{...valid,accuracy:0},{...valid,accuracy:10001},{...valid,captured_at:now-31_000},{...valid,captured_at:now+31_000}]){
+   // Number(null), Number(false) and Number([]) coerce to 0/1; those
+   // malformed fixes must never trigger geofence revocation in block mode.
+   for(const payload of [{},{...valid,latitude:null},{...valid,longitude:null},{...valid,latitude:false},{...valid,longitude:true},{...valid,latitude:[]},{...valid,longitude:{}},{...valid,latitude:""},{...valid,longitude:"   "},{...valid,accuracy:null},{...valid,accuracy:true},{...valid,captured_at:null},{...valid,latitude:91},{...valid,longitude:-181},{...valid,accuracy:0},{...valid,accuracy:10001},{...valid,captured_at:now-31_000},{...valid,captured_at:now+31_000}]){
     const r=await f.call({method:'POST',payload});assert.equal(r.status,400);assert.equal(r.body.should_logout,undefined);
    }
    assert.equal((await f.call({method:'POST',body:'{bad JSON'})).status,400);
    assert.equal(f.events().length,0);assert.equal(f.verified(),before);f.unchangedSession();
+  }finally{f.close()}
+ }
+});
+test('finite numeric-string GPS fixes remain accepted for existing clients',async()=>{
+ for(const mode of ['alert','block']){
+  const f=await fixture({mode,age:20_000});try{
+   const r=await f.call({method:'POST',payload:{latitude:'23.71',longitude:'90.41',accuracy:'20',captured_at:String(now)}});
+   assert.equal(r.status,200);
+   assert.equal(r.body.verdict,'inside');
+   assert.equal(f.verified(),now);
+   f.unchangedSession();
   }finally{f.close()}
  }
 });
