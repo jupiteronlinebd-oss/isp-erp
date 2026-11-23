@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import ssl
 import sys
 import threading
 import time
@@ -19,6 +20,7 @@ served = workspace / "downloads"
 served.mkdir(exist_ok=True)
 source = Path("public/downloads/JOS-R5-monitor-update.rsc")
 shutil.copyfile(source, served / "update.rsc")
+shutil.copyfile(workspace / "ca.crt", served / "ca.crt")
 shutil.copyfile(workspace / "previous.rsc", served / "previous.rsc")
 shutil.copyfile(workspace / "fixture.txt", served / "fixture.txt")
 fixture_digest = hashlib.sha512((served / "fixture.txt").read_bytes()).hexdigest()
@@ -57,8 +59,14 @@ class FixtureServer(http.server.SimpleHTTPRequestHandler):
 handler = functools.partial(FixtureServer, directory=str(served))
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-# The guest can reach only this fixture server. No port is forwarded into the guest.
+tls_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain(workspace / "server.crt", workspace / "server.key")
+tls_server.socket = tls.wrap_socket(tls_server.socket, server_side=True)
+threading.Thread(target=tls_server.serve_forever, daemon=True).start()
+# Both loopback forwards are fixture-only. No port is forwarded into the guest.
 nic = f"user,id=fixture,restrict=on,guestfwd=tcp:10.0.2.100:80-cmd:/usr/bin/nc 127.0.0.1 {server.server_port}"
+nic += f",guestfwd=tcp:10.0.2.100:443-cmd:/usr/bin/nc 127.0.0.1 {tls_server.server_port}"
 guest = pexpect.spawn("qemu-system-x86_64", [
     "-accel", "tcg", "-m", "512", "-cpu", "max",
     "-drive", f"file={workspace / 'chr.img'},format=raw,if=ide,snapshot=on",
@@ -107,8 +115,10 @@ try:
     require_output(":put [/system resource get version]", "7.24.5")
     command("/system identity set name=JOS-R5")
     command("/ip address add address=10.0.2.19/24 interface=ether1")
-    for filename in ("fixture.txt", "previous.rsc", "update.rsc"):
+    for filename in ("ca.crt", "fixture.txt", "previous.rsc", "update.rsc"):
         require_output(f':put ([/tool fetch url=http://10.0.2.100/{filename} dst-path={filename} as-value]->"status")', "finished")
+    require_output('/certificate import file-name=ca.crt passphrase=""', "certificates-imported: 1")
+    command('/certificate set [find where common-name="Isolated CHR test CA"] trusted=yes')
     script = '[/system script find where name="jos-erp-telemetry-heartbeat"]'
     digest = f':put ([:convert [/system script get {script} source] from=raw transform=sha512 to=hex]="{fixture_digest}")'
     command('/system script add name=jos-erp-telemetry-heartbeat source=[/file get fixture.txt contents]')
@@ -128,7 +138,7 @@ try:
     # Execute the sampler that the installer actually wrote, using guest Ethernet
     # counters and the loopback receiver. No production hostname is contacted.
     prefix = (
-        ':local endpoint "http://10.0.2.100/fixture-events"\n'
+        ':local endpoint "https://10.0.2.100/fixture-events"\n'
         ':local token "LOCAL_TEST_ONLY"\n:local r5Graph true\n'
         ':local eventBase [:tostr [/system resource get uptime]]\n'
         ':local stamp "2026-01-01T00:00:00Z"\n'
@@ -183,3 +193,4 @@ except pexpect.ExceptionPexpect:
 finally:
     guest.close(force=True)
     server.shutdown()
+    tls_server.shutdown()

@@ -24,6 +24,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/r5-chr"
           curl --fail --location --retry 2 https://download.mikrotik.com/routeros/7.24.5/chr-7.24.5.img.zip -o "$RUNNER_TEMP/r5-chr/chr.zip"
           unzip -p "$RUNNER_TEMP/r5-chr/chr.zip" 'chr-7.24.5.img' > "$RUNNER_TEMP/r5-chr/chr.img"
+          certdir="$RUNNER_TEMP/r5-chr"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj "/CN=Isolated CHR test CA" -keyout "$certdir/ca.key" -out "$certdir/ca.crt" -addext "basicConstraints=critical,CA:TRUE"
+          openssl req -new -newkey rsa:2048 -nodes -subj "/CN=10.0.2.100" -keyout "$certdir/server.key" -out "$certdir/server.csr"
+          echo 'subjectAltName=IP:10.0.2.100' > "$certdir/server.ext"
+          openssl x509 -req -in "$certdir/server.csr" -CA "$certdir/ca.crt" -CAkey "$certdir/ca.key" -CAcreateserial -out "$certdir/server.crt" -days 2 -extfile "$certdir/server.ext"
           git fetch --no-tags --depth=1 origin 403317b0d8bc16de87162b4f32111bac76409674
           git show 403317b0d8bc16de87162b4f32111bac76409674:public/downloads/JOS-R5-monitor-update.rsc > "$RUNNER_TEMP/r5-chr/previous.rsc"
           echo "1ba7e0d26fa74992aadae08e4327deaaec4b73c41c26847a92970798d8ec748c  $RUNNER_TEMP/r5-chr/previous.rsc" | sha256sum -c -
