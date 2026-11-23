@@ -20,7 +20,7 @@ jobs:
       - name: Prepare RouterOS 7.24.5 and fixture
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 python3-pexpect
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 python3-pexpect netcat-openbsd
           mkdir -p "$RUNNER_TEMP/r5-chr"
           curl --fail --location --retry 2 https://download.mikrotik.com/routeros/7.24.5/chr-7.24.5.img.zip -o "$RUNNER_TEMP/r5-chr/chr.zip"
           unzip -p "$RUNNER_TEMP/r5-chr/chr.zip" 'chr-7.24.5.img' > "$RUNNER_TEMP/r5-chr/chr.img"

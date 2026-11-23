@@ -24,7 +24,7 @@ handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 # The guest can reach only this fixture server. No port is forwarded into the guest.
-nic = f"user,id=fixture,restrict=on,guestfwd=tcp:10.0.2.100:80-tcp:127.0.0.1:{server.server_port}"
+nic = f"user,id=fixture,restrict=on,guestfwd=tcp:10.0.2.100:80-cmd:/usr/bin/nc 127.0.0.1 {server.server_port}"
 guest = pexpect.spawn("qemu-system-x86_64", [
     "-accel", "tcg", "-m", "512", "-cpu", "max",
     "-drive", f"file={workspace / 'chr.img'},format=raw,if=ide,snapshot=on",
