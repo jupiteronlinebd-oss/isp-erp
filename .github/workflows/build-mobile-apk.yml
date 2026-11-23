@@ -2,7 +2,7 @@ name: Build JupiterBD Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, test/mobile-integrated-711-713-20261123]
     paths:
       - '.github/workflows/build-mobile-apk.yml'
       - 'scripts/verify-mobile-apk.mjs'
