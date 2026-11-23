@@ -43,8 +43,14 @@ jobs:
           bash test-tls.sh
       - name: Provision Android emulator image before runtime isolation
         run: |
-          sdkmanager --install 'emulator' 'platform-tools' 'system-images;android-35;google_apis;x86_64'
-          printf 'no\n' | avdmanager create avd --force --name jupiter-qa --package 'system-images;android-35;google_apis;x86_64' --device pixel_6
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
+          test -x "$sdkmanager"
+          tools="$(dirname "$sdkmanager")"
+          echo "$tools" >> "$GITHUB_PATH"
+          "$sdkmanager" --sdk_root="$sdk" --install 'emulator' 'platform-tools' 'system-images;android-35;google_apis;x86_64'
+          printf 'no\n' | "$tools/avdmanager" create avd --force --name jupiter-qa --package 'system-images;android-35;google_apis;x86_64' --device pixel_6
       - name: Build exact source with disposable pinned QA overlay
         shell: bash
         run: |
