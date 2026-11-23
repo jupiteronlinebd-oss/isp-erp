@@ -316,12 +316,22 @@ async function main() {
           await network.getByRole('button', { name: 'Close', exact: true }).click();
         }
         if(width===1440&&theme==='light')await checkDirectConnectionToggle(page,label);
-        if (width === 390) {
+        if (width === 390 || width === 360) {
           await page.locator('.billing-status-button.unpaid').first().click();
           const dialog = page.locator('dialog.quick-collect-dialog'); await dialog.waitFor({ state: 'visible' });
           await dialog.locator('form').waitFor();
           assert.match(await dialog.locator('.quick-collect-options').innerText(), /unavailable in this form/);
           assert.equal(await dialog.locator('input[type="checkbox"]:checked').count(), 0);
+          assert.match(await dialog.locator('[data-collection-client-code]').innerText(),/^Client Code:\s*JBD-1002$/);
+          const note=dialog.locator('.quick-collect-note textarea');
+          assert.equal(await note.isVisible(),true,'Remarks is visible without expanding Collection details');
+          assert.equal(await note.getAttribute('required'),null,'Remarks remains optional');
+          await note.focus();await page.keyboard.type('Fixture keyboard note');
+          assert.equal(await note.inputValue(),'Fixture keyboard note');
+          await page.keyboard.press('Tab');
+          assert.ok(await dialog.evaluate(element=>element.contains(document.activeElement)),'Keyboard focus stays in the modal after Remarks');
+          const action=await dialog.locator('button[type="submit"]').boundingBox();
+          assert.ok(action&&action.height>=43&&action.y>=0&&action.y+action.height<=page.viewportSize().height,'Sticky submission remains reachable at '+width+'px');
           await page.screenshot({ path: path.join(output, label + '-quick-collect.png'), fullPage: false });
           await dialog.locator('button[type="submit"]').click();
           await dialog.getByRole('status').waitFor();
@@ -329,6 +339,7 @@ async function main() {
           assert.equal(await dialog.locator('form').count(), 0);
           const postCount = await page.evaluate(() => window.__fixtureRequests.filter(request => request.url === '/api/payments' && request.method === 'POST').length);
           assert.equal(postCount, 1);
+          assert.equal(await page.evaluate(()=>window.__fixtureRequests.find(request=>request.url==='/api/payments'&&request.method==='POST')?.body?.notes),'Fixture keyboard note');
           await page.screenshot({ path: path.join(output, label + '-pending.png'), fullPage: false });
         }
         assert.deepEqual(errors, [], 'Application interactions must not throw');

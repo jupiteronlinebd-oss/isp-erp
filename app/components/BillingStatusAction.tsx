@@ -234,7 +234,9 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
     <div className="quick-collect-content" data-menu-key="quick-collect">
       <header><div><small>{t("Billing")}</small><h2 id={`quick-collect-title-${props.customerId}`}>{t("Receive Bill")}</h2></div>
         <button type="button" className="quick-collect-close" disabled={saving} aria-label={t("Close")} onClick={props.onClose}>×</button></header>
-      <section className="quick-collect-customer"><div><strong>{props.customerName}</strong><small>{props.customerCode}{props.phone ? " · " + props.phone : ""}</small></div>
+      <section className="quick-collect-customer"><div><strong>{props.customerName}</strong><small>
+        <span data-collection-client-code="">{bn ? "ক্লায়েন্ট কোড" : "Client Code"}: {props.customerCode || "—"}</span>
+        {props.phone && <span>{" · " + props.phone}</span>}</small></div>
         {billMonth && ready && <div><small>{bn ? "নির্বাচিত মাসের বকেয়া" : "Selected month due"}</small><strong>{money(invoices.reduce((sum,invoice)=>sum+invoiceBalance(invoice),0))}</strong></div>}</section>
       {!submission && matchedCustomer && ready && props.canViewPayments && props.status === "paid" && billMonth && <details className="quick-collect-history">
         <summary>{bn ? "রসিদ ও আদায়ের ইতিহাস" : "Receipt and payment history"}</summary>
@@ -288,6 +290,9 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
                 <div><dt>{t("Advance")}</dt><dd data-allocation="advance">{money((cashCents - appliedCents) / 100)}</dd></div></dl>
               <small>{bn ? "অনুমোদনের অপেক্ষায় থাকা আদায়ও বকেয়ার হিসাবে ধরা হয়েছে। অগ্রিম আলাদা হিসেবে জমা হবে; নতুন মাসের বিল তৈরি হবে না।" : "The available balance includes pending payments. Advance is recorded separately; no new invoice is created."}</small>
             </section>}
+            <label className="quick-collect-note">{t("Note / Remarks")}
+              <textarea rows={2} maxLength={500} value={notes} onChange={event => setNotes(event.target.value)} />
+            </label>
             <details className="quick-collect-extra">
               <summary>{bn ? "আদায়ের বিস্তারিত" : "Collection details"}</summary>
               <div className="quick-collect-grid">
@@ -299,7 +304,6 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
                   : <input readOnly value={data.entryByName || (bn ? "বর্তমান ব্যবহারকারী" : "Signed-in staff")} />}</label>
                 {data.canDiscount && invoiceDue > 0 && <label>{bn ? "ছাড় (৳)" : "Discount (৳)"}<input type="number" min="0" max={invoiceDue} step="0.01" value={discount} onChange={event => setDiscount(event.target.value)} /></label>}
               </div>
-              <label>{t("Note / Remarks")}<textarea rows={2} maxLength={500} value={notes} onChange={event => setNotes(event.target.value)} /></label>
               <small>{bn ? "এই আদায় লেজারে VAT হিসাব রাখা হয় না।" : "VAT is not tracked in this collection ledger."}</small>
             </details>
             <p className="quick-collect-options">{bn ? "স্বয়ংক্রিয় MikroTik আনব্লক ও SMS রসিদ এই ফর্মে চালু নেই।" : "Auto-unblock MikroTik PPPoE and SMS receipts are unavailable in this form."}</p>

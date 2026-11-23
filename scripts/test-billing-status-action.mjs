@@ -129,6 +129,12 @@ assert.equal(find(f.tree,node=>typeof node.type==="function"&&node.type.name==="
 methodSelect.props.onChange({target:{value:"bkash"}});await f.flush();
 assert.equal(find(f.tree,node=>typeof node.type==="function"&&node.type.name==="PaymentMethodBadge")?.props.method,"bkash","selected method and real logo stay in sync");
 for (const checkbox of nodes(f.tree).filter(node => node.type === "input" && node.props.type === "checkbox")) { assert.equal(checkbox.props.disabled, true); assert.equal(checkbox.props.checked, false); }
+const codeLabel=find(f.tree,n=>n.props?.["data-collection-client-code"]!==undefined);
+assert.match(text(codeLabel),/Client Code\s*:\s*C-007/);
+const note=find(f.tree,n=>n.type==="textarea");
+assert.ok(note&&!note.props.required,"Remarks is visibly offered without becoming required");
+assert.equal(nodes(find(f.tree,n=>n.props?.className==="quick-collect-extra")).includes(note),false,"Remarks is not inside collapsed details");
+note.props.onChange({target:{value:"Fixture note"}});await f.flush();
 const first = f.submit();
 const second = f.submit();
 assert.equal(f.calls.length, 1, "same-frame duplicate submit is blocked");
@@ -137,6 +143,7 @@ assert.equal(f.calls[0].url, "/api/payments");
 assert.equal(payload.invoice_id, 13);
 assert.equal(payload.linked_customer_id, 7);
 assert.equal(payload.customer_code, "C-007");
+assert.equal(payload.notes,"Fixture note");
 assert.equal(payload.amount, 450);
 assert.equal(payload.expected_remaining_paisa,45000,"Confirmation uses remaining balance including pending");
 assert.equal(payload.received_by, 19);
