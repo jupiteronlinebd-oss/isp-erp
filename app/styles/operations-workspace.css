@@ -16,11 +16,6 @@
   --work-line: var(--erp-border, #394c66);
   --work-blue: var(--erp-primary, #87caff);
 }
-/* Navigation keeps the shared shell palette when the workspace changes. */
-.j-shell:not([data-customized]):has(.bp-workspace, .jbd-overview)
-  :is(.j-topbar, .jbd-command-bar) {
-  --jos-mast: linear-gradient(100deg, #172949, #233363 64%, #17395d);
-}
 .j-shell:not([data-theme="dark"]):not([data-customized]):has(
     .bp-workspace,
     .jbd-overview
