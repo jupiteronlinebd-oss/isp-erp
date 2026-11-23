@@ -65,10 +65,16 @@
 .quick-collect-note .quick-collect-note-required{color:var(--receive-error);font-weight:750}
 .quick-collect-customer [data-collection-client-code]{font-weight:650}
 .quick-collect-history,.quick-collect-extra{margin:0 0 7px;font-size:12px}
-.quick-collect-history summary,.quick-collect-extra summary{cursor:pointer;min-height:28px;line-height:28px;font-weight:650}
+.quick-collect-history summary{cursor:pointer;min-height:28px;line-height:28px;font-weight:650}
 .quick-collect-history a{margin-right:8px;color:var(--receive-link);text-underline-offset:2px}
-.quick-collect-extra[open]{padding:0 8px 7px;border:1px solid var(--receive-card-line);border-radius:8px}
-.quick-collect-history summary,.quick-collect-extra summary{color:var(--receive-heading)}
+.quick-collect-extra{padding:5px 8px 6px;border:1px solid var(--receive-card-line);border-radius:8px}
+.quick-collect-extra>strong{display:block;margin-bottom:4px;color:var(--receive-heading)}
+.quick-collect-method{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:0 5px;min-width:0}
+.quick-collect-method-badge{grid-column:1/-1;margin:-4px 0 4px}
+.quick-collect-content .quick-collect-cash{min-height:38px;margin-bottom:7px;padding:4px 6px;white-space:nowrap;color:var(--receive-heading);background:var(--receive-paper);border-color:var(--receive-line)}
+.quick-collect-content .quick-collect-cash[aria-pressed=true]{background:var(--receive-wash);border-color:var(--receive-cyan)}
+@media(max-width:520px){.quick-collect-content .quick-collect-cash{min-height:44px}}
+.quick-collect-history summary{color:var(--receive-heading)}
 .quick-collect-options,.quick-collect-approval{margin:5px 0;color:var(--receive-muted);font-size:11px}
 .quick-collect-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:8px;flex-wrap:wrap}
 .quick-collect-footer.quick-collect-sticky{position:sticky;bottom:0;padding:7px 0 calc(7px + env(safe-area-inset-bottom,0px));background:var(--receive-paper);border-top:1px solid var(--receive-card-line)}

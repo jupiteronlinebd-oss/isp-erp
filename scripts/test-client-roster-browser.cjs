@@ -210,7 +210,7 @@ async function checkSavedCollection(page,name,label){
     assert.equal(await dialog.locator(`svg[data-brand="${method}"]`).count(),1,'The chosen payment method uses its real local symbol');
   }
   const advanced=dialog.locator('.quick-collect-extra');
-  await advanced.locator('summary').click();
+  assert.equal(await advanced.isVisible(),true);
   assert.match(await advanced.innerText(),/Received By/);
   const receiver=advanced.locator('select');
   assert.equal(await receiver.inputValue(),'19','Received By defaults to the authenticated staff');
@@ -218,7 +218,11 @@ async function checkSavedCollection(page,name,label){
   assert.equal(await receiver.inputValue(),'20','Already scoped staff can be selected');
   assert.equal(await advanced.locator('input[type="number"]').count(),0,'Advance-only cannot apply discount');
   assert.match(await advanced.innerText(),/VAT is not tracked/);
-  await advanced.locator('summary').click();
+  assert.equal(await advanced.isVisible(),true);
+  const cash=dialog.locator('[data-collection-cash]');
+  await cash.click();
+  assert.equal(await cash.getAttribute('aria-pressed'),'true');
+  assert.equal(await dialog.locator('[data-collection-method]').inputValue(),'cash');
   await page.screenshot({path:path.join(output,label+'-paid-advance.png'),fullPage:false});
   await dialog.locator('.quick-collect-close').click();await page.keyboard.press('Escape');
   const noInvoice=rows.nth(3).locator('.billing-status-button.no-invoice');
@@ -330,6 +334,8 @@ async function main() {
           assert.match(await dialog.locator('[data-collection-client-code]').innerText(),/^Client Code:\s*JBD-1002$/);
           const note=dialog.locator('.quick-collect-note textarea');
           assert.equal(await note.isVisible(),true,'Remarks is visible without expanding Collection details');
+          assert.equal(await dialog.locator('[data-collection-cash]').getAttribute('aria-pressed'),'true','Cash starts visibly selected');
+          assert.equal(await dialog.locator('.quick-collect-extra input[type=number]').isVisible(),true,'Authorized discount is visible');
           assert.equal(await note.getAttribute('required'),null,'Remarks remains optional');
           await note.focus();await page.keyboard.type('Fixture keyboard note');
           assert.equal(await note.inputValue(),'Fixture keyboard note');

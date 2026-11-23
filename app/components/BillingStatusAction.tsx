@@ -287,10 +287,28 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
             </p>}
             <div className="quick-collect-grid">
               <label>{bn ? "আদায়ের পরিমাণ (৳)" : "Amount to collect (৳)"}<input data-collection-amount="" type="number" min="0.01" max="100000000" step="0.01" required value={amount} onChange={event => setAmount(event.target.value)} /></label>
-              <label>{t("Payment Method")}<select data-collection-method="" aria-label={t("Payment Method")} value={method} onChange={event => setMethod(event.target.value)}>{[["cash", "Cash"], ["bkash", "bKash"], ["nagad", "Nagad"], ["rocket", "Rocket"], ["bank", "Bank"], ["bank_transfer", "Bank Transfer"], ["manual_send_money", "Manual Send Money"], ["other", "Other"]].map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select><PaymentMethodBadge method={method} /></label>
+              <div className="quick-collect-method">
+              <label>{t("Payment Method")}<select data-collection-method="" aria-label={t("Payment Method")} value={method} onChange={event => setMethod(event.target.value)}>{[["cash", "Cash"], ["bkash", "bKash"], ["nagad", "Nagad"], ["rocket", "Rocket"], ["bank", "Bank"], ["bank_transfer", "Bank Transfer"], ["manual_send_money", "Manual Send Money"], ["other", "Other"]].map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
+                <button type="button" className="quick-collect-cash" data-collection-cash="" aria-label={t("Cash")}
+                  aria-pressed={method === "cash"} onClick={() => setMethod("cash")}>{method === "cash" ? <PaymentMethodBadge method={method} /> : t("Cash")}</button>
+                {method !== "cash" && <span className="quick-collect-method-badge"><PaymentMethodBadge method={method} /></span>}
+              </div>
               <label>{bn ? "ট্রানজেকশন / রেফারেন্স" : "Transaction / Reference"}<input value={reference} onChange={event => setReference(event.target.value)} maxLength={100} minLength={3} /></label>
               <label>{t("Payment Date")}<input type="date" required value={paymentDate} max={today} min={data.canBackdate ? undefined : today} onChange={event => setPaymentDate(event.target.value)} /></label>
 
+            </div>
+            <div className="quick-collect-extra" role="group" aria-label={bn ? "আদায়ের বিস্তারিত" : "Collection details"}>
+              <strong>{bn ? "আদায়ের বিস্তারিত" : "Collection details"}</strong>
+              <div className="quick-collect-grid">
+                <label>{bn ? "যিনি টাকা নিয়েছেন" : "Received By"}{data.canAssignReceiver
+                  ? <select value={receiver} onChange={event => setAssignedReceiver(event.target.value)}>
+                      <option value={currentStaffId}>{data.entryByName || (bn ? "বর্তমান ব্যবহারকারী" : "Signed-in staff")}</option>
+                      {scopedReceivers.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}
+                    </select>
+                  : <input readOnly value={data.entryByName || (bn ? "বর্তমান ব্যবহারকারী" : "Signed-in staff")} />}</label>
+                {data.canDiscount && invoiceDue > 0 && <label>{bn ? "ছাড় (৳)" : "Discount (৳)"}<input type="number" min="0" max={invoiceDue} step="0.01" value={discount} onChange={event => setDiscount(event.target.value)} /></label>}
+              </div>
+              <small>{bn ? "এই আদায় লেজারে VAT হিসাব রাখা হয় না।" : "VAT is not tracked in this collection ledger."}</small>
             </div>
             {showAllocation && <section className="quick-collect-allocation" aria-live="polite" data-collection-allocation="">
               <strong>{bn ? "প্রস্তাবিত আদায়ের হিসাব" : "Proposed allocation"}</strong>
@@ -304,19 +322,6 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
                 aria-describedby={remarkRequired ? remarkHint : undefined} onChange={event => setNotes(event.target.value)} />
               {remarkRequired && <small id={remarkHint}>{bn ? "বিলের মূল পরিমাণ থেকে পার্থক্য বা ছাড়ের কারণ লিখুন।" : "Explain the difference from the issued bill or the reason for the discount."}</small>}
             </label>
-            <details className="quick-collect-extra">
-              <summary>{bn ? "আদায়ের বিস্তারিত" : "Collection details"}</summary>
-              <div className="quick-collect-grid">
-                <label>{bn ? "যিনি টাকা নিয়েছেন" : "Received By"}{data.canAssignReceiver
-                  ? <select value={receiver} onChange={event => setAssignedReceiver(event.target.value)}>
-                      <option value={currentStaffId}>{data.entryByName || (bn ? "বর্তমান ব্যবহারকারী" : "Signed-in staff")}</option>
-                      {scopedReceivers.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}
-                    </select>
-                  : <input readOnly value={data.entryByName || (bn ? "বর্তমান ব্যবহারকারী" : "Signed-in staff")} />}</label>
-                {data.canDiscount && invoiceDue > 0 && <label>{bn ? "ছাড় (৳)" : "Discount (৳)"}<input type="number" min="0" max={invoiceDue} step="0.01" value={discount} onChange={event => setDiscount(event.target.value)} /></label>}
-              </div>
-              <small>{bn ? "এই আদায় লেজারে VAT হিসাব রাখা হয় না।" : "VAT is not tracked in this collection ledger."}</small>
-            </details>
             <p className="quick-collect-options">{bn ? "স্বয়ংক্রিয় MikroTik আনব্লক ও SMS রসিদ এই ফর্মে চালু নেই।" : "Auto-unblock MikroTik PPPoE and SMS receipts are unavailable in this form."}</p>
             <p className="quick-collect-approval">{bn ? "বিল ও অগ্রিম আদায় স্বতন্ত্র অনুমোদনের জন্য জমা হবে।" : "Collections and advances are submitted for independent approval."}</p>
           </fieldset>

@@ -128,9 +128,17 @@ assert.equal(nodes(f.tree).some(node => node.type === "option" && node.props.val
 assert.equal(nodes(f.tree).some(node => node.type === "option" && [12,15].includes(node.props.value)), false, "foreign and cancelled invoices are excluded");
 const methodSelect=find(f.tree,node=>node.type==="select"&&node.props["data-collection-method"]!==undefined);
 assert.equal(methodSelect.props["aria-label"],"Payment Method");
+assert.equal(methodSelect.props.value,"cash");
+const cashShortcut=()=>find(f.tree,n=>n.props?.["data-collection-cash"]!==undefined);
+assert.equal(cashShortcut().props["aria-pressed"],true);
+assert.equal(cashShortcut().props.type,"button");
 assert.equal(find(f.tree,node=>typeof node.type==="function"&&node.type.name==="PaymentMethodBadge")?.props.method,"cash");
 methodSelect.props.onChange({target:{value:"bkash"}});await f.flush();
 assert.equal(find(f.tree,node=>typeof node.type==="function"&&node.type.name==="PaymentMethodBadge")?.props.method,"bkash","selected method and real logo stay in sync");
+assert.equal(cashShortcut().props["aria-pressed"],false);
+cashShortcut().props.onClick();await f.flush();assert.equal(cashShortcut().props["aria-pressed"],true);
+assert.equal(find(f.tree,n=>n.props?.["data-collection-method"]!==undefined).props.value,"cash");
+assert.equal(find(f.tree,n=>n.props?.className==="quick-collect-extra").type,"div","Collection details do not require opening a disclosure");
 for (const checkbox of nodes(f.tree).filter(node => node.type === "input" && node.props.type === "checkbox")) { assert.equal(checkbox.props.disabled, true); assert.equal(checkbox.props.checked, false); }
 const codeLabel=find(f.tree,n=>n.props?.["data-collection-client-code"]!==undefined);
 assert.match(text(codeLabel),/Client Code\s*:\s*C-007/);
@@ -151,7 +159,7 @@ assert.equal(payload.collection_entry_context,"web_row_receive_bill");
 assert.equal(payload.amount, 450);
 assert.equal(payload.expected_remaining_paisa,45000,"Confirmation uses remaining balance including pending");
 assert.equal(payload.received_by, 19);
-assert.equal(payload.payment_method,"bkash");
+assert.equal(payload.payment_method,"cash");
 assert.equal(payload.auto_unblock, undefined);
 assert.equal(payload.send_sms, undefined);
 f.respond(); await first; await second; await f.flush();

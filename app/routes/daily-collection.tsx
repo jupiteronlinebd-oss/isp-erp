@@ -341,7 +341,10 @@ function CollectionView({data,submissionCopy,setSubmissionCopy}:{data:any;submis
        setAmount(bill?Math.max(0,Number(bill.amount)-Number(bill.received||0)).toFixed(2):"");
      }}><option value="">{bn?"ইনভয়েস বেছে নিন":"Select invoice"}</option>{customerInvoices.map((i:any)=><option key={i.id} value={i.id}>{i.invoice_number} · {money(Math.max(0,Number(i.amount)-Number(i.received||0)))}</option>)}</select></label>
      <label>{t("Received amount (BDT) *")}<input type="number" min="0.01" max="100000000" step="0.01" required value={amount} onChange={e=>setAmount(e.target.value)}/></label>
-     <label>{t("Payment method *")}<select value={method} onChange={e=>setMethod(e.target.value)}>{[["cash","Cash"],["bank","Bank"],["bkash","bKash"],["nagad","Nagad"],["rocket","Rocket"],["sslcommerz","SSLCommerz"],["manual_send_money","Manual Send Money"],["other","Other"]].map(([id,label])=><option key={id} value={id}>{t(label)}</option>)}</select></label>
+     <div className="receive-method">
+     <label>{t("Payment method *")}<select data-collection-method="" value={method} onChange={e=>setMethod(e.target.value)}>{[["cash","Cash"],["bank","Bank"],["bkash","bKash"],["nagad","Nagad"],["rocket","Rocket"],["sslcommerz","SSLCommerz"],["manual_send_money","Manual Send Money"],["other","Other"]].map(([id,label])=><option key={id} value={id}>{t(label)}</option>)}</select></label>
+       <button type="button" data-collection-cash="" className="receive-cash" aria-pressed={method==="cash"} onClick={()=>setMethod("cash")}>{t("Cash")}</button>
+     </div>
      <label>{t("Received Date")}<input type="date" required value={paymentDate} min={data.canBackdate?undefined:todayDhaka} max={todayDhaka} onChange={e=>setPaymentDate(e.target.value)}/></label>
    </div>
    {selected&&Number(amount)>0&&<div className="receive-allocation" aria-live="polite">
@@ -349,7 +352,7 @@ function CollectionView({data,submissionCopy,setSubmissionCopy}:{data:any;submis
      <span>{bn?"বাকি বকেয়া":"Remaining due"} <b>{money(remainingDue)}</b></span>
      <span>{bn?"অগ্রিম":"Advance"} <b>{money(advanceCash)}</b></span>
    </div>}
-   <details className="receive-extras" open={!selectedCustomer||undefined}><summary>{bn?"আদায়কারী, ছাড় ও অতিরিক্ত তথ্য":"Collector, discount and other details"}</summary>
+   <div className="receive-extras" role="group" aria-label={bn?"আদায়ের বিস্তারিত":"Collection details"}><strong>{bn?"আদায়ের বিস্তারিত":"Collection details"}</strong>
      <div className="receive-grid">
        <label>{t("Received By — actual collector")}{data.canAssignReceiver?<select value={receiverId} onChange={e=>setReceiverId(e.target.value)}><option value="">{t("Not assigned")}</option>{data.staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select>:<input readOnly value={data.entryByName}/>}</label>
        {data.canDiscount&&<label>{t("Discount (BDT)")}<input type="number" min="0" max="100000000" step="0.01" value={discount} onChange={e=>setDiscount(e.target.value)}/></label>}
@@ -359,7 +362,7 @@ function CollectionView({data,submissionCopy,setSubmissionCopy}:{data:any;submis
        <label>{t("Note / Remarks")}<textarea rows={1} maxLength={500} value={notes} onChange={e=>setNotes(e.target.value)}/></label>
      </div>
      {selected&&<small>{t("Bill Month")} {selected.billing_period||"—"} · {t("Invoice total")} {money(selected.amount)} · {t("Applied / pending")} {money(selected.received)} · {t("Entry By")} {data.entryByName}</small>}
-   </details>
+   </div>
    <footer className="receive-submit"><button data-erp-style="receive-submit" type="submit" disabled={saving||!entryCustomerCode.trim()||!amount||(linked&&!selected)}>{saving?t("Saving…"):t("Receive Bill")}</button></footer>
  </form>}
  {notice&&<div className="notice" role="status">{notice}</div>}
