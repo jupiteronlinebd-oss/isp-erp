@@ -8,12 +8,25 @@ import { canOpenStaffModule, findStaffModule, hasStaffPermission, isStaffAdminis
 import { MobileShell } from '@/components/mobile-shell';
 import { AppIcon } from '@/components/app-icon';
 import { useMobileLanguage } from '@/lib/mobile-language';
+import { useDisplayLabel } from '@/components/app-display-copy-provider';
+import { ReceiveBill } from '@/components/receive-bill';
+import { receiveBillTarget, receiveStatus } from '@/lib/receive-bill';
 
 type Row = Record<string, unknown>;
 type Payload = Record<string, unknown>;
 type Translate = (label: string) => string;
 const bn: Record<string, string> = {
-  'Clients':'গ্রাহক', 'Billing & collections':'বিলিং ও আদায়', 'Support tickets':'সাপোর্ট টিকিট',
+  'Receive Bill':'বিল গ্রহণ', 'Done':'সম্পন্ন', 'Close':'বন্ধ',
+  'Loading invoice choices…':'বিলের তালিকা লোড হচ্ছে…', 'Invoice choices temporarily unavailable.':'বিলের তালিকা সাময়িকভাবে পাওয়া যাচ্ছে না।',
+  'No eligible invoice for this customer.':'এই গ্রাহকের উপযুক্ত বিল পাওয়া যায়নি।', 'Choose invoice':'বিল বেছে নিন',
+  'Advance · no outstanding amount on this invoice':'অগ্রিম · এই বিলে বকেয়া নেই', 'Amount still available to receive':'এই বিলে গ্রহণযোগ্য বাকি টাকা',
+  'Unique receipt or transaction reference':'অনন্য রসিদ বা লেনদেন রেফারেন্স', 'Submit for approval':'অনুমোদনের জন্য জমা দিন', 'Submitting…':'জমা হচ্ছে…',
+  'Receipt submitted for approval. It is not settled.':'রসিদ অনুমোদনের জন্য জমা হয়েছে। হিসাব এখনো চূড়ান্ত নয়।',
+  'Receipt not confirmed. Check this reference in Collections before creating another receipt.':'রসিদ নিশ্চিত হয়নি। আরেকটি রসিদ করার আগে আদায় তালিকায় এই রেফারেন্স দেখুন।',
+  'Receipt was not accepted. Refresh and review the invoice.':'রসিদ গ্রহণ হয়নি। হালনাগাদ করে বিলটি দেখুন।',
+  'Enter a valid amount and a unique receipt or transaction reference.':'সঠিক পরিমাণ ও একটি অনন্য রসিদ বা লেনদেন রেফারেন্স লিখুন।',
+  cash:'নগদ', bank_transfer:'ব্যাংক ট্রান্সফার', bkash:'বিকাশ', nagad:'নগদ মোবাইল', rocket:'রকেট', other:'অন্যান্য',
+  'Online Client Monitoring':'অনলাইন গ্রাহক পর্যবেক্ষণ', 'Status unavailable':'অবস্থা পাওয়া যায়নি', 'Server':'সার্ভার', 'Connection type':'সংযোগের ধরন', 'Sub-zone':'সাব-জোন', 'Box':'বক্স', 'Clients':'গ্রাহক', 'Billing & collections':'বিলিং ও আদায়', 'Support tickets':'সাপোর্ট টিকিট',
   'Network monitoring':'নেটওয়ার্ক মনিটরিং', 'Branch / POP':'ব্রাঞ্চ / পপ', 'Reports':'রিপোর্ট',
   'BTRC Reports':'বিটিআরসি রিপোর্ট', 'OLT Monitoring':'ওএলটি মনিটরিং', 'Network Accounting':'নেটওয়ার্ক অ্যাকাউন্টিং',
   'Payment Settings':'পেমেন্ট সেটিংস', 'Back':'ফিরে যান', 'Refresh':'রিফ্রেশ', 'Search':'খুঁজুন',
@@ -226,10 +239,18 @@ function Detail({ label, content, t }: { label: string; content: unknown; t: Tra
 function Status({ status, t }: { status: unknown; t: Translate }) {
   const text = value(status);
   const good = ['active', 'online', 'connected', 'paid', 'completed', 'resolved'].includes(text.toLowerCase());
-  const bad = ['offline', 'blocked', 'overdue', 'urgent', 'critical', 'failed'].includes(text.toLowerCase());
+  const caution = text.toLowerCase() === 'partial';
+  const bad = ['due','offline', 'blocked', 'overdue', 'urgent', 'critical', 'failed'].includes(text.toLowerCase());
   const labels: Record<string, string> = { active: 'Active', inactive: 'Inactive', left: 'Left', blocked: 'Blocked', online: 'Online', offline: 'Offline', connected: 'Connected', paid: 'Paid', unpaid: 'Unpaid', partial: 'Partial', overdue: 'Overdue', completed: 'Completed', failed: 'Failed', open: 'Open', in_progress: 'In progress', pending: 'Pending', resolved: 'Resolved', closed: 'Closed' };
-  return <Text style={[styles.status, good && styles.statusGood, bad && styles.statusBad]}>{text === '—' ? t('Unknown') : t(labels[text.toLowerCase()] || text)}</Text>;
+  return <Text style={[styles.status, good && styles.statusGood, caution && {backgroundColor:'#fff3cf',color:'#614414'}, bad && styles.statusBad]}>{text === '—' ? t('Unknown') : t(labels[text.toLowerCase()] || text)}</Text>;
 }
+function monitoringStatus(status: unknown, checked: unknown) {
+  if ((status !== 'online' && status !== 'offline') || typeof checked !== 'string') return 'Status unavailable';
+  const stamp = checked.replace(' ', 'T');
+  const millis = Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(stamp) ? stamp : stamp + 'Z');
+  return Number.isFinite(millis) && millis <= Date.now() && Date.now()-millis <= 300000 ? status : 'Status unavailable';
+}
+
 function DataCard({ module, tab, item, t, onChangeStatus }: { module: string; tab: string; item: Row; t: Translate; onChangeStatus?: (ticket: Row) => void }) {
   if (module === 'customers') return <View style={styles.recordCard}>
     <View style={styles.cardBody}>
@@ -239,14 +260,21 @@ function DataCard({ module, tab, item, t, onChangeStatus }: { module: string; ta
       <Detail label="Zone" content={item.zone_name} t={t}/>
       <Detail label="Address" content={item.present_address || item.address} t={t}/>
       <Detail label="Phone" content={item.phone} t={t}/>
-      <Detail label="Due" content={money(item.due)} t={t}/>
+      <Detail label="Due" content={money(item.due)} t={t}/>{receiveStatus(item.list_payment_status)?<Status status={receiveStatus(item.list_payment_status)} t={t}/>:null}
     </View>
     <View style={styles.metadataStrip}><View style={styles.metadataColumn}><Text style={styles.metadataLabel}>{t('Connection')}</Text><Status status={item.connection_status} t={t}/></View><View style={styles.metadataColumn}><Text style={styles.metadataLabel}>{t('Expires')}</Text><Text selectable style={styles.metadataValue}>{value(item.expire_date)}</Text></View></View>
     {item.last_checked_at != null && <Text style={styles.cardNote}>{t('Last checked')}: {value(item.last_checked_at)}</Text>}
   </View>;
+  if (module === 'onlineClients') return <View style={styles.recordCard}>
+    <View style={styles.cardBody}><Text style={styles.customerName}>{value(item.name)}</Text>
+      <Detail label="Client Code" content={item.client_code} t={t}/><Detail label="Server" content={item.server_name} t={t}/>
+      <Detail label="Protocol" content={item.protocol_type} t={t}/><Detail label="Zone" content={[item.zone_name,item.sub_zone_name,item.box_name].filter(Boolean).join(' / ')} t={t}/>
+      <Text style={styles.muted}>{t('Last checked')}: {value(item.last_checked_at)}</Text>
+      <Status status={monitoringStatus(item.live_status,item.last_checked_at)} t={t}/>{receiveStatus(item.list_payment_status)?<Status status={receiveStatus(item.list_payment_status)} t={t}/>:null}</View>
+  </View>;
   if (module === 'billing') return <View style={styles.recordCard}>
     <View style={styles.cardBody}>
-      <View style={styles.cardHeader}><View style={styles.cardHeading}><Text selectable style={styles.customerName}>{value(item.customer_name || item.invoice_number)}</Text><Text selectable style={styles.recordCode}>{value(item.invoice_number || item.reference || item.transaction_id)}</Text></View><View style={styles.amountBlock}><Text selectable style={styles.recordAmount}>{money(item.amount)}</Text><Text style={styles.amountCaption}>{t('Amount')}</Text><Status status={tab === 'payments' ? item.payment_status : item.status} t={t}/></View></View>
+      <View style={styles.cardHeader}><View style={styles.cardHeading}><Text selectable style={styles.customerName}>{value(item.customer_name || item.invoice_number)}</Text><Text selectable style={styles.recordCode}>{value(item.invoice_number || item.reference || item.transaction_id)}</Text></View><View style={styles.amountBlock}><Text selectable style={styles.recordAmount}>{money(item.amount)}</Text><Text style={styles.amountCaption}>{t('Amount')}</Text><Status status={tab === 'payments' ? item.payment_status : receiveStatus(item.status) || item.status} t={t}/></View></View>
       {tab === 'payments' ? <><Detail label="Method" content={item.payment_method} t={t}/><Detail label="Reference" content={item.reference || item.transaction_id} t={t}/><Detail label="Discount" content={money(item.discount_amount)} t={t}/></> : <Detail label="Package" content={item.package_name} t={t}/>}
       <Detail label="Phone" content={item.customer_phone} t={t}/>
     </View>
@@ -313,16 +341,22 @@ export default function OperationsScreen() {
   const module = findStaffModule(params.module);
   const initialTab = params.tab === 'payments' || params.tab === 'invoices' ? params.tab : undefined;
   const { language } = useMobileLanguage();
+  const clientsTitle=useDisplayLabel('clientsTitle',language),clientsSubtitle=useDisplayLabel('clientsSubtitle',language);
+  const billingTitle=useDisplayLabel('billingTitle',language),billingSubtitle=useDisplayLabel('billingSubtitle',language);
+  const monitoringTitle=useDisplayLabel('monitoringTitle',language),monitoringSubtitle=useDisplayLabel('monitoringSubtitle',language);
+  const presentation = module?.key==='customers' ? [clientsTitle,clientsSubtitle] :
+    module?.key==='billing' ? [billingTitle,billingSubtitle] : module?.key==='onlineClients'?[monitoringTitle,monitoringSubtitle]:[];
   const t: Translate = label => language === 'bn' ? bn[label] || label : label;
   if (loading) return <SafeAreaView style={styles.center}><ActivityIndicator color="#0864c1"/></SafeAreaView>;
   if (!module || !canOpenStaffModule(identity, module) || module.key === 'hrm') {
     return <SafeAreaView style={styles.center}><Text style={styles.title}>{t('Module unavailable')}</Text><Text style={styles.muted}>{t('Your account cannot open this module.')}</Text><Pressable onPress={() => router.replace('/')} style={styles.button}><Text style={styles.buttonText}>{t('Back')}</Text></Pressable></SafeAreaView>;
   }
-  return <StaffRecords key={`${module.key}:${identity?.staffId}:${initialTab || ''}:${params.q || ''}`} identity={identity!} module={module} language={language} initialTab={initialTab} initialQuery={params.q}/>;
+  return <StaffRecords key={`${module.key}:${identity?.staffId}:${initialTab || ''}:${params.q || ''}`} identity={identity!} presentation={presentation} module={module} language={language} initialTab={initialTab} initialQuery={params.q}/>;
 }
 
-function StaffRecords({ identity, module, language, initialTab, initialQuery }: { identity: MobileIdentity; module: StaffModule; language: string; initialTab?: string; initialQuery?: string }) {
+function StaffRecords({ identity, module, language, initialTab, initialQuery, presentation }: { identity: MobileIdentity; presentation: string[]; module: StaffModule; language: string; initialTab?: string; initialQuery?: string }) {
   const { logout } = useAuth();
+  const configuredSearch=useDisplayLabel('recordSearchLabel',language === 'bn' ? 'bn' : 'en');
   const t: Translate = label => language === 'bn' ? bn[label] || label : label;
   const allowedReports = reportTabs.filter(([key, , permission]) =>
     (key !== 'security' || isStaffAdministrator(identity)) && (isStaffAdministrator(identity) || hasStaffPermission(identity, permission)));
@@ -346,11 +380,15 @@ function StaffRecords({ identity, module, language, initialTab, initialQuery }: 
   const [visibleCount, setVisibleCount] = useState(25);
   const [supportEdit, setSupportEdit] = useState<SupportEdit | null>(null);
   const [supportNotice, setSupportNotice] = useState('');
+  const [monitorFilters,setMonitorFilters] = useState<Record<string,string>>({});
+  const [receive, setReceive] = useState<{customerId:number; preferredInvoiceId?:number} | null>(null);
+  const canReceive = (module.key === 'customers' || module.key === 'onlineClients' || module.key === 'billing' && tab === 'invoices')
+    && hasStaffPermission(identity, 'billing.view') && hasStaffPermission(identity, 'payments.create');
   const canManageSupport = module.key === 'support' && isStaffAdministrator(identity);
   const basePath = staffDataPath(module.key, { page, query, tab, month, ...dates });
   // Append only filters actually supported by the existing authenticated APIs.
   // Other status choices explicitly filter the currently loaded result set.
-  const path = module.key === 'customers' && statusFilter ? `${basePath}&status=${encodeURIComponent(statusFilter)}`
+  const path = module.key === 'onlineClients' ? `${basePath}&${new URLSearchParams({...monitorFilters,status:statusFilter})}` : module.key === 'customers' && statusFilter ? `${basePath}&status=${encodeURIComponent(statusFilter)}`
     : module.key === 'billing' && tab === 'payments' ? `${basePath}&${new URLSearchParams({ from: dates.from, to: dates.to })}` : basePath;
   // A response only belongs to the exact request that produced it. Switching
   // filters/pages hides the old response immediately, before effects run.
@@ -359,6 +397,26 @@ function StaffRecords({ identity, module, language, initialTab, initialQuery }: 
   const loading = current === null;
   const error = filterError || current?.error || '';
   const expired = current?.expired === true;
+  const monitorOptions = record((data || requestState?.data)?.options);
+  const selectMonitor = (key: string, value: string) => {
+    setMonitorFilters(previous => ({...previous,[key]:value,
+      ...(key==='zone'?{sub_zone:'',box:''}:key==='sub_zone'?{box:''}:{})}));
+    setPage(1);
+  };
+  const monitorSelectors = module.key === 'onlineClients' ? <View style={styles.card}>
+    {([['server','Server','servers'],['protocol','Protocol','protocols'],['connection_type','Connection type','types'],['zone','Zone','zones'],['sub_zone','Sub-zone','subZones'],['box','Box','boxes'],['olt','OLT','olts']] as const).map(([key,label,optionKey])=>{
+      const options = monitorOptions[optionKey];
+      if (!Array.isArray(options) || !options.length) return null;
+      const choices=options.flatMap(opt=>{
+        if(typeof opt==='string') return [[opt,opt]];
+        const obj=record(opt), parent=key==='sub_zone'?monitorFilters.zone:key==='box'?monitorFilters.sub_zone:undefined;
+        return typeof obj.name==='string'&&Number.isSafeInteger(obj.id)&&(!parent||String(obj.parent_id)===parent)?[[String(obj.id),obj.name]]:[];
+      });
+      return <View key={key}><Text style={styles.muted}>{t(label)}</Text><ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        {[['','All'],...choices].map(([v,l])=><Pressable accessibilityRole="button" accessibilityState={{selected:(monitorFilters[key]||'')===v}} style={styles.outline} key={v} onPress={()=>selectMonitor(key,v)}><Text style={styles.link}>{t(l)}</Text></Pressable>)}
+      </ScrollView></View>;
+    })}
+  </View> : null;
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
@@ -406,23 +464,24 @@ function StaffRecords({ identity, module, language, initialTab, initialQuery }: 
     return items;
   }, [data, module.key, tab, query]);
   const records = useMemo(() => {
-    if (!statusFilter || module.key === 'customers') return sourceRecords;
+    if (!statusFilter || module.key === 'customers' || module.key === 'onlineClients') return sourceRecords;
     return sourceRecords.filter(item => String(module.key === 'billing' && tab === 'payments' ? item.payment_status : item.status || '').toLowerCase() === statusFilter);
   }, [sourceRecords, statusFilter, module.key, tab]);
   const statusOptions: readonly (readonly [string, string])[] = module.key === 'customers'
     ? [['active', 'Active'], ['inactive', 'Inactive'], ['left', 'Left'], ['blocked', 'Blocked']]
+    : module.key === 'onlineClients' ? [['online','Online'],['offline','Offline'],['unknown','Status unavailable']]
     : module.key === 'support' ? ticketStatuses
     : module.key === 'billing' ? tab === 'payments' ? [['completed', 'Completed'], ['pending', 'Pending'], ['failed', 'Failed']]
       : [['paid', 'Paid'], ['unpaid', 'Unpaid'], ['partial', 'Partial'], ['overdue', 'Overdue']]
     : (module.key === 'network' || module.key === 'olt') && tab !== 'alerts' ? [['online', 'Online'], ['offline', 'Offline']] : [];
-  const paginated = module.key === 'customers' || module.key === 'accounting' || module.key === 'btrc' || module.key === 'billing' && tab === 'payments';
+  const paginated = module.key === 'onlineClients' || module.key === 'customers' || module.key === 'accounting' || module.key === 'btrc' || module.key === 'billing' && tab === 'payments';
   const pagination = record(data?.pagination);
   const currentPage = Number(pagination.page || data?.page || page);
   const knownPages = Number(pagination.totalPages || data?.pages || 0);
   const hasNext = module.key === 'accounting' ? records.length >= 25 : knownPages > currentPage;
   const showDates = module.key === 'reports' || module.key === 'accounting' || module.key === 'billing' && tab === 'payments';
   const chooseTab = (key: string) => { setTab(key); setPage(1); setQuery(''); setDraft(''); setVisibleCount(25); setFilterError(''); setStatusFilter(''); setDates({ from: '', to: '' }); setFromDraft(''); setToDraft(''); };
-  const clearFilters = () => { setDraft(''); setQuery(''); setStatusFilter(''); setFromDraft(''); setToDraft(''); setDates({ from: '', to: '' }); setPage(1); setVisibleCount(25); setFilterError(''); };
+  const clearFilters = () => { setMonitorFilters({}); setDraft(''); setQuery(''); setStatusFilter(''); setFromDraft(''); setToDraft(''); setDates({ from: '', to: '' }); setPage(1); setVisibleCount(25); setFilterError(''); };
   const chooseStatus = (status: string) => { setStatusFilter(status); setPage(1); setVisibleCount(25); };
   const onlyToday = () => {
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -433,13 +492,13 @@ function StaffRecords({ identity, module, language, initialTab, initialQuery }: 
     if (showDates && fromDraft && toDraft && fromDraft > toDraft) { setFilterError(t('The start date must be on or before the end date.')); return; }
     setFilterError(''); setVisibleCount(25); setQuery(draft.trim()); setDates({ from: fromDraft, to: toDraft }); setPage(1); setRefresh(n => n + 1);
   };
-  const hasFilters = !!(query || statusFilter || dates.from || dates.to);
+  const hasFilters = !!(query || statusFilter || dates.from || dates.to || Object.values(monitorFilters).some(Boolean));
   const total = pagination.total ?? data?.total;
   const knownTotal = total != null && Number.isFinite(Number(total)) && Number(total) >= 0 ? Number(total) : null;
   const shown = paginated ? records.length : Math.min(visibleCount, records.length);
   const searchPlaceholder = module.key === 'customers' ? 'Search name, client code or phone'
     : module.key === 'billing' && tab === 'payments' ? 'Search name, phone, invoice or reference'
-    : ['support', 'network', 'olt', 'branches', 'paymentSettings'].includes(module.key) || module.key === 'billing' ? 'Search loaded records' : 'Search these records';
+    : ['support', 'network', 'olt', 'branches', 'paymentSettings'].includes(module.key) || module.key === 'billing' ? 'Search loaded records' : configuredSearch;
   const summary = record(data?.summary);
   const sourceLabel = module.key === 'billing' && tab === 'invoices' ? 'Invoice records (latest 500)'
     : module.key === 'support' ? 'Ticket queue (latest 100)' : module.key === 'network' || module.key === 'olt' ? 'Network inventory (bounded recent records)'
@@ -462,9 +521,14 @@ function StaffRecords({ identity, module, language, initialTab, initialQuery }: 
     {error !== '' && <View style={styles.errorBox}><Text accessibilityRole="alert" style={styles.error}>{error}</Text><Pressable onPress={() => expired ? void logout().then(() => router.replace('/')) : setRefresh(n => n + 1)} style={styles.outline}><Text style={styles.link}>{t(expired ? 'Sign in again' : 'Retry')}</Text></Pressable></View>}
   </View>;
   const footer = <View style={styles.footer}>{paginated && data && (!error) ? <View style={styles.pagination}><Pressable accessibilityRole="button" disabled={currentPage <= 1 || loading} onPress={() => setPage(Math.max(1, currentPage - 1))} style={[styles.outline, currentPage <= 1 && styles.disabled]}><Text style={styles.link}>{t('Previous')}</Text></Pressable><Text style={styles.muted}>{t('Page')} {currentPage}{knownPages > 0 ? ` / ${knownPages}` : ''}</Text><Pressable accessibilityRole="button" disabled={!hasNext || loading} onPress={() => setPage(currentPage + 1)} style={[styles.outline, !hasNext && styles.disabled]}><Text style={styles.link}>{t('Next')}</Text></Pressable></View> : !paginated && visibleCount < records.length ? <Pressable onPress={() => setVisibleCount(n => n + 25)} style={styles.outline}><Text style={styles.link}>{t('Show more')} ({Math.min(visibleCount, records.length)} / {records.length})</Text></Pressable> : null}<Text style={styles.caption}>{t('These screens show existing ERP records.')}</Text></View>;
-  return <MobileShell title={t(module.label)} activeTab={module.key === 'billing' ? tab === 'payments' ? 'collection' : 'billing' : module.key === 'support' ? 'support' : 'more'}>
+  return <MobileShell title={presentation[0] || t(module.label)} activeTab={module.key === 'billing' ? tab === 'payments' ? 'collection' : 'billing' : module.key === 'support' ? 'support' : 'more'}>
     <View style={styles.moduleToolbar}><Pressable accessibilityRole="button" onPress={() => router.replace('/')} style={styles.toolbarButton}><AppIcon name="back" size={20}/><Text style={styles.toolbarText}>{t('Back')}</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel={t('Refresh')} onPress={() => setRefresh(n => n + 1)} style={styles.toolbarButton}><AppIcon name="refresh" size={20}/><Text style={styles.toolbarText}>{t('Refresh')}</Text></Pressable></View>
-    <FlatList data={paginated ? records : records.slice(0, visibleCount)} keyExtractor={(item, index) => `${module.key}:${tab}:${value(item.id || item['Customer ID'] || item.Sl)}:${index}`} renderItem={({ item }) => <DataCard module={module.key} tab={tab} item={item} t={t} onChangeStatus={canManageSupport ? ticket => { setSupportNotice(''); setSupportEdit({ kind: 'status', ticket }); } : undefined}/>} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page} ListHeaderComponent={header} ListFooterComponent={footer} ListEmptyComponent={loading ? <View style={styles.empty}><ActivityIndicator color="#496f9d"/><Text style={styles.muted}>{t('Loading records…')}</Text></View> : error ? null : <View style={styles.empty}><View style={styles.emptyMark}><Text style={styles.emptyMarkText}>⌕</Text></View><Text style={styles.cardTitle}>{t('No records found')}</Text><Text style={styles.emptyCaption}>{t('No verified records were returned for these filters.')}</Text>{hasFilters && <><Text style={styles.emptyCaption}>{t('Try another search or clear the filters.')}</Text><Pressable accessibilityRole="button" onPress={clearFilters} style={styles.outline}><Text style={styles.link}>{t('Clear filters')}</Text></Pressable></>}</View>} refreshControl={<RefreshControl refreshing={loading} onRefresh={() => setRefresh(n => n + 1)} tintColor="#496f9d"/>}/>
+    <FlatList data={paginated ? records : records.slice(0, visibleCount)} keyExtractor={(item, index) => `${module.key}:${tab}:${value(item.id || item['Customer ID'] || item.Sl)}:${index}`} renderItem={({ item }) => {
+      const target = receiveBillTarget(module.key,tab,item,canReceive);
+      return <View><DataCard module={module.key} tab={tab} item={item} t={t} onChangeStatus={canManageSupport ? ticket => { setSupportNotice(''); setSupportEdit({ kind: 'status', ticket }); } : undefined}/>{target && <Pressable accessibilityRole="button" onPress={() => setReceive(target)} style={styles.outline}><Text style={styles.link}>{t('Receive Bill')}</Text></Pressable>}</View>;
+    }} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page} ListHeaderComponent={<>{presentation[1]?<Text style={styles.muted}>{presentation[1]}</Text>:null}{header}{monitorSelectors}</>} ListFooterComponent={footer} ListEmptyComponent={loading ? <View style={styles.empty}><ActivityIndicator color="#496f9d"/><Text style={styles.muted}>{t('Loading records…')}</Text></View> : error ? null : <View style={styles.empty}><View style={styles.emptyMark}><Text style={styles.emptyMarkText}>⌕</Text></View><Text style={styles.cardTitle}>{t('No records found')}</Text><Text style={styles.emptyCaption}>{t('No verified records were returned for these filters.')}</Text>{hasFilters && <><Text style={styles.emptyCaption}>{t('Try another search or clear the filters.')}</Text><Pressable accessibilityRole="button" onPress={clearFilters} style={styles.outline}><Text style={styles.link}>{t('Clear filters')}</Text></Pressable></>}</View>} refreshControl={<RefreshControl refreshing={loading} onRefresh={() => setRefresh(n => n + 1)} tintColor="#496f9d"/>}/>
+    {canReceive && receive && <ReceiveBill key={`${receive.customerId}:${receive.preferredInvoiceId || ''}`} {...receive} t={t} onClose={() => setReceive(null)}
+      onSaved={() => { setReceive(null); setRefresh(n => n+1); }}/>}
     {canManageSupport && supportEdit && <SupportEditor edit={supportEdit} identity={identity} t={t} onCancel={() => setSupportEdit(null)} onSaved={message => { setSupportEdit(null); setSupportNotice(message); setRefresh(n => n + 1); }} onRefresh={() => { setSupportEdit(null); setSupportNotice(''); setRefresh(n => n + 1); }} onSignIn={() => { setSupportEdit(null); void logout().finally(() => router.replace('/')); }}/>}
   </MobileShell>;
 }

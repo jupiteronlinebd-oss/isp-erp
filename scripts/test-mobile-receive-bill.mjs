@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+const fs = path => readFileSync(new URL('../'+path,import.meta.url),'utf8');
+const src = fs('apps/mobile/src/lib/receive-bill.ts');
+const body = stripTypeScriptTypes(src.replace(/^export /gm,''));
+const { receiveBillTarget, receiveStatus, scopedInvoiceChoices, sendReceiptForApproval } = new Function(body+'\nreturn {receiveBillTarget,receiveStatus,scopedInvoiceChoices,sendReceiptForApproval}')();
+const calls=[];
+const paid = {id:7,customer_id:12,client_code:'C-012',invoice_number:'I-007',status:'paid',remaining_paisa:0};
+const amount = {amount:'50.34',customerId:12,invoice:paid,method:'cash',reference:'Receipt-012'};
+const fake = async (path, init) => {
+  const payload = JSON.parse(init.body); calls.push(payload);
+  assert.equal(path,'/api/payments'); assert.equal(init.method,'POST');
+  assert.equal(payload.linked_customer_id,12); assert.equal(payload.customer_code,'C-012'); assert.equal(payload.invoice_id,7);
+  assert.equal(payload.expected_remaining_paisa,0); assert.equal(payload.reference,'Receipt-012');
+  assert.equal(payload.amount,50.34); assert.equal(payload.approval,undefined); assert.equal(payload.settle,undefined);
+  return new Response(JSON.stringify({success:true,receipt_id:'pending-012',applied:0,advance:50.34}),{status:201});
+};
+for (const module of ['customers','billing','onlineClients']) {
+ const item = module==='billing' ? paid : {id:12,list_payment_status:'paid'};
+ const selection=receiveBillTarget(module,'invoices',item,true);
+ assert.equal(selection.customerId,12);
+ assert.equal(await sendReceiptForApproval(fake,true,amount),'pending');
+ assert.equal(receiveBillTarget(module,'invoices',item,false),null);
+}
+assert.equal(calls.length,3);
+assert.deepEqual(['paid','unpaid','partial','overdue',null].map(receiveStatus),['Paid','Due','Partial','Due',null]);
+assert.deepEqual(scopedInvoiceChoices({data:[]},12),[]);
+assert.deepEqual(scopedInvoiceChoices({data:[{...paid,customer_id:99},{...paid,remaining_paisa:23}]},12),[]);
+for(const override of [{reference:'x'},{reference:'x y'},{amount:'2.341'},{amount:'100000001'},{invoice:{...paid,customer_id:22}}])
+ assert.equal(await sendReceiptForApproval(fake,true,{...amount,...override}),'invalid');
+assert.equal(await sendReceiptForApproval(fake,false,amount),'invalid');
+assert.equal(calls.length,3);
+let sent=0;
+assert.equal(await sendReceiptForApproval(async()=>{sent++;throw Error();},true,amount),'uncertain');
+assert.equal(sent,1);
+assert.equal(await sendReceiptForApproval(async()=>new Response(null,{status:409}),true,amount),'review');
+assert.equal(await sendReceiptForApproval(async()=>new Response('{}',{status:201}),true,amount),'uncertain');
+const ops=fs('apps/mobile/src/app/operations.tsx');
+assert.match(ops,/receiveBillTarget\(module.key,tab,item,canReceive\)/);
+assert.match(ops,/hasStaffPermission\(identity, 'billing.view'\) && hasStaffPermission\(identity, 'payments.create'\)/);
+const server=fs('app/routes/api.payments.tsx');
+assert.match(server,/input.expected_remaining_paisa !== paisa\(remaining\)/);
+assert.match(server,/VALUES \(\(SELECT id FROM invoices[^\n]*'pending'/);
+assert.match(server,/payment_reference_registry WHERE normalized_reference=lower\(trim\(\?\)\)/);
+const modal=fs('apps/mobile/src/components/receive-bill.tsx');
+assert.match(modal,/if\(locked.current\|\|terminal.current/);
+assert.match(modal,/No eligible invoice for this customer/);
+assert.match(modal,/Check this reference in Collections before creating another receipt/);
+console.log('Receive Bill: three entry points, paid/advance fixture, scope/method/ref, missing invoice, uncertain submission and replay/approval guards passed.');

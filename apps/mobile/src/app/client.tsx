@@ -26,6 +26,12 @@ const bn: Record<string, string> = {
   'Connection monitoring':'সংযোগ পর্যবেক্ষণ','Your connection':'আপনার সংযোগ','Last checked':'সর্বশেষ যাচাই','Offline since':'অফলাইন শুরু','Status source':'তথ্যের উৎস',
   'Recent sessions':'সাম্প্রতিক সেশন','IP unavailable':'আইপি পাওয়া যায়নি','Started':'শুরু','Ended':'শেষ','Recorded duration':'রেকর্ড করা সময়',
   'No recent sessions available':'সাম্প্রতিক সেশন পাওয়া যায়নি','Recorded connection sessions will appear here.':'সংযোগের রেকর্ড পাওয়া গেলে এখানে দেখাবে।','Live ping latency is not available for this account yet.':'এই অ্যাকাউন্টে লাইভ পিংয়ের তথ্য এখনো পাওয়া যাচ্ছে না।',
+  'Could not load these records.':'এই রেকর্ডগুলো লোড করা যায়নি।',
+  'Could not confirm whether the ticket was created. Check Your tickets before sending again.':'টিকিট তৈরি হয়েছে কি না নিশ্চিত করা যায়নি। আবার পাঠানোর আগে আপনার টিকিট দেখুন।',
+  'Your customer session has expired. Please sign in again.':'আপনার গ্রাহক সেশনের মেয়াদ শেষ। আবার লগইন করুন।',
+  'This account cannot perform this action.':'এই অ্যাকাউন্ট থেকে কাজটি করা যাবে না।',
+  'Could not load your account. Please try again.':'অ্যাকাউন্ট লোড করা যায়নি। আবার চেষ্টা করুন।',
+  'No fresh connection status is available. This does not mean you are offline.':'সংযোগের সাম্প্রতিক তথ্য পাওয়া যায়নি। এর মানে সংযোগ অফলাইন নয়।',
   'Support & tickets':'সাপোর্ট ও টিকিট','How can we help?':'কীভাবে সাহায্য করতে পারি?',
   'Describe your connection or billing issue and send it to our support team.':'আপনার সংযোগ বা বিলের সমস্যা লিখে সাপোর্ট টিমকে জানান।',
   'Subject':'বিষয়','Description':'বিস্তারিত','For example, connection keeps dropping':'যেমন, সংযোগ বারবার বিচ্ছিন্ন হচ্ছে','Tell us what happened and when it started':'কী সমস্যা হচ্ছে ও কখন শুরু হয়েছে লিখুন',
@@ -43,10 +49,22 @@ function useCustomerText() {
 
 type Dashboard = {
   customer: { name:string; customerCode:string; pppoeUsername?:string; packageName?:string; speedMbps?:number; monthlyBill?:number; expiresAt?:string; serviceStatus?:string; billingStatus?:string; liveStatus:string; liveStatusSource:string; statusCheckedAt?:string; offlineSince?:string };
+  sectionAvailability?: Partial<Record<'invoices'|'tickets'|'usage'|'sessions',boolean>>;
   invoices: {id:number;invoice_number:string;amount:number;status:string;issue_date:string;due_date?:string}[];
   tickets: {id:number;ticket_number:string;subject:string;priority:string;status:string;created_at:string}[];
   usage: {date:string;download_bytes:number;upload_bytes:number;total_bytes:number;peak_download_mbps:number;online_hours:number;ip_address?:string}[];
   sessions: {started_at:string;ended_at?:string;duration_seconds:number;remote_ip?:string;status:string}[];
+};
+const sectionUncertain = (rows: readonly unknown[], available: boolean | undefined) => !rows.length && available !== true;
+const freshConnection = (customer: Dashboard['customer'] | undefined, now: number): 'online' | 'offline' | undefined => {
+  const raw = customer?.statusCheckedAt;
+  if (typeof raw !== 'string') return;
+  // D1 UTC timestamps omit a timezone; never interpret them in the phone's local zone.
+  if (!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/.test(raw)) return;
+  const iso = raw.replace(' ', 'T') + (/(?:Z|[+-]\d{2}:\d{2})$/.test(raw) ? '' : 'Z');
+  const age = now - Date.parse(iso);
+  if (!Number.isFinite(age) || age < 0 || age > 180_000) return;
+  return customer?.liveStatus === 'online' || customer?.liveStatus === 'offline' ? customer.liveStatus : undefined;
 };
 const asJson=async(response:Response)=>response.json().catch(()=>({})) as Promise<any>;
 const formatBytes=(v:number)=>{if(v==null||!Number.isFinite(Number(v))||Number(v)<0)return '—';if(Number(v)===0)return '0 B';const units=['B','KB','MB','GB','TB'];const i=Math.max(0,Math.min(Math.floor(Math.log(Number(v))/Math.log(1024)),units.length-1));return `${(Number(v)/1024**i).toFixed(i>1?2:0)} ${units[i]}`;};
@@ -73,6 +91,11 @@ function EmptyState({ title, message }: { title: string; message: string }) {
   return <View style={styles.empty}><Text style={styles.emptyTitle}>{t(title)}</Text><Text style={styles.muted}>{t(message)}</Text></View>;
 }
 
+function UnavailableRecords({ retry }: { retry: () => void }) {
+  const t = useCustomerText();
+  return <View style={styles.empty}><Text accessibilityRole="alert" style={styles.emptyTitle}>{t('Could not load these records.')}</Text><Pressable accessibilityRole="button" onPress={retry}><Text style={styles.link}>{t('Try again')}</Text></Pressable></View>;
+}
+
 function InvoiceCard({ invoice }: { invoice: Dashboard['invoices'][number] }) {
   const t = useCustomerText();
   return <View style={styles.recordCard}>
@@ -90,37 +113,99 @@ function FilterChip({ title, selected, onPress }: { title: string; selected: boo
   return <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} style={[styles.chip, selected && styles.chipSelected]}><Text style={[styles.chipText, selected && styles.chipSelectedText]}>{t(title)}</Text></Pressable>;
 }
 export default function ClientMobileScreen(){
+  const {identity,logout}=useAuth();
+  const t=useCustomerText();
+  if(identity?.kind!=='client')return <SafeAreaView style={styles.center}><Text style={styles.title}>{t('Customer account required')}</Text><Pressable accessibilityRole="button" onPress={()=>router.replace('/')}><Text style={styles.link}>{t('Back to sign in')}</Text></Pressable></SafeAreaView>;
+  return <SignedInCustomer key={identity.customerCode || identity.name} identity={identity} logout={logout}/>;
+}
+function SignedInCustomer({ identity,logout }: { identity: NonNullable<ReturnType<typeof useAuth>['identity']>; logout: ReturnType<typeof useAuth>['logout'] }) {
   const { language, setLanguage } = useMobileLanguage();
   const t = useCustomerText();
-  const {identity,logout}=useAuth();const [data,setData]=useState<Dashboard|null>(null);const [loading,setLoading]=useState(true);const [error,setError]=useState('');const [subject,setSubject]=useState('');const [description,setDescription]=useState('');const [tab,setTab]=useState<'home'|'history'|'support'|'ping'>('home');const [sending,setSending]=useState(false);const [notice,setNotice]=useState('');
+  const [data,setData]=useState<Dashboard|null>(null);const [loading,setLoading]=useState(true);const [error,setError]=useState('');const [subject,setSubject]=useState('');const [description,setDescription]=useState('');const [tab,setTab]=useState<'home'|'history'|'support'|'ping'>('home');const [sending,setSending]=useState(false);const [notice,setNotice]=useState('');
   const requestSequence=useRef(0);
+  const active=useRef(true);
   const submittingTicket=useRef(false);
+  const [now,setNow]=useState(Date.now);
   const [invoiceSearch, setInvoiceSearch] = useState('');
   const [invoiceStatus, setInvoiceStatus] = useState('all');
   const [ticketSearch, setTicketSearch] = useState('');
   const [ticketStatus, setTicketStatus] = useState('all');
-  const load=useCallback(()=>{const requestId=++requestSequence.current;setLoading(true);setError('');apiRequest('/api/mobile/client').then(async r=>{const body=await asJson(r);if(!r.ok||!body.success){const detail=typeof body.error==='string'?body.error:typeof body.message==='string'?body.message:'';const fallback=r.status===401?'Your customer session has expired. Please sign in again.':r.status===403?'This account is not authorized to view the customer dashboard.':r.status>=500?'The ERP server could not load your dashboard. Please retry shortly.':'Could not load client dashboard.';throw new Error(detail||fallback);}if(requestId===requestSequence.current)setData(body as Dashboard);}).catch(e=>{if(requestId===requestSequence.current)setError(e instanceof Error?e.message:'Could not load client dashboard.');}).finally(()=>{if(requestId===requestSequence.current)setLoading(false);});},[]);
-  useEffect(()=>{const timer=setTimeout(()=>void load(),0);return()=>{clearTimeout(timer);requestSequence.current++;};},[load]);
-  const createTicket=async()=>{if(submittingTicket.current)return;if(!subject.trim()||!description.trim()){setNotice(t('Enter a subject and describe the issue.'));return;}submittingTicket.current=true;setSending(true);setNotice('');try{const r=await apiRequest('/api/mobile/client',{method:'POST',body:JSON.stringify({subject,description})});const body=await asJson(r);if(!r.ok||!body.success)throw new Error(body.error||t('Ticket could not be created.'));setSubject('');setDescription('');setNotice(`${t('Support ticket')} ${body.ticketId?`#${body.ticketId} `:''}${t('created.')}`);load();}catch(e){setNotice(e instanceof Error?e.message:t('Ticket could not be created.'));}finally{submittingTicket.current=false;setSending(false);}};
-  if(identity?.kind!=='client')return <SafeAreaView style={styles.center}><Text style={styles.title}>{t('Customer account required')}</Text><Pressable accessibilityRole="button" onPress={()=>router.replace('/')}><Text style={styles.link}>{t('Back to sign in')}</Text></Pressable></SafeAreaView>;
+  const load=useCallback(async()=>{
+    if (!active.current) return;
+    const requestId=++requestSequence.current;
+    setLoading(true);setError('');
+    try {
+      const response=await apiRequest('/api/mobile/client');
+      const body=await asJson(response);
+      if (!response.ok || body.success !== true) throw new Error(response.status === 401 ? 'Your customer session has expired. Please sign in again.' : response.status === 403 ? 'This account cannot perform this action.' : 'Could not load your account. Please try again.');
+      if (active.current && requestId===requestSequence.current) {setData(body as Dashboard);setNow(Date.now());}
+    } catch (cause) {
+      if (active.current && requestId===requestSequence.current) {
+        const known = ['Your customer session has expired. Please sign in again.','This account cannot perform this action.','Could not load your account. Please try again.'];
+        const message = cause instanceof Error && known.includes(cause.message) ? cause.message : known[2];
+        if (message !== known[2]) setData(null);
+        setError(message);
+      }
+    } finally { if (active.current && requestId===requestSequence.current) setLoading(false); }
+  },[]);
+  useEffect(()=>{
+    active.current=true;
+    const timer=setTimeout(()=>void load(),0);
+    const freshness=setInterval(()=>setNow(Date.now()),1000);
+    return()=>{active.current=false;requestSequence.current++;clearTimeout(timer);clearInterval(freshness);};
+  },[load]);
+  const createTicket=async()=>{
+    if (!active.current || submittingTicket.current) return;
+    if (!subject.trim() || !description.trim()) {setNotice(t('Enter a subject and describe the issue.'));return;}
+    submittingTicket.current=true;setSending(true);setNotice('');
+    const uncertain='Could not confirm whether the ticket was created. Check Your tickets before sending again.';
+    let message=uncertain;
+    try {
+      const response=await apiRequest('/api/mobile/client',{method:'POST',body:JSON.stringify({subject,description})});
+      const body=await asJson(response);
+      if (!active.current) return;
+      if (response.status===401) message='Your customer session has expired. Please sign in again.';
+      else if (response.status===403) message='This account cannot perform this action.';
+      else if (response.status===400) message='Enter a subject and describe the issue.';
+      else if (response.status===201 && body.success===true) {
+        setSubject('');setDescription('');
+        const number=Number.isSafeInteger(body.ticketId) && body.ticketId>0 ? `#${body.ticketId} ` : '';
+        setNotice(`${t('Support ticket')} ${number}${t('created.')}`);
+        void load();
+        return;
+      }
+    } catch { /* A lost response may follow a successful write. Do not auto-retry. */ }
+    finally { submittingTicket.current=false;if(active.current)setSending(false); }
+    if (active.current) setNotice(t(message));
+  };
+  const signOut=()=>{
+    if (!active.current) return;
+    active.current=false;requestSequence.current++;setData(null);setSubject('');setDescription('');setNotice('');
+    void logout().finally(()=>router.replace('/'));
+  };
   const invoiceStatuses = Array.from(new Set((data?.invoices || []).map(item => item.status).filter(Boolean)));
   const ticketStatuses = Array.from(new Set((data?.tickets || []).map(item => item.status).filter(Boolean)));
   const invoices = (data?.invoices || []).filter(item => (invoiceStatus === 'all' || item.status === invoiceStatus) && `${item.invoice_number} ${item.status} ${item.issue_date}`.toLowerCase().includes(invoiceSearch.trim().toLowerCase()));
   const tickets = (data?.tickets || []).filter(item => (ticketStatus === 'all' || item.status === ticketStatus) && `${item.subject} ${item.ticket_number} ${item.status}`.toLowerCase().includes(ticketSearch.trim().toLowerCase()));
-  const connectionLabel = data?.customer.liveStatus === 'online' ? 'Connected' : data?.customer.liveStatus === 'offline' ? 'Offline' : 'Status unavailable';
+  const status = freshConnection(data?.customer,now);
+  const connectionLabel = status === 'online' ? 'Connected' : status === 'offline' ? 'Offline' : 'Status unavailable';
   const initials = identity.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
   return <SafeAreaView style={styles.safe}>
     <View style={styles.hero}>
-      <View style={styles.heroTop}><View style={styles.brandPanel}><BrandLogo style={styles.brandLogo}/></View><View style={styles.headerActions}><Pressable accessibilityRole="button" accessibilityLabel={language==='en'?'বাংলায় দেখুন':'Switch to English'} onPress={()=>setLanguage(language==='en'?'bn':'en')} style={styles.headerButton}><Text style={styles.headerButtonText}>{language==='en'?'বাংলা':'EN'}</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel={t('Sign out of customer account')} onPress={()=>void logout().finally(()=>router.replace('/'))} style={styles.headerButton}><AppIcon name="logout" color="#fff" size={18}/><Text style={styles.headerButtonText}>{t('Sign out')}</Text></Pressable></View></View>
+      <View style={styles.heroTop}><View style={styles.brandPanel}><BrandLogo style={styles.brandLogo}/></View><View style={styles.headerActions}><Pressable accessibilityRole="button" accessibilityLabel={language==='en'?'বাংলায় দেখুন':'Switch to English'} onPress={()=>setLanguage(language==='en'?'bn':'en')} style={styles.headerButton}><Text style={styles.headerButtonText}>{language==='en'?'বাংলা':'EN'}</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel={t('Sign out of customer account')} onPress={signOut} style={styles.headerButton}><AppIcon name="logout" color="#fff" size={18}/><Text style={styles.headerButtonText}>{t('Sign out')}</Text></Pressable></View></View>
       <View style={styles.heroRow}>
         <View style={styles.avatar}><Text style={styles.avatarText}>{initials || 'J'}</Text></View>
         <View style={styles.heroIdentity}><Text style={styles.heroName}>{identity.name}</Text><Text style={styles.heroMeta}>{t('Client Code')}: {identity.customerCode}</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel={t('Refresh customer dashboard')} onPress={()=>load()} style={styles.refresh}><AppIcon name="refresh" color="#fff" size={24}/></Pressable>
       </View>
-      <View style={styles.heroStatusRow}><View style={[styles.statusDot, data?.customer.liveStatus === 'online' ? styles.onlineDot : data?.customer.liveStatus === 'offline' ? styles.offlineDot : styles.unknownDot]}/><Text style={styles.heroStatus}>{t(connectionLabel)}</Text><Text style={styles.heroRole}>{t('Customer account')}</Text></View>
+      <View style={styles.heroStatusRow}><View style={[styles.statusDot, status === 'online' ? styles.onlineDot : status === 'offline' ? styles.offlineDot : styles.unknownDot]}/><Text style={styles.heroStatus}>{t(connectionLabel)}</Text><Text style={styles.heroRole}>{t('Customer account')}</Text></View>
     </View>
     <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={loading && !!data} onRefresh={load} tintColor="#496f9d" colors={['#496f9d']} />}>
-      {error?<View accessibilityRole="alert" style={styles.errorCard}><Text style={styles.error}>{error}</Text><Pressable accessibilityRole="button" onPress={()=>load()}><Text style={styles.link}>{t('Try again')}</Text></Pressable></View>:null}
+      {error?<View accessibilityRole="alert" style={styles.errorCard}><Text style={styles.error}>{t(error)}</Text><Pressable accessibilityRole="button" onPress={()=>load()}><Text style={styles.link}>{t('Try again')}</Text></Pressable></View>:null}
+      {tab==='support'?<>
+        <Text style={styles.heading}>{t('Support & tickets')}</Text>
+        <View style={styles.card}><Text style={styles.cardTitle}>{t('How can we help?')}</Text><Text style={styles.muted}>{t('Describe your connection or billing issue and send it to our support team.')}</Text><Text style={styles.inputLabel}>{t('Subject')}</Text><TextInput value={subject} onChangeText={setSubject} placeholder={t('For example, connection keeps dropping')} placeholderTextColor="#7c8594" maxLength={200} style={styles.input} accessibilityLabel={t('Support ticket subject')}/><Text style={styles.inputLabel}>{t('Description')}</Text><TextInput value={description} onChangeText={setDescription} placeholder={t('Tell us what happened and when it started')} placeholderTextColor="#7c8594" maxLength={5000} multiline style={[styles.input,styles.descriptionInput]} accessibilityLabel={t('Support ticket description')}/>{notice?<Text accessibilityRole="alert" style={styles.noticeText}>{notice}</Text>:null}<Pressable accessibilityRole="button" onPress={()=>void createTicket()} disabled={sending} style={[styles.button,sending&&styles.buttonDisabled]}><Text style={styles.buttonText}>{sending?t('Sending…'):t('Create support ticket')}</Text>{sending?<ActivityIndicator size="small" color="#fff"/>:null}</Pressable></View>
+      </>:null}
       {loading&&!data?<View style={styles.loading}><ActivityIndicator color="#496f9d"/><Text style={styles.muted}>{t('Loading your account…')}</Text></View>:data?<>{tab==='home'?<>
         <View style={styles.sectionHeader}><Text style={styles.heading}>{t('Your account')}</Text><Text style={styles.sectionHint}>{t('At a glance')}</Text></View>
         <View style={styles.actions}>
@@ -143,37 +228,36 @@ export default function ClientMobileScreen(){
         </View>
         <View style={styles.sectionHeader}><Text style={styles.heading}>{t('Internet usage')}</Text><Text style={styles.sectionHint}>{t('Latest available days')}</Text></View>
         <View style={styles.card}>
-          {data.usage.length?data.usage.slice(0,7).map(item=><View key={item.date} style={styles.usageRow}><Text style={styles.usageDate}>{item.date}</Text><View style={styles.usageMetrics}><View style={styles.usageMetric}><Text style={styles.muted}>↓ {t('Download')}</Text><Text style={styles.textStrong}>{formatBytes(item.download_bytes)}</Text></View><View style={styles.usageMetric}><Text style={styles.muted}>↑ {t('Upload')}</Text><Text style={styles.textStrong}>{formatBytes(item.upload_bytes)}</Text></View></View></View>):<EmptyState title="Usage is unavailable" message="Your recorded internet usage will appear here when available."/>}
+          {sectionUncertain(data.usage,data.sectionAvailability?.usage)?<UnavailableRecords retry={load}/>:data.usage.length?data.usage.slice(0,7).map(item=><View key={item.date} style={styles.usageRow}><Text style={styles.usageDate}>{item.date}</Text><View style={styles.usageMetrics}><View style={styles.usageMetric}><Text style={styles.muted}>↓ {t('Download')}</Text><Text style={styles.textStrong}>{formatBytes(item.download_bytes)}</Text></View><View style={styles.usageMetric}><Text style={styles.muted}>↑ {t('Upload')}</Text><Text style={styles.textStrong}>{formatBytes(item.upload_bytes)}</Text></View></View></View>):<EmptyState title="Usage is unavailable" message="Your recorded internet usage will appear here when available."/>}
         </View>
         <View style={styles.sectionHeader}><Text style={styles.heading}>{t('Recent invoices')}</Text><Pressable accessibilityRole="button" onPress={()=>setTab('history')}><Text style={styles.link}>{t('View all')} →</Text></Pressable></View>
-        {data.invoices.length?data.invoices.slice(0,3).map(item=><InvoiceCard key={item.id} invoice={item}/>):<EmptyState title="No recent invoices available" message="Refresh to check for new invoice records."/>}
+        {sectionUncertain(data.invoices,data.sectionAvailability?.invoices)?<UnavailableRecords retry={load}/>:data.invoices.length?data.invoices.slice(0,3).map(item=><InvoiceCard key={item.id} invoice={item}/>):<EmptyState title="No recent invoices available" message="Refresh to check for new invoice records."/>}
       </>:tab==='history'?<>
         <Text style={styles.heading}>{t('My invoices')}</Text>
         <Text style={styles.muted}>{t('Recent invoice records for your account. A payment button will appear only when secure online payment is available.')}</Text>
         <TextInput value={invoiceSearch} onChangeText={setInvoiceSearch} placeholder={t('Search invoice number or issue date')} placeholderTextColor="#7c8594" autoCorrect={false} style={styles.search} accessibilityLabel={t('Search loaded invoices')}/>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}><FilterChip title="All" selected={invoiceStatus==='all'} onPress={()=>setInvoiceStatus('all')}/>{invoiceStatuses.map(status=><FilterChip key={status} title={label(status)} selected={invoiceStatus===status} onPress={()=>setInvoiceStatus(status)}/>)}</ScrollView>
-        <Text style={styles.results}>{language==='bn'?`সাম্প্রতিক ${data.invoices.length}টির মধ্যে ${invoices.length}টি দেখানো হচ্ছে`:`Showing ${invoices.length} of ${data.invoices.length} recent records`}</Text>
+        {!sectionUncertain(data.invoices,data.sectionAvailability?.invoices)?<Text style={styles.results}>{language==='bn'?`সাম্প্রতিক ${data.invoices.length}টির মধ্যে ${invoices.length}টি দেখানো হচ্ছে`:`Showing ${invoices.length} of ${data.invoices.length} recent records`}</Text>:null}
         {invoices.map(item=><InvoiceCard key={item.id} invoice={item}/>)}
-        {!invoices.length?<EmptyState title={data.invoices.length?'No matching invoices':'No recent invoices available'} message={data.invoices.length?'Try another search or select All.':'Refresh to check for new invoice records.'}/>:null}
+        {sectionUncertain(data.invoices,data.sectionAvailability?.invoices)?<UnavailableRecords retry={load}/>:!invoices.length?<EmptyState title={data.invoices.length?'No matching invoices':'No recent invoices available'} message={data.invoices.length?'Try another search or select All.':'Refresh to check for new invoice records.'}/>:null}
       </>:tab==='ping'?<>
         <Text style={styles.heading}>{t('Connection monitoring')}</Text>
         <View style={styles.recordCard}>
-          <View style={styles.recordBody}><View style={styles.cardHeader}><Text style={styles.cardTitle}>{t('Your connection')}</Text><StatusBadge value={data.customer.liveStatus}/></View><Detail title="PPPoE ID" value={data.customer.pppoeUsername}/><Detail title="Last checked" value={dateLabel(data.customer.statusCheckedAt)}/>{data.customer.liveStatus==='offline'?<Detail title="Offline since" value={dateLabel(data.customer.offlineSince)}/>:null}</View>
+          <View style={styles.recordBody}><View style={styles.cardHeader}><Text style={styles.cardTitle}>{t('Your connection')}</Text><StatusBadge value={status||'Status unavailable'}/></View><Detail title="PPPoE ID" value={data.customer.pppoeUsername}/><Detail title="Last checked" value={dateLabel(data.customer.statusCheckedAt)}/>{status==='offline'?<Detail title="Offline since" value={dateLabel(data.customer.offlineSince)}/>:null}</View>
+          {!status?<Text style={styles.muted}>{t('No fresh connection status is available. This does not mean you are offline.')}</Text>:null}
           <View style={styles.recordFooter}><Text style={styles.footerText}>{t('Status source')}</Text><Text style={styles.footerValue}>{t(label(data.customer.liveStatusSource))}</Text></View>
         </View>
         <View style={styles.sectionHeader}><Text style={styles.heading}>{t('Recent sessions')}</Text><Text style={styles.sectionHint}>{language==='bn'?`সর্বশেষ পাওয়া ${Math.min(data.sessions.length,10)}টি`:`Latest ${Math.min(data.sessions.length,10)} available`}</Text></View>
         {data.sessions.slice(0,10).map((item,i)=><View key={`${item.started_at}-${i}`} style={styles.recordCard}><View style={styles.recordBody}><View style={styles.cardHeader}><Text style={styles.cardTitle}>{item.remote_ip||t('IP unavailable')}</Text><StatusBadge value={item.status}/></View><Detail title="Started" value={dateLabel(item.started_at)}/>{item.ended_at?<Detail title="Ended" value={dateLabel(item.ended_at)}/>:null}</View><View style={styles.recordFooter}><Text style={styles.footerText}>{t('Recorded duration')}</Text><Text style={styles.footerValue}>{t(durationLabel(item.duration_seconds))}</Text></View></View>)}
-        {!data.sessions.length?<EmptyState title="No recent sessions available" message="Recorded connection sessions will appear here."/>:null}
+        {sectionUncertain(data.sessions,data.sectionAvailability?.sessions)?<UnavailableRecords retry={load}/>:!data.sessions.length?<EmptyState title="No recent sessions available" message="Recorded connection sessions will appear here."/>:null}
         <View style={styles.infoCard}><Text style={styles.muted}>{t('Live ping latency is not available for this account yet.')}</Text></View>
       </>:<>
-        <Text style={styles.heading}>{t('Support & tickets')}</Text>
-        <View style={styles.card}><Text style={styles.cardTitle}>{t('How can we help?')}</Text><Text style={styles.muted}>{t('Describe your connection or billing issue and send it to our support team.')}</Text><Text style={styles.inputLabel}>{t('Subject')}</Text><TextInput value={subject} onChangeText={setSubject} placeholder={t('For example, connection keeps dropping')} placeholderTextColor="#7c8594" maxLength={200} style={styles.input} accessibilityLabel={t('Support ticket subject')}/><Text style={styles.inputLabel}>{t('Description')}</Text><TextInput value={description} onChangeText={setDescription} placeholder={t('Tell us what happened and when it started')} placeholderTextColor="#7c8594" maxLength={5000} multiline style={[styles.input,styles.descriptionInput]} accessibilityLabel={t('Support ticket description')}/>{notice?<Text accessibilityRole="alert" style={styles.noticeText}>{notice}</Text>:null}<Pressable accessibilityRole="button" onPress={()=>void createTicket()} disabled={sending} style={[styles.button,sending&&styles.buttonDisabled]}><Text style={styles.buttonText}>{sending?t('Sending…'):t('Create support ticket')}</Text>{sending?<ActivityIndicator size="small" color="#fff"/>:null}</Pressable></View>
         <View style={styles.sectionHeader}><Text style={styles.heading}>{t('Your tickets')}</Text><Text style={styles.sectionHint}>{t('Recent records')}</Text></View>
         <TextInput value={ticketSearch} onChangeText={setTicketSearch} placeholder={t('Search ticket number or subject')} placeholderTextColor="#7c8594" autoCorrect={false} style={styles.search} accessibilityLabel={t('Search loaded support tickets')}/>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}><FilterChip title="All" selected={ticketStatus==='all'} onPress={()=>setTicketStatus('all')}/>{ticketStatuses.map(status=><FilterChip key={status} title={label(status)} selected={ticketStatus===status} onPress={()=>setTicketStatus(status)}/>)}</ScrollView>
-        <Text style={styles.results}>{language==='bn'?`সাম্প্রতিক ${data.tickets.length}টির মধ্যে ${tickets.length}টি দেখানো হচ্ছে`:`Showing ${tickets.length} of ${data.tickets.length} recent records`}</Text>
+        {!sectionUncertain(data.tickets,data.sectionAvailability?.tickets)?<Text style={styles.results}>{language==='bn'?`সাম্প্রতিক ${data.tickets.length}টির মধ্যে ${tickets.length}টি দেখানো হচ্ছে`:`Showing ${tickets.length} of ${data.tickets.length} recent records`}</Text>:null}
         {tickets.map(item=><View key={item.id} style={styles.recordCard}><View style={styles.recordBody}><View style={styles.cardHeader}><Text style={styles.ticketNumber}>{item.ticket_number}</Text><StatusBadge value={item.status}/></View><Text style={styles.cardTitle}>{item.subject}</Text><Text style={styles.muted}>{t('Priority')}: {t(label(item.priority))}</Text></View><View style={styles.recordFooter}><Text style={styles.footerText}>{t('Created')}: {t(dateLabel(item.created_at))}</Text></View></View>)}
-        {!tickets.length?<EmptyState title={data.tickets.length?'No matching tickets':'No recent tickets available'} message={data.tickets.length?'Try another search or select All.':'You can create a support ticket using the form above.'}/>:null}
+        {sectionUncertain(data.tickets,data.sectionAvailability?.tickets)?<UnavailableRecords retry={load}/>:!tickets.length?<EmptyState title={data.tickets.length?'No matching tickets':'No recent tickets available'} message={data.tickets.length?'Try another search or select All.':'You can create a support ticket using the form above.'}/>:null}
       </>}</>:null}
     </ScrollView>
     <View style={styles.bottomNav}>{([['home','home','Home'],['ping','network','Connection'],['history','billing','Bills'],['support','support','Support']] as const).map(([key,icon,title])=><Pressable accessibilityRole="tab" accessibilityState={{selected:tab===key}} accessibilityLabel={t(title)} key={key} onPress={()=>setTab(key)} style={styles.navItem}><AppIcon name={icon} size={23} color={tab===key?'#496f9d':'#9198a3'}/><Text style={[styles.navLabel,tab===key&&styles.navSelected]}>{t(title)}</Text>{tab===key?<View style={styles.navMarker}/>:null}</Pressable>)}</View>

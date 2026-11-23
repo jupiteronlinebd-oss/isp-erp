@@ -15,6 +15,24 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env & AuthEnv;
   const session = await getStaffSession(env, request);
   if (!session || !hasPermission(session, "billing.view")) return Response.json({ success: false, message: "Billing view permission required" }, { status: session ? 403 : 401 });
+  const customerParam = new URL(request.url).searchParams.get("receive_customer_id");
+  if (customerParam !== null) {
+    if (!hasPermission(session, "payments.create")) return Response.json({ success: false, error: "Receive Bill permission required." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    const customerId = Number(customerParam);
+    if (!/^[1-9][0-9]*$/.test(customerParam) || !Number.isSafeInteger(customerId)) return Response.json({ success: false, error: "Invalid customer." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    const admin = session.role === "admin" || session.role === "super_admin";
+    const scope = admin ? "1=1" : STAFF_CUSTOMER_SCOPE_SQL;
+    const rows = await env.DB.prepare(`
+      SELECT i.id, i.invoice_number, i.customer_id, c.client_code, i.status,
+        MAX(0, ROUND((i.amount-COALESCE((SELECT SUM(p.amount+p.discount_amount)
+          FROM payments p WHERE p.invoice_id=i.id AND p.payment_status IN ('completed','pending')),0))*100)) AS remaining_paisa
+      FROM invoices i JOIN customers c ON c.id=i.customer_id
+      WHERE c.id=? AND c.archived_at IS NULL AND i.archived_at IS NULL AND i.status <> 'cancelled' AND ${scope}
+      ORDER BY i.created_at DESC, i.id DESC LIMIT 50
+    `).bind(customerId, ...(admin ? [] : [session.staffId])).all();
+    if (!rows.success) return Response.json({success:false,error:"Invoice choices temporarily unavailable."}, {status:503,headers:{"Cache-Control":"no-store"}});
+    return Response.json({success:true,data:rows.results || []}, {headers:{"Cache-Control":"no-store"}});
+  }
   const data = await getInvoices(env.DB, session);
   return Response.json(
     { success: true, data },
@@ -179,4 +197,3 @@ export async function action({ context, request }: ActionFunctionArgs) {
     { status: 201, headers: { "Cache-Control": "no-store" } }
   );
 }
-

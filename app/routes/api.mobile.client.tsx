@@ -13,7 +13,8 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   const customer = await env.DB.prepare(`
     SELECT c.id,c.name,c.client_code,c.pppoe_username,c.status,c.billing_status,c.monthly_bill,
       c.expire_date,p.name AS package_name,p.speed_mbps,p.duration_days,
-      CASE WHEN cs.last_checked_at>=datetime('now','-3 minutes') THEN cs.connection_status ELSE 'unknown' END AS connection_status,
+      CASE WHEN datetime(cs.last_checked_at) BETWEEN datetime('now','-3 minutes') AND datetime('now')
+        AND cs.connection_status IN ('online','offline') THEN cs.connection_status ELSE 'unknown' END AS connection_status,
       cs.status_source,cs.last_checked_at,cs.offline_since
     FROM customers c
     LEFT JOIN packages p ON p.id=c.package_id
@@ -23,16 +24,23 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   if (!customer) return Response.json({ success: false, error: "Customer record not found." }, { status: 404, headers: noStore });
 
   const [invoices, tickets, usage, sessions] = await Promise.allSettled([
-    env.DB.prepare("SELECT id,invoice_number,amount,status,issue_date,due_date,paid_date FROM invoices WHERE customer_id=? ORDER BY issue_date DESC,id DESC LIMIT 12").bind(session.customerId).all(),
-    env.DB.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 20").bind(session.customerId).all(),
-    env.DB.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? ORDER BY date DESC LIMIT 30").bind(session.customerId).all(),
-    env.DB.prepare("SELECT pppoe_username,started_at,ended_at,duration_seconds,download_bytes,upload_bytes,remote_ip,status FROM network_pppoe_sessions WHERE customer_id=? ORDER BY started_at DESC LIMIT 10").bind(session.customerId).all(),
+    Promise.resolve().then(() => env.DB.prepare("SELECT id,invoice_number,amount,status,issue_date,due_date,paid_date FROM invoices WHERE customer_id=? ORDER BY issue_date DESC,id DESC LIMIT 12").bind(session.customerId).all()),
+    Promise.resolve().then(() => env.DB.prepare("SELECT id,ticket_number,subject,priority,status,created_at,updated_at FROM tickets WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 20").bind(session.customerId).all()),
+    Promise.resolve().then(() => env.DB.prepare("SELECT date,download_bytes,upload_bytes,total_bytes,peak_download_mbps,online_hours,ip_address FROM bandwidth_usage WHERE customer_id=? ORDER BY date DESC LIMIT 30").bind(session.customerId).all()),
+    Promise.resolve().then(() => env.DB.prepare("SELECT pppoe_username,started_at,ended_at,duration_seconds,download_bytes,upload_bytes,remote_ip,status FROM network_pppoe_sessions WHERE customer_id=? ORDER BY started_at DESC LIMIT 10").bind(session.customerId).all()),
   ]);
   const optionalRows = (result: PromiseSettledResult<D1Result<Record<string, unknown>>>, label: string) => {
-    if (result.status === "fulfilled") return result.value.results || [];
-    console.error("Mobile client optional data unavailable:", label, result.reason instanceof Error ? result.reason.message : String(result.reason));
-    return [];
+    if (result.status === "fulfilled" && result.value.success) {
+      return { rows: result.value.results || [], available: true };
+    }
+    const reason = result.status === "rejected" ? result.reason : "D1 query unsuccessful";
+    console.error("Mobile client optional data unavailable:", label, reason instanceof Error ? reason.message : String(reason));
+    return { rows: [], available: false };
   };
+  const invoiceSection = optionalRows(invoices, "invoices");
+  const ticketSection = optionalRows(tickets, "tickets");
+  const usageSection = optionalRows(usage, "usage");
+  const sessionSection = optionalRows(sessions, "sessions");
   return Response.json({
     success: true,
     customer: {
@@ -50,10 +58,16 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
       statusCheckedAt: customer.last_checked_at,
       offlineSince: customer.offline_since,
     },
-    invoices: optionalRows(invoices, "invoices"),
-    tickets: optionalRows(tickets, "tickets"),
-    usage: optionalRows(usage, "usage"),
-    sessions: optionalRows(sessions, "sessions"),
+    invoices: invoiceSection.rows,
+    tickets: ticketSection.rows,
+    usage: usageSection.rows,
+    sessions: sessionSection.rows,
+    sectionAvailability: {
+      invoices: invoiceSection.available,
+      tickets: ticketSection.available,
+      usage: usageSection.available,
+      sessions: sessionSection.available,
+    },
   }, { headers: noStore });
 }
 

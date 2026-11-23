@@ -196,6 +196,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const paid = await db.prepare("SELECT COALESCE(SUM(amount+discount_amount),0) AS total FROM payments WHERE invoice_id=? AND payment_status IN ('completed','pending')").bind(invoiceId).first<{total:number}>();
   const remaining = Math.max(0, Number(invoice.amount) - Number(paid?.total || 0));
   const paisa=(value:number)=>Math.round(value*100);
+  // Optional mobile confirmation snapshot. The existing atomic INSERT below
+  // still guards against concurrent ledger changes between this read and write.
+  if (input.expected_remaining_paisa !== undefined
+    && (!Number.isSafeInteger(input.expected_remaining_paisa) || input.expected_remaining_paisa !== paisa(remaining))) {
+    return Response.json({success:false,error:"Invoice balance changed. Reload and review the payment."},{status:409,headers:{"Cache-Control":"no-store"}});
+  }
   if(Math.abs(amount*100-paisa(amount))>0.00001 || Math.abs(discount*100-paisa(discount))>0.00001){
     return Response.json({success:false,error:"Use at most two decimal places."},{status:400});
   }
@@ -220,4 +226,3 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
   return Response.json({success:true,message:"Payment submitted for approval",receipt_id:paymentId,remaining:allocation.due,...allocation},{status:201,headers:{"Cache-Control":"no-store"}});
 }
-

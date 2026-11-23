@@ -52,6 +52,8 @@ export default [
   route("network", "routes/network.tsx"),
   route("network/nms", "routes/nms.tsx"),
   route("network/olt-dashboard", "routes/network-olt-dashboard.tsx"),
+  route("api/mobile/display-copy", "routes/api.mobile.display-copy.ts"),
+  route("api/mobile/online-clients", "routes/api.mobile.online-clients.tsx"),
   route("network/online-clients", "routes/network-online-clients.tsx"),
   route("network/olt-snmp-monitoring", "routes/network-olt-snmp-monitoring.tsx"),
   route("api/olt/collector", "routes/api.olt-collector.tsx"),
@@ -230,5 +232,3 @@ export default [
   route("api/zones", "routes/api.zones.tsx"),
   route("*", "routes/$.tsx"),
 ] satisfies RouteConfig;
-
-
