@@ -122,20 +122,33 @@ try:
     command('/certificate set [find where common-name="Isolated CHR test CA"] trusted=yes')
     script = '[/system script find where name="jos-erp-telemetry-heartbeat"]'
     digest = f':put ([:convert [/system script get {script} source] from=raw transform=sha512 to=hex]="{fixture_digest}")'
+    agent_name = "jos-erp-router-agent"
+    monitor_name = "jos-erp-telemetry-heartbeat"
+    command(f'/system script add name={agent_name} source=":put 1"')
     command('/system script add name=jos-erp-telemetry-heartbeat source=[/file get fixture.txt contents]')
+    for name, interval in ((agent_name, "15s"), (monitor_name, "30s")):
+        command(f'/system scheduler add name={name} interval={interval} on-event="/system script run {name}" disabled=yes')
+
+    def verify_intervals(agent_interval, monitor_interval):
+        for name, interval in ((agent_name, agent_interval), (monitor_name, monitor_interval)):
+            require_output(f':put (([/system scheduler get {name} interval]={interval}) && [/system scheduler get {name} disabled])', "true")
+
     require_output(digest, "true")
     command("/import update.rsc verbose=yes dry-run")
     require_output(digest, "true")
     print("RouterOS 7.24.5 dry-run passed", flush=True)
     require_output("/import update.rsc", "JOS-R5 monitor updated")
+    verify_intervals("30s", "1m")
     require_output("/import update.rsc", "already installed")
     command(":global josR5Restore true")
     require_output("/import update.rsc", "Previous JOS-R5 monitor restored")
     require_output(digest, "true")
+    verify_intervals("15s", "30s")
     require_output("/import previous.rsc", "JOS-R5 monitor updated")
     require_output("/import update.rsc", "JOS-R5 monitor updated")
     require_output("/import update.rsc", "already installed")
-    print("Existing deployed monitor upgraded in place", flush=True)
+    verify_intervals("30s", "1m")
+    print("Existing deployed monitor upgraded in place; PPPoE 30s and monitoring 60s verified", flush=True)
     # Execute the sampler that the installer actually wrote, using guest Ethernet
     # counters and the loopback receiver. No production hostname is contacted.
     prefix = (
@@ -184,7 +197,8 @@ try:
     command(":global josR5Restore true")
     require_output("/import update.rsc", "Previous JOS-R5 monitor restored")
     require_output(digest, "true")
-    print("Install, repeat import, and byte-for-byte restoration passed")
+    verify_intervals("15s", "30s")
+    print("Install, repeat import, and restoration of source and both original intervals passed")
 except pexpect.ExceptionPexpect:
     print("Last guest output:", ansi.sub("", guest.before or "")[-700:], file=sys.stderr)
     raise

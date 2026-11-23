@@ -1,5 +1,5 @@
 # JupiterBD JOS-R5 | IPAM and measured traffic | RouterOS 7.24
-# Upload this file to Files. Import it in the JOS-R5 terminal.
+# Import on JOS-R5 to set PPPoE polling to 30s and monitoring to 60s.
 # Restore with the same file: :global josR5Restore true; /import file-name=JOS-R5-monitor-update.rsc
 # Original source bytes are retained in the installed monitor. No credential is exported.
 {
@@ -296,18 +296,74 @@
   :if ([$strip $proposed $startTag $endTag]!=$original) do={ :error "Rollback check failed; original kept" }
   :set changed true
  }
+ :local scheduleFor do={
+  :local key $1
+  :local event ("/system script run " . $key)
+  :local slashEvent ("/system/script/run " . $key)
+  :local jobs [/system scheduler find where on-event=$event || on-event=$key || on-event=$slashEvent]
+  :if ([:len $jobs]!=1) do={ :error ("Expected one scheduler for " . $key) }
+  :return [:pick $jobs 0]
+ }
+ :local intervalTag "# JOS-R5 prior scheduler intervals "
+ :local savedAt [:find $original $intervalTag]
+ :local saved ([:typeof $savedAt]="num")
+ :local schedules ((!$restoring) || $saved)
+ :local agentJob
+ :local monitorJob
+ :local agentBefore
+ :local monitorBefore
+ :local agentAfter 30s
+ :local monitorAfter 1m
+ :if ($schedules) do={
+  :set agentJob [$scheduleFor "jos-erp-router-agent"]
+  :set monitorJob [$scheduleFor "jos-erp-telemetry-heartbeat"]
+  :set agentBefore [/system scheduler get $agentJob interval]
+  :set monitorBefore [/system scheduler get $monitorJob interval]
+  :if ($saved && $restoring) do={
+   :local a ($savedAt+[:len $intervalTag])
+   :local z [:find $original $endTag $a]
+   :local bar [:find $original "|" $a]
+   :if (([:typeof $bar]!="num") || ([:typeof $z]!="num") || ($bar>=$z)) do={ :error "Invalid saved scheduler intervals" }
+   :set agentAfter [:totime [:pick $original $a $bar]]
+   :set monitorAfter [:totime [:pick $original ($bar+1) $z]]
+   :if (([:typeof $agentAfter]!="time") || ([:typeof $monitorAfter]!="time")) do={ :error "Invalid saved scheduler intervals" }
+  }
+  :if ((!$saved) && (!$restoring)) do={
+   :if (!$changed) do={ :set proposed $original }
+   :set proposed ($startTag . $intervalTag . [:tostr $agentBefore] . "|" . [:tostr $monitorBefore] . $endTag . $proposed)
+   :set changed true
+  }
+ }
  :if ($changed) do={
   :if ([:len $proposed]>=64000) do={ :error "Monitor exceeds the RouterOS source size guard" }
   :local compiled [:parse $proposed]
   :if ([:typeof $compiled]!="code") do={ :error "RouterOS could not parse the monitor" }
-  :if ([/system script get $sid source]!=$original) do={ :error "Monitor changed during update; retry" }
-  :onerror applyErr in={
-   /system script set $sid source=$proposed
-   :if ([/system script get $sid source]!=$proposed) do={ :error "Source read-back differed" }
-  } do={
-   /system script set $sid source=$original
-   :error "Update failed; previous source restored"
+ }
+ :if ([/system script get $sid source]!=$original) do={ :error "Monitor changed during update; retry" }
+ :local agentTouched false
+ :local monitorTouched false
+ :local sourceTouched false
+ :onerror applyErr in={
+  :if ($schedules) do={
+   :if (([$scheduleFor "jos-erp-router-agent"]!=$agentJob) || ([$scheduleFor "jos-erp-telemetry-heartbeat"]!=$monitorJob)) do={ :error "Scheduler changed during update" }
+   :if (([/system scheduler get $agentJob interval]!=$agentBefore) || ([/system scheduler get $monitorJob interval]!=$monitorBefore)) do={ :error "Interval changed during update" }
+   :if ($agentBefore!=$agentAfter) do={ /system scheduler set $agentJob interval=$agentAfter; :set agentTouched true }
+   :if ($monitorBefore!=$monitorAfter) do={ /system scheduler set $monitorJob interval=$monitorAfter; :set monitorTouched true }
+   :if (([/system scheduler get $agentJob interval]!=$agentAfter) || ([/system scheduler get $monitorJob interval]!=$monitorAfter)) do={ :error "Schedule read-back differed" }
   }
-  :if ($restoring) do={ :put "Previous JOS-R5 monitor restored" } else={ :put "JOS-R5 monitor updated. Existing scheduler will send the samples." }
+  :if ($changed) do={
+   /system script set $sid source=$proposed
+   :set sourceTouched true
+   :if ([/system script get $sid source]!=$proposed) do={ :error "Source read-back differed" }
+  }
+ } do={
+  :if ($sourceTouched) do={ /system script set $sid source=$original }
+  :if ($monitorTouched) do={ /system scheduler set $monitorJob interval=$monitorBefore }
+  :if ($agentTouched) do={ /system scheduler set $agentJob interval=$agentBefore }
+  :error "Update failed; check monitor and scheduler intervals"
+ }
+ :if ($restoring) do={ :put "Previous JOS-R5 monitor restored" } else={
+  :if ($changed) do={ :put "JOS-R5 monitor updated" }
+  :put "JOS-R5 verified: PPPoE 30s, monitoring 60s"
  }
 }
