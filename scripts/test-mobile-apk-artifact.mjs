@@ -71,10 +71,10 @@ test('APK metadata parsers reject malformed manifests and absent SHA-256 certifi
   // Android build-tools 37.0.0 uses versioned signer labels. These are
   // signing-certificate fingerprints, not source stamps/public keys.
   for (const label of ['V2 Signer:', 'V3.0 Signer:', 'V3.1 Signer:', 'V3.2 Hybrid Classical Signer:', 'V3.2 Hybrid PQC Signer:']) {
-    assert.deepEqual(parseCertificateDigests(`${label} certificate SHA-256 digest: ${certificate}\\n`), [certificate]);
-    assert.throws(() => parseCertificateDigests(`${label} public key SHA-256 digest: ${certificate}\\n`), /SHA-256 fingerprints/);
+    assert.deepEqual(parseCertificateDigests(`${label} certificate SHA-256 digest: ${certificate}\n`), [certificate]);
+    assert.throws(() => parseCertificateDigests(`${label} public key SHA-256 digest: ${certificate}\n`), /SHA-256 fingerprints/);
   }
-  assert.throws(() => parseCertificateDigests(`Source Stamp V3.0 Signer: certificate SHA-256 digest: ${certificate}\\n`), /SHA-256 fingerprints/);
+  assert.throws(() => parseCertificateDigests(`Source Stamp V3.0 Signer: certificate SHA-256 digest: ${certificate}\n`), /SHA-256 fingerprints/);
 
   // A source-stamp certificate or public-key digest cannot substitute for
   // a signer certificate, including when their fingerprints look plausible.
