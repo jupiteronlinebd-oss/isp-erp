@@ -42,11 +42,11 @@ async function metrics(page) {
       return range.getClientRects().length > 1;
     }).map(element => element.textContent);
     const paymentInk=[...table.querySelectorAll('.billing-status-button.paid,.billing-status-button.unpaid')].filter(visible).map(element=>({status:element.classList.contains('paid')?'paid':'unpaid',colors:[element,...element.querySelectorAll('span')].filter(visible).map(node=>getComputedStyle(node).color)}));
-    const monitoringLinkProblems=[...table.querySelectorAll('.ocm-monitor-link')].filter(visible).flatMap(element=>{
+    const monitoringLinkProblems=[...table.querySelectorAll('.ocm-monitor-link')].filter(element=>visible(element)&&!element.closest('details:not([open])')).flatMap(element=>{
       const text=[...element.childNodes].find(node=>node.nodeType===Node.TEXT_NODE&&node.textContent.trim()),range=document.createRange();
       if(text)range.selectNodeContents(text);
-      const box=element.getBoundingClientRect(),cell=element.closest('td').getBoundingClientRect(),lines=text?range.getClientRects().length:0;
-      return lines!==1||box.left<cell.left-1||box.right>cell.right+1||element.scrollWidth>element.clientWidth+1?[{text:element.textContent.trim(),lines,left:box.left,right:box.right,cellLeft:cell.left,cellRight:cell.right}]:[];
+      const box=element.getBoundingClientRect(),panel=(element.closest('.ocm-details')?.querySelector(':scope>div')||element.closest('td')).getBoundingClientRect(),lines=text?range.getClientRects().length:0;
+      return lines!==1||box.left<panel.left-1||box.right>panel.right+1||box.left<0||box.right>innerWidth+1||element.scrollWidth>element.clientWidth+1?[{text:element.textContent.trim(),lines,left:box.left,right:box.right,panelLeft:panel.left,panelRight:panel.right}]:[];
     });
     return {
       viewport: innerWidth, documentWidth: document.documentElement.scrollWidth, bodyWidth: document.body.scrollWidth,
@@ -135,6 +135,7 @@ async function checkMonitoringDetails(page) {
   const bounds=await panel.evaluate(element=>{const box=element.getBoundingClientRect();return{left:box.left,right:box.right,viewport:innerWidth,scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,clippedFields:[...element.querySelectorAll('dt,dd,small,a')].filter(field=>{const rect=field.getBoundingClientRect();return rect.width<=0||rect.height<=0||rect.left<box.left-1||rect.right>box.right+1||field.scrollWidth>field.clientWidth+1;}).map(field=>field.textContent)};});
   assert.ok(bounds.left>=0&&bounds.right<=bounds.viewport+1&&bounds.scrollWidth<=bounds.clientWidth+1,'Monitoring details retain the diagnostic fields without horizontal clipping');
   assert.deepEqual(bounds.clippedFields,[],'All Monitoring diagnostic labels, values and links remain visibly inside the panel');
+  assert.deepEqual((await metrics(page)).monitoringLinkProblems,[],'The open Monitoring link stays on one line inside its diagnostic panel and viewport');
   if(page.viewportSize().width>1200){
     const control=await row.locator('[data-roster-group="control"]').boundingBox();
     assert.ok(control&&bounds.right<=control.x+1,'The diagnostic panel opens away from Internet ON/OFF controls');
@@ -481,7 +482,7 @@ async function main() {
         assert.ok(measured.bodyWidth <= width + 1, `Body overflows: ${measured.bodyWidth}px at ${width}px`);
         assert.deepEqual(measured.controlOverflows, [], 'Connection and payment buttons fit their own cells without clipped labels');
         assert.deepEqual(measured.wrappedSwitchLabels, [], 'ON and OFF labels remain on one line');
-        assert.deepEqual(measured.monitoringLinkProblems,[],'Monitoring labels stay on one line and inside their action cell');
+        assert.deepEqual(measured.monitoringLinkProblems,[],'Visible Monitoring labels stay on one line inside their diagnostic panel and viewport');
         for(const button of measured.paymentInk)for(const color of button.colors)assert.equal(color,'rgb(255, 255, 255)',`${button.status} keeps readable white default text in both themes`);
         if (width < 500) {
           assert.deepEqual(measured.groupOverflows, [], 'Card fields and controls remain inside mobile viewport');
