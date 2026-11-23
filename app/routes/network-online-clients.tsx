@@ -10,7 +10,7 @@ type Client={
  id:number;name:string;phone:string|null;client_code:string|null;username:string|null;
  server_name:string|null;protocol_type:string|null;connection_type:string|null;
  mikrotik_profile:string|null;zone_name:string|null;sub_zone_name:string|null;
- box_name:string|null;package_name:string|null;live_status:string;
+ box_name:string|null;package_name:string|null;live_status:string;allocated_ip:string|null;
  last_checked_at:string|null;online_since:string|null;offline_since:string|null;olt_name?:string|null;
 };
 const live="CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') THEN coalesce(ccs.connection_status,'unknown') ELSE 'unknown' END";
@@ -58,7 +58,9 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const stats={total:Number(summary?.total||0),online:Number(summary?.online||0),offline:Number(summary?.offline||0),unknown:Number(summary?.unknown||0)};
  const matching=f.status?stats[f.status as "online"|"offline"|"unknown"]:stats.total;
  const totalPages=Math.max(1,Math.ceil(matching/100)),currentPage=Math.min(page,totalPages);
- const result=await db.prepare("SELECT c.id,c.name,c.phone,c.client_code,c.username,c.server_name,c.protocol_type,c.connection_type,c.mikrotik_profile,pkg.name AS package_name,b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,"+live+" AS live_status,ccs.last_checked_at,ccs.online_since,ccs.offline_since"+from+" LEFT JOIN packages pkg ON pkg.id=c.package_id"+where+(f.status?" AND "+live+"=?":"")+" ORDER BY c.id DESC LIMIT 100 OFFSET ?").bind(...args,...(f.status?[f.status]:[]),(currentPage-1)*100).all<Client>();
+ // Only admins can receive subscriber IP allocations. Never expose an IP in staff loader JSON without scope enforcement.
+ const ipSelection="CASE WHEN ?=1 THEN COALESCE((SELECT d.ip_address FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status!='retired' AND d.ip_address IS NOT NULL AND d.ip_address!='' ORDER BY d.updated_at DESC,d.id DESC LIMIT 1),(SELECT a.ip_address FROM ip_address_allocations a WHERE a.customer_id=c.id AND a.status='allocated' ORDER BY a.id DESC LIMIT 1),'') ELSE NULL END AS allocated_ip,";
+ const result=await db.prepare("SELECT c.id,c.name,c.phone,c.client_code,c.username,c.server_name,c.protocol_type,c.connection_type,c.mikrotik_profile,pkg.name AS package_name,b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,"+ipSelection+live+" AS live_status,ccs.last_checked_at,ccs.online_since,ccs.offline_since"+from+" LEFT JOIN packages pkg ON pkg.id=c.package_id"+where+(f.status?" AND "+live+"=?":"")+" ORDER BY c.id DESC LIMIT 100 OFFSET ?").bind(admin?1:0,...args,...(f.status?[f.status]:[]),(currentPage-1)*100).all<Client>();
  const clients=result.results||[];
  if(canOlt&&clients.length&&olts.length){
   const ids=clients.map(c=>c.id),allowed=olts.map(o=>o.id);
@@ -67,7 +69,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   for(const c of clients)c.olt_name=lookup.get(c.id)||null;
  }
  return {clients,stats,options:{olts,zones:zonesR.results||[],subZones:subZonesR.results||[],boxes:boxesR.results||[],servers:(serversR.results||[]).map(o=>o.value),protocols:(protocolsR.results||[]).map(o=>o.value),types:(typesR.results||[]).map(o=>o.value)},
-         f,matching,currentPage,totalPages,canOlt};
+         f,matching,currentPage,totalPages,canOlt,canViewAllocatedIp:admin};
 }
 const card:React.CSSProperties={padding:16,background:"#fff",border:"1px solid #deebf1",borderRadius:12};
 const input:React.CSSProperties={padding:"9px 10px",width:"100%",minWidth:0,border:"1px solid #cfdce6",borderRadius:8,background:"#fff",fontSize:12};
@@ -94,7 +96,7 @@ function statusColor(status:string):React.CSSProperties{
 export default function OnlineClientMonitoring(){
  const language=useContext(UiLanguageContext);
  const tr=(text:string)=>translateText(text,language);
- const {clients,stats,options,f,matching,currentPage,totalPages,canOlt}=useLoaderData<typeof loader>();
+ const {clients,stats,options,f,matching,currentPage,totalPages,canOlt,canViewAllocatedIp}=useLoaderData<typeof loader>();
  const revalidator=useRevalidator();
  const pageLink=(page:number,status=f.status)=>{const p=new URLSearchParams();
    for(const [k,v] of Object.entries(f))if(v&&k!=="status")p.set(k,v);
@@ -134,10 +136,11 @@ export default function OnlineClientMonitoring(){
   </section>
   <section style={{...card,padding:0,overflow:"hidden"}}>
    <div style={{overflowX:"auto"}}><table style={{borderCollapse:"collapse",fontSize:12,minWidth:1020,width:"100%"}}>
-    <thead><tr style={{background:"#23445b",color:"#fff",textAlign:"left"}}>{["Code / PPPoE","Client","Zone / Sub Zone / Box","Server / Protocol","Profile / Package","Connection Type","Status","OLT Mapping","Duration","Last Checked"].map(t=><th key={t} style={{padding:"11px 9px",whiteSpace:"nowrap"}}>{tr(t)}</th>)}</tr></thead>
+    <thead><tr style={{background:"#23445b",color:"#fff",textAlign:"left"}}>{["Code / PPPoE","Client",...(canViewAllocatedIp?["Allocated IP"]:[]),"Zone / Sub Zone / Box","Server / Protocol","Profile / Package","Connection Type","Status","OLT Mapping","Duration","Last Checked"].map(t=><th key={t} style={{padding:"11px 9px",whiteSpace:"nowrap"}}>{tr(t)}</th>)}</tr></thead>
     <tbody>{clients.map(c=><tr key={c.id} style={{borderBottom:"1px solid #e5edf3"}}>
      <td style={{padding:9}}><strong>{c.client_code||"—"}</strong><div>{c.username||"—"}</div></td>
      <td style={{padding:9}}><Link to={"/customers/"+c.id} style={{color:"#116597",fontWeight:700}}>{c.name}</Link><div style={{color:"#68798a"}}>{c.phone||"—"}</div></td>
+     {canViewAllocatedIp&&<td style={{padding:9,whiteSpace:"nowrap"}} title="Saved allocation, not a verified live PPPoE or destination IP">{c.allocated_ip||"—"}</td>}
      <td style={{padding:9}}>{c.zone_name||"—"}<div style={{color:"#68798a"}}>{[c.sub_zone_name,c.box_name].filter(Boolean).join(" / ")||"—"}</div></td>
      <td style={{padding:9}}>{c.server_name||"—"}<div style={{color:"#68798a"}}>{c.protocol_type||"—"}</div></td>
      <td style={{padding:9}}>{c.mikrotik_profile||c.package_name||"—"}</td>
@@ -147,12 +150,13 @@ export default function OnlineClientMonitoring(){
      <td style={{padding:9,whiteSpace:"nowrap"}}>{duration(c.live_status==="online"?c.online_since:c.offline_since,c.live_status)}</td>
      <td style={{padding:9,whiteSpace:"nowrap"}}>{bd(c.last_checked_at)}</td>
     </tr>)}
-    {!clients.length&&<tr><td colSpan={10} style={{padding:22,textAlign:"center",color:"#6b7789"}}>{tr("No matching clients.")}</td></tr>}
+    {!clients.length&&<tr><td colSpan={canViewAllocatedIp?11:10} style={{padding:22,textAlign:"center",color:"#6b7789"}}>{tr("No matching clients.")}</td></tr>}
     </tbody></table></div>
    <div style={{padding:12,display:"flex",justifyContent:"space-between",alignItems:"center",gap:9,fontSize:12}}>
     <span>{tr("Page {current} / {total}").replace("{current}",String(currentPage)).replace("{total}",String(totalPages))}</span><div style={{display:"flex",gap:7}}>{currentPage>1&&<Link style={button} to={pageLink(currentPage-1)}>{tr("Previous")}</Link>}{currentPage<totalPages&&<Link style={button} to={pageLink(currentPage+1)}>{tr("Next")}</Link>}</div>
    </div>
   </section>
+  {canViewAllocatedIp&&<p style={{fontSize:11,color:"#708297",margin:0}}>Allocated IP is the saved customer device or IP allocation, not verified live PPPoE IP. Remote/destination IP and port are unavailable until authenticated connection-flow telemetry is integrated; no inferred IP data is shown.</p>}
   <p style={{fontSize:11,color:"#708297",margin:0}}>{tr("Read-only view. PPPoE status is not optical LOS, RX or TX verification. No router configuration, billing, or scheduler changes are made.")}</p>
  </div>;
 }
