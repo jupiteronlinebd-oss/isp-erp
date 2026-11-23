@@ -140,6 +140,8 @@ try:
     prefix = (
         ':local endpoint "https://10.0.2.100/fixture-events"\n'
         ':local token "LOCAL_TEST_ONLY"\n:local r5Graph true\n'
+        ':global r5TestPass\n:if ([:typeof $r5TestPass]!="num") do={ :set r5TestPass 0 }\n'
+        ':set r5TestPass ($r5TestPass+1)\n:log info ("r5-fixture-pass=" . $r5TestPass)\n'
         ':local eventBase [:tostr [/system resource get uptime]]\n'
         ':local stamp "2026-01-01T00:00:00Z"\n'
     )
@@ -163,7 +165,13 @@ try:
         raise AssertionError("CHR did not settle below the sampling CPU limit")
     command(':execute { /tool fetch url=http://10.0.2.100/traffic-stream output=none }')
     assert stream_started.wait(8), "No fixture traffic"
-    command("/system script run r5-fixture use-script-permissions")
+    command('/system scheduler add name=r5-test interval=3s on-event="/system script run r5-fixture" policy=ftp,read,test')
+    for _ in range(20):
+        if len(events) >= 4:
+            break
+        time.sleep(0.5)
+    command('/system scheduler disable [find where name="r5-test"]')
+    print("Scheduler state across runs:", command('/log print without-paging where message~"^r5-fixture-pass="'), flush=True)
     if not events:
         # Only the fixture has dummy credentials and a local receiver. Expose its
         # caught error to CI when the unmodified shipping code produces no event.
@@ -176,9 +184,11 @@ try:
         )
         command(diagnostic)
         print("Guest sampler error:", command("/system script run r5-fixture use-script-permissions"), flush=True)
+        raise AssertionError("Scheduled HTTPS delivery did not send any traffic samples")
     print("Guest warnings:", command('/log print without-paging where topics~"warning"'), flush=True)
     print("Observed traffic samples:", events, flush=True)
     assert {event["interface_name"] for event in events} == {"aggregate", "ether1"}, events
+    assert len(events) >= 4, "Two scheduled runs must each emit both series"
     for event in events:
         assert event["event_type"] == "traffic_sample"
         assert isinstance(event["rx_bps"], int) and event["rx_bps"] > 0
