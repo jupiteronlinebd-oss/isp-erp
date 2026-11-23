@@ -82,9 +82,11 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
     owner.tree = (typeof owner.component === "function" ? owner.component : exports[owner.component])(owner.props);
     const dialog = find(owner.tree, node => node.type === "dialog");
     if (dialog?.props.ref) dialog.props.ref.current = { showModal() {} };
+    const textarea=find(owner.tree,n=>n.type==="textarea");
+    if(textarea?.props.ref)textarea.props.ref.current={focus(){owner.noteFocused=true;}};
     for (const effect of owner.effects) effect();
   }
-  const api = { calls, loads, data, monthReplies, get tree() { return owner.tree; }, get updates() { return updates; },
+  const api = { calls, loads, data, monthReplies, get noteFocused(){return owner.noteFocused===true;}, get tree() { return owner.tree; }, get updates() { return updates; },
     mount(component = "QuickCollectDialog", props = {}) { owner = { component, props: { ...defaults, onClose() {}, onSubmitted() { updates++; }, ...props }, hooks: [], effects: [], dirty: true }; render(); return api; },
     update(props) { owner.props = { ...owner.props, ...props }; render(); return api; },
     async flush() { for (let i = 0; i < 8; i++) { await Promise.resolve(); if (owner.dirty) render(); } },
@@ -100,6 +102,7 @@ const invoiceSelect = fixture => find(fixture.tree, node => node.type === "selec
 const cashInput = fixture => find(fixture.tree, node => node.type === "input" && node.props["data-collection-amount"] !== undefined);
 const setCash = (fixture, amount) => cashInput(fixture).props.onChange({target:{value:String(amount)}});
 const chooseMonth = (fixture,month)=>find(fixture.tree,n=>n.type==="input"&&n.props.type==="month").props.onChange({target:{value:month}});
+const setNote=(f,value)=>find(f.tree,n=>n.type==="textarea").props.onChange({target:{value}});
 const chooseInvoice = (fixture, id) => invoiceSelect(fixture).props.onChange({target:{value:String(id)}});
 const allocation = (fixture, kind) => text(find(fixture.tree, node => node.props?.["data-allocation"] === kind));
 
@@ -132,7 +135,7 @@ for (const checkbox of nodes(f.tree).filter(node => node.type === "input" && nod
 const codeLabel=find(f.tree,n=>n.props?.["data-collection-client-code"]!==undefined);
 assert.match(text(codeLabel),/Client Code\s*:\s*C-007/);
 const note=find(f.tree,n=>n.type==="textarea");
-assert.ok(note&&!note.props.required,"Remarks is visibly offered without becoming required");
+assert.ok(note&&note.props.required,"Paying only remaining balance of a previously partial invoice requires a note");
 assert.equal(nodes(find(f.tree,n=>n.props?.className==="quick-collect-extra")).includes(note),false,"Remarks is not inside collapsed details");
 note.props.onChange({target:{value:"Fixture note"}});await f.flush();
 const first = f.submit();
@@ -144,6 +147,7 @@ assert.equal(payload.invoice_id, 13);
 assert.equal(payload.linked_customer_id, 7);
 assert.equal(payload.customer_code, "C-007");
 assert.equal(payload.notes,"Fixture note");
+assert.equal(payload.collection_entry_context,"web_row_receive_bill");
 assert.equal(payload.amount, 450);
 assert.equal(payload.expected_remaining_paisa,45000,"Confirmation uses remaining balance including pending");
 assert.equal(payload.received_by, 19);
@@ -164,19 +168,20 @@ const receiveSelect=()=>find(assign.tree,n=>n.type==="select"&&nodes(n).some(opt
 assert.equal(receiveSelect().props.value,"19");
 receiveSelect().props.onChange({target:{value:"999"}});await assign.flush();assert.equal(receiveSelect().props.value,"19","Unscoped staff cannot be selected");
 receiveSelect().props.onChange({target:{value:"20"}});await assign.flush();assert.equal(receiveSelect().props.value,"20");
-const assigned=assign.submit();const assignedPayload=JSON.parse(assign.calls[0].options.body);
+setNote(assign,"Fixture receiver test");await assign.flush();const assigned=assign.submit();const assignedPayload=JSON.parse(assign.calls[0].options.body);
 assert.equal(assignedPayload.received_by,20);assert.equal(assignedPayload.entry_by,undefined,"Authenticated entry attribution cannot be overridden");
 assert.equal(assignedPayload.vat,undefined);assert.equal(assignedPayload.send_sms,undefined);assign.respond();await assigned;
 const noDiscount=fixture({canDiscount:false}).mount();await noDiscount.flush();
 assert.equal(find(noDiscount.tree,n=>n.type==="input"&&n.props.type==="number"&&n.props.min==="0"),undefined);
 const uncertain = fixture({ reject: true }).mount(); await uncertain.flush();
+setNote(uncertain,"Fixture uncertainty test");await uncertain.flush();
 const attempted = uncertain.submit(); uncertain.respond(); await attempted; await uncertain.flush();
 assert.match(text(uncertain.tree), /Check payment history before submitting again/);
 assert.equal(find(uncertain.tree, node => node.type === "fieldset")?.props.disabled, true);
 await uncertain.submit(); assert.equal(uncertain.calls.length, 1, "unknown financial outcome is not automatically retried");
 
 const conflict = fixture({ status: 409, body: { success: false, error: "Invoice balance changed. Reload and review the payment." } }).mount();
-await conflict.flush(); const rejected = conflict.submit(); conflict.respond(); await rejected; await conflict.flush();
+await conflict.flush(); setNote(conflict,"Fixture conflict test");await conflict.flush(); const rejected = conflict.submit(); conflict.respond(); await rejected; await conflict.flush();
 assert.match(text(conflict.tree), /Invoice balance changed/);
 assert.equal(conflict.updates, 0);
 assert.equal(find(conflict.tree, node => node.type === "form") !== undefined, true);
@@ -258,10 +263,20 @@ assert.match(text(paidAdvance.tree),/New cash will be submitted as Advance/);
 assert.equal(find(paidAdvance.tree,n=>n.type==="input"&&n.props.type==="number"&&n.props.min==="0"),undefined,"Zero-due anchor does not show discount");
 setCash(paidAdvance,735.25);await paidAdvance.flush();
 assert.deepEqual([allocation(paidAdvance,"applied"),allocation(paidAdvance,"advance"),allocation(paidAdvance,"due")],["৳0","৳735.25","৳0"]);
+setCash(paidAdvance,600);await paidAdvance.flush();
+assert.equal(find(paidAdvance.tree,n=>n.type==="textarea").props.required,false,"Exact issued Paid collection remains optional without discount");
+assert.equal(allocation(paidAdvance,"advance"),"৳600");
+setCash(paidAdvance,735.25);await paidAdvance.flush();
+await paidAdvance.submit();await paidAdvance.flush();
+assert.equal(paidAdvance.calls.length,0,"Paid Advance requires a remark");
+assert.match(text(paidAdvance.tree),/Required.*Explain the difference from the issued bill/);
+assert.equal(paidAdvance.noteFocused,true,"Missing reason focuses the visible field");
+find(paidAdvance.tree,n=>n.type==="textarea").props.onChange({target:{value:"  Advance reason  "}});await paidAdvance.flush();
 const advanceSubmit=paidAdvance.submit();const advanceDuplicate=paidAdvance.submit();
 assert.equal(paidAdvance.calls.length,1,"advance retains the same-frame duplicate guard");
 const advancePayload=JSON.parse(paidAdvance.calls[0].options.body);
 assert.equal(advancePayload.expected_remaining_paisa,0);
+assert.equal(advancePayload.notes,"Advance reason");
 assert.deepEqual([advancePayload.linked_customer_id,advancePayload.invoice_id,advancePayload.customer_code,advancePayload.amount,advancePayload.discount_amount],[7,14,"C-007",735.25,0]);
 paidAdvance.respond();await advanceSubmit;await advanceDuplicate;await paidAdvance.flush();
 assert.match(text(paidAdvance.tree),/Submitted for approval.*Advance.*735\.25/);
@@ -283,10 +298,32 @@ const discountInput=find(surplus.tree,node=>node.type==="input"&&node.props.type
 discountInput.props.onChange({target:{value:"10"}});await surplus.flush();
 assert.equal(cashInput(surplus).props.value,"500.75","changing discount never silently removes intended advance cash");
 assert.deepEqual([allocation(surplus,"applied"),allocation(surplus,"advance"),allocation(surplus,"due")],["৳440","৳60.75","৳0"]);
+find(surplus.tree,n=>n.type==="textarea").props.onChange({target:{value:"Surplus reason"}});await surplus.flush();
 const surplusSubmit=surplus.submit();assert.equal(surplus.calls.length,1);
 assert.equal(JSON.parse(surplus.calls[0].options.body).amount,500.75);
 assert.equal(JSON.parse(surplus.calls[0].options.body).discount_amount,10);
 surplus.respond();await surplusSubmit;await surplus.flush();
+
+const noteRules=fixture().mount();await noteRules.flush();
+const noteField=()=>find(noteRules.tree,n=>n.type==="textarea");
+const discountField=()=>find(noteRules.tree,n=>n.type==="input"&&n.props.type==="number"&&n.props.min==="0");
+for(const amount of ["449.99","450.00","600.01"]){
+  setCash(noteRules,amount);setNote(noteRules,"   ");await noteRules.flush();
+  assert.equal(noteField().props.required,true,"Below or above the original invoice amount requires a remark");
+  await noteRules.submit();await noteRules.flush();assert.equal(noteRules.calls.length,0);
+}
+setCash(noteRules,"600.00");await noteRules.flush();
+assert.equal(noteField().props.required,false,"Exact original without discount remains optional even when excess becomes advance");
+assert.equal(allocation(noteRules,"advance"),"৳150","Optional remark does not alter the proposed split");
+const fresh=fixture({collectionData:{invoices:[{id:13,customer_id:7,invoice_number:"NEW",amount:600,received:0,status:"unpaid",billing_period:"2026-11"}]}}).mount();await fresh.flush();
+const freshNote=()=>find(fresh.tree,n=>n.type==="textarea");
+assert.equal(freshNote().props.required,false,"Exact issued cash without prior payments or discount is optional");
+find(fresh.tree,n=>n.type==="input"&&n.props.type==="number"&&n.props.min==="0").props.onChange({target:{value:"0.50"}});
+setCash(fresh,"599.50");await fresh.flush();
+assert.equal(freshNote().props.required,true,"Authorized discount requires a reason even when cash equals the post-discount balance");
+await fresh.submit();assert.equal(fresh.calls.length,0);
+setNote(fresh," Discount reason ");await fresh.flush();
+const discounted=fresh.submit();assert.equal(JSON.parse(fresh.calls[0].options.body).notes,"Discount reason");fresh.respond();await discounted;
 
 const fullyPending=fixture({collectionData:{invoices:[{id:13,customer_id:7,invoice_number:"PENDING",amount:600,received:600,status:"unpaid",billing_period:"2026-11"}]}}).mount();await fullyPending.flush();
 assert.equal(cashInput(fullyPending).props.value,"");

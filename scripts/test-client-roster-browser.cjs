@@ -200,6 +200,11 @@ async function checkSavedCollection(page,name,label){
   assert.equal(await dialog.locator('[data-allocation="applied"]').innerText(),'৳0');
   assert.equal(await dialog.locator('[data-allocation="advance"]').innerText(),'৳125');
   await assertReceiveBrand(dialog,label);
+  const note=dialog.locator('.quick-collect-note textarea');
+  assert.equal(await note.getAttribute('required'),'','Paid Advance requires a reason');
+  await dialog.locator('button[type="submit"]').click();
+  assert.ok(await note.evaluate(element=>element===document.activeElement&&!element.validity.valid),'Blank Advance reason is blocked and focused');
+  await note.fill('Advance requested by fixture customer');
   for(const method of ['cash','bkash','nagad']){
     await dialog.locator('[data-collection-method]').selectOption(method);
     assert.equal(await dialog.locator(`svg[data-brand="${method}"]`).count(),1,'The chosen payment method uses its real local symbol');

@@ -122,6 +122,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
   const bn = language === "bn";
   const fetcher = useFetcher<CollectionEntryData>();
   const dialog = useRef<HTMLDialogElement>(null);
+  const noteInput = useRef<HTMLTextAreaElement>(null);
   const initialized = useRef<string | null>(null);
   const nextRequest = useRef(0);
   const [monthRequest, setMonthRequest] = useState({period: props.period || null, token: null as string | null});
@@ -161,6 +162,9 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
   const showAllocation = Boolean(selected) && Number.isFinite(requestedCash) && requestedCash > 0 && requestedCash <= 100000000 &&
     Number.isFinite(requestedDiscount) && requestedDiscount >= 0 && requestedDiscount <= invoiceDue &&
     Math.abs(requestedCash * 100 - cashCents) < 0.00001 && Math.abs(requestedDiscount * 100 - discountCents) < 0.00001;
+  const issuedCents = Math.round(Number(selected?.amount || 0) * 100);
+  const remarkRequired = showAllocation && (cashCents !== issuedCents || discountCents > 0);
+  const remarkHint = `quick-collect-remark-hint-${props.customerId}`;
   const appliedCents = showAllocation ? Math.min(cashCents, Math.max(0, dueCents - discountCents)) : 0;
 
   useEffect(() => {
@@ -198,6 +202,11 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
     if (reference.trim() && !/^[A-Za-z0-9._/-]{3,100}$/.test(reference.trim())) {
       setError(bn ? "রেফারেন্সে ৩–১০০টি ইংরেজি অক্ষর, সংখ্যা অথবা . _ / - ব্যবহার করুন।" : "Reference must contain 3–100 letters, numbers or . _ / -."); return;
     }
+    if (remarkRequired && !notes.trim()) {
+      setError(bn ? "বিলের মূল পরিমাণের চেয়ে কম/বেশি আদায় বা ছাড়ের জন্য মন্তব্য দিন।" : "Enter a remark for a different amount or a discount.");
+      noteInput.current?.focus();
+      return;
+    }
     posting.current = true;
     setSaving(true); setError("");
     try {
@@ -205,7 +214,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
         method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ linked_customer_id: props.customerId, invoice_id: Number(selected.id),
           customer_code: matchedCustomer.client_code, payer_name: matchedCustomer.name, payer_phone: matchedCustomer.phone || props.phone || "",
-          expected_remaining_paisa: dueCents, amount: cash, discount_amount: reduction, payment_method: method, reference: reference.trim(), notes: notes.trim(),
+          collection_entry_context: "web_row_receive_bill", expected_remaining_paisa: dueCents, amount: cash, discount_amount: reduction, payment_method: method, reference: reference.trim(), notes: notes.trim(),
           payment_date: paymentDate, received_by: receiver ? Number(receiver) : null })
       });
       const result = await response.json() as Submission & { success?: boolean; error?: string; unmatched?: boolean };
@@ -290,8 +299,10 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
                 <div><dt>{t("Advance")}</dt><dd data-allocation="advance">{money((cashCents - appliedCents) / 100)}</dd></div></dl>
               <small>{bn ? "অনুমোদনের অপেক্ষায় থাকা আদায়ও বকেয়ার হিসাবে ধরা হয়েছে। অগ্রিম আলাদা হিসেবে জমা হবে; নতুন মাসের বিল তৈরি হবে না।" : "The available balance includes pending payments. Advance is recorded separately; no new invoice is created."}</small>
             </section>}
-            <label className="quick-collect-note">{t("Note / Remarks")}
-              <textarea rows={2} maxLength={500} value={notes} onChange={event => setNotes(event.target.value)} />
+            <label className="quick-collect-note"><span>{t("Note / Remarks")}{remarkRequired && <small className="quick-collect-note-required"> · {bn ? "আবশ্যক" : "Required"}</small>}</span>
+              <textarea ref={noteInput} rows={2} maxLength={500} value={notes} required={remarkRequired}
+                aria-describedby={remarkRequired ? remarkHint : undefined} onChange={event => setNotes(event.target.value)} />
+              {remarkRequired && <small id={remarkHint}>{bn ? "বিলের মূল পরিমাণ থেকে পার্থক্য বা ছাড়ের কারণ লিখুন।" : "Explain the difference from the issued bill or the reason for the discount."}</small>}
             </label>
             <details className="quick-collect-extra">
               <summary>{bn ? "আদায়ের বিস্তারিত" : "Collection details"}</summary>
