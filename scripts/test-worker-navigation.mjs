@@ -46,7 +46,18 @@ for (const [path,login] of [
   assert.equal(res.headers.get("X-Remix-Reload-Document"),"true");
   assert.equal(await res.text(),"");
 }
-for (const path of ["/login.data", "/client/login.data", "/client/register.data", "/forgot-password.data"]) {
+// A legacy client sign-in bookmark now redirects to the unified login page.
+// React Router serializes a loader redirect into a 202 Single Fetch response
+// (not a public 200 page). Preserve this behavior at the Worker boundary.
+const legacyClientLogin=await request("/client/login");
+assert.equal(legacyClientLogin.status,302,"/client/login document");
+assert.equal(legacyClientLogin.headers.get("Location"),origin+"/login");
+const legacyClientData=await request("/client/login.data");
+assert.equal(legacyClientData.status,202,"/client/login.data loader redirect");
+assert.match(legacyClientData.headers.get("content-type")||"",/text\/x-script/);
+assert.match(await legacyClientData.text(),/\/login/,"Legacy client data must redirect to unified sign-in");
+
+for (const path of ["/login.data", "/client/register.data", "/forgot-password.data"]) {
   const response=await request(path);
   assert.equal(response.status,200,path);
   assert.equal(response.headers.get("X-Remix-Response"),"yes");
@@ -63,5 +74,5 @@ for (const [path,permission] of [["/_root.data","dashboard.view"],["/network/nms
   assert.equal(response.status,403,path);
   assert.equal((await response.json()).required_permission,permission,path);
 }
-console.log("PASS Worker navigation: public login data, staff/client redirects, expired tabs, role checks, protected APIs.");
+console.log("PASS Worker navigation: public login data, legacy client redirect, staff/client redirects, expired tabs, role checks, protected APIs.");
 
