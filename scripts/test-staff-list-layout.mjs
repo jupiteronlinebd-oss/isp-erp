@@ -60,9 +60,11 @@ for(const list of ['clients','billing']){
   const preserved=merged.items.find(item=>item.id===serverId);
   assert.equal(preserved.label,'Saved router label');assert.equal(preserved.text,'#123456');assert.equal(preserved.background,'#fedcba');
   const allowed=await ctx.listForStaff(bind,admin,list,[{id:1}],merged);
+  assert.deepEqual(Array.from(allowed.items.filter(item=>item.place==='row'&&item.id!=='receive'),item=>item.id),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit'],'legacy menus restore every reference action, not just initial defaults');
   assert.ok(allowed.items.some(item=>item.id===serverId));assert.ok(allowed.items.some(item=>item.id===statusId));
   const protectedRows=[{id:1,server_name:'PRIVATE-ROUTER',live_traffic:{live_pppoe_ip:'192.0.2.44',ip_state:'live',download_bps:100},connection_status:'online'}];
   const denied=await ctx.listForStaff(bind,reader,list,protectedRows,merged);
+  assert.deepEqual(Array.from(denied.items.filter(item=>item.place==='row'),item=>item.id),['profile','message'],'canonical actions are filtered after normalization');
   assert.ok(!denied.items.some(item=>[serverId,statusId].includes(item.id)));
   assert.equal(protectedRows[0].server_name,undefined);assert.equal(protectedRows[0].live_traffic,undefined);assert.equal(protectedRows[0].connection_status,undefined);
   assert.equal(denied.revision,7);assert.equal(denied.rosterOrder,'reference');

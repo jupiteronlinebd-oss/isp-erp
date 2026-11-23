@@ -5,6 +5,15 @@ import { columnNames, initialItems, normalizeRosterLayout, validListItems, type 
 
 export const manageLists = "settings.list_layout.manage";
 const settingKey = (list:ListName) => "staff_list_layout_v1:" + list;
+/** Explicit action grants are authorization; enabled/placement are presentation. */
+export function listActionGranted(actor:StaffSession,layout:ListLayout,id:string):boolean{
+  const item=layout.items.find(item=>item.id===id);
+  return !item||(!item.permission||hasPermission(actor,item.permission))&&(!item.resourcePermission||hasPermission(actor,item.resourcePermission));
+}
+export function listFieldsGranted(actor:StaffSession,list:ListName,layout:ListLayout,labels:readonly string[]):boolean{
+  return layout.items.filter(item=>item.place==="column"&&labels.includes(columnNames[list][Number(item.id.slice(1))]))
+    .every(item=>(!item.permission||hasPermission(actor,item.permission))&&(!item.resourcePermission||hasPermission(actor,item.resourcePermission)));
+}
 export async function readListLayout(db:D1Database, list:ListName):Promise<ListLayout> {
   const row=await db.prepare("SELECT value FROM settings WHERE key=?").bind(settingKey(list)).first<{value:string}>();
   if (!row) return normalizeRosterLayout(list,{ revision:0, items:initialItems(list) });
@@ -30,6 +39,7 @@ const actionRights:Record<string,string> = {
   receive:"payments.create",sync:"network.mikrotik.manage",sms:"billing.create_invoice",email:"billing.create_invoice",bulk:"customers.update",
   billing:"billing.view",profile:"customers.view",usage:"customers.view",devices:"customers.view",monitor:"customers.view",
   invoices:"billing.view",history:"billing.view",changelog:"customers.view",statuslog:"customers.view",
+  message:"customers.view","package-scheduler":"customers.update","status-scheduler":"network.mikrotik.manage",laser:"network.nms.view",
 };
 const protectedKeys:Record<string,string[]> = {
   "Customer Code":["client_code"],"Customer Name":["name","email"],"ID / PPPoE":["username"],"ID / PPPoE Username":["username"],
@@ -43,9 +53,14 @@ const protectedKeys:Record<string,string[]> = {
 export async function listForStaff(db:D1Database, actor:StaffSession, list:ListName, rows:Record<string,any>[], saved?:ListLayout) {
   const layout=normalizeRosterLayout(list,saved||await readListLayout(db,list));
   const permitted=(key:string)=>!key||hasPermission(actor,key);
+  const networkFieldsReadable=layout.items.filter(item=>item.place==="column"&&["Server","M.Status / Last Seen"].includes(columnNames[list][Number(item.id.slice(1))]))
+    .every(item=>permitted(item.permission)&&permitted(item.resourcePermission||""));
   const items=layout.items.filter(i=>i.enabled&&permitted(i.resourcePermission||"")&&permitted(i.permission)&&permitted(i.id.startsWith("bulk-")?"customers.update":actionRights[i.id]||"")&&
     (i.id!=="bulk-extend-expiry" || permitted("customers.expiry.extend")) &&
     (i.id!=="receive" || permitted("payments.view")) &&
+    (i.id!=="history" || permitted("payments.view")) &&
+    (!["package-scheduler","status-scheduler"].includes(i.id) || permitted("network.mikrotik.manage")&&permitted("customers.update")&&permitted("customers.view")) &&
+    (i.id!=="laser" || permitted("customers.view")&&networkFieldsReadable) &&
     (i.id!=="download" || permitted(list==="clients"?"billing.view":"customers.update")));
   for(const i of layout.items){
     if(i.place!=="column"||permitted(i.permission)&&permitted(i.resourcePermission||""))continue;
@@ -68,15 +83,15 @@ export async function listForStaff(db:D1Database, actor:StaffSession, list:ListN
       const values=new Map<number,Record<string,unknown>>(fields.results.map((r:{id:number;custom_form_data:string})=>[r.id,JSON.parse(r.custom_form_data||"{}")]));
       for(const r of batch)r.listFields=Object.fromEntries(allowed.map(id=>[id,String(values.get(r.id)?.[id]??"")]));
     }
-    return { revision:layout.revision, rosterVersion:layout.rosterVersion, rosterOrder:layout.rosterOrder, items:items.filter(i=>!i.id.startsWith("custom_")||valid.has(i.id)),canManage:permitted(manageLists)};
+    return { revision:layout.revision, rosterVersion:layout.rosterVersion, rosterOrder:layout.rosterOrder, rosterActionsVersion:layout.rosterActionsVersion, items:items.filter(i=>!i.id.startsWith("custom_")||valid.has(i.id)),canManage:permitted(manageLists)};
   }
-  return { revision:layout.revision, rosterVersion:layout.rosterVersion, rosterOrder:layout.rosterOrder, items,canManage:permitted(manageLists)};
+  return { revision:layout.revision, rosterVersion:layout.rosterVersion, rosterOrder:layout.rosterOrder, rosterActionsVersion:layout.rosterActionsVersion, items,canManage:permitted(manageLists)};
 }
 export async function saveList(db:D1Database,list:ListName,layout:ListLayout) {
   const fieldIds=new Set((await customListFields(db)).map(f=>f.id));
   if(!Number.isSafeInteger(layout?.revision)||layout.revision<0||!validListItems(list,layout.items,fieldIds))
     return {error:"Invalid list settings.",status:400};
-  const next=JSON.stringify({version:3,rosterVersion:4,rosterOrder:"custom",revision:layout.revision+1,items:layout.items});
+  const next=JSON.stringify({version:3,rosterVersion:4,rosterOrder:"custom",rosterActionsVersion:1,revision:layout.revision+1,items:layout.items});
   const result=layout.revision===0
     ? await db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)").bind(settingKey(list),next).run()
     : await db.prepare("UPDATE settings SET value=?,updated_at=CURRENT_TIMESTAMP WHERE key=? AND json_extract(value,'$.revision')=?")

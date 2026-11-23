@@ -67,6 +67,8 @@ jobs:
         run: python scripts/test-manual-invoice-inactive.py
       - name: Client billing dates, scheduler and additive migration
         run: python scripts/test-client-billing-date-modes.py
+      - name: Scoped package and Internet schedules, atomic queue and additive gate
+        run: node --experimental-vm-modules scripts/test-customer-scheduler.mjs
       - name: Payment settlement RBAC
         run: python scripts/test-payment-settlement.py
       - name: Pay-linked invoice customer scoping

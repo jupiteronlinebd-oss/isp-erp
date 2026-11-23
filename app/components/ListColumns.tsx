@@ -1,8 +1,12 @@
 import { Children, cloneElement, isValidElement, useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { Link } from "react-router";
-import { columnNames,type ListLayout,type ListName,type ListItem,type Place } from "../lib/list-layout";
+import { createPortal } from "react-dom";
+import { columnNames,rosterActionIds,type ListLayout,type ListName,type ListItem,type Place } from "../lib/list-layout";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { BillReceiveButton } from "./BillReceiveButton";
+import { ApprovedReceiptLink } from "./BillingStatusAction";
+import { ClientNetworkDetails } from "./ClientNetworkDetails";
+import { BrandIcon } from "./BrandIcon";
 import "../styles/client-roster.css";
 
 export type ListView=ListLayout & {canManage:boolean};
@@ -107,6 +111,12 @@ type ListActionDisclosureProps={
   children:ReactNode;
 };
 
+/** Portalled dialogs close their native menu; return to its visible summary. */
+export function restoreDisclosureFocus(target:HTMLElement|null){
+  const owner=target?.closest("details"),visible=owner&&!owner.open?owner.querySelector("summary"):target;
+  if(visible instanceof HTMLElement&&visible.isConnected)visible.focus();
+}
+
 /** One native disclosure for Action and Paid menus; opening never executes an action. */
 export function ListActionDisclosure({summary,summaryProps,className="list-row-actions",panelClassName="",onToggle,children}:ListActionDisclosureProps){
   const root=useRef<HTMLDetailsElement>(null),trigger=useRef<HTMLElement>(null),panel=useRef<HTMLElement>(null);
@@ -159,22 +169,76 @@ function rowActionFace(item:ListItem,label:string){
     "extend-date":<><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18m-9 3v4m-2-2h4"/></>,
     history:<><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6m-6 4h6"/></>,
     edit:<><path d="m15 4 5 5M4 20l1-6L16 3a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L10 19l-6 1Z"/></>,
+    message:<><path d="M4 4h16v12H9l-5 4V4Z"/><path d="M8 8h8m-8 4h5"/></>,
+    "package-scheduler":<><path d="m12 2 9 5v10l-9 5-9-5V7l9-5Zm-9 5 9 5 9-5M12 12v10"/><path d="m8 4 9 5"/></>,
+    "status-scheduler":<><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/></>,
+    laser:<><path d="M2 12h5l3-8 4 16 3-8h5"/></>,
   };
   const path=paths[item.id];
   return path?<span className="roster-action-face"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{path}</svg><span>{label}</span></span>:label;
 }
 
-function ClientProfileAction({href,label,face,style,menuKey}:{href:string;label:string;face:ReactNode;style:CSSProperties;menuKey:string}){
-  const {t}=useUiLanguage();const [open,setOpen]=useState(false);const dialog=useRef<HTMLDialogElement>(null);
-  useEffect(()=>{if(!open)return;const previous=document.activeElement as HTMLElement|null;dialog.current?.showModal();return()=>previous?.focus();},[open]);
-  return <><button type="button" data-menu-key={menuKey} style={style} onClick={()=>setOpen(true)}>{face}</button>{open&&<dialog ref={dialog} className="client-profile-drawer" aria-label={label} onCancel={()=>setOpen(false)} onClose={()=>setOpen(false)}>
-    <header><strong>{label}</strong><a href={href} target="_blank" rel="noreferrer">{t("Open full page")} ↗</a><button type="button" aria-label={t("Close")} onClick={()=>setOpen(false)}>×</button></header>
-    <iframe src={href} title={label}/>
-  </dialog>}</>;
+function CustomerProfileBody({customerId}:{customerId:number}){
+  const {t}=useUiLanguage(),[data,setData]=useState<Record<string,any>|null>(null),[error,setError]=useState(false);
+  useEffect(()=>{const controller=new AbortController();setData(null);setError(false);
+    void fetch(`/api/customers?view=profile&customer_id=${customerId}`,{credentials:"same-origin",cache:"no-store",signal:controller.signal})
+      .then(async response=>{const result=await response.json();if(!response.ok||!result.success||result.customer_id!==customerId)throw Error();setData(result.customer);})
+      .catch(()=>{if(!controller.signal.aborted)setError(true);});return()=>controller.abort();
+  },[customerId]);
+  if(error)return <p role="alert">{t("Customer details unavailable. Open the full profile or try again.")}</p>;
+  if(!data)return <p role="status">{t("Loading…")}</p>;
+  const fields:[[string,string],...[string,string][]]=[["name","Customer Name"],["client_code","Customer Code"],["username","PPPoE ID"],["phone","Mobile Number"],["address","Registered Address"],["package_name","Package"],["speed_mbps","Speed"],["monthly_bill","Monthly Bill"],["expire_date","Expire Date"],["billing_status","Billing Status"]];
+  return <dl className="roster-profile-fields">{fields.filter(([key])=>data[key]!==undefined).map(([key,label])=><div key={key}><dt>{t(label)}</dt><dd>{data[key]===null||data[key]===""?"—":key==="monthly_bill"?"৳"+Number(data[key]).toLocaleString("en-BD"):String(data[key])}</dd></div>)}</dl>;
 }
-export function ListActions({list,view,commands,selected=0,row,mode,compact=false,exclude=[]}:{list:ListName;view:ListView;commands:ListCommands;selected?:number;row?:any;mode:"page"|"row";compact?:boolean;exclude?:string[]}) {
+
+function CustomerMessageBody({customerId}:{customerId:number}){
+  const {t,language}=useUiLanguage(),bn=language==="bn";
+  const [data,setData]=useState<{customer_id:number;name?:string;client_code?:string;phone:string|null;can_send:boolean;gateway_ready:boolean}|null>(null);
+  const [message,setMessage]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[status,setStatus]=useState("");
+  const requestId=useRef(crypto.randomUUID()),lock=useRef(false),mounted=useRef(true);
+  useEffect(()=>{const controller=new AbortController();mounted.current=true;
+    void fetch(`/api/sms-send?customer_id=${customerId}`,{credentials:"same-origin",cache:"no-store",signal:controller.signal}).then(async response=>{
+      const result=await response.json();if(!response.ok||!result.success||result.customer_id!==customerId)throw Error(result.error||"Customer unavailable.");setData(result);
+    }).catch(error=>{if(!controller.signal.aborted)setError(error.message||"Customer unavailable.");});return()=>{mounted.current=false;controller.abort();};
+  },[customerId]);
+  async function send(){
+    if(lock.current||status||!data?.can_send||!data.gateway_ready||!data.phone||!message.trim())return;
+    lock.current=true;setBusy(true);setError("");
+    try{const response=await fetch("/api/sms-send",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({customer_id:customerId,message:message.trim(),request_id:requestId.current})});
+      const result=await response.json();if(!mounted.current)return;
+      if(response.ok&&result.success&&result.customer_id===customerId){setStatus("accepted");}
+      else{setError(result.error||"Message could not be submitted.");if(response.status>=500||result.status)setStatus(result.status||"unknown");}
+    }catch{if(mounted.current){setStatus("unknown");setError("Delivery could not be confirmed. Check the gateway before sending again.");}}
+    finally{lock.current=false;if(mounted.current)setBusy(false);}
+  }
+  return <div className="roster-message-compose">
+    {!data&&!error&&<p role="status">{t("Loading…")}</p>}
+    {data&&<><p><strong>{data.name||data.client_code}</strong><span>{data.phone?"+"+data.phone:t("Valid mobile number unavailable")}</span></p>
+      <label>{t("Message")}<textarea rows={5} maxLength={640} value={message} disabled={busy||Boolean(status)} onChange={event=>setMessage(event.target.value)} placeholder={bn?"গ্রাহকের জন্য বার্তা লিখুন…":"Write a message for this client…"}/></label>
+      <small>{message.length}/640</small>
+      {data.phone&&<div className="roster-message-links"><a data-menu-key="client-message-whatsapp" href={`https://wa.me/${data.phone}?text=${encodeURIComponent(message)}`} target="_blank" rel="noopener noreferrer"><BrandIcon brand="whatsapp"/> WhatsApp</a>
+        <a data-menu-key="client-message-sms-app" href={`sms:+${data.phone}?body=${encodeURIComponent(message)}`}>{t("Open SMS app")}</a></div>}
+      {data.can_send&&data.gateway_ready?<button type="button" className="roster-primary" data-menu-key="client-message-send" disabled={busy||Boolean(status)||!data.phone||!message.trim()} onClick={()=>void send()}>{t(busy?"Sending…":"Send SMS")}</button>
+        :<small>{t(!data.can_send?"Invoice notification permission is required to send through the SMS gateway.":"SMS gateway is not configured. WhatsApp and your SMS app remain available.")}</small>}
+    </>}
+    {status==="accepted"&&<p role="status">{t("Message submitted to the SMS gateway.")}</p>}
+    {error&&<p role="alert">{t(error)}</p>}
+  </div>;
+}
+
+function CustomerRowDialogAction({kind,customerId,customerName,href,label,face,style,menuKey}:{kind:"profile"|"message"|"history";customerId:number;customerName:string;href:string;label:string;face:ReactNode;style:CSSProperties;menuKey:string}){
+  const {t}=useUiLanguage();const [open,setOpen]=useState(false);const dialog=useRef<HTMLDialogElement>(null),trigger=useRef<HTMLButtonElement>(null);
+  useEffect(()=>{if(!open)return;const previous=document.activeElement as HTMLElement|null;dialog.current?.showModal();return()=>restoreDisclosureFocus(previous);},[open]);
+  useEffect(()=>setOpen(false),[customerId]);
+  return <><button ref={trigger} type="button" data-menu-key={menuKey} data-roster-action={kind} style={style} onClick={()=>setOpen(true)}>{face}</button>{open&&createPortal(<dialog ref={dialog} data-roster-dialog={kind} className={kind==="profile"?"client-profile-drawer":"roster-action-dialog"} aria-label={label} onCancel={()=>setOpen(false)} onClose={()=>setOpen(false)}>
+    <header><div><strong>{label}</strong><small>{customerName}</small></div><button type="button" aria-label={t("Close")} onClick={()=>setOpen(false)}>×</button></header>
+    <section className="roster-action-body">{kind==="profile"?<CustomerProfileBody customerId={customerId}/>:kind==="message"?<CustomerMessageBody customerId={customerId}/>:<><ApprovedReceiptLink customerId={customerId}/><p>{t("Only approved payments have printable receipts.")}</p></>}</section>
+    {kind!=="message"&&<footer><Link to={href}>{t(kind==="history"?"Payment History":"Open full page")} ↗</Link></footer>}
+  </dialog>,trigger.current?.closest(".j-shell")||document.body)}</>;
+}
+export function ListActions({list,view,commands,selected=0,row,mode,compact=false,exclude=[],returnTo}:{list:ListName;view:ListView;commands:ListCommands;selected?:number;row?:any;mode:"page"|"row";compact?:boolean;exclude?:string[];returnTo?:"clients"|"billing"|"monitoring"}) {
   const {t,language}=useUiLanguage();
-  const referenceRow=view.rosterOrder==="reference"||view.revision===0;
+  const referenceRow=view.rosterActionsVersion===1||view.rosterOrder==="reference"||view.revision===0;
   function render(i:ListItem):ReactNode {
     if(i.id==="receive" && row){
       const paid=row.list_payment_status==="paid";
@@ -182,12 +246,15 @@ export function ListActions({list,view,commands,selected=0,row,mode,compact=fals
       return <BillReceiveButton key={i.id} id={row.id} paid={paid} label={i.label==="Receive Bill"?defaultLabel:t(i.label)} face={actionFace(i,i.label==="Receive Bill"?defaultLabel:t(i.label))} style={paint(i)}/>;
     }
     if(i.href){
-      const href=i.href.replaceAll("{id}",encodeURIComponent(String(row?.id||""))).replaceAll("{code}",encodeURIComponent(row?.client_code||row?.username||""));
+      let href=i.href.replaceAll("{id}",encodeURIComponent(String(row?.id||row?.customer_id||""))).replaceAll("{code}",encodeURIComponent(row?.client_code||row?.username||""));
+      if(mode==="row"&&["package-scheduler","status-scheduler"].includes(i.id))href+="&from="+(returnTo||list);
+      if(mode==="row"&&i.id==="extend-date"&&returnTo==="monitoring")href=href.replace(/from=(?:clients|billing)/,"from=monitoring");
       const defaultLabels:Record<string,string>={"Extend Date":"Extend Expire Date","Received Bill History":"Money Receipt","Edit":"Edit Client"};
       const label=t(mode==="row"&&referenceRow?defaultLabels[i.label]||i.label:i.label);
       const face=mode==="row"&&referenceRow?rowActionFace(i,label):actionFace(i,label);
-      if(mode==="row"&&i.id==="profile")return <ClientProfileAction key={i.id} menuKey={list+"-"+i.id} href={href} label={label} face={face} style={paint(i)}/>;
-      return <Link key={i.id} data-menu-key={list+"-"+i.id} style={paint(i)} title={i.display==="icon"?label:undefined} to={href}>{face}</Link>;
+      if(mode==="row"&&["profile","message","history"].includes(i.id))return <CustomerRowDialogAction key={i.id} kind={i.id as "profile"|"message"|"history"} customerId={Number(row?.id||row?.customer_id)} customerName={row?.name||row?.client_code||""} menuKey={list+"-"+i.id} href={href} label={label} face={face} style={paint(i)}/>;
+      if(mode==="row"&&i.id==="laser")return <ClientNetworkDetails key={i.id} customerId={Number(row?.id||row?.customer_id)} allowed label={face} modal triggerProps={{"data-roster-action":"laser","data-menu-key":list+"-laser",style:paint(i)}}/>;
+      return <Link key={i.id} data-menu-key={list+"-"+i.id} data-roster-action={mode==="row"?i.id:undefined} style={paint(i)} title={i.display==="icon"?label:undefined} to={href}>{face}</Link>;
     }
     const control=commands[i.id];
     if(!control)return null;
@@ -206,8 +273,8 @@ export function ListActions({list,view,commands,selected=0,row,mode,compact=fals
     :<details className="list-menu"><summary data-menu-key={list+"-tools"}>{label}</summary><nav className="list-menu-items">{items}</nav></details>);
   if(mode==="row"){
     if(referenceRow){
-      const order=["profile","extend-date","history","edit"];
-      const items=view.items.filter(item=>["row","row-button"].includes(item.place)&&!exclude.includes(item.id)).sort((a,b)=>{
+      const order:readonly string[]=rosterActionIds;
+      const items=view.items.filter(item=>["row","row-button"].includes(item.place)&&item.id!=="receive"&&!exclude.includes(item.id)).sort((a,b)=>{
         const priority=(id:string)=>{const index=order.indexOf(id);return index<0?order.length:index;};
         return priority(a.id)-priority(b.id);
       }).map(render).filter(Boolean);

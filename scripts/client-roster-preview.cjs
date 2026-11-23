@@ -30,10 +30,10 @@ async function savedRosterStates(fixtureSource) {
   }
   const dataStart=fixtureSource.indexOf('function createRosterRows(){'),dataEnd=fixtureSource.indexOf('// End shared fixture row seed.');
   if(dataStart<0||dataEnd<dataStart)throw Error('Shared fixture row seed is missing');
-  const seed=()=>vm.runInNewContext(fixtureSource.slice(dataStart,dataEnd)+'\ncreateRosterRows();',{Date});
+  const seed=(video=false)=>vm.runInNewContext(fixtureSource.slice(dataStart,dataEnd)+(video?'\ncreateVideoRosterRows();':'\ncreateRosterRows();'),{Date});
   const layoutModule=load('app/lib/list-layout.ts'),projection=load('app/lib/list-layout.server.ts'),tables=load('app/lib/ui-table.server.ts');
   const results={clients:{},billing:{}};
-  for(const list of ['clients','billing'])for(const variant of ['legacy','legacy-disabled','legacy-published','legacy-local']){
+  for(const list of ['clients','billing'])for(const variant of ['legacy','legacy-disabled','legacy-published','legacy-local','video','custom-v4']){
     results[list][variant]={};
     for(const access of ['authorized','denied']){
       const sourceIds=list==='billing'?['c17','c18']:['c18','c19','c23'];
@@ -41,7 +41,12 @@ async function savedRosterStates(fixtureSource) {
       const defaultVisibility=new Map(layoutModule.initialItems(list).filter(item=>item.place==='column').map(item=>[item.id,item.showByDefault!==false]));
       const items=JSON.parse(JSON.stringify(layoutModule.initialItems(list)));
       Object.assign(items.find(item=>item.id==='profile'),{place:'row-button',display:'both',symbol:'◆'});
-      Object.assign(items.find(item=>item.id==='c1'),{label:'Subscriber ID',text:'#174b85',background:'#e4efff'});
+      if(variant!=='video')Object.assign(items.find(item=>item.id==='c1'),{label:'Subscriber ID',text:'#174b85',background:'#e4efff'});
+      if(variant==='video')for(const item of items)if(['row','row-button'].includes(item.place)&&!['profile','edit','monitor','grace-date','receive'].includes(item.id))item.enabled=false;
+      if(variant==='custom-v4'){
+        for(const item of items)if(['row','row-button'].includes(item.place)){item.place='row';item.enabled=[...layoutModule.rosterActionIds,'receive'].includes(item.id)&&item.id!=='laser';}
+        Object.assign(items.find(item=>item.id==='profile'),{label:'Open subscriber',text:'#ffffff',background:'#174b85'});
+      }
       items.push({...layoutModule.listItem(customId,'Cabinet','column'),showByDefault:false});
       if(variant==='legacy'||variant==='legacy-disabled')for(const id of sourceIds){const item=items.find(item=>item.id===id);item.enabled=false;item.showByDefault=false;}
       const capabilityIds=access==='denied'?[...sourceIds.slice(1),financeIds[0],financeIds[2],...(list==='clients'?['c20']:[])]:[];
@@ -50,11 +55,11 @@ async function savedRosterStates(fixtureSource) {
         items.find(item=>item.id===financeIds[1]).permission='fixture.finance.secret';
         items.find(item=>item.id==='receive').permission='fixture.finance.secret';
       }
-      const raw={version:2,revision:7,items};
-      const table={key:list,density:'compact',pageSize:10,columns:items.filter(item=>item.place==='column').map(item=>({key:item.id,label:{en:item.label,bn:''},source:item.id===customId?'custom':'builtin',visible:defaultVisibility.get(item.id)===true&&(!(variant==='legacy'||variant==='legacy-published')||!sourceIds.includes(item.id))}))};
+      const raw={version:2,revision:variant==='custom-v4'?8:7,items,...(variant==='custom-v4'?{rosterVersion:4,rosterOrder:'custom',rosterActionsVersion:1}:{})};
+      const table={key:list,density:'compact',pageSize:variant==='video'?100:10,columns:items.filter(item=>item.place==='column').map(item=>({key:item.id,label:{en:item.label,bn:''},source:item.id===customId?'custom':'builtin',visible:defaultVisibility.get(item.id)===true&&(!(variant==='legacy'||variant==='legacy-published')||!sourceIds.includes(item.id))}))};
       const actor={role:access==='authorized'?'super_admin':'staff',staffId:19,permissions:access==='authorized'?['*']:['customers.view','customers.update','customers.create','network.nms.view','network.mikrotik.manage','billing.view','payments.view','payments.create','settings.list_layout.manage']};
-      const rows=JSON.parse(JSON.stringify(seed()));
-      Object.assign(rows[3],{due:0,received:0,list_payment_status:'no-invoice',period_amount:0,period_received:0,period_due:0,period_invoice_count:0,period_payment_status:'no-invoice',period_payment_method:null,period_last_payment:null,period_receipt_payment_id:null});
+      const rows=JSON.parse(JSON.stringify(seed(variant==='video')));
+      if(variant!=='video')Object.assign(rows[3],{due:0,received:0,list_payment_status:'no-invoice',period_amount:0,period_received:0,period_due:0,period_invoice_count:0,period_payment_status:'no-invoice',period_payment_method:null,period_last_payment:null,period_receipt_payment_id:null});
       const queries=[];
       function statement(sql,args=[]){
         if(!/^SELECT\b/i.test(sql.trim()))throw Error('Saved-state fixture attempted a write: '+sql);
@@ -75,6 +80,24 @@ async function savedRosterStates(fixtureSource) {
       results[list][variant][access]={view,rows,table,actor,canReadNetwork:sourceIds.every(canRead),canReadFinance:financeIds.every(canRead),legacyHidden:variant==='legacy'||variant==='legacy-local'?sourceIds:[],raw,queries,customId};
     }
   }
+  results.monitoringActions={};
+  const monitoringActors={
+    full:{role:'super_admin',staffId:19,permissions:['*']},
+    'read-only':{role:'staff',staffId:19,permissions:['customers.view']},
+    'billing-hidden':{role:'staff',staffId:19,permissions:['customers.view','customers.update','network.mikrotik.manage','network.nms.view','network.olt.view','btrc.accounting.view','billing.view','payments.view','payments.create']},
+  };
+  async function defaultView(list,actor){
+    function statement(sql){
+      if(!/^SELECT\b/i.test(sql.trim()))throw Error('Monitoring action fixture attempted a write');
+      const value=()=>sql.includes('FROM settings WHERE key=')||sql.includes('FROM erp_ui_publication')||sql.includes('FROM erp_ui_capabilities')||sql.includes('sqlite_master')?[]
+        :(()=>{throw Error('Unmodeled monitoring action read: '+sql);})();
+      return {bind:()=>statement(sql),first:async()=>value()[0]||null,all:async()=>({results:value()})};
+    }
+    const db={prepare:statement},saved=await projection.readListLayout(db,list),published=await tables.tableSettings(db,list);
+    return projection.listForStaff(db,actor,list,[],await tables.mergeTable(db,list,saved,published));
+  }
+  for(const [key,actor] of Object.entries(monitoringActors))results.monitoringActions[key]=await defaultView('clients',actor);
+  results.defaultViews={clients:results.monitoringActions.full,billing:await defaultView('billing',monitoringActors.full)};
   return results;
 }
 
@@ -115,6 +138,7 @@ async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-
   const customerId = gather(path.join(repo, 'app/routes/customers._index.tsx'));
   const billingId = gather(path.join(repo, 'app/routes/billing-list.tsx'));
   const monitoringId = gather(path.join(repo, 'app/routes/network-online-clients.tsx'));
+  const schedulerId = gather(path.join(repo, 'app/routes/customer-scheduler.tsx'));
   const logo = 'data:image/svg+xml;base64,' + fs.readFileSync(path.join(repo, 'public/jupiter-logo.svg')).toString('base64');
   const entry = `import * as React from 'react';
 import * as ReactDOM from 'react-dom';
@@ -130,7 +154,7 @@ function __r(id){if(id==='react')return React;if(id==='react-dom')return ReactDO
 const __savedRosterStates=${JSON.stringify(savedStates)};
 ${fixtureSource}
 const Root=__r(${JSON.stringify(rootId)});
-const Route=__r(page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:${JSON.stringify(customerId)}).default;
+const Route=__r(page==='scheduler'?${JSON.stringify(schedulerId)}:page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:${JSON.stringify(customerId)}).default;
 ReactDOMClient.createRoot(document).render(React.createElement(Root.Layout,null,React.createElement(DataContext.Provider,{value:rootData},React.createElement(Root.default))));
 `;
   const entryPath = path.join(outputDirectory, 'entry.jsx');
@@ -139,7 +163,7 @@ ReactDOMClient.createRoot(document).render(React.createElement(Root.Layout,null,
     target: 'chrome120', nodePaths: [path.join(repo, 'node_modules')], define: { 'process.env.NODE_ENV': '"development"' }, logLevel: 'error' });
   fs.writeFileSync(path.join(outputDirectory, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script src="./app.js"></script></body></html>');
   const inlineScript = fs.readFileSync(path.join(outputDirectory, 'app.js'), 'utf8').replace(/<\/script/gi, '<\\/script');
-  for (const page of ['customers', 'billing', 'monitoring']) fs.writeFileSync(path.join(outputDirectory, `jupiter-${page}-preview.html`),
+  for (const page of ['customers', 'billing', 'monitoring','scheduler']) fs.writeFileSync(path.join(outputDirectory, `jupiter-${page}-preview.html`),
     `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JupiterBD ${page} — actual UI, fixture data</title></head><body><script>window.__previewPage=${JSON.stringify(page)};\n${inlineScript}</script></body></html>`);
   return { directory: outputDirectory, modules: modules.size, styles: styles.map(item => item.id) };
 }

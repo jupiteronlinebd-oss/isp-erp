@@ -365,11 +365,12 @@ principal=actor(100);
 const params=new URLSearchParams({q:'Client 1',limit:'25',server:'server-1',payment_status:'due',sort:'username',dir:'desc',page:'3'});
 let pageData=await call('?'+params);
 const require=createRequire(import.meta.url),pageExports={};
+let renderActualGroups=false;
 const brandComponents={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/BrandIcon.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
   exports:brandComponents,
   require(name){
-    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    if(name==='react'||name==='react/jsx-runtime'||name==='react-dom')return require(name);
     if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({t:value=>value,language:'en'})};
     if(name.endsWith('.css'))return {};
     throw Error('Unexpected brand renderer dependency: '+name);
@@ -379,7 +380,8 @@ const networkComponents={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ClientNetworkDetails.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
   exports:networkComponents,URL,Date,
   require(name){
-    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    if(name==='react'||name==='react/jsx-runtime'||name==='react-dom')return require(name);
+    if(name==='./ListColumns')return {restoreDisclosureFocus:()=>{}};
     if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({t:value=>value,language:'en'})};
     throw Error('Unexpected network renderer dependency: '+name);
   },
@@ -388,10 +390,13 @@ const listComponents={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumns.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
   exports:listComponents,console,
   require(name){
-    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    if(name==='react'||name==='react/jsx-runtime'||name==='react-dom')return require(name);
     if(name==='react-router')return {Link:({to,children,...props})=>React.createElement('a',{...props,href:to},children)};
     if(name.endsWith('/list-layout'))return listLayoutModule;
     if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({t:value=>value,language:'en'})};
+    if(name.endsWith('/ClientNetworkDetails'))return networkComponents;
+    if(name.endsWith('/BrandIcon'))return brandComponents;
+    if(name.endsWith('/BillingStatusAction'))return {};
     if(name.endsWith('/BillReceiveButton')||name.endsWith('.css'))return {};
     throw Error('Unexpected action renderer dependency: '+name);
   },
@@ -403,12 +408,12 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name==='react-router')return {useLoaderData:()=>pageData,useSearchParams:()=>[params],useRevalidator:()=>({state:'idle'}),useNavigation:()=>({state:'idle'}),Form:props=>React.createElement('form',props),Link:({to,children,...props})=>React.createElement('a',{...props,href:to},children)};
     if(name.endsWith('use-ui-language'))return {useUiLanguage:()=>({t:value=>value})};
     if(name.endsWith('/list-layout'))return {bulkActions:{},columnNames:{billing:[]}};
-    if(name.endsWith('/ListColumns'))return {...listComponents,ListColumns:()=>null,ListCells:({children})=>children,GroupedListCells:({children})=>children};
+    if(name.endsWith('/ListColumns'))return {...listComponents,ListColumns:props=>renderActualGroups?React.createElement(listComponents.ListColumns,props):null,ListCells:({children})=>children,GroupedListCells:props=>renderActualGroups?React.createElement(listComponents.GroupedListCells,props):props.children};
     if(name.endsWith('/connection-duration'))return {ConnectionDuration:({status})=>React.createElement('span',{'data-observed-duration':status||'unknown'})};
     if(name.endsWith('/ClientNetworkDetails'))return {...networkComponents,ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
-    if(name.endsWith('/customer-connection-control'))return {CustomerConnectionControl:({observedStatus})=>React.createElement('span',{'data-observed-control':observedStatus||'unknown'}),CustomerConnectionBulkControl:()=>null};
+    if(name.endsWith('/customer-connection-control'))return {CustomerConnectionControl:({observedStatus,details})=>React.createElement('span',{'data-observed-control':observedStatus||'unknown'},React.createElement('details',{'data-control-details':true},details)),CustomerConnectionBulkControl:()=>null};
     if(name.startsWith('../lib/')||name.endsWith('.css'))return {};
     throw Error('Unexpected billing view dependency: '+name);
   },
@@ -470,8 +475,8 @@ const noInvoiceHtml=renderToStaticMarkup(React.createElement(pageExports.default
 assert.match(noInvoiceHtml,/All clients <b>6<\/b>/);
 assert.match(noInvoiceHtml,/data-menu-key="billing-billed-month"[^>]*>Billed this month <b>0<\/b>/);
 assert.match(noInvoiceHtml,/data-menu-key="billing-no-invoice"[^>]*>No Invoice <b>6<\/b>/);
-assert.match(noInvoiceHtml,/<span class="bl-payment-line is-unbilled">No invoice for Dec 2099<\/span>/);
-assert.match(noInvoiceHtml,/<small class="bl-package-charge" data-list-col="c11">Monthly package charge: ৳1,001<\/small>/,'Configured charge is described separately from an issued invoice');
+assert.match(noInvoiceHtml,/<span title="No invoice for Dec 2099" class="bl-payment-line is-unbilled">No Invoice<\/span>/,'Compact row label keeps the exact selected-month context');
+assert.match(noInvoiceHtml,/<small class="bl-package-charge" data-list-col="c11" title="Monthly package charge" aria-label="Monthly package charge: ৳1,001">Package: ৳1,001<\/small>/,'Configured charge stays distinct and accessible without repeating a long label in every row');
 pageData={...pageData,listView:{...headerView,items:headerView.items.filter(item=>item.id!=='c11')}};
 assert.doesNotMatch(renderToStaticMarkup(React.createElement(pageExports.default)),/<small class="bl-package-charge"/,'A denied Monthly Bill field cannot reappear under the payment group');
 pageData={...pageData,canFilterPayment:false};
@@ -526,6 +531,27 @@ assert.match(brandedHtml,/data-payment-method="bkash"><svg[^>]*data-brand="bkash
 assert.doesNotMatch(presenceHtml({period_payment_method:null}),/data-payment-method=/,'Missing payment methods never acquire a fabricated brand');
 pageData=originalPageData;
 console.log('PASS Billing presence/expiry rendering: fresh observed state, stale/future unknown, denied-field guards, single optical trigger, and semantic expiry pills.');
+
+// Render the actual shared grouping against the real scoped loader's rows.
+// A passing flat-cell mock must not hide a missing/reordered roster column.
+const savedRenderingActor=principal,savedRenderingLayout=context.readListLayout;
+context.readListLayout=async()=>listLayoutModule.normalizeRosterLayout('billing',{revision:7,items:listLayoutModule.initialItems('billing')});
+principal=actor(1,['*'],'admin');pageData=await call('?limit=100');renderActualGroups=true;
+const groupedHtml=renderToStaticMarkup(React.createElement(pageExports.default));
+const rosterHtml=groupedHtml.match(/<table id="billing-list-table"[\s\S]*?<\/table>/)[0];
+const rosterHead=rosterHtml.match(/<thead>[\s\S]*?<\/thead>/)[0];
+assert.equal((rosterHead.match(/<th\b/g)||[]).length,9,'Actual Billing renderer supplies nine columns for authorized staff');
+assert.deepEqual([...rosterHead.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
+assert.ok(rosterHead.includes('Package &amp; Live Bandwidth'));
+const groupedRows=rosterHtml.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>[\s\S]*?<\/tr>/g)||[];
+assert.equal(groupedRows.length,pageData.rows.length);
+for(const row of groupedRows){
+ assert.equal((row.match(/<td\b/g)||[]).length,9,'Same grouped fields in every actual row');
+ assert.ok(/data-control-details="true"[\s\S]*?class="bl-control-duration"/.test(row),'Duration is available inside the control disclosure, not another default row line');
+ assert.deepEqual([...row.matchAll(/data-roster-action="([^"]+)"/g)].map(match=>match[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit']);
+}
+renderActualGroups=false;pageData=originalPageData;principal=savedRenderingActor;context.readListLayout=savedRenderingLayout;
+console.log('PASS actual Billing grouping: nine reference columns, real loader rows, exact shared Action menu, and secondary duration without duplicate markup.');
 
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);

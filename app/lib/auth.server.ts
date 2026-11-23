@@ -58,6 +58,19 @@ export async function destroyAdminSession(env:AuthEnv,request:Request):Promise<v
  if(token)await Promise.all([env.CACHE.put("auth:revoked:"+token,"1",{expirationTtl:Math.max(SESSION_TTL_SECONDS,REMEMBER_SESSION_TTL_SECONDS)}),env.CACHE.delete("auth:session:"+token),env.DB.prepare("DELETE FROM staff_geo_active_sessions WHERE session_digest=?").bind(await digestHex(token)).run()]);
 }
 export const destroyStaffSession=destroyAdminSession;
+/** Current database permissions shared by interactive sessions and scheduled work.
+ * Scheduled work must separately recheck active/login status and Branch/POP scope.
+ */
+export async function currentStaffPermissions(db:D1Database,staffId:number,role:string):Promise<string[]>{
+ if(role==="admin"||role==="super_admin")return ["*"];
+ const [assigned,overrides]=await Promise.all([
+  db.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>(),
+  db.prepare("SELECT p.permission_key,o.allowed FROM hrm_staff_permission_overrides o JOIN permissions p ON p.id=o.permission_id WHERE o.staff_id=?").bind(staffId).all<{permission_key:string;allowed:number}>()
+ ]);
+ const effective=new Set((assigned.results||[]).map(p=>p.permission_key));
+ for(const rule of overrides.results||[]){if(Number(rule.allowed)===1)effective.add(rule.permission_key);else effective.delete(rule.permission_key);}
+ return [...effective];
+}
 export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=false,options:{throwOnError?:boolean}={}):Promise<StaffSession|null>{
  const token=readSessionToken(request);if(!token)return null;
  try{
@@ -90,14 +103,7 @@ export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=
   }
   // Only the explicit activity heartbeat extends the idle TTL; background API traffic does not.
   if(touchActivity)await env.CACHE.put(key,JSON.stringify({...parsed,staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:parsed.rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
-  if(admin)return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:["*"]};
-  const [assigned,overrides]=await Promise.all([
-   env.DB.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>(),
-   env.DB.prepare("SELECT p.permission_key,o.allowed FROM hrm_staff_permission_overrides o JOIN permissions p ON p.id=o.permission_id WHERE o.staff_id=?").bind(staffId).all<{permission_key:string;allowed:number}>()
-  ]);
-  const effective=new Set((assigned.results||[]).map(p=>p.permission_key));
-  for(const rule of overrides.results||[]){if(Number(rule.allowed)===1)effective.add(rule.permission_key);else effective.delete(rule.permission_key);}
-  return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:[...effective]};
+  return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:await currentStaffPermissions(env.DB,staffId,staff.role)};
  }catch(error){if(options.throwOnError)throw error;return null;}
 }
 export async function getAdminSession(env:AuthEnv,request:Request):Promise<AdminSession|null>{return getStaffSession(env,request);}

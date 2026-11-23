@@ -13,7 +13,7 @@ on:
         required: false
         type: choice
         default: none
-        options: [none, check, apply, check-advance, apply-advance, check-mikrotik, apply-mikrotik, check-ipam, apply-ipam]
+        options: [none, check, apply, check-advance, apply-advance, check-mikrotik, apply-mikrotik, check-ipam, apply-ipam, check-scheduler, apply-scheduler]
   # Default production workflow: GitHub-hosted Ubuntu, tests and build before deploy.
 
 permissions:
@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   release-schema:
-    if: github.event_name == 'workflow_dispatch' && inputs.release_schema != 'none' && inputs.release_schema != '' && ((!endsWith(inputs.release_schema, '-mikrotik') && !endsWith(inputs.release_schema, '-ipam')) || github.ref == 'refs/heads/main')
+    if: github.event_name == 'workflow_dispatch' && inputs.release_schema != 'none' && inputs.release_schema != '' && ((!endsWith(inputs.release_schema, '-mikrotik') && !endsWith(inputs.release_schema, '-ipam') && !endsWith(inputs.release_schema, '-scheduler')) || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -71,6 +71,7 @@ jobs:
           python3 scripts/test-pppoe-control-bridge.py
           python3 scripts/test-jos-r5-pppoe-control.py
           python3 scripts/test-mikrotik-pppoe-agent-migration.py
+          node --experimental-vm-modules scripts/test-customer-scheduler.mjs
           python3 scripts/test-storage-kyc-preservation.py
           python3 scripts/test-manual-invoice-inactive.py
           python3 scripts/test-olt-router-discovery.py

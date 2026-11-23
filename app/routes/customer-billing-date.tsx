@@ -21,7 +21,8 @@ export async function loader(input:LoaderFunctionArgs){
   const row=await db.prepare(`SELECT c.name,c.client_code,substr(c.expire_date,1,10) AS expiry,${customerGraceSql} AS grace
     FROM customers c WHERE c.id=? AND c.archived_at IS NULL${scope}`).bind(id,...args).first<{name:string;client_code:string;expiry:string|null;grace:string|null}>();
   if(!row)throw new Response("Customer not found",{status:404});
-  return {row,mode,today:dhakaCalendarDate(new Date()),back:new URL(input.request.url).searchParams.get("from")==="billing"?"/billing/list":"/customers"};
+  const from=new URL(input.request.url).searchParams.get("from");
+  return {row,mode,today:dhakaCalendarDate(new Date()),back:from==="monitoring"?"/network/online-clients":from==="billing"?"/billing/list":"/customers"};
 }
 export async function action(input:ActionFunctionArgs){
   if(input.request.method!=="POST"||!isSameOrigin(input.request))throw new Response("Invalid request",{status:403});
@@ -44,7 +45,7 @@ export default function CustomerBillingDate(){
   const {row,mode,today,back}=useLoaderData<typeof loader>(), result=useActionData<{error:string}>(), navigation=useNavigation(), {t}=useUiLanguage();
   const isExpiry=mode==="expiry",prev=(isExpiry?row.expiry:row.grace)||"";
   const min=isExpiry&&prev>=today?addUtcCalendarDays(prev,1):today;
-  return <main className="subscription-settings"><Link to={back}>← {t(back==="/customers"?"Client List":"Billing List")}</Link>
+  return <main className="subscription-settings"><Link to={back}>← {t(back==="/network/online-clients"?"Client Monitoring":back==="/customers"?"Client List":"Billing List")}</Link>
     <h1>{t(isExpiry?"Extend Date":"Customer grace period")}</h1><p>{row.name} · {row.client_code}</p>
     <p>{t("Expire Date")} · {row.expiry||"—"}　{t("Grace until")} · {row.grace||"—"}</p>
     {!isExpiry&&<p>{t("Protect this customer from automatic disconnection and suspension through the selected date. Clear the date to use the company defaults.")}</p>}
