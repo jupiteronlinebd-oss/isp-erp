@@ -22,12 +22,13 @@ assert.match(source, /login\(\{identifier:\s*identifier\.trim\(\),password\}\)/)
 assert.doesNotMatch(source, /setKind\(|setActorKind\(/);
 assert.match(source, /canOpenStaffModule\(identity,item\)/);
 assert.match(source, /router\.push\('\/attendance'\)/);
-const openModule = source.split('const openModule=')[1].split('const openPasswordRecovery')[0];
+const openModule = source.split('const openModule=')[1].split('const submit=')[0];
 assert.match(openModule, /pathname:'\/operations'/);
 assert.doesNotMatch(openModule, /Linking|ERP_ORIGIN|window|openURL/);
 assert.match(source, /'BTRC Reports':'বিটিআরসি রিপোর্ট'/);
 assert.match(source, /'Open module →':'মডিউল খুলুন →'/);
-assert.match(source, /onPress=\{openPasswordRecovery\}/);
+assert.match(source, /onPress=\{\(\)=>setRecoveryOpen\(true\)\}/);
+assert.match(source, /<PasswordRecovery language=\{language\}/);
 const modules = loadTs('apps/mobile/src/lib/staff-modules.ts');
 const sessionPolicy = loadTs('apps/mobile/src/auth/staff-session-policy.ts');
 for (const [status, body, expected] of [
@@ -154,6 +155,7 @@ const operations = loadTs('apps/mobile/src/app/operations.tsx', {
   '@/lib/api': { apiRequest: () => { throw new Error('Unexpected live request'); } },
   '@/lib/staff-modules': modules,
   '@/components/mobile-shell': {}, '@/components/app-icon': {}, '@/lib/mobile-language': {},
+  '@/components/app-display-copy-provider': {}, '@/components/receive-bill': {}, '@/lib/receive-bill': {},
 });
 const createInput = { kind: 'create', customerId: 7, subject: ' Test issue ', description: ' Test details ', priority: 'high' };
 const writes = [];

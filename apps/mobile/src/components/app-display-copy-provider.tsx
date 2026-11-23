@@ -24,11 +24,12 @@ export function AppDisplayCopyProvider({ children }: { children: ReactNode }) {
       if (attempt === generation.current) setSnapshot(next);
     } catch { /* Embedded labels remain usable offline. */ }
   }, []);
+  const invalidate = useCallback(() => { ++generation.current; }, []);
   useEffect(() => {
-    void refresh();
+    const first = setTimeout(() => { void refresh(); }, 0);
     const sub = AppState.addEventListener('change', (state) => { if (state === 'active') void refresh(); });
-    return () => { ++generation.current; sub.remove(); };
-  }, [refresh]);
+    return () => { clearTimeout(first); invalidate(); sub.remove(); };
+  }, [refresh, invalidate]);
   return <AppCopy.Provider value={{ snapshot, refresh, replace }}>{children}</AppCopy.Provider>;
 }
 export const useAppDisplayCopy = () => useContext(AppCopy);
