@@ -9,10 +9,12 @@ export async function loader({context,request}:LoaderFunctionArgs){
  return {defaultType:allowed[0]};
 }
 import { useUiLanguage } from "../lib/use-ui-language";
+import { buildTrafficSeries, parseTrafficTimestamp, trafficPointX } from "../lib/traffic-graph";
 
 type DeviceType="mikrotik"|"olt"|"switch";
 type Device={id:number;name:string};
-type Point={id:number;rx_bps:number|null;tx_bps:number|null;source_timestamp:string;last_source_timestamp?:string;received_at?:string;sample_count?:number;peak_rx_bps?:number;peak_tx_bps?:number};
+type BucketUnit="minute"|"hour"|"day"|"month";
+type Point={bucket?:string;bucket_unit?:BucketUnit;id:number;rx_bps:number|null;tx_bps:number|null;source_timestamp:string;last_source_timestamp?:string;received_at?:string;sample_count?:number;peak_rx_bps?:number;peak_tx_bps?:number};
 type Folder={id:number;device_type:DeviceType;name:string};
 type Favorite={id:number;folder_id:number;device_type:DeviceType;device_id:number;interface_name:string};
 type FolderChart={favorite:Favorite;device_name:string;samples:Point[]};
@@ -20,7 +22,7 @@ type MeasuredInterface={name:string;last_source_timestamp:string;sample_count:nu
 type ConfiguredGraph={id:number;device_type:DeviceType;device_id:number;interface_name:string;graph_title:string;enabled:number;created_by:number;created_at:string;btrc_shared:number};
 type Payload={success:boolean;error?:string;type:DeviceType;allowed:DeviceType[];selectedDeviceId:number|null;selectedInterface:string;devices:Device[];interfaces:string[];measuredInterfaces:MeasuredInterface[];configuredGraphs:ConfiguredGraph[];samples:Point[];range:string;seriesMode:"raw"|"hourly_avg"|"daily_avg"|"lifetime_avg";from?:string;to?:string;folders:Folder[];favorites:Favorite[];charts?:FolderChart[];collector:string;note:string;canExport?:boolean;canManageFolders?:boolean;canConfigure?:boolean;canShare?:boolean};
 
-const colors={rx:"#008fbe",tx:"#8a3bd0"};
+const colors={rx:"var(--jupiter-cyan,#008fbe)",tx:"var(--jupiter-purple,#8a3bd0)"};
 type TrafficUnit="Auto"|"bps"|"Kbps"|"Mbps"|"Gbps"|"Tbps";
 type DisplayUnit=Exclude<TrafficUnit,"Auto">;
 const unitFactor:Record<DisplayUnit,number>={bps:1,Kbps:1e3,Mbps:1e6,Gbps:1e9,Tbps:1e12};
@@ -33,39 +35,73 @@ const resolveTrafficUnit=(requested:TrafficUnit,maxBps:number):DisplayUnit=>{
  return "bps";
 };
 const bangladeshDate=(offsetDays=0)=>new Date(Date.now()+6*3600000+offsetDays*86400000).toISOString().slice(0,10);
-const parseStamp=(s:string)=>{const normalized=String(s||"").replace(" ","T");return Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(normalized)?normalized:normalized+"Z");};
-const validPoints=(a:Point[])=>a.filter(p=>p.rx_bps!==null&&p.tx_bps!==null&&Number.isFinite(Number(p.rx_bps))&&Number.isFinite(Number(p.tx_bps))&&Number(p.rx_bps)>=0&&Number(p.tx_bps)>=0&&Number.isFinite(parseStamp(p.source_timestamp))).sort((a,b)=>parseStamp(a.source_timestamp)-parseStamp(b.source_timestamp));
-const formatTime=(s:string)=>{const ms=parseStamp(s);return Number.isFinite(ms)?new Date(ms).toLocaleString("en-GB",{timeZone:"Asia/Dhaka",hour12:false,day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",second:"2-digit"}):"Unknown"};
+const formatTime=(s:string|number)=>{const ms=parseTrafficTimestamp(s);return Number.isFinite(ms)?new Date(ms).toLocaleString("en-GB",{timeZone:"Asia/Dhaka",hour12:false,day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",second:"2-digit"}):"Unknown"};
+// Bucket labels may be UTC or Bangladesh-local. Calendar adjacency is the same
+// in either case; the plotted positions always use actual source timestamps.
+function bucketTime(value:unknown,unit:BucketUnit):number{
+ if(typeof value!=="string")return NaN;
+ const pattern=unit==="month"?/^\d{4}-\d{2}$/:unit==="day"?/^\d{4}-\d{2}-\d{2}$/:unit==="hour"?/^\d{4}-\d{2}-\d{2}T\d{2}:00:00$/:/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00$/;
+ if(!pattern.test(value))return NaN;
+ const time=parseTrafficTimestamp(unit==="month"?value+"-01":value);
+ return Number.isFinite(time)&&new Date(time).toISOString().slice(0,value.length)===value?time:NaN;
+}
+function adjacentBuckets(previous:Point,current:Point,mode:Payload["seriesMode"]):boolean{
+ const knownUnit=mode==="hourly_avg"?"hour":mode==="daily_avg"?"day":undefined;
+ const unit=previous.bucket_unit??knownUnit,nextUnit=current.bucket_unit??knownUnit;
+ if(!unit||unit!==nextUnit||!["minute","hour","day","month"].includes(unit)||(knownUnit&&unit!==knownUnit))return false;
+ const before=bucketTime(previous.bucket,unit),after=bucketTime(current.bucket,unit);
+ if(!Number.isFinite(before)||!Number.isFinite(after))return false;
+ if(unit==="month"){
+  const next=new Date(before);next.setUTCMonth(next.getUTCMonth()+1);return next.getTime()===after;
+ }
+ return after-before===(unit==="minute"?60000:unit==="hour"?3600000:86400000);
+}
 const labelFor:Record<DeviceType,string>={mikrotik:"MikroTik",olt:"OLT",switch:"Switch"};
 const shell:React.CSSProperties={background:"#fff",border:"1px solid #dce5f0",borderRadius:14,padding:16,minWidth:0};
 const inputStyle:React.CSSProperties={width:"100%",padding:"10px 11px",minWidth:0,borderRadius:8,border:"1px solid #cbd5e1",background:"#fff",color:"#23344e"};
 const buttonStyle:React.CSSProperties={border:"1px solid #cbd5e1",borderRadius:8,padding:"9px 12px",background:"#fff",color:"#173047",cursor:"pointer",fontSize:12,fontWeight:700};
 
-function Graph({points,unit,mode}: {points:Point[];unit:TrafficUnit;mode:"raw"|"hourly_avg"|"daily_avg"|"lifetime_avg"}){
+function Graph({points,unit,mode}: {points:Point[];unit:TrafficUnit;mode:Payload["seriesMode"]}){
  const {t}=useUiLanguage();
- const data=useMemo(()=>validPoints(points),[points]);
- const high=Math.max(1,...data.flatMap(p=>[Number(p.rx_bps),Number(p.tx_bps)]));
- const maxObserved=Math.max(high,...data.flatMap(p=>[Number(p.peak_rx_bps??p.rx_bps),Number(p.peak_tx_bps??p.tx_bps)]));
- const displayUnit=resolveTrafficUnit(unit,maxObserved),factor=unitFactor[displayUnit];
+ const series=useMemo(()=>buildTrafficSeries(points,{
+  timestamp:p=>p.source_timestamp,rx:p=>p.rx_bps,tx:p=>p.tx_bps,
+  maxGapMs:mode==="raw"?180000:undefined,
+  adjacent:mode==="raw"?undefined:(previous,current)=>adjacentBuckets(previous,current,mode),
+ }),[points,mode]);
+ const data=series.points;
+ const peak=(p:typeof data[number],field:"rx"|"tx")=>{
+  const value=Number(p.sample[field==="rx"?"peak_rx_bps":"peak_tx_bps"]??p[field]);
+  return Number.isFinite(value)&&value>=0?Math.max(value,p[field]):p[field];
+ };
+ const high=Math.max(1,...data.flatMap(p=>[p.rx,p.tx]));
+ const peakRx=Math.max(0,...data.map(p=>peak(p,"rx"))),peakTx=Math.max(0,...data.map(p=>peak(p,"tx")));
+ const displayUnit=resolveTrafficUnit(unit,Math.max(high,peakRx,peakTx)),factor=unitFactor[displayUnit];
  const width=780,height=248,pad=65;
- const x=(i:number)=>data.length<=1?width/2:pad+i*(width-2*pad)/(data.length-1);
+ const startTime=series.startTime??0;
+ const endTime=Math.max(series.endTime??0,...series.observations.map(p=>{
+  const last=parseTrafficTimestamp(p.sample.last_source_timestamp);return Number.isFinite(last)&&last>=p.time?last:p.time;
+ }));
+ const x=(time:number)=>trafficPointX(time,startTime,endTime,width,pad);
  const y=(v:number)=>height-pad-v/high*(height-2*pad);
- const line=(field:"rx_bps"|"tx_bps")=>data.map((p,i)=>(i?"L":"M")+x(i).toFixed(2)+","+y(Number(p[field])).toFixed(2)).join(" ");
- if(!data.length)return <div style={{padding:"24px 10px",textAlign:"center",color:"#64748b",fontSize:13}}>{t("No measured RX/TX traffic for this interface yet. No demo values are plotted.")}</div>;
- return <div style={{width:"100%",overflowX:"auto"}}>
+ const line=(field:"rx"|"tx")=>data.map(p=>(p.segmentStart?"M":"L")+x(p.time).toFixed(2)+","+y(p[field]).toFixed(2)).join(" ");
+ if(!data.length)return <div style={{padding:"24px 10px",textAlign:"center",color:"var(--muted,#64748b)",background:"var(--surface,#fff)",fontSize:13}}>{t("No measured RX/TX traffic for this interface yet. No demo values are plotted.")}</div>;
+ const age=Date.now()-data[data.length-1].time;
+ const recent=mode==="raw"&&age>=0&&age<=300000&&data[data.length-1].time===series.endTime;
+ return <div style={{width:"100%",overflowX:"auto",background:"var(--surface,#fff)",color:"var(--muted,#64748b)",borderRadius:10}}>
+  <p style={{fontSize:12,margin:"8px 0"}}>{t(mode!=="raw"?"Recorded historical averages":recent?"Recent recorded observations":"Historical / stale observations")}. {t("Gaps indicate missing observations; they are not measured zero traffic.")}</p>
   <svg viewBox={"0 0 "+width+" "+height} role="img" aria-label={t("Recorded RX and TX graph")} style={{width:"100%",minWidth:290,height:"auto",display:"block"}}>
-   {[0,1,2,3,4].map(i=><g key={i}><line x1={pad} y1={pad+i*(height-2*pad)/4} x2={width-pad} y2={pad+i*(height-2*pad)/4} stroke="#e2e8f0"/><text x={2} y={pad+4+i*(height-2*pad)/4} fill="#64748b" fontSize={10}>{(high*(1-i/4)/factor).toFixed(displayUnit==="bps"?0:2)+" "+displayUnit}</text></g>)}
-   <path d={line("rx_bps")} fill="none" stroke={colors.rx} strokeWidth={2.5} strokeLinejoin="round"/>
-   <path d={line("tx_bps")} fill="none" stroke={colors.tx} strokeWidth={2.5} strokeLinejoin="round"/>
-   {data.map((p,i)=>i===0||i===data.length-1||i%Math.max(1,Math.ceil(data.length/18))===0?<g key={p.id+"-"+i}>
-    <circle cx={x(i)} cy={y(Number(p.rx_bps))} r={3} fill={colors.rx}><title>{"RX "+(Number(p.rx_bps)/factor).toFixed(2)+" "+displayUnit+" at "+formatTime(p.source_timestamp)}</title></circle>
-    <circle cx={x(i)} cy={y(Number(p.tx_bps))} r={3} fill={colors.tx}><title>{"TX "+(Number(p.tx_bps)/factor).toFixed(2)+" "+displayUnit+" at "+formatTime(p.source_timestamp)}</title></circle>
+   {[0,1,2,3,4].map(i=><g key={i}><line x1={pad} y1={pad+i*(height-2*pad)/4} x2={width-pad} y2={pad+i*(height-2*pad)/4} stroke="var(--line,#e2e8f0)"/><text x={2} y={pad+4+i*(height-2*pad)/4} fill="var(--muted,#64748b)" fontSize={10}>{(high*(1-i/4)/factor).toFixed(displayUnit==="bps"?0:2)+" "+displayUnit}</text></g>)}
+   <path d={line("rx")} fill="none" stroke={colors.rx} strokeWidth={2.5} strokeLinejoin="round"/>
+   <path d={line("tx")} fill="none" stroke={colors.tx} strokeWidth={2.5} strokeLinejoin="round"/>
+   {data.map((p,i)=>p.segmentStart||i===data.length-1||data[i+1].segmentStart||i%Math.max(1,Math.ceil(data.length/18))===0?<g key={p.sample.id+"-"+i}>
+    <circle cx={x(p.time)} cy={y(p.rx)} r={3} fill={colors.rx}><title>{"RX "+(p.rx/factor).toFixed(2)+" "+displayUnit+" at "+formatTime(p.time)}</title></circle>
+    <circle cx={x(p.time)} cy={y(p.tx)} r={3} fill={colors.tx}><title>{"TX "+(p.tx/factor).toFixed(2)+" "+displayUnit+" at "+formatTime(p.time)}</title></circle>
    </g>:null)}
-   <text x={pad} y={height-7} fill="#64748b" fontSize={10}>{formatTime(data[0].source_timestamp)}</text>
-   <text x={width-pad} y={height-7} textAnchor="end" fill="#64748b" fontSize={10}>{formatTime(data[data.length-1].last_source_timestamp||data[data.length-1].source_timestamp)}</text>
+   <text x={pad} y={height-7} fill="var(--muted,#64748b)" fontSize={10}>{formatTime(startTime)}</text>
+   <text x={width-pad} y={height-7} textAnchor="end" fill="var(--muted,#64748b)" fontSize={10}>{formatTime(endTime)}</text>
   </svg>
-  {mode!=="raw"?<p style={{fontSize:12,color:"#64748b",margin:"8px 0"}}>Line values are measured {mode==="lifetime_avg"?"time-bucketed (minute/hour/day/month)":mode==="hourly_avg"?"hourly":"daily"} averages (bps); peaks are the highest recorded samples. Missing intervals are not filled or estimated.</p>:null}
-  <div style={{display:"flex",gap:16,alignItems:"center",flexWrap:"wrap",fontSize:12,color:"#64748b"}}><span style={{color:colors.rx,fontWeight:700}}>{t("● RX")}</span><span style={{color:colors.tx,fontWeight:700}}>{t("● TX")}</span><span>{data.reduce((sum,p)=>sum+Number(p.sample_count||1),0).toLocaleString()} actual samples · {data.length} points</span><span>Observed Peak RX {(Math.max(...data.map(x=>Number(x.peak_rx_bps??x.rx_bps)))/factor).toFixed(2)} {displayUnit}</span><span>Observed Peak TX {(Math.max(...data.map(x=>Number(x.peak_tx_bps??x.tx_bps)))/factor).toFixed(2)} {displayUnit}</span></div>
+  {mode!=="raw"?<p style={{fontSize:12,color:"var(--muted,#64748b)",margin:"8px 0"}}>Line values are measured {mode==="lifetime_avg"?"time-bucketed (minute/hour/day/month)":mode==="hourly_avg"?"hourly":"daily"} averages (bps); peaks are the highest recorded samples. Missing intervals are not filled or estimated.</p>:null}
+  <div style={{display:"flex",gap:16,alignItems:"center",flexWrap:"wrap",fontSize:12,color:"var(--muted,#64748b)"}}><span style={{color:colors.rx,fontWeight:700}}>{t("● RX")}</span><span style={{color:colors.tx,fontWeight:700}}>{t("● TX")}</span><span>{data.reduce((sum,p)=>sum+Number(p.sample.sample_count||1),0).toLocaleString()} actual samples · {data.length} points</span><span>Observed Peak RX {(peakRx/factor).toFixed(2)} {displayUnit}</span><span>Observed Peak TX {(peakTx/factor).toFixed(2)} {displayUnit}</span></div>
  </div>;
 }
 

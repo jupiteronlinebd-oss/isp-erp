@@ -11,6 +11,7 @@ import { decryptNid, maskNid } from "../lib/nid-encryption.server";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { getLatestNidBackDocument } from "../lib/customer-documents.server";
+import { buildTrafficSeries, parseTrafficTimestamp, trafficPointX } from "../lib/traffic-graph";
 
 // A retained PPPoE session is only historical until a fresh authenticated
 // Router Agent observation confirms it. Never turn stale session/device rows
@@ -59,19 +60,21 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  await attachEntryValues(db,customer);
  customer.connection_status="unknown";
  customer.connection_checked_at=null;
+ customer.connection_session_id=null;
  try {
   let state:any;
   try {
-   state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>();
+   state=await db.prepare("SELECT connection_status,online_since,offline_since,last_checked_at,last_session_id FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>();
   } catch (error) {
    const message=String(error instanceof Error?error.message:error).toLowerCase();
    if(!(/no such column|has no column named/.test(message)&&message.includes("online_since")))throw error;
    // A legacy D1 can still provide verified live status without a duration.
-   state=await db.prepare("SELECT connection_status,NULL AS online_since,offline_since,last_checked_at FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>();
+   state=await db.prepare("SELECT connection_status,NULL AS online_since,offline_since,last_checked_at,last_session_id FROM customer_connection_state WHERE customer_id=?").bind(id).first<any>();
   }
   if(state){
    customer.connection_status=freshCustomerObservation(state.last_checked_at)&&["online","offline"].includes(String(state.connection_status||"").toLowerCase())?String(state.connection_status).toLowerCase():"unknown";
    customer.connection_checked_at=state.last_checked_at||null;
+   customer.connection_session_id=state.last_session_id||null;
    customer.online_since=state.online_since;
    customer.offline_since=state.offline_since;
   }
@@ -196,13 +199,13 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,from,from,to,to,id
  SELECT id,router_id,session_id,sampled_at,download_bytes_total,upload_bytes_total
  FROM network_pppoe_usage_samples WHERE customer_id=? ORDER BY sampled_at DESC,id DESC LIMIT 120
  ), deltas AS (
- SELECT sampled_at,download_bytes_total,upload_bytes_total,
+ SELECT router_id,session_id,sampled_at,download_bytes_total,upload_bytes_total,
  LAG(sampled_at) OVER(PARTITION BY router_id,session_id ORDER BY sampled_at,id) AS prev_at,
  LAG(download_bytes_total) OVER(PARTITION BY router_id,session_id ORDER BY sampled_at,id) AS prev_down,
  LAG(upload_bytes_total) OVER(PARTITION BY router_id,session_id ORDER BY sampled_at,id) AS prev_up
  FROM recent
  )
- SELECT sampled_at,
+ SELECT router_id,session_id,sampled_at,prev_at,
  CASE WHEN (julianday(sampled_at)-julianday(prev_at))*86400 BETWEEN 1 AND 180 AND download_bytes_total>=prev_down THEN (download_bytes_total-prev_down)*8.0/((julianday(sampled_at)-julianday(prev_at))*86400) END AS download_bps,
  CASE WHEN (julianday(sampled_at)-julianday(prev_at))*86400 BETWEEN 1 AND 180 AND upload_bytes_total>=prev_up THEN (upload_bytes_total-prev_up)*8.0/((julianday(sampled_at)-julianday(prev_at))*86400) END AS upload_bps
  FROM deltas ORDER BY sampled_at DESC LIMIT 60`).bind(id).all());
@@ -242,6 +245,65 @@ const td:any={padding:10,borderBottom:"1px solid #edf1f5",fontSize:12,verticalAl
 function Info({items}:any){const {t}=useUiLanguage();return <div className="cp-info">{items.map(([k,v]:any)=><div key={k}><small>{t(String(k))}</small><b>{v==null||v===""?"—":String(v)}</b></div>)}</div>}
 function profileStatus(value:any,t:(source:string)=>string){if(typeof value!=="string")return value;const normalized=value.trim().toLowerCase();return ["active","inactive","pending","paid","unpaid","overdue","online","offline","unknown","completed","failed","cancelled","canceled","partial","disabled","enabled","closed","open","stale","resolved"].includes(normalized)?t(normalized):value}
 function Table({headers,rows,empty}:any){const {t}=useUiLanguage();return <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:600,borderCollapse:"collapse"}}><thead><tr>{headers.map((x:string)=><th key={x} style={th}>{t(x)}</th>)}</tr></thead><tbody>{rows.length?rows.map((r:any)=><tr key={r.id}>{r.cells.map((v:any,i:number)=><td key={i} style={td}>{v==null?"—":headers[i]==="Status"||headers[i]==="Connection Status"?profileStatus(v,t):v}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",color:"#64748b"}}>{t(empty||"No records found.")}</td></tr>}</tbody></table></div>}
+type CustomerTrafficSample={sampled_at:string;prev_at?:string|null;router_id?:number|null;session_id?:string|null;download_bps:number|null;upload_bps:number|null};
+type CustomerTrafficState={connection_status?:string;connection_checked_at?:string|null;connection_session_id?:string|null;online_since?:string|null;offline_since?:string|null};
+
+function CustomerTrafficGraph({samples,customer}:{samples:CustomerTrafficSample[];customer:CustomerTrafficState}){
+ const {t}=useUiLanguage();
+ const series=buildTrafficSeries(samples,{
+  timestamp:p=>p.sampled_at,rx:p=>p.download_bps,tx:p=>p.upload_bps,
+  identity:p=>JSON.stringify([p.router_id??null,p.session_id??null]),
+  maxGapMs:180000,
+  adjacent:(previous,current)=>parseTrafficTimestamp(current.prev_at)===parseTrafficTimestamp(previous.sampled_at),
+ });
+ const status=freshCustomerObservation(customer.connection_checked_at)&&["online","offline"].includes(customer.connection_status||"")?customer.connection_status!:"unknown";
+ const latest=series.observations[series.observations.length-1];
+ const sessionStart=parseTrafficTimestamp(customer.online_since);
+ // A reset/first sample must supersede an older valid rate, including after a reconnect.
+ const sessionId=customer.connection_session_id;
+ const currentSession=latest&&(!sessionId||sessionId===latest.sample.session_id)&&(Number.isFinite(sessionStart)?parseTrafficTimestamp(latest.sample.prev_at)>=sessionStart:Boolean(sessionId));
+ const trafficFresh=status==="online"&&latest&&latest.rx!==null&&latest.tx!==null&&freshCustomerObservation(latest.sample.sampled_at)&&currentSession;
+ const high=Math.max(1,...series.points.flatMap(p=>[p.rx,p.tx]));
+ const width=780,height=225,pad=55;
+ const checkedAt=parseTrafficTimestamp(customer.connection_checked_at);
+ const start=series.startTime??0;
+ // Extend a confirmed offline chart to its check time without inventing zero-rate samples.
+ const end=status==="offline"&&Number.isFinite(checkedAt)?Math.max(series.endTime??start,checkedAt):series.endTime??start;
+ const x=(time:number)=>trafficPointX(time,start,end,width,pad);
+ const y=(rate:number)=>175-rate/high*145;
+ const line=(field:"rx"|"tx")=>series.points.map(p=>(p.segmentStart?"M":"L")+x(p.time).toFixed(2)+","+y(p[field]).toFixed(2)).join(" ");
+ const stamp=(value:unknown)=>{const time=typeof value==="number"?value:parseTrafficTimestamp(value);return Number.isFinite(time)?new Date(time).toLocaleString("en-GB",{timeZone:"Asia/Dhaka",hour12:false,day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",second:"2-digit"}):"—";};
+ const notice=status==="offline"?"Offline — the graph below shows recorded history. No current traffic rate is available.":status==="unknown"?"Current connection status is unverified. The graph below shows recorded history.":trafficFresh?"Recent measured traffic — gaps indicate missing samples or session changes.":"Online — waiting for consecutive samples from the current session.";
+ return <div data-erp-style="item:customer-traffic-graph" data-traffic-state={status} style={{padding:12,border:"1px solid var(--line, #dfe5eb)",borderRadius:9,marginBottom:16,background:"var(--surface, #fff)",color:"inherit"}}>
+  <div style={{display:"flex",gap:14,alignItems:"center",flexWrap:"wrap",fontSize:12}}>
+   <strong>{t("PPPoE Traffic Graph")}</strong>
+   <strong data-erp-style="item:customer-traffic-status" style={{border:"1px solid var(--line, #dfe5eb)",borderRadius:12,padding:"3px 9px"}}>{t(status==="online"?"Online":status==="offline"?"Offline":"Unknown")}</strong>
+   <span>{t("Download")}: <span data-current-rate="download">{trafficFresh?(latest.rx!/1e6).toFixed(2)+" Mbps":"—"}</span></span>
+   <span>{t("Upload")}: <span data-current-rate="upload">{trafficFresh?(latest.tx!/1e6).toFixed(2)+" Mbps":"—"}</span></span>
+  </div>
+  <p data-erp-style="item:customer-traffic-notice" style={{fontSize:12,lineHeight:1.5,color:"var(--muted, #64748b)",margin:"10px 0"}}>{t(notice)}</p>
+  {series.points.length?<svg viewBox={"0 0 "+width+" "+height} role="img" aria-label={t("Recorded subscriber download and upload speeds")} style={{width:"100%",height:"auto",display:"block"}}>
+   {[0,0.5,1].map(fraction=><g key={fraction}><line x1={pad} y1={y(high*fraction)} x2={width-pad} y2={y(high*fraction)} stroke="var(--line, #dfe5eb)"/><text x={4} y={y(high*fraction)+4} fill="var(--muted, #64748b)" fontSize={10}>{(high*fraction/1e6).toFixed(2)}</text></g>)}
+   <text x={4} y={17} fill="var(--muted, #64748b)" fontSize={10}>Mbps</text>
+   <path data-recorded-series="download" d={line("rx")} fill="none" stroke="#0284c7" strokeWidth={2.5}/>
+   <path data-recorded-series="upload" d={line("tx")} fill="none" stroke="#8b5cf6" strokeWidth={2.5}/>
+   {series.points.map((p,index)=><g key={index}>
+    <circle cx={x(p.time)} cy={y(p.rx)} r={2.5} fill="#0284c7"><title>{t("Download")+" "+(p.rx/1e6).toFixed(2)+" Mbps · "+stamp(p.time)}</title></circle>
+    <circle cx={x(p.time)} cy={y(p.tx)} r={2.5} fill="#8b5cf6"><title>{t("Upload")+" "+(p.tx/1e6).toFixed(2)+" Mbps · "+stamp(p.time)}</title></circle>
+   </g>)}
+   <text x={pad} y={height-12} fill="var(--muted, #64748b)" fontSize={10}>{stamp(start)}</text>
+   <text x={width-pad} y={height-12} textAnchor="end" fill="var(--muted, #64748b)" fontSize={10}>{stamp(end)}</text>
+  </svg>:<p style={{fontSize:12,color:"var(--muted, #64748b)"}}>{t("Waiting for consecutive PPPoE accounting samples.")}</p>}
+  <div style={{display:"flex",gap:14,flexWrap:"wrap",fontSize:11,color:"var(--muted, #64748b)"}}>
+   <span style={{color:"#0284c7"}}>● {t("Download")}</span><span style={{color:"#8b5cf6"}}>● {t("Upload")}</span>
+   <span>{series.points.length} {t("measured intervals")} · {latest?stamp(latest.time):t("No sample")}</span>
+   <span>{t("Last Verified Check")}: {stamp(customer.connection_checked_at)} (Asia/Dhaka)</span>
+   <span>{trafficFresh?t("Fresh"):t("Historical / stale")}</span>
+  </div>
+  <p style={{fontSize:11,color:"var(--muted, #64748b)",margin:"8px 0 0"}}>{t("Gaps are not measured zero traffic. Recorded zero values remain visible.")}</p>
+ </div>;
+}
+
 export default function CustomerProfile(){
    const { t } = useUiLanguage();
 const {extraRows,customer:c,invoices,payments,tickets,usage,liveTrafficSamples,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
@@ -280,16 +342,7 @@ const {extraRows,customer:c,invoices,payments,tickets,usage,liveTrafficSamples,s
   })();
   const usageSummary=<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:10,marginBottom:16}}>{usagePeriodTotals.map(p=><div key={p.label} style={{padding:12,border:"1px solid #dfe5eb",borderRadius:9,background:"#f8fafc"}}><strong style={{fontSize:12}}>{t(p.label)}</strong><div style={{fontSize:17,fontWeight:800,marginTop:8}}>{p.days?bytes(p.download+p.upload):"—"}</div><small style={{display:"block",color:"#64748b",marginTop:4}}>{p.days?`↓ ${bytes(p.download)} · ↑ ${bytes(p.upload)}`:t("No recorded usage")}</small><small style={{color:"#64748b"}}>{p.days} {t("recorded days")}</small></div>)}</div>;
 
-  const trafficPoints=[...liveTrafficSamples].reverse().filter((p:any)=>p.download_bps!=null&&p.upload_bps!=null&&Number.isFinite(Number(p.download_bps))&&Number.isFinite(Number(p.upload_bps)));
-  const trafficMax=Math.max(1,...trafficPoints.flatMap((p:any)=>[Number(p.download_bps),Number(p.upload_bps)]));
-  const trafficLine=(field:"download_bps"|"upload_bps")=>trafficPoints.map((p:any,i:number)=>`${(i/Math.max(1,trafficPoints.length-1)*760).toFixed(1)},${(160-Number(p[field])/trafficMax*150).toFixed(1)}`).join(" ");
-  const latestTraffic=trafficPoints.length?trafficPoints[trafficPoints.length-1]:null;
-  const trafficFresh=latestTraffic&&freshCustomerObservation(latestTraffic.sampled_at)&&c.connection_status==="online";
-  const trafficGraph=<div style={{padding:12,border:"1px solid #dfe5eb",borderRadius:9,marginBottom:16}}>
-   <div style={{display:"flex",gap:14,flexWrap:"wrap",fontSize:12}}><strong>{t("PPPoE Traffic Graph")}</strong><span>{t("Download")}: {trafficFresh?(Number(latestTraffic.download_bps)/1e6).toFixed(2)+" Mbps":"—"}</span><span>{t("Upload")}: {trafficFresh?(Number(latestTraffic.upload_bps)/1e6).toFixed(2)+" Mbps":"—"}</span></div>
-   {trafficPoints.length>1?<svg viewBox="0 0 760 175" role="img" aria-label="Recorded subscriber download and upload speeds" style={{width:"100%",maxHeight:220}}><polyline points={trafficLine("download_bps")} fill="none" stroke="#0284c7" strokeWidth="2.5"/><polyline points={trafficLine("upload_bps")} fill="none" stroke="#7c3aed" strokeWidth="2.5"/></svg>:<p className="cp-muted">{t("Waiting for consecutive PPPoE accounting samples.")}</p>}
-   <small className="cp-muted">{trafficPoints.length} {t("measured intervals")} · {latestTraffic?date(latestTraffic.sampled_at):t("No sample")} · {trafficFresh?t("Fresh"):t("Historical / stale")}</small>
-  </div>;
+  const trafficGraph=<CustomerTrafficGraph samples={liveTrafficSamples} customer={c}/>;
  const monitoringSessionStatus=(s:any)=>{
   const stored=String(s.status||"unknown").toLowerCase();
   if(stored==="active"||stored==="online"){

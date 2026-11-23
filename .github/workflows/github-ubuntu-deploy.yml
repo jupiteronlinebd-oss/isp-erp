@@ -98,6 +98,7 @@ jobs:
           python3 scripts/test-network-discovery-switch-fifo.py
           node scripts/test-router-agent-schema-compat.mjs
           node scripts/test-customer-monitoring-freshness.mjs
+          node scripts/test-traffic-graph-gaps.cjs
           node scripts/test-pppoe-agent-online-duration.mjs
           node scripts/test-pppoe-accounting-customer-scope.mjs
           node scripts/test-online-clients-monitoring.mjs
