@@ -49,7 +49,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const readSupport=isAdmin||hasPermission(session,"support.view")||hasPermission(session,"tickets.view");
   const canViewSubscription = hasPermission(session, "settings.subscription.view") || hasPermission(session, "settings.subscription.manage");
   const [stats, subscription, photo, assignedRoles,appearance] = await Promise.all([
-    readBilling||readSupport?getDashboardStats(env.DB,session,{customers:false,invoices:readBilling,payments:false,support:readSupport,network:false,staff:false}):Promise.resolve(null),
+    readBilling||readSupport?getDashboardStats(env.DB,session,{customers:false,invoices:readBilling,payments:false,support:readSupport,network:false,staff:false}).catch(() => null):Promise.resolve(null),
     canViewSubscription ? readSoftwareSubscription(env.DB).catch(() => null) : Promise.resolve(null),
     permittedStaffDocumentAction(session,session.staffId,"view")
       ? env.DB.prepare("SELECT id FROM hrm_staff_documents WHERE staff_id=? AND document_type='photo' AND content_type IN ('image/jpeg','image/png','image/webp') ORDER BY created_at DESC,id DESC LIMIT 1")
@@ -64,7 +64,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(appearanceKey).first<{value:string}>().then(row=>{
       if(!row)return null;
       try {const value:unknown=JSON.parse(row.value);return validAppearance(value)?value:null;} catch {return null;}
-    })
+    }).catch(() => null)
   ]);
   // The shared layout renders two badges, not a complete business dashboard.
   // Serialize only their authorized scoped values, including on public routes.
