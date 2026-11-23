@@ -1,0 +1,56 @@
+/* Intrinsic sizing keeps the viewport available to work pages and wide ledgers. */
+@media screen {
+  .j-shell .j-main, .j-shell .j-main .j-content { min-inline-size:0; max-inline-size:100%; }
+  .j-shell .j-main .j-content { inline-size:100%; margin-inline:0; }
+  .j-content :where(section, article, aside, form, fieldset, label, header, footer, nav, main),
+  .erp-public :where(section, form, fieldset, label, nav, main) { min-inline-size:0; }
+  :is(.j-content,.erp-public) :where(img,video,svg,canvas,iframe,input,textarea,select) { max-inline-size:100%; }
+  :is(.j-content,.erp-public) :where(input,textarea,select) { min-inline-size:0; }
+  .j-content :where(div,section,article,form,fieldset):has(>table) { min-inline-size:0; max-inline-size:100%; overflow-x:auto; }
+  .j-content :where(pre) { max-inline-size:100%; overflow:auto; }
+  :where(.j-shell,.erp-public) dialog { max-inline-size:calc(100% - 1rem); max-block-size:92dvh; overflow:auto; }
+  .j-sidebar .j-nav :is(summary,a) {white-space:normal;overflow-wrap:break-word;}
+  .j-shell[data-customized=yes] {
+    --jos-plum:var(--erp-primary); --jos-cyan:var(--erp-accent); --jos-mast:var(--erp-header);
+    --jos-action:var(--erp-button); --jos-action-text:var(--erp-buttonText); --jos-paper:var(--erp-card);
+    --jos-ink:var(--erp-text); --jos-muted:var(--erp-mutedText); --jos-line:var(--erp-border);
+    --jos-nav:var(--erp-sidebar); --jos-nav-text:var(--erp-sidebarText); --jos-canvas:var(--erp-background);
+  }
+}
+@media screen and (min-width:1101px) {
+  .j-shell .j-main .j-content .jbd-dashboard .jbd-command-bar {padding-inline-end:calc(var(--account-bar-width,260px) + 12px)!important;flex-wrap:wrap;}
+  .jbd-command-bar .jbd-command-actions {flex-wrap:wrap;min-width:0;}
+}
+@media screen and (max-width:740px) {
+  .j-content :where(header,nav,footer):not(.jbd-command-bar) {flex-wrap:wrap;}
+  :is(.j-content,.erp-public) :where(h1,h2,h3,legend,summary,label) {overflow-wrap:anywhere;}
+  .j-content :where(form,header,nav) :where(button,a) {max-inline-size:100%;}
+}
+@media screen and (max-width:520px) {
+  .j-content :is(div,form,section,fieldset)[style*="grid-template-columns"]:not([data-dash-card]):not([style*="repeat(12"]) {grid-template-columns:minmax(0,1fr)!important;}
+  .j-content :is(form,header,nav)[style*="flex"] {flex-wrap:wrap;}
+  .erp-public .entry-options {flex-wrap:wrap;}
+}
+.jbd-attendance-history {display:inline-flex;align-items:center;gap:.35rem;min-height:24px;color:inherit;}
+.jbd-attendance-history:hover,.jbd-attendance-history:focus-visible {text-decoration:underline;}
+.j-content :where(p,code,dd) {overflow-wrap:anywhere;}
+.erp-public[data-theme=dark] {color-scheme:dark;}
+.erp-public[data-theme=dark] :is(.entry-main,.entry-public){background:var(--erp-background,#211c29);color:var(--erp-text,#f0eaf3)}
+.erp-public[data-theme=dark] :is(.entry-card,main>form,main>section:not(.entry-main)){background:var(--erp-card,#2e2935)!important;color:var(--erp-text,#f0eaf3);border-color:#564b5c}
+.erp-public[data-theme=dark] :is(.entry-card,main>form,main>section) :is(h1,label,summary,p,a){color:var(--erp-text,#ece5ef)!important}
+.erp-public[data-theme=dark] :is(input:not([type=checkbox]),select){background:#292532!important;color:#faf3fc!important;border-color:#7d7183!important}
+.erp-public[data-theme=dark] .entry-nav a,.erp-public[data-theme=dark] .entry-lang button:not([aria-pressed=true]){background:#322b39;color:#f3eaf5}
+
+
+/* Mini cards previously retained the light gradient below their dark-mode text. */
+.j-shell[data-theme=dark] .j-content .jbd-dashboard .jbd-mini-card:not([data-card-color]) {
+  background:var(--erp-widget-paint,var(--erp-card,#252431))!important;color:var(--erp-text,#f6eff9)!important;
+  border-color:var(--erp-border,#554b61)!important;
+}
+.j-shell[data-theme=dark] .jbd-mini-card:not([data-card-color]) :is(h2,span,b,strong,small) {color:inherit!important;}
+.j-shell[data-theme=dark] .jbd-dashboard .jbd-mini-card a:focus-visible {outline:2px solid #8ddded;}
+.j-shell[data-theme=dark] :is(input,textarea)::placeholder,.erp-public[data-theme=dark] :is(input,textarea)::placeholder {color:#b2bdce;opacity:1}
+@media screen {
+  [data-theme=dark] [data-erp-ink=light]:not(#erp-ink-override) {color:white!important;}
+  [data-theme=dark] [data-erp-ink=dark]:not(#erp-ink-override) {color:black!important;}
+}
