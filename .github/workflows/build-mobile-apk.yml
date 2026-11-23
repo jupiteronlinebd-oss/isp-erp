@@ -40,6 +40,13 @@ jobs:
         run: npm run lint
       - name: Typecheck mobile app
         run: npm run typecheck
+      - name: Native authentication, session storage and permission regression tests
+        working-directory: .
+        env:
+          # This job installs the mobile dev dependencies, including TypeScript;
+          # the isolated root-level Node tests require TypeScript for transpilation.
+          NODE_PATH: ${{ github.workspace }}/apps/mobile/node_modules
+        run: node scripts/test-mobile-native-role-navigation.mjs
       - name: Verify Expo project and APK configuration
         run: |
           node -e 'const a=require("./app.json").expo; const e=require("./eas.json"); if(a.owner!=="jupiterbd" || a.extra?.eas?.projectId!=="2a22ea50-2904-4f62-8171-57a399d4d454" || a.android?.package!=="bd.jupiter.erp.mobile" || e.build?.production?.android?.buildType!=="apk" || e.build?.production?.autoIncrement!==true) process.exit(1); console.log("Existing JupiterBD Expo project, Android package and production APK profile verified");'
