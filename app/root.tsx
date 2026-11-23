@@ -18,7 +18,7 @@ import { getDashboardStats } from "./lib/db";
 import { getStaffSession, hasPermission, type AuthEnv } from "./lib/auth.server";
 import { permittedStaffDocumentAction } from "./lib/hrm-staff-document-access.server";
 import { readSoftwareSubscription } from "./lib/software-subscription";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { translateText } from "./locales";
 import { UiLanguageContext } from "./lib/ui-language-context";
 import SessionLocationGuard from "./components/SessionLocationGuard";
@@ -259,7 +259,15 @@ export default function App() {
     void import("./lib/readable-ink").then(({watchReadableInk})=>{if(!disposed)stop=watchReadableInk(root);});
     return ()=>{disposed=true;stop?.();};
   },[erpTheme,location.pathname]);
-  if (["/login","/forgot-password","/client/login","/client/register"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view"))&&<PageGlobalSearch key={location.pathname} language={uiLanguage} t={t}/>}<PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><Outlet context={{ stats }} /></div>;
+  const canSearchCustomers = sessionRole === "admin" || sessionRole === "super_admin"
+    || sessionPermissions.includes("*") || sessionPermissions.includes("customers.view");
+  const pageTools = (
+    <Fragment key={location.pathname}>
+      {canSearchCustomers && <PageGlobalSearch language={uiLanguage} t={t}/>}
+      <PageHelp path={location.pathname} language={uiLanguage}/>
+    </Fragment>
+  );
+  if (["/login","/forgot-password","/client/login","/client/register"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></div>;
   return (
     <div className="j-shell" data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
@@ -343,7 +351,7 @@ export default function App() {
 
                       return false;
                     }).map((child) => child.children ? (
-                    <details key={child.to} className="j-nav-parent" open={location.pathname === child.to || Boolean(child.children?.some((nested) => {
+                    <details key={child.label} className="j-nav-parent" open={location.pathname === child.to || Boolean(child.children?.some((nested) => {
                       const hashIndex = nested.to.indexOf("#");
                       const nestedPath = hashIndex >= 0 ? nested.to.slice(0, hashIndex) : nested.to;
                       const nestedHash = hashIndex >= 0 ? nested.to.slice(hashIndex) : "";
@@ -360,7 +368,7 @@ export default function App() {
                         return true;
                       }).map((nested) => <NavLink key={nested.to} to={nested.to}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
                     </details>
-                  ) : <NavLink key={child.to} to={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
+                  ) : <NavLink key={child.label} to={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
                 </details>
               ) : (
                 item.to === "/" ? (
@@ -431,7 +439,7 @@ export default function App() {
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
-        <main className="j-content" data-help-page="">{(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view"))&&<PageGlobalSearch key={location.pathname} language={uiLanguage} t={t}/>}<PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
+        <main className="j-content" data-help-page="">{pageTools}<UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
       </section>
     </div>
   );
