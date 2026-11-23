@@ -33,19 +33,32 @@ async function savedRosterStates(fixtureSource) {
   const seed=(video=false)=>vm.runInNewContext(fixtureSource.slice(dataStart,dataEnd)+(video?'\ncreateVideoRosterRows();':'\ncreateRosterRows();'),{Date});
   const layoutModule=load('app/lib/list-layout.ts'),projection=load('app/lib/list-layout.server.ts'),tables=load('app/lib/ui-table.server.ts');
   const results={clients:{},billing:{}};
-  for(const list of ['clients','billing'])for(const variant of ['legacy','legacy-disabled','legacy-published','legacy-local','video','custom-v4']){
+  for(const list of ['clients','billing'])for(const variant of ['legacy','legacy-disabled','legacy-published','legacy-local','video','custom-v4',...(list==='billing'?['billing-stamped']:[])]){
     results[list][variant]={};
     for(const access of ['authorized','denied']){
+      const stampedBilling=variant==='billing-stamped',videoRows=variant==='video'||stampedBilling;
       const sourceIds=list==='billing'?['c17','c18']:['c18','c19','c23'];
       const financeIds=list==='billing'?['c12','c14','c19']:['c13','c15','c22'];
       const defaultVisibility=new Map(layoutModule.initialItems(list).filter(item=>item.place==='column').map(item=>[item.id,item.showByDefault!==false]));
       const items=JSON.parse(JSON.stringify(layoutModule.initialItems(list)));
       Object.assign(items.find(item=>item.id==='profile'),{place:'row-button',display:'both',symbol:'◆'});
-      if(variant!=='video')Object.assign(items.find(item=>item.id==='c1'),{label:'Subscriber ID',text:'#174b85',background:'#e4efff'});
+      if(!videoRows)Object.assign(items.find(item=>item.id==='c1'),{label:'Subscriber ID',text:'#174b85',background:'#e4efff'});
       if(variant==='video')for(const item of items)if(['row','row-button'].includes(item.place)&&!['profile','edit','monitor','grace-date','receive'].includes(item.id))item.enabled=false;
       if(variant==='custom-v4'){
         for(const item of items)if(['row','row-button'].includes(item.place)){item.place='row';item.enabled=[...layoutModule.rosterActionIds,'receive'].includes(item.id)&&item.id!=='laser';}
         Object.assign(items.find(item=>item.id==='profile'),{label:'Open subscriber',text:'#ffffff',background:'#174b85'});
+      }
+      if(stampedBilling){
+        // The second recording has a V4-stamped saved Billing layout whose
+        // Package group and legacy menu survived the earlier presentation fix.
+        // Exercise missing and disabled canonical actions, not a clean default.
+        const oldOrder=[2,1,0,8,9,5,6,3,4,7,14,16,10,11,12,13,15,17,18,19];
+        items.sort((a,b)=>{
+          const position=item=>item.place==='column'?oldOrder.indexOf(Number(item.id.slice(1))):oldOrder.length;
+          return position(a)-position(b);
+        });
+        for(const id of ['profile','message','package-scheduler','laser'])Object.assign(items.find(item=>item.id===id),{enabled:false,place:'row'});
+        items.splice(items.findIndex(item=>item.id==='status-scheduler'),1);
       }
       items.push({...layoutModule.listItem(customId,'Cabinet','column'),showByDefault:false});
       if(variant==='legacy'||variant==='legacy-disabled')for(const id of sourceIds){const item=items.find(item=>item.id===id);item.enabled=false;item.showByDefault=false;}
@@ -54,12 +67,19 @@ async function savedRosterStates(fixtureSource) {
         items.find(item=>item.id===sourceIds[0]).permission='fixture.network.secret';
         items.find(item=>item.id===financeIds[1]).permission='fixture.finance.secret';
         items.find(item=>item.id==='receive').permission='fixture.finance.secret';
+        if(stampedBilling){
+          items.find(item=>item.id==='profile').permission='fixture.billing.profile';
+          items.find(item=>item.id==='message').resourcePermission='fixture.billing.message';
+          items.find(item=>item.id==='history').permission='fixture.billing.receipt';
+        }
       }
-      const raw={version:2,revision:variant==='custom-v4'?8:7,items,...(variant==='custom-v4'?{rosterVersion:4,rosterOrder:'custom',rosterActionsVersion:1}:{})};
-      const table={key:list,density:'compact',pageSize:variant==='video'?100:10,columns:items.filter(item=>item.place==='column').map(item=>({key:item.id,label:{en:item.label,bn:''},source:item.id===customId?'custom':'builtin',visible:defaultVisibility.get(item.id)===true&&(!(variant==='legacy'||variant==='legacy-published')||!sourceIds.includes(item.id))}))};
+      const raw={version:stampedBilling?3:2,revision:variant==='custom-v4'?8:7,items,...(variant==='custom-v4'||stampedBilling?{rosterVersion:4,rosterOrder:'custom',rosterActionsVersion:1}:{}),...(list==='billing'&&variant==='custom-v4'?{billingRosterVersion:1}:{})};
+      const table={key:list,density:'compact',pageSize:videoRows?100:10,columns:items.filter(item=>item.place==='column').map(item=>({key:item.id,label:{en:item.label,bn:''},source:item.id===customId?'custom':'builtin',visible:defaultVisibility.get(item.id)===true&&(!(variant==='legacy'||variant==='legacy-published')||!sourceIds.includes(item.id))}))};
       const actor={role:access==='authorized'?'super_admin':'staff',staffId:19,permissions:access==='authorized'?['*']:['customers.view','customers.update','customers.create','network.nms.view','network.mikrotik.manage','billing.view','payments.view','payments.create','settings.list_layout.manage']};
-      const rows=JSON.parse(JSON.stringify(seed(variant==='video')));
-      if(variant!=='video')Object.assign(rows[3],{due:0,received:0,list_payment_status:'no-invoice',period_amount:0,period_received:0,period_due:0,period_invoice_count:0,period_payment_status:'no-invoice',period_payment_method:null,period_last_payment:null,period_receipt_payment_id:null});
+      if(stampedBilling&&access==='denied')actor.permissions=actor.permissions.filter(permission=>permission!=='network.mikrotik.manage');
+      const rows=JSON.parse(JSON.stringify(seed(videoRows)));
+      if(!videoRows)Object.assign(rows[3],{due:0,received:0,list_payment_status:'no-invoice',period_amount:0,period_received:0,period_due:0,period_invoice_count:0,period_payment_status:'no-invoice',period_payment_method:null,period_last_payment:null,period_receipt_payment_id:null});
+      if(stampedBilling)Object.assign(rows[0],{is_vip:1,client_profile:'VIP Client',expire_date:'2026-12-02'});
       const queries=[];
       function statement(sql,args=[]){
         if(!/^SELECT\b/i.test(sql.trim()))throw Error('Saved-state fixture attempted a write: '+sql);
@@ -77,6 +97,12 @@ async function savedRosterStates(fixtureSource) {
       const db={prepare:statement},saved=await projection.readListLayout(db,list),published=await tables.tableSettings(db,list),merged=await tables.mergeTable(db,list,saved,published);
       const view=await projection.listForStaff(db,actor,list,rows,merged);
       const canRead=id=>{const field=merged.items.find(item=>item.id===id);return !field||permitted(actor,field.permission)&&permitted(actor,field.resourcePermission);};
+      if(stampedBilling){
+        // Match the Billing loader's alias redaction after listForStaff has
+        // enforced the source field grants against the synthetic rows.
+        const aliases={c11:['period_amount','period_invoice_count'],c14:['period_due','period_payment_status'],c12:['period_received','period_payment_status'],c16:['period_last_payment','period_payment_method','period_receipt_payment_id']};
+        for(const [id,keys] of Object.entries(aliases))if(!canRead(id))for(const row of rows)for(const key of keys)delete row[key];
+      }
       results[list][variant][access]={view,rows,table,actor,canReadNetwork:sourceIds.every(canRead),canReadFinance:financeIds.every(canRead),legacyHidden:variant==='legacy'||variant==='legacy-local'?sourceIds:[],raw,queries,customId};
     }
   }

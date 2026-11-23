@@ -557,6 +557,79 @@ async function main() {
       } finally { await page.close(); }
     }
     const savedCases=[];
+    // Billing's second recording used an already-stamped V4/custom payload.
+    // It must not pass only because the older, marker-free fixtures migrate.
+    for(const test of [
+      {width:1912,theme:'light',denied:false},
+      {width:1912,theme:'dark',denied:false},
+      {width:390,theme:'light',denied:false},
+      {width:1912,theme:'light',denied:true},
+    ]){
+      const {width,theme,denied}=test,label=`billing-${width}-${theme}-stamped${denied?'-denied':''}`;
+      const page=await browser.newPage({viewport:{width,height:width>1000?910:844}}),errors=[];
+      page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(`${origin}/?page=billing&theme=${theme}&layout=billing-stamped${denied?'&permissions=fields-denied':''}`);
+        const table=page.locator('table.client-roster-table'),first=table.locator('tbody>tr').first();
+        await first.waitFor();await settleLayout(page);
+        const measured=await metrics(page),state=await page.evaluate(()=>{
+          const state=window.__fixtureSavedState;
+          return {raw:state.raw,view:state.view,network:state.canReadNetwork,finance:state.canReadFinance,queries:state.queries.map(query=>query.sql),language:document.documentElement.lang,nav:document.querySelector('.j-shell').dataset.navMode,sidebarRight:document.querySelector('.j-sidebar').getBoundingClientRect().right};
+        });
+        const composition=await first.evaluate(row=>{
+          const box=element=>{const value=element.getBoundingClientRect();return {top:value.top,bottom:value.bottom,height:value.height};};
+          const identity=row.querySelector('[data-roster-group="identity"]'),payment=row.querySelector('[data-roster-group="payment"]');
+          return {identityOrder:[...identity.querySelectorAll(':scope>.roster-group-content>.roster-field')].map(field=>field.dataset.listCol),ppp:box(identity.querySelector('.roster-field[data-list-col="c1"]')),code:box(identity.querySelector('.roster-field[data-list-col="c0"]')),paymentHeight:payment?box(payment.querySelector(':scope>.roster-group-content')).height:null};
+        });
+        all.push({name:'billing',layout:'billing-stamped',...test,...measured,state,composition,errors});
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+        assert.deepEqual(errors,[]);assert.equal(state.language,'en');assert.equal(state.nav,'collapsible');assert.ok(state.sidebarRight<=1,'The second video uses the collapsed published desktop sidebar');
+        assert.equal(state.raw.rosterVersion,4);assert.equal(state.raw.rosterOrder,'custom');assert.equal(state.raw.rosterActionsVersion,1);assert.equal(state.raw.billingRosterVersion,undefined,'The fixture represents a pre-repair stamped Billing payload');
+        const rawFields=state.raw.items.filter(item=>item.place==='column').map(item=>item.id);
+        assert.ok(rawFields.indexOf('c8')<rawFields.indexOf('c3'),'The raw saved Billing layout really places Package before Contact');
+        assert.equal(state.raw.items.find(item=>item.id==='profile').enabled,false);assert.equal(state.raw.items.find(item=>item.id==='status-scheduler'),undefined);
+        for(const id of ['kyc','monitor','devices','usage','invoices','billing','status','grace-date','changelog','statuslog'])assert.equal(state.raw.items.find(item=>item.id===id).enabled,true,'The raw payload includes the legacy '+id+' action');
+        assert.equal(state.view.revision,7);assert.equal(state.view.billingRosterVersion,1);assert.equal(state.view.rosterOrder,'reference');assert.equal(state.view.rosterActionsVersion,1);
+        assert.ok(state.queries.some(sql=>sql.includes('FROM settings WHERE key='))&&state.queries.some(sql=>sql.includes('erp_ui_publication'))&&state.queries.some(sql=>sql.includes('erp_ui_capabilities')),'The fixture uses the real saved-layout/publication/staff projection');
+        assert.equal(measured.rowCount,13);assert.equal(measured.searches,1);assert.equal(measured.legacyReceiveCount,0);assert.deepEqual(composition.identityOrder,['c2','c1','c0']);
+        assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Stamped Billing settings do not overflow the page');
+        assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
+        if(width<500)assert.deepEqual(measured.groupOverflows,[]);
+        if(width>1000){
+          assert.ok(Math.max(...measured.rowHeights)<=95,'Repaired Billing rows retain the compact desktop density');
+          assert.ok(Math.min(composition.ppp.bottom,composition.code.bottom)>Math.max(composition.ppp.top,composition.code.top),'PPPoE and Code share the compact identity metadata line');
+          assert.ok(composition.paymentHeight<=72,'Payment and expiry use a compact composition rather than four stacked fields');
+        }
+        const groups=await table.locator('thead [data-roster-group]:not([data-roster-group="custom"])').evaluateAll(cells=>cells.map(cell=>cell.dataset.rosterGroup));
+        assert.deepEqual(groups,denied?['identity','contact','package','payment','actions']:['identity','contact','package','payment','network','control','status','actions'],'Billing Contact precedes Package in the restored header');
+        assert.match(await first.locator('[data-roster-group="identity"]').innerText(),/PPP:.*demo1001[\s\S]*Code:.*DEMO-1001/);
+        const menu=first.locator('.list-row-actions');
+        if(denied){
+          assert.equal(state.network,false);assert.equal(state.finance,false);assert.equal(measured.controlCount,0);assert.equal(measured.billingStatusCount,0);
+          assert.equal(await table.locator('[data-menu-key="client-optical-details"],a[data-menu-key="client-remote-ip"]').count(),0);
+          assert.equal(state.view.items.find(item=>item.id==='profile'),undefined,'Saved explicit profile permission survives presentation repair');
+          assert.equal(state.view.items.find(item=>item.id==='message'),undefined,'Saved message resource permission survives presentation repair');
+          await menu.locator('summary').click();
+          assert.deepEqual(await menu.locator('[data-roster-action]').evaluateAll(items=>items.map(item=>item.dataset.rosterAction)),['edit'],'Restoring the menu does not restore denied actions');
+          await assertMenuBounds(page,menu.locator(':scope>.roster-menu-panel'),'Restricted Billing Action menu');
+          await page.screenshot({path:path.join(output,label+'-action-menu.png'),fullPage:false});await page.keyboard.press('Escape');
+        }else{
+          assert.equal(measured.controlCount,13);assert.equal(measured.billingStatusCount,13);assert.deepEqual(measured.rowActionIds,referenceActions);
+          assert.equal(await table.locator('.billing-status-button.paid').count(),0);assert.equal(await table.locator('.billing-status-button.unpaid').count(),1);assert.equal(await table.locator('.billing-status-button.no-invoice').count(),12,'Missing monthly invoices remain truthful after layout repair');
+          assert.match(await first.locator('[data-roster-group="payment"]').innerText(),/No Invoice[\s\S]*Package:\s*৳300/);
+          assert.match(await first.locator('[data-roster-group="package"]').innerText(),/no fresh sample/);
+          await checkMenus(page,'billing',label);
+        }
+        const forbidden=await page.evaluate(restricted=>window.__fixtureRequests.filter(request=>{
+          const target=new URL(request.url,location.origin),shellWrite=request.method==='POST'&&['/api/hrm/erp-page-view','/api/session-heartbeat'].includes(target.pathname);
+          return !['GET','HEAD','LOADER'].includes(request.method)&&!shellWrite||['/api/nms','/api/payments','/api/pay','/billing/collections'].includes(target.pathname)||target.searchParams.get('view')==='approved-receipt'||restricted&&target.pathname==='/api/customer-connection-control';
+        }),denied);
+        assert.deepEqual(forbidden,[],'Billing layout and menu review never performs a payment, receipt, network-details read or unauthorized write');
+        assert.deepEqual(errors,[]);console.log('PASS '+label+' '+JSON.stringify(measured));
+      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
     for(const name of ['customers','billing']){
       for(const width of [1910,390])for(const theme of ['light','dark'])savedCases.push({name,width,theme,layout:'legacy',denied:false});
       for(const layout of ['legacy-disabled','legacy-published','legacy-local'])savedCases.push({name,width:1910,theme:'light',layout,denied:false});
@@ -650,6 +723,7 @@ async function main() {
         assert.equal(page.url(),current);
         await modal.locator('.quick-collect-close').click();
         assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
+        all.push({name:'daily',width,theme:'light',errors:fixtureErrors,requests:await page.evaluate(()=>window.__fixtureRequests)});
         console.log('PASS '+label+' exact same-page shared receive modal from ledger row and standalone picker');
       }catch(error){failures.push(label+': '+error.message+' '+fixtureErrors.join('; '));console.error('FAIL '+failures.at(-1));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:false}).catch(()=>{});}
       finally{await page.close();}
@@ -665,6 +739,8 @@ async function main() {
         assert.equal(await sheet.locator('.ji-number h2').innerText(),'JBD-2026-'+(id-100));
         assert.equal(await sheet.locator('.ji-status').innerText(),state);
         await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+        all.push({name:'invoice-print',width:920,theme:'light',invoiceId:id,status:state});
+        console.log('PASS '+label);
       }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
@@ -674,7 +750,7 @@ async function main() {
       try{
         await page.goto(`${origin}/?page=${name}&theme=light&layout=custom-v4`);await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
         const measured=await metrics(page),view=await page.evaluate(()=>window.__fixtureSavedState.view);all.push({name,width:1910,theme:'light',layout:'custom-v4',...measured,errors});
-        assert.equal(view.revision,8);assert.equal(view.rosterOrder,'custom');assert.equal(view.rosterActionsVersion,1);
+        assert.equal(view.revision,8);assert.equal(view.rosterOrder,'custom');assert.equal(view.rosterActionsVersion,1);if(name==='billing')assert.equal(view.billingRosterVersion,1,'Only a post-repair Billing customization opts out of legacy repair');
         assert.deepEqual(await page.locator('table.client-roster-table tbody>tr').first().locator('[data-roster-group="identity"] .roster-group-content > .roster-field').evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),['c0','c1','c2'],'An explicit V4 custom order is preserved');
         const menu=page.locator('table.client-roster-table tbody>tr').first().locator('.list-row-actions');await menu.locator('summary').click();
         assert.deepEqual(await menu.locator('[data-roster-action]').evaluateAll(items=>items.map(item=>item.dataset.rosterAction)),referenceActions.filter(id=>id!=='laser'),'An explicit V4 hidden action is not restored as a legacy default');

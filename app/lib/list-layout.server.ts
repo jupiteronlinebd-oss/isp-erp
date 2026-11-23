@@ -1,7 +1,7 @@
 import {entryValueTable} from "./customer-entry-storage";
 import { hasPermission, type StaffSession } from "./auth.server";
 import { readEntryLayout } from "./customer-entry.server";
-import { columnNames, initialItems, normalizeRosterLayout, validListItems, type ListLayout, type ListName } from "./list-layout";
+import { billingRosterUsesReferenceOrder, columnNames, initialItems, normalizeRosterLayout, validListItems, type ListLayout, type ListName } from "./list-layout";
 
 export const manageLists = "settings.list_layout.manage";
 const settingKey = (list:ListName) => "staff_list_layout_v1:" + list;
@@ -83,15 +83,16 @@ export async function listForStaff(db:D1Database, actor:StaffSession, list:ListN
       const values=new Map<number,Record<string,unknown>>(fields.results.map((r:{id:number;custom_form_data:string})=>[r.id,JSON.parse(r.custom_form_data||"{}")]));
       for(const r of batch)r.listFields=Object.fromEntries(allowed.map(id=>[id,String(values.get(r.id)?.[id]??"")]));
     }
-    return { revision:layout.revision, rosterVersion:layout.rosterVersion, rosterOrder:layout.rosterOrder, rosterActionsVersion:layout.rosterActionsVersion, items:items.filter(i=>!i.id.startsWith("custom_")||valid.has(i.id)),canManage:permitted(manageLists)};
+    return { revision:layout.revision, rosterVersion:layout.rosterVersion, rosterOrder:layout.rosterOrder, rosterActionsVersion:layout.rosterActionsVersion, ...(list==="billing"?{billingRosterVersion:layout.billingRosterVersion}:{}), items:items.filter(i=>!i.id.startsWith("custom_")||valid.has(i.id)),canManage:permitted(manageLists)};
   }
-  return { revision:layout.revision, rosterVersion:layout.rosterVersion, rosterOrder:layout.rosterOrder, rosterActionsVersion:layout.rosterActionsVersion, items,canManage:permitted(manageLists)};
+  return { revision:layout.revision, rosterVersion:layout.rosterVersion, rosterOrder:layout.rosterOrder, rosterActionsVersion:layout.rosterActionsVersion, ...(list==="billing"?{billingRosterVersion:layout.billingRosterVersion}:{}), items,canManage:permitted(manageLists)};
 }
 export async function saveList(db:D1Database,list:ListName,layout:ListLayout) {
   const fieldIds=new Set((await customListFields(db)).map(f=>f.id));
   if(!Number.isSafeInteger(layout?.revision)||layout.revision<0||!validListItems(list,layout.items,fieldIds))
     return {error:"Invalid list settings.",status:400};
-  const next=JSON.stringify({version:3,rosterVersion:4,rosterOrder:"custom",rosterActionsVersion:1,revision:layout.revision+1,items:layout.items});
+  const rosterOrder=list==="billing"&&billingRosterUsesReferenceOrder(layout.items)?"reference":"custom";
+  const next=JSON.stringify({version:3,rosterVersion:4,rosterOrder,rosterActionsVersion:1,...(list==="billing"?{billingRosterVersion:1}:{}),revision:layout.revision+1,items:layout.items});
   const result=layout.revision===0
     ? await db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)").bind(settingKey(list),next).run()
     : await db.prepare("UPDATE settings SET value=?,updated_at=CURRENT_TIMESTAMP WHERE key=? AND json_extract(value,'$.revision')=?")

@@ -9,8 +9,21 @@ export type ListItem = ActionAppearance & {
   id: string; label: string; labelBn?:string; resourcePermission?:string; place: Place; enabled: boolean; permission: string;
   text: string; background: string; href: string; showByDefault?: boolean;
 };
-export type ListLayout = {revision: number; items: ListItem[]; rosterVersion?:4; rosterOrder?:"reference"|"custom"; rosterActionsVersion?:1};
+export type ListLayout = {revision: number; items: ListItem[]; rosterVersion?:4; rosterOrder?:"reference"|"custom"; rosterActionsVersion?:1; billingRosterVersion?:1; billingPublicationInherited?:true};
 export const rosterActionIds = ["profile","extend-date","message","package-scheduler","status-scheduler","history","laser","edit"] as const;
+export const billingRosterColumnOrder:readonly number[]=[2,1,0,5,6,3,4,7,8,9,14,16,10,11,12,13,15,17,18,19];
+/** Appearance-only Billing saves retain the compact reference presentation. */
+export function billingRosterUsesReferenceOrder(items:readonly ListItem[]):boolean{
+  let previous=-1;
+  for(const item of items){
+    if(item.place!=="column")continue;
+    const index=billingRosterColumnOrder.indexOf(Number(item.id.slice(1)));
+    const position=index<0?billingRosterColumnOrder.length:index;
+    if(position<previous)return false;
+    previous=position;
+  }
+  return true;
+}
 export const listPaths = {clients:"/customers", billing:"/billing/list"};
 export const isList = (value: unknown): value is ListName => value === "clients" || value === "billing";
 export const bulkActions:Record<string,string> = {
@@ -65,16 +78,29 @@ export function initialItems(list:ListName) {
  * Explicit V4 edits remain customizable; inherited layouts use the V4 defaults.
  */
 export function normalizeRosterLayout(list:ListName, layout:ListLayout):ListLayout {
+  // Billing previously saved the generic V4 marker around a legacy order/menu.
+  // Its own marker repairs that presentation once. A repaired or subsequently
+  // customized Billing layout must retain every saved field visibility choice.
+  if(list==="billing"&&layout.billingRosterVersion===1)return layout;
+  const repairBilling=list==="billing";
+  const repairStampedBilling=repairBilling&&layout.rosterVersion===4&&layout.rosterOrder==="custom";
   // Older saved menus predate the reference actions. Upgrade their actions
   // separately from column customization, before applying staff permissions.
   // Original IDs/hrefs stay valid so existing saved configurations still load.
-  if(layout.rosterActionsVersion!==1){
+  if(layout.rosterActionsVersion!==1||repairBilling){
     const defaults=initialItems(list),existing=new Map(layout.items.map(item=>[item.id,item]));
     const canonical=new Set<string>(rosterActionIds);
     const items=layout.items.filter(item=>!canonical.has(item.id)).map(item=>
       ["row","row-button"].includes(item.place)&&item.id!=="receive"&&!item.id.startsWith("link_")?{...item,enabled:false}:item);
     for(const id of rosterActionIds){const item=existing.get(id)||defaults.find(item=>item.id===id)!;items.push({...item,place:"row",enabled:true});}
     layout={...layout,rosterActionsVersion:1,items};
+  }
+  if(repairStampedBilling){
+    const order=billingRosterColumnOrder;
+    const position=(item:ListItem)=>{const index=order.indexOf(Number(item.id.slice(1)));return index<0?order.length:index;};
+    const columns=layout.items.filter(item=>item.place==="column").sort((a,b)=>position(a)-position(b));
+    return {...layout,rosterVersion:4,rosterOrder:"reference",billingRosterVersion:1,
+      items:[...columns,...layout.items.filter(item=>item.place!=="column")]};
   }
   if(layout.rosterVersion===4 && layout.rosterOrder==="custom")return layout;
   const required=initialItems(list).filter(item=>item.place==="column"&&item.showByDefault!==false);
@@ -89,12 +115,12 @@ export function normalizeRosterLayout(list:ListName, layout:ListLayout):ListLayo
   // Keep the editor's source order aligned too, so saving a label/color edit
   // cannot restore the old Code → PPPoE → Name arrangement.
   const order=list==="clients"?[2,1,0,5,6,3,4,7,8,12,15,11,13,14,16,17,21,18,9,10,23,22,20,19,24]
-    :[2,1,0,5,6,3,4,7,8,9,14,16,10,11,12,13,15,17,18,19];
+    :billingRosterColumnOrder;
   const columns=upgraded.filter(item=>item.place==="column").sort((a,b)=>{
     const position=(item:ListItem)=>{const index=order.indexOf(Number(item.id.slice(1)));return index<0?order.length:index;};
     return position(a)-position(b);
   });
-  return {...layout,rosterVersion:4,rosterOrder:"reference",items:[...columns,...upgraded.filter(item=>item.place!=="column")]};
+  return {...layout,rosterVersion:4,rosterOrder:"reference",...(repairBilling?{billingRosterVersion:1 as const,billingPublicationInherited:true as const}:{}),items:[...columns,...upgraded.filter(item=>item.place!=="column")]};
 }
 export function validListHref(value:string) {
   return /^\/[a-zA-Z0-9/_?&=#.:{}%-]*$/.test(value) && !value.startsWith("//") &&
