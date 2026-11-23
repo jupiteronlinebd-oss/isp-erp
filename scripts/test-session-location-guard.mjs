@@ -129,6 +129,24 @@ await flush();
 assert.equal(m.redirects.length,0,'Pre-background GET cannot revoke a foreground session');
 m.cleanup();
 
+// A still-pending GPS success that fires while the tab is hidden must not
+// submit a location checkpoint; a fresh foreground fix may do so. This avoids
+// treating a late hidden-tab callback as the current visible location.
+m=monitor({gps:'hold'});await flush();
+const hiddenGps=m.gpsCalls[0];
+await m.visibility('hidden');
+const postedBeforeHide=m.calls.filter(c=>c.options.method==='POST').length;
+await hiddenGps.ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:1_800_000_000_000});
+await flush();
+assert.equal(m.calls.filter(c=>c.options.method==='POST').length,postedBeforeHide,'Hidden-tab GPS callback cannot submit a stale checkpoint');
+assert.equal(m.redirects.length,0,'Hidden-tab GPS callback cannot end the browser session');
+await m.visibility('visible');
+assert.equal(m.gpsCalls.length,2,'Returning to the foreground requests a fresh GPS sample');
+await m.gpsCalls[1].ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:1_800_000_000_000});
+await flush();
+assert.equal(m.calls.filter(c=>c.options.method==='POST').length,postedBeforeHide+1,'Foreground location may be verified');
+m.cleanup();
+
 // Returning from the background invalidates old pending browser callbacks.
 m=monitor({gps:'hold'});await flush();
 const backgroundAttempt=m.gpsCalls[0];
