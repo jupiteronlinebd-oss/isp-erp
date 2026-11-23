@@ -25,6 +25,26 @@ const mocks = {
   'sms.ts': {sendSms: async () => {notificationCalls++; return {success:true};},getSmsConfig: async () => ({apiUrl:null})},
   'email.ts': {sendInvoiceEmail: async () => {notificationCalls++; return {success:true};}},
 };
+function loaderDeclaration(original) {
+  const start = /^export\s+async\s+function\s+loader\s*\(/m.exec(original)?.index;
+  assert.notEqual(start,undefined,'Customer page loader must remain discoverable');
+  // The security job uses Node alone. Let its TypeScript parser find the first
+  // complete declaration instead of counting braces inside SQL/templates or
+  // including unrelated JSX helpers before the page's default export.
+  let lastError;
+  for (let end=original.indexOf('}',start);end!==-1;end=original.indexOf('}',end+1)) {
+    const candidate=original.slice(start,end+1);
+    try {
+      const stripped=stripTypeScriptTypes(candidate,{mode:'strip'});
+      // A type-only overload signature is not the executable loader.
+      if (/^export\s+async\s+function\s+loader\s*\(/.test(stripped.trim())) return candidate;
+    } catch(error) {
+      if(error.code!=='ERR_INVALID_TYPESCRIPT_SYNTAX')throw error;
+      lastError=error;
+    }
+  }
+  throw new Error('Customer page loader must be a complete executable declaration',{cause:lastError});
+}
 async function load(filename) {
   const absolute = path.resolve(root,filename);
   if (modules.has(absolute)) return modules.get(absolute);
@@ -36,12 +56,9 @@ async function load(filename) {
   let original = fs.readFileSync(absolute,'utf8');
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
-    const start = original.indexOf('export async function loader(');
-    const end = original.indexOf('export default function CustomersPage()',start);
-    assert.ok(start>=0&&end>start,'Customer page loader must remain discoverable');
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
-    assert.equal(imports.length,8,'Load the page data dependencies from source');
-    original=imports.join('\n')+'\n'+original.slice(start,end);
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
+    assert.equal(imports.length,9,'Load the page data dependencies from source');
+    original=imports.join('\n')+'\n'+loaderDeclaration(original);
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});
   const module = new vm.SourceTextModule(source,{context,identifier:absolute});
@@ -156,6 +173,38 @@ for(const [staff,expected] of [[100,[1,7,9]],[101,[1,2,7,9]],[200,[3]],[900,[]]]
 }
 principal=actor();
 assert.equal((await customerPage.loader(args('/customers?q=Customer%203'))).total,0,'HTML directory search cannot bypass scope');
+// A hidden financial/network source field must not leak through counters,
+// option inventories, or blind filters on the same directory.
+const clientLayoutModule=await load('app/lib/list-layout.ts');
+if(clientLayoutModule.status!=='evaluated')await clientLayoutModule.evaluate();
+const setDeniedClientColumn=id=>sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run('staff_list_layout_v1:clients',JSON.stringify({version:2,revision:1,items:clientLayoutModule.namespace.initialItems('clients').map(item=>item.id===id?{...item,permission:'settings.private'}:item)}));
+for(const id of ['c13','c15']){
+  setDeniedClientColumn(id);
+  const denied=await customerPage.loader(args('/customers'));
+  assert.equal(denied.filterPayments,false);assert.equal(denied.stats.due,undefined);
+  assert.ok(denied.data.every(row=>!('list_payment_status' in row)));
+  await assert.rejects(customerPage.loader(args('/customers?payment_status=paid')),error=>error.status===403);
+  if(id==='c15')await assert.rejects(customerPage.loader(args('/customers?sort=due')),error=>error.status===403);
+}
+setDeniedClientColumn('c18');
+const deniedServer=await customerPage.loader(args('/customers'));
+assert.equal(deniedServer.canFilterServer,false);assert.equal(deniedServer.filterOptions.servers.length,0);
+assert.ok(deniedServer.data.every(row=>!('server_name' in row)));
+await assert.rejects(customerPage.loader(args('/customers?server=router-1')),error=>error.status===403);
+for(const id of ['c19','c20']){
+  setDeniedClientColumn(id);
+  const denied=await customerPage.loader(args('/customers'));
+  assert.equal(denied.canFilterConnection,false);
+  for(const state of ['online','offline','unknown']){
+    assert.equal(denied.stats.presence[state],undefined);
+    await assert.rejects(customerPage.loader(args('/customers?connection_status='+state)),error=>error.status===403);
+  }
+  assert.ok(denied.data.every(row=>!('connection_status' in row)));
+  if(id==='c19')assert.ok(denied.data.every(row=>!('last_online_at' in row)));
+}
+sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:clients');
+assert.equal((await customerPage.loader(args('/customers'))).filterPayments,true,'Restoring source permission restores the authorized status action');
+console.log('PASS customer field permissions: financial status/counters, server options, presence counters, and blind filters follow their source permissions');
 principal=null;await assert.rejects(customerPage.loader(args('/customers')),error=>error.status===401);
 principal=actor(100,'manager',[]);await assert.rejects(customerPage.loader(args('/customers')),error=>error.status===403);
 principal=actor();

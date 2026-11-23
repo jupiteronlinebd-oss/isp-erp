@@ -4,6 +4,8 @@ dist
 .dev.vars*
 build
 .react-router
+artifacts/
+public/ocr/
 scripts/switch-collector.local.json
 
 # BTRC HA host credentials / private decryption keys must never be committed.

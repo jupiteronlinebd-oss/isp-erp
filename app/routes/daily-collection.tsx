@@ -16,11 +16,16 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(!session || !hasPermission(session,"payments.view")) throw new Response("Payment view permission required",{status:403});
  const canApprove=hasPermission(session,"payments.approve");
  const canCreate=hasPermission(session,"payments.create");
+ const canCreateInvoice=hasPermission(session,"billing.view")&&hasPermission(session,"billing.create_invoice");
  const canAssignReceiver=hasPermission(session,"payments.assign_receiver");
  const canBackdate=hasPermission(session,"payments.date.backdate");
  const canDiscount=hasPermission(session,"payments.discount.apply");
  const canEditRemarks=hasPermission(session,"payments.remarks.edit");
  const url=new URL(request.url);
+ const receiptLookup=url.searchParams.get("view")==="approved-receipt";
+ const receiptPeriod=url.searchParams.get("billing_period");
+ if(receiptLookup&&(!/^[1-9]\d*$/.test(url.searchParams.get("customer_id")||"")||!Number.isSafeInteger(Number(url.searchParams.get("customer_id")))))throw new Response("Valid customer id required",{status:400});
+ if(receiptLookup&&receiptPeriod!==null&&!/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(receiptPeriod))throw new Response("Valid billing month required",{status:400});
   const page=Math.max(1,Number.parseInt(url.searchParams.get("page")||"1",10)||1);
   const limitRaw=url.searchParams.get("limit")||"";
   const showAll=limitRaw.toLowerCase()==="all";
@@ -64,6 +69,19 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(url.searchParams.has("customer_id")){
    if(!initialCustomer)throw new Response("Customer unavailable",{status:404});
  }
+ // This disclosure returns only an existing approved receipt ID for the exact
+ // authorized customer. The receipt page still enforces its print and scope checks.
+ if(receiptLookup&&initialCustomer){
+   const approvedReceipt=await db.prepare(`SELECT p.id FROM payments p
+     JOIN invoices i ON i.id=p.invoice_id AND i.customer_id=p.customer_id AND i.archived_at IS NULL
+     JOIN customers c ON c.id=p.customer_id AND c.archived_at IS NULL
+     WHERE p.customer_id=? AND lower(p.payment_status)='completed' AND p.approved_at IS NOT NULL
+       ${receiptPeriod?" AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=?":""}
+       ${adminScope?"":" AND "+staffCustomerScopeSql}
+     ORDER BY datetime(p.approved_at) DESC,p.payment_date DESC,p.id DESC LIMIT 1
+   `).bind(initialCustomerId,...(receiptPeriod?[receiptPeriod]:[]),...scopeArgs).first<{id:number}>();
+   return Response.json({customer_id:initialCustomerId,billing_period:receiptPeriod,receipt_payment_id:approvedReceipt?.id??null},{headers:{"Cache-Control":"no-store"}});
+ }
  const staffStatement=db.prepare(adminScope
    ?"SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300"
    :`SELECT s.id,s.name FROM staff s WHERE s.is_active=1 AND EXISTS(
@@ -74,16 +92,22 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const {results:staff}=await (adminScope?staffStatement:staffStatement.bind(...scopeArgs)).all();
  // Pay-linked customers must not be restricted by the general 500-invoice list.
  if(initialCustomer){
+   const entryPeriod=receiptPeriod;
+   if(entryPeriod!==null&&!/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(entryPeriod))throw new Response("Valid billing month required",{status:400});
    const {results:customerInvoices}=await db.prepare(`
      SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
      COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status) IN ('completed','pending')),0) AS received,
-     c.monthly_bill,pkg.name AS package_name,i.billing_period
+     c.monthly_bill,pkg.name AS package_name,COALESCE(i.billing_period,substr(i.issue_date,1,7)) AS billing_period
      FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN packages pkg ON pkg.id=i.package_id
-     WHERE i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND (i.status IN ('unpaid','partial','overdue') OR i.id=(SELECT MAX(last.id) FROM invoices last WHERE last.customer_id=c.id AND last.archived_at IS NULL AND last.status='paid')) ${adminScope?"":" AND "+staffCustomerScopeSql}
+     WHERE i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND (i.status IN ('unpaid','partial','overdue') OR ${entryPeriod?
+       "i.status='paid'" : "i.id=(SELECT MAX(last.id) FROM invoices last WHERE last.customer_id=c.id AND last.archived_at IS NULL AND last.status='paid')"})
+       ${entryPeriod?" AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=?":""} ${adminScope?"":" AND "+staffCustomerScopeSql}
      ORDER BY i.due_date ASC,i.id DESC
-   `).bind(initialCustomerId,...scopeArgs).all();
-   return {initialCustomer,invoices:customerInvoices,staff,staffId:session.staffId,entryByName:session.name,
-     canCreate,canAssignReceiver,canBackdate,canDiscount,canEditRemarks};
+   `).bind(initialCustomerId,...(entryPeriod?[entryPeriod]:[]),...scopeArgs).all();
+   const entryRequest=url.searchParams.get("collection_request");
+   return {initialCustomer,invoices:customerInvoices,entry_period:entryPeriod,
+     entry_request:entryRequest!==null&&/^[1-9]\d{0,9}$/.test(entryRequest)?entryRequest:null,staff,staffId:session.staffId,entryByName:session.name,
+     canCreate,canCreateInvoice,canAssignReceiver,canBackdate,canDiscount,canEditRemarks};
  }
  const scopedWhere=[...where,...(adminScope?[]:[staffCustomerScopeSql])];
  const clause=scopedWhere.length?"WHERE "+scopedWhere.join(" AND "):"";
@@ -120,7 +144,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const invoicesStatement=db.prepare(`
   SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
    COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status) IN ('completed','pending')),0) AS received,
-   c.monthly_bill,pkg.name AS package_name,i.billing_period
+   c.monthly_bill,pkg.name AS package_name,COALESCE(i.billing_period,substr(i.issue_date,1,7)) AS billing_period
   FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN packages pkg ON pkg.id=i.package_id WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') ${adminScope?"":" AND "+staffCustomerScopeSql}
   ORDER BY i.due_date ASC,i.id DESC LIMIT 500
  `);
@@ -270,7 +294,7 @@ function CollectionView({data,submissionCopy,setSubmissionCopy}:{data:any;submis
  {collectionTab==="collected"?<div className="layout">
   <section className="panel"><h2>{t("Collection Ledger")}</h2>
   <Form method="get" action="/billing/collections" className="filters">
-    <input type="hidden" name="limit" value={data.showAll?"all":data.limit}/><input type="hidden" name="customer_id" value={data.initialCustomer?.id||""}/><input type="hidden" name="period" value="custom"/><input type="hidden" name="q" value={data.q}/>
+    <input type="hidden" name="limit" value={data.showAll?"all":data.limit}/>{data.initialCustomer?.id&&<input type="hidden" name="customer_id" value={data.initialCustomer.id}/>}<input type="hidden" name="period" value="custom"/><input type="hidden" name="period_value" value={data.periodValue}/><input type="hidden" name="zone" value={data.zone}/><input type="hidden" name="q" value={data.q}/>
     <label className="filter-field"><span>{t("USERNAME")}</span><input name="username" defaultValue={data.username} placeholder={t("All User / Customer Code / PPPoE")}/></label>
     <label className="filter-field"><span>{t("FROM DATE")}</span><input type="date" name="from" defaultValue={data.from}/></label>
     <label className="filter-field"><span>{t("TO DATE")}</span><input type="date" name="to" defaultValue={data.to}/></label>
@@ -283,8 +307,8 @@ function CollectionView({data,submissionCopy,setSubmissionCopy}:{data:any;submis
   </Form>
   <div className="actions"><button className="export-action" type="button" onClick={exportCsv}>{t("Generate CSV")}</button><button className="export-action" type="button" onClick={()=>window.print()}>{t("Generate PDF")}</button><button className="receive-cta" type="button" disabled={!data.canCreate} title={data.canCreate?undefined:"Payment entry permission required"} onClick={()=>{setCustomerQuery("");setCustomerModal(true);}}>{t("＋ Receive Bill")}</button>{data.canApprove&&<><button type="button" data-help-with-selection="" disabled={!selectedPaymentIds.length||bulkBusy} onClick={()=>setShowApprovalConfirm(true)}>✓ {t("Approve Selected Transaction")} ({selectedPaymentIds.length})</button><button type="button" style={{background:"#b91c1c"}} data-help-with-selection="" disabled={!selectedPaymentIds.length||bulkBusy} onClick={()=>{setRejectReason("");setShowRejectConfirm(true);}}>✕ {t("Reject Selected")} ({selectedPaymentIds.length})</button><button type="button" data-help-with-selection="" disabled={!selectedPaymentIds.length||bulkBusy} onClick={()=>setSelectedPaymentIds([])}>{t("Clear Selection")}</button></>}</div>{bulkNotice&&<div className="notice" role="status">{bulkNotice}</div>}
   <div className="table-toolbar">
-    <Form method="get" action="/billing/collections"><input type="hidden" name="period" value={data.period}/><input type="hidden" name="from" value={data.from}/><input type="hidden" name="to" value={data.to}/><input type="hidden" name="received_by" value={data.receivedBy}/><input type="hidden" name="approved_by" value={data.approvedBy}/><input type="hidden" name="entry_by" value={data.entryBy}/><input type="hidden" name="username" value={data.username}/><input type="hidden" name="status" value={data.status}/><input type="hidden" name="method" value={data.method}/><input type="hidden" name="q" value={data.q}/><input type="hidden" name="customer_id" value={data.initialCustomer?.id||""}/><label>{t("Show entries")} <select name="limit" defaultValue={data.showAll?"all":String(data.limit)} onChange={e=>e.currentTarget.form?.requestSubmit()}>{PAGE_SIZES.map(size=><option key={size} value={size}>{size.toLocaleString("en-BD")}</option>)}<option value="all">{t("All")}</option></select> {t("Entries")}</label></Form>
-    <Form method="get" action="/billing/collections"><input type="hidden" name="period" value={data.period}/><input type="hidden" name="from" value={data.from}/><input type="hidden" name="to" value={data.to}/><input type="hidden" name="received_by" value={data.receivedBy}/><input type="hidden" name="approved_by" value={data.approvedBy}/><input type="hidden" name="entry_by" value={data.entryBy}/><input type="hidden" name="username" value={data.username}/><input type="hidden" name="status" value={data.status}/><input type="hidden" name="method" value={data.method}/><input type="hidden" name="limit" value={data.showAll?"all":data.limit}/><input type="hidden" name="customer_id" value={data.initialCustomer?.id||""}/><label>{t("Search")}: <input type="search" name="q" defaultValue={data.q} placeholder={t("Search...")}/></label></Form>
+    <Form method="get" action="/billing/collections"><input type="hidden" name="period" value={data.period}/><input type="hidden" name="period_value" value={data.periodValue}/><input type="hidden" name="zone" value={data.zone}/><input type="hidden" name="from" value={data.from}/><input type="hidden" name="to" value={data.to}/><input type="hidden" name="received_by" value={data.receivedBy}/><input type="hidden" name="approved_by" value={data.approvedBy}/><input type="hidden" name="entry_by" value={data.entryBy}/><input type="hidden" name="username" value={data.username}/><input type="hidden" name="status" value={data.status}/><input type="hidden" name="method" value={data.method}/><input type="hidden" name="q" value={data.q}/>{data.initialCustomer?.id&&<input type="hidden" name="customer_id" value={data.initialCustomer.id}/>}<label>{t("Show entries")} <select name="limit" defaultValue={data.showAll?"all":String(data.limit)} onChange={e=>e.currentTarget.form?.requestSubmit()}>{PAGE_SIZES.map(size=><option key={size} value={size}>{size.toLocaleString("en-BD")}</option>)}<option value="all">{t("All")}</option></select></label></Form>
+    <Form method="get" action="/billing/collections" className="list-search" role="search" aria-label={t("Daily Bill Collection")} data-erp-style="item:collection-list-search"><input type="hidden" name="period" value={data.period}/><input type="hidden" name="period_value" value={data.periodValue}/><input type="hidden" name="zone" value={data.zone}/><input type="hidden" name="from" value={data.from}/><input type="hidden" name="to" value={data.to}/><input type="hidden" name="received_by" value={data.receivedBy}/><input type="hidden" name="approved_by" value={data.approvedBy}/><input type="hidden" name="entry_by" value={data.entryBy}/><input type="hidden" name="username" value={data.username}/><input type="hidden" name="status" value={data.status}/><input type="hidden" name="method" value={data.method}/><input type="hidden" name="limit" value={data.showAll?"all":data.limit}/>{data.initialCustomer?.id&&<input type="hidden" name="customer_id" value={data.initialCustomer.id}/>}<input type="search" name="q" aria-label={t("Search")} defaultValue={data.q} placeholder={t("Search...")}/><button type="submit">{t("Search")}</button></Form>
   </div>
   <div className="tablewrap"><table><thead><tr><th><input type="checkbox" aria-label={t("Select all pending on this page")} checked={pendingPageIds.length>0&&pendingPageIds.every((id:number)=>selectedPaymentIds.includes(id))} onChange={e=>togglePage(e.target.checked)}/></th><th>{t("Date")}</th><th>{t("C.Code")}</th><th>{t("UserName")}</th><th>{t("Cus. Name")}</th><th>{t("Mobile No.")}</th><th>{t("Note / Remarks")}</th><th>{t("M. Bill")}</th><th>{t("Received")}</th><th>{t("VAT")}</th><th>{t("Discount")}</th><th>{t("Balance Due")}</th><th>{t("Payment Method")}</th><th>{t("Received By")}</th><th>{t("Approved By")}</th><th>{t("Entry By")}</th><th>{t("Action")}</th></tr></thead><tbody>{data.payments?.map((p:any)=><tr key={p.id}><td>{p.payment_status==="pending"?<input type="checkbox" aria-label={"Select payment "+p.id} checked={selectedPaymentIds.includes(Number(p.id))} onChange={e=>togglePayment(Number(p.id),e.target.checked)}/>:<span>—</span>}</td><td>{p.payment_date}<div className="small">Entry: {p.created_at||"—"}</div></td><td><b>{p.client_code||"—"}</b></td><td>{p.username||"—"}</td><td>{p.customer_name||"—"}</td><td>{p.customer_phone||"—"}</td><td>{p.notes||"—"}{(data.canEditRemarks||data.canAssignReceiver)&&<details><summary>{t("Edit / history")}</summary><form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);void updatePayment(Number(p.id),{notes:String(f.get("notes")),received_by:String(f.get("received_by")||"")});}}><label>{t("Remark")}</label><textarea name="notes" defaultValue={p.notes||""} maxLength={500} disabled={!data.canEditRemarks}/>{data.canAssignReceiver&&<><label>{t("Received By")}</label><select name="received_by" defaultValue={p.received_by||""}><option value="">{t("Not assigned")}</option>{data.staff.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select></>}<button type="submit">{t("Save")}</button></form><div>{(p.change_history||[]).map((h:any)=><div className="small" key={h.created_at+h.field_name}>{h.created_at} · {h.changed_by_name||t("Not recorded")} · {h.field_name}: {h.old_value||"—"} → {h.new_value||"—"}</div>)}</div></details>}</td><td>{money(p.monthly_bill)}<div className="small">{p.package_name||"—"} · {p.billing_period||"—"}</div></td><td>{money(p.amount)}</td><td title={t("VAT is not tracked in this ledger")}>—</td><td>{money(p.discount_amount)}</td><td>{p.balance_due==null?"—":money(p.balance_due)}</td><td>{p.payment_method||"—"}<div className="small">{p.transaction_id||p.reference||"—"}</div></td><td>{p.received_by_name||t("Not recorded")}</td><td>{p.approved_by_name||t("Not recorded")}</td><td>{p.entry_by_name||t("Not recorded")}</td><td><span className={"status "+(p.payment_status==="pending"?"pending":p.payment_status==="rejected"?"rejected":"")}>{p.payment_status||"completed"}</span>{data.canApprove&&p.payment_status==="pending"&&<><button type="button" aria-label={"Approve payment "+p.id} style={{display:"block",marginTop:4,padding:"5px 8px",fontSize:10,background:"#15803d"}} onClick={()=>{setSelectedPaymentIds([Number(p.id)]);setShowApprovalConfirm(true);}}>✓ {t("Approve")}</button><button type="button" aria-label={"Reject payment "+p.id} style={{display:"block",marginTop:4,padding:"5px 8px",fontSize:10,background:"#b91c1c"}} onClick={()=>{setSelectedPaymentIds([Number(p.id)]);setRejectReason("");setShowRejectConfirm(true);}}>✕ {t("Reject")}</button></>}{data.canCreate&&p.customer_id&&<BillReceiveButton id={p.customer_id} paid={p.balance_due!=null&&Number(p.balance_due)===0&&p.payment_status==="completed"}/>} {p.payment_status==="completed"&&p.approved_at&&p.invoice_id&&<a href={"/billing/payment-receipt?payment_id="+encodeURIComponent(String(p.id))} data-menu-key="print-receipt" target="_blank" rel="noopener noreferrer" style={{display:"block",marginTop:5,color:"#075985",fontWeight:700,fontSize:10}}>{t("Print Receipt")}</a>}</td></tr>)}</tbody><tfoot><tr><td colSpan={7}>{t("Current page totals")}</td><td>{money(pageTotals.monthlyBill)}</td><td>{money(pageTotals.received)}</td><td>—</td><td>{money(pageTotals.discount)}</td><td colSpan={5}></td></tr></tfoot></table>{!data.payments?.length&&<p className="muted" style={{textAlign:"center",padding:20}}>{t("No collection records found.")}</p>}</div>
   <div className="pages"><span>Showing {data.total?((data.page-1)*data.limit+1):0}–{Math.min(data.page*data.limit,data.total)} of {data.total} records · Page {data.page} of {data.pages}</span><span><a aria-disabled={data.page<=1} href={pageUrl(Math.max(1,data.page-1))}>{t("Previous")}</a>{pageItems.map((page,index)=>page===0?<span className="page-ellipsis" key={`page-ellipsis-${index}`}>…</span>:<a key={page} aria-current={page===data.page?"page":undefined} href={pageUrl(page)}>{page}</a>)}<a aria-disabled={data.page>=data.pages} href={pageUrl(Math.min(data.pages,data.page+1))}>{t("Next")}</a></span></div>

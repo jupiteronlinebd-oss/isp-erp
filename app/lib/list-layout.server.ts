@@ -1,13 +1,13 @@
 import {entryValueTable} from "./customer-entry-storage";
 import { hasPermission, type StaffSession } from "./auth.server";
 import { readEntryLayout } from "./customer-entry.server";
-import { columnNames, initialItems, validListItems, type ListLayout, type ListName } from "./list-layout";
+import { columnNames, initialItems, normalizeRosterLayout, validListItems, type ListLayout, type ListName } from "./list-layout";
 
 export const manageLists = "settings.list_layout.manage";
 const settingKey = (list:ListName) => "staff_list_layout_v1:" + list;
 export async function readListLayout(db:D1Database, list:ListName):Promise<ListLayout> {
   const row=await db.prepare("SELECT value FROM settings WHERE key=?").bind(settingKey(list)).first<{value:string}>();
-  if (!row) return { revision:0, items:initialItems(list) };
+  if (!row) return normalizeRosterLayout(list,{ revision:0, items:initialItems(list) });
   const stored = JSON.parse(row.value) as ListLayout;
   const fieldIds = new Set<string>((Array.isArray(stored?.items) ? stored.items : [])
     .map(item=>item?.id).filter(id=>typeof id==="string" && /^custom_[a-f0-9-]{36}$/.test(id)));
@@ -16,9 +16,9 @@ export async function readListLayout(db:D1Database, list:ListName):Promise<ListL
   if (!("version" in stored)) {
     const added = initialItems(list).filter(i=>(["extend-date","grace-date","grace-settings"].includes(i.id)||
       (list==="clients" && i.place==="column" && ["Internet ON/OFF","Action"].includes(i.label))) && !stored.items.some(old=>old.id===i.id));
-    return {revision:stored.revision,items:[...stored.items,...added]};
+    return normalizeRosterLayout(list,{revision:stored.revision,items:[...stored.items,...added]});
   }
-  return stored;
+  return normalizeRosterLayout(list,stored);
 }
 export async function customListFields(db:D1Database) {
   const layout=await readEntryLayout(db);
@@ -41,7 +41,7 @@ const protectedKeys:Record<string,string[]> = {
   "M.Status / Last Seen":["connection_status","observed_connection_status","last_checked_at","online_since","offline_since","live_traffic"],"R.Days":["expire_date"],
 };
 export async function listForStaff(db:D1Database, actor:StaffSession, list:ListName, rows:Record<string,any>[], saved?:ListLayout) {
-  const layout=saved||await readListLayout(db,list);
+  const layout=normalizeRosterLayout(list,saved||await readListLayout(db,list));
   const permitted=(key:string)=>!key||hasPermission(actor,key);
   const items=layout.items.filter(i=>i.enabled&&permitted(i.resourcePermission||"")&&permitted(i.permission)&&permitted(i.id.startsWith("bulk-")?"customers.update":actionRights[i.id]||"")&&
     (i.id!=="bulk-extend-expiry" || permitted("customers.expiry.extend")) &&
@@ -52,6 +52,7 @@ export async function listForStaff(db:D1Database, actor:StaffSession, list:ListN
     const label=columnNames[list][Number(i.id.slice(1))];
     for(const row of rows){
       for(const key of protectedKeys[label]||[])delete row[key];
+      if(label==="Server"&&row.live_traffic){delete row.live_traffic.live_pppoe_ip;delete row.live_traffic.ip_state;}
       if(label==="Due"||label==="Received")delete row.list_payment_status;
     }
   }
@@ -67,15 +68,15 @@ export async function listForStaff(db:D1Database, actor:StaffSession, list:ListN
       const values=new Map<number,Record<string,unknown>>(fields.results.map((r:{id:number;custom_form_data:string})=>[r.id,JSON.parse(r.custom_form_data||"{}")]));
       for(const r of batch)r.listFields=Object.fromEntries(allowed.map(id=>[id,String(values.get(r.id)?.[id]??"")]));
     }
-    return { revision:layout.revision, items:items.filter(i=>!i.id.startsWith("custom_")||valid.has(i.id)),canManage:permitted(manageLists)};
+    return { revision:layout.revision, rosterVersion:layout.rosterVersion, rosterOrder:layout.rosterOrder, items:items.filter(i=>!i.id.startsWith("custom_")||valid.has(i.id)),canManage:permitted(manageLists)};
   }
-  return { revision:layout.revision, items,canManage:permitted(manageLists)};
+  return { revision:layout.revision, rosterVersion:layout.rosterVersion, rosterOrder:layout.rosterOrder, items,canManage:permitted(manageLists)};
 }
 export async function saveList(db:D1Database,list:ListName,layout:ListLayout) {
   const fieldIds=new Set((await customListFields(db)).map(f=>f.id));
   if(!Number.isSafeInteger(layout?.revision)||layout.revision<0||!validListItems(list,layout.items,fieldIds))
     return {error:"Invalid list settings.",status:400};
-  const next=JSON.stringify({version:2,revision:layout.revision+1,items:layout.items});
+  const next=JSON.stringify({version:3,rosterVersion:4,rosterOrder:"custom",revision:layout.revision+1,items:layout.items});
   const result=layout.revision===0
     ? await db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)").bind(settingKey(list),next).run()
     : await db.prepare("UPDATE settings SET value=?,updated_at=CURRENT_TIMESTAMP WHERE key=? AND json_extract(value,'$.revision')=?")

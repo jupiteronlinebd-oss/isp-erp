@@ -39,7 +39,7 @@ const traffic={};
 runInNewContext(ts.transpileModule(readFileSync(new URL("../app/lib/traffic-graph.ts",import.meta.url),"utf8"),{
  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
 }).outputText,{exports:traffic,Date});
-const compiled=ts.transpileModule(code+"\nexport {monitoringDate as monitoringDateForTest,date as dateForTest,Table as TableForTest};",{
+const compiled=ts.transpileModule(code+"\nexport {monitoringDate as monitoringDateForTest,date as dateForTest,Table as TableForTest,CustomerTrafficGraph as TrafficGraphForTest};",{
  fileName:"customers.$customerId.tsx",
  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true,
 });
@@ -172,7 +172,15 @@ for(const tab of ["monitoring","usage","devices"]){
   assert.ok(recorded.includes("Recorded model")&&recorded.includes("Recorded serial")&&recorded.includes("Recorded replacement"),"Full device details and history survive consolidation");
   assert.ok(recorded.includes("Stale / unverified"),"Moving the device table cannot promote stale stored online data to a live claim");
  }
- if(tab!=="devices")assert.ok(elements(view.tree,node=>node.type==="input"&&node.props.name==="tab").some(input=>input.props.value===tab),"Date filtering retains its selected internal view");
+ if(tab==="usage")assert.ok(elements(view.tree,node=>node.type==="input"&&node.props.name==="tab").some(input=>input.props.value===tab),"Date filtering retains the Usage & Sessions view");
+ if(tab==="monitoring"){
+  assert.equal(elements(view.tree,node=>node.type==="form"&&node.props.method==="get").length,0,"Live overview is not preceded by historical date filters");
+  const diagnostics=elements(view.tree,node=>node.type==="details"&&node.props["data-erp-style"]==="item:customer-monitoring-diagnostics");
+  assert.equal(diagnostics.length,1);assert.ok(!diagnostics[0].props.open,"Technical source details are available on demand, collapsed initially");
+  assert.ok(html.indexOf("Connectivity Information")<html.indexOf("PPPoE Traffic Graph"),"Compact connection information precedes the traffic graph");
+  assert.ok(html.includes('class="cp-usage-summary"'),"Usage periods share a compact responsive grid");
+  assert.ok(html.includes('id="customer-profile-monitoring"'),"Roster links can address Monitoring directly");
+ }
  let prevented=false;
  children.find(link=>new URL(link.props.href,"https://example.test").searchParams.get("tab")==="usage").props.onClick({preventDefault(){prevented=true;}});
  assert.ok(prevented);assert.equal(view.params().get("tab"),"usage");assert.equal(view.params().get("from"),"2026-11-01");assert.equal(view.params().get("to"),"2026-11-23");
@@ -180,3 +188,72 @@ for(const tab of ["monitoring","usage","devices"]){
  view.unmount();
 }
 console.log("PASS customer Monitoring navigation: one parent, three legacy child views, preserved date filters, single refresh lifecycle, nonduplicated details and complete device history.");
+
+// Rates and session counters share the existing current-session freshness gate.
+const monitoringView=profileFixture();
+monitoringView.data.customer={id:7,name:"Visible Client",client_code:"C-7",username:"fixture-user",phone:"01700000000",connection_status:"online",connection_checked_at:stamp(10_000),online_since:stamp(10*60_000),connection_session_id:"session-live"};
+monitoringView.data.networkObservation={live_pppoe_ip:"192.0.2.7",ip_state:"live"};
+monitoringView.data.liveTrafficSamples=[{router_id:1,session_id:"session-live",sampled_at:stamp(30_000),prev_at:stamp(60_000),download_bps:65000,upload_bps:0,download_bytes_total:3*1024*1024,upload_bytes_total:1024*1024}];
+monitoringView.render();
+let currentHtml=renderToStaticMarkup(monitoringView.tree);
+assert.ok(currentHtml.includes("192.0.2.7")&&currentHtml.includes("65.0 Kbps"),"The live address and small measured rates remain readable");
+assert.ok(currentHtml.includes("Session downloaded: 3.00 MB")&&currentHtml.includes("Session uploaded: 1.00 MB"));
+assert.ok(currentHtml.includes('data-current-rate="upload">0.00 Mbps'),"Measured idle traffic stays zero");
+monitoringView.data.networkObservation={live_pppoe_ip:"192.0.2.7",ip_state:"stale"};
+monitoringView.data.liveTrafficSamples[0].sampled_at=stamp(10*60_000);
+monitoringView.data.liveTrafficSamples[0].prev_at=stamp(11*60_000);
+monitoringView.render();currentHtml=renderToStaticMarkup(monitoringView.tree);
+assert.ok(!currentHtml.includes("192.0.2.7")&&!currentHtml.includes("Session downloaded: 3.00 MB"),"Retained IP and session counters cannot look current after the sample expires");
+assert.ok(currentHtml.includes("Stale accounting")&&currentHtml.includes("Historical / stale"));
+for(const [state,label] of [["waiting","Waiting for accounting"],["stale","Stale accounting"],["offline","Session no longer current"],["ambiguous","Multiple active sessions"],["unavailable","Accounting unavailable"]]){
+ monitoringView.data.networkObservation={live_pppoe_ip:"192.0.2.7",ip_state:state};monitoringView.render();
+ const ipField=elements(monitoringView.tree,node=>node.props["data-erp-style"]==="item:customer-monitoring-ip");assert.equal(ipField.length,1);
+ const ipHtml=renderToStaticMarkup(ipField[0]);
+ assert.ok(ipHtml.includes(label)&&!ipHtml.includes("192.0.2.7"),"Missing live IP explains its actual "+state+" state without displaying retained addresses");
+ if(state!=="waiting")assert.ok(!ipHtml.includes("Waiting for accounting"),"An unavailable or inactive session must not look like an in-progress sample");
+}
+monitoringView.unmount();
+console.log("PASS compact Monitoring: verified subscriber address, adaptive rate units, measured zero and fresh-only session totals.");
+
+// Exercise the real loader around the location-table fallback and the shared
+// read-only observation service. No live D1, router or HTTP access is used.
+async function loadProfileFixture({tab="monitoring",allowed=true,admin=true,scoped=true}={}){
+ const calls=[],observations=[],values={};
+ const db={prepare(sql){const call={sql,args:[]};calls.push(call);return {bind(...args){call.args=args;return this;},async first(){
+  if(sql.includes("SELECT c.id FROM customers c"))return scoped?{id:7}:null;
+  if(sql.includes("LEFT JOIN config_options"))throw Error("no such table: config_options");
+  if(sql.includes("SELECT c.*,p.name AS package_name"))return {id:7,name:"Fixture",package_name:"Saved 20 Mbps",speed_mbps:20,package_mikrotik_router_id:3,custom_form_data:"{}"};
+  if(sql.includes("SELECT * FROM customers WHERE id"))throw Error("A missing optional location table must not discard the existing package");
+  return null;
+ },async all(){return {results:[]};},async run(){return {success:true};}};}};
+ const staff={staffId:4,role:admin?"admin":"staff"};
+ runInNewContext(compiled.outputText,{exports:values,Date,URL,URLSearchParams,Response,console:{error(){}},require(name){
+  if(name==="react")return {useEffect(){throw Error("Loader must not render");}};
+  if(name==="react/jsx-runtime")return jsxRuntime;
+  if(name==="react-router"||name.endsWith(".css")||name.startsWith("../components/"))return {};
+  if(name==="../lib/auth.server")return {getStaffSession:async()=>staff,hasPermission:(_staff,permission)=>allowed&&permission==="customers.view"};
+  if(name==="../lib/customer-branch-scope.server")return {STAFF_CUSTOMER_SCOPE_SQL:"EXISTS (SELECT 1 FROM fixture_scope WHERE staff_id=?)"};
+  if(name==="../lib/customer-entry-storage")return {attachEntryValues:async()=>{}};
+  if(name==="../lib/customer-entry.server")return {readEntryLayout:async()=>({fields:[]})};
+  if(name==="../lib/online-client-monitoring.server")return {loadClientNetworkObservations:async(_db,ids,actor,allocations)=>{observations.push({ids,actor,allocations});return {observations:new Map([[7,{live_pppoe_ip:"192.0.2.7",ip_state:"live"}]])};}};
+  if(name==="../lib/traffic-graph")return traffic;
+  return {};
+ }},{timeout:2000});
+ const pending=values.loader({context:{cloudflare:{env:{DB:db}}},params:{customerId:"7"},request:{url:"https://example.invalid/customers/7?tab="+tab+"&from=2026-11-01&to=2026-11-15"}});
+ if(!allowed||!scoped){await assert.rejects(pending,error=>error.status===(!allowed?403:404));return {calls,observations};}
+ return {data:await pending,calls,observations};
+}
+const overviewLoader=await loadProfileFixture();
+assert.equal(overviewLoader.data.customer.package_name,"Saved 20 Mbps");
+assert.equal(overviewLoader.data.customer.package_mikrotik_router_id,3,"Router fallback survives an optional location lookup failure");
+assert.equal(overviewLoader.observations.length,1);assert.deepEqual(Array.from(overviewLoader.observations[0].ids),[7]);
+assert.equal(overviewLoader.observations[0].allocations,false,"No saved allocation is requested as a live subscriber IP");
+assert.equal(overviewLoader.data.networkObservation.live_pppoe_ip,"192.0.2.7");
+assert.deepEqual(Array.from(overviewLoader.calls.find(call=>call.sql.includes("FROM bandwidth_usage")).args),[7,null,null,null,null],"Historical URL filters do not hide current overview totals");
+const historyLoader=await loadProfileFixture({tab:"usage",admin:false});
+assert.equal(historyLoader.observations[0].actor.allBranches,false);assert.equal(historyLoader.observations[0].actor.staffId,4);
+assert.deepEqual(Array.from(historyLoader.calls.find(call=>call.sql.includes("FROM bandwidth_usage")).args),[7,"2026-11-01","2026-11-01","2026-11-15","2026-11-15"],"Usage history retains date filters");
+assert.equal((await loadProfileFixture({tab:"service"})).observations.length,0,"Other profile views do not add monitoring reads");
+const deniedLoader=await loadProfileFixture({allowed:false});assert.equal(deniedLoader.calls.length,0);assert.equal(deniedLoader.observations.length,0);
+assert.equal((await loadProfileFixture({admin:false,scoped:false})).observations.length,0,"Out-of-scope customers never reach the observation service");
+console.log("PASS profile loader: optional location fallback preserves packages/router, exact authorized customer observation, no allocation substitution and correct history filters.");

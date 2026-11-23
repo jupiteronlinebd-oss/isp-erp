@@ -18,6 +18,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  client-roster-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install application and isolated browser test dependencies
+        run: |
+          npm install --include=optional
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+          npx playwright install --with-deps chromium
+      - name: Verify actual grouped fields and payment approval states
+        run: |
+          node scripts/test-client-roster-ui.cjs
+          node scripts/test-billing-status-action.mjs
+      - name: Render actual Client and Billing pages at desktop and phone widths
+        run: node scripts/test-client-roster-browser.cjs
+      - name: Save synthetic-data visual review evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-roster-visual-review
+          path: artifacts/client-roster/
+          if-no-files-found: warn
+          retention-days: 7
   security-and-billing:
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -1,22 +1,39 @@
 import { bulkActions, columnNames } from "../lib/list-layout";
-import { ListColumns, ListActions, ListCells } from "../components/ListColumns";
+import { ListColumns, ListActions, ListActionDisclosure, GroupedListCells } from "../components/ListColumns";
 import {mergeTable,tableSettings} from "../lib/ui-table.server";
 import { listForStaff,readListLayout } from "../lib/list-layout.server";
 import { ConnectionDuration } from "../components/connection-duration";
-import { CustomerConnectionControl } from "../components/customer-connection-control";
+import { CustomerConnectionControl, CustomerConnectionBulkControl } from "../components/customer-connection-control";
+import { BillingStatusAction } from "../components/BillingStatusAction";
+import { ClientNetworkDetails, ClientRemoteIpLink, ClientTrafficSparkline } from "../components/ClientNetworkDetails";
+import { BrandIcon, PaymentMethodBadge } from "../components/BrandIcon";
+import { loadClientNetworkObservations } from "../lib/online-client-monitoring.server";
+import { VERIFIED_CUSTOMER_ONU_SQL } from "../lib/verified-customer-onu.server";
 import { useUiLanguage } from "../lib/use-ui-language";
-import { Form, Link, useLoaderData, useSearchParams, useRevalidator } from "react-router";
+import { Form, Link, useLoaderData, useSearchParams, useRevalidator, useNavigation } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { getSmsConfig } from "../lib/sms";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 
+const billingGroups = [
+  {id:"identity",label:"Client / PPPoE / Code",columns:[2,1,0]},
+  {id:"contact",label:"Contact & Location",columns:[3,4],secondary:[7]},
+  {id:"package",label:"Package",columns:[8,9],secondary:[5,6]},
+  {id:"payment",label:"Payment & Expiry",columns:[14,16,10],secondary:[11,12,13,15],labels:[10]},
+  {id:"network",label:"Router / OLT / ONU",columns:[17]},
+  {id:"control",label:"ON / OFF",columns:[18]},
+  {id:"status",label:"Status",columns:[19]},
+];
 const PAGE_SIZES = [10, 25, 50, 100, 250, 500, 1000];
 const textParam = (v: string | null) => (v || "").trim().slice(0, 80);
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env & AuthEnv;
-  const session = await getStaffSession(env, request);
+  // A transient failure in this second session read is not revocation.
+  // Preserve real 401/403 decisions while making infrastructure failure retryable.
+  const session = await getStaffSession(env, request, false, {throwOnError:true})
+    .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503}); });
   if (!session) throw new Response("Unauthorized", { status: 401 });
   if (!hasPermission(session, "billing.view")) throw new Response("Billing view permission required", { status: 403 });
   const db = env.DB;
@@ -31,17 +48,23 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const invoiceScope = adminScope ? "" : " AND i.customer_id IN (SELECT id FROM visible_billing_customers)";
   const paymentScope = adminScope ? "" : " AND customer_id IN (SELECT id FROM visible_billing_customers)";
   const u = new URL(request.url);
+  const currentPeriod = new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit"}).format(new Date());
+  const requestedPeriod = u.searchParams.get("period") || currentPeriod;
+  if (!/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(requestedPeriod)||Number(requestedPeriod.slice(0,4))<2000||Number(requestedPeriod.slice(0,4))>2100) throw new Response("Invalid billing month",{status:400});
+  const billingPeriod = requestedPeriod;
   const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
   const uiTable=await tableSettings(db,"billing");
+  const layout=await mergeTable(db,"billing",await readListLayout(db,"billing"),uiTable);
+  const readable=(label:string)=>{const field=layout.items.find(item=>item.place==="column"&&columnNames.billing[Number(item.id.slice(1))]===label);return !field||[field.permission,field.resourcePermission].every(key=>!key||hasPermission(session,key));};
   const limitRaw = u.searchParams.get("limit") || String(uiTable?.pageSize||100);
   const showAll = limitRaw.toLowerCase() === "all";
   const limitRawNumber = Number(limitRaw) || 100;
   const selectedLimit = PAGE_SIZES.includes(limitRawNumber) ? limitRawNumber : 100;
-  const sortOptions:Record<string,string>={username:"c.username",zone:"z.name",expire:"c.expire_date",due:"due"};
+  const sortOptions:Record<string,string>={username:"c.username",zone:"z.name",expire:"c.expire_date",due:"period_due"};
   const sortKey=Object.prototype.hasOwnProperty.call(sortOptions,u.searchParams.get("sort")||"")?u.searchParams.get("sort")!:"default";
   const sortDirection=u.searchParams.get("dir")==="asc"?"ASC":"DESC";
   const f = {
-    q:textParam(u.searchParams.get("q")), server:textParam(u.searchParams.get("server")),
+    q:textParam(u.searchParams.get("q")), method:textParam(u.searchParams.get("payment_method")).toLowerCase(), server:textParam(u.searchParams.get("server")),
     protocol:textParam(u.searchParams.get("protocol")), zone:textParam(u.searchParams.get("zone")),
     sub:textParam(u.searchParams.get("sub_zone")), box:textParam(u.searchParams.get("box")),
     pkg:textParam(u.searchParams.get("package")), billing:textParam(u.searchParams.get("billing_status")),
@@ -49,19 +72,64 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     client:textParam(u.searchParams.get("client_type")), status:textParam(u.searchParams.get("customer_status")),
     from:textParam(u.searchParams.get("expire_from")), to:textParam(u.searchParams.get("expire_to"))
   };
+  if(f.method && !["cash","bkash","nagad","bank"].includes(f.method.toLowerCase())) throw new Response("Invalid payment method",{status:400});
+  if((f.method&&!readable("Payment Date"))||(f.payment&&(!readable("Due")||!readable("Received"))))throw new Response("Filter permission required",{status:403});
+  if((f.server&&!readable("Server"))||(f.live&&!readable("M.Status / Last Seen")))throw new Response("Filter permission required",{status:403});
+  if(sortKey==="due"&&!readable("Due"))throw new Response("Sort permission required",{status:403});
+  // Rows and filters use the same bounded observation window. A future or
+  // invalid timestamp is not evidence of an Online/Offline connection.
+  const observedStatusSql="CASE WHEN ccs.connection_status IN ('online','offline') AND julianday(ccs.last_checked_at) BETWEEN julianday('now','-5 minutes') AND julianday('now') THEN ccs.connection_status ELSE 'unknown' END";
+  const periodPaymentStatusSql="CASE WHEN COALESCE(period_inv.invoice_count,0)=0 THEN 'no-invoice' WHEN COALESCE(period_inv.due,0)=0 THEN 'paid' WHEN COALESCE(period_inv.partial_count,0)>0 OR COALESCE(period_inv.paid_count,0)>0 THEN 'partial' ELSE 'unpaid' END";
   const where:string[]=["c.archived_at IS NULL" + customerScope]; const args:(string|number)[]=[];
-  if(f.q){const p="%"+f.q+"%";where.push("(c.client_code LIKE ? OR c.username LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR c.mobile_number LIKE ? OR c.email LIKE ? OR c.fiber_code LIKE ? OR c.device_serial LIKE ? OR c.server_name LIKE ? OR p.name LIKE ? OR b.name LIKE ? OR sz.name LIKE ? OR z.name LIKE ?)");args.push(...Array(13).fill(p));}
+  const networkFieldVisible=(label:string)=>{const field=layout.items.find(item=>item.place==="column"&&columnNames.billing[Number(item.id.slice(1))]===label);return Boolean(field?.enabled&&field.showByDefault!==false&&readable(label));};
+  const canSearchNetwork=hasPermission(session,"network.nms.view")&&(adminScope||hasPermission(session,"customers.view"))&&networkFieldVisible("Server")&&networkFieldVisible("M.Status / Last Seen");
+  let networkSearchAvailable=false;
+  if(f.q){
+    const pattern="%"+f.q+"%",terms:string[]=[];
+    for(const [label,columns] of [["Customer Code",["c.client_code"]],["ID / PPPoE",["c.username"]],["Customer Name",["c.name","c.email"]],["Mobile Number",["c.phone","c.mobile_number"]],["Package",["p.name"]],["Zone",["b.name","sz.name","z.name"]]] as Array<[string,string[]]>){
+      if(!readable(label))continue;
+      for(const column of columns){terms.push(column+" LIKE ?");args.push(pattern);}
+    }
+    if(canSearchNetwork){
+      for(const column of ["c.fiber_code","c.device_serial","c.server_name"]){terms.push(column+" LIKE ?");args.push(pattern);}
+      const normalized=f.q.replace(/[:\-\s]/g,"").toUpperCase();
+      const macTerm=/^[0-9A-F]{4,12}$/.test(normalized)?"%"+normalized+"%":null;
+      if(macTerm){terms.push("replace(replace(replace(upper(c.device_serial),':',''),'-',''),' ','') LIKE ?");args.push(macTerm);}
+      const mappingFrom=`FROM nms_onu_pppoe_mappings m
+        JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
+        JOIN nms_olt_onus o ON o.id=m.onu_id JOIN network_devices d ON d.id=o.olt_device_id`;
+      // Prepare a zero-row read first: optional/older NMS schemas must not break
+      // normal customer search or silently weaken mapping checks.
+      try{
+        await db.prepare(`SELECT d.name,o.onu_key,o.pon_port_key,o.serial_number,o.learned_mac
+          FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+          JOIN nms_onu_pppoe_mappings m ON m.customer_id=c.id
+          JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
+          JOIN nms_olt_onus o ON o.id=m.onu_id JOIN network_devices d ON d.id=o.olt_device_id
+          WHERE ${VERIFIED_CUSTOMER_ONU_SQL} LIMIT 0`)
+          .bind(adminScope?1:0,session.staffId).all();
+        networkSearchAvailable=true;
+      }catch{networkSearchAvailable=false;}
+      if(networkSearchAvailable){
+        terms.push(`EXISTS(SELECT 1 ${mappingFrom} WHERE ${VERIFIED_CUSTOMER_ONU_SQL}
+          AND (d.name LIKE ? OR o.onu_key LIKE ? OR (o.pon_port_key||'/'||o.onu_key) LIKE ? OR o.serial_number LIKE ? OR o.learned_mac LIKE ?
+            ${macTerm?"OR replace(replace(replace(upper(o.learned_mac),':',''),'-',''),' ','') LIKE ?":""}))`);
+        args.push(adminScope?1:0,session.staffId,...Array(5).fill(pattern),...(macTerm?[macTerm]:[]));
+      }
+    }
+    where.push(terms.length?"("+terms.join(" OR ")+")":"0");
+  }
   for(const [col,val] of [["c.server_name",f.server],["c.protocol_type",f.protocol],["c.billing_status",f.billing],["c.connection_type",f.connection],["c.client_type",f.client],["c.status",f.status]] as Array<[string,string]>) if(val){where.push(col+" = ?");args.push(val);}
   for(const [col,val] of [["z.id",f.zone],["sz.id",f.sub],["b.id",f.box],["c.package_id",f.pkg]] as Array<[string,string]>) if(val){where.push(col+" = ?");args.push(Number(val));}
   if(f.from){where.push("date(c.expire_date)>=date(?)");args.push(f.from);}
   if(f.to){where.push("date(c.expire_date)<=date(?)");args.push(f.to);}
-  if(f.payment==="paid")where.push("COALESCE(inv.due,0)=0 AND COALESCE(inv.paid_count,0)>0");
-  if(f.payment==="due")where.push("COALESCE(inv.due,0)>0");
-  if(f.payment==="partial")where.push("COALESCE(inv.due,0)>0 AND COALESCE(inv.partial_count,0)>0");
-  if(f.payment==="unpaid")where.push("COALESCE(inv.due,0)>0 AND COALESCE(inv.paid_count,0)=0 AND COALESCE(inv.partial_count,0)=0");
-  if(f.payment==="no-invoice")where.push("COALESCE(inv.invoice_count,0)=0");
+  if(["paid","partial","unpaid","no-invoice"].includes(f.payment)){where.push(periodPaymentStatusSql+"=?");args.push(f.payment);}
+  if(f.payment==="due")where.push("COALESCE(period_inv.due,0)>0");
+  if(f.payment==="billed")where.push("COALESCE(period_inv.invoice_count,0)>0");
+  if(f.payment==="collected")where.push("COALESCE(period_inv.received,0)>0");
+  if(f.method){where.push("EXISTS(SELECT 1 FROM payments method_pay JOIN invoices method_bill ON method_bill.id=method_pay.invoice_id AND method_bill.customer_id=method_pay.customer_id WHERE method_pay.customer_id=c.id AND lower(method_pay.payment_status)='completed' AND CASE WHEN lower(method_pay.payment_method)='bank_transfer' THEN 'bank' ELSE lower(method_pay.payment_method) END=? AND method_bill.archived_at IS NULL AND method_bill.status<>'cancelled' AND COALESCE(method_bill.billing_period,substr(method_bill.issue_date,1,7))=?)");args.push(f.method.toLowerCase(),billingPeriod);}
   if(["online","offline","unknown"].includes(f.live)){
-    where.push("CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') THEN ccs.connection_status ELSE 'unknown' END = ?");
+    where.push(observedStatusSql+" = ?");
     args.push(f.live);
   }
   const w=where.length?"WHERE "+where.join(" AND "):"";
@@ -77,14 +145,45 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       SUM(CASE WHEN i.status='paid' THEN i.amount ELSE 0 END) paid
       FROM invoices i WHERE i.archived_at IS NULL ${invoiceScope} GROUP BY i.customer_id) inv ON inv.customer_id=c.id
     LEFT JOIN (SELECT customer_id,SUM(amount+advance_amount) received,SUM(advance_amount) advance,MAX(payment_date) last_payment FROM payments WHERE payment_status='completed' ${paymentScope} GROUP BY customer_id) pay ON pay.customer_id=c.id
-    LEFT JOIN customer_connection_state ccs ON ccs.customer_id=c.id`;
-  const count=await db.prepare(scopeCte + `SELECT COUNT(*) total ${joins} ${w}`).bind(...scopeArgs,...args).first<{total:number}>();
+    LEFT JOIN customer_connection_state ccs ON ccs.customer_id=c.id
+    LEFT JOIN (SELECT i.customer_id,COUNT(*) invoice_count,
+      SUM(i.amount) amount,
+      SUM(CASE WHEN i.status='paid' THEN 1 ELSE 0 END) paid_count,
+      SUM(CASE WHEN i.status='partial' THEN 1 ELSE 0 END) partial_count,
+      SUM(COALESCE((SELECT SUM(py.amount+py.advance_amount) FROM payments py WHERE py.invoice_id=i.id AND py.customer_id=i.customer_id AND lower(py.payment_status)='completed'),0)) received,
+      SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(i.amount-COALESCE((SELECT SUM(py.amount+py.discount_amount) FROM payments py WHERE py.invoice_id=i.id AND py.customer_id=i.customer_id AND lower(py.payment_status)='completed'),0),0) ELSE 0 END) due
+      FROM invoices i WHERE i.archived_at IS NULL AND i.status<>'cancelled' AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=? ${invoiceScope} GROUP BY i.customer_id) period_inv ON period_inv.customer_id=c.id`;
+  const count=await db.prepare(scopeCte + `SELECT COUNT(*) total ${joins} ${w}`).bind(...scopeArgs,billingPeriod,...args).first<{total:number}>();
   const total=Number(count?.total||0), limit=showAll?Math.max(total,1):selectedLimit, pages=Math.max(1,Math.ceil(total/limit)), current=Math.min(page,pages);
   const orderBy=sortKey==="default"?"c.created_at DESC,c.id DESC":`${sortOptions[sortKey]} ${sortDirection},c.created_at DESC,c.id DESC`;
-   const rows=await db.prepare(scopeCte + `SELECT c.id,c.client_code,c.username,c.name,c.phone,c.mobile_number,c.address,c.status,c.billing_status,CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') THEN ccs.connection_status ELSE 'unknown' END connection_status,ccs.connection_status AS observed_connection_status,ccs.last_online_at,ccs.last_checked_at,ccs.offline_since,ccs.online_since,ccs.status_source,c.server_name,c.protocol_type,c.connection_type,c.client_type,c.client_profile,c.is_vip,c.assigned_to,c.expire_date,c.monthly_bill,p.name package_name,p.speed_mbps,b.name box_name,sz.name sub_zone_name,z.name zone_name,COALESCE(pay.advance,0) advance,COALESCE(inv.due,0) due,COALESCE(pay.received,0) received,pay.last_payment,
+   const rows=await db.prepare(scopeCte + `SELECT c.id,c.client_code,c.username,c.name,c.phone,c.mobile_number,c.address,c.status,c.billing_status,${observedStatusSql} connection_status,ccs.connection_status AS observed_connection_status,ccs.last_online_at,ccs.last_checked_at,ccs.offline_since,ccs.online_since,ccs.status_source,c.server_name,c.protocol_type,c.connection_type,c.client_type,c.client_profile,c.is_vip,c.assigned_to,c.expire_date,c.monthly_bill,p.name package_name,p.speed_mbps,b.name box_name,sz.name sub_zone_name,z.name zone_name,COALESCE(pay.advance,0) advance,COALESCE(inv.due,0) due,COALESCE(pay.received,0) received,pay.last_payment,
       CASE WHEN inv.due>0 AND inv.partial_count>0 THEN 'partial' WHEN inv.due>0 THEN 'unpaid' WHEN inv.due=0 AND inv.paid_count>0 THEN 'paid' END AS list_payment_status
-    ${joins} ${w} ORDER BY ${orderBy} LIMIT ? OFFSET ?`).bind(...scopeArgs,...args,limit,(current-1)*limit).all();
-  const billingPeriod=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit"}).format(new Date());
+      ,COALESCE(period_inv.invoice_count,0) period_invoice_count,COALESCE(period_inv.amount,0) period_amount,COALESCE(period_inv.received,0) period_received,COALESCE(period_inv.due,0) period_due,
+      ${periodPaymentStatusSql} AS period_payment_status
+    ${joins} ${w} ORDER BY ${orderBy} LIMIT ? OFFSET ?`).bind(...scopeArgs,billingPeriod,...args,limit,(current-1)*limit).all();
+  const periodSummary=await db.prepare(scopeCte+`SELECT COUNT(*) total_clients,COALESCE(SUM(period_inv.invoice_count),0) total_bills,SUM(CASE WHEN period_inv.invoice_count>0 THEN 1 ELSE 0 END) billed_clients,
+    SUM(CASE WHEN ${periodPaymentStatusSql}='paid' THEN 1 ELSE 0 END) paid_clients,
+    SUM(CASE WHEN ${periodPaymentStatusSql}='unpaid' THEN 1 ELSE 0 END) unpaid_clients,
+    SUM(CASE WHEN ${periodPaymentStatusSql}='partial' THEN 1 ELSE 0 END) partial_clients,
+    SUM(CASE WHEN ${periodPaymentStatusSql}='no-invoice' THEN 1 ELSE 0 END) no_invoice_clients,
+    SUM(CASE WHEN period_inv.due>0 THEN 1 ELSE 0 END) due_clients,
+    COALESCE(SUM(period_inv.received),0) collected,COALESCE(SUM(period_inv.due),0) due
+    ${joins} WHERE c.archived_at IS NULL ${customerScope}`).bind(...scopeArgs,billingPeriod).first();
+  // Latest completed receipt for this invoice month; pending entries never look paid.
+  type PeriodReceipt={customer_id:number;id:number;payment_method:string|null;payment_date:string|null;approved_at:string|null};
+  const periodRows=rows.results as any[];
+  for(let offset=0;offset<periodRows.length;offset+=90){
+    const ids=periodRows.slice(offset,offset+90).map(row=>Number(row.id));
+    const receipts=await db.prepare(`SELECT customer_id,id,payment_method,payment_date,approved_at FROM (
+      SELECT p.customer_id,p.id,p.payment_method,p.payment_date,p.approved_at,ROW_NUMBER() OVER(PARTITION BY p.customer_id ORDER BY p.payment_date DESC,p.id DESC) receipt_rank
+      FROM payments p JOIN invoices i ON i.id=p.invoice_id AND i.customer_id=p.customer_id
+      WHERE p.customer_id IN (${ids.map(()=>"?").join(",")}) AND lower(p.payment_status)='completed'
+      AND i.archived_at IS NULL AND i.status<>'cancelled' AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=?
+    ) WHERE receipt_rank=1`).bind(...ids,billingPeriod).all<PeriodReceipt>();
+    const receiptRows=(receipts.results||[]) as PeriodReceipt[];
+    const receiptMap=new Map<number,PeriodReceipt>(receiptRows.map((receipt:PeriodReceipt):[number,PeriodReceipt]=>[Number(receipt.customer_id),receipt]));
+    for(const row of periodRows.slice(offset,offset+90)){const receipt=receiptMap.get(Number(row.id));row.period_payment_method=receipt?.payment_method||null;row.period_last_payment=receipt?.payment_date||null;row.period_receipt_payment_id=receipt?.approved_at?receipt.id:null;}
+  }
   const summary=await db.prepare(scopeCte + `SELECT
     (SELECT COUNT(DISTINCT i.customer_id) FROM invoices i WHERE i.archived_at IS NULL AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=? AND i.status='paid'
       AND NOT EXISTS(SELECT 1 FROM invoices oi WHERE oi.customer_id=i.customer_id AND oi.archived_at IS NULL AND COALESCE(oi.billing_period,substr(oi.issue_date,1,7))=? AND oi.status IN ('unpaid','partial','overdue')) ${invoiceScope}) paid_clients,
@@ -106,7 +205,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     WHERE b.parent_id=sz.id ${customerScope})`;
   const packageScope = adminScope ? "" : ` AND EXISTS(SELECT 1 FROM customers c WHERE c.package_id=p.id ${customerScope})`;
   const [servers,protocols,zones,subs,boxes,packages,billings,connections,clients,staff]=await Promise.all([
-    db.prepare(scopeCte + "SELECT DISTINCT c.server_name value FROM customers c WHERE c.server_name IS NOT NULL AND trim(c.server_name)<>''" + customerScope + " ORDER BY value").bind(...scopeArgs).all(),
+    readable("Server")?db.prepare(scopeCte + "SELECT DISTINCT c.server_name value FROM customers c WHERE c.server_name IS NOT NULL AND trim(c.server_name)<>''" + customerScope + " ORDER BY value").bind(...scopeArgs).all():Promise.resolve({results:[]}),
     db.prepare(scopeCte + "SELECT DISTINCT c.protocol_type value FROM customers c WHERE c.protocol_type IS NOT NULL AND trim(c.protocol_type)<>''" + customerScope + " ORDER BY value").bind(...scopeArgs).all(),
     db.prepare(scopeCte + "SELECT z.id,z.name FROM config_options z WHERE z.category='zone' AND z.status='active'" + zoneScope + " ORDER BY z.name").bind(...scopeArgs).all(),
     db.prepare(scopeCte + "SELECT sz.id,sz.name,sz.parent_id FROM config_options sz WHERE sz.category='sub-zone' AND sz.status='active'" + subZoneScope + " ORDER BY sz.name").bind(...scopeArgs).all(),
@@ -138,16 +237,33 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const integrationEnv=env as Env & {RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string};
   const smsConfigured=Boolean(smsConfig?.apiUrl);
   const emailConfigured=Boolean(integrationEnv.RESEND_API_KEY?.trim()&&integrationEnv.INVOICE_FROM_EMAIL?.trim());
-  const layout=await mergeTable(db,"billing",await readListLayout(db,"billing"),uiTable);
   const listView=await listForStaff(db,session,"billing",rows.results,layout);
-  const advanceColumn=layout.items.find(item=>item.place==="column"&&columnNames.billing[Number(item.id.slice(1))]==="Advance");
-  if(advanceColumn&&[advanceColumn.permission,advanceColumn.resourcePermission].some(key=>key&&!hasPermission(session,key))&&summary)delete summary.advance;
-  return {listView,rows:rows.results,summary,total,pages,page:current,limit,showAll,f,billingPeriod,sortKey,sortDirection:sortDirection.toLowerCase(),servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results,auditRows:auditRows.results,canBulk,canPay,canNotify,canSync,smsConfigured,emailConfigured};
+  // New presentation aliases obey the original column's server-side permissions.
+  const canNetworkDetails=(adminScope||(hasPermission(session,"customers.view")&&hasPermission(session,"network.nms.view")))&&readable("Server")&&readable("M.Status / Last Seen");
+  if(canNetworkDetails&&rows.results.length){
+    const observations=await loadClientNetworkObservations(db,(rows.results as any[]).map(row=>Number(row.id)),{staffId:session.staffId,allBranches:adminScope},false,Date.now(),true);
+    for(const row of rows.results as any[]){const sample=observations.observations.get(Number(row.id));row.live_traffic=sample?{live_pppoe_ip:sample.ip_state==="live"?sample.live_pppoe_ip:null,ip_state:sample.ip_state,...(readable("Package")?{download_bps:sample.download_bps,upload_bps:sample.upload_bps,rate_sampled_at:sample.rate_sampled_at,rate_history:sample.rate_history||[]}:{})}:null;}
+  }
+  const aliases:Record<string,string[]>= {"Monthly Bill":["period_amount","period_invoice_count"],"Due":["period_due","period_payment_status"],"Received":["period_received","period_payment_status"],"Payment Date":["period_last_payment","period_payment_method","period_receipt_payment_id"],"M.Status / Last Seen":["last_online_at","status_source"]};
+  for(const [label,keys] of Object.entries(aliases))if(!readable(label))for(const row of rows.results as any[])for(const key of keys)delete row[key];
+  if(!hasPermission(session,"payments.view"))for(const row of rows.results as any[])delete row.period_receipt_payment_id;
+  // Legacy response totals are still part of the loader payload. Redact them
+  // along with the visible month totals, rather than only hiding their UI.
+  const summaryFields:Record<string,string[]>={"Monthly Bill":["generated","monthly"],"Due":["due"],"Received":["received"],"Advance":["advance"]};
+  for(const [label,keys] of Object.entries(summaryFields))if(!readable(label)&&summary)for(const key of keys)delete (summary as any)[key];
+  if(periodSummary&&!readable("Due"))delete (periodSummary as any).due;
+  if(periodSummary&&!readable("Received"))delete (periodSummary as any).collected;
+  const canFilterPayment=readable("Due")&&readable("Received");
+  if(!canFilterPayment){
+    for(const key of ["paid_clients","unpaid_clients"])if(summary)delete (summary as any)[key];
+    for(const key of ["paid_clients","unpaid_clients","partial_clients","due_clients","no_invoice_clients"])if(periodSummary)delete (periodSummary as any)[key];
+  }
+  return {listView,rows:rows.results,summary,periodSummary,currentPeriod,canNetworkDetails,canSearchNetwork,networkSearchAvailable,canFilterPayment,canFilterMethod:readable("Payment Date"),canFilterServer:readable("Server"),canFilterConnection:readable("M.Status / Last Seen"),canGenerate:adminScope&&hasPermission(session,"billing.create_invoice"),canDiscount:hasPermission(session,"payments.discount.apply"),canViewPayments:hasPermission(session,"payments.view"),canEditPayment:hasPermission(session,"payments.remarks.edit")||hasPermission(session,"payments.assign_receiver"),total,pages,page:current,limit,showAll,f,billingPeriod,sortKey,sortDirection:sortDirection.toLowerCase(),servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results,auditRows:auditRows.results,canBulk,canPay,canNotify,canSync,smsConfigured,emailConfigured};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 const dateText=(v:unknown)=>v?String(v).slice(0,10):"—";
 export default function BillingListPage(){
-  const { t } = useUiLanguage();
+  const { t, language } = useUiLanguage();
 
   const localizedKnownStatus = (value: unknown) => {
     const raw=String(value??"").trim(), key=raw.toLowerCase();
@@ -156,15 +272,51 @@ export default function BillingListPage(){
   };
   const d=useLoaderData<typeof loader>(); const [params]=useSearchParams(); const [expanded,setExpanded]=useState(false); const [selected,setSelected]=useState<number[]>([]); const [selectionNotice,setSelectionNotice]=useState(""); const [bulkBusy,setBulkBusy]=useState(false); const [bulkBox,setBulkBox]=useState(""); const [bulkStaff,setBulkStaff]=useState(""); const [extendDays,setExtendDays]=useState("30"); const [bulkTargetStatus,setBulkTargetStatus]=useState(""); const [bulkProfile,setBulkProfile]=useState(""); const [bulkDistrict,setBulkDistrict]=useState(""); const [bulkUpazila,setBulkUpazila]=useState(""); const revalidator=useRevalidator();
   const [bulkMode,setBulkMode]=useState("");
+  const searchInput=useRef<HTMLInputElement>(null);
+  const navigation=useNavigation();
+  useEffect(()=>{
+    let stopped=false,inFlight=false;
+    const refresh=async()=>{if(stopped||document.visibilityState!=="visible"||navigation.state!=="idle"||revalidator.state!=="idle"||inFlight||bulkBusy)return;inFlight=true;try{await revalidator.revalidate();}finally{inFlight=false;}};
+    const timer=window.setInterval(()=>{void refresh().catch(()=>{});},30_000);
+    return()=>{stopped=true;window.clearInterval(timer);};
+  },[navigation.state,revalidator,bulkBusy]);
+  useEffect(()=>{const focus=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==="k"){event.preventDefault();searchInput.current?.focus();}};document.addEventListener("keydown",focus);return()=>document.removeEventListener("keydown",focus);},[]);
 
   const urlFor=(p:number)=>{const x=new URLSearchParams(params);x.set("page",String(p));return "/billing/list?"+x.toString();};
   const pageItems=(()=>{if(d.pages<=7)return Array.from({length:d.pages},(_,i)=>i+1);const items=[1];const start=Math.max(2,d.page-1);const end=Math.min(d.pages-1,d.page+1);if(start>2)items.push(0);for(let p=start;p<=end;p++)items.push(p);if(end<d.pages-1)items.push(0);items.push(d.pages);return items;})();
   const sortUrl=(key:string)=>{const x=new URLSearchParams(params);const dir=params.get("sort")===key&&params.get("dir")==="asc"?"desc":"asc";x.set("sort",key);x.set("dir",dir);x.set("page","1");return "/billing/list?"+x.toString();};
   const sortLabel=(key:string,label:string)=><Link to={sortUrl(key)} style={{color:"inherit",textDecoration:"none"}}>{label} {d.sortKey===key?(d.sortDirection==="asc"?"↑":"↓"):"↕"}</Link>;
-  const csv=()=>{const h=["Customer Code","PPPoE Username","Customer Name","Mobile","Zone","Sub Zone","Box","Package","Speed","Client Profile","VIP","Monthly Bill","Received","Due","Expire Date","Billing Status"];const rows=(d.rows as any[]).map(r=>[r.client_code,r.username,r.name,r.mobile_number||r.phone,r.zone_name,r.sub_zone_name,r.box_name,r.package_name,r.speed_mbps,r.client_profile,r.is_vip?"Yes":"No",r.monthly_bill,r.received,r.due,r.expire_date,r.billing_status]);const q=(v:unknown)=>'"'+String(v??"").replace(/"/g,'""')+'"';const blob=new Blob(["\uFEFF"+[h,...rows].map(a=>a.map(q).join(",")).join("\r\n")],{type:"text/csv;charset=utf-8"});const a=document.createElement("a");const u=URL.createObjectURL(blob);a.href=u;a.download="jupiterbd-billing-list.csv";a.click();URL.revokeObjectURL(u);};
-  const excel=()=>{const h=["Customer Code","PPPoE Username","Customer Name","Mobile","Zone","Sub Zone","Box","Package","Speed","Client Profile","VIP","Monthly Bill","Received","Due","Expire Date","Billing Status"];const rows=(d.rows as any[]).map(r=>[r.client_code,r.username,r.name,r.mobile_number||r.phone,r.zone_name,r.sub_zone_name,r.box_name,r.package_name,r.speed_mbps,r.client_profile,r.is_vip?"Yes":"No",r.monthly_bill,r.received,r.due,r.expire_date,r.billing_status]);const x=(v:unknown)=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");const row=(values:unknown[])=>"<Row>"+values.map(v=>"<Cell><Data ss:Type=\"String\">"+x(v)+"</Data></Cell>").join("")+"</Row>";const xml='<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Billing"><Table>'+row(h)+rows.map(row).join("")+'</Table></Worksheet></Workbook>';const blob=new Blob(["\uFEFF"+xml],{type:"application/vnd.ms-excel;charset=utf-8"});const a=document.createElement("a");const u=URL.createObjectURL(blob);a.href=u;a.download="jupiterbd-billing-list.xls";a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
+  const csv=()=>{const h=["Customer Code","PPPoE Username","Customer Name","Mobile","Zone","Sub Zone","Box","Package","Speed","Client Profile","VIP","Invoice Month","Invoice Amount","Collected","Due","Payment Method","Payment Date","Expire Date","Payment Status"];const rows=(d.rows as any[]).map(r=>[r.client_code,r.username,r.name,r.mobile_number||r.phone,r.zone_name,r.sub_zone_name,r.box_name,r.package_name,r.speed_mbps,r.client_profile,r.is_vip?"Yes":"No",d.billingPeriod,r.period_amount,r.period_received,r.period_due,r.period_payment_method,r.period_last_payment,r.expire_date,r.period_payment_status]);const q=(v:unknown)=>'"'+String(v??"").replace(/"/g,'""')+'"';const blob=new Blob(["\uFEFF"+[h,...rows].map(a=>a.map(q).join(",")).join("\r\n")],{type:"text/csv;charset=utf-8"});const a=document.createElement("a");const u=URL.createObjectURL(blob);a.href=u;a.download="jupiterbd-billing-list.csv";a.click();URL.revokeObjectURL(u);};
+  const excel=()=>{const h=["Customer Code","PPPoE Username","Customer Name","Mobile","Zone","Sub Zone","Box","Package","Speed","Client Profile","VIP","Invoice Month","Invoice Amount","Collected","Due","Payment Method","Payment Date","Expire Date","Payment Status"];const rows=(d.rows as any[]).map(r=>[r.client_code,r.username,r.name,r.mobile_number||r.phone,r.zone_name,r.sub_zone_name,r.box_name,r.package_name,r.speed_mbps,r.client_profile,r.is_vip?"Yes":"No",d.billingPeriod,r.period_amount,r.period_received,r.period_due,r.period_payment_method,r.period_last_payment,r.expire_date,r.period_payment_status]);const x=(v:unknown)=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");const row=(values:unknown[])=>"<Row>"+values.map(v=>"<Cell><Data ss:Type=\"String\">"+x(v)+"</Data></Cell>").join("")+"</Row>";const xml='<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Billing"><Table>'+row(h)+rows.map(row).join("")+'</Table></Worksheet></Workbook>';const blob=new Blob(["\uFEFF"+xml],{type:"application/vnd.ms-excel;charset=utf-8"});const a=document.createElement("a");const u=URL.createObjectURL(blob);a.href=u;a.download="jupiterbd-billing-list.xls";a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
     const downloadInvoices=()=>{if(!selected.length)return;const ids=selected.slice(0,100).join(",");window.open("/billing/invoices/print?customer_ids="+ids,"_blank","noopener,noreferrer");};
   const s:any=d.summary||{};
+  const ps:any=d.periodSummary||{};
+  const periodLabel=new Date(d.billingPeriod+"-01T00:00:00Z").toLocaleDateString("en-GB",{month:"short",year:"numeric",timeZone:"UTC"});
+  const allClientsLabel=language==="bn"?"সব গ্রাহক":"All clients";
+  const billedMonthLabel=language==="bn"?"এই মাসে বিল হয়েছে":"Billed this month";
+  const noInvoiceLabel=language==="bn"?`${periodLabel} মাসে ইনভয়েস নেই`:`No invoice for ${periodLabel}`;
+  const packageChargeLabel=language==="bn"?"মাসিক প্যাকেজ মূল্য":"Monthly package charge";
+  const periodUrl=(step:number)=>{const [year,month]=d.billingPeriod.split("-").map(Number);return filterUrl({period:new Date(Date.UTC(year,month-1+step,1)).toISOString().slice(0,7)});};
+  const rowView={...d.listView,items:d.listView.items.filter(item=>item.id!=="receive")};
+  const [copyNotice,setCopyNotice]=useState("");
+  const copyValue=async(value:string)=>{try{await navigator.clipboard.writeText(value);setCopyNotice(t("Copied"));}catch{setCopyNotice(t("Copy unavailable"));}};
+  const whatsapp=(value:unknown)=>{let number=String(value||"").replace(/\D/g,"");if(/^01\d{9}$/.test(number))number="88"+number;return /^\d{8,15}$/.test(number)?"https://wa.me/"+number:null;};
+  const receiveAction=d.listView.items.find(item=>item.id==="receive");
+  const mayCollect=Boolean(d.canPay&&d.canViewPayments&&receiveAction);
+  const sourceFieldVisible=(id:string)=>d.listView.items.some(item=>item.id===id&&item.place==="column");
+  const canShowPresence=sourceFieldVisible("c18");
+  const canShowNetworkDetails=d.canNetworkDetails&&sourceFieldVisible("c17")&&canShowPresence;
+  const observedPresence=(row:any):"online"|"offline"|"unknown"|null=>{
+    if(!canShowPresence)return null;
+    const raw=String(row.last_checked_at||"").trim().replace(" ","T");
+    const checked=Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(raw)?raw:raw+"Z");
+    const status=String(row.connection_status||"").toLowerCase(),now=Date.now();
+    return Number.isFinite(checked)&&checked<=now&&checked>=now-300_000&&(status==="online"||status==="offline")?status:"unknown";
+  };
+  const expiryDays=(value:unknown)=>{const day=String(value||"").slice(0,10);if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return null;const expires=Date.parse(day+"T00:00:00Z"),today=Date.parse(new Date(Date.now()+6*3600000).toISOString().slice(0,10)+"T00:00:00Z");return Number.isFinite(expires)?Math.round((expires-today)/86400000):null;};
+  const expiryState=(value:unknown)=>{const days=expiryDays(value);return days===null?"unknown":days<0?"expired":"future";};
+  const expiryLabel=(value:unknown)=>{if(!value)return t("Not set");const day=String(value).slice(0,10),remaining=expiryDays(value);return remaining===null?day:remaining<0?day+" · "+t("Expired"):day+" · "+remaining+"d";};
+  const trafficRate=(value:unknown)=>typeof value==="number"&&Number.isFinite(value)?(value/1_000_000).toLocaleString("en-BD",{maximumFractionDigits:1})+" Mbps":"—";
   const pageIds=(d.rows as any[]).map(r=>Number(r.id));
   const filterUrl=(values:Record<string,string>)=>{const x=new URLSearchParams(params);for(const [key,value] of Object.entries(values)){if(value)x.set(key,value);else x.delete(key);}x.set("page","1");return "/billing/list?"+x.toString();};
   const toggleAll=(checked:boolean)=>{if(!checked){setSelected([]);setSelectionNotice("");return;}setSelected(pageIds.slice(0,100));setSelectionNotice(pageIds.length>100?t("Bulk actions are limited to 100 clients at a time."):"");};
@@ -192,59 +344,60 @@ export default function BillingListPage(){
       window.alert(error instanceof Error ? error.message : "Bulk update failed");
     } finally { setBulkBusy(false); }
   };
-  return <main className="bl-page"><style>{`
-    /* Premium billing presentation: CSS-only, existing actions and data unchanged */
-    .bl-page{background:#f8fafc;color:#0f172a;max-width:100%;overflow-x:clip;padding:12px;box-sizing:border-box}
-    .bl-page *{box-sizing:border-box}
-    .bl-card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;box-shadow:0 1px 3px rgba(15,23,42,.06);min-width:0}
-    .bl-head h1{color:#0f172a;font-weight:800}
-    .bl-btn{background:#4f46e5;color:#fff;border-radius:10px;white-space:nowrap}
-    .bl-btn:hover:not(:disabled){background:#4338ca}
-    .bl-actions{background:#fff;border:1px solid #e2e8f0;border-radius:14px;max-width:100%}
-    .bl-actions>*{min-width:0}
-    .bl-wrap{overflow-x:auto;max-width:100%;width:100%;border:1px solid #e2e8f0;border-radius:12px}
-    .bl-table{table-layout:auto;min-width:1280px}
-    .bl-table th{background:#f1f5f9;color:#334155;border-bottom:1px solid #e2e8f0;vertical-align:middle;white-space:nowrap}
-    .bl-table td{vertical-align:middle}
-    .bl-table td:nth-child(4),.bl-table td:nth-child(9){max-width:220px;overflow:hidden;text-overflow:ellipsis}
-    .bl-row-actions{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;white-space:nowrap}
-    .bl-pill{white-space:nowrap;border-radius:999px;border:1px solid #e2e8f0}
-    .bl-paid{background:#ecfdf5;color:#047857;border-color:#a7f3d0}
-    .bl-due{background:#fff1f2;color:#be123c;border-color:#fecdd3}
-    .bl-page button:focus-visible,.bl-page a:focus-visible,.bl-page select:focus-visible{outline:2px solid #4f46e5;outline-offset:2px}
-    @media(max-width:767px){.bl-page{padding:8px}.bl-actions{position:static}.bl-head{align-items:flex-start}.bl-toolbar{align-items:stretch}}
+  const pageCommands={
+    excel:<button onClick={excel}/>,csv:<button onClick={csv}/>,print:<button onClick={()=>window.print()}/>,
+    refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
+    download:d.canBulk&&<button disabled={!selected.length||bulkBusy} onClick={downloadInvoices}/>,
+    sync:d.canSync&&<button disabled={!selected.length||bulkBusy} onClick={syncSelected}/>,
+    sms:d.canNotify&&<button disabled={!selected.length||!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}/>,
+    email:d.canNotify&&<button disabled={!selected.length||!d.emailConfigured||bulkBusy} onClick={()=>notifySelected("email")}/>,
+    ...Object.fromEntries(Object.keys(bulkActions).map(key=>["bulk-"+key,d.canBulk&&<button disabled={!selected.length} onClick={()=>setBulkMode(key)}/>])),
+    clear:<button disabled={!selected.length||bulkBusy} onClick={()=>{setSelected([]);setBulkMode("");}}/>
+  };
+  const exportItems=d.listView.items.filter(item=>item.id==="excel"||item.id==="csv");
+  // Keep the shared action renderer, including original keys, permissions and
+  // selected-client commands. Every saved layout uses the requested V4 header.
+  const exportView={...d.listView,canManage:false,items:exportItems.map(item=>({...item,place:"toolbar" as const}))};
+  const moreView={...d.listView,canManage:false,items:d.listView.items.filter(item=>item.place==="selected"||(["toolbar","menu"].includes(item.place)&&!["excel","csv"].includes(item.id))).map(item=>item.place==="menu"?{...item,place:"toolbar" as const}:item)};
+  return <main className="bl-page" data-erp-style="item:billing-list"><style>{`
+.bl-page{width:100%;min-width:0;max-width:100%;color:var(--jos-ink,#24334a);font-size:13px;line-height:1.4}
+.bl-page *{box-sizing:border-box}.bl-page :is(h1,h2,p){margin:0}.bl-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}.bl-head h1{font-size:26px;line-height:1.2;font-weight:800}.bl-breadcrumb{display:flex;gap:8px;font-size:11px;color:var(--jos-muted,#64748b);margin-bottom:7px}.bl-muted{font-size:11px;color:var(--jos-muted,#64748b)}
+.bl-card{background:var(--jos-paper,#fff);border:1px solid var(--jos-line,#d7ddeb);border-radius:12px;padding:12px;margin-bottom:12px;min-width:0}.bl-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--jos-line,#d7ddeb);border-radius:8px;background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a);padding:8px 12px;font:inherit;font-size:12px;font-weight:700;cursor:pointer;min-height:38px;text-decoration:none}.bl-blue{background:var(--jos-action,#006785);color:var(--jos-action-text,#fff)}.bl-btn:disabled{opacity:.55;cursor:not-allowed}.bl-page :is(button,a,select,input,summary):focus-visible{outline:2px solid var(--jos-cyan,#0098d2);outline-offset:3px}
+.bl-stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-bottom:10px}.bl-stat{display:flex;gap:10px;align-items:center;text-decoration:none;color:var(--jos-ink,#24334a);border:1px solid var(--jos-line,#d7ddeb);border-radius:12px;padding:12px 14px;min-width:0;min-height:76px;background:var(--jos-paper,#fff);border-left:3px solid var(--jos-cyan,#0098d2)}.bl-stat:nth-child(1){border-left-color:#2688f3}.bl-stat:nth-child(2){border-left-color:#16a36a}.bl-stat:nth-child(3){border-left-color:#e45a73}.bl-stat:nth-child(4){border-left-color:#e8a11b}.bl-stat[aria-disabled=true]{pointer-events:none}.bl-stat[aria-current=page]{outline:2px solid var(--jos-cyan,#0098d2);outline-offset:1px}.bl-stat-icon{display:grid;place-items:center;width:34px;height:34px;flex:none;border-radius:50%;background:var(--jos-wash,#edf4ff);color:var(--jos-action,#006785);font-size:20px;font-weight:800}.bl-stat[data-status=paid] .bl-stat-icon{color:#169b61;background:#e3f8ed}.bl-stat[data-status=due] .bl-stat-icon{color:#df3d62;background:#ffedf2}.bl-stat[data-status=partial] .bl-stat-icon{color:#c68a13;background:#fff5d9}.bl-stat small{font-size:11px;color:var(--jos-muted,#64748b)}.bl-stat strong{display:block;font-size:20px;line-height:1.2;margin:4px 0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.bl-overview-more{margin:0 0 12px;font-size:12px;color:var(--jos-muted,#64748b)}.bl-overview-more>summary{cursor:pointer;padding:4px 0}.bl-overview-more .bl-stats{grid-template-columns:repeat(3,minmax(0,1fr));margin-top:8px}
+.bl-quickbar{margin:0}.bl-quick-pills{display:flex;gap:7px;flex-wrap:wrap}.bl-quick-pills a{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:6px 12px;border-radius:8px;border:1px solid var(--jos-line,#d7ddeb);background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a);font-size:12px;font-weight:700;text-decoration:none}.bl-quick-pills a[aria-disabled=true]{pointer-events:none;opacity:.5}.bl-quick-pills a.is-active{background:var(--jos-action,#006785);color:var(--jos-action-text,#fff);border-color:transparent}.bl-filter-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px}.bl-filter-toggle>div{min-width:0}.bl-filter-toggle .bl-btn{font-size:11px;flex:none}.bl-filter-toggle{flex-wrap:wrap}.bl-fields,.bl-bulk-tools{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 12px}.bl-field{min-width:0}.bl-field label{display:block;font-size:11px;color:var(--jos-muted,#64748b);margin-bottom:4px}.bl-field input,.bl-field select{width:100%;min-width:0;min-height:38px;border:1px solid var(--jos-line,#d7ddeb);border-radius:7px;padding:7px 9px;background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a);font:inherit;font-size:12px}.bl-filter-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}.bl-bulk-tools .bl-field{padding:10px;border:1px solid var(--jos-line,#d7ddeb);border-radius:8px}.bl-bulk-tools button{margin-top:8px}
+.bl-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px}.bl-toolbar>form:first-child label{display:flex;align-items:center;gap:6px;white-space:nowrap}.bl-toolbar select{min-height:36px;width:76px;border:1px solid var(--jos-line,#d7ddeb);border-radius:7px;padding:6px;background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a)}.bl-toolbar .list-search{margin-left:auto}.bl-toolbar .list-search input{width:100%;min-width:0}.bl-roster-card{padding:0}.bl-roster-card>.bl-toolbar{padding:10px 12px;margin:0}.bl-wrap{max-width:100%;overflow-x:auto}.bl-table:not(.client-roster-table){border-collapse:collapse;width:100%;font-size:12px}.bl-table:not(.client-roster-table) :is(td,th){padding:10px;text-align:left;border-bottom:1px solid var(--jos-line,#d7ddeb)}
+.bl-code{font-weight:700}.bl-identity{display:flex;align-items:center;gap:8px}.bl-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;flex:none;border-radius:50%;background:var(--jos-wash,#e6f4fa);color:var(--jos-action,#006785);font-size:12px;font-weight:800}.bl-identity a{font-size:13px;font-weight:800;text-decoration:none}.bl-pill{display:inline-flex;align-items:center;padding:3px 7px;border-radius:6px;font-size:11px;font-weight:700;background:var(--jos-wash,#eef3f8);color:var(--jos-ink,#24334a)}.bl-due{color:#b42335;background:#ffedf0}.bl-paid{color:#166534;background:#e6f7ed}.j-shell[data-theme=dark] .bl-due{color:#ffb4c6;background:#482b3b}.j-shell[data-theme=dark] .bl-paid{color:#9ae7c1;background:#173f35}.bl-control-duration{display:block;font-size:10px;color:var(--jos-muted,#64748b)}.bl-row-actions{display:flex;gap:5px;align-items:center;flex-wrap:wrap}.bl-status-toggle{border:1px solid var(--jos-line,#d7ddeb);border-radius:999px;padding:5px 9px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;font-size:11px;white-space:nowrap;background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a);min-height:30px}.bl-status-toggle.is-on{color:#15803d}.bl-status-toggle.is-off{color:#b42335}.bl-toggle-dot{width:7px;height:7px;border-radius:50%;background:currentColor}.bl-status-toggle:disabled{opacity:.5;cursor:wait}
+.bl-pages{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:12px;flex-wrap:wrap;font-size:11px;color:var(--jos-muted,#64748b)}.bl-pages>span:last-child{display:flex;gap:4px;align-items:center;flex-wrap:wrap}.bl-pages a{display:inline-flex;align-items:center;justify-content:center;min-width:32px;min-height:34px;padding:5px 8px;border:1px solid var(--jos-line,#d7ddeb);border-radius:6px;text-decoration:none;color:var(--jos-ink,#24334a);background:var(--jos-paper,#fff)}.bl-pages a[aria-current=page]{background:var(--jos-action,#006785);color:var(--jos-action-text,#fff);border-color:transparent}.bl-pages a[aria-disabled=true]{opacity:.45;pointer-events:none}.bl-page-ellipsis{padding:0 3px}
+@media(max-width:1250px){.bl-stats{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:900px){.bl-fields,.bl-bulk-tools{grid-template-columns:repeat(2,minmax(0,1fr))}.bl-head h1{font-size:23px}.bl-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.bl-head{gap:10px;margin-bottom:12px}.bl-head h1{font-size:22px}.bl-stat{padding:10px;min-height:70px}.bl-stat strong{font-size:20px}.bl-stats{gap:8px}.bl-overview-more .bl-stats{grid-template-columns:1fr}.bl-quick-pills{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.bl-quick-pills a{padding:6px;font-size:11px}.bl-card{padding:10px}.bl-roster-card{padding:0}.bl-filter-toggle .bl-muted{display:none}.bl-toolbar .list-search{flex-basis:100%;max-width:none;order:-1;margin:0}.bl-page input[type=search]{font-size:16px}.bl-pages{justify-content:center;text-align:center}.bl-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.bl-bulk-tools{grid-template-columns:1fr}}
+.bl-head h1{border-left:4px solid #2586f5;padding-left:10px}.bl-v4{font-size:.7em}.bl-head-actions{display:flex;gap:8px;align-items:center;margin-left:auto}.bl-period{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--jos-muted,#64748b);margin-top:8px}.bl-period nav{display:flex;align-items:center;gap:10px}.bl-period nav a{display:grid;place-items:center;width:26px;height:26px;border:1px solid var(--jos-line,#d7ddeb);border-radius:6px;background:var(--jos-paper,#fff);font-size:20px;text-decoration:none;color:var(--jos-ink,#24334a)}.bl-period-note{font-size:10px;color:var(--jos-muted,#64748b);padding:0 0 8px}.bl-page .bl-main-filters{display:grid;grid-template-columns:minmax(160px,1fr) repeat(3,minmax(85px,.4fr)) 36px;gap:6px;min-width:0;margin:0}.bl-main-filters .bl-search-box{position:relative;min-width:0}.bl-main-filters input[type=search]{width:100%;height:36px;min-height:36px;border:1px solid var(--jos-line,#d7ddeb);border-radius:8px;padding:8px 50px 8px 12px;font:inherit;font-size:12px;background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a)}.bl-main-filters kbd{position:absolute;right:8px;top:11px;font-size:9px;color:var(--jos-muted,#64748b);pointer-events:none}.bl-main-filters select{width:100%;min-width:0;height:36px;min-height:36px;padding:6px;border:1px solid var(--jos-line,#d7ddeb);border-radius:8px;background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a);font:inherit;font-size:11px}.bl-payment-line{font-size:12px;font-weight:800;white-space:nowrap}.bl-payment-line.is-paid{color:#198754}.bl-payment-line.is-due{color:#d22c4f}.bl-payment-line.is-partial{color:#b5790b}.bl-payment-meta{display:flex;gap:7px;align-items:center;flex-wrap:wrap;font-size:10px}.bl-expiry{display:inline-flex;font-size:10px;font-weight:700;padding:3px 7px;border:1px solid transparent;border-radius:999px}.bl-expiry.is-future{color:#166534;background:#e6f7ed;border-color:#bde6ce}.bl-expiry.is-expired{color:#b42335;background:#ffedf0;border-color:#f3c1ca}.bl-expiry.is-unknown{color:var(--jos-muted,#64748b);background:var(--jos-wash,#eef3f8)}.bl-observed-status{display:block;width:fit-content;margin-top:4px;padding:2px 9px;border-radius:999px;font-size:10px;font-weight:700;color:var(--jos-muted,#64748b);background:var(--jos-wash,#eef3f8)}.bl-observed-status.is-online{color:#166534;background:#e6f7ed}.bl-observed-status.is-offline{color:#b42335;background:#ffedf0}.bl-optical-link{display:inline-block;margin-top:3px;font-size:10px}.j-shell[data-theme=dark] .bl-expiry.is-future,.j-shell[data-theme=dark] .bl-observed-status.is-online{color:#9ae7c1;background:#173f35;border-color:#2b6352}.j-shell[data-theme=dark] .bl-expiry.is-expired,.j-shell[data-theme=dark] .bl-observed-status.is-offline{color:#ffb4c6;background:#482b3b;border-color:#794254}.bl-page-size{white-space:nowrap}.bl-page-size select{height:32px;min-width:58px;background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a);border:1px solid var(--jos-line,#d7ddeb);border-radius:6px}
 
-    .bl-page{width:100%;min-width:0;color:#1e293b}.bl-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.bl-head h1{font-size:23px;margin:0 0 4px}.bl-muted{font-size:11px;color:#718096}.bl-actions{position:sticky;top:70px;z-index:30;display:flex;gap:8px;flex-wrap:wrap;margin:14px 0;padding:8px 10px;background:#f1f5f9;border:1px solid #dce4ed;border-radius:10px;box-shadow:0 3px 10px #0f172a12}.bl-btn{border:0;border-radius:22px;background:#1e3a52;color:white;padding:9px 14px;font-size:11px;font-weight:700;cursor:pointer;display:inline-block}.bl-btn:disabled{opacity:.55;cursor:not-allowed}.bl-row-actions{display:flex;gap:5px;align-items:center}.bl-action-link{padding:5px 8px;border-radius:5px;background:#e7edf4;color:#1e3a52!important;text-decoration:none;font-weight:700;font-size:10px}.bl-action-link.bl-pay{background:#941b81;color:#fff!important}.bl-action-link.bl-view{background:#f1f5f9}.bl-blue{background:#941b81}.bl-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:16px}
-.bl-stat{border-radius:14px;padding:14px 16px;color:#1e293b;min-height:82px;background:#fff;border:1px solid #e2e8f0;border-left:4px solid #3b82f6;box-shadow:0 5px 18px rgba(15,23,42,.06)}
-.bl-stat small{font-size:11px;color:#475569}.bl-stat strong{display:block;font-size:21px;margin-top:5px;color:#0f172a;overflow-wrap:anywhere}
-.bl-stat:nth-child(1){border-left-color:#3b82f6;background:linear-gradient(125deg,#eff6ff,#fff)}
-.bl-stat:nth-child(2){border-left-color:#f59e0b;background:linear-gradient(125deg,#fffbeb,#fff)}
-.bl-stat:nth-child(3){border-left-color:#10b981;background:linear-gradient(125deg,#ecfdf5,#fff)}
-.bl-stat:nth-child(4){border-left-color:#f43f5e;background:linear-gradient(125deg,#fff1f2,#fff)}
-.bl-stat:nth-child(5){border-left-color:#a855f7;background:linear-gradient(125deg,#faf5ff,#fff)}
-.bl-stat:nth-child(6){border-left-color:#14b8a6;background:linear-gradient(125deg,#f0fdfa,#fff)}
-.bl-stat:nth-child(7){border-left-color:#64748b;background:linear-gradient(125deg,#f8fafc,#fff)}
-.bl-card{background:white;border:1px solid #e5eaf0;border-radius:8px;padding:13px;margin-bottom:14px}.bl-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 12px}.bl-field label{display:block;font-size:10px;color:#586579;margin-bottom:4px;text-transform:uppercase}.bl-field input,.bl-field select,.bl-search input,.bl-size select{width:100%;height:35px;border:1px solid #cbd5e1;border-radius:5px;padding:6px 8px;font-size:11px;background:white;color:#334155;min-width:0}.bl-search{margin-top:10px}.bl-filter-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}.bl-toolbar{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0}.bl-wrap{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;border:1px solid #e5eaf0}.bl-table{border-collapse:collapse;width:100%;min-width:1280px;font-size:11px}.bl-table th{background:#24465e;color:white;text-align:left;padding:10px 8px;white-space:nowrap}.bl-table td{padding:9px 8px;border-bottom:1px solid #edf0f4;white-space:nowrap}.bl-table tr:hover td{background:#f8fbff}.bl-code{font-weight:700;color:#1e3a5f}.bl-pill{display:inline-block;padding:4px 7px;border-radius:4px;background:#e2e8f0;font-size:10px}.bl-paid{background:#dcfce7;color:#166534}.bl-online{background:#dcfce7;color:#166534}.bl-offline{background:#fee2e2;color:#b91c1c}.bl-unknown{background:#e2e8f0;color:#475569}.bl-due{background:#fee2e2;color:#b91c1c}.bl-menu{position:relative}.bl-menu summary{list-style:none;cursor:pointer;font-size:22px;font-weight:bold}.bl-menu summary::-webkit-details-marker{display:none}.bl-menu nav{position:absolute;right:0;top:22px;z-index:20;min-width:140px;background:white;border:1px solid #dbe2ea;border-radius:7px;box-shadow:0 8px 25px #0f172a22;padding:5px}.bl-menu a{display:block;padding:8px;font-size:11px}.bl-pages{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:12px;font-size:11px;color:#64748b}.bl-pages a{padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;margin-left:4px}@media(max-width:700px){.bl-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.bl-card{padding:10px}.bl-head h1{font-size:19px}}@media(max-width:390px){.bl-fields{grid-template-columns:1fr}.bl-stats{grid-template-columns:1fr 1fr}.bl-stat{padding:10px}.bl-stat strong{font-size:16px}}
-.bl-status-toggle{border:1px solid #cbd5e1;border-radius:999px;padding:5px 9px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:800;font-size:11px;white-space:nowrap;background:#e2e8f0;color:#334155;min-height:30px}.bl-status-toggle.is-on{background:#dcfce7;color:#166534;border-color:#86efac}.bl-status-toggle.is-off{background:#fee2e2;color:#991b1b;border-color:#fecaca}.bl-toggle-dot{width:8px;height:8px;border-radius:50%;background:currentColor}.bl-status-toggle:disabled{opacity:.5;cursor:wait}.bl-title-note{display:block;font-size:.62em;font-weight:500;color:#64748b;margin-top:4px}@media(max-width:700px){.j-content:has(.bl-page){padding:12px 10px!important}.bl-actions{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;padding:9px}.bl-actions .bl-btn{min-height:42px;font-size:12px}.bl-bulk-tools{grid-template-columns:repeat(2,minmax(0,1fr))}.bl-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.bl-head h1{font-size:21px}.bl-table{font-size:12px}.bl-table th,.bl-table td{padding:11px 9px}.bl-wrap{overflow-x:auto;overscroll-behavior-x:contain}.bl-row-actions{gap:7px}.bl-action-link{font-size:11px;min-height:28px;display:inline-flex;align-items:center}}
-@media print{.bl-actions,.bl-filter,.bl-toolbar,.bl-pages,.bl-head a{display:none!important}.bl-table{min-width:0;font-size:8px}}
-    .j-content:has(.bl-page){max-width:none!important;width:100%!important;margin:0!important;padding:16px 18px!important}.bl-actions{position:static;top:auto;z-index:auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:8px;align-items:stretch;margin:12px 0;padding:10px 12px;background:#fff;border:1px solid #e2e8f0;border-radius:9px;box-shadow:none}.bl-actions .bl-btn{width:100%;min-height:36px;padding:8px 10px;border-radius:6px;line-height:1.25;white-space:normal}.bl-actions>.bl-muted{display:flex;align-items:center;justify-content:center;text-align:center;padding:6px}.bl-stats{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:12px}.bl-stat{min-width:0;min-height:82px;padding:12px 14px}.bl-bulk-tools{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;align-items:stretch}.bl-bulk-tools>.bl-field{display:flex;flex-direction:column;gap:6px;min-width:0!important;padding:10px;border:1px solid #e2e8f0;border-radius:7px;background:#fbfcfe}.bl-bulk-tools>.bl-field>label{min-height:26px;margin:0;line-height:1.3}.bl-bulk-tools>.bl-field>input,.bl-bulk-tools>.bl-field>select{height:36px}.bl-bulk-tools>.bl-field>button{width:100%;min-height:36px;margin-top:auto;border-radius:6px;white-space:normal}.bl-bulk-tools>.bl-field>div{margin-top:auto;display:flex;align-items:stretch}.bl-bulk-tools>.bl-field>div button{flex:1;min-width:0;padding:7px 8px;border-radius:6px;white-space:normal}.bl-fields{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 12px}.bl-filter-actions .bl-btn{min-width:130px}.bl-toolbar{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,320px);gap:12px;align-items:center;margin:0 0 12px}.bl-toolbar>form:first-child label{display:flex;align-items:center;gap:8px;white-space:nowrap}.bl-toolbar>form:first-child select{width:88px;height:35px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;padding:5px 8px}.bl-toolbar>form:last-child input{width:100%;height:35px;border:1px solid #cbd5e1;border-radius:5px;padding:6px 9px;font-size:12px}.bl-pages{flex-wrap:wrap}.bl-pages>span:last-child{display:flex;flex-wrap:wrap;align-items:center;gap:4px}.bl-pages a{display:inline-flex;align-items:center;justify-content:center;min-width:34px;height:32px;padding:5px 9px;margin:0;text-decoration:none;color:#334155;background:#fff}.bl-pages a[aria-current="page"]{background:#24465e;border-color:#24465e;color:#fff;font-weight:700}.bl-page-ellipsis{padding:0 3px;color:#64748b}.bl-table{min-width:1560px}.bl-table th{padding:9px 8px}.bl-table td{padding:8px}@media(max-width:1200px){.bl-stats{grid-template-columns:repeat(3,minmax(0,1fr))}.bl-bulk-tools{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:900px){.bl-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.bl-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.bl-bulk-tools{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:600px){.j-content:has(.bl-page){padding:12px 10px!important}.bl-actions{grid-template-columns:repeat(2,minmax(0,1fr));padding:8px}.bl-fields{grid-template-columns:1fr}.bl-toolbar{grid-template-columns:1fr}.bl-toolbar>form:last-child{width:100%}.bl-bulk-tools{grid-template-columns:1fr}.bl-pages{justify-content:center;text-align:center}.bl-stat{padding:10px}.bl-stat strong{font-size:16px}}@media(max-width:360px){.bl-stats{grid-template-columns:1fr}.bl-actions{grid-template-columns:1fr}}
+@media(max-width:600px){.bl-head-actions{margin:0}.bl-page .bl-stat{padding:10px 8px;gap:6px}.bl-stat-icon{width:27px;height:27px;font-size:17px}.bl-stat strong{font-size:18px}.bl-stat small{font-size:10px}.bl-page .bl-main-filters{flex-basis:100%}.bl-main-filters input[type=search]{font-size:16px;padding-right:8px}.bl-main-filters kbd{display:none}.bl-main-filters select{font-size:11px}.bl-period{font-size:10px;gap:8px}}
+.bl-live-rates{display:flex;gap:7px;font-size:10px;font-weight:700;margin-top:3px;white-space:nowrap}.bl-live-rates>span:first-child{color:var(--jos-action,#006785)}.bl-live-rates>span:last-child{color:#159457}.bl-no-traffic{font-size:9px;color:var(--jos-muted,#64748b)}.bl-package-name{display:inline-block;padding:2px 7px;background:var(--jos-wash,#e9f1fd);border-radius:8px;font-size:10px;font-weight:700}.bl-phone{display:flex;align-items:center;gap:6px}.bl-whatsapp{color:#159457!important;font-size:17px;text-decoration:none}.bl-pppoe{font-size:10px}.bl-copy{border:0;background:transparent;color:var(--jos-action,#006785);font-size:12px;margin-left:4px;padding:3px;cursor:pointer}.bl-copy-notice:empty{display:none}.bl-copy-notice{position:fixed;bottom:18px;right:18px;z-index:99;background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a);padding:8px 12px;border:1px solid var(--jos-line,#d7ddeb);border-radius:8px}.j-shell[data-theme=dark] .bl-payment-line.is-paid{color:#8ee0b5}.j-shell[data-theme=dark] .bl-payment-line.is-due{color:#ff9cb5}.j-shell[data-theme=dark] .bl-payment-line.is-partial{color:#f7ce77}
+.bl-page .bl-filter{border:0;border-radius:0;padding:0;margin:0 0 10px;min-width:0}.j-shell[data-theme] .bl-page .bl-filter{background:transparent!important}.bl-filterbar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;min-width:0}.bl-filterbar .bl-search-submit{width:36px;min-width:36px;height:36px;min-height:36px;padding:0}.bl-filterbar .bl-quick-pills{display:flex;flex-wrap:nowrap;gap:5px}.bl-filterbar .bl-quick-pills a{gap:5px;min-height:36px;padding:5px 9px;font-size:11px;white-space:nowrap}.bl-filter-tools{display:flex;align-items:center;gap:5px}.bl-filter-tools .bl-btn,.bl-page .bl-filter-tools .list-columns>summary{display:flex;align-items:center;justify-content:center;width:36px;min-width:36px;height:36px;min-height:36px;padding:0;border:1px solid var(--jos-line,#d7ddeb);border-radius:8px;background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a)}.bl-filter-tools .bl-btn[aria-expanded=true]{border-color:var(--jos-action,#006785);color:var(--jos-action,#006785);background:var(--jos-wash,#edf4ff)}.bl-columns-control{display:block}.bl-page .bl-filter-tools .list-columns>summary{font-size:0;list-style:none}.bl-filter-tools .list-columns>summary::-webkit-details-marker{display:none}.bl-filter-tools .list-columns>summary::before{content:'⚙';font-size:17px;line-height:1}.bl-filter-tools .list-column-options{inset-inline-start:auto;inset-inline-end:0}.bl-advanced-filters{margin-top:10px;padding:12px;border:1px solid var(--jos-line,#d7ddeb);border-radius:10px;background:var(--jos-paper,#fff)}
+.bl-reference-actions{flex-wrap:wrap;gap:6px}.bl-reference-actions>.bl-btn,.bl-reference-actions>.list-menu>summary{display:flex;align-items:center;min-height:34px;padding:7px 10px;font-size:11px;border-radius:7px;line-height:1.3}.bl-reference-actions .roster-menu-panel>.list-tools{display:grid;gap:2px;margin:0}.bl-reference-actions .roster-menu-panel>.list-tools>:is(a,button){display:block;width:100%;min-height:32px;padding:7px 9px;text-align:start;justify-content:flex-start;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:1.3;text-decoration:none}.bl-reference-actions .roster-menu-panel>.list-tools>:is(a,button):hover{background:var(--jos-wash,#edf4ff)}
+.bl-period-note{display:flex;align-items:center;justify-content:space-between;gap:6px 16px;flex-wrap:wrap}.bl-invoice-scope{display:flex;gap:12px;flex-wrap:wrap}.bl-invoice-scope a{color:var(--jos-action,#075af2);text-decoration:none}.bl-invoice-scope a[aria-current=page]{font-weight:750;text-decoration:underline}.bl-payment-line.is-unbilled{color:var(--jos-muted,#64748b);white-space:normal;font-weight:650}.bl-package-charge{display:block;font-size:10px;color:var(--jos-muted,#64748b);margin-top:3px}
+@media(max-width:1100px){.bl-filterbar{grid-template-columns:minmax(0,1fr) auto}.bl-page .bl-main-filters{grid-column:1/-1}.bl-filterbar .bl-quick-pills{gap:6px}.bl-filter-tools{justify-self:end}}
+@media(max-width:600px){.bl-page .bl-main-filters{grid-template-columns:repeat(3,minmax(0,1fr)) 36px}.bl-main-filters .bl-search-box{grid-column:1/4}.bl-main-filters .bl-search-submit{grid-column:4;grid-row:1}.bl-main-filters select{grid-row:2}.bl-main-filters select:last-of-type{grid-column:3/5}.bl-filterbar{gap:7px}.bl-filterbar .bl-quick-pills{gap:4px}.bl-filterbar .bl-quick-pills a{padding:5px 7px;font-size:10px}.bl-filter-tools{gap:4px}.bl-filter-tools .bl-btn,.bl-page .bl-filter-tools .list-columns>summary{width:32px;min-width:32px}.bl-advanced-filters{padding:10px}}
+@media print{.bl-no-print,.bl-filter,.bl-toolbar,.bl-pages{display:none!important}}
   `}</style>
 
   <header className="bl-topbar bl-no-print">
     <div className="bl-head">
-      <div><div className="bl-breadcrumb"><span>{t("Billing")}</span><span>›</span><strong>{t("All Clients Bill")}</strong></div><h1>{t("Billing List & Collection")}</h1></div>
-      <ListActions list="billing" mode="page" view={d.listView} selected={selected.length} commands={{
-        excel:<button onClick={excel}/>,csv:<button onClick={csv}/>,print:<button onClick={()=>window.print()}/>,
-        refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
-        download:d.canBulk&&<button disabled={!selected.length||bulkBusy} onClick={downloadInvoices}/>,
-        sync:d.canSync&&<button disabled={!selected.length||bulkBusy} onClick={syncSelected}/>,
-        sms:d.canNotify&&<button disabled={!selected.length||!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}/>,
-        email:d.canNotify&&<button disabled={!selected.length||!d.emailConfigured||bulkBusy} onClick={()=>notifySelected("email")}/>,
-        ...Object.fromEntries(Object.keys(bulkActions).map(key=>["bulk-"+key,d.canBulk&&<button disabled={!selected.length} onClick={()=>setBulkMode(key)}/>])),
-        clear:<button disabled={!selected.length||bulkBusy} onClick={()=>{setSelected([]);setBulkMode("");}}/>
-      }}/>
+      <div><div className="bl-breadcrumb"><span>{t("Billing")}</span><span>›</span><strong>{t("Billing List")}</strong></div><h1>{t("Billing List")} <span className="bl-v4">(V4)</span></h1><div className="bl-period"><nav aria-label={t("Billing month")}><Link to={periodUrl(-1)} aria-label={t("Previous month")}>‹</Link><strong>{periodLabel}</strong><Link to={periodUrl(1)} aria-label={t("Next month")}>›</Link></nav><span>{t("Total Bills")}: <b>{Number(ps.total_bills||0).toLocaleString("en-BD")}</b> · {t("Paid Clients")}: <b>{ps.paid_clients??"—"}</b> · {t("Due Clients")}: <b>{ps.unpaid_clients??"—"}</b> · {t("Partial")}: <b>{ps.partial_clients??"—"}</b></span></div></div>
+      <div className="bl-head-actions bl-reference-actions">
+        {d.canGenerate&&<Link className="bl-btn bl-blue" data-menu-key="billing-generate-bill" to={"/billing/run?period="+d.billingPeriod}>＋ {t("Generate Bill")}</Link>}
+        {d.canGenerate&&<button className="bl-btn" type="button" data-menu-key="billing-import" disabled title={t("Invoice import is not available yet")}>↧ {t("Import")}</button>}
+          {exportItems.length>0&&<ListActionDisclosure className="list-menu roster-page-export" summary={t("Export")} summaryProps={{"data-menu-key":"billing-export"} as ComponentPropsWithoutRef<"summary">}><ListActions list="billing" mode="page" view={exportView} commands={pageCommands}/></ListActionDisclosure>}
+          {(moreView.items.some(item=>item.place==="toolbar")||d.listView.canManage||selected.length>0)&&<ListActionDisclosure className="list-menu roster-page-more" summary="⋯" summaryProps={{"data-menu-key":"billing-tools","aria-label":t("Tools"),title:t("Tools")} as ComponentPropsWithoutRef<"summary">}>
+            <ListActions list="billing" mode="page" view={moreView} selected={selected.length} commands={pageCommands}/>
+            {d.listView.canManage&&<><Link data-menu-key="billing-settings" to="/settings/list-layout/billing">{t("Customize list")}</Link><Link data-menu-key="billing-action-settings" to="/settings/list-layout/billing?tab=row-actions">{t("Customize actions")}</Link></>}
+          </ListActionDisclosure>}
+      </div>
     </div>
   </header>
+  <span className="bl-copy-notice" role="status" aria-live="polite">{copyNotice}</span>
   {selectionNotice&&<p className="bl-muted" role="status" style={{color:"#92400e"}}>{selectionNotice}</p>}
 
 
@@ -298,32 +451,51 @@ export default function BillingListPage(){
       <div style={{display:"flex",gap:6,flexWrap:"wrap"}}><button className="bl-btn" disabled={!selected.length||bulkBusy} onClick={()=>runBulk("set-vip",{vip:true},"mark selected clients as VIP")}>{t("Bulk Update to VIP Client")}</button><button className="bl-btn" disabled={!selected.length||bulkBusy} onClick={()=>runBulk("set-vip",{vip:false},"remove VIP status from selected clients")}>{t("Bulk Remove from VIP Client")}</button></div>
     </div>}
     </div></section>}
-  <details className="list-overview"><summary>{t("Customer Billing Overview")}</summary>
-  <section className="bl-stats">
-    <div className="bl-stat"><small>{t("Paid Clients")}</small><strong>{Number(s.paid_clients||0).toLocaleString("en-BD")}</strong><small>{d.billingPeriod}</small></div><div className="bl-stat"><small>{t("Unpaid Clients")}</small><strong>{Number(s.unpaid_clients||0).toLocaleString("en-BD")}</strong><small>{d.billingPeriod}</small></div>
-    <div className="bl-stat"><small>{t("Received This Month")}</small><strong>{money(s.received)}</strong><small>{d.billingPeriod}</small></div><div className="bl-stat"><small>{t("Outstanding Due")}</small><strong>{money(s.due)}</strong></div>
-    <div className="bl-stat"><small>{t("Generated This Month")}</small><strong>{money(s.generated)}</strong><small>{d.billingPeriod}</small></div>{s.advance!=null&&<div className="bl-stat"><small>{t("Advance Amount")}</small><strong>{money(s.advance)}</strong></div>}<div className="bl-stat"><small>{t("Monthly Bill Total")}</small><strong>{money(s.monthly)}</strong></div>
-  </section></details>
-  <nav className="bl-quickbar" aria-label={t("Billing quick filters")}><div className="bl-quick-pills">
-    <Link className={!params.has("payment_status")&&!params.has("billing_status")?"is-active":""} to={filterUrl({payment_status:"",billing_status:""})}>{t("All")} ({d.total.toLocaleString("en-BD")})</Link>
-    <Link className={d.f.payment==="paid"?"is-active bl-paid-pill":"bl-paid-pill"} to={filterUrl({payment_status:"paid",billing_status:""})}>{t("Paid Clients")} ({Number(s.paid_clients||0).toLocaleString("en-BD")})</Link>
-    <Link className={d.f.payment==="due"?"is-active bl-due-pill":"bl-due-pill"} to={filterUrl({payment_status:"due",billing_status:""})}>{t("Due Invoices")} ({Number(s.unpaid_clients||0).toLocaleString("en-BD")})</Link>
-    <Link className={d.f.billing==="extended"?"is-active bl-extended-pill":"bl-extended-pill"} to={filterUrl({billing_status:"extended",payment_status:""})}>{t("Extended")}</Link>
-  </div></nav>
-  <section className="bl-card bl-filter">
-    <div className="bl-filter-toggle"><div><strong>{t("Billing List")}</strong><div className="bl-muted">{t("Customer Billing Overview")}</div></div><button type="button" className="bl-btn" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>{expanded?t("Hide Filters")+" ⌃":t("Advanced Filters")+" (15) ▾"}</button></div>
-    {expanded&&<Form method="get" action="/billing/list" style={{marginTop:12}}>
-      <input type="hidden" name="limit" value={d.showAll?"all":String(d.limit)}/>
+  <nav className="bl-stats" aria-label={t("Billing summary")} data-erp-style="item:billing-list-summary">
+    {[
+      {label:"Total Bills",value:Number(ps.total_bills||0).toLocaleString("en-BD"),filter:"billed",kind:"all"},
+      {label:"Paid Clients",value:ps.paid_clients==null?"—":Number(ps.paid_clients).toLocaleString("en-BD"),filter:"paid",kind:"paid",percent:ps.billed_clients&&ps.paid_clients!=null?Math.round(Number(ps.paid_clients)/Number(ps.billed_clients)*100):null},
+      {label:"Unpaid / Due",value:ps.unpaid_clients==null?"—":Number(ps.unpaid_clients).toLocaleString("en-BD"),filter:"unpaid",kind:"due",percent:ps.billed_clients&&ps.unpaid_clients!=null?Math.round(Number(ps.unpaid_clients)/Number(ps.billed_clients)*100):null},
+      {label:"Partial Paid",value:ps.partial_clients==null?"—":Number(ps.partial_clients).toLocaleString("en-BD"),filter:"partial",kind:"partial"},
+      {label:"Collected Amount",value:ps.collected==null?"—":money(ps.collected),filter:"collected",kind:"collected"},
+      {label:"Total Due Amount",value:ps.due==null?"—":money(ps.due),filter:"due",kind:"balance"},
+    ].map(card=><Link className="bl-stat" key={card.label} data-status={card.kind} aria-disabled={card.value==="—"} tabIndex={card.value==="—"?-1:undefined} onClick={event=>{if(card.value==="—")event.preventDefault();}} aria-current={d.f.payment===card.filter?"page":undefined} to={filterUrl({payment_status:card.filter})}><span className="bl-stat-icon" aria-hidden="true">{card.kind==="paid"?"✓":card.kind==="due"?"!":card.kind==="partial"?"◐":card.kind==="collected"||card.kind==="balance"?"৳":"▤"}</span><span><strong>{card.value}</strong><small>{t(card.label)}{card.percent!=null?" ("+card.percent+"%)":""}</small></span></Link>)}
+  </nav>
+  <div className="bl-period-note"><span>{periodLabel} · {t("Collections and dues for this invoice month")}</span>{d.canFilterPayment&&<nav className="bl-invoice-scope" aria-label={language==="bn"?"মাসিক ইনভয়েসের পরিসর":"Monthly invoice coverage"}><Link data-menu-key="billing-billed-month" aria-current={d.f.payment==="billed"?"page":undefined} to={filterUrl({payment_status:"billed"})}>{billedMonthLabel} <b>{Number(ps.billed_clients||0).toLocaleString("en-BD")}</b></Link><Link data-menu-key="billing-no-invoice" aria-current={d.f.payment==="no-invoice"?"page":undefined} to={filterUrl({payment_status:"no-invoice"})}>{t("No Invoice")} <b>{Number(ps.no_invoice_clients??Math.max(0,Number(ps.total_clients||0)-Number(ps.billed_clients||0))).toLocaleString("en-BD")}</b></Link></nav>}</div>
+  <section className="bl-filter">
+    <div className="bl-filterbar">
+      <Form method="get" action="/billing/list" className="bl-main-filters" role="search" aria-label={t("Billing List")} data-erp-style="item:billing-list-search">
+        <input type="hidden" name="limit" value={d.showAll?"all":String(d.limit)}/><input type="hidden" name="period" value={d.billingPeriod}/>
+        {Array.from(params.entries()).filter(([key])=>!["limit","period","page","q","zone","package","payment_method"].includes(key)).map(([key,value])=><input key={key} type="hidden" name={key} value={value}/>)}
+        <div className="bl-search-box"><input ref={searchInput} id="billing-list-search-input" data-list-search type="search" name="q" aria-label={t("Search")} defaultValue={d.f.q} placeholder={t(d.canSearchNetwork?"Name, code, PPPoE, mobile, MAC, OLT/ONU…":"Name, code, PPPoE, mobile…")} /><kbd>Ctrl K</kbd></div>
+        <select aria-label={t("Zone")} name="zone" defaultValue={d.f.zone}><option value="">{t("All Zones")}</option>{(d.zones as any[]).map(zone=><option key={zone.id} value={zone.id}>{zone.name}</option>)}</select>
+        <select aria-label={t("Package")} name="package" defaultValue={d.f.pkg}><option value="">{t("All Packages")}</option>{(d.packages as any[]).map(pkg=><option key={pkg.id} value={pkg.id}>{pkg.name}</option>)}</select>
+        <select disabled={!d.canFilterMethod} aria-label={t("Payment Method")} name="payment_method" defaultValue={d.f.method}><option value="">{t("All Methods")}</option>{[["cash","Cash"],["bkash","bKash"],["nagad","Nagad"],["bank","Bank"]].map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select>
+        <button type="submit" className="bl-btn bl-blue bl-search-submit" aria-label={t("Search")} title={t("Search")}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></button>
+      </Form>
+      <nav className="bl-quickbar" aria-label={t("Billing quick filters")}><div className="bl-quick-pills">
+    <Link className={!d.f.payment?"is-active":""} to={filterUrl({payment_status:""})}>{allClientsLabel} <b>{Number(ps.total_clients||0).toLocaleString("en-BD")}</b></Link>
+    <Link aria-disabled={!d.canFilterPayment} tabIndex={!d.canFilterPayment?-1:undefined} onClick={event=>{if(!d.canFilterPayment)event.preventDefault();}} className={d.f.payment==="paid"?"is-active bl-paid-pill":"bl-paid-pill"} to={filterUrl({payment_status:"paid"})}>{t("Paid")} <b>{ps.paid_clients??"—"}</b></Link>
+    <Link aria-disabled={!d.canFilterPayment} tabIndex={!d.canFilterPayment?-1:undefined} onClick={event=>{if(!d.canFilterPayment)event.preventDefault();}} className={d.f.payment==="unpaid"?"is-active bl-due-pill":"bl-due-pill"} to={filterUrl({payment_status:"unpaid"})}>{t("Due")} <b>{ps.unpaid_clients??"—"}</b></Link>
+    <Link aria-disabled={!d.canFilterPayment} tabIndex={!d.canFilterPayment?-1:undefined} onClick={event=>{if(!d.canFilterPayment)event.preventDefault();}} className={d.f.payment==="partial"?"is-active bl-partial-pill":"bl-partial-pill"} to={filterUrl({payment_status:"partial"})}>{t("Partial")} <b>{ps.partial_clients??"—"}</b></Link>
+      </div></nav>
+      <div className="bl-filter-tools">
+        <button type="button" className="bl-btn bl-advanced-toggle" aria-label={t("Advanced Filters")} title={t("Advanced Filters")} aria-expanded={expanded} aria-controls="billing-advanced-filters" onClick={()=>setExpanded(v=>!v)}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="var(--jos-paper,#fff)"/><circle cx="15" cy="17" r="2.5" fill="var(--jos-paper,#fff)"/></svg></button>
+        <div className="bl-columns-control" title={t("Column Visibility")}><ListColumns list="billing" view={d.listView}/></div>
+      </div>
+    </div>
+    {expanded&&<Form id="billing-advanced-filters" className="bl-advanced-filters" method="get" action="/billing/list">
+      <input type="hidden" name="limit" value={d.showAll?"all":String(d.limit)}/><input type="hidden" name="period" value={d.billingPeriod}/><input type="hidden" name="payment_method" value={d.f.method}/><input type="hidden" name="sort" value={d.sortKey}/><input type="hidden" name="dir" value={d.sortDirection}/>
       <div className="bl-fields">
-        <div className="bl-field"><label>{t("Server")}</label><select name="server" defaultValue={d.f.server}><option value="">{t("All Servers")}</option>{(d.servers as any[]).map(x=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></div>
+        <div className="bl-field"><label>{t("Server")}</label><select disabled={!d.canFilterServer} name="server" defaultValue={d.f.server}><option value="">{t("All Servers")}</option>{(d.servers as any[]).map(x=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></div>
         <div className="bl-field"><label>{t("Protocol Type")}</label><select name="protocol" defaultValue={d.f.protocol}><option value="">{t("All Protocols")}</option>{(d.protocols as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
         <div className="bl-field"><label>{t("Zone")}</label><select name="zone" defaultValue={d.f.zone}><option value="">{t("All Zones")}</option>{(d.zones as any[]).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
         <div className="bl-field"><label>{t("Sub Zone")}</label><select name="sub_zone" defaultValue={d.f.sub}><option value="">{t("All Sub Zones")}</option>{(d.subs as any[]).filter((x:any)=>!d.f.zone||String(x.parent_id)===d.f.zone).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
         <div className="bl-field"><label>{t("Box")}</label><select name="box" defaultValue={d.f.box}><option value="">{t("All Boxes")}</option>{(d.boxes as any[]).filter((x:any)=>!d.f.sub||String(x.parent_id)===d.f.sub).map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
         <div className="bl-field"><label>{t("Package")}</label><select name="package" defaultValue={d.f.pkg}><option value="">{t("All Packages")}</option>{(d.packages as any[]).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
         <div className="bl-field"><label>{t("Billing Status")}</label><select name="billing_status" defaultValue={d.f.billing}><option value="">{t("All")}</option>{(d.billings as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
-        <div className="bl-field"><label>{t("Payment Status")}</label><select name="payment_status" defaultValue={d.f.payment}><option value="">{t("All")}</option><option value="paid">{t("Paid")}</option><option value="unpaid">{t("Unpaid")}</option><option value="partial">{t("Partially Paid")}</option><option value="due">{t("Due")}</option><option value="no-invoice">{t("No Invoice")}</option></select></div>
-        <div className="bl-field"><label>{t("Connection Snapshot")}</label><select name="connection_status" defaultValue={d.f.live}><option value="">{t("All statuses")}</option><option value="online">{t("Online")}</option><option value="offline">{t("Offline")}</option><option value="unknown">{t("Unknown")}</option></select></div>
+        <div className="bl-field"><label>{t("Payment Status")}</label><select name="payment_status" defaultValue={d.f.payment}><option value="">{allClientsLabel}</option><option value="billed">{billedMonthLabel}</option><option value="paid">{t("Paid")}</option><option value="unpaid">{t("Unpaid")}</option><option value="partial">{t("Partially Paid")}</option><option value="due">{t("Outstanding balance")}</option><option value="no-invoice">{noInvoiceLabel}</option></select></div>
+        <div className="bl-field"><label>{t("Connection Snapshot")}</label><select disabled={!d.canFilterConnection} name="connection_status" defaultValue={d.f.live}><option value="">{t("All statuses")}</option><option value="online">{t("Online")}</option><option value="offline">{t("Offline")}</option><option value="unknown">{t("Unknown")}</option></select></div>
         <div className="bl-field"><label>{t("Connection Type")}</label><select name="connection_type" defaultValue={d.f.connection}><option value="">{t("All")}</option>{(d.connections as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
         <div className="bl-field"><label>{t("Client Type")}</label><select name="client_type" defaultValue={d.f.client}><option value="">{t("All")}</option>{(d.clients as any[]).map(x=><option key={x.value} value={x.value}>{x.value}</option>)}</select></div>
         <div className="bl-field"><label>{t("Customer Status")}</label><select name="customer_status" defaultValue={d.f.status}><option value="">{t("All")}</option><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="blocked">{t("Blocked")}</option><option value="left">{t("Left")}</option></select></div>
@@ -335,36 +507,36 @@ export default function BillingListPage(){
     </Form>}
   </section>
 
-  <section className="bl-card">
-    <div className="bl-toolbar"><Form method="get" action="/billing/list">{Array.from(params.entries()).filter(([key])=>key!=="limit"&&key!=="page").map(([key,value])=><input key={key} type="hidden" name={key} value={value}/>)}<label className="bl-muted">{t("Show")} <select name="limit" defaultValue={d.showAll?"all":String(d.limit)} onChange={e=>e.currentTarget.form?.requestSubmit()}>{PAGE_SIZES.map(n=><option key={n} value={n}>{n}</option>)}<option value="all">{t("All")}</option></select> {t("entries")}</label></Form><ListColumns list="billing" view={d.listView}/><Form method="get" action="/billing/list"><input type="hidden" name="limit" value={d.showAll?"all":String(d.limit)}/>{Array.from(params.entries()).filter(([key])=>key!=="limit"&&key!=="page"&&key!=="q").map(([key,value])=><input key={key} type="hidden" name={key} value={value}/>)}<input type="search" name="q" aria-label={t("Search")} defaultValue={d.f.q} placeholder={t("Search...")} /></Form></div>
+  <section className="bl-card bl-roster-card">
 
-    <div className="bl-wrap"><table id="billing-list-table" className="bl-table">
+
+    <div className="bl-wrap client-roster-wrap"><table id="billing-list-table" className="bl-table client-roster-table">
       <thead><tr>
-        <th><input aria-label={t("Select up to 100 customers on this page")} type="checkbox" checked={pageIds.length>0&&pageIds.slice(0,100).every(id=>selected.includes(id))} onChange={e=>toggleAll(e.currentTarget.checked)}/></th>
-        <ListCells list="billing" view={d.listView}>
+        <th className="roster-select"><input aria-label={t("Select up to 100 customers on this page")} type="checkbox" checked={pageIds.length>0&&pageIds.slice(0,100).every(id=>selected.includes(id))} onChange={e=>toggleAll(e.currentTarget.checked)}/></th>
+        <GroupedListCells list="billing" view={d.listView} groups={billingGroups}>
         <th>{t("Customer Code")}</th><th>{sortLabel("username","ID / PPPoE")}</th><th>{t("Customer Name")}</th><th>{t("Mobile Number")}</th>
         <th>{sortLabel("zone",t("Zone"))}</th><th>{t("Client Type")}</th><th>{t("Connection Type")}</th><th>{t("Registered Address")}</th>
         <th>{t("Package")}</th><th>{t("Speed")}</th><th>{sortLabel("expire",t("Expire Date"))}</th><th>{t("Monthly Bill")}</th><th>{t("Received")}</th>
-        <th>{t("VAT")}</th><th>{sortLabel("due",t("Due"))}</th><th>{t("Advance")}</th><th>{t("Payment Date")}</th><th>{t("Server")}</th><th>{t("M.Status / Last Seen")}</th><th>{t("B.Status")}</th></ListCells><th>{t("Action")}</th>
+        <th>{t("VAT")}</th><th>{sortLabel("due",t("Due"))}</th><th>{t("Advance")}</th><th>{t("Payment Date")}</th><th>{t("Server")}</th><th>{t("M.Status / Last Seen")}</th><th>{t("B.Status")}</th></GroupedListCells><th className="roster-group roster-actions" data-roster-group="actions">{t("Action")}</th>
       </tr></thead><tbody>
         {(d.rows as any[]).map(r=><tr key={r.id}>
-          <td><input aria-label={t("Select customer {name}").replace("{name}",String(r.name||""))} type="checkbox" checked={selected.includes(Number(r.id))} onChange={e=>toggleOne(Number(r.id),e.currentTarget.checked)}/></td>
-          <ListCells list="billing" view={d.listView} row={r}>
-          <td className="bl-code">{r.client_code||"—"}{Number(r.is_vip)===1&&<div className="bl-muted">{t("VIP Client")}</div>}</td><td>{r.username||"—"}</td><td><Link to={"/customers/"+r.id}>{r.name}</Link><div className="bl-muted">#{r.id}</div></td>
-          <td>{r.mobile_number||r.phone||"—"}</td><td>{r.zone_name||"—"}<div className="bl-muted">{[r.sub_zone_name,r.box_name].filter(Boolean).join(" · ")||"—"}</div></td>
-          <td>{r.client_type||"—"}{r.client_profile&&<div className="bl-muted">{t(r.client_profile)}</div>}</td><td>{r.connection_type||"—"}</td><td>{r.address||"—"}</td><td>{r.package_name||"—"}</td><td>{r.speed_mbps?r.speed_mbps+" Mbps":"—"}</td>
-          <td>{dateText(r.expire_date)}</td><td>{money(r.monthly_bill)}</td><td>{money(r.received)}</td><td title={t("VAT is not tracked in this ledger")}>—</td>
-          <td><span className={"bl-pill "+(Number(r.due)>0?"bl-due":"bl-paid")}>{money(r.due)}</span></td><td>{money(r.advance)}</td><td>{dateText(r.last_payment)}</td><td>{r.server_name||"—"}</td>
-          <td><CustomerConnectionControl customerId={Number(r.id)} observedStatus={r.connection_status} allowed={d.canBulk&&d.canSync} lazy compact/><ConnectionDuration status={r.observed_connection_status} since={r.observed_connection_status==="online"?r.online_since:r.offline_since}/></td>
+          <td className="roster-select"><input aria-label={t("Select customer {name}").replace("{name}",String(r.name||""))} type="checkbox" checked={selected.includes(Number(r.id))} onChange={e=>toggleOne(Number(r.id),e.currentTarget.checked)}/></td>
+          <GroupedListCells list="billing" view={d.listView} groups={billingGroups} row={r}>
+          <td className="bl-code">{r.client_code||"—"}{r.client_code&&<button type="button" className="bl-copy" title={t("Copy customer code")} aria-label={t("Copy customer code")} onClick={()=>copyValue(r.client_code)}>⧉</button>}{Number(r.is_vip)===1&&<div className="bl-muted">{t("VIP Client")}</div>}</td><td><span className="bl-pppoe">PPP: {canShowNetworkDetails&&r.username?<ClientRemoteIpLink ip={r.live_traffic?.ip_state==="live"?r.live_traffic?.live_pppoe_ip:null} state={r.live_traffic?.ip_state} sourceColumns={["c17","c18"]}>{r.username}</ClientRemoteIpLink>:r.username||"—"}</span>{r.username&&<button type="button" className="bl-copy" title={t("Copy PPPoE username")} aria-label={t("Copy PPPoE username")} onClick={()=>copyValue(r.username)}>⧉</button>}</td><td><div className="bl-identity"><span className="bl-avatar" aria-hidden="true">{String(r.name||"?").split(/\s+/).slice(0,2).map((part:string)=>part[0]).join("")}{observedPresence(r)&&<span className={"roster-presence-dot "+observedPresence(r)} data-list-col="c18"/>}</span><Link to={"/customers/"+r.id}>{r.name}</Link></div>{canShowNetworkDetails&&<div className="bl-optical-link" data-list-col="c17"><div data-list-col="c18"><ClientNetworkDetails customerId={Number(r.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
+          <td><span className="bl-phone">{r.mobile_number||r.phone||"—"}{whatsapp(r.mobile_number||r.phone)&&<a className="bl-whatsapp" href={whatsapp(r.mobile_number||r.phone)!} target="_blank" rel="noopener noreferrer" title={t("Open WhatsApp")} aria-label={t("Open WhatsApp")}><BrandIcon brand="whatsapp"/></a>}</span></td><td>{r.zone_name||"—"}<div className="bl-muted">{[r.sub_zone_name,r.box_name].filter(Boolean).join(" · ")||"—"}</div></td>
+          <td>{r.client_type||"—"}{r.client_profile&&<div className="bl-muted">{t(r.client_profile)}</div>}</td><td>{r.connection_type||"—"}</td><td>{r.address||"—"}</td><td><span className="bl-package-name">{r.package_name||"—"}</span>{canShowNetworkDetails&&<div data-list-col="c17"><div data-list-col="c18"><div className="bl-live-rates"><span>↓ {trafficRate(r.live_traffic?.download_bps)}</span><span>↑ {trafficRate(r.live_traffic?.upload_bps)}</span></div>{r.live_traffic?.rate_sampled_at?<ClientTrafficSparkline history={r.live_traffic.rate_history||[]} compact/>:<small className="bl-no-traffic">{t("No recent sample")}</small>}<ClientNetworkDetails customerId={Number(r.id)} allowed={canShowNetworkDetails} mode="traffic"/></div></div>}</td><td>{r.speed_mbps?r.speed_mbps+" Mbps":"—"}</td>
+          <td><span className={"bl-expiry is-"+expiryState(r.expire_date)}>{expiryLabel(r.expire_date)}</span></td><td>{money(r.period_amount)}</td><td>{money(r.period_received)}</td><td title={t("VAT is not tracked in this ledger")}>—</td>
+          <td><span className={"bl-payment-line "+(r.period_payment_status==="no-invoice"?"is-unbilled":r.period_payment_status==="partial"?"is-partial":Number(r.period_due)>0?"is-due":"is-paid")}>{r.period_payment_status==null?"—":r.period_payment_status==="paid"?money(r.period_received):r.period_payment_status==="partial"?t("Partial")+": "+money(r.period_due):r.period_payment_status==="unpaid"?t("Due")+": "+money(r.period_due):noInvoiceLabel}</span>{r.period_payment_status==="no-invoice"&&sourceFieldVisible("c11")&&r.monthly_bill!=null&&<small className="bl-package-charge" data-list-col="c11">{packageChargeLabel}: {money(r.monthly_bill)}</small>}</td><td>{money(r.advance)}</td><td><span className="bl-payment-meta">{r.period_payment_method&&<PaymentMethodBadge method={r.period_payment_method}/>}{r.period_last_payment&&<span>{dateText(r.period_last_payment)}</span>}</span></td><td><strong>{r.server_name||"—"}</strong></td>
+          <td><CustomerConnectionControl customerId={Number(r.id)} customerName={r.name||""} customerCode={r.client_code||r.username||""} observedStatus={observedPresence(r)} allowed={d.canBulk&&d.canSync} lazy compact/><span className="bl-control-duration"><ConnectionDuration status={observedPresence(r)} since={observedPresence(r)==="online"?r.online_since:observedPresence(r)==="offline"?r.offline_since:null}/></span></td>
 
-          <td><div className="bl-row-actions"><span className={"bl-pill "+(r.billing_status==="paid"?"bl-paid":r.billing_status==="due"?"bl-due":"")}>{localizedKnownStatus(r.billing_status||"pending")}</span></div></td>
-          </ListCells>
-          <td><ListActions list="billing" mode="row" view={d.listView} row={r} commands={{status:d.canBulk&&<button type="button" className={"bl-status-toggle "+(r.status==="active"?"is-on":"is-off")} disabled={bulkBusy} aria-label={t(r.status==="active"?"Set customer inactive (stops future invoices)":"Set customer active (resumes future billing)")} aria-pressed={r.status==="active"} title={t("Customer Status")+": "+t(r.status==="active"?"Active":"Inactive")} onClick={()=>toggleCustomerStatus(Number(r.id),String(r.status||"inactive"))}><span className="bl-toggle-dot"/>{localizedKnownStatus(r.status==="active"?"active":"inactive")}</button>}}/></td>
+          <td>{r.period_payment_status?<BillingStatusAction customerId={Number(r.id)} customerCode={r.client_code||r.username||""} customerName={r.name||""} phone={r.mobile_number||r.phone||undefined} due={r.period_due} received={r.period_received} expiry={r.expire_date} period={d.billingPeriod} status={r.period_payment_status||"no-invoice"} style={{color:receiveAction?.text||undefined,background:receiveAction?.background||undefined}} allowed={mayCollect} canViewPayments={d.canViewPayments} canEditPayment={d.canEditPayment} receiptPaymentId={r.period_receipt_payment_id} onUpdated={()=>revalidator.revalidate()}/>:<span>—</span>}{observedPresence(r)&&<small className={"bl-observed-status is-"+observedPresence(r)} data-list-col="c18">{localizedKnownStatus(observedPresence(r))}</small>}</td>
+          </GroupedListCells>
+          <td className="roster-group roster-actions" data-roster-label={t("Action")} data-roster-group="actions"><ListActions list="billing" mode="row" view={rowView} row={r} commands={{status:d.canBulk&&<button type="button" className={"bl-status-toggle "+(r.status==="active"?"is-on":"is-off")} disabled={bulkBusy} aria-label={t(r.status==="active"?"Set customer inactive (stops future invoices)":"Set customer active (resumes future billing)")} aria-pressed={r.status==="active"} title={t("Customer Status")+": "+t(r.status==="active"?"Active":"Inactive")} onClick={()=>toggleCustomerStatus(Number(r.id),String(r.status||"inactive"))}><span className="bl-toggle-dot"/>{localizedKnownStatus(r.status==="active"?"active":"inactive")}</button>}}/></td>
 
         </tr>)}
         {!d.rows.length&&<tr><td colSpan={22} style={{textAlign:"center",padding:25,color:"#94a3b8"}}>{t("No billing records found.")}</td></tr>}
       </tbody></table></div>
-    <div className="bl-pages"><span>{t("Showing {start}–{end} of {total} customers · Page {page} of {pages}").replace("{start}",String(d.total?(d.page-1)*d.limit+1:0)).replace("{end}",String(Math.min(d.page*d.limit,d.total))).replace("{total}",String(d.total)).replace("{page}",String(d.page)).replace("{pages}",String(d.pages))}</span><span><Link aria-disabled={d.page<=1} to={urlFor(Math.max(1,d.page-1))}>{t("Previous")}</Link>{pageItems.map((page,index)=>page===0?<span className="bl-page-ellipsis" key={`ellipsis-${index}`}>…</span>:<Link key={page} aria-current={page===d.page?"page":undefined} to={urlFor(page)}>{page}</Link>)}<Link aria-disabled={d.page>=d.pages} to={urlFor(Math.min(d.pages,d.page+1))}>{t("Next")}</Link></span></div>
+    <div className="bl-pages"><Form className="bl-page-size" method="get" action="/billing/list"><input type="hidden" name="period" value={d.billingPeriod}/>{Array.from(params.entries()).filter(([key])=>!["limit","page","period"].includes(key)).map(([key,value])=><input key={key} type="hidden" name={key} value={value}/>)}<label>{t("Show")} <select name="limit" defaultValue={d.showAll?"all":String(d.limit)} onChange={event=>event.currentTarget.form?.requestSubmit()}>{PAGE_SIZES.map(size=><option key={size} value={size}>{size}</option>)}<option value="all">{t("All")}</option></select> {t("per page")}</label></Form><span>{t("Showing {start}–{end} of {total} customers · Page {page} of {pages}").replace("{start}",String(d.total?(d.page-1)*d.limit+1:0)).replace("{end}",String(Math.min(d.page*d.limit,d.total))).replace("{total}",String(d.total)).replace("{page}",String(d.page)).replace("{pages}",String(d.pages))}</span><span><Link aria-disabled={d.page<=1} to={urlFor(Math.max(1,d.page-1))}>{t("Previous")}</Link>{pageItems.map((page,index)=>page===0?<span className="bl-page-ellipsis" key={`ellipsis-${index}`}>…</span>:<Link key={page} aria-current={page===d.page?"page":undefined} to={urlFor(page)}>{page}</Link>)}<Link aria-disabled={d.page>=d.pages} to={urlFor(Math.min(d.pages,d.page+1))}>{t("Next")}</Link></span></div>
     <details className="bl-card" style={{marginTop:14}}>
       <summary style={{cursor:"pointer",fontSize:12,fontWeight:700}}>{t("Recent Bulk Operation Audit")}</summary>
       <div className="bl-wrap"><table className="bl-table" style={{minWidth:650}}><thead><tr><th>{t("Date / Time")}</th><th>{t("Performed By")}</th><th>{t("Action")}</th><th>{t("Details")}</th><th>{t("Customers Updated")}</th></tr></thead><tbody>
@@ -373,5 +545,12 @@ export default function BillingListPage(){
       </tbody></table></div>
     </details>
   </section>
+  {selected.length>0&&<div className="roster-bulk-bar" role="region" aria-label={t("Selected clients")}>
+    <strong>{selected.length} {t("selected")}</strong>
+    {d.canNotify&&d.listView.items.some(item=>item.id==="sms")&&<button type="button" disabled={!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}>{t("Send Bulk SMS")}</button>}
+    {d.canNotify&&<button type="button" disabled title={t("Selected-client generation unavailable; use the authorized billing run for a complete month")}>{t("Generate Invoice")}</button>}
+    <CustomerConnectionBulkControl ids={selected} allowed={d.canBulk&&d.canSync&&d.listView.items.some(item=>item.id==="c18")} onUpdated={()=>revalidator.revalidate()}/>
+    <button type="button" onClick={()=>{setSelected([]);setBulkMode("");}}>{t("Clear Selection")}</button>
+  </div>}
   </main>;
 }

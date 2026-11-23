@@ -308,6 +308,52 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
   outline:2px solid var(--jos-chrome-focus,var(--jos-cyan)); outline-offset:2px;
 }
 .j-shell[data-theme] .j-topbar .j-language-tabs button:focus-visible { outline-offset:-3px; }
+.j-header-preferences,.j-preferences-panel { display:flex; align-items:center; gap:6px; flex:none; }
+.j-preferences-trigger,.j-preferences-heading { display:none; }
+@media(max-width:680px) {
+  /* Keep one compact action row. Display settings remain reachable in a
+     disclosure, with the appearance editor outside the hidden controls. */
+  .j-shell[data-theme] .j-main > .j-topbar[data-dashboard] {
+    position:relative; padding:9px 10px; gap:8px;
+    grid-template-columns:44px minmax(0,1fr); min-height:64px;
+  }
+  .j-shell[data-theme] .j-topbar > .j-top-actions { flex-wrap:nowrap; gap:7px; }
+  .j-shell[data-theme] .j-topbar :is(.j-menu-toggle,.j-top-icon,.j-preferences-trigger) {
+    display:inline-flex; align-items:center; justify-content:center;
+    flex:0 0 44px; width:44px; height:44px; min-height:44px;
+  }
+  .j-shell[data-theme] .j-topbar .j-account-button { min-height:44px; height:44px; }
+  .j-shell[data-theme] .j-topbar .j-top-icon small { right:-2px; top:-3px; min-width:16px; height:16px; line-height:14px; font-size:10px; }
+  .j-shell[data-theme] .j-topbar .j-preferences-trigger {
+    padding:0; cursor:pointer; border:1px solid var(--jos-chrome-line,var(--jos-line)); border-radius:9px;
+    background:var(--jos-chrome-surface,var(--jos-paper)); color:var(--jos-chrome-ink,var(--jos-ink));
+  }
+  .j-shell[data-theme] .j-topbar .j-preferences-trigger[aria-expanded="true"] {
+    background:var(--jos-chrome-hover,var(--jos-wash)); border-color:var(--jos-chrome-focus,var(--jos-cyan));
+  }
+  .j-header-preferences { position:static; }
+  .j-preferences-panel { display:contents; }
+  .j-header-preferences:not([data-open="true"]) .j-preferences-panel > :is(.j-preferences-heading,.erp-theme-tools,.j-language-tabs,.j-next-bill[data-menu-key]) { display:none!important; }
+  .j-header-preferences[data-open="true"] .j-preferences-panel {
+    position:absolute; z-index:1200; inset-inline-end:10px; top:calc(100% + 7px);
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;
+    width:min(280px,calc(100vw - 24px)); box-sizing:border-box; padding:12px;
+    border:1px solid var(--jos-chrome-line,var(--jos-line)); border-radius:12px;
+    background:var(--jos-chrome-surface,var(--jos-paper)); color:var(--jos-chrome-ink,var(--jos-ink));
+    box-shadow:0 12px 32px #13263d30;
+  }
+  .j-preferences-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-basis:100%; font-size:14px; }
+  .j-preferences-heading button { display:grid; place-items:center; width:44px; height:44px; border:1px solid var(--jos-chrome-line,var(--jos-line)); border-radius:8px; background:transparent; color:inherit; font-family:inherit; font-size:24px; line-height:1; cursor:pointer; }
+  .j-shell[data-theme] .j-topbar .j-preferences-panel .erp-theme-tools button { width:44px; height:44px; }
+  .j-shell[data-theme] .j-topbar .j-preferences-panel .j-language-tabs button { min-height:44px; padding:8px 12px; }
+  .j-shell[data-theme] .j-topbar .j-preferences-panel .j-next-bill[data-menu-key] { flex-basis:100%; min-height:36px; justify-content:center; }
+  .j-shell[data-theme] .j-topbar .j-top-search { min-height:42px; }
+}
+@media(max-width:380px) {
+  .j-shell[data-theme] .j-topbar > .j-top-actions { gap:5px; }
+  .j-shell[data-theme] .j-topbar .j-account-button { padding-inline:8px!important; }
+  .j-shell[data-theme] .j-topbar .j-account-button .j-staff-photo { display:none; }
+}
 .j-shell[data-theme] .jbd-dashboard .jbd-bottom-nav {
   background:var(--jos-chrome-surface,var(--jos-paper)); border-color:var(--jos-chrome-line,var(--jos-line));
 }
@@ -411,7 +457,7 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 }
 .subscription-settings small[role=alert] { color: #ad324b; }
 
-.list-tools,.client-list-toolbar,.list-search { display:flex; align-items:center; flex-wrap:wrap; gap:7px; }
+.list-tools,.client-list-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
 .bill-receive-button,.list-tools a,.list-tools>button { display:inline-flex; gap:4px; align-items:center; }
 .j-shell .j-content .bill-receive-button { border-radius:6px; padding:4px 9px; text-decoration:none; font-size:12px; font-weight:700; }
 .bill-receive-button.paid { color:#12593f; background:#d4f0df; border:1px solid #9acdb0; }
@@ -440,8 +486,7 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 .list-editor-grid select[size] { min-height:185px; }.list-editor-grid small { color:var(--jos-muted); }
 @media(max-width:650px){.list-editor-grid{grid-template-columns:1fr}.list-editor-grid select[size]{min-height:110px;max-height:130px}}
 .list-tools { margin-block:8px; }
-.client-list-toolbar { margin:10px 0; }
-.client-list-toolbar .list-search { margin-inline-start:auto; }
+.client-list-toolbar { margin:10px 0 12px; min-width:0; }
 .list-tools > :is(button,a),.client-list-toolbar > button,.list-search button,
 .list-menu > summary,.list-row-actions > summary {
   border:1px solid var(--jos-line); border-radius:6px; background:var(--jos-paper);
@@ -465,8 +510,30 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 .list-overview,.list-selected { margin-block:8px; }
 .list-overview > summary,.list-selected > summary,.list-filters > summary { cursor:pointer; color:var(--jos-nav-current); font-weight:700; }
 .list-overview[open] > summary,.list-selected[open] > summary { margin-bottom:10px; }
-.j-shell .bl-page .bl-toolbar { display:flex; justify-content:flex-start; align-items:center; gap:8px; flex-wrap:wrap; }
-.j-shell .bl-page .bl-toolbar form:last-child { margin-inline-start:auto; }
+/* The shell supplies the outer gutter. Keep list search input + submit in one
+   shrinkable group instead of allowing an input's intrinsic width to wrap it. */
+.j-shell .bl-page { padding:0; }
+.j-shell .bl-page .bl-toolbar,.j-shell .collection .table-toolbar { display:flex; justify-content:flex-start; align-items:center; gap:10px; flex-wrap:wrap; margin:10px 0 12px; min-width:0; }
+.client-list-toolbar > *,.j-shell .bl-page .bl-toolbar > *,.j-shell .collection .table-toolbar > * { min-width:0; max-width:100%; }
+.client-list-toolbar .list-search,.j-shell .bl-page .bl-toolbar .list-search,.j-shell .collection .table-toolbar .list-search {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:stretch; gap:8px;
+  flex:1 1 300px; min-width:min(100%,260px); max-width:460px; margin-inline-start:auto;
+}
+.client-list-toolbar .list-search input,.j-shell .bl-page .bl-toolbar .list-search input,.j-shell .collection .table-toolbar .list-search input {
+  width:100%; min-width:0; height:44px; min-height:44px; margin:0; padding:9px 12px;
+  border:1px solid var(--jos-line); border-radius:8px; background:var(--jos-paper);
+  color:var(--jos-ink); font-family:inherit; font-size:14px; line-height:1.4;
+}
+.client-list-toolbar .list-search button,.j-shell .bl-page .bl-toolbar .list-search button,.j-shell .collection .table-toolbar .list-search button {
+  display:inline-flex; align-items:center; justify-content:center; width:auto; min-width:72px; min-height:44px;
+  margin:0; padding:9px 12px; border:1px solid var(--jos-action); border-radius:8px;
+  background:var(--jos-action); color:var(--jos-action-text); font-family:inherit;
+  font-size:13px; font-weight:700; line-height:1.4; cursor:pointer; white-space:nowrap; box-shadow:none; letter-spacing:normal;
+}
+.client-list-toolbar select,.j-shell .bl-page .bl-toolbar select,.j-shell .collection .table-toolbar select { min-height:44px; max-width:100%; }
+.client-list-toolbar > .list-menu > summary,.j-shell .bl-page .bl-toolbar > .list-menu > summary {
+  display:inline-flex; align-items:center; min-height:44px;
+}
 .j-shell .j-content :is(.customers-page .customer-table,.bl-page .bl-table):not([style]) {
   width:100% !important; min-width: 900px !important;
 }
@@ -477,7 +544,7 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
   border:0; font:inherit; cursor:pointer;
 }
 .client-quick-filters {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 14px;}
-.client-quick-filters label,.client-quick-filters [role=group]{display:inline-flex;align-items:center;gap:4px;}
+.client-quick-filters label,.client-quick-filters [role=group]{display:inline-flex;align-items:center;flex-wrap:wrap;min-width:0;max-width:100%;gap:8px;}
 .client-quick-filters label{color:var(--jos-ink);font-weight:650;}
 .client-quick-filters :is(select,a){padding:7px 10px;border:1px solid var(--jos-line);border-radius:8px;background:var(--jos-paper);color:var(--jos-action);font-size:12px;font-weight:650;text-decoration:none;}
 .client-quick-filters a[aria-pressed=true]{background:var(--jos-action);color:var(--jos-action-text);}
@@ -495,9 +562,8 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
   }
   .customer-scroll-hint { display:block; margin:8px 0; color:var(--jos-muted); font-size:12px; }
 }
-@media(max-width:700px) {
-  .client-list-toolbar .list-search,.j-shell .bl-page .bl-toolbar form:last-child { margin:0; width:100%; }
-  .client-list-toolbar .list-search input { min-width:0; flex:1; }
+@media(max-width:760px) {
+  .client-list-toolbar .list-search,.j-shell .bl-page .bl-toolbar .list-search,.j-shell .collection .table-toolbar .list-search { margin:0; width:100%; min-width:0; max-width:none; flex-basis:100%; }
   .client-list-toolbar .list-menu[open],.bl-toolbar .list-menu[open],.list-tools .list-menu[open] { flex-basis:100%; }
   .list-menu[open] :is(.list-column-options,.list-menu-items) { position:static; width:100%; box-sizing:border-box; }
 }
@@ -513,3 +579,64 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 .appearance-help-locations{margin:12px 0;max-height:240px;overflow:auto}.appearance-help-locations summary{cursor:pointer;font-weight:700}.appearance-help-locations label{display:flex!important;align-items:center;gap:8px;padding:3px 0;overflow-wrap:anywhere}.appearance-help-locations input{width:auto}
 
 .rq-page{max-width:100%;padding:clamp(8px,2vw,24px);color:var(--jos-text,inherit)}.rq-page header{display:flex;justify-content:space-between;align-items:center;gap:12px}.rq-page h1{font-size:clamp(20px,3vw,26px)}.rq-page h2{font-size:17px}.rq-page section,.rq-page>details{margin:12px 0;border:1px solid #879fb955;border-radius:10px;padding:14px;background:var(--jos-surface,Canvas)}.rq-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:10px;align-items:end}.rq-fields label{display:grid;gap:4px;font-size:13px;font-weight:650}.rq-fields :is(input,select,textarea){min-width:0;width:100%;padding:7px;border:1px solid #8198ad;border-radius:5px;box-sizing:border-box;background:Canvas;color:CanvasText}.rq-fields [role=alert]{color:#ad3047}.rq-page button{border:0;border-radius:5px;background:#165b78;color:white;padding:8px 12px;font-weight:700}.rq-page details summary{cursor:pointer}.rq-scroll{overflow:auto;max-width:100%}.rq-page table{width:100%;border-collapse:collapse;font-size:12px}.rq-page :is(td,th){white-space:nowrap;padding:7px 9px;text-align:left;border-bottom:1px solid #99b1c544}.rq-page th{color:#214361;background:#e4eef5}.rq-page nav{padding-top:10px}.rq-page .rq-fields button{justify-self:start}
+
+/* V4 list presentation: reuse JupiterBD light/dark/custom brand tokens. */
+.j-shell .j-content :is(.customer-table-wrap,.bl-wrap) {
+  border:1px solid var(--jos-line);border-radius:14px;background:var(--jos-paper);
+  overflow-x:auto;max-width:100%;box-shadow:0 4px 16px #172c4510;
+}
+.j-shell .j-content :is(.customer-table,.bl-table) {
+  border-collapse:separate;border-spacing:0;font-size:12px;color:var(--jos-ink);
+}
+.j-shell .j-content :is(.customer-table,.bl-table) thead th {
+  background:var(--jos-wash);color:var(--jos-ink);font-size:12px;font-weight:800;
+  padding:13px 12px;border-bottom:1px solid var(--jos-line);white-space:nowrap;
+}
+.j-shell .j-content :is(.customer-table,.bl-table) tbody td {
+  background:var(--jos-paper);padding:12px 11px;border-bottom:1px solid var(--jos-line);
+  vertical-align:middle;line-height:1.5;
+}
+.j-shell .j-content :is(.customer-table,.bl-table) tbody tr:hover td {
+  background:var(--jos-wash);
+}
+.j-shell .j-content :is(.customer-table,.bl-table) tbody tr:last-child td {border-bottom:0;}
+.j-shell .j-content :is(.customer-table,.bl-table) :is(a,button):focus-visible {
+  outline:3px solid var(--jos-action);outline-offset:2px;
+}
+.j-shell .j-content :is(.client-list-toolbar,.bl-toolbar) {
+  border-radius:12px;padding:9px 11px;background:var(--jos-paper);
+  border:1px solid var(--jos-line);
+}
+.j-shell .j-content :is(.client-list-toolbar,.bl-toolbar) .list-search input[type=search] {
+  background:var(--jos-paper);color:var(--jos-ink);
+}
+.j-shell .j-content :is(.client-list-toolbar,.bl-toolbar) .list-search button {
+  border-radius:9px;
+}
+.j-shell .j-content :is(.customer-card,.bl-card,.ocm-panel) {
+  border-color:var(--jos-line);
+}
+@media(max-width:760px) {
+  .j-shell .j-content :is(.client-list-toolbar,.bl-toolbar) {padding:10px;gap:8px;}
+  .j-shell .j-content :is(.customer-table,.bl-table) tbody td {padding:9px;}
+}
+
+/* Online-client list V4 follows the same live ERP appearance mode. */
+.j-shell .j-content .ocm-page {
+  --ocm-paper:var(--jos-paper);--ocm-line:var(--jos-line);
+  --ocm-ink:var(--jos-ink);--ocm-muted:var(--jos-muted);
+  color:var(--jos-ink);
+}
+.j-shell .j-content .ocm-page :is(.ocm-panel,.ocm-stat,.ocm-client-card) {
+  background:var(--jos-paper);border-color:var(--jos-line);color:var(--jos-ink);
+  border-radius:14px;
+}
+.j-shell .j-content .ocm-page :is(.ocm-search-field input,.ocm-field select,.ocm-field input) {
+  background:var(--jos-paper);color:var(--jos-ink);border-color:var(--jos-line);
+}
+.j-shell .j-content .ocm-page :is(.ocm-result-heading,.ocm-filter-form) {
+  background:var(--jos-paper);color:var(--jos-ink);
+}
+.j-shell .j-content .ocm-page :is(.ocm-table-wrap th,.ocm-table th) {
+  background:var(--jos-wash);color:var(--jos-ink);
+}
