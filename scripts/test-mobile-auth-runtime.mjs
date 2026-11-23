@@ -410,4 +410,51 @@ assert.deepEqual(delayedLogout.saved, { kind: 'client', token: TOKEN_B }, 'Late 
 assert.equal(delayedLogout.value.identity?.kind, 'client', 'Late old logout cannot clear fresh actor');
 assert.equal(delayedLogout.value.error, '', 'Late old logout cannot show a stale error');
 
-console.log('Mobile auth runtime: web discovery, transient restore, foreground revalidation, confirmed revocation, new-login isolation and verified identities passed');
+// A superseded login result must never overwrite a newer verified actor,
+// regardless of whether the old endpoint eventually succeeds or rejects.
+// This reproduces simultaneous auth transitions without production requests.
+for (const oldStatus of [200, 401]) {
+  let finishOldLogin;
+  const oldLoginResponse = new Promise(resolve => { finishOldLogin = resolve; });
+  let loginCalls = 0;
+  const app = fixture({
+    respond: request => {
+      if (request.path === '/api/mobile/unified-login') {
+        loginCalls++;
+        assert.equal(request.authorization, null, 'New credential submissions never inherit a bearer');
+        return loginCalls === 1
+          ? oldLoginResponse
+          : json({ success: true, kind: 'client', mobileToken: TOKEN_B });
+      }
+      if (request.path === '/api/client/me') {
+        assert.equal(request.authorization, `Bearer ${TOKEN_B}`,
+          'Only the current client token may be used for identity verification');
+        return json(clientBody);
+      }
+      throw new Error('Obsolete login must not verify a stale actor: ' + request.path);
+    },
+  });
+  await app.flush();
+  const oldAttempt = app.value.login({ identifier: 'slow-staff', password: 'fixture' });
+  await app.flush();
+  assert.equal(loginCalls, 1, 'The first sign-in must reach the server before the next begins');
+
+  await app.value.login({ identifier: 'new-client', password: 'fixture' });
+  await app.flush();
+  assert.equal(app.value.identity?.kind, 'client');
+  assert.deepEqual(app.saved, { kind: 'client', token: TOKEN_B });
+
+  finishOldLogin(oldStatus === 200
+    ? json({ success: true, kind: 'staff', mobileToken: TOKEN_A })
+    : json({ error: 'Old credentials rejected' }, 401));
+  await oldAttempt;
+  await app.flush();
+  assert.deepEqual(app.saved, { kind: 'client', token: TOKEN_B },
+    'Stale sign-in response must not replace the verified token');
+  assert.equal(app.value.identity?.kind, 'client', 'Stale sign-in must not switch the actor');
+  assert.equal(app.value.error, '', 'Stale sign-in failure must not show a false error banner');
+  assert.deepEqual(app.requests.map(request => request.path),
+    ['/api/mobile/unified-login', '/api/mobile/unified-login', '/api/client/me']);
+}
+
+console.log('Mobile auth runtime: web discovery, transient restore, foreground revalidation, confirmed revocation, new-login isolation, overlapping login ordering and verified identities passed');
