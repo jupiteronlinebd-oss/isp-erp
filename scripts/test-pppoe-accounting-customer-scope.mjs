@@ -24,6 +24,8 @@ runInNewContext(transpile(read("workers/lib/mikrotik-agent.ts")), {
     if (name.endsWith("pppoe-secret.server")) return { decryptPppoeSecret: async () => { throw new Error("Accounting must not decrypt secrets"); } };
     if (name.endsWith("olt-router-discovery.server")) return { recordRouterOltNeighbors: async () => { throw new Error("Accounting must not change discovery"); } };
     if (name.endsWith("network-discovery.server")) return { recordNetworkDiscovery: async () => { throw new Error("Accounting must not change discovery"); } };
+    if (name.endsWith("mikrotik-cascade.server")) return { modesFor: async () => [] };
+    if (name.endsWith("onu-bridge.server")) return { recordBridgeObservations: async () => { throw new Error("Accounting must not change ONU mappings"); } };
     throw new Error("Unexpected import " + name);
   },
 }, { timeout: 3000 });
