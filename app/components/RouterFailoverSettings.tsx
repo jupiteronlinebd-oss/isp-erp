@@ -3,6 +3,7 @@ import {useUiLanguage} from "../lib/use-ui-language";
 type Mode={mode_key:"direct_rest"|"tunnel_rest"|"outbound_agent"; priority:number;enabled:number;
   endpoint_url:string|null;health_status:string;latency_ms:number|null;last_checked_at:string|null;
   last_seen_at:string|null;last_error:string|null;is_active_route:number;username?:string;password?:string};
+type SettingsResult={success:boolean;modes:Mode[];error?:string};
 const labels={direct_rest:"Mode 1 · Direct REST",tunnel_rest:"Mode 2 · Tunnel REST",outbound_agent:"Mode 3 · Outbound agent"};
 const url="/api/mikrotik/connection-modes";
 export function RouterFailoverSettings({id,name,canManage,onInstall}:{id:number;name:string;canManage:boolean;onInstall?:()=>void}){
@@ -17,7 +18,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall}:{id:number;
       loading=true;
       try{
         const r=await fetch(url+"?router_id="+id,{signal:controller.signal,cache:"no-store"});
-        const j=await r.json();
+        const j=await r.json() as SettingsResult;
         if(!r.ok||!j.success)throw Error(j.error||"Could not load connections");
         let latest=j.modes as Mode[];
         const stale=latest.some(m=>m.enabled && m.mode_key!=="outbound_agent" && (!m.last_checked_at ||
@@ -25,7 +26,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall}:{id:number;
         if(canManage && stale){
           const probe=await fetch(url,{method:"POST",signal:controller.signal,headers:{"Content-Type":"application/json"},
             body:JSON.stringify({op:"test_all",router_id:id})});
-          const checked=await probe.json();
+          const checked=await probe.json() as SettingsResult;
           if(probe.ok && checked.success)latest=checked.modes;
         }
         if(!controller.signal.aborted)setLive(latest);
@@ -42,22 +43,22 @@ export function RouterFailoverSettings({id,name,canManage,onInstall}:{id:number;
     try{
       const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
         op,router_id:id,modes:(draft??live).map(m=>({...m,enabled:!!m.enabled}))})});
-      const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Request failed");
+      const j=await r.json() as SettingsResult;if(!r.ok||!j.success)throw Error(j.error||"Request failed");
       setLive(j.modes);if(op==="save")setDraft(null);
       setMessage(t(op==="save"?"Connection settings saved":"Health check complete"));
     }catch(e){setMessage(e instanceof Error?e.message:"Request failed");}finally{setBusy(false);}
   }
   const active=live.find(m=>m.is_active_route);
-  return <section aria-label={t("Router connection settings")} style={{display:"grid",gap:10,padding:16}}>
+  return <section data-section-key="mikrotik-connection-settings" aria-label={t("Router connection settings")} style={{display:"grid",gap:10,padding:16}}>
     <h3>{name} · {t("Router connections")}</h3>
     {live.length>0&&<strong>{active?"⚡ "+t("Active path")+" · "+labels[active.mode_key]:t("No confirmed active path")}</strong>}
     {(draft??live).map(m=>{
       const state=live.find(r=>r.mode_key===m.mode_key)??m;
       const badge=!state.enabled?t("Disabled"):state.health_status==="connected"?"🟢 "+t("Connected"):state.health_status==="stale"?t("Last check expired"):state.health_status==="not_tested"?t("Not tested"):state.health_status==="unreachable"?"⚠️ "+t("Unreachable"):"🔴 "+t("Disconnected");
-      return <fieldset key={m.mode_key} disabled={!canManage||busy} style={{display:"grid",gap:6}}>
+      return <fieldset data-mode={m.mode_key} key={m.mode_key} disabled={!canManage||busy} style={{display:"grid",gap:6}}>
         <legend>{labels[m.mode_key]}</legend><strong>{badge}</strong>
-        <label><input type="checkbox" checked={!!m.enabled} onChange={e=>edit(m.mode_key,{enabled:Number(e.target.checked)})}/> {t("Enabled")}</label>
-        <label>{t("Priority")} <select value={m.priority} onChange={e=>{
+        <label><input name={m.mode_key+"-enabled"} type="checkbox" checked={!!m.enabled} onChange={e=>edit(m.mode_key,{enabled:Number(e.target.checked)})}/> {t("Enabled")}</label>
+        <label>{t("Priority")} <select name={m.mode_key+"-priority"} value={m.priority} onChange={e=>{
           const n=Number(e.target.value);setDraft((draft??live).map(row=>row===m?{...row,priority:n}:row.priority===n?{...row,priority:m.priority}:row));
         }}>{[1,2,3].map(n=><option key={n}>{n}</option>)}</select></label>
         {m.mode_key!=="outbound_agent"&&<>

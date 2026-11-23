@@ -1,4 +1,4 @@
-function routerMasterKeyBytes(secret?: string): Uint8Array {
+function routerMasterKeyBytes(secret?: string) {
   if (!secret || !/^[0-9a-f]{64}$/i.test(secret)) throw new Error("NID_ENCRYPTION_KEY must be configured as 64 hexadecimal characters.");
   const out = new Uint8Array(32);
   for (let i=0;i<32;i++) out[i]=parseInt(secret.slice(i*2,i*2+2),16);
