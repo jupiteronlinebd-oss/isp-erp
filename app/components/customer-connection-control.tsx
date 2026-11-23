@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
 
 type State = "on" | "off";
@@ -22,67 +22,119 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  const [busy,setBusy]=useState(false);
  const [optimistic,setOptimistic]=useState<State|null>(null);
  const [error,setError]=useState("");
+ const root=useRef<HTMLDivElement>(null);
+ const [visible,setVisible]=useState(!lazy);
+ const readCurrent=useRef<(()=>Promise<Control|null>)|null>(null);
+ const cancelRead=useRef<(()=>void)|null>(null);
+ const mutation=useRef<{reader:(()=>Promise<Control|null>)|null}|null>(null);
  async function read():Promise<Control|null>{
-  const response=await fetch("/api/customer-connection-control?customer_id="+encodeURIComponent(customerId),{credentials:"same-origin",cache:"no-store"});
-  const result=await response.json() as Read;
-  if(!response.ok||!result.success)throw new Error(result.error||"Connection status unavailable");
-  setControl(result.data);
-  setMapped(result.router_mapped);
-  setUnique(result.pppoe_unique);
-  setAgent(result.agent||null);
-  setLoaded(true);
-  return result.data;
+  if(!readCurrent.current)throw new Error("Connection status unavailable");
+  return readCurrent.current();
  }
  useEffect(()=>{
-  let valid=true;
-  setControl(null);setLoaded(false);setMapped(false);setUnique(false);setAgent(null);setError("");
-  // Always hydrate persisted desired state on mount, including lazy table rows.
-  // A stale observed PPPoE status must never override a queued ON/OFF request.
-  if(!allowed)return;
-  void fetch("/api/customer-connection-control?customer_id="+encodeURIComponent(customerId),{credentials:"same-origin",cache:"no-store"})
-   .then(async response=>{const result=await response.json() as Read;if(!response.ok||!result.success)throw new Error(result.error||"Connection status unavailable");return result;})
-   .then(result=>{if(valid){setControl(result.data);setMapped(result.router_mapped);setUnique(result.pppoe_unique);setAgent(result.agent||null);setLoaded(true);}})
-   .catch(e=>{if(valid)setError(e instanceof Error?e.message:"Status unavailable");});
-  return ()=>{valid=false;};
- },[customerId,lazy,allowed]);
- // Refresh pending/failed commands every 2 seconds without reloading the page.
- // Lazy table rows do not poll until an operator actually uses their control.
+  if(!lazy||typeof IntersectionObserver==="undefined"){setVisible(true);return;}
+  let active=true;
+  setVisible(false);
+  const observer=new IntersectionObserver(entries=>{
+   if(active)setVisible(entries.some(entry=>entry.isIntersecting));
+  },{rootMargin:"100px"});
+  if(root.current)observer.observe(root.current);
+  return()=>{active=false;observer.disconnect();};
+ },[customerId,lazy]);
  useEffect(()=>{
-  if(!allowed||!loaded||!control||control.sync_state==="synced")return;
+  let active=true;
+  let pending:{controller:AbortController;promise:Promise<Control|null>}|null=null;
+  const cancel=()=>{const current=pending;pending=null;current?.controller.abort();};
+  const load=():Promise<Control|null>=>{
+   if(!active||!allowed)return Promise.reject(new Error("Connection status unavailable"));
+   if(pending)return pending.promise;
+   const controller=new AbortController();
+   const request={controller,promise:Promise.resolve<Control|null>(null)};
+   request.promise=(async()=>{
+    const response=await fetch("/api/customer-connection-control?customer_id="+encodeURIComponent(customerId),{
+     credentials:"same-origin",cache:"no-store",signal:controller.signal
+    });
+    const result=await response.json() as Read;
+    if(!active||controller.signal.aborted)throw new DOMException("Request cancelled","AbortError");
+    if(!response.ok||!result.success)throw new Error(result.error||"Connection status unavailable");
+    setControl(result.data);setMapped(result.router_mapped);setUnique(result.pppoe_unique);
+    setAgent(result.agent||null);setLoaded(true);setError("");
+    return result.data;
+   })().finally(()=>{if(pending===request)pending=null;});
+   pending=request;
+   return request.promise;
+  };
+  readCurrent.current=load;cancelRead.current=cancel;
+  setControl(null);setLoaded(false);setMapped(false);setUnique(false);setAgent(null);setError("");setBusy(false);setOptimistic(null);
+  return()=>{
+   active=false;cancel();
+   if(mutation.current?.reader===load)mutation.current=null;
+   if(readCurrent.current===load)readCurrent.current=null;
+   if(cancelRead.current===cancel)cancelRead.current=null;
+  };
+ },[customerId,allowed]);
+ useEffect(()=>{
+  if(!allowed)return;
+  if(!visible)return;
+  let active=true;
+  const load=readCurrent.current,cancel=cancelRead.current;
+  const refresh=()=>{
+   if(document.visibilityState==="hidden"){cancel?.();return;}
+   if(mutation.current)return;
+   void load?.().catch(e=>{
+    if(active&&e?.name!=="AbortError")setError(e instanceof Error?e.message:"Status unavailable");
+   });
+  };
+  // Hydrate the persisted desired state before enabling a visible control.
+  // Off-screen table rows do not compete with route navigation for requests.
+  refresh();
+  document.addEventListener("visibilitychange",refresh);
+  return()=>{active=false;document.removeEventListener("visibilitychange",refresh);cancel?.();};
+ },[customerId,lazy,allowed,visible]);
+ // Poll only hydrated, visible controls; share one in-flight read per control.
+ useEffect(()=>{
+  if(!allowed||!visible||busy||!loaded||!control||control.sync_state==="synced")return;
   let active=true;
   const timer=window.setInterval(()=>{
-   void fetch("/api/customer-connection-control?customer_id="+encodeURIComponent(customerId),{credentials:"same-origin",cache:"no-store"})
-    .then(async res=>{const body=await res.json() as Read;if(!res.ok||!body.success)throw new Error(body.error||"Sync status unavailable");return body;})
-    .then(body=>{if(active){setControl(body.data);setMapped(body.router_mapped);setUnique(body.pppoe_unique);setAgent(body.agent||null);}})
+   if(!active||mutation.current||document.visibilityState==="hidden")return;
+   void read()
     .catch(()=>{/* Retain the last known desired state; never fabricate a router ACK. */});
   },2000);
   return()=>{active=false;window.clearInterval(timer);};
- },[allowed,loaded,control?.version,control?.sync_state,customerId]);
+ },[allowed,visible,busy,loaded,control?.version,control?.sync_state,customerId]);
  async function requestState(desired:State){
-  if(busy)return;
+  if(busy||mutation.current)return;
   // Confirm a new Internet state request, but do not re-confirm an explicit retry
   // of an already persisted pending/failed request.
   if(control?.desired_state!==desired && !window.confirm(desired==="off"
    ? "Request PPPoE Internet OFF for this customer? This does not change billing status. The router may apply it later when online."
    : "Request PPPoE Internet ON for this customer? This does not change billing status. The router may apply it later when online."))return;
+  const operation={reader:readCurrent.current};
+  mutation.current=operation;
+  const isCurrent=()=>mutation.current===operation&&readCurrent.current===operation.reader;
   setOptimistic(desired);setBusy(true);setError("");
   try{
    const current=loaded?control:await read();
+   if(!isCurrent())return;
    if(current?.desired_state===desired&&current.sync_state==="synced")return;
+   // An earlier read must not overwrite the state returned by this command.
+   cancelRead.current?.();
    const response=await fetch("/api/customer-connection-control",{
     method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({customer_id:customerId,desired_state:desired,expected_version:current?.version??0})
    });
    const result=await response.json() as {success?:boolean;error?:string;version?:number;sync_state?:Control["sync_state"]};
+   if(!isCurrent())return;
    if(!response.ok||!result.success)throw new Error(result.error||"Could not save ON/OFF request");
    setControl({desired_state:desired,sync_state:result.sync_state||"pending",version:result.version??current?.version??1});
   }catch(e){
+   if(!isCurrent())return;
    const message=e instanceof Error?e.message:"Failed to save request";
    if(/Concurrent request; refresh and retry/i.test(message)){
-    try{await read();}catch{setError("Could not refresh connection state");}
+    try{await read();}catch{if(isCurrent())setError("Could not refresh connection state");}
    }else setError(message);
   }
-  finally{setOptimistic(null);setBusy(false);}
+  finally{if(isCurrent()){mutation.current=null;setOptimistic(null);setBusy(false);}}
  }
  // Keep the original OFF — slider — ON appearance from the live-status column.
  // A queued request is a desired state; it is not proof that the PPPoE session changed.
@@ -110,7 +162,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    :"";
  const actualStatus=observed==="on"?"Online":observed==="off"?"Offline":"Unknown";
  const actualColor=actualStatus==="Online"?"#166534":actualStatus==="Offline"?"#b4232c":"#64748b";
- return <div aria-label="Internet connection ON/OFF" style={{display:"inline-flex",flexDirection:"column",gap:4,maxWidth:235}}>
+ return <div ref={root} aria-label="Internet connection ON/OFF" style={{display:"inline-flex",flexDirection:"column",gap:4,maxWidth:235}}>
   <button type="button" role="switch" aria-label={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}; ${t("Actual connection")}: ${t(actualStatus)}; ${t("click to request")} ${displayed==="on"?"OFF":"ON"}`}
    aria-checked={displayed===null?"mixed":displayed==="on"} disabled={!switchable}
    title={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"} · ${t("Actual connection")}: ${t(actualStatus)}`}

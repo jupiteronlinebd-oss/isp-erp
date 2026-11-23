@@ -57,6 +57,7 @@ export default function SessionLocationGuard(){
     }
    }
    if(!mounted||expired||document.visibilityState==="hidden"){inFlight=false;return;}
+   try{
    navigator.geolocation.getCurrentPosition(async position=>{
     if(!mounted||expired){inFlight=false;return;}
     try{
@@ -79,6 +80,14 @@ export default function SessionLocationGuard(){
     // Ask the server about validity instead of inferring expiry from a missing fix.
     void probe();
    },{enableHighAccuracy:true,maximumAge:20_000,timeout:8000});
+   }catch{
+    // Some embedded browsers throw synchronously before invoking either GPS callback.
+    // Do not leave inFlight stuck, and do not mistake a browser API failure for logout.
+    inFlight=false;
+    notice(true);
+    // Defer the status probe until any outer in-progress probe has released its lock.
+    void Promise.resolve().then(()=>probe());
+   }
   };
   tick();
   const retry=window.setInterval(tick,20_000);
