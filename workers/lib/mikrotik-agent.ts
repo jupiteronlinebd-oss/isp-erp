@@ -769,22 +769,34 @@ export async function handleMikrotikAgentAccounting(request: Request, env: any):
     console.warn("MikroTik PPPoE accounting duplicate", { routerId: networkRouterId, eventIdLength: eventId.length });
     return Response.json({ success: true, duplicate: true, accepted: 0 }, { headers });
   }
+  // IPv6 metadata is optional on existing accounting installations. Discover
+  // these two columns once, without changing schema or hiding real D1 errors.
+  const sessionColumnNames = Number(settings.session_enabled) === 1 && normalized.length
+    ? new Set((await env.DB.prepare("PRAGMA table_info(network_pppoe_sessions)").all<{ name: string }>()).results.map(column => column.name))
+    : new Set<string>();
+  const ipv6Columns = (["ipv6_prefix", "ipv6_address"] as const).filter(column => sessionColumnNames.has(column));
+  const ipv6ColumnSql = ipv6Columns.map(column => "," + column).join("");
+  const ipv6ValueSql = ipv6Columns.map(() => ",?").join("");
+  const ipv6UpdateSql = ipv6Columns.map(column => column === "ipv6_prefix"
+    ? "ipv6_prefix=COALESCE(excluded.ipv6_prefix,network_pppoe_sessions.ipv6_prefix),"
+    : "ipv6_address=excluded.ipv6_address,").join("\n");
   const statements: any[] = [];
   for (const row of normalized) {
     if (Number(settings.session_enabled) === 1) statements.push(env.DB.prepare(`INSERT INTO network_pppoe_sessions(
-      router_id,customer_id,pppoe_username,customer_code,session_id,caller_id,service_name,remote_ip,ipv6_prefix,ipv6_address,started_at,last_seen_at,
+      router_id,customer_id,pppoe_username,customer_code,session_id,caller_id,service_name,remote_ip${ipv6ColumnSql},started_at,last_seen_at,
       duration_seconds,upload_bytes,download_bytes,status,source_event_id,updated_at)
-      VALUES(?,?,?,?,?,?,'pppoe',?,?,?,?,?,?,?,?,'active',?,datetime('now'))
+      VALUES(?,?,?,?,?,?,'pppoe',?${ipv6ValueSql},?,?,?,?,?,'active',?,datetime('now'))
       ON CONFLICT(router_id,session_id) DO UPDATE SET customer_id=COALESCE(excluded.customer_id,network_pppoe_sessions.customer_id),
       customer_code=COALESCE(excluded.customer_code,network_pppoe_sessions.customer_code),caller_id=COALESCE(excluded.caller_id,network_pppoe_sessions.caller_id),
       remote_ip=COALESCE(excluded.remote_ip,network_pppoe_sessions.remote_ip),
-      ipv6_prefix=COALESCE(excluded.ipv6_prefix,network_pppoe_sessions.ipv6_prefix),
-      ipv6_address=excluded.ipv6_address,
+      ${ipv6UpdateSql}
       started_at=CASE WHEN excluded.duration_seconds>0 THEN excluded.started_at ELSE network_pppoe_sessions.started_at END,
       last_seen_at=excluded.last_seen_at,duration_seconds=MAX(network_pppoe_sessions.duration_seconds,excluded.duration_seconds),
       upload_bytes=MAX(network_pppoe_sessions.upload_bytes,excluded.upload_bytes),download_bytes=MAX(network_pppoe_sessions.download_bytes,excluded.download_bytes),
       ended_at=NULL,status='active',source_event_id=excluded.source_event_id,updated_at=datetime('now')`)
-      .bind(networkRouterId,row.customer?.id??null,row.username,row.customer?.client_code??null,row.sessionId,row.callerId,row.remoteIp,row.ipv6Prefix,row.ipv6Address,row.sessionStartedAt,timestamp,row.sessionUptimeSeconds??0,row.upload,row.download,eventId));
+      .bind(networkRouterId,row.customer?.id??null,row.username,row.customer?.client_code??null,row.sessionId,row.callerId,row.remoteIp,
+        ...ipv6Columns.map(column => column === "ipv6_prefix" ? row.ipv6Prefix : row.ipv6Address),
+        row.sessionStartedAt,timestamp,row.sessionUptimeSeconds??0,row.upload,row.download,eventId));
     if (Number(settings.usage_enabled) === 1) statements.push(env.DB.prepare(`INSERT OR IGNORE INTO network_pppoe_usage_samples(
       router_id,customer_id,pppoe_username,customer_code,session_id,remote_ip,upload_bytes_total,download_bytes_total,
       upload_bytes_delta,download_bytes_delta,sampled_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
