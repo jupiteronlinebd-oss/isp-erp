@@ -43,66 +43,7 @@
   :local endTagLocal $5
   :return ([:pick $s 0 $first] . $startTagLocal . ":if (false) do={" . $endTagLocal . [:pick $s $first $after] . $startTagLocal . "}" . $endTagLocal . [:pick $s $after [:len $s]])
  }
- :local proposed ""
- :local changed false
- :if ([:typeof [:find $original $startTag]]="num") do={
-  :local restored [$strip $original $startTag $endTag]
-  :local p ([$findUnique $original $digestTag]+[:len $digestTag])
-  :local checksum [:pick $original $p ($p+128)]
-  :if ([:convert $restored from=raw transform=sha512 to=hex]!=$checksum) do={ :error "The original source changed after install; review before restoring" }
-  :if ($restoring) do={ :set proposed $restored; :set changed true } else={ :put "JOS-R5 monitor update is already installed" }
- } else={
-  :if ($restoring) do={ :error "No JOS-R5 update to restore" }
-  :local primary ":local endpoint \"https://erp.jupiterbd.net/api/network-ingest/1\""
-  :local secondary ":local endpoint \"https://jupiterbd-erp.jupiteronlinebd.workers.dev/api/network-ingest/1\""
-  :if (([:typeof [:find $original $primary]]!="num") && ([:typeof [:find $original $secondary]]!="num")) do={ :error "Wrong HTTPS sender or router ID; expected JOS-R5 HTTPS #1" }
-  :local endpointPos [$findUnique $original ":local endpoint "]
-  :local keyPos [$findUnique $original ":local token "]
-  :local eventPos [$findUnique $original ":local eventBase "]
-  :local heartbeatPos [$findUnique $original ":local hb "]
-  :local nextLine [:find $original "\n" $heartbeatPos]
-  :local hbMarker "http-data=\$hb "
-  :local sendPos [$findUnique $original $hbMarker]
-  :if (([:typeof $nextLine]!="num") || ($keyPos>=$heartbeatPos) || ($endpointPos>=$heartbeatPos) || ($eventPos>=$heartbeatPos) || ($sendPos<=$nextLine)) do={ :error "Unrecognized heartbeat layout" }
-  :local pos ($nextLine+1)
-  :set proposed $original
-
-  # Disable only the recognized old sampler. The original lines stay inside a reversible guard.
-  :if ([:typeof [:find $proposed "traffic_sample"]]="num") do={
-   :local a [$findUnique $proposed ":global jupiterTrafficRx 0"]
-   :local trafficEndMarker "http-data=\$trafficEvent check-certificate=yes output=none"
-   :local z [$findUnique $proposed $trafficEndMarker]
-   :set z ($z+[:len $trafficEndMarker])
-   :if (($a<=$sendPos) || ($z<=$a) || (($z-$a)>1400) || ([:typeof [:find [:pick $proposed $a $z] "/interface monitor-traffic aggregate once"] ]!="num")) do={ :error "Unrecognized traffic sampler; original kept" }
-   :set proposed [$guardRegion $proposed $a $z $startTag $endTag]
-  }
-  :if ([:typeof [:find $proposed "josIpamPending"]]="num") do={
-   :local ipamMarker ":if (\$collectDiscovery && ((\$targetConfig->\"ipam\")"
-   :local a [$findUnique $proposed $ipamMarker]
-   :local tail "} do={ :log warning \"ERP IPAM sample skipped\" }"
-   :local z [$findUnique $proposed $tail]
-   :local tailLine [:find $proposed "\n" ($z+[:len $tail]-1)]
-   :if ([:typeof $tailLine]!="num") do={ :error "Unrecognized IPAM end of line" }
-   :local closeAt ($tailLine+1)
-   :if (([:pick $proposed $closeAt ($closeAt+1)]!="}") || ($a<=$sendPos) || ($z<=$a) || (($closeAt-$z)>53)) do={ :error "Unrecognized IPAM sampler; original kept" }
-   :set proposed [$guardRegion $proposed $a ($closeAt+1) $startTag $endTag]
-  }
-  # Reuse a successful policy GET for the original sender's target list.
-  :local getPrefix ":local targetResponse [/tool fetch url=(\$endpoint . \"/ping-targets\")"
-  :if ([:typeof [:find $proposed $getPrefix]]="num") do={
-   :local a [$findUnique $proposed $getPrefix]
-   :local lineEnd [:find $proposed "\n" $a]
-   :if (([:typeof $lineEnd]!="num") || ($a<=$sendPos)) do={ :error "Unrecognized target list request" }
-   :local lastChar [:pick $proposed ($lineEnd-1) $lineEnd]
-   :local z $lineEnd
-   :if ($lastChar="\r") do={ :set z ($z-1) }
-   :if ([:pick $proposed ($z-1) $z]!="]") do={ :error "Custom target list request; original kept" }
-   :local reuseReply ":set josR5SharedReply \$targetResponse\n}\n:local targetResponse \$josR5SharedReply"
-   :set proposed [$insertAt $proposed $z $reuseReply $startTag $endTag]
-   :local checkReply ":if ([:typeof \$josR5SharedReply]!=\"array\") do={"
-   :set proposed [$insertAt $proposed $a $checkReply $startTag $endTag]
-  }
-  :local payload (":local josR5SharedReply\n" . \
+ :local payload (":local josR5SharedReply\n" . \
    "{\n" . \
    " :global josIpamPending\n" . \
    " :set josIpamPending \"\"\n" . \
@@ -222,68 +163,134 @@
    "}\n" . \
    ":if (\$r5Graph && ([/system resource get cpu-load] < 70)) do={\n" . \
    " :onerror graphErr in={\n" . \
-   "  :global josR5PortBase\n" . \
-   "  :global josR5PortTime\n" . \
-   "  :global josR5PortCursor\n" . \
-   "  :local elapsed 0\n" . \
-   "  :local tick [/system resource get uptime]\n" . \
-   "  :if ([:typeof \$josR5PortTime]=\"time\") do={ :set elapsed ([:tonsec (\$tick - \$josR5PortTime)] / 1000000) }\n" . \
-   "  :if (([:typeof \$josR5PortTime]!=\"time\") || (\$elapsed<0) || (\$elapsed>=30000)) do={\n" . \
-   "   :local counters [:toarray \"\"]\n" . \
-   "   :local portNames [:toarray \"\"]\n" . \
-   "   :local sumRx 0\n" . \
-   "   :local sumTx 0\n" . \
-   "   :local valid true\n" . \
-   "   :local previousOK (([:typeof \$josR5PortBase]=\"array\") && (\$elapsed>=30000) && (\$elapsed<=180000))\n" . \
-   "   :local physical [/interface print stats as-value proplist=name,rx-byte,tx-byte where type=\"ether\"]\n" . \
-   "   :foreach stat in=\$physical do={\n" . \
-   "    :local label [:tostr (\$stat->\"name\")]\n" . \
-   "    :local rx [:tonum (\$stat->\"rx-byte\")]\n" . \
-   "    :local tx [:tonum (\$stat->\"tx-byte\")]\n" . \
-   "    :if ((\$label=\"\") || ([:typeof \$rx]!=\"num\") || ([:typeof \$tx]!=\"num\") || (\$rx<0) || (\$tx<0)) do={\n" . \
-   "     :set valid false\n" . \
-   "    } else={\n" . \
-   "     :set (\$counters->\$label) {\"rx\"=\$rx;\"tx\"=\$tx}\n" . \
-   "     :set portNames (\$portNames,\$label)\n" . \
-   "     :if (\$previousOK) do={\n" . \
-   "      :local prev (\$josR5PortBase->\$label)\n" . \
-   "      :if ([:typeof \$prev]!=\"array\") do={ :set valid false } else={\n" . \
-   "       :local dr (\$rx - (\$prev->\"rx\"))\n" . \
-   "       :local dt (\$tx - (\$prev->\"tx\"))\n" . \
-   "       :if ((\$dr<0) || (\$dt<0)) do={ :set valid false } else={\n" . \
-   "        :set sumRx (\$sumRx+\$dr)\n" . \
-   "        :set sumTx (\$sumTx+\$dt)\n" . \
-   "       }\n" . \
+   "  :local before [:toarray \"\"]\n" . \
+   "  :local first [/interface print stats as-value proplist=name,rx-byte,tx-byte where type=\"ether\"]\n" . \
+   "  :local started [:timestamp]\n" . \
+   "  :foreach item in=\$first do={\n" . \
+   "   :local label [:tostr (\$item->\"name\")]\n" . \
+   "   :local rx [:tonum (\$item->\"rx-byte\")]\n" . \
+   "   :local tx [:tonum (\$item->\"tx-byte\")]\n" . \
+   "   :if ((\$label!=\"\") && ([:typeof \$rx]=\"num\") && ([:typeof \$tx]=\"num\") && (\$rx>=0) && (\$tx>=0)) do={ :set (\$before->\$label) {\"rx\"=\$rx;\"tx\"=\$tx} }\n" . \
+   "  }\n" . \
+   "  :if ([:len \$before]>0) do={\n" . \
+   "   :delay 1s\n" . \
+   "   :local second [/interface print stats as-value proplist=name,rx-byte,tx-byte where type=\"ether\"]\n" . \
+   "   :local elapsed ([:tonsec ([:timestamp] - \$started)] / 1000000)\n" . \
+   "   :if ((\$elapsed>=500) && (\$elapsed<=5000)) do={\n" . \
+   "    :local sumRx 0\n" . \
+   "    :local sumTx 0\n" . \
+   "    :local rates [:toarray \"\"]\n" . \
+   "    :local ports [:toarray \"\"]\n" . \
+   "    :foreach item in=\$second do={\n" . \
+   "     :local label [:tostr (\$item->\"name\")]\n" . \
+   "     :local old (\$before->\$label)\n" . \
+   "     :local rx [:tonum (\$item->\"rx-byte\")]\n" . \
+   "     :local tx [:tonum (\$item->\"tx-byte\")]\n" . \
+   "     :if (([:typeof \$old]=\"array\") && ([:typeof \$rx]=\"num\") && ([:typeof \$tx]=\"num\")) do={\n" . \
+   "      :local dr (\$rx - (\$old->\"rx\"))\n" . \
+   "      :local dt (\$tx - (\$old->\"tx\"))\n" . \
+   "      :if ((\$dr>=0) && (\$dt>=0)) do={\n" . \
+   "       :set sumRx (\$sumRx+\$dr)\n" . \
+   "       :set sumTx (\$sumTx+\$dt)\n" . \
+   "       :set (\$rates->\$label) {\"rx\"=((\$dr * 8000) / \$elapsed);\"tx\"=((\$dt * 8000) / \$elapsed)}\n" . \
+   "       :set ports (\$ports,\$label)\n" . \
    "      }\n" . \
    "     }\n" . \
    "    }\n" . \
-   "   }\n" . \
-   "   :local samples [:toarray \"\"]\n" . \
-   "   :if (\$previousOK && \$valid && ([:len \$portNames]>0) && ([:len \$counters]=[:len \$josR5PortBase])) do={\n" . \
-   "    :local rxRate ((\$sumRx * 8000) / \$elapsed)\n" . \
-   "    :local txRate ((\$sumTx * 8000) / \$elapsed)\n" . \
-   "    :set samples {0}; :set (\$samples->0) {\"event_id\"=(\"traffic-\" . \$eventBase);\"event_type\"=\"traffic_sample\";\"timestamp\"=\$stamp;\"interface_name\"=\"aggregate\";\"rx_bps\"=\$rxRate;\"tx_bps\"=\$txRate}\n" . \
-   "    :if (([:typeof \$josR5PortCursor]!=\"num\") || (\$josR5PortCursor>=[:len \$portNames])) do={ :set josR5PortCursor 0 }\n" . \
-   "    :local portLabel (\$portNames->\$josR5PortCursor)\n" . \
-   "    :set josR5PortCursor (\$josR5PortCursor+1)\n" . \
-   "    :local curr (\$counters->\$portLabel)\n" . \
-   "    :local prev (\$josR5PortBase->\$portLabel)\n" . \
-   "    :local prx ((((\$curr->\"rx\") - (\$prev->\"rx\")) * 8000) / \$elapsed)\n" . \
-   "    :local ptx ((((\$curr->\"tx\") - (\$prev->\"tx\")) * 8000) / \$elapsed)\n" . \
-   "    :if ((\$portLabel!=\"aggregate\") && ([:len \$portLabel]<=64)) do={\n" . \
-   "     :set samples (\$samples,0); :set (\$samples->1) {\"event_id\"=(\"port-\" . \$eventBase);\"event_type\"=\"traffic_sample\";\"timestamp\"=\$stamp;\"interface_name\"=\$portLabel;\"rx_bps\"=\$prx;\"tx_bps\"=\$ptx}\n" . \
+   "    :local n [:len \$ports]\n" . \
+   "    :if (\$n>0) do={\n" . \
+   "     :local sendRate do={\n" . \
+   "      :local body [:serialize to=json value=\$1 options=json.no-string-conversion]\n" . \
+   "      /tool fetch url=\$2 http-method=post http-header-field=(\"Authorization: Bearer \" . \$3 . \",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)\") http-data=\$body check-certificate=yes http-max-redirect-count=0 duration=5s output=none\n" . \
+   "     }\n" . \
+   "     :if ((\$n=[:len \$first]) && (\$n=[:len \$second])) do={\n" . \
+   "      :local sample {\"event_id\"=(\"traffic-\" . \$eventBase);\"event_type\"=\"traffic_sample\";\"timestamp\"=\$stamp;\"interface_name\"=\"aggregate\";\"rx_bps\"=((\$sumRx * 8000) / \$elapsed);\"tx_bps\"=((\$sumTx * 8000) / \$elapsed)}\n" . \
+   "      \$sendRate \$sample \$endpoint \$token\n" . \
+   "     }\n" . \
+   "     :local slot (([:tonsec [/system resource get uptime]] / 30000000000) % \$n)\n" . \
+   "     :local name (\$ports->\$slot)\n" . \
+   "     :if ((\$name!=\"aggregate\") && ([:len \$name]<=64)) do={\n" . \
+   "      :local rate (\$rates->\$name)\n" . \
+   "      :local sample {\"event_id\"=(\"port-\" . \$eventBase);\"event_type\"=\"traffic_sample\";\"timestamp\"=\$stamp;\"interface_name\"=\$name;\"rx_bps\"=(\$rate->\"rx\");\"tx_bps\"=(\$rate->\"tx\")}\n" . \
+   "      \$sendRate \$sample \$endpoint \$token\n" . \
+   "     }\n" . \
    "    }\n" . \
-   "   }\n" . \
-   "   :set josR5PortTime \$tick\n" . \
-   "   :set josR5PortBase \$counters\n" . \
-   "   :foreach sample in=\$samples do={\n" . \
-   "    :local body [:serialize to=json value=\$sample options=json.no-string-conversion]\n" . \
-   "    /tool fetch url=\$endpoint http-method=post http-header-field=(\"Authorization: Bearer \" . \$token . \",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)\") http-data=\$body check-certificate=yes http-max-redirect-count=0 duration=5s output=none\n" . \
    "   }\n" . \
    "  }\n" . \
    " } do={ :log warning \"JOS-R5: traffic sample unavailable\" }\n" . \
    "}\n" . \
+   "\n" . \
    "}")
+ :local proposed ""
+ :local changed false
+ :if ([:typeof [:find $original $startTag]]="num") do={
+  :local restored [$strip $original $startTag $endTag]
+  :local p ([$findUnique $original $digestTag]+[:len $digestTag])
+  :local checksum [:pick $original $p ($p+128)]
+  :if ([:convert $restored from=raw transform=sha512 to=hex]!=$checksum) do={ :error "The original source changed after install; review before restoring" }
+  :if ($restoring) do={ :set proposed $restored; :set changed true } else={
+   :local payloadAt ($p+129)
+   :local payloadEnd [:find $original $endTag $payloadAt]
+   :if ([:typeof $payloadEnd]!="num") do={ :error "Incomplete monitor payload" }
+   :local previous [:pick $original $payloadAt $payloadEnd]
+   :if ($previous=$payload) do={ :put "JOS-R5 monitor update is already installed" } else={
+    :if ([:convert $previous from=raw transform=sha512 to=hex]!="8a79c62c6d00fc1a5f4dbf6a24fa74523b47e5ad1ef1f7944c9029643b0bd3d8754db6fc981ea76232b477ad72cdbffbcda2d00ef403a04c8f0d82469bbe0b8f") do={ :error "Unknown or edited monitor payload; previous monitor kept" }
+    :set proposed ([:pick $original 0 $payloadAt] . $payload . [:pick $original $payloadEnd [:len $original]])
+    :if ([$strip $proposed $startTag $endTag]!=$restored) do={ :error "Original source verification failed" }
+    :set changed true
+   }
+  }
+ } else={
+  :if ($restoring) do={ :error "No JOS-R5 update to restore" }
+  :local primary ":local endpoint \"https://erp.jupiterbd.net/api/network-ingest/1\""
+  :local secondary ":local endpoint \"https://jupiterbd-erp.jupiteronlinebd.workers.dev/api/network-ingest/1\""
+  :if (([:typeof [:find $original $primary]]!="num") && ([:typeof [:find $original $secondary]]!="num")) do={ :error "Wrong HTTPS sender or router ID; expected JOS-R5 HTTPS #1" }
+  :local endpointPos [$findUnique $original ":local endpoint "]
+  :local keyPos [$findUnique $original ":local token "]
+  :local eventPos [$findUnique $original ":local eventBase "]
+  :local heartbeatPos [$findUnique $original ":local hb "]
+  :local nextLine [:find $original "\n" $heartbeatPos]
+  :local hbMarker "http-data=\$hb "
+  :local sendPos [$findUnique $original $hbMarker]
+  :if (([:typeof $nextLine]!="num") || ($keyPos>=$heartbeatPos) || ($endpointPos>=$heartbeatPos) || ($eventPos>=$heartbeatPos) || ($sendPos<=$nextLine)) do={ :error "Unrecognized heartbeat layout" }
+  :local pos ($nextLine+1)
+  :set proposed $original
+
+  # Disable only the recognized old sampler. The original lines stay inside a reversible guard.
+  :if ([:typeof [:find $proposed "traffic_sample"]]="num") do={
+   :local a [$findUnique $proposed ":global jupiterTrafficRx 0"]
+   :local trafficEndMarker "http-data=\$trafficEvent check-certificate=yes output=none"
+   :local z [$findUnique $proposed $trafficEndMarker]
+   :set z ($z+[:len $trafficEndMarker])
+   :if (($a<=$sendPos) || ($z<=$a) || (($z-$a)>1400) || ([:typeof [:find [:pick $proposed $a $z] "/interface monitor-traffic aggregate once"] ]!="num")) do={ :error "Unrecognized traffic sampler; original kept" }
+   :set proposed [$guardRegion $proposed $a $z $startTag $endTag]
+  }
+  :if ([:typeof [:find $proposed "josIpamPending"]]="num") do={
+   :local ipamMarker ":if (\$collectDiscovery && ((\$targetConfig->\"ipam\")"
+   :local a [$findUnique $proposed $ipamMarker]
+   :local tail "} do={ :log warning \"ERP IPAM sample skipped\" }"
+   :local z [$findUnique $proposed $tail]
+   :local tailLine [:find $proposed "\n" ($z+[:len $tail]-1)]
+   :if ([:typeof $tailLine]!="num") do={ :error "Unrecognized IPAM end of line" }
+   :local closeAt ($tailLine+1)
+   :if (([:pick $proposed $closeAt ($closeAt+1)]!="}") || ($a<=$sendPos) || ($z<=$a) || (($closeAt-$z)>53)) do={ :error "Unrecognized IPAM sampler; original kept" }
+   :set proposed [$guardRegion $proposed $a ($closeAt+1) $startTag $endTag]
+  }
+  # Reuse a successful policy GET for the original sender's target list.
+  :local getPrefix ":local targetResponse [/tool fetch url=(\$endpoint . \"/ping-targets\")"
+  :if ([:typeof [:find $proposed $getPrefix]]="num") do={
+   :local a [$findUnique $proposed $getPrefix]
+   :local lineEnd [:find $proposed "\n" $a]
+   :if (([:typeof $lineEnd]!="num") || ($a<=$sendPos)) do={ :error "Unrecognized target list request" }
+   :local lastChar [:pick $proposed ($lineEnd-1) $lineEnd]
+   :local z $lineEnd
+   :if ($lastChar="\r") do={ :set z ($z-1) }
+   :if ([:pick $proposed ($z-1) $z]!="]") do={ :error "Custom target list request; original kept" }
+   :local reuseReply ":set josR5SharedReply \$targetResponse\n}\n:local targetResponse \$josR5SharedReply"
+   :set proposed [$insertAt $proposed $z $reuseReply $startTag $endTag]
+   :local checkReply ":if ([:typeof \$josR5SharedReply]!=\"array\") do={"
+   :set proposed [$insertAt $proposed $a $checkReply $startTag $endTag]
+  }
   :local checksum [:convert $original from=raw transform=sha512 to=hex]
   :set proposed [$insertAt $proposed $pos ($digestTag . $checksum . "\n" . $payload) $startTag $endTag]
   :if ([$strip $proposed $startTag $endTag]!=$original) do={ :error "Rollback check failed; original kept" }

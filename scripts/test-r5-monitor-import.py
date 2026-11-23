@@ -19,13 +19,31 @@ served = workspace / "downloads"
 served.mkdir(exist_ok=True)
 source = Path("public/downloads/JOS-R5-monitor-update.rsc")
 shutil.copyfile(source, served / "update.rsc")
+shutil.copyfile(workspace / "previous.rsc", served / "previous.rsc")
 shutil.copyfile(workspace / "fixture.txt", served / "fixture.txt")
 fixture_digest = hashlib.sha512((served / "fixture.txt").read_bytes()).hexdigest()
 
 events = []
+stream_started = threading.Event()
 
 
 class FixtureServer(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/traffic-stream":
+            return super().do_GET()
+        chunk = bytes(4096)
+        self.send_response(200)
+        self.send_header("Content-Length", str(150 * len(chunk)))
+        self.end_headers()
+        stream_started.set()
+        for _ in range(150):
+            try:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            time.sleep(0.1)
+
     def do_POST(self):
         if self.path != "/fixture-events":
             self.send_error(404)
@@ -89,7 +107,7 @@ try:
     require_output(":put [/system resource get version]", "7.24.5")
     command("/system identity set name=JOS-R5")
     command("/ip address add address=10.0.2.19/24 interface=ether1")
-    for filename in ("fixture.txt", "update.rsc"):
+    for filename in ("fixture.txt", "previous.rsc", "update.rsc"):
         require_output(f':put ([/tool fetch url=http://10.0.2.100/{filename} dst-path={filename} as-value]->"status")', "finished")
     script = '[/system script find where name="jos-erp-telemetry-heartbeat"]'
     digest = f':put ([:convert [/system script get {script} source] from=raw transform=sha512 to=hex]="{fixture_digest}")'
@@ -100,6 +118,13 @@ try:
     print("RouterOS 7.24.5 dry-run passed", flush=True)
     require_output("/import update.rsc", "JOS-R5 monitor updated")
     require_output("/import update.rsc", "already installed")
+    command(":global josR5Restore true")
+    require_output("/import update.rsc", "Previous JOS-R5 monitor restored")
+    require_output(digest, "true")
+    require_output("/import previous.rsc", "JOS-R5 monitor updated")
+    require_output("/import update.rsc", "JOS-R5 monitor updated")
+    require_output("/import update.rsc", "already installed")
+    print("Existing deployed monitor upgraded in place", flush=True)
     # Execute the sampler that the installer actually wrote, using guest Ethernet
     # counters and the loopback receiver. No production hostname is contacted.
     prefix = (
@@ -114,31 +139,21 @@ try:
         ':local a [:find $src ":if (\\$r5Graph && "]; '
         ':local z [:find $src "\\n}\\n# END JOS-R5-IPAM-RXTX-" $a]; '
         ':if (([:typeof $a]!="num") || ([:typeof $z]!="num")) do={ :error "Missing graph block" }; '
-        f'/system script add name=r5-fixture source=({quoted} . [:pick $src $a $z]) }}'
+        f'/system script add name=r5-fixture policy=ftp,read,test source=({quoted} . [:pick $src $a $z]) }}'
     )
-    def wait_for_cpu():
-        # A booting CHR may still be indexing packages while the first import finishes.
-        # Keep the actual sampler's <70% guard active.
-        for attempt in range(30):
-            output = command(':put ("load=" . [/system resource get cpu-load])')
-            load = re.search(r'load=(\d+)', output)
-            if load and int(load[1]) < 45:
-                return
-            time.sleep(2)
+    # Wait for guest boot load to settle, then create a measured nonzero flow
+    # on its only Ethernet interface. The sender gets the deployed monitor policies.
+    for _ in range(30):
+        output = command(':put ("load=" . [/system resource get cpu-load])')
+        load = re.search(r'load=(\d+)', output)
+        if load and int(load[1]) < 45:
+            break
+        time.sleep(2)
+    else:
         raise AssertionError("CHR did not settle below the sampling CPU limit")
-
-
-    def sample():
-        wait_for_cpu()
-        print("Guest CPU and condition:", command('{ :local cpu [/system resource get cpu-load]; :put ([:typeof $cpu] . "/" . $cpu . "/" . ($cpu < 70)) }'), flush=True)
-        print("Sampler result:", command("/system script run r5-fixture"), flush=True)
-    sample()
-    assert not events, "A single counter reading cannot measure throughput"
-    print("Interface counters:", command(':put [/interface print stats as-value proplist=name,rx-byte,tx-byte where type="ether"]'), flush=True)
-    print("First snapshot:", command('{ :global josR5PortBase; :global josR5PortTime; :put ([:typeof [/system resource get uptime]] . "/" . [:typeof $josR5PortTime] . "/" . [:len $josR5PortBase]) }'), flush=True)
-    time.sleep(31)
-    require_output(':put ([/tool fetch url=http://10.0.2.100/fixture.txt as-value output=user]->"status")', "finished")
-    sample()
+    command(':execute { /tool fetch url=http://10.0.2.100/traffic-stream output=none }')
+    assert stream_started.wait(8), "No fixture traffic"
+    command("/system script run r5-fixture use-script-permissions")
     print("Guest warnings:", command('/log print without-paging where topics~"warning"'), flush=True)
     print("Observed traffic samples:", events, flush=True)
     assert {event["interface_name"] for event in events} == {"aggregate", "ether1"}, events

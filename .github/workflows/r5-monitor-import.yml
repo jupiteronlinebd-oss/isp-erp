@@ -24,6 +24,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/r5-chr"
           curl --fail --location --retry 2 https://download.mikrotik.com/routeros/7.24.5/chr-7.24.5.img.zip -o "$RUNNER_TEMP/r5-chr/chr.zip"
           unzip -p "$RUNNER_TEMP/r5-chr/chr.zip" 'chr-7.24.5.img' > "$RUNNER_TEMP/r5-chr/chr.img"
+          git fetch --no-tags --depth=1 origin 403317b0d8bc16de87162b4f32111bac76409674
+          git show 403317b0d8bc16de87162b4f32111bac76409674:public/downloads/JOS-R5-monitor-update.rsc > "$RUNNER_TEMP/r5-chr/previous.rsc"
+          echo "1ba7e0d26fa74992aadae08e4327deaaec4b73c41c26847a92970798d8ec748c  $RUNNER_TEMP/r5-chr/previous.rsc" | sha256sum -c -
           node --experimental-strip-types --input-type=module -e '
             import { buildMikrotikTelemetrySource } from "./app/lib/mikrotik-telemetry-source.ts";
             process.stdout.write(buildMikrotikTelemetrySource("https://erp.jupiterbd.net/api/network-ingest/1", "LOCAL_TEST_ONLY", "7"));
