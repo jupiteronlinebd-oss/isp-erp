@@ -1,3 +1,4 @@
+import {assertBillReceiveDesign} from "./bill-receive-design";
 import validConfig from "./ui-schema.generated.js";
 import {destinations,fonts,widgetKeys} from "./ui-catalog";
 import type {UiConfig,UiNavItem} from "./ui-types";
@@ -5,6 +6,7 @@ import type {UiConfig,UiNavItem} from "./ui-types";
 export function validateUi(value:unknown):asserts value is UiConfig{
  if(!validConfig(value)){const e=validConfig.errors?.[0];throw new Error("Invalid settings "+(e?.instancePath||"") +" "+(e?.message||""));}
  const c=value as UiConfig;
+ if(c.billReceiveDesign!==undefined)assertBillReceiveDesign(c.billReceiveDesign);
  const unique=(ids:string[])=>{if(new Set(ids).size!==ids.length)throw new Error("Keys must be unique");};
  const route=(key:string|null)=>{if(key&&!Object.hasOwn(destinations,key))throw new Error("Unknown page: "+key);};
  const menuKeys:string[]=[];function menu(items:UiNavItem[],depth:number){if(depth>6)throw new Error("Menu nesting exceeds six levels");for(const n of items){menuKeys.push(n.key);route(n.routeKey);menu(n.children,depth+1);}}

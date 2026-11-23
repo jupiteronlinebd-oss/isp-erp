@@ -1,10 +1,10 @@
 // Synthetic visual-test data and router/network boundaries; no production access.
-const search=new URLSearchParams(location.search),requestedPage=window.__previewPage||search.get('page'),page=['billing','monitoring','daily'].includes(requestedPage)?requestedPage:'customers',mode=search.get('theme')==='dark'?'dark':'light';
+const search=new URLSearchParams(location.search),requestedPage=window.__previewPage||search.get('page'),page=['billing','monitoring','daily','print'].includes(requestedPage)?requestedPage:'customers',mode=search.get('theme')==='dark'?'dark':'light';
 const readOnlyMonitoring=page==='monitoring'&&search.get('permissions')==='read-only';
 const hiddenBillingMonitoring=page==='monitoring'&&search.get('permissions')==='billing-hidden';
 const savedState=__savedRosterStates[page==='customers'?'clients':page]?.[search.get('layout')]?.[search.get('permissions')==='fields-denied'?'denied':'authorized'];
 try{localStorage.setItem('jupiter-dashboard-theme',mode);localStorage.setItem('jupiter-ui-language','en');document.cookie='jupiter-language=en; Path=/';}catch{}
-const routePath=page==='billing'?'/billing/list':page==='monitoring'?'/network/online-clients':page==='daily'?'/billing/collections':'/customers';
+const routePath=page==='billing'?'/billing/list':page==='monitoring'?'/network/online-clients':page==='daily'?'/billing/collections':page==='print'?'/billing/invoices/print':'/customers';
 const DataContext=React.createContext(null);
 const routeLocation={pathname:routePath,search:'',hash:'',key:'fixture'};
 const rootData={language:'en',ui:null,brand:null,appearance:null,stats:{openTickets:3,unpaidInvoices:2},subscription:null,sessionRole:'super_admin',sessionPermissions:['*'],assignedRoleNames:['Super Admin'],staffPhotoId:null,staffName:'Admin'};
@@ -45,7 +45,7 @@ function entryData(id,params){
  const row=rows.find(x=>x.id===id),authorized=!readOnlyMonitoring&&savedState?.canReadFinance!==false;
  const invoices=!row||row.period_payment_status==='no-invoice'?[]:[{id:100+id,customer_id:id,invoice_number:'JBD-2026-'+id,amount:row.period_amount,received:row.period_received,status:row.period_payment_status,billing_period:'2026-11'}];
  if(row&&search.get('entry')==='other-month'&&row.period_payment_status==='no-invoice')invoices.push({id:200+id,customer_id:id,invoice_number:'JBD-OCT-'+id,amount:400,received:0,status:'unpaid',billing_period:'2026-10'});
- return{initialCustomer:row,entry_period,entry_request,canCreate:authorized,canCreateInvoice:authorized,canAssignReceiver:authorized,entryByName:"Fixture Cashier",canDiscount:authorized,canBackdate:false,staffId:19,staff:[{id:19,name:"Fixture Cashier"},{id:20,name:"Scoped Colleague"}],invoices:invoices.filter(invoice=>!entry_period||invoice.billing_period===entry_period)};
+ return{initialCustomer:row,entry_period,entry_request,canCreate:authorized,canCreateInvoice:authorized,canPrintInvoice:authorized,canAssignReceiver:authorized,entryByName:"Fixture Cashier",canDiscount:authorized,canBackdate:false,staffId:19,staff:[{id:19,name:"Fixture Cashier"},{id:20,name:"Scoped Colleague"}],invoices:invoices.filter(invoice=>!entry_period||invoice.billing_period===entry_period)};
 }
 window.__fixtureRequests=[];
 const fixtureConnectionState=new Map();
@@ -132,4 +132,12 @@ const daily={initialCustomer:null,canCreate:true,canApprove:false,canAssignRecei
     approved_at:'2026-11-20',received_by_name:'Fixture Cashier',billing_period:'2026-11'}],
   page:1,pages:1,limit:25,total:1,period:'monthly',periodValue:'2026-11',from:'2026-11-01',to:'2026-11-30',q:'fixture',zones:[],staff:[],
   summary:{received:600,discount:0,transactions:1},due:{due:0},methodTotals:[]};
-const routeData=page==='billing'?billing:page==='monitoring'?monitoring:page==='daily'?daily:clients;
+const printInvoiceId=Number(search.get('invoice_id')||101);
+const printRow=rows.find(row=>row.id===printInvoiceId-100);
+const printData={invoices:printRow?[{id:printInvoiceId,invoice_number:'JBD-2026-'+printRow.id,amount:printRow.period_amount,
+ status:printRow.period_payment_status,issue_date:'2026-11-01',due_date:'2026-11-30',billing_period:'2026-11',
+ customer_name:printRow.name,client_code:printRow.client_code,username:printRow.username,phone:printRow.phone,address:'Fixture address',
+ package_name:printRow.package_name,payments_json:printRow.period_received?JSON.stringify([{amount:printRow.period_received,discount:0,advance:0,method:'cash',payment_date:'2026-11-08'}]):'[]'}]:[],
+ brand:{showLogo:true,logo:'/jupiter-logo.svg',companyName:'JupiterBD',address:'Synthetic print preview',currency:'BDT'},
+ canEdit:false,exactInvoice:true};
+const routeData=page==='billing'?billing:page==='monitoring'?monitoring:page==='daily'?daily:page==='print'?printData:clients;

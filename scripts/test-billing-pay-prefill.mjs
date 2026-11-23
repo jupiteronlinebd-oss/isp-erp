@@ -30,6 +30,9 @@ function statement(sql,bindings=[]){
 }
 const sqlSource=readFileSync("app/routes/daily-collection.tsx","utf8");
 const source=ts.transpileModule(sqlSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+const metadataSource=readFileSync("app/lib/payment-referenced-months.ts","utf8");
+const metadataExports={};
+vm.runInNewContext(ts.transpileModule(metadataSource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:metadataExports});
 let data;
 const exports={};
 const staff={role:"admin",staffId:1,name:"Cashier",permissions:["*"]};
@@ -40,6 +43,8 @@ vm.runInNewContext(source,{exports,Request,Response,URL,URLSearchParams,Intl,Dat
    if(id==="react-router")return {Form:props=>React.createElement("form",props),Link:({to,children})=>React.createElement("a",{href:to},children),useLoaderData:()=>data,useNavigate:()=>()=>{},useRevalidator:()=>({})};
    if(id.endsWith("auth.server"))return {getStaffSession:async()=>staff,hasPermission:(session,permission)=>session.permissions.includes("*")||session.permissions.includes(permission)};
    if(id.endsWith("use-ui-language"))return {useUiLanguage:()=>({t:value=>value,language:"en"})};
+   if(id.endsWith("ui-settings.server"))return {requirePrint:async()=>{}};
+   if(id.endsWith("payment-referenced-months"))return metadataExports;
    if(id.endsWith("BillingStatusAction"))return {QuickCollectDialog:props=>React.createElement("span",{"data-shared-customer":props.customerId})};
    if(id.endsWith("customer-branch-scope.server"))return {};
    throw Error("Unexpected dependency "+id);
@@ -120,5 +125,12 @@ for(const [period,periodValue,from,to] of [['daily','2026-11-14','2026-11-14','2
  assert.ok(forms.every(form=>!formInputs(form).has('customer_id')),'Main filter also omits an absent linked-customer ID');
 }
 await assert.rejects(ledger('customer_id='),error=>error.status===404,'Invalid explicit customer IDs still fail closed');
+db.exec(readFileSync("migrations/0161_payment_referenced_months.sql","utf8"));
+db.prepare("UPDATE payments SET referenced_months_json=? WHERE id=1").run('["2026-10","2026-12"]');
+data=await ledger("period=daily&period_value=2026-11-14");
+assert.equal(data.referencedMonthsAvailable,true);
+assert.deepEqual(Array.from(data.payments[0].referenced_months),["2026-10","2026-12"]);
+assert.equal(data.payments[0].referenced_months_json,undefined,"Only sanitized tags are exposed");
+assert.match(renderToStaticMarkup(React.createElement(exports.default)),/Referenced months: 2026-10, 2026-12 · Not separate invoice payments/);
 db.close();
 console.log('PASS actual Daily Collection GET forms: native local submit, historical daily/monthly/yearly periods and zone/staff filters retained, no empty customer_id, real loader round trips.');

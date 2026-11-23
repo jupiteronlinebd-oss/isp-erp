@@ -1,6 +1,7 @@
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "./auth.server";
 import {mikrotikMenuItems} from "./ui-navigation";
 import {destinations,routeKey as pathKey,label,defaultMenu,defaultUi,capability,type StaffUi} from "./ui-catalog";
+import {safeBillReceiveDesign} from "./bill-receive-design";
 import {validateUi} from "./ui-contract";
 import type {UiConfig,UiNavItem} from "./ui-types";
 
@@ -65,7 +66,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
    });
  }
  const navigation={...config.navigation,items:menu(legacyRouterMenu(config.navigation.items))};
- return {revision,customNav:config.navigation.items.length>0,branding:config.branding,theme:config.theme,navigation,actions:config.actions.filter(a=>a.visible&&allowed("action",a.key)&&mayVisit(a.commandKey)),
+ return {revision,billReceiveDesign:safeBillReceiveDesign(config.billReceiveDesign),customNav:config.navigation.items.length>0,branding:config.branding,theme:config.theme,navigation,actions:config.actions.filter(a=>a.visible&&allowed("action",a.key)&&mayVisit(a.commandKey)),
  widgets:config.widgets.map(w=>({...w,visible:w.visible&&allowed("widget",w.key)&&(w.renderer!=="shortcut"||mayVisit(w.sourceKey))})),tables:config.tables.map(t=>({...t,columns:t.columns.filter(c=>allowed("column",t.key+"."+c.key))})),
  helpLocations:config.helpLocations,appearanceOverrides:config.appearanceOverrides};
 }

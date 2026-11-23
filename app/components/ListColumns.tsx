@@ -172,14 +172,14 @@ function ClientProfileAction({href,label,face,style,menuKey}:{href:string;label:
     <iframe src={href} title={label}/>
   </dialog>}</>;
 }
-export function ListActions({list,view,commands,selected=0,row,mode,compact=false,exclude=[]}:{list:ListName;view:ListView;commands:ListCommands;selected?:number;row?:any;mode:"page"|"row";compact?:boolean;exclude?:string[]}) {
+export function ListActions({list,view,commands,selected=0,row,mode,compact=false,exclude=[],receiveAllowed=false,receivePeriod}:{list:ListName;view:ListView;commands:ListCommands;selected?:number;row?:any;mode:"page"|"row";compact?:boolean;exclude?:string[];receiveAllowed?:boolean;receivePeriod?:string}) {
   const {t,language}=useUiLanguage();
   const referenceRow=view.rosterOrder==="reference"||view.revision===0;
   function render(i:ListItem):ReactNode {
     if(i.id==="receive" && row){
       const paid=row.list_payment_status==="paid";
       const defaultLabel=t(paid?"Paid":row.list_payment_status==="partial"?"Partially paid":row.list_payment_status==="unpaid"?"Unpaid":"Receive Bill");
-      return <BillReceiveButton key={i.id} id={row.id} paid={paid} label={i.label==="Receive Bill"?defaultLabel:t(i.label)} face={actionFace(i,i.label==="Receive Bill"?defaultLabel:t(i.label))} style={paint(i)}/>;
+      return <BillReceiveButton key={i.id} id={Number(row.id)} paid={paid} allowed={receiveAllowed} period={receivePeriod} customerName={row.name} customerCode={row.client_code} phone={row.mobile_number||row.phone} label={i.label==="Receive Bill"?defaultLabel:t(i.label)} face={actionFace(i,i.label==="Receive Bill"?defaultLabel:t(i.label))} style={paint(i)}/>;
     }
     if(i.href){
       const href=i.href.replaceAll("{id}",encodeURIComponent(String(row?.id||""))).replaceAll("{code}",encodeURIComponent(row?.client_code||row?.username||""));

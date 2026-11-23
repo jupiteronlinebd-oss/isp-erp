@@ -106,6 +106,12 @@ async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-
       getCanonicalFileName: value => value, getCurrentDirectory: () => repo, getNewLine: () => '\n',
     }));
     const code = compiled.outputText.replace(/require\("([^"\n]+)"\)/g, (_all, specifier) => {
+      if(specifier.startsWith('.')&&specifier.endsWith('?inline')){
+        const css=resolveFile(specifier.slice(0,-7),file);
+        const target=path.relative(repo,css).split(path.sep).join('/')+'?inline';
+        modules.set(target,'module.exports='+JSON.stringify(fs.readFileSync(css,'utf8'))+';');
+        return `__r(${JSON.stringify(target)})`;
+      }
       const target = specifier.startsWith('.') ? gather(resolveFile(specifier, file)) : specifier;
       return `__r(${JSON.stringify(target)})`;
     });
@@ -114,6 +120,7 @@ async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-
   const rootId = gather(path.join(repo, 'app/root.tsx'));
   const customerId = gather(path.join(repo, 'app/routes/customers._index.tsx'));
   const billingId = gather(path.join(repo, 'app/routes/billing-list.tsx'));
+  const printId = gather(path.join(repo, 'app/routes/billing-invoices-print.tsx'));
   const dailyId = gather(path.join(repo, 'app/routes/daily-collection.tsx'));
   const monitoringId = gather(path.join(repo, 'app/routes/network-online-clients.tsx'));
   const logo = 'data:image/svg+xml;base64,' + fs.readFileSync(path.join(repo, 'public/jupiter-logo.svg')).toString('base64');
@@ -131,7 +138,7 @@ function __r(id){if(id==='react')return React;if(id==='react-dom')return ReactDO
 const __savedRosterStates=${JSON.stringify(savedStates)};
 ${fixtureSource}
 const Root=__r(${JSON.stringify(rootId)});
-const Route=__r(page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:page==='daily'?${JSON.stringify(dailyId)}:${JSON.stringify(customerId)}).default;
+const Route=__r(page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:page==='daily'?${JSON.stringify(dailyId)}:page==='print'?${JSON.stringify(printId)}:${JSON.stringify(customerId)}).default;
 ReactDOMClient.createRoot(document).render(React.createElement(Root.Layout,null,React.createElement(DataContext.Provider,{value:rootData},React.createElement(Root.default))));
 `;
   const entryPath = path.join(outputDirectory, 'entry.jsx');
