@@ -276,16 +276,41 @@ test('real Worker lets authenticated staff verify only their own location and re
   assert.equal(dispatched,before,'Self-location exception cannot weaken other route or origin checks');f.unchangedSession();
  }finally{f.close()}
 });
-test('real Worker turns only session-location auth outages into retryable 503 without logout',async()=>{
- for(const kind of ['DB','KV']){
+test('real Worker keeps protected API and menu navigation on retryable session-store outages',async()=>{
+ for(const kind of ['DB','RBAC','KV']){
   const f=await fixture();try{
-   if(kind==='DB')f.failures.sql=sql=>sql.includes('FROM staff s');else f.failures.kv=true;
+   if(kind==='DB')f.failures.sql=sql=>sql.includes('FROM staff s');
+   else if(kind==='RBAC')f.failures.sql=sql=>sql.includes('FROM staff_role_assignments');
+   else f.failures.kv=true;
    const before=dispatched;
-   for(const options of [{},{method:'POST'}]){const r=await f.workerCall(options);assert.equal(r.status,503);assert.equal(r.body.retryable,true);assert.equal(r.body.should_logout,undefined)}
-   const ordinary=await f.workerCall({path:'/api/unknown-admin-route'});assert.equal(ordinary.status,401);assert.equal(ordinary.body.should_logout,undefined,'Unrelated routes keep their existing auth contract');
-   assert.equal(dispatched,before);f.unchangedSession();
+   for(const options of [{},{method:'POST'}]){
+    const r=await f.workerCall(options);
+    assert.equal(r.status,503);assert.equal(r.body.retryable,true);assert.equal(r.body.should_logout,undefined);
+   }
+   const api=await f.workerCall({path:'/api/unknown-admin-route'});
+   assert.equal(api.status,503,'A transient auth query failure must not appear as 401 on menu API requests');
+   assert.equal(api.body.retryable,true);assert.equal(api.body.should_logout,undefined);
+   const documentResponse=await worker.fetch(
+    new Request(origin+'/staff-permissions',f.request()),f.env,{waitUntil(){throw Error('No background work expected')}}
+   );
+   assert.equal(documentResponse.status,503,'A transient session outage must not redirect a protected page to login');
+   assert.equal(documentResponse.headers.get('Location'),null);
+   assert.equal(documentResponse.headers.get('X-Remix-Redirect'),null);
+   assert.equal(documentResponse.headers.get('Cache-Control'),'no-store');
+   assert.match(await documentResponse.text(),/Session verification temporarily unavailable/);
+   assert.equal(dispatched,before,'Unavailable auth never reaches a protected route handler');
+   f.unchangedSession();
   }finally{f.close()}
  }
+ const expired=await fixture();try{
+  const api=await expired.workerCall({path:'/api/unknown-admin-route',credential:'b'.repeat(64)});
+  assert.equal(api.status,401,'Missing/revoked sessions still return actual 401');
+  assert.equal(api.body.should_logout,undefined);
+  const protectedPage=await worker.fetch(new Request(origin+'/staff-permissions',{headers:{Authorization:'Bearer '+'b'.repeat(64)}}),expired.env,{waitUntil(){}});
+  assert.equal(protectedPage.status,302,'Invalid sessions must still redirect protected pages');
+  assert.match(protectedPage.headers.get('Location')||'',/\/login$/);
+  expired.unchangedSession();
+ }finally{expired.close()}
 });
 test('real Worker confirms invalid and block-expired sessions as 401 before route dispatch',async()=>{
  for(const staleBlock of [false,true]){
