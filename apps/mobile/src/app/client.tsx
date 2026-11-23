@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, T
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { useAuth } from '@/auth/auth-context';
-import { apiRequest } from '@/lib/api';
+import { apiRequest, type MobileIdentity } from '@/lib/api';
 import { BrandLogo } from '@/components/brand';
 import { AppIcon } from '@/components/app-icon';
 import { useMobileLanguage } from '@/lib/mobile-language';
@@ -90,19 +90,26 @@ function FilterChip({ title, selected, onPress }: { title: string; selected: boo
   return <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} style={[styles.chip, selected && styles.chipSelected]}><Text style={[styles.chipText, selected && styles.chipSelectedText]}>{t(title)}</Text></Pressable>;
 }
 export default function ClientMobileScreen(){
+  const {identity,logout}=useAuth();
+  const t = useCustomerText();
+  if(identity?.kind!=='client'||!identity.customerCode)return <SafeAreaView style={styles.center}><Text style={styles.title}>{t('Customer account required')}</Text><Pressable accessibilityRole="button" onPress={()=>router.replace('/')}><Text style={styles.link}>{t('Back to sign in')}</Text></Pressable></SafeAreaView>;
+  // Do not retain another account's invoices, tickets or draft input in a mounted route.
+  return <CustomerDashboard key={identity.customerCode} identity={identity} logout={logout}/>;
+}
+function CustomerDashboard({identity,logout}: {identity: MobileIdentity; logout: () => Promise<void>}){
   const { language, setLanguage } = useMobileLanguage();
   const t = useCustomerText();
-  const {identity,logout}=useAuth();const [data,setData]=useState<Dashboard|null>(null);const [loading,setLoading]=useState(true);const [error,setError]=useState('');const [subject,setSubject]=useState('');const [description,setDescription]=useState('');const [tab,setTab]=useState<'home'|'history'|'support'|'ping'>('home');const [sending,setSending]=useState(false);const [notice,setNotice]=useState('');
+  const [data,setData]=useState<Dashboard|null>(null);const [loading,setLoading]=useState(true);const [error,setError]=useState('');const [subject,setSubject]=useState('');const [description,setDescription]=useState('');const [tab,setTab]=useState<'home'|'history'|'support'|'ping'>('home');const [sending,setSending]=useState(false);const [notice,setNotice]=useState('');
   const requestSequence=useRef(0);
+  const active=useRef(false);
   const submittingTicket=useRef(false);
   const [invoiceSearch, setInvoiceSearch] = useState('');
   const [invoiceStatus, setInvoiceStatus] = useState('all');
   const [ticketSearch, setTicketSearch] = useState('');
   const [ticketStatus, setTicketStatus] = useState('all');
-  const load=useCallback(()=>{const requestId=++requestSequence.current;setLoading(true);setError('');apiRequest('/api/mobile/client').then(async r=>{const body=await asJson(r);if(!r.ok||!body.success){const detail=typeof body.error==='string'?body.error:typeof body.message==='string'?body.message:'';const fallback=r.status===401?'Your customer session has expired. Please sign in again.':r.status===403?'This account is not authorized to view the customer dashboard.':r.status>=500?'The ERP server could not load your dashboard. Please retry shortly.':'Could not load client dashboard.';throw new Error(detail||fallback);}if(requestId===requestSequence.current)setData(body as Dashboard);}).catch(e=>{if(requestId===requestSequence.current)setError(e instanceof Error?e.message:'Could not load client dashboard.');}).finally(()=>{if(requestId===requestSequence.current)setLoading(false);});},[]);
-  useEffect(()=>{const timer=setTimeout(()=>void load(),0);return()=>{clearTimeout(timer);requestSequence.current++;};},[load]);
-  const createTicket=async()=>{if(submittingTicket.current)return;if(!subject.trim()||!description.trim()){setNotice(t('Enter a subject and describe the issue.'));return;}submittingTicket.current=true;setSending(true);setNotice('');try{const r=await apiRequest('/api/mobile/client',{method:'POST',body:JSON.stringify({subject,description})});const body=await asJson(r);if(!r.ok||!body.success)throw new Error(body.error||t('Ticket could not be created.'));setSubject('');setDescription('');setNotice(`${t('Support ticket')} ${body.ticketId?`#${body.ticketId} `:''}${t('created.')}`);load();}catch(e){setNotice(e instanceof Error?e.message:t('Ticket could not be created.'));}finally{submittingTicket.current=false;setSending(false);}};
-  if(identity?.kind!=='client')return <SafeAreaView style={styles.center}><Text style={styles.title}>{t('Customer account required')}</Text><Pressable accessibilityRole="button" onPress={()=>router.replace('/')}><Text style={styles.link}>{t('Back to sign in')}</Text></Pressable></SafeAreaView>;
+  const load=useCallback(()=>{if(!active.current)return;const requestId=++requestSequence.current;setLoading(true);setError('');apiRequest('/api/mobile/client').then(async r=>{const body=await asJson(r);if(!r.ok||!body.success){if((r.status===401||r.status===403)&&requestId===requestSequence.current)setData(null);const detail=typeof body.error==='string'?body.error:typeof body.message==='string'?body.message:'';const fallback=r.status===401?'Your customer session has expired. Please sign in again.':r.status===403?'This account is not authorized to view the customer dashboard.':r.status>=500?'The ERP server could not load your dashboard. Please retry shortly.':'Could not load client dashboard.';throw new Error(detail||fallback);}if(requestId===requestSequence.current)setData(body as Dashboard);}).catch(e=>{if(requestId===requestSequence.current)setError(e instanceof Error?e.message:'Could not load client dashboard.');}).finally(()=>{if(requestId===requestSequence.current)setLoading(false);});},[]);
+  useEffect(()=>{active.current=true;const timer=setTimeout(()=>void load(),0);return()=>{active.current=false;clearTimeout(timer);requestSequence.current++;};},[load]);
+  const createTicket=async()=>{if(submittingTicket.current)return;if(!active.current)return;if(!subject.trim()||!description.trim()){setNotice(t('Enter a subject and describe the issue.'));return;}submittingTicket.current=true;setSending(true);setNotice('');try{const r=await apiRequest('/api/mobile/client',{method:'POST',body:JSON.stringify({subject,description})});const body=await asJson(r);if(!active.current)return;if(!r.ok||!body.success)throw new Error(body.error||t('Ticket could not be created.'));setSubject('');setDescription('');setNotice(`${t('Support ticket')} ${body.ticketId?`#${body.ticketId} `:''}${t('created.')}`);load();}catch(e){if(active.current)setNotice(e instanceof Error?e.message:t('Ticket could not be created.'));}finally{submittingTicket.current=false;setSending(false);}};
   const invoiceStatuses = Array.from(new Set((data?.invoices || []).map(item => item.status).filter(Boolean)));
   const ticketStatuses = Array.from(new Set((data?.tickets || []).map(item => item.status).filter(Boolean)));
   const invoices = (data?.invoices || []).filter(item => (invoiceStatus === 'all' || item.status === invoiceStatus) && `${item.invoice_number} ${item.status} ${item.issue_date}`.toLowerCase().includes(invoiceSearch.trim().toLowerCase()));
