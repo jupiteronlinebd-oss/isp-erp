@@ -78,7 +78,7 @@ void (async () => {
     navigation: { items: [] }, actions: [], widgets: [], tables: []
   } };
   const scopedUi = { revision: 4, navigation: { items: [] }, actions: [] };
-  let sessionChecks = 0, projectionChecks = 0;
+  let sessionChecks = 0, projectionChecks = 0, authFault = 'none';
   const rootExports = {};
   vm.runInNewContext(output, {
     exports: rootExports,
@@ -117,7 +117,12 @@ void (async () => {
         },
       };
       if (name === './lib/auth.server') return {
-        getStaffSession: async () => { sessionChecks++; return staff; },
+        getStaffSession: async (_env, _request, _touch, options) => {
+          sessionChecks++;
+          assert.equal(options?.throwOnError, true, 'Auth lookup must distinguish store failure from missing session');
+          if (authFault === 'store') throw new Error('Transient staff session store outage');
+          return authFault === 'expired' ? null : staff;
+        },
         hasPermission: () => false,
       };
       if (name === './lib/hrm-staff-document-access.server') return { permittedStaffDocumentAction: () => false };
@@ -182,6 +187,22 @@ void (async () => {
   assert.equal(healthy.sessionRole, 'staff');
   assert.equal(projectionChecks, 2);
   assert.equal(sessionChecks, 7);
+  // A staff D1/KV outage must not silently downgrade an authenticated ERP
+  // navigation to anonymous or a 401 sign-in message. Invalid sessions remain
+  // anonymous, and public login never depends on the staff session store.
+  authFault = 'store';
+  await assert.rejects(load('/dashboard'), error =>
+    error instanceof Response && error.status === 503 && error.status !== 401,
+    'Transient authenticated session read failure is retryable, not logout');
+  const callsBeforePublic = sessionChecks;
+  const loginDuringOutage = await load('/login');
+  assert.equal(loginDuringOutage.sessionRole, null);
+  assert.equal(sessionChecks, callsBeforePublic, 'Public login cannot depend on staff DB availability');
+  authFault = 'expired';
+  const revoked = await load('/dashboard');
+  assert.equal(revoked.sessionRole, null, 'Actual absent/revoked session remains anonymous');
+  assert.deepEqual(Array.from(revoked.sessionPermissions), [], 'A missing session never grants permissions');
+  assert.equal(sessionChecks, 9);
   assert.equal(apiCalls, 0, 'Optional UI tests must never access a real service');
   console.log('PASS actual root loader: public/staff navigation survives optional publication or scoped UI projection failures without broadening permissions.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
