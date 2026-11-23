@@ -13,7 +13,7 @@ const compiled = ts.transpileModule(fs.readFileSync("app/components/BillingStatu
 assert.equal(compiled.diagnostics?.length || 0, 0);
 const defaults = { customerId: 7, customerCode: "C-007", customerName: "Fixture client", phone: "01000000000", due: 600,
   received: 100, period: "2026-11", status: "partial", allowed: true, canViewPayments: true };
-function fixture({ status = 201, body = { success: true, receipt_id: "test-payment", applied: 450, advance: 0, due: 0 }, reject = false, canCreate = true, canDiscount = true,
+function fixture({ status = 201, body = { success: true, receipt_id: "test-payment", applied: 450, advance: 0, due: 0 }, reject = false, canCreate = true, canDiscount = true, deferMonths = false,
   receiptData = { customer_id: 7, billing_period: null, receipt_payment_id: 31 } } = {}) {
   let owner, current;
   const calls = [], loads = [], posts = [];
@@ -26,7 +26,15 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
       { id: 13, customer_id: 7, invoice_number: "CURRENT", amount: 600, received: 150, status: "partial", billing_period: "2026-11" },
     ], canCreate, canDiscount, canBackdate: false, staffId: 19,
   };
-  const fetcher = { state: "idle", data: undefined, load(url) { loads.push(url); this.data = url.includes("view=approved-receipt") ? receiptData : data; owner.dirty = true; return Promise.resolve(); } };
+  const monthReplies = [];
+  const fetcher = { state: "idle", data: undefined, load(url) {
+    loads.push(url);
+    const params = new URL(url, "https://fixture.test").searchParams;
+    const entry_period = params.get("billing_period"), entry_request = params.get("collection_request");
+    const respond = () => { this.data = params.get("view") === "approved-receipt" ? receiptData : { ...data, entry_period, entry_request }; owner.dirty = true; };
+    if (deferMonths && entry_request) monthReplies.push(respond); else respond();
+    return Promise.resolve();
+  } };
   const hook = () => { const index = current.cursor++; return { index, old: current.hooks[index] }; };
   const react = {
     useState(initial) { const { index, old } = hook(); const slot = old || { value: typeof initial === "function" ? initial() : initial }; current.hooks[index] = slot;
@@ -40,7 +48,7 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
   const jsx = (type, props) => type === disclosure ? disclosure(props) : ({ type, props });
   const exports = {};
   vm.runInNewContext(compiled.outputText, {
-    exports, document: { activeElement: { focus() {} } }, Intl, Date, Number,
+    exports, URL, document: { activeElement: { focus() {} } }, Intl, Date, Number,
     fetch(url, options) { calls.push({ url, options }); return new Promise((resolve, rejectPromise) => posts.push(() => reject ? rejectPromise(new Error("uncertain response")) : resolve(Response.json(body, { status })))); },
     require(name) {
       if (name === "react") return react;
@@ -59,7 +67,7 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
     if (dialog?.props.ref) dialog.props.ref.current = { showModal() {} };
     for (const effect of owner.effects) effect();
   }
-  const api = { calls, loads, data, get tree() { return owner.tree; }, get updates() { return updates; },
+  const api = { calls, loads, data, monthReplies, get tree() { return owner.tree; }, get updates() { return updates; },
     mount(component = "QuickCollectDialog", props = {}) { owner = { component, props: { ...defaults, onClose() {}, onSubmitted() { updates++; }, ...props }, hooks: [], effects: [], dirty: true }; render(); return api; },
     update(props) { owner.props = { ...owner.props, ...props }; render(); return api; },
     async flush() { for (let i = 0; i < 8; i++) { await Promise.resolve(); if (owner.dirty) render(); } },
@@ -126,10 +134,11 @@ const privatePaid = fixture().mount("BillingStatusAction", { status: "paid", rec
 assert.equal(nodes(privatePaid.tree).filter(node => node.type === "a").length, 0);
 const wrongMonth = fixture().mount("QuickCollectDialog", { period: "2026-12" }); await wrongMonth.flush();
 assert.equal(find(wrongMonth.tree, node => node.type === "form"), undefined);
-assert.match(text(wrongMonth.tree), /No collectable balance/);
+assert.match(text(wrongMonth.tree), /No eligible invoice for the selected month/);
 const allMonths = fixture().mount("QuickCollectDialog", { period: undefined }); await allMonths.flush();
 assert.equal(find(allMonths.tree, node => node.type === "select" && node.props.required)?.props.value, "11", "Customers may collect an outstanding invoice from any month");
-assert.match(text(allMonths.tree), /Total due/);assert.doesNotMatch(text(allMonths.tree), /Selected month due/);
+assert.match(text(allMonths.tree), /Selected month due/);
+assert.equal(find(allMonths.tree, n=>n.type==="input"&&n.props.type==="month").props.value,"2026-10");
 assert.equal(nodes(allMonths.tree).some(node => node.type === "option" && node.props.value === 12), false, "all-month collection still excludes another customer");
 
 for (const [status, action] of [["unpaid", "Pay Now"], ["partial", "Pay Remaining"]]) {
@@ -183,6 +192,39 @@ assert.match(text(noInvoiceForm.tree),/No eligible paid invoice/);
 const noInvoiceRow = fixture().mount("BillingStatusAction",{status:"no-invoice"}); await noInvoiceRow.flush();
 assert.equal(find(noInvoiceRow.tree, n=>n.type==="button")?.props.disabled,true);
 assert.equal(noInvoiceRow.loads.length,0);
+
+const changeMonth = (state,value)=>find(state.tree,n=>n.type==="input"&&n.props.type==="month").props.onChange({target:{value}});
+const switched = fixture({deferMonths:true}).mount();
+await switched.flush();
+assert.match(text(switched.tree), /Auto-unblock MikroTik PPPoE and SMS receipts are unavailable/);
+assert.equal(nodes(switched.tree).filter(n=>n.type==="input"&&n.props.type==="checkbox").length,0);
+assert.equal(find(switched.tree,n=>n.type==="input"&&n.props.type==="date").props.value.length,10);
+switched.data.invoices.push({id:24,customer_id:7,invoice_number:"PAID-APRIL",amount:300,received:300,status:"paid",billing_period:"2026-04"});
+changeMonth(switched,"2026-10");await switched.flush();
+assert.equal(find(switched.tree,n=>n.type==="form"),undefined,"Old form is removed while a selected month loads");
+assert.equal(switched.calls.length,0,"Month selection never posts a payment");
+changeMonth(switched,"2026-04");await switched.flush();
+assert.equal(switched.loads.at(-1),"/billing/collections?customer_id=7&billing_period=2026-04&collection_request=2");
+switched.monthReplies.shift()();await switched.flush();
+assert.equal(find(switched.tree,n=>n.type==="form"),undefined,"Late response from an earlier month must not restore a form");
+switched.monthReplies.shift()();await switched.flush();
+assert.equal(find(switched.tree,n=>n.type==="select"&&n.props.required).props.value,"24");
+assert.equal(find(switched.tree,n=>n.type==="input"&&n.props.type==="number").props.value,"");
+assert.match(text(switched.tree),/advance for approval/,"Advance follows actual invoice, not the original row status");
+changeMonth(switched,"2026-10");await switched.flush();
+changeMonth(switched,"2026-05");await switched.flush();
+changeMonth(switched,"2026-10");await switched.flush();
+switched.monthReplies.shift()();await switched.flush();
+assert.equal(find(switched.tree,n=>n.type==="form"),undefined,"Even an old response for the same month may not restore a form");
+switched.monthReplies.shift()();await switched.flush();
+switched.monthReplies.shift()();await switched.flush();
+assert.equal(find(switched.tree,n=>n.type==="select"&&n.props.required).props.value,"11");
+assert.equal(find(switched.tree,n=>n.type==="input"&&n.props.type==="number").props.value,"999.00");
+changeMonth(switched,"2026-05");await switched.flush();
+switched.monthReplies.shift()();await switched.flush();
+assert.match(text(switched.tree),/No eligible invoice for the selected month/);
+assert.equal(find(switched.tree,n=>n.type==="form"),undefined);
+assert.equal(switched.calls.length,0);
 
 // A confirmed local submission must not leave a stale approval claim after the
 // server's amounts change while the status remains partially paid.

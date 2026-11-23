@@ -108,14 +108,41 @@ async function checkMenus(page, name, label) {
     });
     assert.equal(headingText,'Receive Bill');
     assert.ok(cust.includes(await collect.locator('.quick-collect-customer > div:first-child > strong').innerText()),'Paid opens the selected customer form');
-    const invoice=collect.getByRole('combobox',{name:'Invoice',exact:true});
+    const invoice=collect.locator('select[required]');
     await invoice.waitFor();
+    await page.waitForFunction(expected=>document.querySelector('dialog[open].quick-collect-dialog select[required]')?.value===expected,String(101+index));
     assert.equal(await invoice.inputValue(),String(101+index),'The exact clicked fixture customer supplies the selected invoice');
+    const month=collect.locator('input[type="month"]');
+    const paymentDate=collect.locator('input[type="date"]');
+    assert.equal(await month.inputValue(),'2026-11','Default month matches rendered invoice or Billing List period');
+    const originalPaymentDate=await paymentDate.inputValue();
+    assert.match(originalPaymentDate,/^\d{4}-\d{2}-\d{2}$/);
+    assert.match(await collect.locator('.quick-collect-options').innerText(),/Auto-unblock MikroTik PPPoE and SMS receipts are unavailable/);
+    assert.equal(await collect.locator('input[type="checkbox"]').count(),0,'Unsupported settings cannot be submitted');
+    if(index===0){
+      const formWidth=await collect.evaluate(element=>Math.round(element.getBoundingClientRect().width));
+      assert.ok(formWidth<=Math.min(501,page.viewportSize().width-10),'Compact modal fits the current viewport');
+      const primary=collect.locator('button[type="submit"]');
+      const box=await primary.boundingBox();
+      assert.ok(box&&box.height>=43&&box.y>=0&&box.y+box.height<=page.viewportSize().height,'Primary action is reachable without scrolling the background');
+    }
     await collect.getByText('This collection will be submitted as an advance for approval.',{exact:true}).waitFor();
     await collect.getByText('Receipt and payment history',{exact:true}).click();
     if(name!=='billing')await collect.getByRole('button',{name:'Find approved receipt'}).click();
     await collect.locator('a[href*="payment-receipt"]').waitFor();
     if(index===4)await page.screenshot({path:path.join(output,label+'-paid-collect.png'),fullPage:false});
+    if(index===0){
+      await month.fill('2026-10');
+      await page.waitForFunction(()=>document.querySelector('dialog[open].quick-collect-dialog select[required]')?.value==='201');
+      assert.equal(await paymentDate.inputValue(),originalPaymentDate,'Bill Month and Payment Date are independent');
+      assert.equal(await collect.locator('input[type="number"]').first().inputValue(),'275.00');
+      assert.equal(await collect.getByText('This collection will be submitted as an advance for approval.',{exact:true}).count(),0,'A historical due invoice is not treated as an advance');
+      assert.equal(await collect.locator('a[href*="payment-receipt"]').count(),0,'Changing the month clears the previously approved receipt');
+      await month.fill('2026-09');
+      await collect.getByText('No eligible invoice for the selected month.',{exact:true}).waitFor();
+      assert.equal(await collect.locator('form').count(),0);
+      assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST').length),0,'Month selection never sends a payment or network request');
+    }
     await page.keyboard.press('Escape');
     await collect.waitFor({state:'hidden'});
   }
@@ -232,7 +259,7 @@ async function main() {
           await page.locator('.billing-status-button.unpaid').first().click();
           const dialog = page.locator('dialog.quick-collect-dialog'); await dialog.waitFor({ state: 'visible' });
           await dialog.locator('form').waitFor();
-          assert.equal(await dialog.locator('input[type="checkbox"]:disabled').count(), 2, 'Unsupported receipt/restore options cannot pretend to execute');
+          assert.match(await dialog.locator('.quick-collect-options').innerText(), /unavailable in this form/);
           assert.equal(await dialog.locator('input[type="checkbox"]:checked').count(), 0);
           await page.screenshot({ path: path.join(output, label + '-quick-collect.png'), fullPage: false });
           await dialog.locator('button[type="submit"]').click();

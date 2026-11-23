@@ -73,7 +73,11 @@ const invoiceIds=result=>Array.from(result.invoices,invoice=>invoice.id);
 for(const role of ['admin','staff']){
  staff.role=role;
  assert.deepEqual(invoiceIds(await ledger('customer_id=2&billing_period=2025-10')),[503],role+' historical month with issue-date fallback');
- assert.deepEqual(invoiceIds(await ledger('customer_id=2&billing_period=2026-01')),[504],role+' explicit invoice month');
+ const selected=await ledger('customer_id=2&billing_period=2026-01&collection_request=3');
+ assert.deepEqual(invoiceIds(selected),[504],role+' explicit invoice month');
+ assert.equal(selected.entry_period,'2026-01');
+ assert.equal(selected.entry_request,'3');
+ assert.equal((await ledger('customer_id=2&billing_period=2026-01&collection_request=invalid')).entry_request,null);
  assert.deepEqual(invoiceIds(await ledger('customer_id=2')),[502,504],role+' no month returns outstanding and latest paid');
  assert.deepEqual(invoiceIds(await ledger('customer_id=2&billing_period=2025-09')),[],role+' no fallback to another month');
  await assert.rejects(ledger('customer_id=2&billing_period=2025-13'),error=>error.status===400);

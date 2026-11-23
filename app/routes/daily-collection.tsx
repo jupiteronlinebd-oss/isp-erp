@@ -103,7 +103,9 @@ export async function loader({context,request}:LoaderFunctionArgs){
        ${entryPeriod?" AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=?":""} ${adminScope?"":" AND "+staffCustomerScopeSql}
      ORDER BY i.due_date ASC,i.id DESC
    `).bind(initialCustomerId,...(entryPeriod?[entryPeriod]:[]),...scopeArgs).all();
-   return {initialCustomer,invoices:customerInvoices,staff,staffId:session.staffId,entryByName:session.name,
+   const entryRequest=url.searchParams.get("collection_request");
+   return {initialCustomer,invoices:customerInvoices,entry_period:entryPeriod,
+     entry_request:entryRequest!==null&&/^[1-9]\d{0,9}$/.test(entryRequest)?entryRequest:null,staff,staffId:session.staffId,entryByName:session.name,
      canCreate,canAssignReceiver,canBackdate,canDiscount,canEditRemarks};
  }
  const scopedWhere=[...where,...(adminScope?[]:[staffCustomerScopeSql])];
