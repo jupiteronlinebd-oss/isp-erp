@@ -164,6 +164,27 @@ assert.equal(webBlocked.requests.length, 1, 'An explicit staff revocation must n
 assert.equal(webBlocked.value.identity, null);
 assert.match(webBlocked.value.error, /Session revoked/);
 
+// Session renewal remains actor-scoped after the merged portal login work:
+// clients cannot accidentally use the staff heartbeat or GPS endpoint.
+for (const [kind, identityPath, heartbeatPath, identityBody] of [
+  ['staff', '/api/mobile/session', '/api/session-heartbeat', staffBody],
+  ['client', '/api/client/me', '/api/client/session-heartbeat', clientBody],
+]) {
+  const app = fixture({ saved: { kind, token: TOKEN_A }, respond: request => {
+    if (request.path === identityPath) return json(identityBody);
+    if (request.path === heartbeatPath) return json({ success: true });
+    if (request.path === '/api/session-location' && kind === 'staff') return json({ success: true, required: false });
+    throw new Error('Cross-actor or unsupported mobile request: ' + request.path);
+  } });
+  await app.flush();
+  assert.equal(app.value.identity?.kind, kind, 'Restore must verify the same actor before any renewal');
+  await app.foreground();
+  assert.deepEqual(app.requests.filter(request => request.path.includes('session-heartbeat')).map(request => request.path),
+    [heartbeatPath], 'Foreground session renewal must use only the authenticated actor endpoint');
+  assert.equal(app.value.identity?.kind, kind, 'Renewal must not change the authenticated actor');
+  assert.deepEqual(app.saved, { kind, token: TOKEN_A }, 'Successful renewal must preserve the encrypted actor token');
+}
+
 for (const kind of ['staff', 'client']) {
   const app = fixture({ saved: { kind, token: TOKEN_A }, respond: () => json({ success: false, error: 'Temporary outage' }, 503) });
   await app.flush();
