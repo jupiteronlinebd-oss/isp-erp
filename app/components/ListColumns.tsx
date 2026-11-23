@@ -1,4 +1,4 @@
-import { Children, cloneElement, isValidElement, useEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { Children, cloneElement, isValidElement, useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { Link } from "react-router";
 import { columnNames,type ListLayout,type ListName,type ListItem,type Place } from "../lib/list-layout";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -56,15 +56,19 @@ export function GroupedListCells({list,view,row,children,groups}:{list:ListName;
     const primary=group.id==="custom"?custom:ordered(group.columns);
     const secondary=ordered(group.secondary||[]);
     if(!primary.length&&!secondary.length)return null;
+    // Include only this group's permitted source fields, not nested copies used
+    // by presence/optical badges. Headers and rows share the same visibility map.
+    const groupAttrs={"data-roster-list":list,"data-roster-fields":[...primary,...secondary].map(item=>item.id).join(" "),"data-roster-order":view.revision>0?"custom":"default"};
     if(!row){
       const links=[...primary,...secondary].map(item=>({item,node:cells[Number(item.id.slice(1))]})).filter(({node})=>isValidElement(node)&&isValidElement((node as ReactElement<any>).props.children)&&(node as ReactElement<any>).props.children.props?.to);
-      return <th key={group.id} className="roster-group" data-roster-group={group.id} scope="col">
-        {links.length?<details className="roster-sort"><summary>{t(group.label)} <span aria-hidden="true">↕</span></summary><nav aria-label={t("Sort")}>{links.map(({item,node})=>cloneElement((node as ReactElement<any>).props.children,{key:item.id},fieldLabel(item)))}</nav></details>:t(group.label)}
+      return <th {...groupAttrs} key={group.id} className="roster-group" data-roster-group={group.id} scope="col">
+        {links.length?<details className="roster-sort"><summary>{t(group.label)} <span aria-hidden="true">↕</span></summary><nav aria-label={t("Sort")}>{links.map(({item,node})=>cloneElement((node as ReactElement<any>).props.children,{key:item.id,"data-list-col":item.id},fieldLabel(item)))}</nav></details>:t(group.label)}
       </th>;
     }
-    return <td key={group.id} className="roster-group" data-roster-group={group.id} data-roster-label={t(group.label)}>
-      <div className="roster-group-content">{primary.map(item=>renderField(item,group.labels?.includes(Number(item.id.slice(1)))))}</div>
-      {secondary.length>0&&<details className="roster-extra"><summary>{t("Details")}</summary><div>{secondary.map(item=>renderField(item,true))}</div></details>}
+    return <td {...groupAttrs} key={group.id} className="roster-group" data-roster-group={group.id} data-roster-label={t(group.label)}>
+      <div className="roster-group-content">{primary.map(item=>renderField(item,group.labels?.includes(Number(item.id.slice(1)))))}
+        {secondary.length>0&&<details className="roster-extra"><summary>{t("Details")}</summary><div>{secondary.map(item=>renderField(item,true))}</div></details>}
+      </div>
     </td>;
   })}</>;
 }
@@ -79,11 +83,64 @@ export function ListColumns({list,view}:{list:ListName;view:ListView}) {
   const fields=view.items.filter(i=>i.place==="column");
   const hiddenFields=fields.filter(i=>hidden.includes(i.id));
   const hiddenSelector=hiddenFields.map(i=>`[data-list-col="${i.id}"]`).join(",");
+  const visibleGroups=fields.filter(i=>!hidden.includes(i.id)).map(i=>`[data-roster-fields~="${i.id}"]`).join(",");
+  const groupScope=`.client-roster-table [data-roster-list="${list}"][data-roster-fields]`;
+  const visibilityCss=[
+    hiddenFields.map(i=>`[data-list-col="${i.id}"]{display:none!important}`).join("\n"),
+    hiddenSelector?`.client-roster-table .roster-extra:not(:has(.roster-field:not(:is(${hiddenSelector})))){display:none}`:"",
+    `${groupScope}${visibleGroups?`:not(:is(${visibleGroups}))`:""}{display:none!important}`,
+  ].filter(Boolean).join("\n");
   return <details className="list-menu list-columns"><summary data-menu-key={list+"-columns"}>{t("Column Visibility")}</summary>
     <div className="list-column-options">{fields.map(i=><label key={i.id}><input type="checkbox" checked={!hidden.includes(i.id)} onChange={e=>update(e.target.checked?hidden.filter(k=>k!==i.id):[...hidden,i.id])}/>{t(i.label)}</label>)}<button type="button" onClick={()=>update(base)}>{t("Reset")}</button></div>
-    <style>{hiddenFields.map(i=>`[data-list-col="${i.id}"]{display:none!important}`).join("\n")}
-      {hiddenSelector&&`.client-roster-table .roster-extra:not(:has(.roster-field:not(:is(${hiddenSelector})))){display:none}`}
-    </style>
+    <style>{visibilityCss}</style>
+  </details>;
+}
+
+type ListActionDisclosureProps={
+  summary:ReactNode;
+  summaryProps?:ComponentPropsWithoutRef<"summary">;
+  className?:string;
+  panelClassName?:string;
+  onToggle?:(open:boolean)=>void;
+  children:ReactNode;
+};
+
+/** One native disclosure for Action and Paid menus; opening never executes an action. */
+export function ListActionDisclosure({summary,summaryProps,className="list-row-actions",panelClassName="",onToggle,children}:ListActionDisclosureProps){
+  const root=useRef<HTMLDetailsElement>(null),trigger=useRef<HTMLElement>(null),panel=useRef<HTMLElement>(null);
+  const [open,setOpen]=useState(false);
+  function position(){
+    const anchor=trigger.current,menu=panel.current;
+    if(!root.current?.open||!anchor||!menu)return;
+    const bounds=anchor.getBoundingClientRect(),gutter=12,gap=6;
+    const width=Math.min(menu.getBoundingClientRect().width,window.innerWidth-gutter*2);
+    const wanted=Math.min(menu.scrollHeight+2,440,window.innerHeight-gutter*2);
+    const below=window.innerHeight-bounds.bottom-gap-gutter,above=bounds.top-gap-gutter;
+    const upwards=below<wanted&&above>below;
+    const height=Math.max(1,Math.min(wanted,Math.max(80,upwards?above:below),window.innerHeight-gutter*2));
+    const top=Math.max(gutter,Math.min(upwards?bounds.top-gap-height:bounds.bottom+gap,window.innerHeight-gutter-height));
+    const left=Math.max(gutter,Math.min(bounds.right-width,window.innerWidth-gutter-width));
+    menu.style.setProperty("--roster-menu-left",`${left}px`);
+    menu.style.setProperty("--roster-menu-top",`${top}px`);
+    menu.style.setProperty("--roster-menu-height",`${height}px`);
+  }
+  function close(restoreFocus=false){if(root.current)root.current.open=false;if(restoreFocus)trigger.current?.focus();}
+  useEffect(()=>{
+    if(!open)return;
+    const outside=(event:PointerEvent)=>{if(event.target instanceof Node&&!root.current?.contains(event.target))close();};
+    const escape=(event:KeyboardEvent)=>{
+      if(event.key!=="Escape"||event.target instanceof Element&&event.target.closest("dialog[open]"))return;
+      event.stopPropagation();close(true);
+    };
+    document.addEventListener("pointerdown",outside);document.addEventListener("keydown",escape);
+    window.addEventListener("resize",position);document.addEventListener("scroll",position,true);
+    return()=>{document.removeEventListener("pointerdown",outside);document.removeEventListener("keydown",escape);window.removeEventListener("resize",position);document.removeEventListener("scroll",position,true);};
+  },[open]);
+  useEffect(()=>{if(open)position();},[open,children]);
+  return <details className={className} ref={root} onToggle={()=>{const next=Boolean(root.current?.open);setOpen(next);if(next)position();onToggle?.(next);}}
+    onBlur={event=>{if(event.relatedTarget instanceof Node&&!event.currentTarget.contains(event.relatedTarget))close();}}>
+    <summary {...summaryProps} ref={trigger}>{summary}</summary>
+    <nav className={`roster-menu-panel ${panelClassName}`.trim()} ref={panel}>{children}</nav>
   </details>;
 }
 
@@ -126,12 +183,26 @@ export function ListActions({list,view,commands,selected=0,row,mode,compact=fals
     return cloneElement(control,{key:i.id,"data-menu-key":list+"-"+i.id,style:{...control.props.style,...paint(i)}},actionFace(i,t(i.label)));
   }
   const at=(place:Place)=>view.items.filter(i=>i.place===place&&!exclude.includes(i.id)).map(render).filter(Boolean);
-  const menu=(items:ReactNode[],label:string,perRow=false)=>items.length>0&&<details className={perRow?"list-row-actions":"list-menu"}><summary data-menu-key={list+"-"+(perRow?"row-actions":"tools")}>{label}</summary><nav className={perRow?undefined:"list-menu-items"}>{items}</nav></details>;
+  const menu=(items:ReactNode[],label:string,perRow=false)=>items.length>0&&(perRow
+    ?<ListActionDisclosure summary={label} summaryProps={{"data-menu-key":list+"-row-actions"} as ComponentPropsWithoutRef<"summary">}>{items}</ListActionDisclosure>
+    :<details className="list-menu"><summary data-menu-key={list+"-tools"}>{label}</summary><nav className="list-menu-items">{items}</nav></details>);
   if(mode==="row")return <div className="list-row-tools">{at("row-button")}{menu(at("row"),t("Action"),true)}</div>;
+  const referenceToolbar=compact&&list==="clients"&&view.revision===0;
+  const available=(id:string)=>view.items.find(item=>item.id===id&&!exclude.includes(id));
+  const create=available("new"),importAction=available("import");
+  const exports=[available("excel"),available("csv")].filter((item):item is ListItem=>Boolean(item)).map(render).filter(Boolean);
+  const defaultMore=view.items.filter(item=>["toolbar","menu"].includes(item.place)&&!["new","import","excel","csv"].includes(item.id)&&!exclude.includes(item.id)).map(render).filter(Boolean);
+  const customization=view.canManage?<><Link data-menu-key={list+"-settings"} to={"/settings/list-layout/"+list}>{t("Customize list")}</Link><Link data-menu-key={list+"-action-settings"} to={"/settings/list-layout/"+list+"?tab=row-actions"}>{t("Customize actions")}</Link></>:null;
   return <div className="list-tools" role="toolbar" aria-label={t(list==="billing"?"Billing list actions":"Client list actions")}>
     <style>{view.items.filter(i=>i.image&&i.display!=="text").map(i=>
       '[data-action-icon="'+i.id+'"]{background-image:url("'+i.image+'")}').join("\n")}</style>
-    {at("toolbar")}{menu(at("menu"),t("Tools"))}{selected>0&&menu(at("selected"),t("Selected clients")+" ("+selected+")")}
-    {view.canManage&&(compact?<details className="list-menu roster-customize"><summary data-menu-key={list+"-customize"} aria-label={t("Customize list")}>⚙</summary><nav className="list-menu-items"><Link data-menu-key={list+"-settings"} to={"/settings/list-layout/"+list}>{t("Customize list")}</Link><Link data-menu-key={list+"-action-settings"} to={"/settings/list-layout/"+list+"?tab=row-actions"}>{t("Customize actions")}</Link></nav></details>:<><Link data-menu-key={list+"-settings"} className="list-config-link" to={"/settings/list-layout/"+list}>⚙ {t("Customize list")}</Link><Link data-menu-key={list+"-action-settings"} to={"/settings/list-layout/"+list+"?tab=row-actions"}>{language==="bn"?"Action মেনু সাজান":"Customize actions"}</Link></>)}
+    {referenceToolbar?<>
+      {create&&render({...create,label:create.label==="Add Customer"?"Add Client":create.label})}
+      {importAction&&render({...importAction,label:importAction.label==="Bulk Import Preview"?"Import":importAction.label})}
+      {exports.length>0&&<ListActionDisclosure className="list-menu roster-page-export" summary={t("Export")} summaryProps={{"data-menu-key":"clients-export"} as ComponentPropsWithoutRef<"summary">}>{exports}</ListActionDisclosure>}
+      {(defaultMore.length>0||customization)&&<ListActionDisclosure className="list-menu roster-page-more" summary="⋯" summaryProps={{"data-menu-key":"clients-tools","aria-label":t("Tools"),title:t("Tools")} as ComponentPropsWithoutRef<"summary">}>{defaultMore}{customization}</ListActionDisclosure>}
+    </>:<>{at("toolbar")}{menu(at("menu"),t("Tools"))}</>}
+    {selected>0&&menu(at("selected"),t("Selected clients")+" ("+selected+")")}
+    {!referenceToolbar&&view.canManage&&(compact?<details className="list-menu roster-customize"><summary data-menu-key={list+"-customize"} aria-label={t("Customize list")}>⚙</summary><nav className="list-menu-items">{customization}</nav></details>:<><Link data-menu-key={list+"-settings"} className="list-config-link" to={"/settings/list-layout/"+list}>⚙ {t("Customize list")}</Link><Link data-menu-key={list+"-action-settings"} to={"/settings/list-layout/"+list+"?tab=row-actions"}>{language==="bn"?"Action মেনু সাজান":"Customize actions"}</Link></>)}
   </div>;
 }

@@ -2,7 +2,7 @@ import {useUiLanguage} from "./lib/use-ui-language";
 import {requestLanguage} from "./lib/language-preference";
 import {published,staffProjection} from "./lib/ui-settings.server";
 import {validateUi} from "./lib/ui-contract";
-import {imageUrl,routeKey,loginIdentity} from "./lib/ui-catalog";
+import {imageUrl,routeKey,loginIdentity,defaultUi} from "./lib/ui-catalog";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
 import {navGroups} from "./lib/ui-navigation";
@@ -280,6 +280,12 @@ export default function App() {
     || sessionPermissions.includes("*") || sessionPermissions.includes("customers.view");
   // These directories own the single, scoped search form for their results.
   const hasDirectorySearch = ["/customers", "/billing/list", "/billing/collections", "/network/online-clients"].includes(location.pathname.replace(/\/$/, ""));
+  // Publishing a menu or table layout does not itself select custom colours.
+  // Upgrade the shipped palette too, while retaining intentionally edited ones.
+  const selectedPreset = ui && (ui.theme.presets.find(preset=>preset.key===ui.theme.activePreset)||ui.theme.presets[0]);
+  const shippedPreset = selectedPreset && defaultUi().theme.presets.find(preset=>preset.key===selectedPreset.key);
+  const hasReferencePalette = hasDirectorySearch && (!ui || Boolean(selectedPreset && shippedPreset &&
+    Object.entries(shippedPreset[erpTheme]).every(([key,value])=>String(selectedPreset[erpTheme][key as keyof typeof selectedPreset.light]).toLowerCase()===value.toLowerCase())));
   useEffect(()=>{
     const focusSearch=(event:KeyboardEvent)=>{
       if(event.defaultPrevented||event.altKey||!(event.ctrlKey||event.metaKey)||event.key.toLowerCase()!=="k")return;
@@ -296,7 +302,7 @@ export default function App() {
   const pageTools = <PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/>;
   if (["/login","/forgot-password","/client/login","/client/register"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></div>;
   return (
-    <div className="j-shell" data-list-page={hasDirectorySearch?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+    <div className="j-shell" data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
       {sessionRole && <StaffErpPageAudit />}

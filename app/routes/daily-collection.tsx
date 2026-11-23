@@ -21,6 +21,10 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const canDiscount=hasPermission(session,"payments.discount.apply");
  const canEditRemarks=hasPermission(session,"payments.remarks.edit");
  const url=new URL(request.url);
+ const receiptLookup=url.searchParams.get("view")==="approved-receipt";
+ const receiptPeriod=url.searchParams.get("billing_period");
+ if(receiptLookup&&(!/^[1-9]\d*$/.test(url.searchParams.get("customer_id")||"")||!Number.isSafeInteger(Number(url.searchParams.get("customer_id")))))throw new Response("Valid customer id required",{status:400});
+ if(receiptLookup&&receiptPeriod!==null&&!/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(receiptPeriod))throw new Response("Valid billing month required",{status:400});
   const page=Math.max(1,Number.parseInt(url.searchParams.get("page")||"1",10)||1);
   const limitRaw=url.searchParams.get("limit")||"";
   const showAll=limitRaw.toLowerCase()==="all";
@@ -64,6 +68,19 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(url.searchParams.has("customer_id")){
    if(!initialCustomer)throw new Response("Customer unavailable",{status:404});
  }
+ // This disclosure returns only an existing approved receipt ID for the exact
+ // authorized customer. The receipt page still enforces its print and scope checks.
+ if(receiptLookup&&initialCustomer){
+   const approvedReceipt=await db.prepare(`SELECT p.id FROM payments p
+     JOIN invoices i ON i.id=p.invoice_id AND i.customer_id=p.customer_id AND i.archived_at IS NULL
+     JOIN customers c ON c.id=p.customer_id AND c.archived_at IS NULL
+     WHERE p.customer_id=? AND lower(p.payment_status)='completed' AND p.approved_at IS NOT NULL
+       ${receiptPeriod?" AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=?":""}
+       ${adminScope?"":" AND "+staffCustomerScopeSql}
+     ORDER BY datetime(p.approved_at) DESC,p.payment_date DESC,p.id DESC LIMIT 1
+   `).bind(initialCustomerId,...(receiptPeriod?[receiptPeriod]:[]),...scopeArgs).first<{id:number}>();
+   return Response.json({customer_id:initialCustomerId,billing_period:receiptPeriod,receipt_payment_id:approvedReceipt?.id??null},{headers:{"Cache-Control":"no-store"}});
+ }
  const staffStatement=db.prepare(adminScope
    ?"SELECT id,name FROM staff WHERE is_active=1 ORDER BY name LIMIT 300"
    :`SELECT s.id,s.name FROM staff s WHERE s.is_active=1 AND EXISTS(
@@ -77,7 +94,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
    const {results:customerInvoices}=await db.prepare(`
      SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
      COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status) IN ('completed','pending')),0) AS received,
-     c.monthly_bill,pkg.name AS package_name,i.billing_period
+     c.monthly_bill,pkg.name AS package_name,COALESCE(i.billing_period,substr(i.issue_date,1,7)) AS billing_period
      FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN packages pkg ON pkg.id=i.package_id
      WHERE i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND (i.status IN ('unpaid','partial','overdue') OR i.id=(SELECT MAX(last.id) FROM invoices last WHERE last.customer_id=c.id AND last.archived_at IS NULL AND last.status='paid')) ${adminScope?"":" AND "+staffCustomerScopeSql}
      ORDER BY i.due_date ASC,i.id DESC
@@ -120,7 +137,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const invoicesStatement=db.prepare(`
   SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
    COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status) IN ('completed','pending')),0) AS received,
-   c.monthly_bill,pkg.name AS package_name,i.billing_period
+   c.monthly_bill,pkg.name AS package_name,COALESCE(i.billing_period,substr(i.issue_date,1,7)) AS billing_period
   FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN packages pkg ON pkg.id=i.package_id WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') ${adminScope?"":" AND "+staffCustomerScopeSql}
   ORDER BY i.due_date ASC,i.id DESC LIMIT 500
  `);
