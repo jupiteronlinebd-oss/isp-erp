@@ -2,12 +2,20 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, redirect, useActionData, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
-export async function loader({context}:LoaderFunctionArgs) {
+import { getStaffSession, type AuthEnv } from "../lib/auth.server";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
+async function customerScope(env:Env, request:Request) {
+ const staff=await getStaffSession(env as AuthEnv,request);
+ if(!staff) throw new Response("Unauthorized",{status:401});
+ return staff.role==="admin"||staff.role==="super_admin"?{sql:"1=1",args:[]}:{sql:STAFF_CUSTOMER_SCOPE_SQL,args:[staff.staffId]};
+}
+export async function loader({context,request}:LoaderFunctionArgs) {
  const env=context.cloudflare.env as Env;
+ const scope=await customerScope(env,request);
  const [customers,packages,requests]=await Promise.all([
-  env.DB.prepare("SELECT id,name,phone,package_id FROM customers ORDER BY name LIMIT 1000").all(),
+  env.DB.prepare(`SELECT c.id,c.name,c.phone,c.package_id FROM customers c WHERE ${scope.sql} ORDER BY c.name LIMIT 1000`).bind(...scope.args).all(),
   env.DB.prepare("SELECT id,name,price FROM packages WHERE is_active=1 ORDER BY name").all(),
-  env.DB.prepare("SELECT r.*,c.name AS customer_name,c.phone,p.name AS requested_package FROM customer_change_requests r JOIN customers c ON c.id=r.customer_id LEFT JOIN packages p ON p.id=r.requested_package_id ORDER BY r.created_at DESC LIMIT 200").all()
+  env.DB.prepare(`SELECT r.*,c.name AS customer_name,c.phone,p.name AS requested_package FROM customer_change_requests r JOIN customers c ON c.id=r.customer_id LEFT JOIN packages p ON p.id=r.requested_package_id WHERE ${scope.sql} ORDER BY r.created_at DESC LIMIT 200`).bind(...scope.args).all()
  ]);
  return {customers:customers.results,packages:packages.results,requests:requests.results};
 }
@@ -18,7 +26,8 @@ export async function action({context,request}:ActionFunctionArgs) {
  const details=String(f.get("details")||"").trim().slice(0,2000);
  if(!Number.isSafeInteger(customerId)||customerId<=0) return {error:"একজন বৈধ Customer নির্বাচন করুন।"};
  if(!["package_change","relocation","service_change","disconnection"].includes(type)) return {error:"Request type সঠিক নয়।"};
- const customer=await env.DB.prepare("SELECT id,package_id FROM customers WHERE id=?").bind(customerId).first<{id:number;package_id:number|null}>();
+ const scope=await customerScope(env,request);
+ const customer=await env.DB.prepare(`SELECT c.id,c.package_id FROM customers c WHERE c.id=? AND ${scope.sql}`).bind(customerId,...scope.args).first<{id:number;package_id:number|null}>();
  if(!customer) return {error:"Customer পাওয়া যায়নি।"};
  if(type==="package_change" && (!packageId||!Number.isSafeInteger(packageId)||packageId<=0)) return {error:"নতুন Package নির্বাচন করুন।"};
  if(packageId!==null){const pkg=await env.DB.prepare("SELECT id FROM packages WHERE id=? AND is_active=1").bind(packageId).first();if(!pkg)return {error:"Package পাওয়া যায়নি।"};}
@@ -37,5 +46,5 @@ export default function ChangeRequestsPage(){
  <label>{t("Request Type")}<select name="request_type" required style={field}><option value="package_change">{t("Package Change")}</option><option value="relocation">{t("Relocation")}</option><option value="service_change">{t("Service Change")}</option><option value="disconnection">{t("Disconnection")}</option></select></label>
  <label>{t("Requested Package")}<select name="requested_package_id" style={field}><option value="">{t("Not applicable")}</option>{packages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · ৳{p.price}</option>)}</select></label>
  <label style={{gridColumn:"1/-1"}}>{t("Details")}<textarea name="details" maxLength={2000} style={field}/></label><button type="submit" style={{padding:"11px 18px",background:"#941b81",color:"#fff",border:0,borderRadius:8,fontWeight:700}}>{t("Submit Request")}</button></Form></section>
- <section style={{background:"#fff",padding:18,border:"1px solid #e2e8f0",borderRadius:12,overflowX:"auto"}}><h2>{t("Recent Requests")} ({requests.length})</h2><table style={{width:"100%",borderCollapse:"collapse",minWidth:750}}><thead><tr>{["Request","Customer","Phone","Type","New Package","Status","Created"].map(x=><th key={x} style={{textAlign:"left",padding:10,borderBottom:"1px solid #e2e8f0"}}>{x}</th>)}</tr></thead><tbody>{requests.map((r:any)=><tr key={r.id}>{[r.request_number,r.customer_name,r.phone,r.request_type.replaceAll("_"," "),r.requested_package||"—",r.status,r.created_at].map((v:any,i)=><td key={i} style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{v}</td>)}</tr>)}{requests.length===0&&<tr><td colSpan={7} style={{padding:20,textAlign:"center"}}>{t("No requests yet.")}</td></tr>}</tbody></table></section></div>;
+ <section style={{background:"#fff",padding:18,border:"1px solid #e2e8f0",borderRadius:12,overflowX:"auto"}}><h2>{t("Recent Requests")} ({requests.length})</h2><table style={{width:"100%",borderCollapse:"collapse",minWidth:750}}><thead><tr>{["Request","Customer","Phone","Type","New Package","Status","Created"].map(x=><th key={x} style={{textAlign:"left",padding:10,borderBottom:"1px solid #e2e8f0"}}>{x}</th>)}</tr></thead><tbody>{requests.map((r:any)=><tr key={r.id}>{[r.request_number,r.customer_name,r.phone,r.request_number.startsWith("REG-")?t("Client Registration"):r.request_type.replaceAll("_"," "),r.requested_package||"—",r.status,r.created_at].map((v:any,i)=><td key={i} style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{v}</td>)}</tr>)}{requests.length===0&&<tr><td colSpan={7} style={{padding:20,textAlign:"center"}}>{t("No requests yet.")}</td></tr>}</tbody></table></section></div>;
 }

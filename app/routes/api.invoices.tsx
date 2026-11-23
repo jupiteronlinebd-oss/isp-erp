@@ -2,6 +2,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getInvoices } from "../lib/db";
 import { sendSms } from "../lib/sms";
 import { sendInvoiceEmail } from "../lib/email";
+import {captureFields,fieldWrites} from "../lib/ui-fields.server";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 
@@ -87,6 +88,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if (!pkg) return Response.json({ success: false, message: "Package not found" }, { status: 404 });
   }
 
+  let extra;try{extra=await captureFields(env.DB,"billing",input.custom_fields);}catch(e){return Response.json({success:false,message:(e as Error).message},{status:400});}
   const invoiceNumber = `JBD-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   // Recheck lifecycle inside the transaction to close the preflight race.
   // Invoice and audit commit together; existing invoice/payment history is untouched.
@@ -103,6 +105,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
         FROM customers c
         WHERE c.id=? AND c.archived_at IS NULL AND lower(trim(c.status))='active' ${scopeSql}
       `).bind(invoiceNumber, packageId, amount, dueDate || null, notes || null, customerId, ...scopeArgs),
+      ...fieldWrites(env.DB,"billing",session.staffId,extra),
       env.DB.prepare(`
         INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
         SELECT ?, 'invoice.manual.create', 'billing', 'invoice', CAST(i.id AS TEXT), ?
@@ -110,7 +113,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       `).bind(session.staffId, auditDetails, invoiceNumber)
     ]);
     result = statements[0];
-    if (Number(result.meta?.changes || 0) !== 1 || Number(statements[1]?.meta?.changes || 0) !== 1) {
+    if (Number(result.meta?.changes || 0) !== 1 || Number(statements.at(-1)?.meta?.changes || 0) !== 1) {
       return Response.json({ success: false, message: "Customer became inactive or invoice was not created; refresh and retry" }, { status: 409 });
     }
   } catch (error) {

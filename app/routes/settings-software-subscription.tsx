@@ -1,0 +1,59 @@
+import { useState } from "react";
+import { Form, useActionData, useLoaderData, useNavigation, type LoaderFunctionArgs, type ActionFunctionArgs } from "react-router";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import { readSoftwareSubscription, subscriptionKey, validSubscription } from "../lib/software-subscription";
+import { useUiLanguage } from "../lib/use-ui-language";
+
+async function requireManager(env: AuthEnv, request: Request) {
+  const actor = await getStaffSession(env, request);
+  if (!actor || !hasPermission(actor, "settings.subscription.manage")) {
+    throw new Response("Software subscription management permission required", { status: 403 });
+  }
+}
+
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as AuthEnv;
+  await requireManager(env, request);
+  return readSoftwareSubscription(env.DB);
+}
+export async function action({ context, request }: ActionFunctionArgs) {
+  if (request.method !== "POST" || !isSameOrigin(request)) throw new Response("Invalid request", { status: 403 });
+  const env = context.cloudflare.env as AuthEnv;
+  await requireManager(env, request);
+  const form = await request.formData();
+  const value = {
+    enabled: form.get("enabled") === "on",
+    portalUrl: String(form.get("portalUrl") || "").trim(),
+    dueDate: String(form.get("dueDate") || "").trim(),
+  };
+  if (!validSubscription({ ...value, dueDate: "" })) return { field: "portalUrl", saved: false };
+  if (!validSubscription(value)) return { field: "dueDate", saved: false };
+  await env.DB.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP")
+    .bind(subscriptionKey, JSON.stringify(value)).run();
+  return { field: "", saved: true };
+}
+
+export default function SoftwareSubscriptionSettings() {
+  const settings = useLoaderData<typeof loader>();
+  const result = useActionData<typeof action>();
+  const navigation = useNavigation();
+  const [enabled, setEnabled] = useState(settings.enabled);
+  const { t } = useUiLanguage();
+  return <main className="subscription-settings">
+    <h1>{t("Software Subscription")}</h1>
+    <p>{t("Open the provider’s CRM to sign in and view your software invoices, balance and account details.")}</p>
+    <Form method="post">
+      <label className="subscription-switch"><input type="checkbox" name="enabled" checked={enabled} onChange={e => setEnabled(e.target.checked)} />{t("Show monthly software subscription in the header")}</label>
+      <label>{t("Provider CRM login URL")} {enabled && <span aria-hidden="true">*</span>}
+        <input type="url" name="portalUrl" defaultValue={settings.portalUrl} placeholder="https://" required={enabled} maxLength={2048} aria-invalid={result?.field === "portalUrl"} />
+      </label>
+      {result?.field === "portalUrl" && <small role="alert">{t("Enter a valid HTTPS login URL without credentials.")}</small>}
+      <label>{t("Next software payment date (optional)")}
+        <input type="date" name="dueDate" defaultValue={settings.dueDate} aria-invalid={result?.field === "dueDate"} />
+      </label>
+      {result?.field === "dueDate" && <small role="alert">{t("Enter a valid date.")}</small>}
+      <button type="submit" disabled={navigation.state !== "idle"}>{t("Save")}</button>
+      {result?.saved && navigation.state === "idle" && <output>{t("Subscription settings saved.")}</output>}
+    </Form>
+  </main>;
+}

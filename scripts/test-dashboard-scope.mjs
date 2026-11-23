@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 let principal=null;
 const context=vm.createContext({canAccessPopSection,Response,Request,URL,Headers,Date,Intl,console:{...console,error(){}},crypto});
+context.published=async()=>({revision:0,config:{}});
 const modules=new Map();
 async function load(file){
   const absolute=path.resolve(file);
@@ -24,7 +25,11 @@ async function load(file){
   return module;
 }
 for(const [file,names] of [
+  ['app/lib/language-preference.ts',['requestLanguage']],
+  ['app/lib/dashboard-layout.ts',['defaultDashboardLayout','readDashboardLayout','isDashboardLayout','layoutKey']],
+  ['app/lib/software-subscription.ts',['readSoftwareSubscription','subscriptionKey','validSubscription']],
   ['app/lib/db.ts',['getDashboardStats','getTickets']],
+  ['app/lib/hrm-staff-document-access.server.ts',['permittedStaffDocumentAction']],
   ['app/lib/customer-presence-summary.ts',['getCustomerPresenceCounts']],
   ['app/lib/customer-branch-scope.server.ts',['STAFF_CUSTOMER_SCOPE_SQL']],
   ['app/lib/daily-billing-preflight.ts',['dhakaCalendarDate','addUtcCalendarDays']]
@@ -34,6 +39,7 @@ context.hasPermission=(actor,key)=>actor?.permissions.some(p=>p==='*'||p===key);
 const source=fs.readFileSync('app/routes/_index.tsx','utf8');
 const loaderSource=source.slice(source.indexOf('export async function loader'),source.indexOf('\nconst money='));
 vm.runInContext(stripTypeScriptTypes(loaderSource,{mode:'strip'}).replace('export async function','async function')+'\nglobalThis.loader=loader;',context);
+const appearance=await load("app/lib/erp-appearance.ts");await appearance.evaluate();context.appearanceKey=appearance.namespace.appearanceKey;context.validAppearance=appearance.namespace.validAppearance;
 const rootSource=fs.readFileSync('app/root.tsx','utf8');
 const layoutLoader=rootSource.slice(rootSource.indexOf('export async function loader'),rootSource.indexOf('\nexport function Layout'));
 vm.runInContext(stripTypeScriptTypes(layoutLoader,{mode:'strip'}).replace('export async function loader','async function layoutLoader')+'\nglobalThis.layoutLoader=layoutLoader;',context);
@@ -41,6 +47,7 @@ const apiSource=fs.readFileSync('app/routes/api.dashboard.tsx','utf8');
 vm.runInContext(stripTypeScriptTypes(apiSource.slice(apiSource.indexOf('const privateHeaders')),{mode:'strip'}).replace('export async function loader','async function apiLoader')+'\nglobalThis.apiLoader=apiLoader;',context);
 
 const sqlite=new DatabaseSync(':memory:');
+sqlite.exec("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)");
 sqlite.exec(`
   CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,phone TEXT,package_id INTEGER,mikrotik_router_id INTEGER,archived_at TEXT,created_at TEXT,status TEXT,monthly_bill REAL,expire_date TEXT,protocol_type TEXT,is_vip INTEGER,box_id INTEGER);
   CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER);
@@ -83,6 +90,7 @@ sqlite.prepare("INSERT INTO payments VALUES(100,1,1,5000,'pending','cash',?,100,
 sqlite.exec(`
   ALTER TABLE invoices ADD COLUMN billing_period TEXT;
   ALTER TABLE invoices ADD COLUMN issue_date TEXT;
+  ALTER TABLE payments ADD COLUMN advance_amount REAL NOT NULL DEFAULT 0;
   ALTER TABLE payments ADD COLUMN discount_amount REAL DEFAULT 0;
   CREATE TABLE nms_olt_onus(olt_device_id INT,last_seen_at TEXT,rx_power_dbm REAL);
   INSERT INTO nms_olt_onus VALUES(10,datetime('now'),-29),(10,datetime('now','-1 hour'),-30),(11,datetime('now'),-22);
@@ -93,7 +101,7 @@ sqlite.exec(`
 `);
 let failedQuery='';let queries=0;
 const executedSql=[];
-function statement(sql,args=[]){return{bind(...values){return statement(sql,values);},async first(){queries++;executedSql.push(sql);if(failedQuery&&sql.includes(failedQuery))throw Error('Fixture D1 read failure');return sqlite.prepare(sql).get(...args)??null;},async all(){queries++;executedSql.push(sql);if(failedQuery&&sql.includes(failedQuery))throw Error('Fixture D1 read failure');return{results:sqlite.prepare(sql).all(...args)};}};}
+function statement(sql,args=[]){return{bind(...values){return statement(sql,values);},async run(){const r=sqlite.prepare(sql).run(...args);return {meta:{changes:r.changes}};},async first(){queries++;executedSql.push(sql);if(failedQuery&&sql.includes(failedQuery))throw Error('Fixture D1 read failure');return sqlite.prepare(sql).get(...args)??null;},async all(){queries++;executedSql.push(sql);if(failedQuery&&sql.includes(failedQuery))throw Error('Fixture D1 read failure');return{results:sqlite.prepare(sql).all(...args)};}};}
 const env={DB:{prepare:statement}};
 const call=()=>context.loader({context:{cloudflare:{env}},request:new Request('https://erp.example.invalid/')});
 const layoutCall=()=>context.layoutLoader({context:{cloudflare:{env}},request:new Request('https://erp.example.invalid/portal')});
@@ -114,6 +122,8 @@ for(const [id,customers,total,cash,digital,other,devices,payroll] of [[100,[1,3]
   assert.deepEqual(Array.from(data.unpaid,c=>c.id).sort((a,b)=>a-b),customers,'Debtor rows scope');
   assert.equal(data.presence.total,customers.length,'Presence scope');
   assert.equal(data.presence.online,customers.length,'Verified presence scope');
+  assert.equal(data.statusesAvailable,true,"Scoped current status counts are available");
+  assert.equal(data.statuses.reduce((sum,row)=>sum+row.total,0),customers.length,"Current status breakdown uses the same customer scope");
   assert.equal(data.monthly.reduce((n,r)=>n+r.total,0),customers.length,'New customer scope');
   assert.equal(data.operations[4].total,payroll,'Payroll scope');
   assert.equal(data.operations[8].total,customers.length*1000,'Subscription billing scope');
@@ -123,9 +133,15 @@ for(const [id,customers,total,cash,digital,other,devices,payroll] of [[100,[1,3]
   assert.equal(data.operations[3],null,'Unowned legacy inventory must be unavailable');
   const layout=await layoutCall();
   assert.deepEqual(plain(layout.stats),{openTickets:customers.length,unpaidInvoices:customers.length},'Shared layout only exposes scoped authorized badge totals');
-  assert.equal(layout.nextBillDate,customers.length?context.addUtcCalendarDays(context.dhakaCalendarDate(new Date()),customers[0]):null,'Next billing date must use the same customer scope');
+  assert.equal(layout.subscription,null,'Customer invoices must not create a software subscription badge');
 }
 principal=actor(1,['*'],'admin');const admin=await call();
+const softwarePlan={enabled:true,portalUrl:'https://provider.example/login',dueDate:'2026-12-14'};
+sqlite.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run(context.subscriptionKey,JSON.stringify(softwarePlan));
+assert.deepEqual(plain((await layoutCall()).subscription),softwarePlan);
+assert.equal(context.validSubscription({...softwarePlan,dueDate:'2026-02-31'}),false);
+assert.equal(context.validSubscription({...softwarePlan,portalUrl:'http://provider.example/login'}),false);
+assert.equal(context.validSubscription({...softwarePlan,portalUrl:'https://account:secret@provider.example/'}),false);
 assert.deepEqual(plain(admin.optical),{sampled:2,weak:1});
 assert.equal(admin.popExpenses.total,300);
 assert.equal(admin.stats.customers,6,'Admin retains full unarchived customer visibility');
@@ -140,7 +156,7 @@ const hiddenBillingReads=executedSql.slice(scopedSqlStart).filter(sql=>
 assert.deepEqual(hiddenBillingReads,[],'Dashboard-only sessions must not execute unpaid customer list/count reads');
 assert.equal(limited.todayCollection,null);assert.equal(limited.billingHistory,null);assert.equal(limited.zoneSummary,null);
 assert.deepEqual(plain(limited.tickets),[]);assert.deepEqual(plain(limited.unpaid),[]);assert.equal(limited.stats.customers,0);
-const limitedLayout=await layoutCall();assert.deepEqual(plain(limitedLayout.stats),{openTickets:null,unpaidInvoices:null});assert.equal(limitedLayout.nextBillDate,null);
+const limitedLayout=await layoutCall();assert.deepEqual(plain(limitedLayout.stats),{openTickets:null,unpaidInvoices:null});assert.equal(limitedLayout.subscription,null);
 // The actual API and shared-layout callers must also suppress unauthorized reads.
 const apiReadStart=queries;const limitedApi=await apiCall();
 assert.equal(limitedApi.status,200);assert.equal(limitedApi.headers.get('Cache-Control'),'no-store');
@@ -195,5 +211,76 @@ assert.equal(noSession.customers,0);assert.equal(noSession.devices,0);assert.equ
 const dailySql=source.match(/const todayCollection=readBilling\?await db\.prepare\(`([\s\S]*?)`\)/)[1].replace('${customerScope}',context.STAFF_CUSTOMER_SCOPE_SQL);
 sqlite.exec("UPDATE payments SET payment_date='2026-11-21 17:59:59'; UPDATE payments SET payment_date='2026-11-21 18:00:00',payment_method=' CaSh ' WHERE id=1; UPDATE payments SET payment_date='2026-11-21 18:00:00',payment_method='BANK_TRANSFER' WHERE id=3");
 assert.deepEqual({...sqlite.prepare(dailySql).get('2026-11-22',100)},{total:400,cash:100,digital:300,other:0},'Dhaka midnight follows recorded timestamps');
+// The dashboard embeds the same self-attendance component as HRM.
+principal=actor(100,["dashboard.view","hrm.attendance.self"]);
+assert.equal((await call()).canPunchAttendance,true);
+principal=actor(200,["dashboard.view","customers.view"]);
+assert.equal((await call()).canPunchAttendance,false);
+const accessModule=await load("app/lib/hrm-staff-document-access.server.ts");
+if(accessModule.status!=="evaluated")await accessModule.evaluate();
+context.permittedStaffDocumentAction=accessModule.namespace.permittedStaffDocumentAction;
+sqlite.exec("CREATE TABLE IF NOT EXISTS hrm_staff_documents(id INTEGER PRIMARY KEY,staff_id INTEGER,document_type TEXT,content_type TEXT,created_at TEXT)");
+sqlite.exec("INSERT INTO hrm_staff_documents VALUES(1,100,'photo','image/jpeg','2026-10-01'),(2,200,'photo','image/jpeg','2026-11-21'),(3,100,'cv','image/jpeg','2026-11-22')");
+const account=()=>context.layoutLoader({context:{cloudflare:{env}},request:new Request('https://erp.example.invalid/')});
+principal=actor(100,["dashboard.view","hrm.staff.documents.self.view"]);
+assert.equal((await account()).staffPhotoId,1);
+principal=actor(200,["dashboard.view"]);
+assert.equal((await account()).staffPhotoId,null);
+// Run the private photo endpoint too. Header links must never turn other HRM files into avatars.
+for(const key of ["asStaffId","scopeDocumentStaff","permittedIdentityDocument"]) context[key]=accessModule.namespace[key];
+const documentUtils=await load("app/lib/hrm-staff-document-utils.ts");
+if(documentUtils.status!=="evaluated")await documentUtils.evaluate();
+for(const key of ["cleanDocFileName","isIdentityDoc"]) context[key]=documentUtils.namespace[key];
+const photoSource=fs.readFileSync("app/routes/api.hrm.staff-document.$id.tsx","utf8");
+vm.runInContext(stripTypeScriptTypes(photoSource.slice(photoSource.indexOf("const error=")),{mode:"strip"})
+  .replace("export async function loader","async function serveDocument")+"\nglobalThis.serveDocument=serveDocument;",context);
+for(const column of ["title","notes","original_filename","byte_size","sha256","r2_key","expires_on","uploaded_by"]) sqlite.exec("ALTER TABLE hrm_staff_documents ADD COLUMN "+column+" TEXT");
+sqlite.exec("UPDATE hrm_staff_documents SET original_filename='example.jpg',r2_key='hrm/staff-private/'||staff_id||'/example.jpg'");
+sqlite.exec("CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT)");
+const photoEnv={...env,CUSTOMER_DOCUMENTS:{get:async()=>({body:"sample"})}};
+const getPhoto=(id,extra="")=>context.serveDocument({context:{cloudflare:{env:photoEnv}},params:{id:String(id)},request:new Request("https://erp.example.invalid/api/hrm/staff-document/"+id+"?selfPhoto=1"+extra)});
+principal=actor(100,["dashboard.view","hrm.staff.documents.self.view"]);
+assert.equal((await getPhoto(1)).status,200);
+assert.equal((await getPhoto(2)).status,404);
+assert.equal((await getPhoto(3)).status,404);
+assert.equal((await getPhoto(1,"&download=1")).status,404);
+principal=actor(100,["dashboard.view"]);
+assert.equal((await getPhoto(1)).status,403);
+// A staff account can carry a different display role assigned through Staff Permissions.
+sqlite.exec("CREATE TABLE roles(id INTEGER PRIMARY KEY,role_name TEXT); CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER)");
+sqlite.exec("INSERT INTO roles VALUES(1,'Billing Staff'),(2,'Network Engineer'); INSERT INTO staff_role_assignments VALUES(100,1),(200,2)");
+principal=actor(100,["dashboard.view"],"staff");
+assert.deepEqual(plain((await account()).assignedRoleNames),["Billing Staff"]);
+assert.equal((await call()).dashboardRole,"staff","Display roles never change authorization");
+principal=actor(200,["dashboard.view"],"staff");
+assert.deepEqual(plain((await account()).assignedRoleNames),["Network Engineer"]);
+principal=actor(100,["*"],"admin");
+assert.deepEqual(plain((await account()).assignedRoleNames),[],"A built-in admin uses its protected session role");
+principal=actor(900,["dashboard.view"],"staff");
+assert.deepEqual(plain((await account()).assignedRoleNames),[],"Unmapped staff falls back to their account role");
+// The shared card layout must survive a second staff session and reject stale admin edits.
+sqlite.exec("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)");
+const cardApi=fs.readFileSync('app/routes/api.dashboard-layout.tsx','utf8');
+context.isSameOrigin=request=>request.headers.get("Origin")===new URL(request.url).origin;
+vm.runInContext(stripTypeScriptTypes(cardApi.slice(cardApi.indexOf("export async function action")),{mode:"strip"}).replace("export async function action","async function cardAction")+"\nglobalThis.cardAction=cardAction;",context);
+const saveCards=(body,origin="https://erp.example.invalid")=>context.cardAction({context:{cloudflare:{env}},request:new Request("https://erp.example.invalid/api/dashboard-layout",{method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify(body)})});
+const layoutInput={order:["month","clients","extra:Paid Clients"],extras:["extra:Paid Clients"],revision:""};
+principal=actor(100,["dashboard.view","customers.view"]);
+assert.equal((await saveCards(layoutInput)).status,403);
+principal=actor(900,["*"],"admin");
+assert.equal((await saveCards(layoutInput,"https://invalid.example")).status,403);
+assert.equal((await saveCards({...layoutInput,order:["month","month"]})).status,400);
+assert.equal((await saveCards({...layoutInput,topMenu:["not-a-shortcut"]})).status,400);
+assert.equal((await saveCards({...layoutInput,topMenu:["receive","receive"]})).status,400);
+assert.equal((await saveCards({...layoutInput,attendanceTitlePosition:"nowhere"})).status,400);
+const created=await saveCards({...layoutInput,topMenu:["tickets","receive"],attendanceTitlePosition:"right"});assert.equal(created.status,200);
+const saved=(await created.json()).layout;
+assert.equal((await saveCards(layoutInput)).status,409);
+const reordered=await saveCards({revision:saved.revision,extras:saved.extras,order:["clients","month","extra:Paid Clients"]});assert.equal(reordered.status,200);
+principal=actor(100,["dashboard.view","customers.view"]);
+assert.deepEqual(plain((await call()).sharedLayout.order),["clients","month","extra:Paid Clients"]);
+assert.equal((await saveCards(saved)).status,403);
+assert.equal((await call()).sharedLayout.attendanceTitlePosition,"right");
+assert.deepEqual(plain((await call()).sharedLayout.topMenu),["tickets","receive"],"Saving card order from an older editor preserves the top menu");
 sqlite.close();
 console.log('PASS dashboard loader: Branch/POP/customer/network/staff isolation, Cash/Digital/Other, Dhaka boundary, null/error and negative RBAC');

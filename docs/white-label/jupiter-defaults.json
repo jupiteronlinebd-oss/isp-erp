@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "baseTheme": "jupiter-v1",
+  "branding": {
+    "companyName": "Jupiter Online Services",
+    "tagline": {
+      "en": "ISP operations",
+      "bn": "আইএসপি পরিচালনা"
+    },
+    "helpline": "",
+    "address": "",
+    "logoMode": "builtin",
+    "logoAsset": null,
+    "faviconMode": "builtin",
+    "faviconAsset": null,
+    "bannerMode": "builtin",
+    "bannerAsset": null
+  },
+  "theme": {
+    "mode": "light",
+    "activePreset": "jupiter",
+    "presets": [
+      {
+        "key": "jupiter",
+        "label": {
+          "en": "Jupiter",
+          "bn": "জুপিটার"
+        },
+        "light": {
+          "primary": "#195D7A",
+          "secondary": "#6B2472",
+          "accent": "#009DC8",
+          "background": "#F3F5FA",
+          "card": "#FFFFFF",
+          "sidebar": "#F9F5FA",
+          "header": "#412442",
+          "button": "#175D78",
+          "text": "#192335",
+          "mutedText": "#566677",
+          "border": "#C6D2DD",
+          "buttonText": "#FFFFFF",
+          "sidebarText": "#282237",
+          "headerText": "#FFFFFF"
+        },
+        "dark": {
+          "primary": "#195D7A",
+          "secondary": "#6B2472",
+          "accent": "#009DC8",
+          "background": "#141926",
+          "card": "#212937",
+          "sidebar": "#1B2030",
+          "header": "#251B33",
+          "button": "#175D78",
+          "text": "#F1F4F8",
+          "mutedText": "#BECBDD",
+          "border": "#455069",
+          "buttonText": "#FFFFFF",
+          "sidebarText": "#ECE8F4",
+          "headerText": "#FFFFFF"
+        }
+      }
+    ],
+    "typography": {
+      "fontFamily": "system-ui",
+      "body": {
+        "size": 14,
+        "weight": 400
+      },
+      "heading": {
+        "size": 22,
+        "weight": 700
+      },
+      "table": {
+        "size": 13,
+        "weight": 400
+      },
+      "cardNumber": {
+        "size": 28,
+        "weight": 700
+      }
+    },
+    "defaultCard": {
+      "fill": "inherit",
+      "color": "#FFFFFF",
+      "gradientEnd": "#E7F4FA",
+      "angle": 120,
+      "border": "#D4DFE7",
+      "radius": 12,
+      "shadow": "soft",
+      "iconPosition": "start"
+    }
+  },
+  "navigation": {
+    "placement": "sidebar",
+    "behavior": "collapsible",
+    "appearance": "theme",
+    "items": []
+  },
+  "widgets": [],
+  "actions": [],
+  "forms": [],
+  "tables": [],
+  "documents": [
+    {
+      "kind": "invoice",
+      "paper": "A4",
+      "showLogo": true,
+      "showAddress": false,
+      "showSignature": false,
+      "signatureAsset": null,
+      "headerNote": {
+        "en": "",
+        "bn": ""
+      },
+      "footerNote": {
+        "en": "",
+        "bn": ""
+      },
+      "paymentInstructions": []
+    },
+    {
+      "kind": "receipt",
+      "paper": "A5",
+      "showLogo": true,
+      "showAddress": false,
+      "showSignature": false,
+      "signatureAsset": null,
+      "headerNote": {
+        "en": "",
+        "bn": ""
+      },
+      "footerNote": {
+        "en": "",
+        "bn": ""
+      },
+      "paymentInstructions": []
+    }
+  ],
+  "appearanceOverrides": [],
+  "helpLocations": []
+}

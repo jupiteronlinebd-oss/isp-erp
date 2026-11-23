@@ -1121,16 +1121,43 @@ function securityHeaders(response: Response): Response {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
+// React Router requests page loaders and actions through the same URL with a
+// .data suffix. Keep the original request for dispatch and use the document
+// URL for authorization. Raw API endpoints retain their own dispatch rules.
+function documentPath(path: string): string {
+  if (path === "/_root.data") return "/";
+  return !path.startsWith("/api/") && path.endsWith(".data") ? path.slice(0, -5) : path;
+}
+
+function signInRedirect(request: Request, location: "/login" | "/client/login", singleFetch: boolean): Response {
+  if (singleFetch) {
+    return securityHeaders(new Response(null, { status: 204, headers: {
+      "X-Remix-Redirect": location, "X-Remix-Status": "302", "X-Remix-Reload-Document": "true",
+    } }));
+  }
+  return securityHeaders(Response.redirect(new URL(location, request.url), 302));
+}
+
 function requiredPermission(path: string, method: string): string | null {
   if (path === "/network/nms") return "network.nms.view";
   if (path === "/api/nms" || path === "/api/nms/ingest" || path === "/api/nms/agent-config") return null;
   if (path === "/backup-settings" || path === "/api/backup-settings") return method === "GET" || method === "HEAD" ? "backup.view" : "backup.manage";
   if (path === "/api/backup-preflight") return "backup.view";
-  if (path === "/" || path === "/api/dashboard") return "dashboard.view";
+  if (path === "/" || path === "/api/dashboard" || path === "/api/dashboard-layout") return "dashboard.view";
   if (path === "/reports/btrc-dis") return "btrc.dis.view";
   if (path === "/reports/btrc-traffic-graph") return "btrc.traffic_graph.view";
   if (path === "/network/accounting" || path === "/api/network-accounting") return "btrc.accounting.view";
   if (path === "/btrc/settings" || path === "/api/btrc-accounting-settings") return "btrc.accounting.manage";
+  const staffPage=path.replace(/\.data$/,"");
+  if(staffPage==="/settings/customizer" || path==="/api/ui-settings" || path==="/api/ui-settings/roles")return "ui.customize";
+  if(path==="/api/ui-settings/assets")return "ui.brand.assets";
+  if(staffPage==="/settings/invoice-brand") return "settings.invoice_brand.manage";
+  if(staffPage==="/settings/billing-grace") return "settings.billing_grace.manage";
+  if(/^\/settings\/list-layout\/(clients|billing)$/.test(staffPage))return "settings.list_layout.manage";
+  if(/^\/customers\/\d+\/billing-date\/expiry$/.test(staffPage))return "customers.expiry.extend";
+  if(/^\/customers\/\d+\/billing-date\/grace$/.test(staffPage))return "customers.grace.manage";
+  if(staffPage==="/customers/requests")return null; // The route enforces create, view and assignment independently.
+  if (path === "/api/erp-appearance") return "settings.appearance.manage";
   if (path === "/staff-permissions") return "roles.manage";
   if (path === "/api/hrm/devices" || path === "/api/hrm/adapters") return method === "GET" || method === "HEAD" ? "hrm.devices.view" : "hrm.devices.manage";
   if (path === "/modules/hrm-attendance-devices") return "hrm.devices.view";
@@ -1270,6 +1297,15 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    const page = documentPath(path);
+    if (path === "/__manifest") {
+      // Older open tabs still ask for lazy route patches after a deployment.
+      // Tell their router to load the current document and its bundled manifest.
+      const response = request.method === "GET" || request.method === "HEAD"
+        ? new Response(null, { status: 204, headers: { "X-Remix-Reload-Document": "true" } })
+        : new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
+      return securityHeaders(response);
+    }
     if (path === "/mobile-app/android.apk") {
       if (request.method !== "GET" && request.method !== "HEAD") return securityHeaders(new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } }));
       const object = await env.MOBILE_APP_DOWNLOADS.get("android/jupiterbd-erp-mobile-1.0.0.apk");
@@ -1284,7 +1320,7 @@ export default {
       });
       return securityHeaders(new Response(request.method === "HEAD" ? null : object.body, { headers }));
     }
-    const publicPaths = new Set(["/login", "/api/login", "/api/mobile/unified-login", "/api/bootstrap-admin", "/client/login", "/api/client/login", "/api/nms/ingest", "/api/nms/agent-config"]);
+    const publicPaths = new Set(["/login", "/api/login", "/api/mobile/unified-login", "/api/bootstrap-admin", "/client/login", "/client/register", "/forgot-password", "/api/client/login", "/api/password-reset/request", "/api/password-reset/complete", "/api/nms/ingest", "/api/nms/agent-config"]);
     const isPublicInvoice = path.startsWith("/invoice/view/");
     const publicNetworkIngest = path.match(/^\/api\/network-ingest\/(\d+)$/);
     const publicPingTargetPull = path.match(/^\/api\/network-ingest\/(\d+)\/ping-targets$/);
@@ -1296,7 +1332,7 @@ export default {
     if (path === "/api/mikrotik/agent/ack") return securityHeaders(await handleMikrotikAgentAck(request,env));
     if (path === "/api/mikrotik/agent/accounting") return securityHeaders(await handleMikrotikAgentAccounting(request,env));
     const publicNetworkAccountingIngest = path.match(/^\/api\/network-accounting-ingest\/(\d+)$/);
-    const isClientOnlyPath = path === "/client" || path === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location" || path === "/api/mobile/client";
+    const isClientOnlyPath = page === "/client" || page === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location" || path === "/api/mobile/client";
 
     if (publicPppoeAgent) return securityHeaders(await handlePppoeAgentWebhook(request,env,Number(publicPppoeAgent[1])));
     if (publicPingTargetPull) return securityHeaders(await handleRouterPingTargetPull(request,env,Number(publicPingTargetPull[1])));
@@ -1318,12 +1354,12 @@ export default {
       const client = await getClientSession(env as AuthEnv, request);
       if (!client) {
         if (path.startsWith("/api/")) return securityHeaders(Response.json({ success: false, error: "Client authentication required" }, { status: 401 }));
-        return securityHeaders(Response.redirect(new URL("/client/login", request.url), 302));
+        return signInRedirect(request, "/client/login", page !== path);
       }
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
-    } else if (!publicPaths.has(path) && !isPublicInvoice) {
+    } else if (!publicPaths.has(page) && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
       const sessionLocationRequest = path === "/api/session-location";
       let session: StaffSession | null;
       try {
@@ -1334,22 +1370,24 @@ export default {
       }
       if (!session) {
         if (path.startsWith("/api/")) return securityHeaders(Response.json({ success: false, error: "Authentication required", ...(sessionLocationRequest ? { should_logout: true } : {}) }, { status: 401 }));
-        return securityHeaders(Response.redirect(new URL("/login", request.url), 302));
+        return signInRedirect(request, "/login", page !== path);
       }
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
-      const permission = requiredPermission(path, request.method);
+      const permission = requiredPermission(page, request.method);
       if (permission && !hasPermission(session, permission)) {
         return securityHeaders(Response.json({ success: false, error: "You do not have permission to perform this action", required_permission: permission }, { status: 403 }));
       }
-      const reportReader = path === "/modules/reports" && ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key => hasPermission(session, key));
-      if (path === "/modules/reports" && !reportReader && session.role !== "admin" && session.role !== "super_admin") {
+      const reportReader = page === "/modules/reports" && ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key => hasPermission(session, key));
+      if (page === "/modules/reports" && !reportReader && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Report access permission required" }, { status: 403 }));
       }
       // Every authenticated employee can verify their own session location; the
       // route independently checks current account, policy and fresh GPS evidence.
-      if (!permission && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && path !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && path !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
+      const selfPhotoRequest = request.method === "GET" && /^\/api\/hrm\/staff-document\/[1-9]\d*$/.test(path) && new URL(request.url).searchParams.get("selfPhoto") === "1";
+      const ownProfileRequest=((page==="/my-profile") && ["GET","HEAD"].includes(request.method)) || (path==="/api/my-profile" && ["GET","POST","HEAD"].includes(request.method));
+      if (!permission && page !== "/customers/requests" && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && page !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && page !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
     }
@@ -1373,7 +1411,7 @@ export default {
     if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); try{return securityHeaders(await handleNetworkDevices(request,env,staffSession));}catch(error){console.error("Network device inventory API error",{method:request.method,category:"network_devices",message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Device inventory database operation failed. Check Worker logs and D1 migration status.",code:"NETWORK_DEVICE_STORAGE_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }
 
-    const response = await requestHandler(request, { cloudflare: { env, ctx } });
+    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {routePermission:requiredPermission}));
     return securityHeaders(response);
   },
 

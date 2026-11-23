@@ -32,6 +32,17 @@ assert.ok(page.includes('setSiteSaveError(true);setSiteMessage(e.message||"Save 
 assert.ok(page.includes('role={siteSaveError?"alert":"status"}'));
 assert.ok(page.includes('color:siteSaveError?"#b91c1c":"#14532d"'));
 assert.ok(page.includes('Router sync is pending until acknowledged'));
+// A successful POST/PATCH does not prove that the updated list can be read.
+// Keep successful feedback visible only after the GET confirmation succeeds;
+// if GET fails, retain its error and retry instruction instead of a false toast.
+assert.ok(page.includes('setSavedSites(data.targets);setSiteSaveError(false);setSiteMessage("");return true;'));
+assert.ok(page.includes('setSiteMessage(error instanceof Error?error.message:"Unable to load saved sites");return false;'));
+const saveStart=page.indexOf("const addSite=async()=>");
+const saveEnd=page.indexOf("// Recent built-in ping samples", saveStart);
+const saveHandler=page.slice(saveStart,saveEnd);
+assert.ok(saveHandler.includes("const reloaded=await loadSites();"));
+assert.ok(saveHandler.includes('if(reloaded)setSiteMessage(isEdit?"Site updated.'));
+assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler.indexOf("if(reloaded)setSiteMessage("), "Show save confirmation only after successful list reload");
 
 // Isolated SQLite proof: a valid event from one router cannot mark a globally
 // configured site as synced for every active router. Confirm the raw ping

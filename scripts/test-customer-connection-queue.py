@@ -60,7 +60,9 @@ def extended_router_pull_tests():
     source = (ROOT / "app" / "lib" / "customer-connection.server.ts").read_text(encoding="utf-8")
     found = re.search(r"const query=\x60(.*?)\x60;", source, re.S)
     assert found, "Router pull query not found in actual TypeScript source"
-    pull = found.group(1)
+    grace = (ROOT / "app/lib/customer-grace.ts").read_text(encoding="utf-8")
+    grace_sql = re.search(r'export const customerGraceSql = "([^"]+)"', grace).group(1)
+    pull = found.group(1).replace("${customerGraceSql}", grace_sql)
 
     updated = re.search(
         r'const write=db\.prepare\(\s*"(UPDATE customer_connection_control SET .*?)"\s*\)\.bind',
@@ -84,6 +86,7 @@ def extended_router_pull_tests():
            id INTEGER PRIMARY KEY, mikrotik_router_id INTEGER, is_active INTEGER);
         CREATE TABLE customer_network_devices(customer_id INTEGER, router_id INTEGER, status TEXT);
         CREATE TABLE invoices(id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL);
+        CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
         CREATE TABLE payments(id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL);
         INSERT INTO erp_mikrotik_routers VALUES(7,1,1,1);
         INSERT INTO erp_mikrotik_routers VALUES(8,2,1,1);

@@ -1,3 +1,4 @@
+import { customerGraceSql } from "../../app/lib/customer-grace";
 import { decryptPppoeSecret } from "../../app/lib/pppoe-secret.server";
 import { recordRouterOltNeighbors } from "../../app/lib/olt-router-discovery.server";
 import { recordNetworkDiscovery } from "../../app/lib/network-discovery.server";
@@ -96,12 +97,12 @@ export async function runScheduledMikrotikAgentReconcile(env: any): Promise<void
         FROM customers c JOIN packages p ON p.id=c.package_id
         LEFT JOIN customer_mikrotik_service_desired d ON d.customer_id=c.id
         WHERE COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=? AND lower(COALESCE(c.protocol_type,''))='pppoe' AND c.archived_at IS NULL AND trim(COALESCE(c.username,''))<>''
-          AND c.expire_date IS NOT NULL AND substr(c.expire_date,1,10)<>'' AND substr(c.expire_date,1,10)<?
+          AND COALESCE(${customerGraceSql},'')<? AND c.expire_date IS NOT NULL AND substr(c.expire_date,1,10)<>'' AND substr(c.expire_date,1,10)<?
           AND COALESCE(d.desired_enabled,1)<>0 AND COALESCE(d.manual_override,0)=0
         ON CONFLICT(customer_id) DO UPDATE SET desired_enabled=0,target_router_id=excluded.target_router_id,
           requested_by_staff_id=NULL,requested_at=datetime('now'),sync_status='pending',last_attempt_at=NULL,
           last_synced_at=NULL,last_router_reachable=NULL,last_error='Automatically disabled after expiry date',manual_override=0`)
-        .bind(router.id, router.id, today),
+        .bind(router.id, router.id, today,today),
       env.DB.prepare(`UPDATE customer_mikrotik_service_desired SET manual_override=0 WHERE manual_override=1
         AND EXISTS(SELECT 1 FROM customers c WHERE c.id=customer_mikrotik_service_desired.customer_id
           AND (c.expire_date IS NULL OR substr(c.expire_date,1,10)='' OR substr(c.expire_date,1,10)>=?))`).bind(today),
@@ -363,8 +364,8 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))`)
       .bind(queued.id, identity.routerId).run();
     if (Number(claim.meta?.changes || 0) !== 1) continue;
-    const customer = await env.DB.prepare(`SELECT c.id,c.username,c.pppoe_secret_ciphertext,c.status,c.billing_status,c.is_vip,c.expire_date,c.mikrotik_profile,c.protocol_type,
-      COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS mikrotik_router_id,p.mikrotik_router_id AS package_router_id,p.mikrotik_profile_name,d.desired_enabled,d.manual_override,
+    const customer = await env.DB.prepare(`SELECT c.id,c.username,c.pppoe_secret_ciphertext,c.status,c.billing_status,c.is_vip,c.expire_date,${customerGraceSql} AS grace_until,c.mikrotik_profile,c.protocol_type,
+      COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS mikrotik_router_id,p.mikrotik_router_id AS package_router_id,p.mikrotik_profile_name,d.desired_enabled,d.manual_override,d.last_error AS desired_reason,
       ctrl.desired_state AS control_desired_state,ctrl.version AS control_version,ctrl.requested_pppoe_username AS control_username,ctrl.requested_by_staff_id AS control_actor
       FROM customers c LEFT JOIN packages p ON p.id=c.package_id
       LEFT JOIN customer_mikrotik_service_desired d ON d.customer_id=c.id
@@ -405,7 +406,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
           Number(customer.is_vip||0)===0 &&
           /^\d{4}-\d{2}-\d{2}$/.test(String(customer.expire_date||"").slice(0,10)) &&
           String(customer.expire_date||"").slice(0,10)<=cutoff &&
-          !!outstanding;
+          String(customer.grace_until||"")<today && !!outstanding;
       }catch(error){
         console.error("Auto OFF eligibility recheck failed; command blocked",{
           customerId:customer.id,message:error instanceof Error?error.message:String(error)
@@ -453,6 +454,10 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     const controlValid = Number.isSafeInteger(controlVersion) && controlVersion > 0 &&
       String(customer.control_username || "").trim() === username &&
       ["on", "off"].includes(String(customer.control_desired_state || ""));
+    if(!controlValid && !storedEnabled && !customer.manual_override && customer.desired_reason==="Automatically disabled after expiry date" && String(customer.grace_until||"")>=dhakaDateString()){
+      await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error='Customer grace period active' WHERE id=?").bind(queued.id).run();
+      continue;
+    }
     const enabled = controlValid
       ? customer.control_desired_state === "on"
       : storedEnabled; // Only the administrator's scheduled Auto OFF can queue expiry-driven disconnections.
@@ -998,14 +1003,14 @@ export async function handleMikrotikWebhook(request: Request, env: any): Promise
   }
   const previous = await env.DB.prepare("SELECT result FROM mikrotik_webhook_events WHERE event_id=?").bind(eventId).first<any>();
   if (previous && previous.result !== "failed") return Response.json({ success: true, duplicate: true, result: previous.result }, { headers: { "Cache-Control": "no-store" } });
-  const customer = await env.DB.prepare(`SELECT c.id,c.username,c.status,c.expire_date,c.package_id,COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS mikrotik_router_id,p.mikrotik_profile_name,r.connection_mode,r.is_active
+  const customer = await env.DB.prepare(`SELECT c.id,c.username,c.status,c.expire_date,${customerGraceSql} AS grace_until,c.package_id,COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS mikrotik_router_id,p.mikrotik_profile_name,r.connection_mode,r.is_active
     FROM customers c LEFT JOIN packages p ON p.id=c.package_id LEFT JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
     WHERE c.id=? AND c.archived_at IS NULL`).bind(customerId).first<any>();
   const routerId = Number(customer?.mikrotik_router_id || 0);
   if (!customer || !Number.isSafeInteger(routerId) || routerId < 1 || Number(customer.is_active) !== 1) return Response.json({ success: false, error: "Customer has no active MikroTik router mapping." }, { status: 409 });
   if (customer.connection_mode !== "router_agent") return Response.json({ success: false, error: "This webhook endpoint currently queues changes for RouterOS outbound-agent routers. Register this router in agent mode first." }, { status: 409 });
   if (action === "set_service" && typeof body.enabled !== "boolean") return Response.json({ success: false, error: "set_service requires enabled=true or false." }, { status: 400 });
-  if (action === "set_service" && body.enabled === true && isExpired(customer.expire_date)) return Response.json({ success: false, error: "Expired customers cannot be turned ON until their expiry date is updated." }, { status: 409 });
+  if (action === "set_service" && body.enabled === true && isExpired(customer.expire_date) && String(customer.grace_until||"")<dhakaDateString()) return Response.json({ success: false, error: "Expired customers cannot be turned ON until their expiry date is updated." }, { status: 409 });
   if (action === "set_profile") {
     const profile = String(body.profile_name || "").trim();
     if (!profile || profile.length > 128) return Response.json({ success: false, error: "profile_name is required." }, { status: 400 });

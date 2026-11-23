@@ -1,3 +1,6 @@
+import {STAFF_CUSTOMER_SCOPE_SQL} from "../lib/customer-branch-scope.server";
+import {PublishedFields} from "../components/PublishedFields";
+import {formSections} from "../lib/ui-fields.server";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, useFetcher, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
@@ -21,7 +24,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const q = (url.searchParams.get("q") || "").trim().slice(0,100);
   const customerId = Number(url.searchParams.get("customer") || url.searchParams.get("customer_id") || 0);
   const clauses: string[] = ["i.archived_at IS NULL"];
-  const args: (string|number)[] = [];
+  const admin=session.role==="admin"||session.role==="super_admin";
+  const scope=admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL,scopeArgs=admin?[]:[session.staffId];
+  const args:(string|number)[]=[...scopeArgs];if(!admin)clauses.push(STAFF_CUSTOMER_SCOPE_SQL);
   if (status) { clauses.push("i.status = ?"); args.push(status); }
   if (Number.isSafeInteger(customerId) && customerId > 0) { clauses.push("i.customer_id = ?"); args.push(customerId); }
   if (q) {
@@ -56,13 +61,13 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ${where}
     ORDER BY i.created_at DESC,i.id DESC LIMIT ? OFFSET ?
   `).bind(...args,limit,(current-1)*limit).all();
-  const {results: customers} = await db.prepare("SELECT id,name,phone,client_code,username,monthly_bill,package_id FROM customers WHERE lower(trim(status)) = 'active' AND archived_at IS NULL ORDER BY name,id LIMIT 500").all();
+  const {results: customers} = await db.prepare("SELECT id,name,phone,client_code,username,monthly_bill,package_id FROM customers c WHERE lower(trim(c.status)) = 'active' AND c.archived_at IS NULL"+scope+" ORDER BY name,id LIMIT 500").bind(...scopeArgs).all();
   const summary = await db.prepare(`SELECT
     COUNT(*) AS total,
     COALESCE(SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(i.amount-COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status)='completed'),0),0) ELSE 0 END),0) AS due,
-    COALESCE((SELECT SUM(p.amount) FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE lower(p.payment_status)='completed' AND i.archived_at IS NULL),0) AS collected
-    FROM invoices i WHERE i.archived_at IS NULL`).first();
-  return {invoices,customers,summary,total,page:current,pages,limit,showAll,status,q,customerId:Number.isSafeInteger(customerId)&&customerId>0?customerId:null,canCreate:hasPermission(session,"billing.create_invoice")};
+    COALESCE((SELECT SUM(p.amount+p.advance_amount) FROM payments p JOIN invoices i ON i.id=p.invoice_id JOIN customers c ON c.id=i.customer_id WHERE lower(p.payment_status)='completed' AND i.archived_at IS NULL ${scope}),0) AS collected
+    FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.archived_at IS NULL ${scope}`).bind(...scopeArgs,...scopeArgs).first();
+  return {publishedSections:await formSections(db,"billing"),invoices,customers,summary,total,page:current,pages,limit,showAll,status,q,customerId:Number.isSafeInteger(customerId)&&customerId>0?customerId:null,canCreate:hasPermission(session,"billing.create_invoice")};
 }
 
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -79,7 +84,7 @@ const data=useLoaderData<typeof loader>();
  const [notice,setNotice]=useState("");
  useEffect(()=>{const customer=data.customers.find((x:any)=>Number(x.id)===Number(data.customerId)) as any;setCustomerId(data.customerId?String(data.customerId):"");setAmount(customer?String(customer.monthly_bill||""):"");},[data.customerId]);
  useEffect(()=>{ if(fetcher.data){const smsStatus=t(fetcher.data.sms_sent?"Sent":"Not sent");const emailRaw=String(fetcher.data.email_status||"unknown");const emailKey=emailRaw.toLowerCase();const emailStatus=emailKey==="sent"||emailKey==="not sent"||emailKey==="unknown"?t(emailKey==="sent"?"Sent":emailKey==="not sent"?"Not sent":"Unknown"):emailRaw;const successMessage=t("Invoice created. SMS: {sms} · Email: {email}").replace("{sms}",smsStatus).replace("{email}",emailStatus);setNotice(fetcher.data.success ? successMessage : (fetcher.data.message||fetcher.data.error||t("Invoice creation failed"))); if(fetcher.data.success){setCustomerId("");setAmount("");setDueDate("");setNotes("");revalidator.revalidate();}} },[fetcher.data]);
- const submit=(event:React.FormEvent<HTMLFormElement>)=>{event.preventDefault();setNotice("");fetcher.submit({customer_id:Number(customerId),amount:Number(amount),due_date:dueDate,notes},{method:"post",action:"/api/invoices",encType:"application/json"});};
+ const submit=(event:React.FormEvent<HTMLFormElement>)=>{event.preventDefault();setNotice("");const inputs=new FormData(event.currentTarget);const custom_fields=Object.fromEntries([...new Set([...inputs.keys()].filter(k=>k.startsWith("ui_field.")))].map(k=>[k.slice(9),inputs.getAll(k).map(String)]));fetcher.submit({custom_fields,customer_id:Number(customerId),amount:Number(amount),due_date:dueDate,notes},{method:"post",action:"/api/invoices",encType:"application/json"});};
  const pageUrl=(p:number)=>"/billing?page="+p+"&limit="+(data.showAll?"all":data.limit)+"&status="+encodeURIComponent(data.status)+"&q="+encodeURIComponent(data.q)+(data.customerId?"&customer="+data.customerId:"");
  return <div className="bill-page">
  <style>{`
@@ -91,7 +96,7 @@ const data=useLoaderData<typeof loader>();
  <label>{t("Invoice amount (BDT) *")}</label><input type="number" min="0.01" max="100000000" step="0.01" required value={amount} onChange={e=>setAmount(e.target.value)} placeholder={t("e.g. 1000")}/>
  <label>{t("Due date")}</label><input type="date" value={dueDate} onChange={e=>setDueDate(e.target.value)}/>
  <label>{t("Notes")}</label><textarea rows={3} maxLength={1000} value={notes} onChange={e=>setNotes(e.target.value)} placeholder={t("Optional note")}/>
- <button type="submit" disabled={fetcher.state!=="idle"||!customerId||!amount}>{fetcher.state!=="idle"?t("Creating..."):t("Create & Send Invoice")}</button></form>
+ <PublishedFields sections={data.publishedSections}/><button type="submit" disabled={fetcher.state!=="idle"||!customerId||!amount}>{fetcher.state!=="idle"?t("Creating..."):t("Create & Send Invoice")}</button></form>
  {notice&&<div className="bill-notice" role="status">{notice}</div>}
  <p className="bill-muted">{t("SMS/Email delivery depends on provider configuration. Invoice link supports print / save as PDF.")}</p></section>}
  <section className="bill-card"><h2>{t("Invoice Records")}</h2><Form method="get" action="/billing" className="bill-filter"><input name="q" defaultValue={data.q} placeholder={t("Search invoice, Customer Code, name, mobile, PPPoE, package, transaction ID...")}/><select name="status" defaultValue={data.status}><option value="">{t("All statuses")}</option><option value="unpaid">{t("Unpaid")}</option><option value="partial">{t("Partially Paid")}</option><option value="overdue">{t("Overdue")}</option><option value="paid">{t("Paid")}</option><option value="cancelled">{t("Cancelled")}</option></select>{data.customerId&&<input type="hidden" name="customer" value={data.customerId}/>}<label style={{display:"flex",alignItems:"center",gap:6,fontSize:12,margin:0,whiteSpace:"nowrap"}}>{t("Show entries")}<select name="limit" defaultValue={data.showAll?"all":String(data.limit)} onChange={e=>e.currentTarget.form?.requestSubmit()} style={{width:82,padding:"7px 8px"}}>{PAGE_SIZES.map(size=><option key={size} value={size}>{size.toLocaleString("en-BD")}</option>)}<option value="all">{t("All")}</option></select></label><button style={{border:0,borderRadius:7,padding:"9px 13px",background:"#1e293b",color:"#fff"}}>{t("Filter")}</button></Form>

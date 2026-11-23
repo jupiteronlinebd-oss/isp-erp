@@ -1,10 +1,63 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-const billing = readFileSync("app/routes/billing-list.tsx", "utf8");
-const collection = readFileSync("app/routes/daily-collection.tsx", "utf8");
-assert.match(billing, /billing\\/collections\\?customer_id=/, "Pay must use scoped collection URL");
-assert.match(collection, /Number\\(url\\.searchParams\\.get\\("customer_id"\\)\\)/, "Customer scope must come from URL");
-assert.match(collection, /c\\.id=\\? AND c\\.archived_at IS NULL/, "Customer must be resolved by DB ID");
-assert.match(collection, /useState\\(Boolean\\(data\\.initialCustomer && data\\.canCreate\\)\\)/, "Pay link should open the form only when authorized");
-assert.match(collection, /setSelectedCustomer\\(customer\\|\\|null\\)/, "Scoped customer must initialize form");
-console.log("Billing Pay scoped modal contract passed");
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+import {createRequire} from "node:module";
+import {DatabaseSync} from "node:sqlite";
+import React from "react";
+import {renderToStaticMarkup} from "react-dom/server";
+import ts from "typescript";
+
+const require=createRequire(import.meta.url);
+const db=new DatabaseSync(":memory:");
+db.exec(`
+ CREATE TABLE customers(id INTEGER PRIMARY KEY,client_code,name,phone,username,monthly_bill,expire_date,billing_status,present_address,address,box_id,package_id,archived_at);
+ CREATE TABLE packages(id INTEGER PRIMARY KEY,name);
+ CREATE TABLE config_options(id INTEGER PRIMARY KEY,name,parent_id);
+ CREATE TABLE invoices(id INTEGER PRIMARY KEY,invoice_number,customer_id,amount,status,package_id,billing_period,archived_at,due_date);
+ CREATE TABLE payments(id INTEGER PRIMARY KEY, invoice_id, amount, discount_amount, payment_status);
+ CREATE TABLE staff(id INTEGER PRIMARY KEY,name,is_active);
+ INSERT INTO staff VALUES(1,'Cashier',1);
+ INSERT INTO customers(id,name,client_code) VALUES(1,'First account','ONE'),(2,'Second account','TWO'),(3,'Third account','THREE');
+ INSERT INTO customers(id,name,client_code,archived_at) VALUES(4,'Archived account','FOUR','2026-01-01');
+ WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<501)
+ INSERT INTO invoices(id,invoice_number,customer_id,amount,status,due_date) SELECT i,'OTHER-'||i,1,20,'unpaid','2020-01-01' FROM n;
+ INSERT INTO invoices(id,invoice_number,customer_id,amount,status,due_date) VALUES(502,'ONLY-SECOND',2,100,'partial','2026-01-01');
+ INSERT INTO payments VALUES(1,502,40,5,'completed'),(2,502,5,0,'pending');
+`);
+function statement(sql,bindings=[]){
+ const query=db.prepare(sql);
+ return {bind:(...args)=>statement(sql,args),first:async()=>query.get(...bindings),all:async()=>({results:query.all(...bindings)})};
+}
+const sqlSource=readFileSync("app/routes/daily-collection.tsx","utf8");
+const source=ts.transpileModule(sqlSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+let data;
+const exports={};
+const staff={role:"admin",staffId:1,name:"Cashier",permissions:["*"]};
+vm.runInNewContext(source,{exports,Request,Response,URL,Intl,Date,console,
+ require(id){
+   if(id.endsWith(".css"))return {};
+   if(id==="react"||id==="react/jsx-runtime")return require(id);
+   if(id==="react-router")return {Link:({to,children})=>React.createElement("a",{href:to},children),useLoaderData:()=>data,useNavigate:()=>()=>{},useRevalidator:()=>({})};
+   if(id.endsWith("auth.server"))return {getStaffSession:async()=>staff,hasPermission:()=>true};
+   if(id.endsWith("use-ui-language"))return {useUiLanguage:()=>({t:value=>value,language:"en"})};
+   if(id.endsWith("BillReceiveButton")||id.endsWith("customer-branch-scope.server"))return {};
+   throw Error("Unexpected dependency "+id);
+ }});
+const load=id=>exports.loader({request:new Request("https://erp.test/billing/collections?customer_id="+id),context:{cloudflare:{env:{DB:{prepare:statement}}}}});
+data=await load(2);
+assert.equal(data.initialCustomer.id,2);
+assert.deepEqual(Array.from(data.invoices,x=>x.id),[502]);
+const linked=renderToStaticMarkup(React.createElement(exports.default));
+assert.match(linked,/Second account/);
+assert.match(linked,/ONLY-SECOND/);
+assert.match(linked,/value="50\.00"/);
+assert.match(linked,/TWO/);
+assert.doesNotMatch(linked,/First account|Collection Ledger|Search customer/i);
+data=await load(3);
+const paid=renderToStaticMarkup(React.createElement(exports.default));
+assert.match(paid,/Third account/);
+assert.match(paid,/no outstanding invoice/i);
+assert.match(paid,/\/customers\/3\?tab=payments/);
+assert.doesNotMatch(paid,/<button type="submit"|Second account/);
+for(const id of [0,4,999])await assert.rejects(load(id),error=>error.status===404);
+console.log("PASS selected customer, exact outstanding invoice beyond 500 rows, pending discounts, no due, archived and invalid customer.");

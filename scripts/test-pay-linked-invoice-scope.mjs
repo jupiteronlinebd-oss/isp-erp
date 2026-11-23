@@ -9,9 +9,8 @@ assert.match(s, /Number\.isSafeInteger\(initialCustomerId\)&&initialCustomerId>0
 assert.match(s, /if\(initialCustomer\)\s*\{/);
 assert.match(s, /WHERE i\.customer_id=\? AND i\.archived_at IS NULL AND c\.archived_at IS NULL/);
 assert.match(s, /\.bind\(initialCustomerId,\.\.\.scopeArgs\)\.all\(\)/);
-assert.match(s, /const loaded=new Set\(/);
-assert.match(s, /if\(!loaded\.has\(Number\(invoice\.id\)\)\)invoices\.push\(invoice\)/);
-assert.match(s, /setSubmissionCopy\(\{receiptId:fetcher\.data\.receipt_id/);
+assert.ok(s.includes("invoices:customerInvoices"), "Linked customer receives only the customer-specific invoice query");
+assert.match(s, /setSubmissionCopy\(\{\s*receiptId:result\.receipt_id/);
 assert.match(s, /Pending approval/);
 assert.match(s, /This copy is not proof of an approved or settled payment\./);
 assert.match(s, /NOT A PAYMENT RECEIPT/);

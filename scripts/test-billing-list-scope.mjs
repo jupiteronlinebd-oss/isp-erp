@@ -13,6 +13,9 @@ const context = vm.createContext({ Response, Request, URL, Date, Intl, console }
 const scopeSource = fs.readFileSync('app/lib/customer-branch-scope.server.ts', 'utf8');
 vm.runInContext(scopeSource.replace('export const', 'const') + '\nglobalThis.STAFF_CUSTOMER_SCOPE_SQL=STAFF_CUSTOMER_SCOPE_SQL;', context);
 context.getStaffSession = async () => principal;
+// Layout permissions and concurrent edits are covered by test-staff-list-layout.
+context.tableSettings=async()=>null;context.mergeTable=async(db,list,layout)=>layout;context.readListLayout=async()=>({revision:0,items:[]});
+context.listForStaff = async () => ({revision:0,items:[],canManage:false});
 context.hasPermission = (session, key) => session?.permissions.some(p => p === '*' || p === key);
 context.getSmsConfig = async () => { smsReads++; return { apiUrl: 'https://sms.example.invalid/' }; };
 const source = fs.readFileSync('app/routes/billing-list.tsx', 'utf8');
@@ -52,7 +55,7 @@ for (let id = 1; id <= 14; id++) {
     `${period}-28`, 1000 + id, id, 3000 + id, router, id === 6 ? '2026-01-01' : null, timestamp
   );
   const invoiceStatus = id === 3 ? 'paid' : id === 9 ? 'partial' : id === 14 ? 'overdue' : 'unpaid';
-  const received = id === 3 ? 1000 + id : 100 + id;
+  const received = id === 3 ? 1100 + id : 100 + id;
   const discount = id === 3 ? 0 : 10;
   sqlite.prepare('INSERT INTO invoices VALUES(?,?,?,?,NULL,?,?)').run(id, id, 1000 + id, invoiceStatus, period, `${period}-01`);
   sqlite.prepare("INSERT INTO payments VALUES(?,?,?,?,?,'completed',?)").run(id, id, id, received, discount, `${period}-02`);
@@ -102,15 +105,18 @@ const expectedSummary = ids => ({
   paid_clients: ids.includes(3) ? 1 : 0,
   unpaid_clients: ids.filter(id => id !== 3).length,
   received: ids.reduce((sum, id) => sum + ledger.get(id).received, 0),
+  advance: ids.includes(3) ? 100 : 0,
   due: ids.reduce((sum, id) => sum + ledger.get(id).due, 0),
   generated: ids.reduce((sum, id) => sum + ledger.get(id).generated, 0),
   monthly: ids.reduce((sum, id) => sum + ledger.get(id).monthly, 0),
 });
+sqlite.exec("ALTER TABLE payments ADD COLUMN advance_amount REAL NOT NULL DEFAULT 0; UPDATE payments SET amount=amount-100,advance_amount=100 WHERE id=3");
 const north = [1, 3, 9, 12, 13, 14];
 for (const [staffId, ids, staffIds, auditIds] of [[100, north, [100, 110], [1, 14]], [101, [...north, 4].sort((a, b) => a - b), [100, 101, 110, 111], [1, 4, 14]], [200, [2], [200], [2]], [900, [], [], []]]) {
   principal = actor(staffId);
   const data = await call('?limit=all');
   assert.deepEqual(sortedIds(data.rows), ids, 'Row scope includes package/device fallbacks and rejects archived, inactive, unassigned and conflicting mappings');
+  assert.equal(data.rows.find(row=>row.id===3)?.advance ?? 0,ids.includes(3)?100:0);
   assert.equal(data.total, ids.length, 'Pagination/count follows exactly the row scope');
   assert.deepEqual(plain(data.summary), expectedSummary(ids), 'Financial cards keep calculations within the same customer scope');
   assert.deepEqual(sortedIds(data.staff), staffIds, 'Assignment menu uses Branch/POP staff scope');

@@ -1,3 +1,4 @@
+import { customerGraceSql } from "./customer-grace";
 /**
  * Outbound RouterOS polling for CGNAT-connected MikroTik routers.
  * Never writes customers.status, invoices, payments or network telemetry.
@@ -90,7 +91,7 @@ export async function pullConnectionCommands(db:D1Database,routerId:number):Prom
  AND mr.is_active=1 AND COALESCE(d.router_count,0)<=1
  AND (d.device_router_id IS NULL OR p.mikrotik_router_id IS NULL OR d.device_router_id=p.mikrotik_router_id)
  JOIN network_ingest_routers ir ON ir.mikrotik_router_id=mr.id AND ir.id=? AND ir.is_active=1
- WHERE c.archived_at IS NULL AND q.sync_state IN ('pending','failed')
+ WHERE c.archived_at IS NULL AND q.sync_state IN ('pending','failed') AND (q.desired_state!='off' OR q.requested_by_staff_id IS NOT NULL OR COALESCE(${customerGraceSql},'')<date('now','+6 hours'))
    AND (q.next_retry_at IS NULL OR datetime(q.next_retry_at)<=datetime('now'))
    AND length(trim(COALESCE(c.username,'')))>0
    AND q.requested_pppoe_username=trim(c.username)

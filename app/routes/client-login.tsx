@@ -29,7 +29,8 @@ export default function ClientLoginPage() {
       <input name="customerCode" required maxLength={40} autoComplete="username" style={{width:"100%",padding:12,border:"1px solid #cbd5e1",borderRadius:6,marginBottom:16}}/>
       <label style={{display:"block",fontSize:13,fontWeight:700,marginBottom:6}}>{t("Password")}</label>
       <input name="password" type="password" required maxLength={256} autoComplete="current-password" style={{width:"100%",padding:12,border:"1px solid #cbd5e1",borderRadius:6,marginBottom:18}}/>
-      <button disabled={busy} style={{width:"100%",padding:12,border:0,borderRadius:6,background:"#21465e",color:"#fff",fontWeight:700}}>{busy?t("Please wait…"):t("Login")}</button>
+      <button disabled={busy} style={{width:"100%",padding:12,border:0,borderRadius:6,background:"var(--erp-primary,#852780)",color:"#fff",fontWeight:700}}>{busy?t("Please wait…"):t("Login")}</button>
+      <a href="/client/register" style={{display:"block",textAlign:"center",marginTop:12,color:"#762474"}}>{language==="bn"?"ক্লায়েন্ট রেজিস্ট্রেশন":"Client registration"}</a>
       <a href="/mobile-app/android.apk" style={{display:"block",marginTop:16,textAlign:"center",fontSize:13,color:"#176b8b",fontWeight:700}}>{t("Download JupiterBD Android App")}</a>
     </form>
   </main>;

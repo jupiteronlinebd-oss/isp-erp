@@ -118,6 +118,11 @@ jobs:
           python-version: '3.13'
       - name: Install root test dependencies
         run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Selected customer payment form and action menu settings
+        run: |
+          node scripts/test-billing-pay-prefill.mjs
+          node scripts/test-bill-advance.mjs
+          node --experimental-vm-modules scripts/test-staff-list-layout.mjs
       - name: Dashboard and root loader Branch POP isolation
         run: node --experimental-vm-modules scripts/test-dashboard-scope.mjs
       - name: Billing list Branch POP read scope

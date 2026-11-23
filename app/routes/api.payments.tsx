@@ -36,7 +36,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const current = Math.min(page, pages);
   const { results } = await db.prepare(`
-    SELECT p.id,p.invoice_id,p.customer_id,p.amount,p.payment_method,p.transaction_id,p.reference,
+    SELECT p.id,p.invoice_id,p.customer_id,(p.amount+p.advance_amount) AS amount,p.advance_amount,p.payment_method,p.transaction_id,p.reference,
       p.payment_date,p.payment_status,p.notes,p.discount_amount,p.created_at,
       c.name AS customer_name,c.phone AS customer_phone,i.invoice_number,
       eb.name AS entry_by_name,rb.name AS received_by_name,ab.name AS approved_by_name
@@ -50,7 +50,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     ORDER BY p.payment_date DESC,p.id DESC LIMIT ? OFFSET ?
   `).bind(...args, PAGE_SIZE, (current - 1) * PAGE_SIZE).all();
   const summary = await db.prepare(`
-    SELECT COUNT(*) AS transactions, COALESCE(SUM(p.amount),0) AS collected
+    SELECT COUNT(*) AS transactions, COALESCE(SUM(p.amount+p.advance_amount),0) AS collected
     FROM payments p LEFT JOIN customers c ON c.id=p.customer_id
     WHERE p.payment_status='completed' AND date(p.payment_date)=date('now','+6 hours') ${scopeSql}
   `).bind(...scopeArgs).first();
@@ -107,8 +107,22 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if(!updates.length)return Response.json({success:true,message:"No changes to save"});
     const nextAmount=Number(updates.find(([k])=>k==="amount")?.[2]??old.amount),nextDiscount=Number(updates.find(([k])=>k==="discount_amount")?.[2]??old.discount_amount);
     if(updates.some(([k])=>k==="amount"||k==="discount_amount")){const balance=await env.DB.prepare("SELECT i.amount-COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND p.id<>? AND p.payment_status IN ('completed','pending')),0) AS remaining FROM invoices i WHERE i.id=?").bind(paymentId,old.invoice_id).first<{remaining:number}>();if(!balance||nextAmount+nextDiscount>Number(balance.remaining)+0.00001)return Response.json({success:false,error:"Edited payment and discount exceed the invoice balance",remaining:Math.max(0,Number(balance?.remaining||0))},{status:409});}
-    const statements=[env.DB.prepare("UPDATE payments SET "+updates.map(([key])=>key+"=?").join(",")+" WHERE id=?").bind(...updates.map(([, ,value])=>value),paymentId),...updates.map(([key,previous,next])=>env.DB.prepare("INSERT INTO payment_change_history(payment_id,field_name,old_value,new_value,changed_by) VALUES(?,?,?,?,?)").bind(paymentId,key,previous===null?null:String(previous),next===null?null:String(next),session.staffId)),env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,?,?,?,?,?,?)").bind(session.staffId,"payment.updated","payments","payment",String(paymentId),JSON.stringify(Object.fromEntries(updates.map(([k,v])=>[k,v]))),JSON.stringify(Object.fromEntries(updates.map(([k,,v])=>[k,v]))))];
-    try{await env.DB.batch(statements);return Response.json({success:true,message:"Payment details updated"},{headers:{"Cache-Control":"no-store"}});}catch{return Response.json({success:false,error:"Payment update or audit history could not be saved"},{status:500});}
+    // If another employee approved, reassigned or edited this payment, require a fresh read.
+    const predicates=updates.map(([key])=>key+" IS ?").join(" AND ");
+    const change=env.DB.prepare("UPDATE payments SET "+updates.map(([key])=>key+"=?").join(",")+
+      " WHERE id=? AND invoice_id IS ? AND payment_status=? AND "+predicates+
+      (adminScope?"":" AND EXISTS(SELECT 1 FROM customers c WHERE c.id=payments.customer_id"+scopeSql+")"))
+      .bind(...updates.map(([, ,value])=>value),paymentId,old.invoice_id,old.payment_status,...updates.map(([,value])=>value),...scopeArgs);
+    const history=updates.map(([key,previous,next])=>env.DB.prepare(
+      "INSERT INTO payment_change_history(payment_id,field_name,old_value,new_value,changed_by) SELECT ?,?,?,?,? WHERE changes()=1"
+    ).bind(paymentId,key,previous===null?null:String(previous),next===null?null:String(next),session.staffId));
+    const audit=env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) SELECT ?,?,?,?,?,?,? WHERE changes()=1")
+      .bind(session.staffId,"payment.updated","payments","payment",String(paymentId),JSON.stringify(Object.fromEntries(updates.map(([k,v])=>[k,v]))),JSON.stringify(Object.fromEntries(updates.map(([k,,v])=>[k,v]))));
+    try{
+      const [saved]=await env.DB.batch([change,...history,audit]);
+      if(!saved.meta.changes)return Response.json({success:false,error:"Payment changed. Reload before editing."},{status:409});
+      return Response.json({success:true,message:"Payment details updated"},{headers:{"Cache-Control":"no-store"}});
+    }catch{return Response.json({success:false,error:"Payment update or audit history could not be saved"},{status:500});}
   }
   const invoiceId = Number(input.invoice_id);
   const amount = Number(input.amount);
@@ -120,7 +134,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const payerPhone = typeof input.payer_phone === "string" ? input.payer_phone.trim().slice(0,30) : "";
   const paymentDate=typeof input.payment_date==="string"?input.payment_date.trim():new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka"}).format(new Date());
   const receiverRaw=input.received_by;
-  const receiverId=receiverRaw===undefined||receiverRaw===""?null:Number(receiverRaw);
+  const receiverId=receiverRaw==null||receiverRaw===""?null:Number(receiverRaw);
   const discount=Number(input.discount_amount||0);
   if (!customerCode) return Response.json({success:false,error:"Customer Code is required. PPPoE Username is not accepted as a substitute."},{status:400});
   if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000) return Response.json({success:false,error:"Enter a valid payment amount"},{status:400});
@@ -140,6 +154,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if(receiverId!==null&&!await receiverAllowed(receiverId))return Response.json({success:false,error:"Receiving staff member not found in assigned scope"},{status:404});
   const customer = await db.prepare("SELECT id,client_code FROM customers WHERE lower(trim(client_code))=lower(trim(?)) AND archived_at IS NULL LIMIT 1").bind(customerCode)
     .first<{id:number;client_code:string}>();
+  if (input.linked_customer_id !== undefined && (!Number.isSafeInteger(input.linked_customer_id) || !customer || Number(customer.id)!==input.linked_customer_id)) {
+    return Response.json({success:false,error:"Selected customer and payment account do not match."},{status:409});
+  }
   if (!customer) {
     if (reference) {
       const exists = await db.prepare("SELECT id FROM payment_reference_registry WHERE normalized_reference=lower(trim(?))").bind(reference).first();
@@ -178,22 +195,29 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
   const paid = await db.prepare("SELECT COALESCE(SUM(amount+discount_amount),0) AS total FROM payments WHERE invoice_id=? AND payment_status IN ('completed','pending')").bind(invoiceId).first<{total:number}>();
   const remaining = Math.max(0, Number(invoice.amount) - Number(paid?.total || 0));
-  if (amount+discount > remaining + 0.00001) return Response.json({success:false,error:"Payment and discount exceed outstanding invoice balance",remaining},{status:409});
+  const paisa=(value:number)=>Math.round(value*100);
+  if(Math.abs(amount*100-paisa(amount))>0.00001 || Math.abs(discount*100-paisa(discount))>0.00001){
+    return Response.json({success:false,error:"Use at most two decimal places."},{status:400});
+  }
+  if(paisa(discount)>paisa(remaining))return Response.json({success:false,error:"Discount exceeds invoice due."},{status:409});
+  const invoiceCash=Math.min(paisa(amount),Math.max(0,paisa(remaining)-paisa(discount)));
+  const allocation={applied:invoiceCash/100,advance:(paisa(amount)-invoiceCash)/100,due:(paisa(remaining)-invoiceCash-paisa(discount))/100};
 
   const paymentId = crypto.randomUUID();
   try {
     await db.batch([
-      db.prepare("INSERT INTO payments (invoice_id,customer_id,amount,discount_amount,payment_method,transaction_id,reference,notes,payment_status,payment_date,entry_by,received_by,entered_customer_code,payer_name,payer_phone) VALUES (?,?,?,?,?,?,?,?,'pending',?,?,?,?,?,?)")
-        .bind(invoiceId,customer.id,amount,discount,method,paymentId,reference||null,notes||null,paymentDate,session.staffId,receiverId,customerCode,payerName||null,payerPhone||null),
+      db.prepare("INSERT INTO payments (invoice_id,customer_id,amount,advance_amount,discount_amount,payment_method,transaction_id,reference,notes,payment_status,payment_date,entry_by,received_by,entered_customer_code,payer_name,payer_phone) VALUES ((SELECT id FROM invoices WHERE id=? AND customer_id=? AND archived_at IS NULL AND status<>'cancelled' AND amount=? AND COALESCE((SELECT SUM(amount+discount_amount) FROM payments WHERE invoice_id=invoices.id AND payment_status IN ('completed','pending')),0)=?),?,?,?,?,?,?,?,?,'pending',?,?,?,?,?,?)")
+        .bind(invoiceId,customer.id,invoice.amount,paid?.total||0,customer.id,allocation.applied,allocation.advance,discount,method,paymentId,reference||null,notes||null,paymentDate,session.staffId,receiverId,customerCode,payerName||null,payerPhone||null),
       ...(reference?[db.prepare("INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(lower(trim(?)),'payment',?)").bind(reference,paymentId)]:[]),
       db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
-        .bind(session.staffId,"payment.created","payments","payment",paymentId,JSON.stringify({customer_id:customer.id,customer_code:customerCode,invoice_id:invoiceId,amount,discount_amount:discount,method,reference,payment_date:paymentDate,entry_by:session.staffId,received_by:receiverId,payer_name:payerName,payer_phone:payerPhone}))
+        .bind(session.staffId,"payment.created","payments","payment",paymentId,JSON.stringify({customer_id:customer.id,customer_code:customerCode,invoice_id:invoiceId,amount,...allocation,discount_amount:discount,method,reference,payment_date:paymentDate,entry_by:session.staffId,received_by:receiverId,payer_name:payerName,payer_phone:payerPhone}))
     ]);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Payment could not be recorded";
-    const duplicate = /unique|constraint/i.test(message);
+    if(/not null constraint failed: payments.invoice_id/i.test(message))return Response.json({success:false,error:"Invoice balance changed. Reload and review the payment."},{status:409});
+    const duplicate = /unique/i.test(message);
     return Response.json({success:false,error:duplicate ? "This payment reference has already been recorded" : "Payment could not be recorded"},{status:duplicate?409:500});
   }
-  return Response.json({success:true,message:"Payment submitted for approval",receipt_id:paymentId,remaining},{status:201,headers:{"Cache-Control":"no-store"}});
+  return Response.json({success:true,message:"Payment submitted for approval",receipt_id:paymentId,remaining:allocation.due,...allocation},{status:201,headers:{"Cache-Control":"no-store"}});
 }
 

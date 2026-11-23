@@ -1,3 +1,5 @@
+import {useUiLanguage} from "../lib/use-ui-language";
+import { CustomerFieldMessage } from "./CustomerFieldIssues";
 import {useRef,useState} from "react";
 import type {ChangeEvent, CSSProperties} from "react";
 import {parseKycText,detectKycDocumentType,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
@@ -38,9 +40,10 @@ async function compressWebP(original:File):Promise<File>{
   throw new Error("This document cannot be compressed below 100 KB without losing too much detail. Retake a sharp, well-lit photo cropped to the document.");
  }finally{bitmap.close();}
 }
-export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false}:{onBusyChange?:(busy:boolean)=>void;allowUpdatingExisting?:boolean}){
+export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false,compact=false,heading="Smart KYC"}:{heading?:string;compact?:boolean;onBusyChange?:(busy:boolean)=>void;allowUpdatingExisting?:boolean}){
  const [kind,setKind]=useState<KycDocType|null>(null);
- const [status,setStatus]=useState("Choose Take Photo or Upload from Gallery / Files, then review extracted details before saving.");
+ const {t}=useUiLanguage();
+ const [status,setStatus]=useState(compact?"":"Choose Take Photo or Upload from Gallery / Files, then review extracted details before saving.");
  const [busy,setBusy]=useState(false);
  const [prepared,setPrepared]=useState(false);
  const [number,setNumber]=useState("");
@@ -138,12 +141,12 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    setPrepared(false);setStatus(error instanceof Error?error.message:"Could not prepare KYC document");
   }finally{setBusy(false);onBusyChange?.(false);}
  };
- return <div className="full" style={box}>
-   <strong style={{fontSize:13,color:"#21465e"}}>Smart KYC Document Scan · বাংলা / English</strong>
-   <p style={{margin:0,fontSize:11,color:"#475569"}}>NID Smart / Old, Birth Certificate, Passport, Driving License, Student ID, Trade License or TIN. OCR runs on your device using same-origin language files. No external paid OCR API. Scanned text is not stored; only reviewed form values and the private compressed document are saved.</p>
+ return <div className={compact?"client-smart-tools":"full"} style={compact?undefined:box}>
+   <strong>{compact?heading:"Smart KYC Document Scan · বাংলা / English"}</strong>
+   {!compact && <p style={{margin:0,fontSize:11,color:"#475569"}}>NID Smart / Old, Birth Certificate, Passport, Driving License, Student ID, Trade License or TIN. OCR runs on your device using same-origin language files. No external paid OCR API. Scanned text is not stored; only reviewed form values and the private compressed document are saved.</p>}
    <input type="hidden" name="kyc_document_type" value={kind||""}/>
-   {prepared?<label style={label}>Document Type (auto-detected; review before saving)
-    <select aria-label="Review KYC document type" style={input} value={kind||""} required disabled={busy} onChange={e=>{
+   {prepared?<label style={label}><span>Document Type (auto-detected; review before saving) <em className="client-required" aria-hidden="true">*</em></span>
+    <select data-validation-field="kyc_document_type" aria-label="Review KYC document type" style={input} value={kind||""} required disabled={busy} onChange={e=>{
      const selected=types.find(type=>type.value===e.target.value)?.value||null;
      setKind(selected);setFields({});setNumber("");
      setStatus(selected?"Document type selected manually. Review the image and enter its number and details before saving.":"Select the uploaded document's type before saving.");
@@ -151,22 +154,24 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
      <option value="">Select document type after reviewing the image</option>
      {types.map(type=><option key={type.value} value={type.value}>{type.label}</option>)}
     </select>
-   </label>:<div style={{fontSize:12,color:"#334155"}}>Document Type: <strong>Auto-detect after scanning</strong></div>}
+    <CustomerFieldMessage name="kyc_document_type" value={kind}/>
+   </label>:!compact && <div style={{fontSize:12,color:"#334155"}}>Document Type: <strong>Auto-detect after scanning</strong></div>}
    <div style={label}>
-    <span>Document Image</span>
+    {!compact && <span>Document Image</span>}
     <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
-     <button type="button" disabled={busy} onClick={()=>cameraRef.current?.click()} style={{...pickerButton,opacity:busy?.6:1}}>📷 Take Photo</button>
-     <button type="button" disabled={busy} onClick={()=>uploadRef.current?.click()} style={{...pickerButton,background:"#fff",color:"#21465e",opacity:busy?.6:1}}>🖼 Upload from Gallery / Files</button>
+     <button type="button" disabled={busy} onClick={()=>cameraRef.current?.click()} style={{...pickerButton,opacity:busy?.6:1}}>{compact?t("Take Photo"):"📷 Take Photo"}</button>
+     <button type="button" data-validation-field="kyc_document_image" disabled={busy} onClick={()=>uploadRef.current?.click()} style={{...pickerButton,background:"#fff",color:"#21465e",opacity:busy?.6:1}}>{compact?t("Upload File"):"🖼 Upload from Gallery / Files"}</button>
     </div>
     <input ref={cameraRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" style={{display:"none"}} disabled={busy} onChange={e=>void changeFile(e)} aria-label="Take KYC document photo"/>
     <input ref={uploadRef} type="file" accept="image/jpeg,image/png,image/webp" style={{display:"none"}} disabled={busy} onChange={e=>void changeFile(e)} aria-label="Upload KYC document from gallery or files"/>
     <input ref={ref} name="kyc_document_image" type="file" accept="image/jpeg,image/png,image/webp" style={{display:"none"}} tabIndex={-1} aria-hidden="true"/>
    </div>
+   <CustomerFieldMessage name="kyc_document_image" value={prepared}/>
    {kind&&kind!=="nid_smart"&&kind!=="nid_old"?<label style={label}>Document Number (check manually)
-    <input name="kyc_document_number" style={input} value={number} maxLength={40} onChange={e=>setNumber(e.target.value)} placeholder="Document number / ID / TIN"/>
+    <input name="kyc_document_number" style={input} value={number} maxLength={40} onChange={e=>setNumber(e.target.value)} placeholder="Document number / ID / TIN"/><CustomerFieldMessage name="kyc_document_number"/>
    </label>:null}
    {uploadedName&&<div style={{fontSize:12,color:"#334155"}}>Uploaded document: {uploadedName} · {kind?types.find(t=>t.value===kind)?.label:"Type needs verification"}</div>}
-   <p role="status" style={{margin:0,color:prepared?"#166534":"#475569",fontSize:12}}>{busy?"Processing…":status}</p>
+   {(busy||status) && <p role="status" style={{margin:0,color:prepared?"#166534":"#475569",fontSize:12}}>{busy?"Processing…":status}</p>}
    {Object.keys(fields).length>0?<div style={{display:"grid",gap:9}}>
     <p style={{margin:0,fontSize:12,color:"#334155"}}>OCR candidates ready: {Object.keys(fields).map(x=>x.replaceAll("_"," ")).join(", ")}. Verify spelling, ID number, date of birth and address.</p>
     {allowUpdatingExisting?<button type="button" disabled={busy} style={{...pickerButton,background:"#fff",color:"#21465e",justifySelf:"start"}} onClick={()=>{
@@ -174,7 +179,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
       setStatus(count>0?"Reviewed scan values applied to matching existing profile fields. Check every value before Save Changes.":"No profile fields changed; review the OCR candidates manually.");
     }}>Apply Reviewed Scan to Existing Profile · পুরোনো তথ্য বদলান</button>:null}
    </div>:null}
-   <p style={{margin:0,fontSize:11,color:"#64748b"}}>New document upload: WebP at most 100 KB. Previous images and original KYC history are preserved. Compression is rejected rather than silently saving unreadable photographs.</p>
+   {!compact && <p style={{margin:0,fontSize:11,color:"#64748b"}}>New document upload: WebP at most 100 KB. Previous images and original KYC history are preserved. Compression is rejected rather than silently saving unreadable photographs.</p>}
  </div>;
 }
 

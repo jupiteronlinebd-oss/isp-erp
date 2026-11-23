@@ -33,28 +33,29 @@ const mocks = {
     releaseReservedCustomerOtp: async () => {throw new Error('Unexpected OTP operation');},
     reserveVerifiedCustomerOtp: async () => {throw new Error('Unexpected OTP operation');},
   },
-  'db.ts': {createCustomer: async (db,input) => {
+  'db.ts': {createCustomer: async (db,input,_secretKey,_nidKey,override) => {
     createCalls++;
     lastCreateInput = {...input};
     const result = await db.prepare('INSERT INTO customers(name,phone,client_code,username,package_id,status,monthly_bill,nid_photo_key,customer_photo_key,registration_form_photo_key) VALUES(?,?,?,?,?,?,?,?,?,?)')
-      .bind(String(input.name),String(input.phone),String(input.client_code),String(input.username),Number(input.package_id),'active',1000,input.nid_photo_key??null,input.customer_photo_key??null,input.registration_form_photo_key??null).run();
+      .bind(String(input.name),String(input.phone),String(input.client_code),String(input.username),Number(input.package_id),'active',override??1000,input.nid_photo_key??null,input.customer_photo_key??null,input.registration_form_photo_key??null).run();
     if(failCreateResponse)throw new Error('Fixture lost customer creation response');
     return result;
   }},
 };
 
-async function load(filename) {
+async function load(filename,{real=false}={}) {
   const absolute = filename === 'react-router' ? filename : path.resolve(root,filename);
-  if (modules.has(absolute)) return modules.get(absolute);
-  const mock = mocks[path.basename(absolute)];
+  const key=real?absolute+"#real":absolute;
+  if (modules.has(key)) return modules.get(key);
+  const mock = !real && mocks[path.basename(absolute)];
   if (mock) {
     const module = new vm.SyntheticModule(Object.keys(mock),function(){for(const [key,value] of Object.entries(mock))this.setExport(key,value);},{context,identifier:absolute});
-    modules.set(absolute,module);return module;
+    modules.set(key,module);return module;
   }
   let source = fs.readFileSync(absolute,'utf8');
-  if (absolute.endsWith('/customers.new.tsx') || absolute.endsWith('/customers.$customerId.edit.tsx')) {
+  if (path.basename(absolute)==='customers.new.tsx' || path.basename(absolute)==='customers.$customerId.edit.tsx') {
     // Preserve the actual loader/action and their data imports; exclude JSX only.
-    const isNew = absolute.endsWith('/customers.new.tsx');
+    const isNew = path.basename(absolute)==='customers.new.tsx';
     const start = source.indexOf(isNew?'export async function loader(':'const editable =');
     const end = source.indexOf(isNew?'const inputStyle:':'const field:',start);
     assert.ok(start>=0&&end>start,'Customer server section must remain discoverable');
@@ -62,7 +63,7 @@ async function load(filename) {
     source = imports.join('\n')+'\nimport {redirect} from "react-router";\n'+source.slice(start,end);
   }
   const module = new vm.SourceTextModule(stripTypeScriptTypes(source,{mode:'strip'}),{context,identifier:absolute});
-  modules.set(absolute,module);
+  modules.set(key,module);
   await module.link((specifier,owner)=>{
     if(specifier==='react-router')return load(specifier);
     const base=path.resolve(path.dirname(owner.identifier),specifier);
@@ -74,7 +75,7 @@ async function load(filename) {
 }
 async function route(name){const module=await load('app/routes/'+name);if(module.status!=='evaluated')await module.evaluate();return module.namespace;}
 
-const textColumns = 'name phone email address client_code username status billing_status connection_date expire_date occupation special_note registration_form_no gender date_of_birth father_name mother_name mobile_number district upazila present_address permanent_address road_number house_number facebook_url linkedin_url twitter_url server_name protocol_type mikrotik_profile connection_type cable_requirement_m fiber_code core_number core_color device_type device_serial vendor purchase_date client_profile client_type reference_by connected_by assigned_to affiliate_id nid_number nid_number_ciphertext pppoe_secret_ciphertext customer_photo_key nid_photo_key registration_form_photo_key archived_at created_at updated_at';
+const textColumns = 'name phone email address client_code username status billing_status connection_date expire_date billing_start_month occupation special_note registration_form_no gender date_of_birth father_name mother_name mobile_number district upazila present_address permanent_address road_number house_number facebook_url linkedin_url twitter_url server_name protocol_type mikrotik_profile connection_type cable_requirement_m fiber_code core_number core_color device_type device_serial vendor purchase_date client_profile client_type reference_by connected_by assigned_to affiliate_id nid_number nid_number_ciphertext pppoe_secret_ciphertext customer_photo_key nid_photo_key registration_form_photo_key archived_at created_at updated_at';
 const originalFront='customers/1/11111111-1111-4111-8111-111111111111-nid';
 const originalBack='customers/1/22222222-2222-4222-8222-222222222222-nid-back';
 const profile = {
@@ -86,20 +87,24 @@ function fixture({history=true}={}) {
   const sqlite=new DatabaseSync(':memory:');
   sqlite.exec(`
     PRAGMA foreign_keys=ON;
-    CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,monthly_bill REAL DEFAULT 1000,billing_day INTEGER,latitude REAL,longitude REAL,is_vip INTEGER DEFAULT 0,${textColumns.split(' ').map(column=>column+' TEXT').join(',')});
-    CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,price REAL,is_active INTEGER,mikrotik_router_id INTEGER,speed_mbps INTEGER);
+    CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,box_id INTEGER,mikrotik_router_id INTEGER,monthly_bill REAL DEFAULT 1000,balance REAL DEFAULT 0,billing_day INTEGER,latitude REAL,longitude REAL,is_vip INTEGER DEFAULT 0,${textColumns.split(' ').map(column=>column+' TEXT').join(',')});
+    CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,price REAL,is_active INTEGER,mikrotik_router_id INTEGER,speed_mbps INTEGER,mikrotik_profile_name TEXT);
     CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,is_active INTEGER,connection_mode TEXT);
-    CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,is_active INTEGER);
+    CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,is_active INTEGER,role TEXT DEFAULT 'staff');
     CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
     CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
     CREATE TABLE config_options(id INTEGER PRIMARY KEY,category TEXT,name TEXT,code TEXT,parent_id INTEGER,status TEXT);
     CREATE TABLE customer_audit_logs(id INTEGER PRIMARY KEY,customer_id INTEGER,action TEXT,changes_json TEXT);
     CREATE TABLE erp_audit_logs(id INTEGER PRIMARY KEY,actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT);
-    INSERT INTO staff VALUES(100,'Fixture staff',1),(200,'Other branch staff',1);
+    INSERT INTO staff(id,name,is_active) VALUES(100,'Fixture staff',1),(200,'Other branch staff',1);
     INSERT INTO erp_mikrotik_routers VALUES(10,'Fixture router',1,100,1,'direct_api'),(20,'Other router',2,200,1,'direct_api');
-    INSERT INTO packages VALUES(1,'Fixture package',1000,1,10,20),(2,'Other package',1000,1,20,20);
+    INSERT INTO packages(id,name,price,is_active,mikrotik_router_id,speed_mbps) VALUES(1,'Fixture package',1000,1,10,20),(2,'Other package',1000,1,20,20);
+    INSERT INTO config_options(id,name,category,status) VALUES(90,'Fixture zone','zone','active');
     INSERT INTO staff_branch_scopes VALUES(100,1,100),(200,2,200);
   `);
+  sqlite.exec("CREATE TABLE permissions(permission_key TEXT PRIMARY KEY,module TEXT,action TEXT,description TEXT)");
+  sqlite.exec(fs.readFileSync("migrations/0145_customer_entry_fields.sql","utf8"));
+  sqlite.exec(fs.readFileSync("migrations/0146_customer_entry_sections.sql","utf8"));
   const columns=Object.keys(profile);
   sqlite.prepare(`INSERT INTO customers(id,${columns.join(',')},mikrotik_router_id,nid_photo_key) VALUES(1,${columns.map(()=>'?').join(',')},10,?)`).run(...Object.values(profile),originalFront);
   sqlite.prepare("INSERT INTO customers(id,name,package_id,mikrotik_router_id,client_code,username,nid_photo_key) VALUES(2,'Other customer',2,20,'FIXTURE-2','fixture-2','other-branch-private-file')").run();
@@ -119,7 +124,7 @@ const frontBytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0
 const backBytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
 const image = (side='front') => new File([side==='front'?frontBytes:backBytes],side+'.png',{type:'image/png'});
 function form(files={}){const value=new FormData();for(const [key,item] of Object.entries(profile))value.set(key,item);for(const [key,item] of Object.entries(files))value.set(key,item);return value;}
-function newForm(files={}){const value=form(files);value.set('client_code','FIXTURE-NEW');value.set('username','fixture-new');return value;}
+function newForm(files={}){const value=form({mobile_number:'01700000000',protocol_type:'ipoe',zone:'90',connection_type:'Fiber',billing_start_month:'2026-11',...files});value.set('client_code','FIXTURE-NEW');value.set('username','fixture-new');return value;}
 function args(state,body,id=1,method='POST') {return{context:{cloudflare:{env:state.env}},params:{customerId:String(id)},request:new Request('https://erp.example.invalid/customers/'+id+'/edit',{method,headers:{Origin:'https://erp.example.invalid'},...(method==='GET'?{}:{body})})};}
 async function call(fn,input){try{return await fn(input);}catch(error){if(error instanceof Response)return error;throw error;}}
 function assertFailure(result,message){assert.ok(result?.error||(result instanceof Response&&result.status>=400),message+' must reject');}
@@ -131,6 +136,139 @@ const currentBack = (state,id=1) => state.sqlite.prepare("SELECT object_key FROM
 const create=await route('customers.new.tsx');
 const edit=await route('customers.$customerId.edit.tsx');
 principal=actor();
+
+// Scoped choices, copied addresses and package metadata are resolved in the real form action.
+{
+  const state=fixture();
+  for (const field of ['name','mobile_number','protocol_type','zone','connection_type','package_id','client_type','billing_status','connection_date','billing_start_month','expire_date']) {
+    const incomplete=newForm();incomplete.set(field,'');
+    assert.equal((await call(create.action,args(state,incomplete))).field,field);
+  }
+  const noProfile=newForm({protocol_type:'pppoe'});
+  assert.equal((await call(create.action,args(state,noProfile))).field,'mikrotik_profile');
+  assert.equal(state.writes,0);
+  const routed=await create.loader(args(state,undefined,1,'GET'));
+  assert.deepEqual([...routed.staff],['Fixture staff']);
+  assert.deepEqual(Array.from(routed.packages,p=>p.id),[1]);
+  const details=newForm({mobile_number:'01700000001',phone:'',connected_by:'Fixture staff',present_address:'Example road',permanent_address:'Old',same_as_present:'1',billing_start_month:'2026-11'});
+  state.sqlite.exec("UPDATE packages SET mikrotik_profile_name='Demo 30M' WHERE id=1");
+  assertSaved(await call(create.action,args(state,details)),'Scoped onboarding');
+  assert.equal(lastCreateInput.permanent_address,'Example road');
+  assert.equal(lastCreateInput.phone,'01700000001');
+  assert.equal(lastCreateInput.connected_by,'Fixture staff');
+  assert.equal(lastCreateInput.server_name,'Fixture router');
+  assert.equal(lastCreateInput.mikrotik_profile,'Demo 30M');
+  const before=state.writes;
+  details.set('connected_by','Other branch staff');
+  assert.equal((await call(create.action,args(state,details))).field,'connected_by');
+  details.set('connected_by','Fixture staff');details.set('package_id','2');
+  assert.equal((await call(create.action,args(state,details))).field,'package_id');
+  assert.equal(state.writes,before);
+  state.sqlite.close();
+}
+
+// Only an authorized, explicit edit changes a customer's rate.
+{
+  const state=fixture();
+  for(const invalid of ["","NaN","-1","10000000.01","999.999","2e3"]) {
+    assert.equal((await call(create.action,args(state,newForm({monthly_bill_override:invalid})))).field,"monthly_bill_override");
+  }
+  principal=actor(100,["customers.create"]);
+  assert.equal((await create.loader(args(state,undefined,1,"GET"))).canEditMonthlyBill,false);
+  assert.equal((await call(create.action,args(state,newForm({monthly_bill_override:"499"})))).field,"monthly_bill_override");
+  assert.equal(state.writes,0);
+  principal=actor();
+  assertSaved(await call(create.action,args(state,newForm({monthly_bill_override:"499.50"}))),'Manual monthly charge');
+  const saved=state.sqlite.prepare("SELECT monthly_bill FROM customers WHERE client_code='FIXTURE-NEW'").get();
+  assert.equal(saved.monthly_bill,499.50);
+  const audit=JSON.parse(state.sqlite.prepare("SELECT changes_json FROM customer_audit_logs ORDER BY id DESC LIMIT 1").get().changes_json);
+  assert.equal(audit.monthly_bill,499.50);assert.equal(audit.package_price,1000);
+  state.sqlite.close();
+}
+
+// A form manager can change onboarding rules. In-use definitions are protected in SQLite.
+{
+  const state=fixture(), db=state.env.DB;
+  const ordinary=actor();
+  const manager=actor(100,['customers.create','customers.update','customers.form.manage']);
+  const defaults=(await create.loader(args(state,undefined,1,'GET'))).layout;
+  assert.ok(defaults.fields.find(f=>f.id==='client_code').rule==='required');
+  const key='custom_11111111-1111-4111-8111-111111111111';
+  const extra={id:key,label:'Install note',kind:'text',section:'contact',hidden:false,rule:'when',source:'protocol_type',equals:'ipoe'};
+  const fields=[...defaults.fields.map(f=>f.id==='client_code'?{...f,rule:'optional'}:f),extra];
+  const definition=await load('app/lib/customer-entry.ts',{real:true});
+  if(definition.status!=='evaluated') await definition.evaluate();
+  const checkValue=definition.namespace.customValueError;
+  assert.equal(checkValue({...extra,kind:'number'},'-12.5'),'');
+  assert.equal(checkValue({...extra,kind:'date'},'2028-02-29'),'');
+  assert.ok(checkValue({...extra,kind:'number'},'twelve'));
+  assert.ok(checkValue({...extra,kind:'date'},'2026-02-29'));
+  function settings(revision,fields,sections=defaults.sections){
+    const body=new FormData();body.set('intent','entry-layout');body.set('layout',JSON.stringify({revision,fields,sections}));
+    return call(create.action,args(state,body)).then(result=>result instanceof Response?result.json():result);
+  }
+  assert.match((await settings(0,fields)).error,/permission/i);
+  principal=manager;
+  assert.ok((await settings(0,fields)).saved);
+  assert.match((await settings(0,fields)).error,/another administrator/i);
+  const client=newForm();client.delete('client_code');
+  assert.equal((await call(create.action,args(state,client))).field,key);
+  const raw=await load('app/lib/db.ts',{real:true});if(raw.status!=='evaluated') await raw.evaluate();
+  const record=await raw.namespace.createCustomer(db,{name:'Layout test',phone:'01',client_code:'LAYOUT'},undefined,undefined,undefined,{[key]:'A note'},1);
+  const id=record.meta.last_row_id;
+  const formJson=async()=> (await db.prepare("SELECT custom_form_data FROM customer_entry_values WHERE id=?").bind(id).first()).custom_form_data;
+  assert.equal(JSON.parse(await formJson())[key],'A note');
+  assert.ok((await create.loader(args(state,undefined,1,'GET'))).used.includes(key));
+  assert.match((await settings(1,fields.filter(f=>f.id!==key))).error,/contains customer data/i);
+  assert.match((await settings(1,fields.map(f=>f.id===key?{...f,hidden:true}:f))).error,/contains customer data/i);
+  assert.match((await settings(1,fields.map(f=>f.id===key?{...f,kind:'number'}:f))).error,/contains customer data/i);
+  const clear=new FormData();clear.set('intent','extra-values');clear.set(key,'');clear.set('previous',await formJson());
+  principal=actor(100,['*'],'admin');
+  assert.ok((await call(edit.action,args(state,clear,id))).extraSaved);
+  assert.ok((await settings(1,fields.filter(f=>f.id!==key))).saved);
+  await assert.rejects(raw.namespace.createCustomer(db,{name:'Race',phone:'01',client_code:'RACE'},undefined,undefined,undefined,{[key]:'stale'}),/field_unavailable/);
+  assert.equal(state.sqlite.prepare("SELECT COUNT(*) n FROM customers WHERE client_code='RACE'").get().n,0);
+  await assert.rejects(raw.namespace.createCustomer(db,{name:'Stale rules',phone:'01',client_code:'RULES'},undefined,undefined,undefined,{},1),/settings changed/);
+  assert.equal(state.sqlite.prepare("SELECT COUNT(*) n FROM customers WHERE client_code='RULES'").get().n,0);
+  const newSection={id:'section_11111111-1111-4111-8111-111111111111',label:'Installation details'};
+  const sections=[newSection,...defaults.sections];
+  const requiredExtra={...extra,section:newSection.id,rule:'required',source:'',equals:''};
+  const arranged=[...defaults.fields,requiredExtra];
+  principal=ordinary;
+  assert.match((await settings(2,arranged,sections)).error,/permission/i);
+  principal=manager;
+  assert.ok((await settings(2,arranged,sections)).saved);
+  const updated=await create.loader(args(state,undefined,1,'GET'));
+  assert.deepEqual({...updated.layout.sections[0]},newSection);
+  assert.equal(updated.layout.fields.find(f=>f.id===key).section,newSection.id);
+  assert.equal((await call(create.action,args(state,newForm()))).field,key);
+  assert.ok((await settings(3,arranged,defaults.sections)).error);
+  assert.ok((await settings(3,arranged,[newSection,...sections])).error);
+  const relocated=arranged.map(f=>f.id===key?{...f,section:'service'}:f);
+  assert.ok((await settings(3,relocated,defaults.sections)).saved);
+  principal=ordinary;state.sqlite.close();
+}
+
+// Exercise the real persistence helper separately from the ambiguous-write failure stub.
+{
+  const state=fixture();
+  const module=await load('app/lib/db.ts',{real:true});await module.evaluate();
+  const input={name:'Sample',phone:'01700000001',package_id:'1',client_code:'TEST-NEW',monthly_bill:3,
+    connection_date:'2026-11-01',billing_start_month:'2026-12',expire_date:'2026-12-18',connected_by:'First; Second'};
+  const saved=await module.namespace.createCustomer(state.env.DB,input);
+  const customer=row(state,saved.meta.last_row_id);
+  assert.equal(customer.monthly_bill,1000);assert.equal(customer.connected_by,'First; Second');
+  for(const price of [0,499.50,10000000]) {
+    const overridden=await module.namespace.createCustomer(state.env.DB,{...input,client_code:'CUSTOM-'+price},undefined,undefined,price);
+    assert.equal(row(state,overridden.meta.last_row_id).monthly_bill,price);
+  }
+  assert.equal(state.sqlite.prepare('SELECT price FROM packages WHERE id=1').get().price,1000);
+  assert.equal(customer.billing_start_month,'2026-12');assert.equal(customer.billing_day,18);
+  assert.equal(customer.connection_date,input.connection_date);assert.equal(customer.expire_date,input.expire_date);
+  await assert.rejects(module.namespace.createCustomer(state.env.DB,input),error=>error.field==='client_code');
+  await assert.rejects(module.namespace.createCustomer(state.env.DB,{...input,billing_start_month:'2026-13'}),error=>error.field==='billing_start_month');
+  state.sqlite.close();
+}
 
 // New clients receive two independent private objects, not duplicated front bytes.
 {

@@ -1,0 +1,91 @@
+import {useState} from "react";
+import {columnNames} from "../lib/list-layout";
+import schema from "../../docs/white-label/settings.schema.json";
+import {defaultUi,defaultMenu,destinations,fonts,iconText,label,widgetKeys} from "../lib/ui-catalog";
+import type {UiConfig} from "../lib/ui-types";
+type Json=string|number|boolean|null|Json[]|{[key:string]:Json};
+type ObjectJson={[k:string]:Json};
+type Spec={type?:string|string[];$ref?:string;enum?:Json[];const?:Json;properties?:Record<string,Spec>;required?:string[];items?:Spec;anyOf?:Spec[];oneOf?:Spec[];minimum?:number;maximum?:number;maxLength?:number};
+const defs=schema.$defs as Record<string,Spec>;
+const root=schema as {properties:Record<string,Spec>};
+const resolve=(s:Spec):Spec=>s.$ref?defs[s.$ref.split("/").at(-1)!]:s;
+const newKey=()=> "item-"+crypto.randomUUID().slice(0,10);
+const dictionaries:Record<string,string>={
+ companyName:"প্রতিষ্ঠানের নাম",tagline:"পরিচিতি",helpline:"হেল্পলাইন",address:"ঠিকানা",logoMode:"লোগো",faviconMode:"ব্রাউজার আইকন",bannerMode:"লগইন ব্যানার",typography:"ফন্ট ও আকার",fontFamily:"ফন্ট",heading:"শিরোনাম",body:"সাধারণ লেখা",table:"টেবিল",cardNumber:"কার্ডের সংখ্যা",size:"আকার",weight:"ফন্টের ওজন",presets:"থিম প্রিসেট",mode:"মোড",activePreset:"নির্বাচিত প্রিসেট",defaultCard:"কার্ডের সাধারণ স্টাইল",key:"স্থায়ী কী",label:"নাম",visible:"দেখান",icon:"আইকন",renderer:"কার্ডের ধরন",page:"পেজ",columns:"কলাম",sourceKey:"গন্তব্য",style:"স্টাইল",source:"তথ্যের ধরন",mobile:"মোবাইল",tablet:"ট্যাবলেট",desktop:"ডেস্কটপ",placement:"অবস্থান",behavior:"মেনুর ধরন",appearance:"মেনুর রং",items:"মেনু",routeKey:"গন্তব্য",children:"সাবমেনু",sections:"সেকশন",entity:"ফর্ম",fields:"ঘর",required:"বাধ্যতামূলক",width:"প্রস্থ",options:"অপশন",type:"ধরন",rules:"যাচাই",density:"সারির ঘনত্ব",pageSize:"প্রতি পেজে",kind:"নথি",paper:"কাগজ",showLogo:"লোগো দেখান",showAddress:"ঠিকানা দেখান",showSignature:"স্বাক্ষর দেখান",headerNote:"হেডারের লেখা",footerNote:"ফুটারের লেখা",paymentInstructions:"পেমেন্ট নির্দেশনা",channel:"মাধ্যম",text:"লেখা",fill:"পটভূমির ধরন",radius:"গোলাকার কোণ",shadow:"ছায়া",border:"বর্ডারের রং",color:"রং",iconPosition:"আইকনের অবস্থান",gradientEnd:"গ্রেডিয়েন্টের শেষ রং",angle:"কোণ",background:"পটভূমি",primary:"প্রধান রং",secondary:"দ্বিতীয় রং",accent:"অ্যাকসেন্ট",sidebar:"সাইডবার",header:"হেডার",button:"বাটন",en:"English",bn:"বাংলা",light:"Normal",dark:"Dark",signatureAsset:"অনুমোদিত স্বাক্ষর",helpLocations:"সহায়তা বোতাম",navigation:"নেভিগেশন",widgets:"কার্ড",tables:"তালিকা",documents:"ইনভয়েস ও রসিদ",forms:"ফর্ম",actions:"শর্টকাট",appearanceOverrides:"নির্দিষ্ট ঘর ও মেনুর রং"
+};
+const readable=(key:string)=>key.replace(/([a-z])([A-Z])/g,"$1 $2").replace(/^./,s=>s.toUpperCase());
+type Props={bn:boolean;canUpload:boolean;config:UiConfig;onChange:(v:UiConfig)=>void};
+function seed(spec:Spec,key=""):Json{
+ const s=resolve(spec);
+ if(key==="key")return newKey();
+ if(key==="page")return "dashboard";
+ if(key==="fontFamily")return "system-ui";
+ if(key==="icon")return "link";
+ if(key==="label")return label("New item","নতুন আইটেম");
+ if(s.const!=null)return s.const;if(s.enum)return s.enum[0];if(s.oneOf||s.anyOf)return null;
+ if(s.properties)return Object.fromEntries(Object.entries(s.properties).filter(([k])=>s.required?.includes(k)).map(([k,v])=>[k,seed(v,k)]));
+ if(s.type==="array")return [];
+ if(s.type==="boolean")return key==="visible"||key==="active";
+ if(s.type==="integer"||s.type==="number")return s.minimum??0;
+ return "";
+}
+export function UiEditor({section,...props}:Props&{section:keyof UiConfig}){
+ const {bn,config,onChange}=props;return <Node {...props} name={section} spec={root.properties[section]} value={config[section] as Json}
+  update={v=>onChange({...config,[section]:v})} depth={0}/>;
+}
+function Node({bn,canUpload,config,onChange,name,spec,value,update,depth}:{name:string;spec:Spec;value:Json|undefined;update:(v:Json)=>void;depth:number}&Props){
+ const s=resolve(spec),title=bn?(dictionaries[name]||readable(name)):readable(name),common={bn,canUpload,config,onChange};
+ const [problem,setProblem]=useState(""),[drag,setDrag]=useState<number|null>(null);
+ const field=(control:React.ReactNode)=><label className="uc-field"><span>{title}</span>{control}</label>;
+ if(name.endsWith("Asset")){
+  const purpose=name.replace("Asset","");
+  return <div className="uc-asset">{field(<input type="file" disabled={!canUpload} accept="image/png,image/webp,image/jpeg,image/x-icon" onChange={async e=>{
+   const f=e.target.files?.[0];if(!f)return;setProblem("");try{
+    const body=new FormData();body.set("file",f);body.set("purpose",purpose);
+    const res=await fetch("/api/ui-settings/assets",{method:"POST",body});if(!res.ok)throw Error(await res.text());const {asset}=await res.json() as {asset:string};update(asset);
+   }catch(err){setProblem(String(err));}
+  }}/>)}{value&&<><img alt={title} src={"/ui-assets/"+value}/><button type="button" onClick={()=>update(null)}>{bn?"সরান":"Remove"}</button></>}{problem&&<small role="alert">{problem}</small>}</div>;
+ }
+ if(s.type==="array"&&s.items){
+  const rows=(Array.isArray(value)?value:[]) as Json[],childSpec=s.items;
+  function move(from:number,to:number){if(from<0||to<0||to>=rows.length||from===to)return;const next=[...rows];next.splice(to,0,next.splice(from,1)[0]);update(next);}
+  function add(){let row=seed(childSpec);
+   if(name==="widgets")row={key:newKey(),renderer:"shortcut",page:"dashboard",sourceKey:"customers",icon:"link",label:label("Client List","গ্রাহক তালিকা"),visible:true,columns:{desktop:3,tablet:6,mobile:12},style:structuredClone(config.theme.defaultCard)};
+   if(name==="presets")row={...structuredClone(config.theme.presets[0]||defaultUi().theme.presets[0]),key:newKey(),label:label("New theme","নতুন থিম")};
+   if(name==="fields")row={key:newKey(),label:label("New field","নতুন ঘর"),source:"custom",type:"text",visible:true,required:false,width:6};
+   if(name==="tables"){const table=config.tables.some(t=>t.key==="clients")?"billing":"clients";row={key:table,density:"comfortable",pageSize:100,columns:columnNames[table].map((title,i)=>({key:"c"+i,label:label(title),source:"builtin",visible:true}))};}
+   if(name==="forms"){const entity=["customer","package","billing","expense"].find(e=>!config.forms.some(f=>e===f.entity))||"customer";row={entity,sections:[]};}
+   if(name==="actions")row={key:newKey(),page:"dashboard",commandKey:"customers",label:label("Client List","গ্রাহক তালিকা"),placement:"toolbar",visible:true};
+   if(name==="items"||name==="children")row={key:newKey(),label:label("New menu","নতুন মেনু"),icon:"link",routeKey:"customers",visible:true,children:[]};
+   if(name==="appearanceOverrides")row={target:"menu",page:"dashboard",mode:"light",background:"#ffffff",text:"#163650",border:"#9eaeb8"};
+   update([...rows,row]);
+  }
+  return <section className="uc-array"><header><strong>{title}</strong><button type="button" onClick={add}>＋ {bn?"যোগ করুন":"Add"}</button>
+   {name==="items"&&!rows.length&&<button type="button" onClick={()=>update(defaultMenu() as Json[])}>{bn?"বর্তমান মেনু আনুন":"Load current menus"}</button>}
+   {name==="widgets"&&!rows.length&&<button type="button" onClick={()=>update(widgetKeys.map(k=>({key:k,page:"dashboard",renderer:k,label:label(readable(k)),icon:"chart",visible:true,columns:{desktop:3,tablet:6,mobile:12},style:structuredClone(config.theme.defaultCard),sourceKey:null})))}>{bn?"ড্যাশবোর্ডের কার্ড আনুন":"Load dashboard cards"}</button>}</header>
+   {rows.map((r,i)=>{const o=r as ObjectJson;const l=o?.label as ObjectJson|undefined;const text=String(l?.[bn?"bn":"en"]||l?.en||o?.kind||o?.entity||o?.key||i+1);
+    return <details key={i} className="uc-row" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(drag!==null)move(drag,i);setDrag(null);}}>
+     <summary><span draggable onDragStart={()=>setDrag(i)} onDragEnd={()=>setDrag(null)} title="Drag">⠿</span>{text}</summary>
+     <div className="uc-tools"><button type="button" disabled={!i} onClick={()=>move(i,i-1)}>↑</button><button type="button" disabled={i===rows.length-1} onClick={()=>move(i,i+1)}>↓</button><button type="button" onClick={()=>update(rows.filter((_,j)=>j!==i))}>{bn?"সরান":"Remove"}</button></div>
+     <Node {...common} name="item" value={r} spec={childSpec} depth={depth+1} update={v=>update(rows.map((a,j)=>j===i?v:a))}/></details>;})}</section>;
+ }
+ if(s.properties){
+  const o=(value&&typeof value==="object"&&!Array.isArray(value)?value:{}) as ObjectJson;
+  const body=<div className="uc-grid">{Object.entries(s.properties).filter(([k])=>k!=="options"||["choice","multiChoice"].includes(String(o.type))).map(([k,v])=><Node key={k} {...common} name={k} value={o[k]} spec={v} depth={depth+1} update={next=>{
+    const result={...(!value ? seed(spec) as ObjectJson : {}),...o,[k]:next};if(k.endsWith("Mode")&&next!=="uploaded")result[k.replace("Mode","Asset")]=null;
+    if(k.endsWith("Asset")&&k!=="signatureAsset")result[k.replace("Asset","Mode")]=next?"uploaded":"hidden";
+    if(k==="renderer"&&next!=="shortcut"){result.key=next;result.page="dashboard";result.sourceKey=null;}
+    update(result);
+   }}/>)}</div>;
+  if(depth===0||name==="item")return body;
+  return <details className="uc-group"><summary>{title}</summary>{body}</details>;
+ }
+ const choices=s.enum||(name==="page"||name==="routeKey"||name==="commandKey"||name==="sourceKey"?Object.keys(destinations):name==="renderer"?["shortcut",...widgetKeys]:name==="icon"?Object.keys(iconText):name==="fontFamily"?fonts:name==="activePreset"?config.theme.presets.map(p=>p.key):null);
+ if(choices)return field(<select value={value==null?"":String(value)} onChange={e=>update(e.target.value===""?null:choices.find(v=>String(v)===e.target.value)??e.target.value)}>{(name==="routeKey"||name==="sourceKey")&&<option value="">—</option>}{choices.map(v=><option key={String(v)} value={String(v)}>{destinations[String(v)]?.name||String(v)}</option>)}</select>);
+ if(s.type==="boolean")return field(<input type="checkbox" checked={value===true} onChange={e=>update(e.target.checked)}/>);
+ const numeric=s.type==="integer"||s.type==="number"||Array.isArray(s.type)&&s.type.includes("number");
+ const color=spec.$ref?.endsWith("/color")||["color","gradientEnd","border"].includes(name);
+ return field(<input type={color?"color":numeric?"number":"text"} min={s.minimum} max={s.maximum} maxLength={s.maxLength}
+ value={String(value??(color?"#ffffff":""))} onChange={e=>update(numeric?(e.target.value===""?null:Number(e.target.value)):e.target.value)}/>);
+}
+
