@@ -655,6 +655,49 @@ async function main() {
       }catch(error){failures.push(label+': '+error.message+' '+fixtureErrors.join('; '));console.error('FAIL '+failures.at(-1));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:false}).catch(()=>{});}
       finally{await page.close();}
     }
+    for(const {width,mobile} of [{width:390,mobile:true},{width:980,mobile:false},{width:1280,mobile:false}])for(const theme of ['light','dark']){
+      const pair={}, label='bill-receive-entry-parity-'+width+'-'+theme;
+      try{
+        for(const entry of ['billing','daily']){
+          const page=await browser.newPage({viewport:{width,height:900},isMobile:mobile,hasTouch:true,deviceScaleFactor:1});
+          try{
+            await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+            await page.goto(origin+'/?page='+entry+'&theme='+theme+'&references=enabled&collection-parity=1');
+            await (entry==='billing'
+              ? page.locator('table.client-roster-table tbody>tr').nth(1).locator('.billing-status-button')
+              : page.locator('.collection .tablewrap .bill-receive-button').first()).click();
+            const dialog=page.locator('dialog[open].quick-collect-dialog');
+            await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==="102");
+            const measure=await dialog.evaluate(el=>{
+              const v=el.ownerDocument.defaultView, style=n=>v.getComputedStyle(n);
+              const props=(n,keys)=>Object.fromEntries(keys.map(p=>[p,style(n)[p]]));
+              const method=el.querySelector('[data-collection-method]'), table=el.querySelector('.quick-collect-amount-table table');
+              const head=table.querySelector('th'), td=table.querySelector('td'), submit=el.querySelector('button[type=submit]');
+              const width=n=>Math.round(n.getBoundingClientRect().width);
+              return { viewport:v.innerWidth,invoice:el.querySelector('[data-collection-invoice]').value,
+                amount:el.querySelector('[data-collection-amount]').value,dialogWidth:width(el),
+                dialogFont:props(el.querySelector('header h2'),['fontSize','fontWeight','margin','color']),
+                methodWidth:width(method), method:props(method,['fontSize','borderColor','padding','backgroundColor','minHeight']),
+                tableWidth:width(table),table:props(table,['minWidth','fontSize','tableLayout']),
+                head:props(head,['color','backgroundColor','padding','fontSize','whiteSpace']),
+                cell:props(td,['padding','fontSize','whiteSpace']),
+                submitWidth:width(submit),submit:props(submit,['minHeight','marginTop','backgroundColor','borderRadius','fontSize']),
+                fits:table.scrollWidth<=width(el), submitDisabled:submit.disabled };
+            });
+            assert.equal(measure.fits,true,'amount table cannot overrun the modal');
+            assert.ok(measure.methodWidth>150);
+            if(entry==='daily'){
+              assert.ok(await page.locator('.collection .tablewrap > table').first().evaluate(el=>el.scrollWidth>=1400),'ledger horizontal scroll stays intact');
+            }
+            pair[entry]=measure;
+            await dialog.screenshot({path:path.join(output,label+'-'+entry+'.png')});
+            assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
+          }finally{await page.close();}
+        }
+        assert.deepEqual(pair.daily,pair.billing,'same role, theme, amount and exact invoice render identically across entry paths');
+        fs.writeFileSync(path.join(output,label+'.json'),JSON.stringify(pair,null,2));
+      }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
+    }
     for(const theme of ['light','dark']){
       const label='bill-receive-method-month-bn-'+theme,page=await browser.newPage({viewport:{width:390,height:900}});
       try {

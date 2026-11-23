@@ -264,6 +264,12 @@ const daily={initialCustomer:null,canCreate:true,canApprove:false,canAssignRecei
     approved_at:'2026-11-20',received_by_name:'Fixture Cashier',billing_period:'2026-11'}],
   page:1,pages:1,limit:25,total:1,period:'monthly',periodValue:'2026-11',from:'2026-11-01',to:'2026-11-30',q:'fixture',zones:[],staff:[],
   summary:{received:600,discount:0,transactions:1},due:{due:0},methodTotals:[]};
+if(search.get('collection-parity')==='1'){
+ const row=rows[1];
+ daily.payments=[{...daily.payments[0],customer_id:row.id,customer_name:row.name,client_code:row.client_code,
+   customer_phone:row.phone,invoice_id:102,amount:0,applied_amount:0,advance_amount:0,discount_amount:0,
+   monthly_bill:row.monthly_bill,balance_due:row.period_amount,payment_status:'pending',approved_at:null}];
+}
 const printInvoiceId=Number(search.get('invoice_id')||101);
 const printRow=rows.find(row=>row.id===printInvoiceId-100);
 const printData={invoices:printRow?[{id:printInvoiceId,invoice_number:'JBD-2026-'+printRow.id,amount:printRow.period_amount,
