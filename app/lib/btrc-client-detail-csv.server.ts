@@ -1,12 +1,13 @@
 import type { LoaderFunctionArgs } from "react-router";
-import { getAdminSession, hasPermission, type AuthEnv } from "./auth.server";
+import { getStaffSession, hasPermission, type AuthEnv } from "./auth.server";
 import {headers,csvCell,readFilters,validDate,validMonth,whereFor,selectSql,baseSql,toRow} from "./btrc-client-report-data";
 
 // This loader is mounted as a React Router resource route (no UI component) so
 // browsers receive the CSV response directly instead of a rendered HTML page.
 export async function downloadBtrcClientCsv({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;
- const session=await getAdminSession(env,request);
+ const session=await getStaffSession(env,request,false,{throwOnError:true})
+  .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503,headers:{"Cache-Control":"no-store"}}); });
  if(!session)throw new Response("Unauthorized",{status:401});
  if(!hasPermission(session,"btrc.dis.view")||!hasPermission(session,"btrc.dis.export"))throw new Response("Forbidden",{status:403});
  const f=readFilters(new URL(request.url));
