@@ -19,7 +19,9 @@ const keyByBengali = new Map<string, MessageKey>(
 );
 
 export function translateText(sourceText: string, language: UiLanguage): string {
+  if (Object.prototype.hasOwnProperty.call(en,sourceText)) return t(sourceText as MessageKey,language);
   if (language === "bn") {
+    if(Object.prototype.hasOwnProperty.call(bn,sourceText)) return bn[sourceText as keyof typeof bn];
     const key = keyByEnglish.get(sourceText);
     return key ? t(key, language) : sourceText;
   }

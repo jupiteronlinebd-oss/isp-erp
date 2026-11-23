@@ -1,3 +1,5 @@
+import {useUiLanguage} from "./lib/use-ui-language";
+import {requestLanguage} from "./lib/language-preference";
 import {published,staffProjection} from "./lib/ui-settings.server";
 import {imageUrl,routeKey} from "./lib/ui-catalog";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
@@ -9,7 +11,7 @@ import { StaffAccountMenu } from "./components/StaffAccountMenu";
 import { PageHelp } from "./components/PageHelp";
 import { PageGlobalSearch } from "./components/PageGlobalSearch";
 import { CustomerSearch } from "./components/CustomerSearch";
-import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
+import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useRouteLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getDashboardStats } from "./lib/db";
 import { getStaffSession, hasPermission, type AuthEnv } from "./lib/auth.server";
@@ -31,16 +33,17 @@ export const meta: MetaFunction = () => [
 ];
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
+  const language=requestLanguage(request.headers.get("Cookie"));
   const pathname = new URL(request.url).pathname;
   const runtime = context.cloudflare.env as Env;
   const snapshot=await published(runtime.DB,runtime.CACHE);
   const brand=snapshot.revision?{...snapshot.config.branding,address:"",helpline:"",publicTheme:snapshot.config.theme}:null;
   if (["/login","/forgot-password","/client/register","/client/login"].includes(pathname) || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
-    return { ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+    return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   }
   const env = context.cloudflare.env as Env;
   const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
-  if (!session) return { ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  if (!session) return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const isAdmin=session.role==="admin"||session.role==="super_admin";
   const readBilling=isAdmin||hasPermission(session,"billing.view")||hasPermission(session,"payments.view");
   const readSupport=isAdmin||hasPermission(session,"support.view")||hasPermission(session,"tickets.view");
@@ -65,16 +68,18 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   ]);
   // The shared layout renders two badges, not a complete business dashboard.
   // Serialize only their authorized scoped values, including on public routes.
-  return { ui:snapshot.revision?await staffProjection(env.DB,session,snapshot,(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission):null,brand,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
+  return { language,ui:snapshot.revision?await staffProjection(env.DB,session,snapshot,(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission):null,brand,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
+  const language=useRouteLoaderData<typeof loader>("root")?.language||"bn";
   return (
-    <html lang="bn">
+    <html lang={language} translate="no">
       <head>
         <meta charSet="utf-8" />
+        <meta name="google" content="notranslate" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <Meta />
         <Links />
@@ -153,7 +158,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           @media(max-width:1100px){.j-shell{display:block}.j-sidebar{position:fixed;z-index:1001;left:0;top:0;bottom:0;width:min(82vw,320px);height:100vh;height:100dvh;max-height:100vh;max-height:100dvh;min-height:0;display:flex!important;flex-direction:column!important;overflow:hidden;transform:translateX(-105%);transition:transform .24s ease;box-shadow:12px 0 35px #07142c35;padding-bottom:env(safe-area-inset-bottom)}.j-sidebar.j-sidebar-open{transform:translateX(0)}.j-brand{height:62px;min-height:62px;flex:0 0 62px}.j-nav{display:block;flex:1 1 auto;height:calc(100dvh - 62px - env(safe-area-inset-bottom));min-height:0;max-height:calc(100dvh - 62px - env(safe-area-inset-bottom));gap:0;padding:10px 12px 28px;overflow-y:scroll;overflow-x:hidden;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;scrollbar-width:thin}.j-nav-group{display:block;margin:0 0 10px}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:normal;padding:11px 13px;margin:3px 0}.j-nav summary{padding:11px 13px}.j-sidebar-backdrop{display:block;position:fixed;inset:0;z-index:1000;background:#08132680;opacity:0;visibility:hidden;transition:opacity .2s ease,visibility .2s ease}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-menu-toggle{display:inline-flex}.j-topbar{height:62px;padding:0 14px;justify-content:flex-start}.j-topbar>div:first-child{min-width:0;flex:1}.j-top-actions{gap:6px}.j-top-search-wrap{width:165px;flex-basis:165px;min-width:0}.j-top-link{display:none}.j-invoice-message,.j-next-bill{display:none}.j-top-alert{font-size:9px;padding:7px}.j-live{display:none}.j-logout{display:flex;flex:0 0 auto}.j-logout button{width:32px;height:32px;padding:0!important;min-width:32px;border:1px solid #7bd5dc!important;border-radius:10px!important;background:linear-gradient(135deg,#ffffff,#d9fbf7)!important;color:#123c56!important;font-size:19px!important;display:grid;place-items:center;box-shadow:0 2px 8px #061b2a30}.j-mobile-logout{display:block;flex:0 0 auto;padding:12px 12px calc(12px + env(safe-area-inset-bottom));border-top:1px solid #d6dce0;background:#f1f1f1}.j-content{padding:14px 12px}}@media(max-width:620px){.j-language-toggle{font-size:10px;padding:6px 7px}.j-top-search-wrap{width:125px;flex-basis:125px}.j-top-actions{gap:5px}.j-top-alert{display:none}.j-top-icon{width:25px;height:25px}}@media(min-width:761px){.j-menu-toggle{display:none!important}.j-sidebar{transform:none!important}.j-sidebar-backdrop{display:none!important}}@media(max-width:760px){.j-menu-toggle{display:inline-flex!important}}\n          /* Android browsers can expose a desktop-sized CSS viewport on narrow phones. */\n          @media(max-device-width:760px){.j-shell{display:block!important;width:100%;min-width:0;overflow-x:hidden}.j-sidebar{position:fixed!important;left:0;top:0;bottom:0;width:min(82vw,320px)!important;height:100dvh!important;min-height:0!important;transform:translateX(-105%)!important;z-index:1001}.j-sidebar.j-sidebar-open{transform:translateX(0)!important}.j-menu-toggle{display:inline-flex!important}.j-sidebar-backdrop{display:block!important}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-main{width:100%;min-width:0;margin:0}.j-topbar{width:100%;min-width:0;padding-left:10px;padding-right:10px}.j-top-search-wrap{width:min(34vw,165px);flex:0 1 min(34vw,165px)}.j-content{width:100%;max-width:100%;min-width:0;padding:12px 10px;overflow-x:hidden}}
         .j-language-tabs{display:inline-flex;align-items:center;flex-shrink:0;border:1px solid #d6dded;border-radius:999px;overflow:hidden;background:#fff;margin-left:4px}.j-language-tabs button{border:0;background:transparent;color:#475569;padding:8px 10px;min-height:34px;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap}.j-language-tabs button.active{background:#6536bd;color:#fff}.j-language-tabs button:focus-visible{outline:2px solid #21b6e8;outline-offset:-2px}@media(max-width:620px){.j-language-tabs button{padding:7px 8px;font-size:10px}}`}</style>
       </head>
-      <body>{children}<ScrollRestoration /><Scripts /></body>
+      <body><UiLanguageContext.Provider value={language}>{children}</UiLanguageContext.Provider><ScrollRestoration /><Scripts /></body>
     </html>
   );
 }
@@ -223,23 +228,11 @@ export default function App() {
     return () => { disposed = true; window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [sessionRole]);
 
-  const [uiLanguage, setUiLanguage] = useState<"bn"|"en">("bn");
-  useEffect(() => {
-    const saved = window.localStorage.getItem("jupiter-ui-language");
-    if (saved === "bn" || saved === "en") setUiLanguage(saved);
-    function syncLanguage(event: StorageEvent) {
-      if (event.key==="jupiter-ui-language" && (event.newValue==="bn" || event.newValue==="en")) setUiLanguage(event.newValue);
-    }
-    window.addEventListener("storage",syncLanguage);
-    return ()=>window.removeEventListener("storage",syncLanguage);
-  }, []);
-  useEffect(() => {
-    document.documentElement.lang = uiLanguage;
-    window.localStorage.setItem("jupiter-ui-language", uiLanguage);
-    window.dispatchEvent(new Event("jupiter-language-change"));
-  }, [uiLanguage]);
-  const toggleUiLanguage = () => setUiLanguage(current => current === "bn" ? "en" : "bn");
-  const t = (value: string) => translateText(value, uiLanguage);
+  const {language:uiLanguage,t,select:setUiLanguage}=useUiLanguage();
+  useEffect(()=>{
+    document.documentElement.lang=uiLanguage;
+    if(requestLanguage(document.cookie)!==uiLanguage)setUiLanguage(uiLanguage);
+  },[uiLanguage,setUiLanguage]);
   const baseRole=(sessionRole || "").split(/[_\s-]+/).filter(Boolean).map(word=>
     ["hr","hrm","noc","it","isp","pop"].includes(word.toLowerCase())?word.toUpperCase():word.charAt(0).toUpperCase()+word.slice(1)).join(" ");
   const names=assignedRoleNames?.length?assignedRoleNames:baseRole?[baseRole]:[];

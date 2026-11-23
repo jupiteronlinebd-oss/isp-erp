@@ -1,3 +1,4 @@
+import {useUiLanguage} from "../lib/use-ui-language";
 import { CustomerSearch } from "../components/CustomerSearch";
 import StaffAttendancePunch from "../components/StaffAttendancePunch";
 import { DashboardTopMenuEditor } from "../components/DashboardTopMenuEditor";
@@ -401,7 +402,7 @@ function DashboardIcon({name}:{name:keyof typeof dashboardIcons}){
 }
 
 export default function DashboardPage() {
-  const [lang, setLang] = useState<"bn"|"en">("bn");
+  const {language:lang}=useUiLanguage();
   const dashboardData = useLoaderData<typeof loader>();
   const [liveTelemetry, setLiveTelemetry] = useState<any>(null);
   const [telemetryError, setTelemetryError] = useState("");
@@ -410,7 +411,6 @@ export default function DashboardPage() {
     const refresh=async()=>{try{const response=await fetch("/api/network-ingest/status",{headers:{Accept:"application/json"},cache:"no-store"});const payload=await response.json();if(!payload||typeof payload!=="object"||!("success" in payload)||!response.ok||!payload.success)throw new Error(payload && typeof payload==="object" && "error" in payload && typeof payload.error==="string"?payload.error:"Telemetry unavailable");if(active){setLiveTelemetry(payload);setTelemetryError("");}}catch(error){if(active)setTelemetryError(error instanceof Error?error.message:"Telemetry unavailable");}};
     void refresh();const timer=window.setInterval(refresh,30000);return()=>{active=false;window.clearInterval(timer);};
   }, []);
-  useEffect(() => { const sync=()=>{const saved=window.localStorage.getItem("jupiter-ui-language"); if(saved==="bn"||saved==="en") setLang(saved);}; sync(); window.addEventListener("jupiter-language-change",sync); return ()=>window.removeEventListener("jupiter-language-change",sync); }, []);
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
   const {stats,tickets,unpaidClientCount,monthly,finance,billingCounts,statuses,statusesAvailable,network,operations,optical,popExpenses,readPopExpenses,cardPermissions,canPunchAttendance,presence,expiringClients,billingHistory,zoneSummary,recentCollections,monthlyAvailable,todayCollection}=dashboardData ?? ({} as NonNullable<typeof dashboardData>);
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
