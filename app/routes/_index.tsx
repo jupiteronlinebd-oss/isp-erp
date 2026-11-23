@@ -64,7 +64,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL
       AND ${customerScope}
       GROUP BY c.id,c.name,c.phone ORDER BY due DESC LIMIT 20`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
-    readBilling?db.prepare(`SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().then(r=>Number(r?.total||0)).catch(()=>0):Promise.resolve(0),
+    readBilling?db.prepare(`SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().then(r=>r==null?null:Number(r.total??0)).catch(()=>null):Promise.resolve(0),
     readCustomers?db.prepare(`SELECT strftime('%Y-%m',created_at,'+6 hours') AS month,COUNT(*) AS total
       FROM customers c WHERE c.archived_at IS NULL AND ${customerScope} AND strftime('%Y-%m',created_at,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-11 months')
       GROUP BY strftime('%Y-%m',created_at,'+6 hours') ORDER BY month`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null):Promise.resolve(null),
@@ -252,7 +252,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     monthly:readCustomers?(monthly??[]):[],
     monthlyAvailable:readCustomers&&monthly!==null,
     finance:readBilling?finance||{collected:null,due:null,billed:null}:{collected:0,due:0,billed:0},
-    billingCounts:readBilling?billingCounts||{billingClients:0,paidClients:0,partialClients:0}:{billingClients:0,paidClients:0,partialClients:0},
+    billingCounts:readBilling?billingCounts||{billingClients:null,paidClients:null,partialClients:null}:{billingClients:0,paidClients:0,partialClients:0},
     statuses:readCustomers?(statuses??[]):[],
     statusesAvailable:readCustomers&&statuses!==null,
     presence:readCustomers?presence:{total:0,online:0,offline:0,unknown:0,available:false},
@@ -434,10 +434,10 @@ export default function DashboardPage() {
     ["Renewed Clients",countLabel(operations[6]?.total),"Clients who paid this month","teal","↻","/billing/collections"],
     ["Deactivated Clients",customerStatusCount("deactivated"),"Deactivated status clients","purple","◉","/customers?status=deactivated"],
     ["Left Clients",customerStatusCount("left"),"Clients marked as left","dark","↩","/customers?status=left"],
-    ["Billing Clients",Number(billingCounts.billingClients||0),"Clients with invoices","blue","▤","/billing/list"],
-    ["Paid Clients",Number(billingCounts.paidClients||0),"Clients with paid invoices","teal","✓","/billing/list?payment_status=paid"],
-    ["Partially Paid",Number(billingCounts.partialClients||0),"Clients with partial payment","purple","◒","/billing/list?payment_status=partial"],
-    ["Unpaid Clients",unpaidClientCount,"Clients with an outstanding balance","dark","৳","/billing/list?payment_status=due"],
+    ["Billing Clients",countLabel(billingCounts.billingClients),"Clients with invoices","blue","▤","/billing/list"],
+    ["Paid Clients",countLabel(billingCounts.paidClients),"Clients with paid invoices","teal","✓","/billing/list?payment_status=paid"],
+    ["Partially Paid",countLabel(billingCounts.partialClients),"Clients with partial payment","purple","◒","/billing/list?payment_status=partial"],
+    ["Unpaid Clients",countLabel(unpaidClientCount),"Clients with an outstanding balance","dark","৳","/billing/list?payment_status=due"],
     ["Online Devices",countLabel(stats.onlineDevices),"Online registered network devices","blue","▥","/network"],
     ["Blocked Clients",customerStatusCount("blocked"),"Clients marked as blocked","teal","⊘","/customers?status=blocked"],
     ["Bill Date Expire",countLabel(operations[7]?.total),"Active clients past expiry date","purple","◷","/customers?status=active&expire_to="+dashboardExpiredThrough],
@@ -544,7 +544,7 @@ export default function DashboardPage() {
   const primaryCards = [
     ...visibleCards,
     ...(showBilling && (isSuperUser || allowedCards.has(dashboardKey("Overdue Clients")))
-      ? [["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "amber", "৳", "/billing/list?payment_status=due"]]
+      ? [["Overdue Clients", countLabel(unpaidClientCount), "Clients with an outstanding balance", "amber", "৳", "/billing/list?payment_status=due"]]
       : []),
     ...(showBilling && (isSuperUser || allowedCards.has(dashboardKey("Expiring Clients")))
       ? [["Expiring Clients", expiringClients===null?"Unavailable":expiringClients, "Expiry today through next 3 days", "amber", "◷", "/billing/daily-operations"]]
@@ -1028,7 +1028,7 @@ export default function DashboardPage() {
         <small>{tr("Monthly subscription target")} {money(target)}</small>
         {targetPercent !== null && <progress aria-label={tr("Monthly collection target")} value={Math.min(targetPercent,100)} max={100}/>}
       </Link>}
-      {showBilling&&<Link to="/billing/list?payment_status=due" className="jbd-executive-card jbd-exec-red" {...cardLayout.cardProps("due")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="alert"/></span><span className="jbd-exec-label">{tr("Total Outstanding Amount")}</span><strong>{money(finance.due)}</strong><small>{unpaidClientCount} {tr(Number(unpaidClientCount)===1?"unpaid client":"unpaid clients")} <b className="jbd-collect-link">{tr("Collect due →")}</b></small></Link>}
+      {showBilling&&<Link to="/billing/list?payment_status=due" className="jbd-executive-card jbd-exec-red" {...cardLayout.cardProps("due")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="alert"/></span><span className="jbd-exec-label">{tr("Total Outstanding Amount")}</span><strong>{money(finance.due)}</strong><small>{countLabel(unpaidClientCount)} {unpaidClientCount==null?null:tr(Number(unpaidClientCount)===1?"unpaid client":"unpaid clients")} <b className="jbd-collect-link">{tr("Collect due →")}</b></small></Link>}
     </CardRow>
     <CardRow className="jbd-command-mini" label="Quick operational indicators">
       {showCustomers && <section className="jbd-mini-card jbd-client-status" {...cardLayout.cardProps("status")} aria-label={tr("Client status")}>
