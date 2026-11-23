@@ -37,7 +37,7 @@ export async function handlePppoeAgentSetup(request:Request,env:DbEnv,session:St
    "WHERE r.is_active=1 AND (?=1 OR (m.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=m.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=m.pop_id)))) ORDER BY r.name"
   ).bind(admin(session)?1:0,session.staffId).all();
   const telemetryRows = await listTelemetryRegistrations(db, session.role);
-  return json({success:true,agents:rows.results||[],telemetry_routers:telemetryRows,unlinked_telemetry:telemetryRows.filter(r=>r.is_active===1&&r.mikrotik_router_id==null).map(r=>({id:r.id,name:r.name})),can_link:admin(session)});
+  return json({success:true,agents:rows.results||[],telemetry_routers:telemetryRows,unlinked_telemetry:telemetryRows.filter(r=>r.is_active===1&&r.mikrotik_router_id==null).map(r=>({id:r.id,name:r.name})),can_link:admin(session)&&hasPermission(session,"network.mikrotik.manage")});
  }
  if(!isSameOrigin(request))return json({success:false,error:"Invalid request origin"},403);
  let body:any;

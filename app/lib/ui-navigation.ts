@@ -42,7 +42,6 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/network/online-clients", label: "Online Clients Monitoring" },
       { to: "/modules/mikrotik", label: "MikroTik Server", children: [
         { to: "/modules/mikrotik", label: "Router Agent Create / Manage" },
-        { to: "/modules/mikrotik/telemetry/setup#mikrotik-agent-setup", label: "Router Telemetry Setup" },
         { to: "/modules/mikrotik/telemetry/live#mikrotik-operations", label: "Live Telemetry & Ping" },
         { to: "/network/packet-loss", label: "Packet Loss History" }
       ] },

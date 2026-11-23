@@ -1,4 +1,8 @@
 export const en = {
+  "This registration is unavailable for editing.": "This registration is unavailable for editing.",
+  "Save name": "Save name",
+  "Save the name before assigning a location.": "Save the name before assigning a location.",
+  "Add or edit a MikroTik router": "Add or edit a MikroTik router",
   "Use a router already in inventory": "Use a router already in inventory",
   "Select saved router": "Select saved router",
   "Assign location to this router": "Assign location to this router",

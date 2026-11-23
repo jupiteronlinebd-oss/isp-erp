@@ -47,9 +47,9 @@ type Payload = {
 
 export async function loader() { return null; }
 
-export default function NetworkPage({ view = "diagram" }: { view?: "diagram" | "mikrotik" } = {}) {
+export default function NetworkPage({ view = "diagram" }: { view?: "diagram" | "setup" | "live" } = {}) {
     const { t } = useUiLanguage();
-    const isMikroTikView = view === "mikrotik";
+  const isMikroTikView = view !== "diagram";
 const [data, setData] = useState<Payload | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -57,12 +57,11 @@ const [data, setData] = useState<Payload | null>(null);
   const [monitorError, setMonitorError] = useState("");
   const [ingestData, setIngestData] = useState<any>(null);
   const [ingestRouter, setIngestRouter] = useState("");
-  const [ingestRouterName, setIngestRouterName] = useState("");
-  const [ingestExistingRouter, setIngestExistingRouter] = useState("");
   const [ingestDevices, setIngestDevices] = useState<number[]>([]);
   const [ingestToken, setIngestToken] = useState("");
   const [showIngestToken, setShowIngestToken] = useState(false);
   const [ingestBusy, setIngestBusy] = useState(false);
+  const [ingestError,setIngestError]=useState("");
   const [ingestMessage, setIngestMessage] = useState("");
   const [interfaceRouter, setInterfaceRouter] = useState("");
   const [interfaceData, setInterfaceData] = useState<any>(null);
@@ -71,37 +70,22 @@ const [data, setData] = useState<Payload | null>(null);
   const [interfaceRefresh, setInterfaceRefresh] = useState(0);
 
   useEffect(() => {
-    if (view !== "mikrotik") return;
+    if (view === "diagram") return;
     let active = true;
     const refresh = async () => {
       try {
         const r = await fetch("/api/network-ingest/status", { headers: { Accept: "application/json" }, cache: "no-store" });
         const j = await r.json();
         if (!r.ok || !j.success) throw new Error(j.error || t("Telemetry setup load failed"));
-        if (active) { setIngestData(j); setIngestMessage(current => current === "Telemetry setup unavailable" || current === t("Telemetry setup unavailable") ? "" : current); }
+        if (active) { setIngestData(j); setIngestError(""); }
       } catch (e) {
-        if (active) setIngestMessage(e instanceof Error ? e.message : t("Telemetry setup unavailable"));
+        if (active) setIngestError(e instanceof Error ? e.message : t("Telemetry setup unavailable"));
       }
     };
     void refresh();
     const timer = window.setInterval(refresh, 30000);
     return () => { active = false; window.clearInterval(timer); };
   }, [view]);
-
-  const addIngestRouter = async () => {
-    if (!ingestRouterName.trim() && !ingestExistingRouter) { setIngestMessage(t("Select an existing MikroTik router or enter a name for a new router.")); return; }
-    setIngestBusy(true); setIngestMessage("");
-    try {
-      const r = await fetch("/api/network-ingest/routers", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ name: ingestRouterName.trim(), mikrotik_router_id: ingestExistingRouter ? Number(ingestExistingRouter) : null }) });
-      const j = await r.json();
-      if (!r.ok || !j.success) throw new Error(j.error || t("Could not add the router."));
-      setIngestRouterName(""); setIngestExistingRouter(""); setIngestRouter(String(j.router.id)); setIngestToken(""); setShowIngestToken(false); setIngestDevices([]);
-      const refresh = await fetch("/api/network-ingest/status", { cache: "no-store" });
-      const data = await refresh.json(); if (data.success) setIngestData(data);
-      setIngestMessage(t("CGNAT telemetry router added. Generate a token now."));
-    } catch(e) { setIngestMessage(e instanceof Error ? e.message : t("Could not add the router.")); }
-    finally { setIngestBusy(false); }
-  };
 
   const issueIngestToken = async () => {
     if (!ingestRouter) { setIngestMessage(t("Select a MikroTik router first.")); return; }
@@ -127,7 +111,7 @@ const [data, setData] = useState<Payload | null>(null);
     setIngestDevices((ingestData?.mappings||[]).filter((m:any)=>String(m.router_id)===id).map((m:any)=>Number(m.device_id)));
   };
   useEffect(() => {
-    if (view !== "mikrotik") return;
+    if (view !== "setup") return;
     const activeRouters=(ingestData?.routers||[]).filter((r:any)=>Number(r.is_active)===1);
     if(!ingestRouter&&activeRouters.length===1) {
       const id=String(activeRouters[0].id);
@@ -136,13 +120,13 @@ const [data, setData] = useState<Payload | null>(null);
     }
   },[ingestData,ingestRouter,view]);
   useEffect(() => {
-    if (view !== "mikrotik") return;
+    if (view !== "live") return;
     const activeRouters=(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1);
     if(!interfaceRouter&&activeRouters.length) setInterfaceRouter(String(activeRouters[0].id));
   },[ingestData,interfaceRouter,view]);
 
   useEffect(() => {
-    if (view !== "mikrotik") return;
+    if (view !== "live") return;
     if(!interfaceRouter){setInterfaceData(null);return;}
     let active=true;
     const poll=async()=>{
@@ -161,7 +145,7 @@ const [data, setData] = useState<Payload | null>(null);
   },[interfaceRouter,interfaceRefresh,view]);
 
   useEffect(() => {
-    if (view === "mikrotik") return;
+    if (view !== "diagram") return;
     let active = true;
     fetch("/api/network-topology", { headers: { Accept: "application/json" }, cache: "no-store" })
       .then(async (r) => {
@@ -178,7 +162,7 @@ const [data, setData] = useState<Payload | null>(null);
   // HTTPS telemetry heartbeat/token status is a separate channel and must not
   // decide whether Router-originated Ping is shown as live or unavailable.
   useEffect(() => {
-    if (view !== "mikrotik") return;
+    if (view !== "live") return;
     let active = true;
     const refreshMonitoring = async () => {
       try {
@@ -266,7 +250,7 @@ const [data, setData] = useState<Payload | null>(null);
 
     {isMikroTikView ? (
       <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:14}}>
-        <div><div style={{fontSize:12,color:"#78869d"}}>{t("NETWORK OPERATIONS")}</div><h1 style={{fontSize:25,margin:"3px 0 5px"}}>{t("MikroTik Telemetry & Monitoring")}</h1><p style={{margin:0,color:"#78869d"}}>{t("CGNAT HTTPS telemetry · router status, ping history, ports and live traffic")}</p></div>
+        <div><div style={{fontSize:12,color:"#78869d"}}>{t("NETWORK OPERATIONS")}</div><h1 style={{fontSize:25,margin:"3px 0 5px"}}>{t(view==="setup"?"Router Telemetry Setup":"Live Telemetry & Ping")}</h1>{view==="live"&&<p style={{margin:0,color:"#78869d"}}>{t("CGNAT HTTPS telemetry · router status, ping history, ports and live traffic")}</p>}</div>
         <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ {t("Refresh")}</button>
       </header>
     ) : (
@@ -277,19 +261,11 @@ const [data, setData] = useState<Payload | null>(null);
         <button onClick={() => location.reload()} style={{ padding: "10px 14px", border: "1px solid #dce4ef", background: "#fff", borderRadius: 9 }}>↻ {t("Refresh")}</button>
       </div>
     )}
-    {isMikroTikView ? <>
-    <section id="mikrotik-agent-setup" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
+    {isMikroTikView&&ingestError&&<p role="alert">{ingestError}</p>}
+    {view==="setup"&&<section id="mikrotik-agent-setup" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
       <h2 style={{fontSize:18,margin:"0 0 5px"}}>{t("Cloudflare HTTPS Telemetry Setup")}</h2>
       <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>{t("CGNAT/Private IP support: The router sends heartbeat and device status to Cloudflare over HTTPS. No inbound UDP or public router port is required.")}</p>
-      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:8,marginBottom:12}}>
-        <select value={ingestExistingRouter} onChange={e=>setIngestExistingRouter(e.target.value)} style={{minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>
-          <option value="">{t("Select from existing MikroTik inventory (optional)")}</option>
-          {(ingestData?.erpRouters||[]).map((r:any)=><option key={r.id} value={r.id}>{r.name} · {r.host}:{r.port}</option>)}
-        </select>
-        <input value={ingestRouterName} onChange={e=>setIngestRouterName(e.target.value)} placeholder={t("Enter a name for a new router")} style={{minWidth:0,padding:10,border:"1px solid #dce4ef",borderRadius:8}}/>
-        <button disabled={ingestBusy||(!ingestRouterName.trim()&&!ingestExistingRouter)} onClick={addIngestRouter} style={{padding:"10px 14px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff",fontWeight:650}}>{t("Add CGNAT Router")}</button>
-      </div>
-      <p style={{fontSize:11,color:"#78869d",marginTop:-4}}>{t("If the router is already registered under MikroTik Servers, select it here to avoid creating a duplicate inventory record.")}</p>
+      <p><a href="/modules/mikrotik#https-router-setup">{t("Add or edit a MikroTik router")}</a></p>
       <label style={{fontSize:12,fontWeight:650}}>{t("MikroTik Router")}
         <select value={ingestRouter} onChange={e=>selectIngestRouter(e.target.value)} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
           <option value="">{t("Select router")}</option>
@@ -347,8 +323,9 @@ const [data, setData] = useState<Payload | null>(null);
         <button onClick={()=>navigator.clipboard.writeText(ingestScript)} style={{padding:"8px 12px",border:"1px solid #cbd5e1",borderRadius:7,background:"#fff",fontWeight:650}}>{ingestToken?"Copy RouterOS Script":"Copy Script Template (Token Placeholder)"}</button>
         <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>{t("Keep the existing 30-second scheduler unchanged; do not create a second scheduler. RouterOS does not install new code automatically. Back up the existing script, preserve its token and endpoint, then update and test it manually. After running it, verify the new gateway, source, and destination IPs in Packet Loss History → Live Evidence. Do not disable certificate validation. Ping results show ICMP reachability and do not guarantee that an application or service is fully available.")}</p>
       </div> : null}
-    </section>
+    </section>}
 
+    {view==="live" ? <>
     <section id="mikrotik-operations" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
         <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("MikroTik Live Telemetry & Link Status")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>{t("CGNAT HTTPS push · refreshes every 30 seconds")}</p></div>

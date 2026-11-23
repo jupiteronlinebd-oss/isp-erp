@@ -24,12 +24,13 @@ function loadLocalTypescript(filename) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
   vm.runInNewContext(javascript, {
-    exports: values,
+    exports: values, Response,
     require(specifier) {
       if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
+      if (specifier === 'react-router') return {useLoaderData:()=>routeData};
       if (!specifier.startsWith('.')) throw new Error('Unexpected language import: ' + specifier);
       const base = path.resolve(path.dirname(absolute), specifier);
-      const target = [base + '.ts', path.join(base, 'index.ts')].find(file => fs.existsSync(file));
+      const target = [base + '.ts', base + '.tsx', path.join(base, 'index.ts')].find(file => fs.existsSync(file));
       assert.ok(target, 'Local language module must exist');
       return loadLocalTypescript(target);
     },
@@ -268,6 +269,24 @@ async function verifyNetworkInventoryLoaderFailures() {
   const initialHtml = renderToStaticMarkup(React.createElement(exported.default));
   assert.equal((initialHtml.match(/JOS_GW/g)||[]).length,1);
   assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('Waiting for first heartbeat'));
+  const standaloneAction = html => html.match(/<tr[^>]*data-registration-type="standalone-https"[^>]*>([\s\S]*?)<\/tr>/)?.[1] ?? '';
+  assert.match(standaloneAction(initialHtml), /<button[^>]*>Edit<\/button>/);
+  assert.ok(initialHtml.includes('/modules/mikrotik/telemetry/setup#mikrotik-agent-setup'));
+  routeData = {...routeData,canEditTelemetry:false};
+  assert.doesNotMatch(standaloneAction(renderToStaticMarkup(React.createElement(exported.default))), /<button/);
+
+  const sidebar=JSON.stringify(loadLocalTypescript('app/lib/ui-navigation.ts').navGroups);
+  assert.ok(sidebar.includes('/modules/mikrotik/telemetry/live#mikrotik-operations'));
+  assert.ok(!sidebar.includes('/modules/mikrotik/telemetry/setup'));
+  const telemetry=loadLocalTypescript('app/routes/modules-mikrotik-telemetry.tsx');
+  for(const section of ['setup','live']){
+    routeData=telemetry.loader({params:{section}});
+    const html=renderToStaticMarkup(React.createElement(telemetry.default));
+    assert.equal(html.includes('id="mikrotik-agent-setup"'),section==='setup');
+    assert.equal(html.includes('id="mikrotik-operations"'),section==='live');
+    assert.ok(!html.includes('id="olt-topology-details"'));
+  }
+  assert.throws(()=>telemetry.loader({params:{section:'unknown'}}),error=>error.status===404);
   const normal = await load('olts');
   assert.equal(normal.loadError, false);
   assert.equal(normal.devices.length, 1);
