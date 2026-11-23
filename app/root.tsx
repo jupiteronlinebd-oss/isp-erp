@@ -454,10 +454,13 @@ export function ErrorBoundary() {
   const status = isRouteErrorResponse(error) ? error.status : 500;
   const title = status === 401 ? "Sign in required"
     : status === 403 ? "Access denied (403)"
-    : status === 404 ? "Page not found (404)" : "Unexpected Server Error";
+    : status === 404 ? "Page not found (404)"
+    : status === 503 ? "Service temporarily unavailable (503)" : "Unexpected Server Error";
   const message = status === 401 ? "Your session has expired or you are not signed in. Please sign in to continue."
     : status === 403 ? "Access to this page is restricted. Contact your administrator if you need access."
-    : status === 404 ? "The requested page was not found." : "Please try again or contact support.";
+    : status === 404 ? "The requested page was not found."
+    : status === 503 ? "The service could not verify this request right now. Retry this page; a temporary outage does not mean your session expired."
+    : "Please try again or contact support.";
   useEffect(() => {
     console.error("Route Error:", {
       status,
@@ -469,6 +472,7 @@ export function ErrorBoundary() {
       <h1>{title}</h1>
       <p>{message}</p>
       {status === 401 && <p style={{textAlign:"right"}}><a className="j-account-button" href="/login">Sign in →</a></p>}
+      {status === 503 && <p><button type="button" onClick={() => window.location.reload()}>Retry this page</button></p>}
       <a href="/">Return to Dashboard</a>
     </main>
   );
