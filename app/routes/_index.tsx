@@ -1,3 +1,4 @@
+import workspaceStyles from "../styles/operations-workspace.css?inline";
 import {useUiLanguage} from "../lib/use-ui-language";
 import { CustomerSearch } from "../components/CustomerSearch";
 import StaffAttendancePunch from "../components/StaffAttendancePunch";
@@ -265,7 +266,7 @@ const money=(v:unknown)=>v==null?"Unavailable":"৳ "+Number(v).toLocaleString("
 const shortTaka = (value:number) => new Intl.NumberFormat("en-IN", {
   notation:"compact", maximumFractionDigits:1
 }).format(value);
-const countLabel=(v:unknown)=>v==null?"Unavailable":Number(v).toLocaleString("en-BD");
+
 const dashboardBn: Record<string,string> = {
   "Total Active Clients": "মোট সক্রিয় গ্রাহক",
   "Today's Collection": "আজকের আদায়",
@@ -411,6 +412,7 @@ export default function DashboardPage() {
     const refresh=async()=>{try{const response=await fetch("/api/network-ingest/status",{headers:{Accept:"application/json"},cache:"no-store"});const payload=await response.json();if(!payload||typeof payload!=="object"||!("success" in payload)||!response.ok||!payload.success)throw new Error(payload && typeof payload==="object" && "error" in payload && typeof payload.error==="string"?payload.error:"Telemetry unavailable");if(active){setLiveTelemetry(payload);setTelemetryError("");}}catch(error){if(active)setTelemetryError(error instanceof Error?error.message:"Telemetry unavailable");}};
     void refresh();const timer=window.setInterval(refresh,30000);return()=>{active=false;window.clearInterval(timer);};
   }, []);
+  const countLabel=(v:unknown)=>v==null?translateText("Unavailable",lang):Number(v).toLocaleString(lang==="bn"?"bn-BD":"en-BD");
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
   const {stats,tickets,unpaidClientCount,monthly,finance,billingCounts,statuses,statusesAvailable,network,operations,optical,popExpenses,readPopExpenses,cardPermissions,canPunchAttendance,presence,expiringClients,billingHistory,zoneSummary,recentCollections,monthlyAvailable,todayCollection}=dashboardData ?? ({} as NonNullable<typeof dashboardData>);
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
@@ -632,7 +634,7 @@ export default function DashboardPage() {
   const targetPercent = receipts != null && Number(target) > 0
     ? Math.round(100 * Number(receipts) / Number(target)) : null;
   const weakCount = optical && optical.sampled > 0 ? optical.weak : null;
-  return <div data-theme={dashboardTheme} data-accent={dashboardAccent} className="jbd-dashboard">
+  return <div data-theme={dashboardTheme} data-accent={dashboardAccent} className="jbd-dashboard jbd-overview">
     <style>{`
       .jbd-dashboard{--navy:#082d63;--blue:#0877d5;--purple:#7842bd;--cyan:#00aeef;--ink:#142b49;--muted:#64748b;--line:#dce5ef;background:#eef4fb;color:var(--ink);padding:10px 8px 24px;font-family:inherit}
       .jbd-hero{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;min-height:112px;margin:0 0 12px;padding:18px 22px;border-radius:16px;color:white;background:linear-gradient(110deg,#64105f 0%,#7e176f 56%,#079ed0 100%);box-shadow:0 7px 18px #0b37651c}
@@ -990,6 +992,7 @@ export default function DashboardPage() {
         .jbd-dashboard .jbd-panel-head { margin-bottom:5px }
       }
     `}</style>
+    <style>{workspaceStyles}</style>
     <header className="jbd-command-bar" aria-label={tr("Quick actions")}>
       <div className="jbd-role-identity">
         <h1 aria-label={roleDashboard}><DashboardIcon name="modules"/>{shell?.roleLabel && <b className="jbd-role-badge">{shell.roleLabel}</b>}{tr("Dashboard")}</h1>
@@ -1056,8 +1059,8 @@ export default function DashboardPage() {
         </>}
       </section>}
       {showNetwork && <section className="jbd-panel jbd-reference-chart" {...cardLayout.cardProps("latency")}>
-        <div className="jbd-panel-head"><h2>{tr("Network latency")}</h2></div>
-        {latestPings.map(({key,label,sample}) => <div className="jbd-latency-row" key={key}><span>{label}</span>
+        <div className="jbd-panel-head"><h2><i className="jbd-section-icon"><DashboardIcon name="network"/></i>{tr("Network latency")}</h2></div>
+        {latestPings.map(({key,label,sample}) => <div className="jbd-latency-row" key={key}><span>{label}</span><i aria-hidden="true" className="jbd-latency-rule"/>
           <strong>{sample && telemetryIsAvailable && !pingIsStale(sample) && sample.latency_ms!=null && Number(sample.packet_loss)<100 ? pingLatencyLabel(sample.latency_ms) : "—"}</strong></div>)}
         <Link to="/network/packet-loss">{tr("View details")} →</Link>
       </section>}
@@ -1098,7 +1101,6 @@ export default function DashboardPage() {
       </article>)}
     </CardRow>
     </DashboardCardRows>
-    {extraChoices.length>0 && <footer className="jbd-add-footer"><button type="button" popoverTarget="dashboard-card-settings" onClick={()=>setSettingsTab("extras")}>＋ {tr("Add cards")}</button></footer>}
     <div id="dashboard-card-settings" className="jbd-card-settings" popover="auto" role="dialog" aria-label="Dashboard card settings">
       <div className="jbd-panel-head"><h2>{tr("Dashboard settings")}</h2><button type="button" popoverTarget="dashboard-card-settings" popoverTargetAction="hide" aria-label="Close dashboard card settings">×</button></div>
     <CardChoices cards={[...dashboardChoices,...extraChoices]} layout={cardLayout} tr={tr} tab={settingsTab} onTab={setSettingsTab} canSetOrder={canSetOrder}/>

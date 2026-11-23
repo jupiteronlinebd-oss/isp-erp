@@ -228,7 +228,12 @@ assert.ok(!dashboard.includes('tr("📡 Live Ping Monitor")'), "Omit the duplica
 assert.ok(dashboard.includes('telemetryIsAvailable && !pingIsStale(sample)'), "Compact latency card must exclude stale samples");
 assert.ok(dashboard.includes('to="/network/packet-loss"'), "Keep access to the full ping report");
 assert.ok(dashboard.includes("<StaffAttendancePunch compact/>") && dashboard.includes("canPunchAttendance && <section"), "Dashboard reuses the verified HRM punch controls only for permitted users");
-assert.match(dashboard, /className="jbd-reference-tables"[\s\S]*?Active Support Tickets[\s\S]*?className="jbd-added-cards"[\s\S]*?className="jbd-add-footer"/, "The default layout puts optional cards and the add control below the two tables");
+assert.match(dashboard, /className="jbd-reference-tables"[\s\S]*?Active Support Tickets[\s\S]*?className="jbd-added-cards"[\s\S]*?shownExtras\.map/, "Only configured extra cards follow the two tables");
+assert.doesNotMatch(dashboard, /<footer className="jbd-add-footer"/, "The default dashboard ends at the record tables");
+assert.match(dashboard, /className="jbd-settings-gear"[^\n]*?popoverTarget="dashboard-card-settings"/);
+assert.match(dashboard, /id="dashboard-card-settings"[\s\S]*?<CardChoices cards=\{\[\.\.\.dashboardChoices,\.\.\.extraChoices\]/);
+const cardPreferences = readFileSync("app/components/DashboardCardPreferences.tsx", "utf8");
+assert.match(cardPreferences, /onClick=\{\(\)=>onTab\("extras"\)\}>\{tr\("Add cards"\)\}/, "The settings menu keeps the Add cards action available");
 assert.ok(!dashboard.includes("<h1>JupiterBD Command Center</h1>") && dashboard.includes('id="dashboard-attendance-heading"'), "Attendance replaces the dashboard title");
 const recentRead = dashboard.slice(dashboard.indexOf("SELECT p.id,(p.amount+p.advance_amount) AS amount,p.payment_date,p.payment_method"),
   dashboard.indexOf("// Expiry in the coming three Dhaka calendar days"));

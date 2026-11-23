@@ -1,6 +1,6 @@
-import { useUiLanguage } from "../lib/use-ui-language";
+import { BranchWorkspace } from "../components/BranchWorkspace";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { Form, useActionData, useLoaderData } from "react-router";
+import { useLoaderData } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 function denied(){return new Response("Branch management permission required",{status:403});}
@@ -10,14 +10,22 @@ async function requireManager(env:AuthEnv,request:Request){
  return session;
 }
 export async function loader({context,request}:LoaderFunctionArgs){
- const env=context.cloudflare.env as AuthEnv; await requireManager(env,request);
+ const env=context.cloudflare.env as AuthEnv;
+ const actor=await requireManager(env,request);
+ const db=env.DB;
+ const headOffice=actor.role==="super_admin" || (actor.role==="admin" && !await db.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first());
+ const granted=await db.prepare("SELECT branch_id,pop_id FROM staff_branch_scopes WHERE staff_id=?").bind(actor.staffId).all<{branch_id:number;pop_id:number|null}>();
+ const writableBranches=granted.results.filter(scope=>scope.pop_id===null).map(scope=>scope.branch_id);
+ const access=(column:string,pop:string|null)=>headOffice?"1":`EXISTS(SELECT 1 FROM staff_branch_scopes mine WHERE mine.staff_id=? AND mine.branch_id=${column}${pop?" AND (mine.pop_id IS NULL OR mine.pop_id="+pop+")":""})`;
+ const read=(sql:string,uses=1)=>{const q=db.prepare(sql);return headOffice?q.all():q.bind(...Array(uses).fill(actor.staffId)).all();};
  const [branches,pops,staff,scopes]=await Promise.all([
-  env.DB.prepare("SELECT b.*,COUNT(p.id) AS pop_count FROM branches b LEFT JOIN pops p ON p.branch_id=b.id GROUP BY b.id ORDER BY b.name").all(),
-  env.DB.prepare("SELECT p.id,p.pop_code,p.name,p.status,p.branch_id,b.name AS branch_name FROM pops p LEFT JOIN branches b ON b.id=p.branch_id ORDER BY p.name").all(),
-  env.DB.prepare("SELECT id,name,email,role,is_active FROM staff WHERE is_active=1 ORDER BY name").all(),
-  env.DB.prepare("SELECT sbs.id,sbs.staff_id,s.name AS staff_name,sbs.branch_id,b.name AS branch_name,sbs.pop_id,p.name AS pop_name FROM staff_branch_scopes sbs JOIN staff s ON s.id=sbs.staff_id JOIN branches b ON b.id=sbs.branch_id LEFT JOIN pops p ON p.id=sbs.pop_id ORDER BY s.name,b.name,p.name").all()
+   read(`SELECT b.*,(SELECT COUNT(*) FROM pops p WHERE p.branch_id=b.id AND ${access("p.branch_id","p.id")}) AS pop_count FROM branches b WHERE ${access("b.id",null)} ORDER BY b.name`,2),
+   read(`SELECT p.id,p.pop_code,p.name,p.status,p.branch_id,b.name AS branch_name FROM pops p LEFT JOIN branches b ON b.id=p.branch_id WHERE ${access("p.branch_id","p.id")} ORDER BY p.name`),
+   headOffice?db.prepare("SELECT id,name,email,role,is_active FROM staff WHERE is_active=1 ORDER BY name").all():Promise.resolve({results:[]}),
+   read(`SELECT sbs.id,sbs.staff_id,s.name AS staff_name,sbs.branch_id,b.name AS branch_name,sbs.pop_id,p.name AS pop_name FROM staff_branch_scopes sbs JOIN staff s ON s.id=sbs.staff_id JOIN branches b ON b.id=sbs.branch_id LEFT JOIN pops p ON p.id=sbs.pop_id WHERE ${access("sbs.branch_id","sbs.pop_id")} ORDER BY s.name,b.name,p.name`)
  ]);
- return {branches:branches.results,pops:pops.results,staff:staff.results,scopes:scopes.results};
+ return {branches:branches.results,pops:pops.results,staff:staff.results,scopes:scopes.results,headOffice,writableBranches};
+
 }
 export async function action({context,request}:ActionFunctionArgs){
  if(request.method!=="POST")return Response.json({error:"Method not allowed"},{status:405});
@@ -26,6 +34,9 @@ export async function action({context,request}:ActionFunctionArgs){
  if(!isSameOrigin(request))return Response.json({error:"Invalid request origin"},{status:403});
  const f=await request.formData(),intent=String(f.get("intent")||"");
  const n=(k:string)=>Number(f.get(k)||0),s=(k:string,max=250)=>String(f.get(k)||"").trim().slice(0,max);
+ const headOffice=actor.role==="super_admin" || (actor.role==="admin" && !await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first());
+ const canManageBranch=async(id:number)=>headOffice || Boolean(id&&await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND pop_id IS NULL LIMIT 1").bind(actor.staffId,id).first());
+ if(!headOffice&&(!(intent==="pop-create"||intent==="branch-status")||!await canManageBranch(n("branch_id"))))return Response.json({error:"Branch management outside your assignment"},{status:403});
  const audit=(action:string,type:string,id:string,after:unknown)=>env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(actor.staffId,action,"branches",type,id,JSON.stringify(after));
  try{
   if(intent==="branch"){
@@ -78,29 +89,6 @@ export async function action({context,request}:ActionFunctionArgs){
   return Response.redirect(new URL("/branches",request.url),303);
  }catch(e){return Response.json({error:"Could not save. Check unique codes, assigned POP ownership and database migration status."},{status:409});}
 }
-const input:React.CSSProperties={width:"100%",minWidth:0,padding:10,border:"1px solid #cbd5e1",borderRadius:8,background:"#fff"};
-const btn:React.CSSProperties={padding:"10px 14px",border:0,borderRadius:8,background:"#941b81",color:"#fff",fontWeight:700,cursor:"pointer"};
-const td:React.CSSProperties={padding:10,borderBottom:"1px solid #e5eaf1",fontSize:12,verticalAlign:"top"};
-const th:React.CSSProperties={...td,background:"#f1f5f9",fontWeight:700};
-export default function BranchesPage(){
-  const { t } = useUiLanguage();
- const {branches,pops,staff,scopes}=useLoaderData<typeof loader>();
- const actionData=useActionData<typeof action>();
- const active=(branches as any[]).filter(b=>b.status==="active");
- return <main style={{maxWidth:1200,color:"#1e293b"}}>
- <header style={{marginBottom:18}}><div style={{fontSize:12,color:"#64748b"}}>{t("JupiterBD ERP / Organization")}</div><h1 style={{fontSize:25,margin:"6px 0"}}>{t("Branch & POP Management")}</h1><p style={{color:"#64748b"}}>{t("Head Office → Branch → POP. This accounting ownership structure is separate from Zone → Sub Zone → Box geography.")}</p></header>
- <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:10,marginBottom:16}}>{[["Branches",branches.length],["Active Branches",active.length],["Assigned POPs",(pops as any[]).filter(p=>p.branch_id).length],["Unassigned POPs",(pops as any[]).filter(p=>!p.branch_id).length],["Staff Scopes",scopes.length]].map(([label,value])=><div key={String(label)} style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:14}}><div style={{fontSize:12,color:"#64748b"}}>{t(String(label))}</div><strong style={{fontSize:23}}>{value}</strong></div>)}</div>
- {actionData&&"error" in actionData&&actionData.error&&<p role="alert" style={{padding:12,background:"#fef2f2",color:"#991b1b",borderRadius:8}}>{actionData.error}</p>}
- <section style={panel}><h2 style={h2}>{t("Create Branch")}</h2><Form method="post" style={form}><input type="hidden" name="intent" value="branch"/><input name="branch_code" required maxLength={30} placeholder={t("Branch code (e.g. DHAKA-01)")} style={input}/><input name="name" required maxLength={120} placeholder={t("Branch name")} style={input}/><input name="address" maxLength={300} placeholder={t("Address")} style={input}/><input name="contact_person" maxLength={120} placeholder={t("Contact person")} style={input}/><input name="phone" maxLength={30} placeholder={t("Phone")} style={input}/><select name="status" style={input}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select><button style={btn}>{t("Create Branch")}</button></Form></section>
- <section style={panel}><h2 style={h2}>{t("Branch List")}</h2><div style={scroll}><table style={table}><thead><tr>{["Code","Branch","Address","Contact","Phone","POP Count","Status","Action"].map(x=><th key={x} style={th}>{x}</th>)}</tr></thead><tbody>{(branches as any[]).map(b=><tr key={b.id}><td style={td}>{b.branch_code}</td><td style={td}>{b.name}</td><td style={td}>{b.address||"—"}</td><td style={td}>{b.contact_person||"—"}</td><td style={td}>{b.phone||"—"}</td><td style={td}>{b.pop_count}</td><td style={td}>{b.status}</td><td style={td}><Form method="post" style={{display:"flex",gap:6}}><input type="hidden" name="intent" value="branch-status"/><input type="hidden" name="branch_id" value={b.id}/><select name="status" defaultValue={b.status} style={{...input,width:110}}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option></select><button style={btn}>{t("Save")}</button></Form></td></tr>)}{!branches.length&&<tr><td style={td} colSpan={8}>{t("No branches created yet.")}</td></tr>}</tbody></table></div></section>
- <section style={panel}><h2 style={h2}>{t("Create POP")}</h2><Form method="post" style={form}><input type="hidden" name="intent" value="pop-create"/><input name="pop_code" required maxLength={30} placeholder={t("POP code (e.g. DHAKA-POP-01)")} style={input}/><input name="name" required maxLength={120} placeholder={t("POP name")} style={input}/><input name="address" maxLength={300} placeholder={t("Address")} style={input}/><select name="branch_id" style={input}><option value="">{t("Unassigned")}</option>{active.map(b=><option key={b.id} value={b.id}>{b.branch_code} — {b.name}</option>)}</select><select name="status" style={input}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="maintenance">{t("Maintenance")}</option></select><button style={btn}>{t("Create POP")}</button></Form></section>
- <section style={panel}><h2 style={h2}>{t("Assign POP to Branch")}</h2><p style={hint}>{t("Each POP belongs to one Branch. Existing POPs remain unassigned; no assignment was inferred.")}</p><Form method="post" style={form}><input type="hidden" name="intent" value="pop-assign"/><select name="pop_id" required style={input}><option value="">{t("Select POP")}</option>{(pops as any[]).map(p=><option key={p.id} value={p.id}>{p.pop_code} — {p.name} {p.branch_name?"(Current: "+p.branch_name+")":"(Unassigned)"}</option>)}</select><select name="branch_id" required style={input}><option value="">{t("Select Branch")}</option>{active.map(b=><option key={b.id} value={b.id}>{b.branch_code} — {b.name}</option>)}</select><button style={btn}>{t("Assign POP")}</button></Form><div style={scroll}><table style={table}><thead><tr><th style={th}>{t("POP")}</th><th style={th}>{t("Current Branch")}</th><th style={th}>{t("Status")}</th></tr></thead><tbody>{(pops as any[]).map(p=><tr key={p.id}><td style={td}>{p.pop_code} — {p.name}</td><td style={td}>{p.branch_name||"Unassigned"}</td><td style={td}>{p.status}</td></tr>)}</tbody></table></div></section>
- <section style={panel}><h2 style={h2}>{t("Assign Staff Branch / POP Scope")}</h2><p style={hint}>{t("This records each staff member's Branch/POP scope. Row-level enforcement in the existing customer, billing, and finance APIs will be added in a later step; this change does not enforce scope across every module by itself.")}</p><Form method="post" style={form}><input type="hidden" name="intent" value="staff-scope"/><select name="staff_id" required style={input}><option value="">{t("Select Staff")}</option>{(staff as any[]).map(s=><option key={s.id} value={s.id}>{s.name} — {s.email}</option>)}</select><select name="branch_id" required style={input}><option value="">{t("Select Branch")}</option>{active.map(b=><option key={b.id} value={b.id}>{b.branch_code} — {b.name}</option>)}</select><select name="pop_id" style={input}><option value="">{t("Whole Branch")}</option>{(pops as any[]).filter(p=>p.branch_id).map(p=><option key={p.id} value={p.id}>{p.pop_code} — {p.name} (Branch {p.branch_name})</option>)}</select><button style={btn}>{t("Assign Staff Scope")}</button></Form><div style={scroll}><table style={table}><thead><tr>{["Staff","Branch","POP Scope","Action"].map(x=><th key={x} style={th}>{x}</th>)}</tr></thead><tbody>{(scopes as any[]).map(s=><tr key={s.id}><td style={td}>{s.staff_name}</td><td style={td}>{s.branch_name}</td><td style={td}>{s.pop_name||"All POPs in branch"}</td><td style={td}><Form method="post"><input type="hidden" name="intent" value="scope-remove"/><input type="hidden" name="scope_id" value={s.id}/><button style={{...btn,background:"#b91c1c"}}>{t("Remove")}</button></Form></td></tr>)}{!scopes.length&&<tr><td style={td} colSpan={4}>{t("No staff scopes assigned.")}</td></tr>}</tbody></table></div></section>
- </main>;
+export default function BranchesPage() {
+  return <BranchWorkspace {...useLoaderData<typeof loader>()} />;
 }
-const panel:React.CSSProperties={background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:16,marginBottom:16};
-const h2:React.CSSProperties={fontSize:16,margin:"0 0 12px"};
-const form:React.CSSProperties={display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:9,marginBottom:14};
-const scroll:React.CSSProperties={overflowX:"auto",marginTop:12};
-const table:React.CSSProperties={width:"100%",borderCollapse:"collapse",minWidth:700};
-const hint:React.CSSProperties={fontSize:12,color:"#9a5b12",margin:"0 0 12px"};
