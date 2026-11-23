@@ -18,7 +18,7 @@ import { getDashboardStats } from "./lib/db";
 import { getStaffSession, hasPermission, type AuthEnv } from "./lib/auth.server";
 import { permittedStaffDocumentAction } from "./lib/hrm-staff-document-access.server";
 import { readSoftwareSubscription } from "./lib/software-subscription";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { translateText } from "./locales";
 import { UiLanguageContext } from "./lib/ui-language-context";
 import SessionLocationGuard from "./components/SessionLocationGuard";
@@ -191,6 +191,9 @@ export default function App() {
     if(location.pathname!=="/login")document.title=brand.companyName+" | ISP ERP";
   },[brand,location.pathname]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const preferencesMenu = useRef<HTMLDivElement>(null);
+  const preferencesTrigger = useRef<HTMLButtonElement>(null);
   const [erpTheme,setErpTheme]=useState<"light"|"dark">("light");
   const [erpAccent,setErpAccent]=useState("blue");
   useEffect(()=>{
@@ -223,7 +226,19 @@ export default function App() {
   const names=assignedRoleNames?.length?assignedRoleNames:baseRole?[baseRole]:[];
   const roleLabel=[...new Set(names.map(t))].join(" / ");
   const dashboardTitle=[roleLabel,t("Dashboard")].filter(Boolean).join(" ");
-  useEffect(() => { setSidebarOpen(false); }, [location.pathname]);
+  useEffect(() => { setSidebarOpen(false); setPreferencesOpen(false); }, [location.pathname]);
+  useEffect(() => {
+    if (!preferencesOpen) return;
+    const dismiss = (event:PointerEvent) => {
+      if (event.target instanceof Node && !preferencesMenu.current?.contains(event.target)) setPreferencesOpen(false);
+    };
+    const escape = (event:KeyboardEvent) => {
+      if (event.key === "Escape") { setPreferencesOpen(false); preferencesTrigger.current?.focus(); }
+    };
+    document.addEventListener("pointerdown",dismiss);
+    document.addEventListener("keydown",escape);
+    return () => { document.removeEventListener("pointerdown",dismiss); document.removeEventListener("keydown",escape); };
+  },[preferencesOpen]);
   // No inactivity logout; server revocation and location verification remain enforced.
   useEffect(() => {
     const client=location.pathname==="/client"||["/client/usage","/client/jos-ai"].includes(location.pathname);
@@ -415,11 +430,19 @@ export default function App() {
           <button type="button" className="j-menu-toggle" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
           {location.pathname!=="/" && <CustomerSearch key={location.pathname} t={t}/>}
           <div className="j-top-actions">
+            <div className="j-header-preferences" ref={preferencesMenu} data-open={preferencesOpen} onBlur={event=>{
+              if(event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setPreferencesOpen(false);
+            }}>
+              <button type="button" className="j-preferences-trigger" data-menu-key="display-language" ref={preferencesTrigger} aria-label={t("Display & language")} aria-expanded={preferencesOpen} aria-controls="j-header-preferences-panel" onClick={()=>setPreferencesOpen(value=>!value)}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3" fill="var(--jos-chrome-surface,var(--jos-paper))"/><circle cx="15" cy="17" r="3" fill="var(--jos-chrome-surface,var(--jos-paper))"/></svg>
+              </button>
+              <div className="j-preferences-panel" id="j-header-preferences-panel" role="group" aria-label={t("Display & language")}>
+                <div className="j-preferences-heading"><strong>{t("Display & language")}</strong><button type="button" aria-label={t("Close")} onClick={()=>{setPreferencesOpen(false);preferencesTrigger.current?.focus();}}>×</button></div>
             {sessionRole && <ErpAppearance saved={appearance||null} mode={erpTheme} path={location.pathname} canEdit={sessionPermissions.includes("*")||sessionPermissions.includes("settings.appearance.manage")} t={t}/>}
 
             <div className="j-language-tabs" role="group" aria-label="Select interface language"><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{subscription && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>
               <span>{t("Software Subscription")}</span>{subscription.dueDate && <time dateTime={subscription.dueDate}>{new Intl.DateTimeFormat(uiLanguage==="bn"?"bn-BD":"en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(subscription.dueDate))}</time>} ↗
-            </a>}<NavLink className="j-top-link" to="/support">▣ {t("Open Support Ticket")}</NavLink>{(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>["network.mikrotik.view","network.olt.view","network.switch.view","customers.view","customers.list"].includes(p)))&&
+            </a>}</div></div><NavLink className="j-top-link" to="/support">▣ {t("Open Support Ticket")}</NavLink>{(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>["network.mikrotik.view","network.olt.view","network.switch.view","customers.view","customers.list"].includes(p)))&&
           <details className="j-monitor-menu" style={{position:"relative",flexShrink:0}}>
             <summary data-menu-key="monitoring" className="j-top-link" style={{cursor:"pointer",listStyle:"none"}}>▣ {t("Online Client Monitoring")} ▾</summary>
             <div onClick={event=>{if((event.target as HTMLElement).closest("a"))event.currentTarget.closest("details")?.removeAttribute("open");}}
@@ -437,7 +460,7 @@ export default function App() {
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
                 <NavLink to="/network/traffic-graphs" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>▥ OLT Traffic Graphs</NavLink>}
             </div>
-          </details>}<NavLink className="j-top-icon" to="/support" aria-label="Open tickets">♧<small>{stats?.openTickets==null?"—":Number(stats.openTickets)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">ⓘ<small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>{sessionRole ? <StaffAccountMenu
+          </details>}<NavLink className="j-top-icon" to="/support" aria-label="Open tickets"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h7"/></svg><small>{stats?.openTickets==null?"—":Number(stats.openTickets)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/></svg><small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>{sessionRole ? <StaffAccountMenu
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>

@@ -233,10 +233,68 @@ for(const language of ['en','bn']){
   assert.ok(html.includes(language==='en'?'Live PPPoE IP':'লাইভ PPPoE IP'));
   assert.ok(html.includes(language==='en'?'Saved allocation, not live IP':'সংরক্ষিত বরাদ্দ, লাইভ IP নয়'));
   assert.ok(html.includes('192.0.2.1')&&html.includes('192.0.2.99'));
-  assert.ok(html.includes('href="/customers/1?tab=monitoring"'));
+  assert.ok(html.includes('href="/customers/1?tab=monitoring#customer-profile-monitoring"'));
   assert.ok(html.includes('data-erp-style="item:client-monitoring-results"'));
   if(language==='en')preview=html;
 }
+// Responsive presentation keeps identity, presence and measured rates together.
+// CSS media contracts are checked here; this is SSR coverage, not a browser render.
+const renderPage=()=>renderToStaticMarkup(React.createElement(UiLanguageContext.Provider,{value:'en'},React.createElement(route.default)));
+const pageHtml=renderPage();
+const mobileArticles=pageHtml.match(/<article class="ocm-client-card"[\s\S]*?<\/article>/g)||[];
+assert.equal(mobileArticles.length,previewData.clients.length);
+for(const client of previewData.clients){
+  const card=mobileArticles.find(html=>html.includes('data-client-id="'+client.id+'"'));
+  assert.ok(card.includes('class="ocm-identity"')&&card.includes('class="ocm-status"'),'Identity and status in the same card');
+  assert.ok(card.includes('class="ocm-card-rates"')&&card.includes('Live PPPoE IP'),'Current network data stays in the card');
+  assert.ok(card.includes('href="/customers/'+client.id+'?tab=monitoring#customer-profile-monitoring"'),'Existing profile monitoring entry point');
+  assert.ok(card.includes('class="ocm-details"'),'Secondary fields remain available');
+}
+assert.match(pageHtml,/@media\(max-width:1000px\)\{\.ocm-table-wrap\{display:none\}\.ocm-cards\{display:block\}/);
+assert.match(pageHtml,/@media\(max-width:600px\)[\s\S]*?\.ocm-stats\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+assert.match(pageHtml,/<details class="ocm-advanced">/,'Advanced filters initially collapsed');
+assert.match(pageHtml,/<details class="ocm-source"[^>]*><summary>/,'Technical data notes initially collapsed');
+assert.ok(pageHtml.indexOf('name="q"')<pageHtml.indexOf('class="ocm-advanced"'),'Search comes before advanced filters');
+assert.ok(pageHtml.indexOf('name="status"')<pageHtml.indexOf('class="ocm-advanced"'),'Status stays in the primary filter row');
+assert.ok(!pageHtml.includes('min-width:1450px'),'Old oversized roster table removed');
+assert.match(pageHtml,/<form[^>]*data-global-search-ignore=""/,'Generic global-search launcher must not displace local filter controls');
+assert.ok(!pageHtml.includes('portal.jupiterbd.net'),'No unrelated implementation details in the workflow');
+
+// Selected secondary filters remain visible, individually removable and retained
+// when selecting a status tile or moving to another results page.
+routeData={...previewData,f:{...previewData.f,q:'shared',server:'North server',zone:'1',status:'online'}};
+const filtered=renderPage();
+assert.match(filtered,/<details class="ocm-advanced" open="">/);
+assert.ok(filtered.includes('class="ocm-filter-count">2</span>'));
+assert.ok(filtered.includes('class="ocm-active-filters"'));
+assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;server=North+server&amp;zone=1&amp;status=offline&amp;page=1"'));
+assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;status=online&amp;zone=1"'),'Remove server filter preserves query and status');
+assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;server=North+server&amp;status=online"'),'Remove zone filter preserves other filters');
+
+// No saved allocations/OLT metadata are reintroduced through either layout when
+// permission is absent, including data passed by a stale browser loader cache.
+routeData={...previewData,canViewAllocatedIp:false,canOlt:false,canAccounting:false};
+const restricted=renderPage();
+assert.ok(!restricted.includes('192.0.2.99'));
+assert.ok(!restricted.includes('data-erp-style="item:client-saved-ip"'));
+assert.ok(!restricted.includes('North OLT')&&!restricted.includes('name="olt"'));
+assert.ok(!restricted.includes('href="/network/accounting"'));
+
+// Unknown rates stay dashes while a real measured zero is visible in both layouts.
+const example=plain(previewData.clients.find(client=>client.id===1));
+routeData={...previewData,clients:[{...example,network:{...example.network,download_bps:0,upload_bps:0}}]};
+const measuredZero=renderPage();
+assert.equal((measuredZero.match(/0 Mbps/g)||[]).length,4,'Both measured zero rates appear in each responsive layout');
+routeData={...previewData,clients:[{...example,network:{...example.network,live_pppoe_ip:null,download_bps:null,upload_bps:null,rate_sampled_at:null,ip_state:'stale',ip_checked_at:'2026-11-15 00:00:00'}}]};
+const stale=renderPage(),staleCard=stale.match(/<article class="ocm-client-card"[\s\S]*?<\/article>/)[0];
+assert.ok(!staleCard.includes('0 Mbps')&&staleCard.includes('>—</strong>'));
+assert.ok(staleCard.includes('Traffic sample is old')&&staleCard.includes('15 Nov'));
+routeData={...previewData,clients:[],matching:0};
+const empty=renderPage();
+assert.ok(empty.includes('class="ocm-empty">No matching clients.</p>'));
+assert.ok(!empty.includes('<table')&&!empty.includes('<article'),'Empty state does not require sideways scrolling');
+routeData=previewData;
+
 // Capture and run the actual useEffect callback with controlled document/timers.
 const cleanup=effects.at(-1)();
 assert.equal(listeners.has('visibilitychange'),true);
@@ -259,4 +317,4 @@ if(process.env.ERP_MONITORING_PREVIEW){
   const css='body{font-family:Arial,sans-serif;margin:0;padding:20px;background:#f5f7fb;color:#172033}*{box-sizing:border-box}a{color:inherit;text-decoration:none}button,input,select{font:inherit}';
   fs.writeFileSync(process.env.ERP_MONITORING_PREVIEW,'<!doctype html><meta charset="utf-8"><title>Online Clients Monitoring — isolated fixture preview</title><style>'+css+'</style>'+preview);
 }
-console.log('PASS online client monitoring: actual SQLite loader scopes/filter counts, router+customer identity, freshness and ambiguity, measured same-session rates, optional-schema degradation, bilingual SSR, existing Monitoring links and 30-second visible/idle refresh cleanup.');
+console.log('PASS online client monitoring: actual SQLite loader scopes/filter counts, router+customer identity, freshness and ambiguity, measured same-session rates, optional-schema degradation, bilingual SSR, compact responsive roster, preserved/removable filters, permission-safe details, existing Monitoring links and 30-second visible/idle refresh cleanup.');
