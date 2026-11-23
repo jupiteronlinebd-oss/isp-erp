@@ -317,19 +317,20 @@ export default function App() {
                       ? location.pathname.startsWith("/billing") || location.pathname.startsWith("/payments/") || ["/finance-controls", "/demo-finance"].includes(location.pathname)
                       : item.label === "Settings"
                         ? location.pathname.startsWith("/modules/settings") || location.pathname.startsWith("/settings/automatic-activity") || location.pathname.startsWith("/settings/payments") || location.pathname.startsWith("/modules/configuration") || location.pathname.startsWith("/modules/vas") || location.pathname.startsWith("/modules/sms") || location.pathname.startsWith("/staff-permissions") || location.pathname.startsWith("/security-activity") || location.pathname.startsWith("/configuration/")
-                        : item.label === "Network"
+                        : item.to === "/network"
                           ? location.pathname.startsWith("/network") || location.pathname.startsWith("/modules/mikrotik") || ["/modules/olts", "/modules/switches", "/modules/network"].includes(location.pathname)
                           : undefined}
                 >
-                  <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+                  <summary data-menu-key={item.to==="/network"?"Network":item.label}><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.filter(child=>{
                       if(child.to==="/settings/customizer")return sessionPermissions.includes("*")||sessionPermissions.includes("ui.customize");
                       if(child.to==="/settings/invoice-brand")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.invoice_brand.manage");
                       if(child.to==="/settings/billing-grace")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.billing_grace.manage");
                       if(child.to==="/settings/software-subscription")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.subscription.manage");
-                      if(item.label==="Network"&&child.to==="/network/online-clients")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view")||sessionPermissions.includes("customers.list");
-                      if(item.label==="Network"&&child.to==="/network/nms")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.nms.view");if(item.label==="Network"&&(child.to==="/network/olt-dashboard"||child.to==="/network/olt-router-discovery"))return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view");
-                      if(item.label==="Network"&&child.to==="/modules/olts"&&!child.children)return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage");
+                      if(item.to==="/network"&&child.to==="/network/accounting")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("btrc.accounting.view");
+                      if(item.to==="/network"&&child.to==="/network/online-clients")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view")||sessionPermissions.includes("customers.list");
+                      if(item.to==="/network"&&child.to==="/network/nms")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.nms.view");if(item.to==="/network"&&(child.to==="/network/olt-dashboard"||child.to==="/network/olt-router-discovery"))return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view");
+                      if(item.to==="/network"&&child.to==="/modules/olts"&&!child.children)return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage");
                       if(item.label==="Settings"&&child.to==="/settings/payments")
                         return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("payments.settlement.view");
                       if(item.label==="Billing"&&child.to==="/billing/payment-settlements")
@@ -361,7 +362,7 @@ export default function App() {
                     })) || (child.to === "/network/traffic-analytics" && location.pathname.startsWith("/network/traffic-graphs")) || location.pathname.startsWith("/configuration/")}>
                       <summary data-menu-key={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                       <div className="j-subnav">{child.children.filter((nested) => {
-                        if (item.label !== "Network") return true;
+                        if (item.to !== "/network") return true;
                         const isAdmin = sessionRole === "admin" || sessionRole === "super_admin";
                         const can = (permission: string) => sessionPermissions.includes(permission) || sessionPermissions.includes("*");
                         if (nested.to === "/network/nms") return isAdmin || can("network.nms.view");
@@ -419,25 +420,7 @@ export default function App() {
 
             <div className="j-language-tabs" role="group" aria-label="Select interface language"><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{subscription && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>
               <span>{t("Software Subscription")}</span>{subscription.dueDate && <time dateTime={subscription.dueDate}>{new Intl.DateTimeFormat(uiLanguage==="bn"?"bn-BD":"en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(subscription.dueDate))}</time>} ↗
-            </a>}<NavLink className="j-top-link" to="/support">▣ {t("Open Support Ticket")}</NavLink>{(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>["network.mikrotik.view","network.olt.view","network.switch.view","customers.view","customers.list"].includes(p)))&&
-          <details className="j-monitor-menu" style={{position:"relative",flexShrink:0}}>
-            <summary data-menu-key="monitoring" className="j-top-link" style={{cursor:"pointer",listStyle:"none"}}>▣ {t("Online Client Monitoring")} ▾</summary>
-            <div onClick={event=>{if((event.target as HTMLElement).closest("a"))event.currentTarget.closest("details")?.removeAttribute("open");}}
-                 style={{position:"absolute",top:"calc(100% + 8px)",right:0,zIndex:1200,width:252,padding:7,background:"#fff",color:"#19374f",border:"1px solid #d9e4eb",borderRadius:10,boxShadow:"0 12px 30px #071d3440",display:"grid",gap:3}}>
-              {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>p.startsWith("network.")&&p.endsWith(".view")))&&
-                <NavLink to="/network" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>{t("Network Monitoring")}</NavLink>}
-              {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
-                <NavLink to="/network/olt-dashboard" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>{t("OLT Dashboard")}</NavLink>}
-              {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
-                <NavLink to="/network/olt-router-discovery" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>{t("OLT Router Auto Discovery")}</NavLink>}
-              {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage"))&&
-                <NavLink to="/modules/olts" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>⚙ OLT Settings &amp; Devices</NavLink>}
-              {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view")||sessionPermissions.includes("customers.list"))&&
-                <NavLink to="/network/online-clients" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>{t("Client Online / Offline")}</NavLink>}
-              {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
-                <NavLink to="/network/traffic-graphs" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>▥ OLT Traffic Graphs</NavLink>}
-            </div>
-          </details>}<NavLink className="j-top-icon" to="/support" aria-label="Open tickets">♧<small>{stats?.openTickets==null?"—":Number(stats.openTickets)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">ⓘ<small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>{sessionRole ? <StaffAccountMenu
+            </a>}<NavLink className="j-top-link" to="/support">▣ {t("Open Support Ticket")}</NavLink><NavLink className="j-top-icon" to="/support" aria-label="Open tickets">♧<small>{stats?.openTickets==null?"—":Number(stats.openTickets)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices">ⓘ<small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>{sessionRole ? <StaffAccountMenu
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>

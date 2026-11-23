@@ -3492,6 +3492,9 @@ export const bn = {
   "Overtime": "অতিরিক্ত কাজ",
   "Management": "Management তথ্য",
   "Monitoring": "মনিটরিং",
+  "Traffic Graphs": "ট্রাফিক গ্রাফ",
+  "OLT / ONU Monitoring": "OLT / ONU মনিটরিং",
+  "Switches": "সুইচসমূহ",
   "Traffic Type": "ট্রাফিকের ধরন",
   "Display Unit": "প্রদর্শনের একক",
   // Reviewed route copy and customer form labels.
