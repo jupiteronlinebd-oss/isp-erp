@@ -19,25 +19,26 @@ runInNewContext(js, {
   require(name) {
     if (name.endsWith("mikrotik-cascade.server")) return {modesFor:async()=>[]};
     if (name.endsWith("onu-bridge.server")) return {recordBridgeObservations:async()=>0};
-    if (name.endsWith("customer-grace")) return requireGrace();
+    if (name.endsWith("mikrotik-collection.server")) return localModule("mikrotik-collection.server");
+    if (name.endsWith("customer-grace")) return localModule("customer-grace");
     if (name.endsWith("pppoe-secret.server")) return { decryptPppoeSecret: async () => "" };
     if (name.endsWith("olt-router-discovery.server")) return { recordRouterOltNeighbors: async () => {} };
     if (name.endsWith("network-discovery.server")) return { recordNetworkDiscovery: async () => ({accepted:0}) };
     throw new Error("Unexpected import " + name);
   },
 }, { timeout: 3000 });
-function requireGrace(){
- const source=readFileSync(new URL("../app/lib/customer-grace.ts",import.meta.url),"utf8");
+function localModule(name){
+ const source=readFileSync(new URL("../app/lib/"+name+".ts",import.meta.url),"utf8");
  const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  const exports={};runInNewContext(js,{exports});return exports;
 }
 const token = "josmt_" + "a".repeat(64);
 const tokenHash = createHash("sha256").update(token).digest("hex");
 
-function environment({ legacy = false, unexpected = false, missingOnlineSince = false, heartbeatWriteError = false } = {}) {
+function environment({ collectionRaw=null, legacy = false, unexpected = false, missingOnlineSince = false, heartbeatWriteError = false } = {}) {
   const calls = [], writes = [];
   const identity = {
-    routerId: 27, name: "TEST", isActive: 1, tokenIsActive: 1,
+    collectionRaw, routerId: 27, name: "TEST", isActive: 1, tokenIsActive: 1,
     connectionMode: "router_agent", profilesSyncedAt: null,
     currentTokenHash: tokenHash, pendingTokenHash: null,
   };
@@ -146,5 +147,15 @@ function request(value = token) {
   const { env } = environment({ unexpected: true });
   await assert.rejects(exports.handleMikrotikAgentPoll(request(), env), /database is locked/,
     "unexpected DB errors must not be swallowed");
+}
+{
+  const policy={discovery:false,ping:false,graph:false,monitoring:false};
+  const {env,writes}=environment({collectionRaw:JSON.stringify(policy)});
+  const r=await exports.handleMikrotikAgentPoll(request(),env);
+  assert.equal(r.status,200);
+  const body=await r.json();assert.deepEqual(body.collection,policy);
+  assert.equal(body.ping_due,"false");assert.deepEqual(body.telemetry_targets,[]);
+  assert.ok(writes.some(sql=>sql.includes("last_seen_at=datetime('now')")));
+  assert.ok(Array.isArray(body.commands));
 }
 console.log("PASS Router Agent schema compatibility: missing uptime metadata, legacy, modern, rejected key, unexpected DB errors");

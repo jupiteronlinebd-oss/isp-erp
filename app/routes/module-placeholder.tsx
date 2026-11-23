@@ -1,3 +1,4 @@
+import {CollectionPresetField,RouterCollectionSettings} from "../components/RouterCollectionSettings";
 import { NetworkLocationFields, type NetworkLocationOptions } from "../components/NetworkLocationFields";
 import { listTelemetryRegistrations, type TelemetryRegistration } from "../lib/mikrotik-telemetry-registrations.server";
 import {RouterFailoverSettings} from "../components/RouterFailoverSettings";
@@ -119,6 +120,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
     return new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Dhaka",day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).format(date);
   };
   const [pending, setPending] = useState(false);
+  const [collectionTarget,setCollectionTarget]=useState<{kind:"inventory"|"telemetry";id:number}|null>(null);
   const [modeSettingsRouter,setModeSettingsRouter]=useState<RouterRow|null>(null);
   const [result, setResult] = useState<{ success?: boolean; message?: string; error?: string }>();
   const [agentTokenResult,setAgentTokenResult]=useState<{routerId:number;routerName:string;token:string}|null>(null);
@@ -259,6 +261,10 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const unlinked=(standalone??[]).filter(r=>r.mikrotik_router_id===null&&!linkedTelemetryIds.has(r.id));
   const visibleTelemetry=unlinked.filter(r=>routerView==="active"?r.is_active===1:routerView==="archived"&&r.is_active!==1);
   const visibleInventory=savedRouters.filter(inCurrentTab);
+  const selectedCollectionRouter=collectionTarget && (collectionTarget.kind==="inventory"?visibleInventory:visibleTelemetry).find(r=>r.id===collectionTarget.id&&r.is_active===1);
+  const collectionButton=(kind:"inventory"|"telemetry",id:number)=><button type="button" aria-controls="router-collection-panel"
+    aria-expanded={collectionTarget?.kind===kind&&collectionTarget.id===id}
+    onClick={()=>setCollectionTarget(current=>current?.kind===kind&&current.id===id?null:{kind,id})}>{t("Collection settings")}</button>;
   const input: React.CSSProperties = { width:"100%",height:42,border:"1px solid #d8e0e8",borderRadius:8,padding:"0 11px",fontSize:14 };
   const label: React.CSSProperties = { display:"grid",gap:6,fontSize:13,fontWeight:600,color:"#34465a" };
   const button: React.CSSProperties = { border:0,borderRadius:8,padding:"11px 16px",background:"#1e415c",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer" };
@@ -273,6 +279,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       </div>
       {canManage&&<form method="post" action="/api/mikrotik/routers" onSubmit={saveRouter} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
         <input type="hidden" name="op" value="save-test"/>
+        <CollectionPresetField/>
         <label style={label}>{t("Server name")}<input style={input} name="name" placeholder={t("e.g. Main POP")} required maxLength={80}/></label>
         <NetworkLocationFields branches={branches} pops={pops} allowUnassigned={branches.length===0||branches.some(b=>b.can_unassign===1)}/>
         <label style={label}>{t("Public IP / DNS")}<input style={input} name="host" placeholder="router.example.com" required maxLength={253}/></label>
@@ -305,6 +312,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{router.connection_mode==="router_agent"?<><strong style={{color:router.router_agent_online===1?"#087443":"#b42318"}}>{router.router_agent_online===1?"Online":router.router_agent_last_seen_at?"Offline / stale":"Never checked in"}</strong><div style={{fontSize:11,color:"#6b7786"}}>Agent {router.router_agent_version||"—"} · Last poll: {formatBdTimestamp(router.router_agent_last_seen_at||null)}</div><div style={{fontSize:11,color:"#64748b"}}>{t("Authenticated /api/mikrotik/agent/poll · 120s window")}</div></>:<span style={{color:"#64748b"}}>{t("Not in Router Agent mode")}</span>}</td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1",color:router.last_test_status==="connected"?"#087443":"#9a6700"}}>{router.api_ssl_configured===0||router.port<=0||router.host.toLowerCase().endsWith(".invalid")?<><strong style={{color:"#9a6700"}}>{t("API-SSL not configured")}</strong><div style={{fontSize:11,color:"#64748b"}}>{t("Previous test metadata is not evidence of API-SSL connectivity.")}</div></>:<>{router.last_test_status==="connected"?"Last test passed":router.last_test_status||"Not tested"}<div style={{fontSize:11,color:"#6b7786"}}>{formatBdTimestamp(router.last_test_at)}</div><div style={{fontSize:11,color:"#64748b"}}>{t("Historical API test — not live status")}</div></>}</td>
         <td style={{padding:10,borderBottom:"1px solid #e9edf1"}}>{canManage?<div style={{display:"flex",flexWrap:"wrap",gap:6}}>
+          {router.is_active===1&&collectionButton("inventory",router.id)}
           <button type="button" disabled={pending} onClick={()=>setModeSettingsRouter(modeSettingsRouter?.id===router.id?null:router)} style={{...button,padding:"7px 10px",background:"#0f766e"}}>3 Modes</button>
           <button type="button" disabled={pending} onClick={()=>{setEditRouterId(router.id);setEditName(router.name);setEditTimeout(String(router.timeout_seconds));}} style={{...button,padding:"7px 10px",background:"#226a97"}}>{t("Edit")}</button>
           {router.is_active===1&&router.connection_mode==="router_agent"?<button type="button" disabled={pending||agentTokenBusy!==null} onClick={()=>void rotateRouterAgentToken(router)} title={t("Stage a key and prepare the combined Router Agent 1.22 and read-only telemetry installer. Nothing changes on RouterOS until you paste it into its terminal.")} style={{...button,padding:"7px 10px",background:"#7c3aed"}}>{agentTokenBusy===router.id?"Preparing…":"Install 2 Scripts / Stage Key"}</button>:null}
@@ -316,10 +324,13 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
           {router.last_seen_at&&<div>{t("Last seen")} · {formatBdTimestamp(router.last_seen_at)}</div>}
         </td><td>{t("Inventory not linked")}</td><td>—</td>
         <td><div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+          {canEditTelemetry&&router.is_active===1&&collectionButton("telemetry",router.id)}
           {canManage&&canEditTelemetry&&<button type="button" aria-controls="https-router-setup" onClick={()=>{setEditRouterId(null);setRequestedRegistration({id:router.id,editName:router.name});document.getElementById("https-router-setup")?.scrollIntoView({block:"start"});}} style={{...button,padding:"7px 10px",background:"#226a97"}}>{t("Edit")}</button>}
           <a href="#https-router-setup" onClick={()=>setRequestedRegistration({id:router.id})}>{t("HTTPS router setup")}</a>
         </div></td>
       </tr>)}</tbody></table></div>}
+      {selectedCollectionRouter&&collectionTarget&&!routerLoadError&&!routerAccessDenied&&<RouterCollectionSettings
+        key={collectionTarget.kind+":"+collectionTarget.id} kind={collectionTarget.kind} id={collectionTarget.id} name={selectedCollectionRouter.name} canManage={canManage}/>}
       {modeSettingsRouter&&!routerLoadError&&!routerAccessDenied&&savedRouters.some(r=>r.id===modeSettingsRouter.id&&r.is_active===1)&&<RouterFailoverSettings key={modeSettingsRouter.id} id={modeSettingsRouter.id} name={modeSettingsRouter.name} canManage={canManage} onInstall={modeSettingsRouter.connection_mode==="router_agent"?undefined:()=>void rotateRouterAgentToken(modeSettingsRouter)}/>}
       {agentTokenError?<div role="alert" style={{marginTop:12,padding:11,border:"1px solid #fecaca",borderRadius:8,background:"#fff1f2",color:"#991b1b",fontSize:13}}>{agentTokenError}</div>:null}
       {stagedAgentToken?<div role="group" aria-label={t("One-time MikroTik Router Agent installer")} style={{display:"grid",gap:10,marginTop:14,padding:14,border:"1px solid #f0abfc",background:"#fdf4ff",borderRadius:10}}>

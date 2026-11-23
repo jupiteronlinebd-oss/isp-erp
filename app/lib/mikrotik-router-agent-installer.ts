@@ -99,6 +99,8 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
     ':local activeJson [:serialize to=json value=$activeRows options=json.no-string-conversion]',
     // Read-only RouterOS neighbor discovery; no SNMP credentials or active scans.
     ':local oltNeighbors [:toarray ""]',
+    ':global josLegacyDiscovery',
+    ':if ($josLegacyDiscovery = true) do={',
     ':onerror oltNeighborError in={',
     '  :local candidates [/ip neighbor print as-value proplist=address,mac-address,identity,interface,platform]',
     '  :local candidateCount 0',
@@ -114,6 +116,7 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
     '    }',
     '  }',
     '} do={ :log warning "Optional JOS ERP OLT neighbor read unavailable" }',
+    '}',
     ':local oltNeighborsJson [:serialize to=json value=$oltNeighbors options=json.no-string-conversion]',
     ':local pollBody ("{\\"agent_version\\":\\"1.22\\",\\"profiles\\":" . $profileJson . ",\\"active_sessions\\":" . $activeJson . ",\\"olt_neighbors\\":" . $oltNeighborsJson . "}")',
     // RouterOS Fetch is limited to 64 KiB. Drop optional neighbor/profile
@@ -133,6 +136,7 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
     ':onerror pollError in={ :set pollResult [/tool fetch url=($api . "/poll") http-method=post http-header-field=$headers http-data=$pollBody output=user as-value check-certificate=yes] } do={ :log error ("JOS ERP Router Agent poll failed: " . $pollError); :return }',
     ':local response',
     ':onerror decodeError in={ :set response [:deserialize from=json value=($pollResult->"data")] } do={ :log error ("JOS ERP Router Agent response decode failed: " . $decodeError); :return }',
+    ...(includePing ? [':local policy ($response->"collection")', ':set josLegacyDiscovery (($policy->"discovery") = true)'] : []),
     ':onerror routerPingBlockError in={',
     '  :local pingTime [:tostr ($response->"server_timestamp")]',
     '  :if (([:tostr ($response->"ping_due")]="true") && ([:len $pingTime]>15)) do={',
@@ -324,7 +328,7 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
     '    } else={ :log warning ("JOS ERP PPPoE snapshot incomplete; counters missing for " . $skippedStats . " active session(s).") }',
     '  }',
     '} do={ :log warning ("JOS ERP accounting block skipped; command poll remains active: " . $accountingBlockError) }',
-    ...(includePing ? discoveryLines() : []),
+    ...(includePing ? [':if ($josLegacyDiscovery) do={', ...discoveryLines(), '}'] : []),
   ];
   if (!includePing) {
     const pingStart = lines.indexOf(':onerror routerPingBlockError in={');
@@ -353,7 +357,7 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
   }
   const endpoint = parsed.origin + "/api/network-ingest/" + routerId;
   const collector=[":local api "+JSON.stringify(parsed.origin+"/api/mikrotik/agent"),
-    ':local headers ("Authorization: Bearer " . $token . ",Content-Type: application/json")',...discoveryLines()];
+    ':local headers ("Authorization: Bearer " . $token . ",Content-Type: application/json")',':if ($collectDiscovery) do={',...discoveryLines(),'}'];
   const monitorSource = buildMikrotikTelemetrySource(endpoint, token, "7")+"\n"+collector.join("\n");
   const sourceBlock = installerSource(monitorSource);
   return [

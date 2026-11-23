@@ -1,3 +1,4 @@
+import {parseCollection,inventoryCollectionSql} from "../../app/lib/mikrotik-collection.server";
 import { modesFor } from "../../app/lib/mikrotik-cascade.server";
 import { recordBridgeObservations } from "../../app/lib/onu-bridge.server";
 import { customerGraceSql } from "../../app/lib/customer-grace";
@@ -13,6 +14,7 @@ type AgentIdentity = {
   tokenIsActive: number;
   profilesSyncedAt: string | null;
   pendingTokenHash?: string | null;
+  collectionRaw?: string | null;
 };
 
 function toHex(bytes: Uint8Array): string {
@@ -140,7 +142,7 @@ export async function authenticateMikrotikAgentRequest(request: Request, env: an
   let stagedTokenAvailable = true;
   let row: any;
   try {
-    row = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,
+    row = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,${inventoryCollectionSql} AS collectionRaw,
       r.connection_mode AS connectionMode,t.is_active AS tokenIsActive,t.profiles_synced_at AS profilesSyncedAt,
       t.token_hash AS currentTokenHash,t.pending_token_hash AS pendingTokenHash
       FROM mikrotik_router_agent_tokens t JOIN erp_mikrotik_routers r ON r.id=t.router_id WHERE t.token_hash=?`)
@@ -150,7 +152,7 @@ export async function authenticateMikrotikAgentRequest(request: Request, env: an
     stagedTokenAvailable = false;
     // Only a matching active legacy token is accepted. Pending/staged keys are
     // never accepted until the corresponding schema migration is installed.
-    row = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,
+    row = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,${inventoryCollectionSql} AS collectionRaw,
       r.connection_mode AS connectionMode,t.is_active AS tokenIsActive,t.profiles_synced_at AS profilesSyncedAt,
       t.token_hash AS currentTokenHash,NULL AS pendingTokenHash
       FROM mikrotik_router_agent_tokens t JOIN erp_mikrotik_routers r ON r.id=t.router_id WHERE t.token_hash=?`)
@@ -159,7 +161,7 @@ export async function authenticateMikrotikAgentRequest(request: Request, env: an
   const pending = row ? String(row.pendingTokenHash || "") === hash : false;
   if (!row || (String(row.currentTokenHash) !== hash && !pending) || Number(row.isActive) !== 1 || Number(row.tokenIsActive) !== 1 || (row.connectionMode !== "router_agent" && !(await outboundEnabled(env.DB,row.routerId)))) {
     if (!stagedTokenAvailable) return null;
-    const pendingRow = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,
+    const pendingRow = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,${inventoryCollectionSql} AS collectionRaw,
       r.connection_mode AS connectionMode,t.is_active AS tokenIsActive,t.profiles_synced_at AS profilesSyncedAt,
       t.token_hash AS currentTokenHash,t.pending_token_hash AS pendingTokenHash
       FROM mikrotik_router_agent_tokens t JOIN erp_mikrotik_routers r ON r.id=t.router_id WHERE t.pending_token_hash=?`)
@@ -177,6 +179,7 @@ export async function handleMikrotikAgentDiscovery(request:Request,env:any):Prom
    return Response.json({success:false,error:"JSON required"},{status:415});
  const identity=await authenticateMikrotikAgentRequest(request,env);
  if(!identity)return Response.json({success:false,error:"Invalid or inactive Router Agent token"},{status:401});
+ if(!parseCollection(identity.collectionRaw).discovery)return Response.json({success:true,paused:true,accepted:0});
  if(Number(request.headers.get("Content-Length")||0)>64000)
    return Response.json({success:false,error:"Discovery batch too large"},{status:413});
  const raw=await request.text();
@@ -240,7 +243,8 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   // Read-only RouterOS neighbor discovery. Optional to preserve legacy agent
   // behavior: absence of a new migration or invalid neighbor inventory never
   // prevents PPPoE reconciliation or command acknowledgements.
-  if(Array.isArray(body?.olt_neighbors)){
+  const collection=parseCollection(identity.collectionRaw);
+  if(collection.discovery&&Array.isArray(body?.olt_neighbors)){
     try{await recordRouterOltNeighbors(env.DB,identity.routerId,body.olt_neighbors);}
     catch(error){console.warn("Optional OLT router discovery skipped",error instanceof Error?error.message:"Unavailable");}
   }
@@ -542,7 +546,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   }
   const lastPingRaw = String(pingState?.ping_last_requested_at || "");
   const lastPingMs = lastPingRaw ? Date.parse(lastPingRaw.replace(" ", "T") + "Z") : 0;
-  const pingDue = Boolean(pingPacingAvailable && (!Number.isFinite(lastPingMs) || !lastPingMs || Date.now() - lastPingMs >= 30_000));
+  const pingDue = Boolean(collection.ping && pingPacingAvailable && (!Number.isFinite(lastPingMs) || !lastPingMs || Date.now() - lastPingMs >= 30_000));
   if (pingDue) await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET ping_last_requested_at=datetime('now') WHERE router_id=?")
     .bind(identity.routerId).run();
   const builtinPingTargets = [
@@ -554,7 +558,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     { target_key: "cloudflare", name: "Cloudflare", address: "cloudflare.com" },
   ];
   let customPingTargets: { results?: any[] } = { results: [] };
-  if (telemetryRouter) {
+  if (telemetryRouter && collection.ping) {
     try {
       customPingTargets = await env.DB.prepare(`SELECT target_key,name,address FROM network_ping_targets
         WHERE is_enabled=1 ORDER BY id ASC LIMIT 12`).all<any>();
@@ -573,7 +577,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     accounting_usage_enabled: Number(accountingRow?.usage_enabled) === 1,
     telemetry_endpoint: telemetryRouter ? new URL(`/api/network-ingest/${telemetryRouter.id}`, request.url).toString() : null,
     telemetry_enabled: telemetryRouter ? "true" : "false", ping_due: pingDue ? "true" : "false",
-    telemetry_targets: telemetryTargets
+    collection, telemetry_targets: collection.ping ? telemetryTargets : []
   }, { headers: { "Cache-Control": "no-store" } });
 }
 
@@ -595,6 +599,7 @@ export async function handleMikrotikAgentPing(request: Request, env: any): Promi
     return Response.json({ success: false, error: "JSON request body required." }, { status: 415, headers });
   const identity = await authenticateMikrotikAgentRequest(request, env);
   if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: routerAgentUnauthorizedHeaders });
+  if(!parseCollection(identity.collectionRaw).ping)return Response.json({success:true,paused:true,accepted:0},{headers});
   let raw = "", body: any;
   try {
     raw = await request.text();

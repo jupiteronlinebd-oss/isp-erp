@@ -96,6 +96,7 @@ vm.runInNewContext(output, {
       useUiLanguage: () => useRealLanguage ? loadLocalTypescript('app/lib/use-ui-language.ts').useUiLanguage()
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
     };
+    if (specifier === '../components/RouterCollectionSettings') return loadLocalTypescript('app/components/RouterCollectionSettings.tsx');
     if (specifier === '../components/NetworkLocationFields') return loadLocalTypescript('app/components/NetworkLocationFields.tsx');
     if (specifier === '../lib/mikrotik-telemetry-registrations.server') return loadLocalTypescript('app/lib/mikrotik-telemetry-registrations.server.ts');
     if (specifier === '../components/RouterFailoverSettings') return {RouterFailoverSettings:()=>null};
@@ -271,6 +272,8 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('Waiting for first heartbeat'));
   const standaloneAction = html => html.match(/<tr[^>]*data-registration-type="standalone-https"[^>]*>([\s\S]*?)<\/tr>/)?.[1] ?? '';
   assert.match(standaloneAction(initialHtml), /<button[^>]*>Edit<\/button>/);
+  assert.match(standaloneAction(initialHtml), /Collection settings/);
+  assert.match(initialHtml, /name="collection_on"[^>]*><option value="off" selected="">(?:All off|সব বন্ধ)<\/option><option value="on">(?:All on|সব চালু)<\/option>/);
   routeData = {...routeData,canEditTelemetry:false};
   assert.doesNotMatch(standaloneAction(renderToStaticMarkup(React.createElement(exported.default))), /<button/);
 

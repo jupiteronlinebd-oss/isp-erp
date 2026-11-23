@@ -61,3 +61,13 @@
 .mikrotik-workspace-tabs a:focus-visible{outline:2px solid currentColor;outline-offset:-3px}
 @media(max-width:720px){.mikrotik-workspace-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media print{.mikrotik-workspace-tabs{display:none}}
+
+.router-collection-preset {display:grid;gap:.4rem;font-size:.85rem;font-weight:600}
+.router-collection-preset select {min-height:42px;padding:0 .65rem;border:1px solid #cbd5e1;border-radius:8px;background:white}
+.router-collection-panel {margin-top:1rem;padding:1rem;border:1px solid #bad2df;border-radius:12px;background:#f5fafc}
+.router-collection-panel h3 {margin:0 0 .75rem}
+.router-collection-panel h3 small,.router-collection-panel p {font-size:.83rem;color:#475569}
+.router-collection-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,195px),1fr));gap:.6rem}
+.router-collection-grid label {display:flex;align-items:center;gap:.65rem;background:white;border:1px solid #d6e1e8;border-radius:8px;padding:.75rem}
+.router-collection-grid input {accent-color:#0f766e;width:1.1rem;height:1.1rem}
+.router-collection-grid small {display:block;margin-top:.2rem;color:#475569}

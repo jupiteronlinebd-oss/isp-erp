@@ -112,6 +112,7 @@ export default [
   route("modules/hrm-attendance-devices", "routes/hrm-attendance-devices.tsx"),
   route("modules/hrm-locations", "routes/hrm-attendance-locations.tsx"),
   route("modules/hrm-staff", "routes/hrm-staff.tsx"),
+  route("api/mikrotik/collection","routes/api.mikrotik.collection.ts"),
   route("modules/mikrotik/telemetry/:section", "routes/modules-mikrotik-telemetry.tsx"),
   route("modules/:module", "routes/module-placeholder.tsx"),
   route("internet-expired", "routes/expiry-information.tsx"),
