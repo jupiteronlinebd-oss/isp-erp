@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { useFetcher } from "react-router";
 import { createPortal } from "react-dom";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -144,6 +144,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
   const [referencedMonths,setReferencedMonths]=useState<string[]>([]);
+  const [previewNextDate,setPreviewNextDate]=useState(false);
   const [assignedReceiver, setAssignedReceiver] = useState("");
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka" }).format(new Date());
   const [paymentDate, setPaymentDate] = useState(today);
@@ -199,7 +200,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
   const chooseMonth = (period: string) => {
     if (posting.current || uncertain || submission || !/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(period) || period === billMonth) return;
     const token = String(++nextRequest.current);
-    setMonthRequest({period,token}); setReferencedMonths([]); setInvoiceId(""); setAmount(""); setDiscount(""); setShowReceipt(false); setError("");
+    setMonthRequest({period,token}); setPreviewNextDate(false); setReferencedMonths([]); setInvoiceId(""); setAmount(""); setDiscount(""); setShowReceipt(false); setError("");
     void fetcher.load(loadMonthUrl(period) + "&collection_request=" + token);
   };
 
@@ -291,7 +292,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
           <fieldset disabled={saving || uncertain}>
             {invoices.length === 1 ? <input type="hidden" data-collection-invoice="" value={invoiceId} /> : <label>{t("Invoice")}<select data-collection-invoice="" required value={invoiceId} onChange={event => {
               const invoice = invoices.find(item => String(item.id) === event.target.value);
-              setInvoiceId(invoice ? String(invoice.id) : ""); setReferencedMonths([]); setDiscount(""); setError("");
+              setInvoiceId(invoice ? String(invoice.id) : ""); setPreviewNextDate(false); setReferencedMonths([]); setDiscount(""); setError("");
               setAmount(invoice && invoiceBalance(invoice) > 0 ? invoiceBalance(invoice).toFixed(2) : "");
             }}><option value="">{t("Select invoice")}</option>{invoices.map(invoice => <option key={invoice.id} value={invoice.id}>{invoice.invoice_number} · {invoice.billing_period || (bn ? "মাস উল্লেখ নেই" : "Month not recorded")} · {invoiceBalance(invoice) > 0 ? t("Due") + " " + money(invoiceBalance(invoice)) : (bn ? "অগ্রিম আদায়" : "Advance only")}</option>)}</select></label>}
             {selected && invoices.length > 1 && <p className="quick-collect-invoice-note">
@@ -355,9 +356,23 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
                 <div><dt>{t("Advance")}</dt><dd data-allocation="advance">{money((cashCents-appliedCents)/100)}</dd></div>
               </dl><small>{copy("amountHelp",bn?"অনুমোদনের অপেক্ষায় থাকা আদায় বকেয়ায় ধরা হয়েছে। অগ্রিমে নতুন বিল তৈরি হয় না।":"This preview includes pending collections. Advance is separate and does not create an invoice.")}</small>
             </section>}
-            <div className="quick-collect-options quick-collect-unavailable">
-              <span>{copy("nextBillingDate",bn?"পরবর্তী বিলিং তারিখ সেট":"Set Next Billing Date")} · {bn?"অনুপলব্ধ":"Unavailable"}</span>
-              <span>{copy("sms",bn?"SMS পাঠান":"Send SMS")} · {bn?"অনুপলব্ধ":"Unavailable"}</span>
+            <div className="quick-collect-options quick-collect-preview-options">
+              {[
+                {id:"next-date",label:copy("nextBillingDate",bn?"পরবর্তী বিলিং তারিখ সেট":"Set Next Billing Date"),help:bn?"শুধু প্রিভিউ। বিলিং তারিখ সংরক্ষণ বা পরিবর্তন হবে না।":"Preview only. This does not save or change a billing date."},
+                {id:"sms",label:copy("sms",bn?"SMS পাঠান":"Send SMS"),help:bn?"শুধু প্রিভিউ। কোনো SMS অপেক্ষমাণ তালিকায় যোগ হবে না বা পাঠানো হবে না।":"Preview only. No SMS will be queued or sent."},
+              ].map(option=>{
+                const id=`quick-collect-${props.customerId}-${option.id}`;
+                const isDate=option.id==="next-date";
+                return <div key={id+":"+invoiceId} className="quick-collect-preview-option">
+                  <label><input type="checkbox" form="" {...(isDate?{checked:previewNextDate,onChange:(event:ChangeEvent<HTMLInputElement>)=>setPreviewNextDate(event.currentTarget.checked)}:{defaultChecked:false})}
+                    aria-labelledby={id+"-label"} aria-describedby={id+"-help"} />
+                    <span><strong id={id+"-label"}>{option.label}</strong><small id={id+"-help"}>{option.help}</small></span>
+                  </label>
+                  {isDate&&previewNextDate&&<label className="quick-collect-preview-date">{bn?"পরবর্তী ইনভয়েসের তারিখ (প্রিভিউ)":"Next invoice date (preview)"}
+                    <input data-collection-preview-date="" type="date" form="" aria-describedby={id+"-help"} />
+                  </label>}
+                </div>;
+              })}
             </div>
             <p className="quick-collect-approval">{bn ? "বিল ও অগ্রিম আদায় স্বতন্ত্র অনুমোদনের জন্য জমা হবে।" : "Collections and advances are submitted for independent approval."}</p>
           </fieldset>

@@ -561,8 +561,14 @@ async function main() {
           await page.locator('.billing-status-button.unpaid').first().click();
           const dialog = page.locator('dialog.quick-collect-dialog'); await dialog.waitFor({ state: 'visible' });
           await dialog.locator('form').waitFor();
-          assert.match(await dialog.locator('.quick-collect-options').innerText(), /Set Next Billing Date.*Unavailable.*Send SMS.*Unavailable/s);
-          assert.equal(await dialog.locator('input[type="checkbox"]:checked').count(), 0);
+          assert.match(await dialog.locator('.quick-collect-options').innerText(), /Set Next Billing Date.*Preview only.*does not save or change a billing date.*Send SMS.*Preview only.*No SMS will be queued or sent/s);
+          const options=dialog.locator('.quick-collect-options input[type="checkbox"]');
+          assert.equal(await options.count(),2);
+          for(const checkbox of await options.all()){
+            assert.equal(await checkbox.isEnabled(),true);
+            assert.equal(await checkbox.isChecked(),false);
+            assert.equal(await checkbox.getAttribute('name'),null);
+          }
           assert.match(await dialog.locator('[data-collection-client-code]').innerText(),/^JBD-1002$/);
           const note=dialog.locator('.quick-collect-note textarea');
           assert.equal(await note.isVisible(),true,'Remarks is visible without expanding Collection details');
@@ -804,9 +810,31 @@ async function main() {
             }
             pair[entry]=measure;
             await dialog.screenshot({path:path.join(output,label+'-'+entry+'.png')});
+            const options=dialog.locator('.quick-collect-options input[type="checkbox"]');
+            assert.equal(await options.count(),2);
+            for(const item of await options.all()){
+              assert.equal(await item.isEnabled(),true);assert.equal(await item.isChecked(),false);assert.equal(await item.getAttribute('name'),null);
+              await item.check();assert.equal(await item.isChecked(),true);
+              await item.uncheck();assert.equal(await item.isChecked(),false);
+              await item.check();
+            }
+            const date=dialog.locator('[data-collection-preview-date]');
+            assert.equal(await date.isVisible(),true);
+            assert.equal(await date.getAttribute('name'),null);
+            assert.equal(await date.evaluate(node=>node.form),null,'Preview date does not participate in payment validation');
+            await date.fill('2026-12-15');
+            assert.equal(await date.inputValue(),'2026-12-15');
+            assert.equal(await dialog.locator('button[type="submit"]').isDisabled(),measure.submitDisabled);
+            if(width===390&&(entry==='daily'||entry==='billing'))await dialog.locator('.quick-collect-options').screenshot({path:path.join(output,label+'-'+entry+'-options.png')});
             await page.keyboard.press('Escape');
             await dialog.waitFor({state:'hidden'});
             assert.equal(await trigger.evaluate(el=>el===document.activeElement),true,'Escape restores exact original trigger focus');
+            await trigger.click();
+            await options.first().waitFor();
+            for(const item of await options.all())assert.equal(await item.isChecked(),false,'Preview selections do not persist across form opens');
+            assert.equal(await date.count(),0);
+            await page.keyboard.press('Escape');
+            await dialog.waitFor({state:'hidden'});
             assert.equal(page.url(),insideUrl);
             assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
           }finally{await page.close();}
@@ -881,10 +909,11 @@ async function main() {
         await page.locator('.invoice-print-head').screenshot({path:path.join(output,label+'-controls.png')});
         for(const [mode,width,height] of [['auto',612,792],['a4',595,842]]){
           await paper.selectOption(mode);
+          await page.waitForFunction(mode=>Array.from(document.querySelectorAll('.invoice-print > style')).some(node=>node.textContent.includes(mode==='a4'?'size:A4':'size:auto')),mode);
+          await page.emulateMedia({media:'print'});
           const pdf=await page.pdf({format:'Letter',preferCSSPageSize:true,printBackground:true,path:path.join(output,label+'-'+mode+'.pdf')});
           const box=/\/MediaBox\s*\[0 0 ([0-9.]+) ([0-9.]+)\]/.exec(pdf.toString('latin1'));
           assert.ok(box&&Math.abs(Number(box[1])-width)<3&&Math.abs(Number(box[2])-height)<3,mode+' actual PDF size: '+JSON.stringify(box?.slice(1)));
-          await page.emulateMedia({media:'print'});
           assert.equal(await page.locator('.j-topbar').isVisible(),false);
           assert.equal(await page.locator('.j-sidebar').isVisible(),false);
           assert.equal(await paper.isVisible(),false);

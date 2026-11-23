@@ -131,7 +131,11 @@
 .j-shell[data-theme="dark"] .quick-collect-dialog .quick-collect-amount-table thead th{background:var(--receive-purple)!important;color:var(--receive-on-accent)!important}
 .quick-collect-amount-table td :is(input,textarea){min-height:32px}
 .quick-collect-amount-table tr:nth-child(even){background:var(--receive-wash)}
-.quick-collect-unavailable{display:flex;gap:6px 12px;flex-wrap:wrap}
+.quick-collect-preview-options{display:flex;gap:6px 12px;flex-wrap:wrap}
+.quick-collect-preview-option{flex:1 1 145px}.quick-collect-content .quick-collect-preview-option label:first-child{display:flex;align-items:flex-start;gap:6px;margin:0}
+.quick-collect-content .quick-collect-preview-option input[type=checkbox]{width:16px;min-height:16px;margin:2px 0 0;flex:none}
+.quick-collect-content .quick-collect-preview-date{margin:4px 0 0;font-size:11px}
+.quick-collect-preview-option small{display:block;margin-top:2px;font-size:11px;font-weight:400}
 @media(max-width:520px){
   .quick-collect-fact{display:grid;grid-template-columns:minmax(0,1fr);gap:1px;padding-bottom:2px}
 }

@@ -168,7 +168,17 @@ assert.equal(new Set(bnOptions.map(text)).size,bnOptions.length,"Bangla methods 
 switchMethod(bangla,"nagad");setNote(bangla,"মাসিক জমা");await bangla.flush();
 const bSubmit=bangla.submit();assert.equal(JSON.parse(bangla.calls[0].options.body).payment_method,"nagad");bangla.respond();await bSubmit;
 assert.equal(find(f.tree,n=>n.props?.className==="quick-collect-extra quick-collect-customer").type,"div","Collection details do not require opening a disclosure");
-for (const checkbox of nodes(f.tree).filter(node => node.type === "input" && node.props.type === "checkbox")) { assert.equal(checkbox.props.disabled, true); assert.equal(checkbox.props.checked, false); }
+const previewOptions=nodes(f.tree).filter(node => node.type === "input" && node.props.type === "checkbox");
+assert.equal(previewOptions.length,2);
+for (const checkbox of previewOptions) {
+  assert.equal(checkbox.props.disabled, undefined); assert.equal(checkbox.props.checked??checkbox.props.defaultChecked, false);
+  assert.equal(checkbox.props.name,undefined);
+  assert.ok(find(f.tree,node=>node.props?.id===checkbox.props["aria-describedby"]));
+}
+assert.equal(find(f.tree,n=>n.props?.["data-collection-preview-date"]!==undefined),undefined);
+previewOptions[0].props.onChange({currentTarget:{checked:true}});await f.flush();
+assert.equal(find(f.tree,n=>n.props?.["data-collection-preview-date"]!==undefined).props.name,undefined);
+
 const codeLabel=find(f.tree,n=>n.props?.["data-collection-client-code"]!==undefined);
 assert.equal(text(codeLabel),"C-007");
 assert.match(text(f.tree),/Received Date.*User Name.*Client Code.*C-007.*Mobile No.*Package.*Receive From.*Monthly Bill.*Due Amount.*Received By.*Payment Method/);
@@ -238,6 +248,9 @@ assert.equal(payload.payment_method,"cash");
 assert.equal(payload.reference,"","A prior non-Cash reference cannot leak into Cash");
 assert.equal(payload.auto_unblock, undefined);
 assert.equal(payload.send_sms, undefined);
+assert.equal(payload.sendSmsAfterApproval,undefined);
+assert.equal(payload.next_billing_date,undefined);
+assert.equal(payload.expectedScheduleToken,undefined);
 f.respond(); await first; await second; await f.flush();
 assert.match(text(f.tree), /Submitted for approval/);
 assert.doesNotMatch(text(f.tree), /Approval pending/,'a submission acknowledgement is not a persistent claim about current approval status');
