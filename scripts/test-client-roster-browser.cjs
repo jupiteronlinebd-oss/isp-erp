@@ -167,6 +167,28 @@ async function checkDirectConnectionToggle(page,label){
   assert.equal(await row.locator('.connection-sync-toast').count(),0,'Queue acceptance never claims MikroTik Sync Completed');
   await page.screenshot({path:path.join(output,label+'-connection-pending.png'),fullPage:false});page.off('dialog',listener);
 }
+async function assertReceiveBrand(dialog,label){
+  const palette=await dialog.evaluate(element=>{
+    const style=node=>getComputedStyle(node);
+    const theme=element.closest('.j-shell').dataset.theme;
+    const title=element.querySelector('h2');
+    const primary=element.querySelector('.quick-collect-sticky button[type="submit"]');
+    const panel=element.querySelector('.quick-collect-customer');
+    const entry=element.querySelector('input[type=month]');
+    return {theme,heading:style(title).color,background:style(element).backgroundColor,body:style(element).color,
+      accent:style(panel).borderInlineStartColor,cta:style(primary).backgroundColor,ctaInk:style(primary).color,
+      ctaHovered:primary.matches(':hover'),entryLine:style(entry).borderTopColor,entryBg:style(entry).backgroundColor};
+  });
+  const expected=palette.theme==='dark'
+    ? {heading:'rgb(241, 169, 242)',background:'rgb(25, 23, 41)',accent:'rgb(83, 204, 248)',hover:'rgb(152, 47, 153)'}
+    : {heading:'rgb(140, 37, 142)',background:'rgb(255, 255, 255)',accent:'rgb(0, 152, 210)',hover:'rgb(112, 32, 113)'};
+  for(const key of ['heading','background','accent'])assert.equal(palette[key],expected[key],label+' '+key+' matches logo palette');
+  assert.equal(palette.cta,palette.ctaHovered?expected.hover:'rgb(140, 37, 142)');
+  const lum=color=>color.match(/\d+/g).map(x=>Number(x)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((v,x,i)=>v+x*[.2126,.7152,.0722][i],0);
+  const contrast=(a,b)=>{const levels=[lum(a),lum(b)].sort((x,y)=>y-x);return(levels[0]+.05)/(levels[1]+.05);};
+  for(const [fg,bg] of [[palette.heading,palette.background],[palette.body,palette.background],[palette.ctaInk,palette.cta]])assert.ok(contrast(fg,bg)>=4.5,label+' text meets 4.5:1 contrast');
+  assert.ok(contrast(palette.entryLine,palette.entryBg)>=3,label+' input outline meets 3:1 contrast');
+}
 async function checkSavedCollection(page,name,label){
   const rows=page.locator('table.client-roster-table tbody>tr'),paid=rows.first().locator('.billing-status-menu');
   await paid.locator('summary').click();await paid.locator('[data-menu-key="collect-payment-advance"]').click();
@@ -177,6 +199,7 @@ async function checkSavedCollection(page,name,label){
   await dialog.locator('[data-collection-amount]').fill('125');
   assert.equal(await dialog.locator('[data-allocation="applied"]').innerText(),'৳0');
   assert.equal(await dialog.locator('[data-allocation="advance"]').innerText(),'৳125');
+  await assertReceiveBrand(dialog,label);
   for(const method of ['cash','bkash','nagad']){
     await dialog.locator('[data-collection-method]').selectOption(method);
     assert.equal(await dialog.locator(`svg[data-brand="${method}"]`).count(),1,'The chosen payment method uses its real local symbol');
