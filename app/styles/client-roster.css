@@ -29,6 +29,24 @@
 .client-roster-table .bl-copy{display:inline-flex;align-items:center;justify-content:center;vertical-align:baseline;width:16px;min-height:16px;line-height:1;padding:1px!important;margin-inline-start:2px;font-size:10px!important}
 .client-roster-table :is(.bl-pppoe,.roster-code,.bl-payment-meta){font-size:11px}
 .client-roster-table .client-network-trigger{font-size:11px;line-height:1.2}
+@media(min-width:1201px){
+ /* Reserve actual table-column widths for the two payment lines. Percentage
+    calc() cell widths can fall back to equal columns in fixed table layout. */
+ .client-roster-table [data-roster-list="billing"][data-roster-group="payment"]{width:220px}
+ .client-roster-table [data-roster-list="billing"][data-roster-group="network"]{width:110px}
+ .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] .bl-avatar{width:30px;height:30px;font-size:11px}
+ .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] .bl-identity{gap:7px}
+ .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] .bl-identity a{font-size:12px;line-height:1.25}
+ .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] :is([data-list-col="c0"],[data-list-col="c1"])>.roster-field-value{display:flex;align-items:center;gap:2px;line-height:16px;min-width:0}
+ .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] .bl-copy{flex:0 0 16px;height:16px;margin:0;vertical-align:middle}
+ .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] .bl-optical-link{display:block;margin-top:0;line-height:1.2}
+ .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] .bl-optical-link .client-network-trigger{display:block;padding:1px 0}
+ .client-roster-table [data-roster-list="billing"][data-roster-order="default"][data-roster-group="payment"] .bl-payment-meta{flex-wrap:nowrap;gap:4px}
+ .client-roster-table [data-roster-list="billing"][data-roster-order="default"][data-roster-group="payment"] .bl-payment-meta>span{white-space:nowrap}
+ /* The Payment & Expiry heading already labels the default expiry pill.
+    Saved custom labels/layouts keep their field label. */
+ .client-roster-table [data-roster-list="billing"][data-roster-order="default"][data-roster-group="payment"]>.roster-group-content>[data-list-col="c10"]>.roster-field-label{display:none}
+}
 .roster-name{font-size:12px;font-weight:750;line-height:1.25;color:var(--roster-ink)!important}.roster-identity{display:flex;align-items:center;gap:7px;min-width:0}.roster-avatar{position:relative;display:grid;place-items:center;flex:0 0 30px;width:30px;height:30px;border-radius:50%;background:linear-gradient(145deg,#dcecff,#c6defe);color:#1452a5;font-weight:800;font-size:11px}.roster-presence-dot{position:absolute;right:-1px;bottom:0;width:8px;height:8px;border:2px solid var(--roster-paper);border-radius:50%;background:#8b98a8}.roster-presence-dot.online{background:#15934a}.roster-presence-dot.offline{background:#e84c5c}
 .roster-code{font-size:10px;color:var(--roster-muted);font-variant-numeric:tabular-nums}.roster-package{display:inline-block;font-size:10px;font-weight:700;padding:2px 7px;background:color-mix(in srgb,var(--roster-paper),#2872ed 10%);color:var(--roster-ink);border-radius:20px}.roster-traffic{font-size:10px;line-height:1.4;color:var(--roster-muted);margin-top:4px}.roster-traffic.is-fresh{color:#138148}.roster-expiry{display:inline-flex;gap:4px;font-size:10px;color:#15803d}.roster-expiry.expired{color:#c52c48}
 .roster-extra{position:relative;margin-top:1px;font-size:10px}.roster-extra>summary{display:inline-flex;gap:4px;cursor:pointer;color:var(--roster-muted);font-size:9px;list-style:none}.roster-extra>summary:after{content:'⌄'}.roster-extra>div{position:absolute;z-index:30;top:100%;left:0;min-width:200px;max-width:min(300px,85vw);padding:10px;background:var(--roster-paper);border:1px solid var(--roster-edge);border-radius:9px;box-shadow:0 8px 30px #16315b20;display:grid;gap:7px}.roster-extra[open]>summary{color:#1764ed}

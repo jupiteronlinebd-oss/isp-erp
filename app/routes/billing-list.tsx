@@ -1,5 +1,5 @@
 import { bulkActions, columnNames } from "../lib/list-layout";
-import { ListColumns, ListActions, GroupedListCells } from "../components/ListColumns";
+import { ListColumns, ListActions, ListActionDisclosure, GroupedListCells } from "../components/ListColumns";
 import {mergeTable,tableSettings} from "../lib/ui-table.server";
 import { listForStaff,readListLayout } from "../lib/list-layout.server";
 import { ConnectionDuration } from "../components/connection-duration";
@@ -11,7 +11,7 @@ import { VERIFIED_CUSTOMER_ONU_SQL } from "../lib/verified-customer-onu.server";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, useLoaderData, useSearchParams, useRevalidator, useNavigation } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { getSmsConfig } from "../lib/sms";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
@@ -341,6 +341,22 @@ export default function BillingListPage(){
       window.alert(error instanceof Error ? error.message : "Bulk update failed");
     } finally { setBulkBusy(false); }
   };
+  const pageCommands={
+    excel:<button onClick={excel}/>,csv:<button onClick={csv}/>,print:<button onClick={()=>window.print()}/>,
+    refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
+    download:d.canBulk&&<button disabled={!selected.length||bulkBusy} onClick={downloadInvoices}/>,
+    sync:d.canSync&&<button disabled={!selected.length||bulkBusy} onClick={syncSelected}/>,
+    sms:d.canNotify&&<button disabled={!selected.length||!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}/>,
+    email:d.canNotify&&<button disabled={!selected.length||!d.emailConfigured||bulkBusy} onClick={()=>notifySelected("email")}/>,
+    ...Object.fromEntries(Object.keys(bulkActions).map(key=>["bulk-"+key,d.canBulk&&<button disabled={!selected.length} onClick={()=>setBulkMode(key)}/>])),
+    clear:<button disabled={!selected.length||bulkBusy} onClick={()=>{setSelected([]);setBulkMode("");}}/>
+  };
+  const referenceToolbar=d.listView.revision===0;
+  const exportItems=d.listView.items.filter(item=>item.id==="excel"||item.id==="csv");
+  // Keep the shared action renderer, including original keys, permissions and
+  // selected-client commands. Only the unsaved default header is regrouped.
+  const exportView={...d.listView,canManage:false,items:exportItems.map(item=>({...item,place:"toolbar" as const}))};
+  const moreView={...d.listView,canManage:false,items:d.listView.items.filter(item=>item.place==="selected"||(["toolbar","menu"].includes(item.place)&&!["excel","csv"].includes(item.id))).map(item=>item.place==="menu"?{...item,place:"toolbar" as const}:item)};
   return <main className="bl-page" data-erp-style="item:billing-list"><style>{`
 .bl-page{width:100%;min-width:0;max-width:100%;color:var(--jos-ink,#24334a);font-size:13px;line-height:1.4}
 .bl-page *{box-sizing:border-box}.bl-page :is(h1,h2,p){margin:0}.bl-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}.bl-head h1{font-size:26px;line-height:1.2;font-weight:800}.bl-breadcrumb{display:flex;gap:8px;font-size:11px;color:var(--jos-muted,#64748b);margin-bottom:7px}.bl-muted{font-size:11px;color:var(--jos-muted,#64748b)}
@@ -358,6 +374,7 @@ export default function BillingListPage(){
 @media(max-width:600px){.bl-head-actions{margin:0}.bl-page .bl-stat{padding:10px 8px;gap:6px}.bl-stat-icon{width:27px;height:27px;font-size:17px}.bl-stat strong{font-size:18px}.bl-stat small{font-size:10px}.bl-page .bl-main-filters{flex-basis:100%}.bl-main-filters input[type=search]{font-size:16px;padding-right:8px}.bl-main-filters kbd{display:none}.bl-main-filters select{font-size:11px}.bl-period{font-size:10px;gap:8px}}
 .bl-live-rates{display:flex;gap:7px;font-size:10px;font-weight:700;margin-top:3px;white-space:nowrap}.bl-live-rates>span:first-child{color:var(--jos-action,#006785)}.bl-live-rates>span:last-child{color:#159457}.bl-no-traffic{font-size:9px;color:var(--jos-muted,#64748b)}.bl-package-name{display:inline-block;padding:2px 7px;background:var(--jos-wash,#e9f1fd);border-radius:8px;font-size:10px;font-weight:700}.bl-phone{display:flex;align-items:center;gap:6px}.bl-whatsapp{color:#159457!important;font-size:17px;text-decoration:none}.bl-pppoe{font-size:10px}.bl-copy{border:0;background:transparent;color:var(--jos-action,#006785);font-size:12px;margin-left:4px;padding:3px;cursor:pointer}.bl-copy-notice:empty{display:none}.bl-copy-notice{position:fixed;bottom:18px;right:18px;z-index:99;background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a);padding:8px 12px;border:1px solid var(--jos-line,#d7ddeb);border-radius:8px}.j-shell[data-theme=dark] .bl-payment-line.is-paid{color:#8ee0b5}.j-shell[data-theme=dark] .bl-payment-line.is-due{color:#ff9cb5}.j-shell[data-theme=dark] .bl-payment-line.is-partial{color:#f7ce77}
 .bl-page .bl-filter{border:0;border-radius:0;padding:0;margin:0 0 10px;min-width:0}.j-shell[data-theme] .bl-page .bl-filter{background:transparent!important}.bl-filterbar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;min-width:0}.bl-filterbar .bl-search-submit{width:36px;min-width:36px;height:36px;min-height:36px;padding:0}.bl-filterbar .bl-quick-pills{display:flex;flex-wrap:nowrap;gap:5px}.bl-filterbar .bl-quick-pills a{gap:5px;min-height:36px;padding:5px 9px;font-size:11px;white-space:nowrap}.bl-filter-tools{display:flex;align-items:center;gap:5px}.bl-filter-tools .bl-btn,.bl-page .bl-filter-tools .list-columns>summary{display:flex;align-items:center;justify-content:center;width:36px;min-width:36px;height:36px;min-height:36px;padding:0;border:1px solid var(--jos-line,#d7ddeb);border-radius:8px;background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a)}.bl-filter-tools .bl-btn[aria-expanded=true]{border-color:var(--jos-action,#006785);color:var(--jos-action,#006785);background:var(--jos-wash,#edf4ff)}.bl-columns-control{display:block}.bl-page .bl-filter-tools .list-columns>summary{font-size:0;list-style:none}.bl-filter-tools .list-columns>summary::-webkit-details-marker{display:none}.bl-filter-tools .list-columns>summary::before{content:'⚙';font-size:17px;line-height:1}.bl-filter-tools .list-column-options{inset-inline-start:auto;inset-inline-end:0}.bl-advanced-filters{margin-top:10px;padding:12px;border:1px solid var(--jos-line,#d7ddeb);border-radius:10px;background:var(--jos-paper,#fff)}
+.bl-reference-actions{flex-wrap:wrap;gap:6px}.bl-reference-actions>.bl-btn,.bl-reference-actions>.list-menu>summary{display:flex;align-items:center;min-height:34px;padding:7px 10px;font-size:11px;border-radius:7px;line-height:1.3}.bl-reference-actions .roster-menu-panel>.list-tools{display:grid;gap:2px;margin:0}.bl-reference-actions .roster-menu-panel>.list-tools>:is(a,button){display:block;width:100%;min-height:32px;padding:7px 9px;text-align:start;justify-content:flex-start;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:1.3;text-decoration:none}.bl-reference-actions .roster-menu-panel>.list-tools>:is(a,button):hover{background:var(--jos-wash,#edf4ff)}
 @media(max-width:1100px){.bl-filterbar{grid-template-columns:minmax(0,1fr) auto}.bl-page .bl-main-filters{grid-column:1/-1}.bl-filterbar .bl-quick-pills{gap:6px}.bl-filter-tools{justify-self:end}}
 @media(max-width:600px){.bl-page .bl-main-filters{grid-template-columns:repeat(3,minmax(0,1fr)) 36px}.bl-main-filters .bl-search-box{grid-column:1/4}.bl-main-filters .bl-search-submit{grid-column:4;grid-row:1}.bl-main-filters select{grid-row:2}.bl-main-filters select:last-of-type{grid-column:3/5}.bl-filterbar{gap:7px}.bl-filterbar .bl-quick-pills{gap:4px}.bl-filterbar .bl-quick-pills a{padding:5px 7px;font-size:10px}.bl-filter-tools{gap:4px}.bl-filter-tools .bl-btn,.bl-page .bl-filter-tools .list-columns>summary{width:32px;min-width:32px}.bl-advanced-filters{padding:10px}}
 @media print{.bl-no-print,.bl-filter,.bl-toolbar,.bl-pages{display:none!important}}
@@ -366,17 +383,18 @@ export default function BillingListPage(){
   <header className="bl-topbar bl-no-print">
     <div className="bl-head">
       <div><div className="bl-breadcrumb"><span>{t("Billing")}</span><span>›</span><strong>{t("Billing List")}</strong></div><h1>{t("Billing List")} <span className="bl-v4">(V4)</span></h1><div className="bl-period"><nav aria-label={t("Billing month")}><Link to={periodUrl(-1)} aria-label={t("Previous month")}>‹</Link><strong>{periodLabel}</strong><Link to={periodUrl(1)} aria-label={t("Next month")}>›</Link></nav><span>{t("Total Bills")}: <b>{Number(ps.total_bills||0).toLocaleString("en-BD")}</b> · {t("Paid Clients")}: <b>{ps.paid_clients??"—"}</b> · {t("Due Clients")}: <b>{ps.unpaid_clients??"—"}</b> · {t("Partial")}: <b>{ps.partial_clients??"—"}</b></span></div></div>
-      <div className="bl-head-actions">{d.canGenerate&&<Link className="bl-btn bl-blue" data-menu-key="billing-generate-bill" to={"/billing/run?period="+d.billingPeriod}>＋ {t("Generate Bill")}</Link>}{d.canGenerate&&<button className="bl-btn" type="button" data-menu-key="billing-import" disabled title={t("Invoice import is not available yet")}>↧ {t("Import")}</button>}{d.listView.items.some(item=>item.id==="excel"||item.id==="csv")&&<button className="bl-btn" type="button" data-menu-key="billing-export" onClick={d.listView.items.some(item=>item.id==="excel")?excel:csv}>↥ {t("Export")}</button>}</div>
-      <ListActions compact list="billing" mode="page" view={d.listView} selected={selected.length} commands={{
-        excel:<button onClick={excel}/>,csv:<button onClick={csv}/>,print:<button onClick={()=>window.print()}/>,
-        refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
-        download:d.canBulk&&<button disabled={!selected.length||bulkBusy} onClick={downloadInvoices}/>,
-        sync:d.canSync&&<button disabled={!selected.length||bulkBusy} onClick={syncSelected}/>,
-        sms:d.canNotify&&<button disabled={!selected.length||!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}/>,
-        email:d.canNotify&&<button disabled={!selected.length||!d.emailConfigured||bulkBusy} onClick={()=>notifySelected("email")}/>,
-        ...Object.fromEntries(Object.keys(bulkActions).map(key=>["bulk-"+key,d.canBulk&&<button disabled={!selected.length} onClick={()=>setBulkMode(key)}/>])),
-        clear:<button disabled={!selected.length||bulkBusy} onClick={()=>{setSelected([]);setBulkMode("");}}/>
-      }}/>
+      <div className={"bl-head-actions"+(referenceToolbar?" bl-reference-actions":"")}>
+        {d.canGenerate&&<Link className="bl-btn bl-blue" data-menu-key="billing-generate-bill" to={"/billing/run?period="+d.billingPeriod}>＋ {t("Generate Bill")}</Link>}
+        {d.canGenerate&&<button className="bl-btn" type="button" data-menu-key="billing-import" disabled title={t("Invoice import is not available yet")}>↧ {t("Import")}</button>}
+        {referenceToolbar?<>
+          {exportItems.length>0&&<ListActionDisclosure className="list-menu roster-page-export" summary={t("Export")} summaryProps={{"data-menu-key":"billing-export"} as ComponentPropsWithoutRef<"summary">}><ListActions list="billing" mode="page" view={exportView} commands={pageCommands}/></ListActionDisclosure>}
+          {(moreView.items.some(item=>item.place==="toolbar")||d.listView.canManage||selected.length>0)&&<ListActionDisclosure className="list-menu roster-page-more" summary="⋯" summaryProps={{"data-menu-key":"billing-tools","aria-label":t("Tools"),title:t("Tools")} as ComponentPropsWithoutRef<"summary">}>
+            <ListActions list="billing" mode="page" view={moreView} selected={selected.length} commands={pageCommands}/>
+            {d.listView.canManage&&<><Link data-menu-key="billing-settings" to="/settings/list-layout/billing">{t("Customize list")}</Link><Link data-menu-key="billing-action-settings" to="/settings/list-layout/billing?tab=row-actions">{t("Customize actions")}</Link></>}
+          </ListActionDisclosure>}
+        </>:exportItems.length>0&&<button className="bl-btn" type="button" data-menu-key="billing-export" onClick={exportItems.some(item=>item.id==="excel")?excel:csv}>↥ {t("Export")}</button>}
+      </div>
+      {!referenceToolbar&&<ListActions compact list="billing" mode="page" view={d.listView} selected={selected.length} commands={pageCommands}/>}
     </div>
   </header>
   <span className="bl-copy-notice" role="status" aria-live="polite">{copyNotice}</span>

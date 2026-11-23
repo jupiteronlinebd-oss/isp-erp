@@ -322,6 +322,18 @@ principal=actor(100);
 const params=new URLSearchParams({q:'Client 1',limit:'25',server:'server-1',payment_status:'due',sort:'username',dir:'desc',page:'3'});
 let pageData=await call('?'+params);
 const require=createRequire(import.meta.url),pageExports={};
+const listComponents={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumns.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:listComponents,console,
+  require(name){
+    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    if(name==='react-router')return {Link:({to,children,...props})=>React.createElement('a',{...props,href:to},children)};
+    if(name.endsWith('/list-layout'))return listLayoutModule;
+    if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({t:value=>value,language:'en'})};
+    if(name.endsWith('/BillReceiveButton')||name.endsWith('.css'))return {};
+    throw Error('Unexpected action renderer dependency: '+name);
+  },
+});
 vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
   exports:pageExports,URLSearchParams,Date,Intl,console,
   require(name){
@@ -329,7 +341,7 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name==='react-router')return {useLoaderData:()=>pageData,useSearchParams:()=>[params],useRevalidator:()=>({state:'idle'}),useNavigation:()=>({state:'idle'}),Form:props=>React.createElement('form',props),Link:({to,children,...props})=>React.createElement('a',{...props,href:to},children)};
     if(name.endsWith('use-ui-language'))return {useUiLanguage:()=>({t:value=>value})};
     if(name.endsWith('/list-layout'))return {bulkActions:{},columnNames:{billing:[]}};
-    if(name.endsWith('/ListColumns'))return {ListColumns:()=>null,ListActions:()=>null,ListCells:({children})=>children,GroupedListCells:({children})=>children};
+    if(name.endsWith('/ListColumns'))return {...listComponents,ListColumns:()=>null,ListCells:({children})=>children,GroupedListCells:({children})=>children};
     if(name.endsWith('/connection-duration'))return {ConnectionDuration:({status})=>React.createElement('span',{'data-observed-duration':status||'unknown'})};
     if(name.endsWith('/ClientNetworkDetails'))return {ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
@@ -357,6 +369,36 @@ submitted.set('q','client1');
 const searched=await call('?'+submitted);
 assert.deepEqual(sortedIds(searched.rows),[1]);assert.equal(searched.page,1);assert.equal(searched.limit,25);
 console.log('PASS actual Billing List GET search: one local submit, query/filter/page-size retention, page reset, scoped loader round trip.');
+
+// Render the actual header and shared action/disclosure components. The default
+// groups controls without dropping commands, while saved placement stays intact.
+const beforeHeaderData=pageData;
+const headerView={revision:0,canManage:true,items:listLayoutModule.initialItems('billing')};
+const renderHeader=(view=headerView,generate=true)=>{
+  pageData={...beforeHeaderData,listView:view,canGenerate:generate};
+  return renderToStaticMarkup(React.createElement(pageExports.default)).match(/<header class="bl-topbar[\s\S]*?<\/header>/)[0];
+};
+const defaultHeader=renderHeader();
+assert.equal((defaultHeader.match(/class="list-menu roster-page-more"/g)||[]).length,1,'One default overflow menu');
+assert.equal((defaultHeader.match(/data-menu-key="billing-refresh"/g)||[]).length,1,'Refresh remains one real action');
+assert.equal((defaultHeader.match(/data-menu-key="billing-excel"/g)||[]).length,1);
+assert.equal((defaultHeader.match(/data-menu-key="billing-csv"/g)||[]).length,1);
+assert.match(defaultHeader,/data-menu-key="billing-generate-bill"/);
+assert.match(defaultHeader,/<button[^>]*data-menu-key="billing-import"[^>]*disabled=""/,'Unsupported invoice import stays honestly disabled');
+const exportMenu=defaultHeader.match(/<details class="list-menu roster-page-export"[\s\S]*?<\/details>/)[0];
+assert.match(exportMenu,/data-menu-key="billing-excel"/);assert.match(exportMenu,/data-menu-key="billing-csv"/);
+assert.doesNotMatch(exportMenu,/billing-refresh|billing-settings/);
+const moreMenu=defaultHeader.match(/<details class="list-menu roster-page-more"[\s\S]*?<\/details>/)[0];
+for(const key of ['billing-refresh','billing-print','billing-grace-settings','billing-settings','billing-action-settings'])assert.ok(moreMenu.includes('data-menu-key="'+key+'"'),key+' remains available inside overflow');
+assert.doesNotMatch(defaultHeader,/data-menu-key="billing-customize"|>Tools<\/summary>/,'No separate legacy Tools or customization gear in default header');
+const restrictedHeader=renderHeader({...headerView,canManage:false,items:headerView.items.filter(item=>!['excel','csv','refresh','grace-settings'].includes(item.id))},false);
+assert.doesNotMatch(restrictedHeader,/billing-export|billing-excel|billing-csv|billing-refresh|billing-grace-settings|billing-settings|billing-action-settings|billing-generate-bill|billing-import/,'Denied actions and configuration links are not recreated');
+const savedHeader=renderHeader({...headerView,revision:7,items:headerView.items.map(item=>item.id==='refresh'?{...item,label:'Saved refresh',text:'#123456',background:'#fedcba'}:item)});
+assert.doesNotMatch(savedHeader,/roster-page-more|roster-page-export/,'Saved toolbar placements retain their original rendering');
+assert.match(savedHeader,/data-menu-key="billing-refresh"[^>]*color:#123456;background:#fedcba[^>]*>Saved refresh<\/button>/);
+assert.match(savedHeader,/data-menu-key="billing-customize"/,'Saved customization placement is preserved');
+pageData=beforeHeaderData;
+console.log('PASS actual Billing header: primary actions, real export formats, single default overflow, retained permissions/commands and saved-layout placement/colors.');
 
 // Presence is an observed network state, separate from the account's active
 // billing setting. Stale/future samples and denied source fields fail closed.

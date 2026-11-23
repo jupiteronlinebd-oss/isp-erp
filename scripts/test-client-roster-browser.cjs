@@ -26,6 +26,7 @@ async function metrics(page) {
     const visible = element => Boolean(element.offsetWidth || element.offsetHeight || element.getClientRects().length) && getComputedStyle(element).visibility !== 'hidden';
     const table = document.querySelector('table.client-roster-table');
     const rows = [...table.querySelectorAll('tbody > tr')];
+    const tallestRow=rows.reduce((tallest,row)=>!tallest||row.getBoundingClientRect().height>tallest.getBoundingClientRect().height?row:tallest,null);
     const mobileGroups = [...table.querySelectorAll('tbody [data-roster-group]')].filter(visible);
     const controls = [...table.querySelectorAll('button[role="switch"],.billing-status-button')].filter(visible);
     const controlBounds = controls.map(element => {
@@ -45,6 +46,7 @@ async function metrics(page) {
       tableCount: document.querySelectorAll('table.client-roster-table').length,
       rowCount: rows.length, controlCount: table.querySelectorAll('button[role="switch"]').length,
       rowHeights: rows.map(row => Math.round(row.getBoundingClientRect().height)),
+      tallestRowCells:tallestRow?[...tallestRow.children].map(cell=>({group:cell.dataset.rosterGroup||'select',width:Math.round(cell.getBoundingClientRect().width),contentHeight:Math.round(cell.firstElementChild?.getBoundingClientRect().height||0)})):[],
       rowWidths: rows.map(row => Math.round(row.getBoundingClientRect().width)),
       groupOverflows: mobileGroups.filter(element => element.getBoundingClientRect().right > innerWidth + 1).map(element => element.dataset.rosterGroup),
       controlBounds, controlOverflows: controlBounds.filter(control => control.overflow), wrappedSwitchLabels,
@@ -66,15 +68,23 @@ async function assertMenuBounds(page, panel, label) {
 async function checkMenus(page, name, label) {
   const table=page.locator('table.client-roster-table');
   for(const index of [0,4]){
-    const row=table.locator('tbody>tr').nth(index),menu=row.locator('.list-row-actions');
-    const before=await row.evaluate(element=>element.getBoundingClientRect().height);
-    await menu.locator('summary').click();
-    await assertMenuBounds(page,menu.locator(':scope > .roster-menu-panel'),'Action menu');
-    const after=await row.evaluate(element=>element.getBoundingClientRect().height);
-    assert.ok(Math.abs(after-before)<2,'Opening an Action menu does not expand the roster row');
-    if(index===4)await page.screenshot({path:path.join(output,label+'-action-menu.png'),fullPage:false});
-    await page.keyboard.press('Escape');
-    assert.equal(await menu.getAttribute('open'),null,'Escape closes the native Action disclosure');
+    const row=table.locator('tbody>tr').nth(index);
+    if(name!=='monitoring'){
+      const menu=row.locator('.list-row-actions');
+      // Scrolling an off-screen customer into view legitimately hydrates its
+      // lazy ON/OFF state. Settle that read before measuring the menu itself.
+      await menu.locator('summary').scrollIntoViewIfNeeded();
+      await row.locator('button[role="switch"]:not([disabled])').waitFor({state:'visible'});
+      await settleLayout(page);
+      const before=await row.evaluate(element=>element.getBoundingClientRect().height);
+      await menu.locator('summary').click();
+      await assertMenuBounds(page,menu.locator(':scope > .roster-menu-panel'),'Action menu');
+      const after=await row.evaluate(element=>element.getBoundingClientRect().height);
+      assert.ok(Math.abs(after-before)<2,`Opening an Action menu does not change row height: ${before.toFixed(2)}px to ${after.toFixed(2)}px`);
+      if(index===4)await page.screenshot({path:path.join(output,label+'-action-menu.png'),fullPage:false});
+      await page.keyboard.press('Escape');
+      assert.equal(await menu.getAttribute('open'),null,'Escape closes the native Action disclosure');
+    }
     const paid=row.locator('.billing-status-menu');
     await paid.locator('summary').click();
     await paid.locator('a[href*="payment-receipt"]').waitFor();
@@ -83,7 +93,24 @@ async function checkMenus(page, name, label) {
     await page.keyboard.press('Escape');
     assert.equal(await paid.getAttribute('open'),null,'Escape closes Paid and restores its trigger focus');
   }
-  if(name==='customers')assert.ok(await page.evaluate(()=>window.__fixtureRequests.some(request=>request.url.includes('view=approved-receipt'))),'Customer receipt is resolved only when its Paid menu is opened');
+  if(name!=='billing')assert.ok(await page.evaluate(()=>window.__fixtureRequests.some(request=>request.url.includes('view=approved-receipt'))),'An aggregate payment status resolves its approved receipt when opened');
+}
+async function checkMonitoringDetails(page) {
+  const table=page.locator('table.client-roster-table');
+  assert.equal(await table.locator('a[data-menu-key="client-monitoring-profile"]').count(),5);
+  assert.equal(await table.locator('.ocm-status[data-status="online"]').count(),3);
+  assert.equal(await table.locator('.ocm-status[data-status="offline"]').count(),1);
+  assert.equal(await table.locator('.ocm-status[data-status="unknown"]').count(),1);
+  const row=table.locator('tbody>tr').first();
+  assert.equal(await row.locator('a[data-menu-key="client-monitoring-profile"]').getAttribute('href'),'/customers/1?tab=monitoring#customer-profile-monitoring');
+  const details=row.locator('.ocm-details');
+  await details.locator('summary').click();
+  await details.getByText('Last Checked',{exact:true}).waitFor();
+  await details.getByText('Online duration',{exact:true}).waitFor();
+  const bounds=await details.evaluate(element=>{const box=element.getBoundingClientRect();return{left:box.left,right:box.right,viewport:innerWidth,scrollWidth:element.scrollWidth,clientWidth:element.clientWidth};});
+  assert.ok(bounds.left>=0&&bounds.right<=bounds.viewport+1&&bounds.scrollWidth<=bounds.clientWidth+1,'Monitoring details retain the diagnostic fields without horizontal clipping');
+  await details.locator('summary').click();
+  assert.equal(await details.getAttribute('open'),null);
 }
 async function checkVisibility(page, name) {
   const columns=page.locator('.list-columns');
@@ -113,7 +140,7 @@ async function main() {
   let browser;
   try {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
-    for (const name of ['customers', 'billing']) for (const width of [1536, 1440, 390, 360]) for (const theme of ['light', 'dark']) {
+    for (const name of ['customers', 'billing', 'monitoring']) for (const width of [1536, 1440, 390, 360]) for (const theme of ['light', 'dark']) {
       const page = await browser.newPage({ viewport: { width, height: width > 1000 ? 960 : 844 }, deviceScaleFactor: 1 });
       page.setDefaultTimeout(10_000);
       const errors = [], externalRequests = [];
@@ -158,8 +185,12 @@ async function main() {
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
           assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
         }
-        if(width===1440||width===390){await checkMenus(page,name,label);await checkVisibility(page,name);}
-        if (name === 'billing' && width === 1440 && theme === 'light') {
+        if(width===1440||width===390){
+          await checkMenus(page,name,label);
+          if(name==='monitoring')await checkMonitoringDetails(page);
+          else await checkVisibility(page,name);
+        }
+        if ((name === 'billing'||name==='monitoring') && width === 1440 && theme === 'light') {
           assert.equal(await page.evaluate(() => window.__fixtureRequests.filter(request => request.url.startsWith('/api/nms')).length), 0,
             'Closed optical/traffic disclosures make no row requests');
           await page.locator('button[data-menu-key="client-optical-details"]').first().click();
@@ -169,7 +200,7 @@ async function main() {
           await page.screenshot({ path: path.join(output, label + '-optical.png'), fullPage: false });
           await network.getByRole('button', { name: 'Close', exact: true }).click();
         }
-        if (name === 'billing' && width === 390) {
+        if (width === 390) {
           await page.locator('.billing-status-button.unpaid').first().click();
           const dialog = page.locator('dialog.quick-collect-dialog'); await dialog.waitFor({ state: 'visible' });
           await dialog.locator('form').waitFor();
@@ -205,7 +236,34 @@ async function main() {
         assert.deepEqual(errors,[]);
         if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');assert.match(palette.active.background,/18, 102, 237/);}
         else{assert.equal(palette.reference,null);assert.equal(palette.header,'rgb(40, 66, 57)');assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action,'#276749');assert.equal(palette.active.background,'rgb(39, 103, 73)');}
-      }catch(error){failures.push(label+': '+error.message);await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});}
+      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));all.push({name:'customers',width:1440,theme:'light',published,errors});await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});}
+      finally{await page.close();}
+    }
+    for(const permission of ['read-only','billing-hidden'])for(const width of [1440,390]){
+      const page=await browser.newPage({viewport:{width,height:width>1000?960:844}}),label=`monitoring-${width}-${permission}`;
+      const errors=[];page.on('pageerror',error=>errors.push(error.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(`${origin}/?page=monitoring&theme=light&permissions=${permission}`);
+        await page.locator('table.client-roster-table tbody>tr').first().waitFor();
+        await settleLayout(page);
+        const measured=await metrics(page);
+        all.push({name:'monitoring',width,theme:'light',permission,...measured,errors});
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+        assert.deepEqual(errors,[]);
+        assert.equal(measured.rowCount,5,'Read-only monitoring retains the scoped customer roster');
+        assert.equal(measured.controlCount,permission==='read-only'?0:5,'Router controls follow their independent write permission');
+        assert.equal(measured.billingStatusCount,0,'Hidden billing permission removes every collection and receipt control');
+        assert.equal(measured.legacyReceiveCount,0);
+        assert.equal(await page.locator('.client-roster-table .ocm-status').count(),5,'Connection observations remain independent of payment access');
+        assert.doesNotMatch(await page.locator('table.client-roster-table').innerText(),/\b(?:Paid|Due|Partial)\b|৳/,'The rendered roster does not disclose hidden financial fields');
+        assert.equal(await page.locator('button[data-menu-key="client-optical-details"]').count(),permission==='read-only'?0:5);
+        assert.equal(await page.locator('button[data-menu-key="client-bandwidth-details"]').count(),permission==='read-only'?0:5);
+        assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Permission changes do not overflow the layout');
+        assert.deepEqual(measured.controlOverflows,[]);
+        assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'||request.url.startsWith('/api/nms')||request.url.includes('view=approved-receipt')).length),0,'Opening a restricted monitoring page triggers no payment, receipt or per-row network request');
+        console.log('PASS '+label+' '+JSON.stringify(measured));
+      }catch(error){failures.push(label+': '+error.message);await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
   } finally {

@@ -45,6 +45,7 @@ function load(file){
 }
 const route=load('app/routes/network-online-clients.tsx');
 const {loadClientNetworkObservations}=load('app/lib/online-client-monitoring.server.ts');
+const {initialItems,columnNames}=load('app/lib/list-layout.ts');
 const {UiLanguageContext}=load('app/lib/ui-language-context.ts');
 const sqlite=new DatabaseSync(':memory:');
 sqlite.exec(`
@@ -62,6 +63,12 @@ sqlite.exec(`
   CREATE TABLE network_devices(id INTEGER PRIMARY KEY,name TEXT,device_type TEXT,type TEXT,branch_id INTEGER,pop_id INTEGER);
   CREATE TABLE olt_pon_ports(id INTEGER PRIMARY KEY,device_id INTEGER);
   CREATE TABLE pon_port_customers(customer_id INTEGER,pon_port_id INTEGER);
+  CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+  CREATE TABLE erp_ui_publication(singleton INTEGER PRIMARY KEY,revision_id INTEGER);
+  CREATE TABLE erp_ui_revisions(id INTEGER PRIMARY KEY,config_json TEXT);
+  CREATE TABLE erp_ui_capabilities(resource_key TEXT,resource_kind TEXT,verb TEXT);
+  CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,status TEXT,archived_at TEXT);
+  CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER,customer_id INTEGER,amount REAL,discount_amount REAL,advance_amount REAL,payment_status TEXT);
   INSERT INTO erp_mikrotik_routers VALUES(10,1,100,1),(11,1,101,1),(20,2,200,1);
   INSERT INTO network_ingest_routers VALUES(101,10,1),(102,11,1),(201,20,1);
   INSERT INTO packages VALUES(1,'Fixture package',10);
@@ -88,6 +95,16 @@ customer(6,{archived:time(-500)});
 customer(7);
 sqlite.exec("INSERT INTO customer_network_devices VALUES(7,7,20,'active','198.51.100.70',CURRENT_TIMESTAMP)");
 sqlite.exec("INSERT INTO customer_network_devices VALUES(1,1,10,'active','192.0.2.99',CURRENT_TIMESTAMP)");
+sqlite.exec(`
+ INSERT INTO invoices VALUES(101,1,500,'partial',NULL),(102,1,100,'paid',NULL),
+  (103,1,900,'paid','2026-01-01'),(104,1,1110,'cancelled',NULL),
+  (201,2,8800,'unpaid',NULL),(301,3,300,'unpaid',NULL),(401,4,400,'paid',NULL),
+  (601,6,2222,'unpaid',NULL);
+ INSERT INTO payments VALUES(1,101,1,200,50,100,'completed'),(2,101,1,250,0,0,'pending'),
+  (3,101,2,9999,0,0,'completed'),(4,101,1,9000,0,0,'failed'),(5,101,1,9000,0,0,'rejected'),
+  (6,102,1,100,0,0,'COMPLETED'),(7,103,1,900,0,0,'completed'),(8,104,1,1110,0,0,'completed'),
+  (9,301,3,300,0,0,'pending'),(10,401,4,400,0,20,'completed');
+`);
 let failedQuery='',queries=[];
 function statement(sql,args=[]){
   assert.match(sql.trim(),/^(SELECT|WITH)\b/,'Monitoring cannot mutate the database');
@@ -128,6 +145,8 @@ for(const [staff,expected] of [[100,[3,1]],[101,[4,3,1]],[200,[2]],[900,[]]]){
   assert.equal(data.stats.total,expected.length);assert.equal(data.matching,expected.length);
   assert.equal(data.canViewAllocatedIp,false);
   assert.equal(data.canInternet,false);
+  assert.equal(data.canViewBillingStatus,false);assert.equal(data.canPay,false);
+  assert.ok(data.clients.every(row=>!('due' in row)&&!('received' in row)&&!('payment_status' in row)),'Network-only staff receive no financial fields');
   assert.ok(data.clients.every(row=>row.network.allocated_ip===null),'No saved IP in staff loader JSON');
   if(staff===100){
     assert.deepEqual(plain(data.options.servers),['North server']);
@@ -145,6 +164,77 @@ await assert.rejects(call('?olt=20'),error=>error.status===403);
 assert.equal((await call('?olt=10')).matching,2);
 assert.equal((await call('?server=Foreign+server')).stats.total,0);
 assert.equal((await call('?zone=11')).matching,0);
+
+// Actual financial queries use only this page and the same Branch/POP scope.
+// Completed invoice-linked payments settle balances; pending/failed/rejected,
+// mismatched customer links and archived/cancelled invoices cannot affect them.
+const financeQueries=()=>queries.filter(query=>query.sql.includes('invoice_balances AS'));
+for(const [permissions,readable,collectable] of [
+ [['customers.view'],false,false],
+ [['customers.view','payments.create'],false,false],
+ [['customers.view','billing.view'],true,false],
+ [['customers.view','billing.view','payments.create'],true,false],
+ [['customers.view','payments.view'],true,false],
+ [['customers.view','payments.view','payments.create'],true,true],
+]){
+ principal=actor(100,'staff',permissions);queries=[];const result=await call();
+ assert.equal(result.canViewBillingStatus,readable);assert.equal(result.canPay,collectable);
+ assert.equal(result.canViewPayments,permissions.includes('payments.view'));
+ assert.equal(financeQueries().length,readable?1:0,'No financial query without read permission');
+ if(readable){
+  assert.deepEqual(plain(result.clients.map(({id,payment_status,due,received})=>({id,payment_status,due,received}))),[
+   {id:3,payment_status:'unpaid',due:300,received:0},{id:1,payment_status:'partial',due:250,received:400},
+  ]);
+  assert.deepEqual(financeQueries()[0].args,[3,1,100],'Finance read is bounded to current page IDs and rechecks staff scope');
+ }
+}
+principal=actor(101,'staff',['customers.view','payments.view','payments.remarks.edit']);
+let financial=await call();assert.equal(financial.canEditPayment,true);
+assert.equal(financial.clients.find(client=>client.id===4).payment_status,'paid');
+assert.equal(financial.clients.find(client=>client.id===4).received,420);
+principal=actor(200,'staff',['customers.view','billing.view']);financial=await call();
+assert.deepEqual(plain(financial.clients.map(({id,due})=>({id,due}))),[{id:2,due:8800}]);
+principal=actor(900,'staff',['customers.view','payments.view']);queries=[];
+assert.equal((await call()).clients.length,0);assert.equal(financeQueries().length,0,'Empty scope never starts a broad financial read');
+principal=actor(100,'staff',['customers.view','payments.view']);
+sqlite.exec("UPDATE payments SET payment_status='completed' WHERE id=9");
+financial=await call();assert.equal(financial.clients.find(client=>client.id===3).payment_status,'paid');
+assert.equal(financial.clients.find(client=>client.id===3).due,0,'Approved completion changes the next loader response');
+sqlite.exec("UPDATE invoices SET amount=.3 WHERE id=301; UPDATE payments SET amount=.1,discount_amount=.2 WHERE id=9");
+financial=await call();assert.equal(financial.clients.find(client=>client.id===3).payment_status,'paid');
+assert.equal(financial.clients.find(client=>client.id===3).due,0,'Currency cents avoid a false remaining fractional balance');
+sqlite.exec("UPDATE invoices SET amount=300 WHERE id=301; UPDATE payments SET amount=300,discount_amount=0,payment_status='pending' WHERE id=9");
+
+// Same saved list permissions and published resource grants as both source
+// lists: knowing the monitoring URL cannot bypass either field policy.
+const collector=()=>actor(100,'staff',['customers.view','payments.view','payments.create']);
+for(const list of ['clients','billing'])for(const label of ['Due','Received','B.Status']){
+ const items=plain(initialItems(list));items.find(item=>item.id==='c'+columnNames[list].indexOf(label)).permission='fixture.financial.read';
+ sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:'+list,JSON.stringify({version:2,revision:1,items}));
+ principal=collector();queries=[];financial=await call();
+ assert.equal(financial.canViewBillingStatus,false,list+' '+label+' denied source permission');assert.equal(financial.canPay,false);
+ assert.equal(financeQueries().length,0);assert.ok(financial.clients.every(row=>!('payment_status' in row)&&!('due' in row)&&!('received' in row)));
+ principal.permissions.push('fixture.financial.read');assert.equal((await call()).canViewBillingStatus,true);
+ sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
+}
+for(const list of ['clients','billing']){
+ const field='c'+columnNames[list].indexOf('Due'),resource=list+'.'+field;
+ const tables=[{key:list,columns:[{key:field,label:{en:'Due',bn:'বকেয়া'},visible:true}]}];
+ sqlite.prepare('INSERT OR REPLACE INTO erp_ui_revisions VALUES(1,?)').run(JSON.stringify({tables}));
+ sqlite.exec('INSERT OR REPLACE INTO erp_ui_publication VALUES(1,1)');
+ sqlite.prepare('INSERT INTO erp_ui_capabilities VALUES(?,?,?)').run(resource,'column','view');
+ principal=collector();queries=[];financial=await call();
+ assert.equal(financial.canViewBillingStatus,false,'Published '+resource+' grant enforced before enrichment');assert.equal(financeQueries().length,0);
+ principal.permissions.push('ui.resource.column.'+resource+'.view');assert.equal((await call()).canPay,true);
+ sqlite.exec('DELETE FROM erp_ui_publication; DELETE FROM erp_ui_capabilities;');
+ const items=plain(initialItems(list));items.find(item=>item.id==='receive').enabled=false;
+ sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:'+list,JSON.stringify({version:2,revision:1,items}));
+ principal=collector();financial=await call();assert.equal(financial.canViewBillingStatus,true);assert.equal(financial.canPay,false,'Disabled source receive action remains disabled');
+ sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
+}
+principal=collector();failedQuery='invoice_balances AS';
+await assert.rejects(call(),/Private fixture database failure/,'Financial failure never fabricates No invoice or zero due');
+principal=actor(100);assert.equal((await call()).canViewBillingStatus,false,'Network-only monitoring never depends on ledger availability');failedQuery='';
 
 for(const permissions of [['customers.view','customers.update'],['customers.view','network.mikrotik.manage'],['customers.view','customers.update','network.mikrotik.manage']]){
  principal=actor(100,'staff',permissions);
@@ -254,10 +344,20 @@ for(const client of previewData.clients){
   const row=responsiveRows.find(html=>html.includes('data-client-id="'+client.id+'"'));
   assert.ok(row.includes('class="ocm-identity"')&&row.includes('class="ocm-status"'),'Identity and status in the same responsive row');
   assert.ok(row.includes('data-roster-group="package"')&&row.includes('Live PPPoE IP'),'Current network data stays in the responsive row');
+  assert.equal((row.match(/class="ocm-rate"/g)||[]).length,1,'Download and upload share one compact row');
+  assert.ok(row.includes('title="Download"')&&row.includes('title="Upload"')&&row.includes('class="ocm-traffic-meta"'),'Both named rate directions, freshness and graph remain available');
   assert.ok(row.includes('href="/customers/'+client.id+'?tab=monitoring#customer-profile-monitoring"'),'Existing profile monitoring entry point');
   assert.ok(row.includes('class="ocm-details"'),'Secondary fields remain available');
   assert.equal((row.match(/role="switch"/g)||[]).length,1,'One permission-gated Internet switch per customer');
+  assert.equal((row.match(/class="billing-status-action"/g)||[]).length,1,'One shared Paid/Due/Partial action beside the existing switch');
+  assert.ok(row.includes('billing-status-button '+client.payment_status),'Real ledger status controls the shared button');
+  assert.ok(row.indexOf('class="billing-status-action"')<row.indexOf('class="ocm-status"'),'Actual connection status follows the payment button');
+  assert.ok(!row.includes('Receive Bill'),'No duplicate receive button');
 }
+assert.ok(responsiveRows.find(row=>row.includes('data-client-id="3"')).includes('Due ৳300'),'Pending payment remains Due in the actual SSR');
+assert.ok(responsiveRows.find(row=>row.includes('data-client-id="1"')).includes('Partial ৳250'),'Completed collection and discount reduce the rendered due');
+assert.ok(responsiveRows.find(row=>row.includes('data-client-id="4"')).includes('✓ Paid'),'Approved settlement renders the shared Paid menu');
+assert.ok(responsiveRows.find(row=>row.includes('data-client-id="5"')).includes('No invoice'),'Missing bill stays distinct from Paid');
 assert.ok(!pageHtml.includes('ocm-cards'),'No hidden duplicate mobile markup');
 const rosterCss=fs.readFileSync('app/styles/client-roster.css','utf8');
 assert.match(rosterCss,/@media\(max-width:1200px\)/,'Card layout starts before desktop controls become cramped');
@@ -283,13 +383,18 @@ assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;server=N
 
 // No saved allocations/OLT metadata are reintroduced through either layout when
 // permission is absent, including data passed by a stale browser loader cache.
-routeData={...previewData,canViewAllocatedIp:false,canOlt:false,canAccounting:false,canInternet:false,canNetworkDetails:false};
+routeData={...previewData,canViewAllocatedIp:false,canOlt:false,canAccounting:false,canInternet:false,canNetworkDetails:false,canViewBillingStatus:false,canPay:false,canViewPayments:false,canEditPayment:false};
 const restricted=renderPage();
 assert.ok(!restricted.includes('192.0.2.99'));
 assert.ok(!restricted.includes('data-erp-style="item:client-saved-ip"'));
 assert.ok(!restricted.includes('North OLT')&&!restricted.includes('name="olt"'));
 assert.ok(!restricted.includes('href="/network/accounting"'));
 assert.ok(!restricted.includes('role="switch"'),'Read-only staff never mount Internet command controls');
+assert.ok(!restricted.includes('class="billing-status-action"')&&!restricted.includes('Due ৳')&&!restricted.includes('Partial ৳'),'Financial visibility guard suppresses stale loader values too');
+routeData={...previewData,canPay:false,canViewPayments:false,canEditPayment:false};
+const billingOnly=renderPage(),dueOnly=billingOnly.match(/<tr data-client-id="3"[\s\S]*?<\/tr>/)[0];
+assert.match(dueOnly,/class="billing-status-button unpaid"[^>]*disabled=""/,'Billing read access does not grant payment collection');
+assert.ok(!billingOnly.includes('Payment History')&&!billingOnly.includes('Edit Payment Notes'),'Payment menu entries require payment read access');
 
 // Unknown rates stay dashes while a real measured zero is visible in both layouts.
 const example=plain(previewData.clients.find(client=>client.id===1));
@@ -390,4 +495,4 @@ if(process.env.ERP_MONITORING_PREVIEW){
   const css='body{font-family:Arial,sans-serif;margin:0;padding:20px;background:#f5f7fb;color:#172033}*{box-sizing:border-box}a{color:inherit;text-decoration:none}button,input,select{font:inherit}';
   fs.writeFileSync(process.env.ERP_MONITORING_PREVIEW,'<!doctype html><meta charset="utf-8"><title>Online Clients Monitoring — isolated fixture preview</title><style>'+css+'</style>'+preview);
 }
-console.log('PASS online client monitoring: actual SQLite loader scopes/filter counts, router+customer identity, freshness and ambiguity, measured same-session rates, optional-schema degradation, bilingual SSR, compact responsive roster, preserved/removable filters, permission-safe details, existing Monitoring links and 30-second visible/idle refresh cleanup.');
+console.log('PASS online client monitoring: actual SQLite scope/filter counts, completed-invoice payment balances and action gates, both source-list/published field permissions, router+customer identity, freshness and ambiguity, measured same-session rates, optional-schema degradation, bilingual SSR, one shared payment action and switch per row, compact responsive roster, preserved/removable filters, permission-safe details, existing Monitoring links and 30-second visible/idle refresh cleanup.');
