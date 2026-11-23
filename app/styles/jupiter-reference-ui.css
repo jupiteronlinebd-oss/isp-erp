@@ -343,7 +343,7 @@
 .j-shell .jbd-dashboard:not([data-theme="dark"]) { background:radial-gradient(ellipse at 83% 7%,#dceafa,transparent 60%),linear-gradient(135deg,#f3f4fb,#e7f1fc)!important }
 .jbd-dashboard[data-theme="dark"] .jbd-client-status-grid b,.jbd-dashboard[data-theme="dark"] .jbd-receipt-amount,.j-shell .jbd-dashboard[data-theme="dark"] .jbd-exec-red>strong { color:#eef7ff }
 @media(min-width:1101px){
-  .j-shell:has(.jbd-dashboard)>.j-sidebar { width:132px!important; flex:0 0 132px; background:radial-gradient(ellipse at 0 94%,#223d93,transparent 38%),linear-gradient(160deg,#142951,#111d46)!important }
+  .j-shell:has(.jbd-dashboard)>.j-sidebar { width:132px!important; flex:0 0 132px }
   .j-shell:has(.jbd-dashboard) .j-sidebar .j-brand { height:46px!important; min-height:46px!important; flex-basis:46px!important; padding-inline:5px!important }
   .j-shell:has(.jbd-dashboard) .j-brand-identity .j-brand-name { font-size:13px!important }
   .j-shell:has(.jbd-dashboard) .j-brand-identity .j-brand-sub { font-size:8px!important }

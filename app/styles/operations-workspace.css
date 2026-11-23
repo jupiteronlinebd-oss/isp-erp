@@ -16,36 +16,7 @@
   --work-line: var(--erp-border, #394c66);
   --work-blue: var(--erp-primary, #87caff);
 }
-.j-shell:not([data-customized]):has(.bp-workspace, .jbd-overview) .j-sidebar {
-  --jos-nav: #102950;
-  --jos-nav-text: #e4efff;
-  --jos-nav-current: #fff;
-  --jos-nav-active: #23497e;
-  --jos-muted: #b5cbea;
-  --jos-line: #335681;
-  --jos-plum: #60caff;
-  --jos-action: #b6dbff;
-  background:
-    radial-gradient(ellipse at 0 105%, #0964a4 0, transparent 33%),
-    linear-gradient(157deg, #102746, #182c59 62%, #202858) !important;
-}
-.j-shell:not([data-customized]):has(.bp-workspace, .jbd-overview)
-  .j-sidebar
-  :is(.j-nav, .j-nav-group) {
-  background: transparent !important;
-}
-.j-shell:not([data-customized]):has(.bp-workspace, .jbd-overview)
-  .j-sidebar
-  .j-brand {
-  --jos-ink: #fff;
-  --jos-paper: #12284c;
-}
-.j-shell:not([data-customized]):has(.bp-workspace, .jbd-overview)
-  .j-sidebar
-  .j-nav
-  a.active {
-  background: linear-gradient(105deg, #165aa7, #20477e) !important;
-}
+/* Navigation keeps the shared shell palette when the workspace changes. */
 .j-shell:not([data-customized]):has(.bp-workspace, .jbd-overview)
   :is(.j-topbar, .jbd-command-bar) {
   --jos-mast: linear-gradient(100deg, #172949, #233363 64%, #17395d);

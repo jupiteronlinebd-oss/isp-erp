@@ -209,7 +209,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 }
 
 export default function CustomersPage() {
-    const { t } = useUiLanguage();
+    const { t, language } = useUiLanguage();
   const localizedKnownStatus = (value: unknown) => {
     const raw = String(value ?? "").trim();
     const key = raw.toLowerCase();
@@ -482,7 +482,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         .customers-page .customer-table th:last-child{border-radius:0 8px 0 0}
         .customers-page .customer-table td{padding:13px 11px;border-bottom:1px solid #f0ebf2;color:#392f40;vertical-align:middle}
         .customers-page .customer-table tr:hover td{background:#fbf8fc}
-        .customers-page .customer-table td a{color:var(--jb-purple)!important}
+        .customers-page .customer-table td a:not(.bill-receive-button){color:var(--jb-purple)!important}
         .customers-page .customer-status{background:#f1edf3;color:#65566b;border:1px solid #e7e0eb;font-weight:650}
         .customers-page .customer-status.active{background:#e8f8f6;color:#087e70;border-color:#c9eee8}
         .customers-page .customer-pages a{border:1px solid var(--jb-line);border-radius:8px;color:var(--jb-purple);font-weight:650}
@@ -508,7 +508,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         .customers-page .customer-table th:last-child{border-radius:0 8px 0 0}
         .customers-page .customer-table td{padding:13px 11px;border-bottom:1px solid #edf2f5;color:#263f50;vertical-align:middle}
         .customers-page .customer-table tr:hover td{background:#f5fafc}
-        .customers-page .customer-table td a{color:#087eae!important;font-weight:700}
+        .customers-page .customer-table td a:not(.bill-receive-button){color:#087eae!important;font-weight:700}
         .customers-page .customer-status{background:#edf2f5;color:#5a6d79;border:1px solid #dce6ed;font-weight:650}
         .customers-page .customer-status.active{background:#e8f8f6;color:#087e70;border-color:#c9eee8}
         .customers-page .customer-pages a{border:1px solid #dce6ed;border-radius:8px;color:#087eae;font-weight:650}
@@ -734,7 +734,10 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
             <button type="submit" form="client-list-filters">{t("Search")}</button>
           </div>
         </div>
-        <div className="customer-table-wrap">
+        <p id="customer-table-scroll-hint" className="customer-scroll-hint">
+          {language === "bn" ? "সব কলাম ও Action দেখতে টেবিলটি ডানে-বামে সরান।" : "Swipe sideways to see all columns and actions."}
+        </p>
+        <div className="customer-table-wrap" tabIndex={0} role="region" aria-label={t("Customer List")} aria-describedby="customer-table-scroll-hint">
           <table id="customer-list-table" className="customer-table">
             <thead>
               <tr>

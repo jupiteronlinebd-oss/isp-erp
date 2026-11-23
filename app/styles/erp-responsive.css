@@ -16,6 +16,9 @@
     --jos-ink:var(--erp-text); --jos-muted:var(--erp-mutedText); --jos-line:var(--erp-border);
     --jos-nav:var(--erp-sidebar); --jos-nav-text:var(--erp-sidebarText); --jos-canvas:var(--erp-background);
   }
+  .j-shell[data-customized=yes] > .j-sidebar {
+    --jos-nav-active:var(--erp-primary); --jos-nav-current:var(--erp-buttonText);
+  }
 }
 @media screen and (min-width:1101px) {
   .j-shell .j-main .j-content .jbd-dashboard .jbd-command-bar {padding-inline-end:calc(var(--account-bar-width,260px) + 12px)!important;flex-wrap:wrap;}

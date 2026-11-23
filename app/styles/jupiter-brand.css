@@ -80,7 +80,7 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 .j-shell[data-theme] .j-brand .j-brand-mark { background: var(--jos-nav) !important; border-color: var(--jos-line) !important; }
 .j-shell[data-theme] .j-sidebar .j-nav-label { color: var(--jos-muted) !important; }
 .j-shell[data-theme] .j-sidebar .j-nav :is(summary,a) { color: var(--jos-nav-text) !important; }
-.j-shell[data-theme] .j-sidebar .j-nav :is(summary,a):hover { background: var(--jos-nav-active) !important; }
+.j-shell[data-theme] .j-sidebar .j-nav :is(summary,a):hover { background: var(--jos-nav-active) !important; color: var(--jos-nav-current) !important; }
 .j-shell[data-theme] .j-sidebar .j-nav a.active {
   background: var(--jos-nav-active) !important;
   color: var(--jos-nav-current) !important;
@@ -238,6 +238,14 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 .j-shell .customer-table :is(th,td)[data-list-col="c24"]:last-child {
   position:sticky; inset-inline-end:0; z-index:1; background:var(--jos-paper);
   box-shadow:-1px 0 var(--jos-line);
+}
+.customer-scroll-hint { display:none; }
+@media screen and (max-width:1024px), screen and (max-device-width:760px) {
+  /* Let the existing wide customer table scroll without a pinned cell covering its content. */
+  .j-shell .customer-table :is(th,td)[data-list-col="c24"]:last-child {
+    position:static; box-shadow:none;
+  }
+  .customer-scroll-hint { display:block; margin:8px 0; color:var(--jos-muted); font-size:12px; }
 }
 @media(max-width:700px) {
   .client-list-toolbar .list-search,.j-shell .bl-page .bl-toolbar form:last-child { margin:0; width:100%; }
