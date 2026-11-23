@@ -950,15 +950,7 @@ export default function DashboardPage() {
       .jbd-manage-cards { margin-top:auto; padding:4px 8px; border:0; border-radius:8px; background:#e9f2fd; color:#174d86; cursor:pointer }
       .jbd-reference-chart:only-child { grid-column:1/-1 }
       @media(min-width:1101px) {
-        .j-shell:has(.jbd-dashboard) .j-sidebar { width:151px }
-        .j-shell:has(.jbd-dashboard) .j-nav { padding:6px }
-        .j-shell:has(.jbd-dashboard) .j-nav a,.j-shell:has(.jbd-dashboard) .j-nav summary { font-size:12px; padding:7px 5px; line-height:1.3 }
-        .j-shell:has(.jbd-dashboard) .j-brand { height:45px!important; min-height:45px!important; flex-basis:45px!important; gap:5px!important }
-        .j-shell:has(.jbd-dashboard) .j-brand-mark { transform:scale(.78); margin:-5px }
-        .j-shell:has(.jbd-dashboard) .j-brand-name { font-size:12px!important }
         .j-shell:has(.jbd-dashboard) .j-content { padding:0 }
-        .j-shell:has(.jbd-dashboard) .j-topbar { height:43px; min-height:43px; background:linear-gradient(105deg,#182350,#1c3461)!important }
-        .j-shell:has(.jbd-dashboard) .j-top-search input { padding:4px 9px }
         .jbd-dashboard { padding:5px 10px 24px }
         .jbd-dashboard .jbd-command-bar { padding:5px 10px; margin-bottom:2px; gap:6px }
         .jbd-dashboard .jbd-command-brand { gap:9px }
