@@ -28,6 +28,8 @@ const clientAuth = modules.get(path.resolve('app/lib/client-auth.server.ts')).na
 const staffRoute = modules.get(path.resolve('app/routes/api.login.tsx')).namespace;
 assert.deepEqual(Object.keys(staffRoute), ['action'], 'Server-only login helpers must not become extra route exports in the client build');
 const clientRoute = modules.get(path.resolve('app/routes/api.client.login.tsx')).namespace;
+const portalRoute=await load('app/routes/api.portal.login.tsx');await portalRoute.evaluate();
+const heartbeatRoute=await load('app/routes/api.session-heartbeat.tsx');await heartbeatRoute.evaluate();
 const sessionRoute = await load('app/routes/api.mobile.session.tsx'); await sessionRoute.evaluate();
 // Use the full real Worker boundary as well as the real route. Only the final
 // framework dispatcher and unused platform/router dependencies are doubles.
@@ -47,6 +49,8 @@ vm.runInNewContext(workerCode, {
       delegated++;
       const pathname = new URL(request.url).pathname;
       const handler = pathname === '/api/mobile/unified-login' ? unified.namespace.action
+        : pathname === '/api/portal/login' ? portalRoute.namespace.action
+        : ['/api/session-heartbeat','/api/client/session-heartbeat'].includes(pathname) ? heartbeatRoute.namespace.action
         : pathname === '/api/login' ? staffRoute.action
         : pathname === '/api/client/login' ? clientRoute.action
         : pathname === '/api/mobile/session' ? sessionRoute.namespace.loader : null;
@@ -216,6 +220,36 @@ reset(); response = await invoke(makeRequest({ ...input('employee'), email: 'emp
 body = await response.json(); assert.equal(response.status, 200); assert.equal(body.kind, undefined); assert.equal(body.mobileToken, undefined);
 reset(); response = await invoke(makeRequest({ ...input('C100'), customerCode: 'C100' }, { 'X-Jupiter-Mobile': '0' }, 'https://erp.example.invalid/api/client/login'));
 body = await response.json(); assert.equal(response.status, 200); assert.equal(body.kind, undefined); assert.equal(body.mobileToken, undefined);
+
+// The shared web form chooses the destination on the server and never exposes a mobile token.
+sqlite.exec("INSERT INTO permissions VALUES(4,'branches.manage');INSERT INTO hrm_staff_permission_overrides VALUES(5,4,1)");
+for(const [identifier,next] of [['C100','/client'],['admin','/'],['employee','/my-profile'],['reseller','/pop/list']]){
+ reset();
+ const request=makeRequest(input(identifier,{role:'admin',next:'/'}),{Cookie:'jupiter_client_session=previous; jupiter_session=previous'},'https://erp.example.invalid/api/portal/login');
+ const res=await invoke(request);
+ assert.equal(res.status,200);
+ assert.deepEqual(await res.json(),{success:true,next});
+ const [active,expired]=res.headers.getSetCookie();
+ assert.match(expired,/Max-Age=0/);
+ const customer=next==='/client';
+ assert.ok(active.startsWith(customer?'jupiter_client_session=':'jupiter_session='));
+ assert.ok(expired.startsWith(customer?'jupiter_session=':'jupiter_client_session='));
+ const endpoint=customer?'/api/client/session-heartbeat':'/api/session-heartbeat';
+ const beat=(path=endpoint,overrides={})=>invoke(makeRequest({}, {Cookie:active.split(';')[0],...overrides},'https://erp.example.invalid'+path));
+ let tick=await beat();assert.equal(tick.status,200);assert.equal(tick.headers.get('Set-Cookie'),active);
+ assert.equal((await beat(endpoint,{Origin:'https://other.example.invalid'})).status,403);
+ assert.equal((await beat(customer?'/api/session-heartbeat':'/api/client/session-heartbeat')).status,401);
+ failSql=customer?'JOIN customer_portal_auth':'LEFT JOIN hrm_staff_account_controls';
+ tick=await beat();assert.equal(tick.status,503);assert.equal((await tick.json()).should_logout,undefined);failSql='';
+ const cached=sessionKeys()[0],before=cache.get(cached);
+ const actorRequest=new Request('https://erp.example.invalid',{headers:{Cookie:active.split(';')[0]}});
+ await (customer?clientAuth.destroyClientSession(env,actorRequest):auth.destroyStaffSession(env,actorRequest));
+ cache.set(cached,before); // Simulate a heartbeat completing after logout.
+ assert.equal((await beat()).status,401);
+}
+reset();
+response=await invoke(makeRequest(input('collision'),{},'https://erp.example.invalid/api/portal/login'));
+assert.equal(response.status,401);assert.equal(sessionKeys().length,0);
 
 // GPS validation remains before failed-credential accounting, exactly as in the
 // existing handlers: malformed/missing location is a 400 validation failure and

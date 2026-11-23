@@ -3605,7 +3605,6 @@ export const bn = {
   "GPS timed out. Enable location and save again.": "GPS-এর সময়সীমা শেষ হয়েছে। Location চালু করে আবার সংরক্ষণ করুন।",
   "Phone GPS location could not be found. Turn on location and try again.": "ফোনের GPS অবস্থান পাওয়া যায়নি। Location চালু করে আবার চেষ্টা করুন।",
   "Alternatively, place the pin on the map and save it.": "অথবা মানচিত্রে pin বসিয়ে সংরক্ষণ করুন।",
-  "◎ Allow Browser Location / Use GPS": "◎ Browser Location অনুমতি দিন / GPS ব্যবহার করুন",
   "Allow use of current location": "বর্তমান অবস্থান ব্যবহারের অনুমতি দিন",
   "Browser location permission is needed to show your phone's current location on the map. The browser will ask you to Allow or Block next.": "মানচিত্রে ফোনের বর্তমান অবস্থান দেখাতে browser-এর location permission দরকার। পরের ধাপে browser Allow অথবা Block করার অনুমতি চাইবে।",
   "GPS requires a secure HTTPS website.": "GPS ব্যবহারের জন্য secure HTTPS website প্রয়োজন।",
@@ -4171,4 +4170,8 @@ export const bn = {
   "Zone / Sub Zone": "জোন / সাব-জোন",
   "Mark this customer recovered and return it to Active status?": "এই গ্রাহকের সংযোগ পুনরুদ্ধার করে আবার সক্রিয় করবেন?",
   "Recovery": "পুনরুদ্ধার",
+  "Unable to sign in with these credentials. Contact support if needed.": "ইউজার আইডি বা পাসওয়ার্ড দিয়ে লগইন করা যায়নি। প্রয়োজনে সহায়তায় যোগাযোগ করুন।",
+  "Please try signing in again.": "আবার লগইন করার চেষ্টা করুন।",
+  "Too many login attempts. Try again in 15 minutes.": "লগইনের চেষ্টা অনেকবার হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।",
+  "Login ID and password are required": "ইউজার আইডি ও পাসওয়ার্ড দিন।",
 } as const;

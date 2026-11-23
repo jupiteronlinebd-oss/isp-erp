@@ -40,12 +40,23 @@ export default function SessionLocationGuard(){
    }catch{notice(true);}
    finally{probing=false;}
   };
-  const tick=()=>{
+  const tick=async()=>{
    if(!mounted||expired||document.visibilityState==="hidden")return;
    if(required===null){void probe(true);return;}
    if(required===false||inFlight)return;
    if(!navigator.geolocation){notice(true);void probe();return;}
    inFlight=true;
+   if(navigator.permissions?.query){
+    try{
+     const permission=await navigator.permissions.query({name:"geolocation"});
+     if(!mounted||expired||document.visibilityState==="hidden"){inFlight=false;return;}
+     if(permission.state==="denied"){inFlight=false;notice(true);void probe();return;}
+    }catch{
+     // Some browsers reject Permissions API queries even when geolocation works.
+     // The normal GPS callback remains authoritative; never infer revocation.
+    }
+   }
+   if(!mounted||expired||document.visibilityState==="hidden"){inFlight=false;return;}
    navigator.geolocation.getCurrentPosition(async position=>{
     if(!mounted||expired){inFlight=false;return;}
     try{

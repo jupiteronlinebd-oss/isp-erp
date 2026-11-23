@@ -20,7 +20,8 @@ type AuthValue = { identity: MobileIdentity | null; loading: boolean; error: str
 const AuthContext = createContext<AuthValue | null>(null);
 const asJson = async (response: Response) => response.json().catch(() => ({})) as Promise<any>;
 async function locationPayload() {
-  const permission = await Location.requestForegroundPermissionsAsync();
+  const existing = await Location.getForegroundPermissionsAsync();
+  const permission = existing.granted || existing.canAskAgain === false ? existing : await Location.requestForegroundPermissionsAsync();
   if (!permission.granted) throw new Error('Location permission is required to sign in to JupiterBD ERP.');
   const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
   return { latitude: position.coords.latitude, longitude: position.coords.longitude, accuracy: position.coords.accuracy };
@@ -112,7 +113,8 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     return () => subscription.remove();
   }, [retryOnForeground, identity, restore]);
   useEffect(() => {
-    if (identity?.kind !== 'staff' || Platform.OS === 'web') return;
+    if (!identity) return;
+    const kind = identity.kind;
     let cancelled = false;
     // An old location/heartbeat response must never revoke a newer login.
     // Both a fresh login and explicit logout advance this generation.
@@ -139,7 +141,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     };
     const checkpoint = async () => {
       // Foreground only: no background location collection or geofence bypass.
-      if (!isCurrentSession() || checkpointInFlight || AppState.currentState !== 'active') return;
+      if (kind !== 'staff' || Platform.OS === 'web' || !isCurrentSession() || checkpointInFlight || AppState.currentState !== 'active') return;
       checkpointInFlight = true;
       try {
         const status = await apiRequest('/api/session-location');
@@ -184,13 +186,15 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     const heartbeat = async () => {
       if (!isCurrentSession() || AppState.currentState !== 'active') return;
       try {
-        const response = await apiRequest('/api/session-heartbeat', { method: 'POST' });
+        const path = kind === 'client' ? '/api/client/session-heartbeat' : '/api/session-heartbeat';
+        const response = await apiRequest(path, { method: 'POST' });
         if (isCurrentSession()) await rejectExpiredSession(response);
       } catch { /* Transient connectivity loss does not erase the local session. */ }
     };
+    void heartbeat();
     const heartbeatTimer = setInterval(() => { void heartbeat(); }, 4 * 60 * 1000);
     const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active' && isCurrentSession()) void checkpoint();
+      if (state === 'active' && isCurrentSession()) { void heartbeat(); void checkpoint(); }
     });
     return () => { cancelled = true; clearInterval(timer); clearInterval(heartbeatTimer); subscription.remove(); };
   }, [identity]);

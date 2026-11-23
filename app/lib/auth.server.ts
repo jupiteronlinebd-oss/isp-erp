@@ -55,13 +55,13 @@ export async function refreshStaffGeoVerification(env:AuthEnv,request:Request,op
 export const createStaffSession=createAdminSession;
 export async function destroyAdminSession(env:AuthEnv,request:Request):Promise<void>{
  const token=readSessionToken(request);
- if(token)await Promise.all([env.CACHE.delete("auth:session:"+token),env.DB.prepare("DELETE FROM staff_geo_active_sessions WHERE session_digest=?").bind(await digestHex(token)).run()]);
+ if(token)await Promise.all([env.CACHE.put("auth:revoked:"+token,"1",{expirationTtl:Math.max(SESSION_TTL_SECONDS,REMEMBER_SESSION_TTL_SECONDS)}),env.CACHE.delete("auth:session:"+token),env.DB.prepare("DELETE FROM staff_geo_active_sessions WHERE session_digest=?").bind(await digestHex(token)).run()]);
 }
 export const destroyStaffSession=destroyAdminSession;
 export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=false,options:{throwOnError?:boolean}={}):Promise<StaffSession|null>{
  const token=readSessionToken(request);if(!token)return null;
  try{
-  const key="auth:session:"+token;const stored=await env.CACHE.get(key);if(!stored)return null;
+  const key="auth:session:"+token;const [stored,revoked]=await Promise.all([env.CACHE.get(key),env.CACHE.get("auth:revoked:"+token)]);if(!stored||revoked==="1")return null;
   let parsed:{staffId?:number;createdAt?:number;geoEnforced?:boolean;lastActivityAt?:number;rememberMe?:boolean}|null;
   try{parsed=JSON.parse(stored)}catch{return null;}
   if(!parsed||typeof parsed!=="object")return null;

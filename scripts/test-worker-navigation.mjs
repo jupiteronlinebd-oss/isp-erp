@@ -31,14 +31,14 @@ const env = {
   } }
 };
 const request = (path, options={}) => worker.fetch(new Request(origin+path, options),env,{});
-for (const page of ["/customers?status=active", "/billing/list", "/my-profile"]) {
+for (const page of ["/customers?status=active", "/billing/list", "/my-profile", "/client", "/client/login"]) {
   const response=await request(page);
   assert.equal(response.status,302);
   assert.equal(response.headers.get("Location"),origin+"/login");
 }
 for (const [path,login] of [
   ["/_root.data","/login"], ["/customers.data?status=active","/login"], ["/billing/list.data","/login"],
-  ["/client.data","/client/login"], ["/client/usage.data","/client/login"]
+  ["/client.data","/login"], ["/client/usage.data","/login"], ["/client/login.data","/login"]
 ]) {
   const res=await request(path);
   assert.equal(res.status,204,path);
@@ -46,7 +46,7 @@ for (const [path,login] of [
   assert.equal(res.headers.get("X-Remix-Reload-Document"),"true");
   assert.equal(await res.text(),"");
 }
-for (const path of ["/login.data", "/client/login.data", "/client/register.data", "/forgot-password.data"]) {
+for (const path of ["/login.data", "/client/register.data", "/forgot-password.data"]) {
   const response=await request(path);
   assert.equal(response.status,200,path);
   assert.equal(response.headers.get("X-Remix-Response"),"yes");

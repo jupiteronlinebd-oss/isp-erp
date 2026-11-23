@@ -3,20 +3,21 @@ import {Link,useLoaderData,useRevalidator,type LoaderFunctionArgs} from "react-r
 import {editPage,requireUi,type UiEnv} from "../lib/ui-settings.server";
 import {UiEditor} from "../components/UiEditor";
 import {paintStyle} from "../components/PublishedUi";
+import {LoginDesignPreview} from "../components/LoginDesignPreview";
 import {imageUrl} from "../lib/ui-catalog";
 import {useUiLanguage} from "../lib/use-ui-language";
 import {downloadSettings,readSettings} from "../lib/ui-files.client";
 import {RolesPanel} from "../components/UiRoles";
 import type {UiConfig} from "../lib/ui-types";
-export async function loader({request,context}:LoaderFunctionArgs){const env=context.cloudflare.env as UiEnv;return editPage(env,await requireUi(env,request,"ui.customize"));}
+export async function loader({request,context}:LoaderFunctionArgs){const env=context.cloudflare.env as UiEnv;return {...await editPage(env,await requireUi(env,request,"ui.customize")),initialTab:new URL(request.url).searchParams.get("tab")==="login"?8:0};}
 const modules=[
  ["Brand identity","ব্র্যান্ড পরিচিতি",["branding"]],["Dashboard cards","ড্যাশবোর্ড কার্ড",["widgets"]],["Navigation","মেনু ও নেভিগেশন",["navigation","actions","helpLocations"]],
  ["Theme & typography","থিম ও ফন্ট",["theme","appearanceOverrides"]],["Roles & access","রোল ও অনুমতি",[]],["Forms & tables","ফর্ম ও তালিকা",["forms","tables"]],
- ["Invoices & receipts","ইনভয়েস ও রসিদ",["documents"]],["Backup & history","ব্যাকআপ ও ইতিহাস",[]]
+ ["Invoices & receipts","ইনভয়েস ও রসিদ",["documents"]],["Backup & history","ব্যাকআপ ও ইতিহাস",[]],["Login page","লগইন পেজ",["branding"]]
 ] as const;
 export default function Customizer(){
  const data=useLoaderData<typeof loader>(),{language}=useUiLanguage(),bn=language==="bn",l=(en:string,bd:string)=>bn?bd:en;
- const revalidator=useRevalidator(),[tab,setTab]=useState(0),[config,setConfig]=useState(data.config),[version,setVersion]=useState(data.version),[base,setBase]=useState(data.base),[dirty,setDirty]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[night,setNight]=useState(false);
+ const revalidator=useRevalidator(),[tab,setTab]=useState(data.initialTab),[config,setConfig]=useState(data.config),[version,setVersion]=useState(data.version),[base,setBase]=useState(data.base),[dirty,setDirty]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[night,setNight]=useState(false);
  const previousRequest=useRef({signature:"",id:""});
  const can=(p:string)=>data.permissions.includes("*")||data.permissions.includes(p);
  const changed=(c:UiConfig)=>{setConfig(c);setDirty(true);setMessage("");};
@@ -34,15 +35,17 @@ export default function Customizer(){
   }catch(e){setMessage(String(e instanceof Error?e.message:e));}finally{setBusy(false);}
  }
  async function exportFile(format:"xlsx"|"json"){try{const response=await fetch("/api/ui-settings");if(!response.ok)throw Error(await response.text());await downloadSettings(await response.json(),format);}catch(e){setMessage(String(e));}}
+
  const preset=config.theme.presets.find(v=>v.key===config.theme.activePreset)||config.theme.presets[0];
  const palette=preset?.[night?"dark":"light"],logo=imageUrl(config.branding.logoMode,config.branding.logoAsset,"/jupiter-logo.svg");
  return <main className="uc"><header className="uc-title"><div><small>{l("Settings","সেটিংস")} / {l("Workspace","ওয়ার্কস্পেস")}</small><h1>{l("ERP Customizer","ইআরপি কাস্টমাইজার")}</h1></div><div className="uc-actions">
  <button disabled={busy||!dirty} onClick={()=>save("draft")}>{l("Save draft","খসড়া রাখুন")}</button>
  {can("ui.publish")&&<button className="uc-primary" disabled={busy||(!dirty&&!version)} onClick={()=>save("publish")}>{l("Publish","প্রকাশ করুন")}</button>}</div></header>
  {message&&<p className="uc-status" role="status">{message}</p>}
- <div className="uc-workspace"><aside className="uc-tabs">{modules.map(([en,bd],i)=><button key={en} aria-current={tab===i?"page":undefined} onClick={()=>setTab(i)}>{l(en,bd)}</button>)}</aside>
- <section className="uc-panel"><h2>{modules[tab][bn?1:0]}</h2>{modules[tab][2].map(section=><UiEditor key={section} section={section} config={config} bn={bn} canUpload={can("ui.brand.assets")} onChange={changed}/>)}
+ <div className={"uc-workspace"+(tab===8?" uc-login-workspace":"")}><aside className="uc-tabs">{modules.map(([en,bd],i)=><button key={en} aria-current={tab===i?"page":undefined} onClick={()=>setTab(i)}>{l(en,bd)}</button>)}</aside>
+ <section className="uc-panel"><h2>{modules[tab][bn?1:0]}</h2>{tab===8&&<LoginDesignPreview branding={config.branding} theme={config.theme} bn={bn} night={night}/>}{modules[tab][2].map(section=><UiEditor key={section} section={section} loginPage={tab===8} config={config} bn={bn} canUpload={can("ui.brand.assets")} onChange={changed}/>)}
  {tab===4&&<RolesPanel bn={bn} administrator={["admin","super_admin"].includes(data.role)}/>}
+ {tab===6&&can("settings.invoice_brand.manage")&&<div className="uc-tools"><Link to="/settings/invoice-brand">{l("Upload or change invoice logo","ইনভয়েসের লোগো আপলোড বা পরিবর্তন করুন")}</Link></div>}
  {tab===5&&<div className="uc-tools"><Link to="/settings/list-layout/clients">{l("Client List columns & actions","গ্রাহক তালিকার কলাম ও অ্যাকশন")}</Link><Link to="/settings/list-layout/billing">{l("Billing List columns & actions","বিল তালিকার কলাম ও অ্যাকশন")}</Link><Link to="/customers/new">{l("Client form","গ্রাহক ফর্ম")}</Link></div>}
  {tab===7&&<><div className="uc-tools">{can("ui.settings.export")&&<><button onClick={()=>exportFile("json")}>JSON ↓</button><button onClick={()=>exportFile("xlsx")}>Excel ↓</button></>}
  {can("ui.settings.import")&&can("ui.publish")&&<label className="uc-field">{l("Import settings","সেটিংস আমদানি")}<input type="file" accept=".json,.xlsx" onChange={async e=>{const f=e.target.files?.[0];if(!f)return;try{const next=await readSettings(f);if(window.confirm(l("Publish imported settings?","আমদানি করা সেটিংস প্রকাশ করবেন?")))await save("import",next);}catch(err){setMessage(String(err));}}}/></label>}

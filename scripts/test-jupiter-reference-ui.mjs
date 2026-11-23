@@ -19,7 +19,7 @@ assert.ok(shell.includes('className="j-brand-mark"'), "ERP sidebar logo needs a 
 assert.ok(shell.includes('<div className="j-brand-name">{brand?.companyName||"JupiterBD ERP"}</div>'), "Use the approved readable sidebar ERP wordmark");
 assert.ok(theme.includes(".j-shell .j-brand-mark .j-brand-logo"), "Reference logo icon crop must override inline legacy styling");
 assert.ok(theme.includes(".j-shell .j-brand-identity .j-brand-name"), "ERP wordmark must be readable at sidebar scale");
-assert.ok(read("app/routes/login.tsx").includes('"/jupiter-logo.svg?v=20261122-ref"'), "Login must not reuse an outdated cached logo");
+assert.ok(read("app/lib/ui-catalog.ts").includes('"/jupiter-logo.svg?v=20261122-ref"'), "Login must not reuse an outdated cached logo");
 
 assert.ok(shell.includes('import "./styles/jupiter-reference-ui.css";'), "Reference styles must load in the existing ERP layout");
 

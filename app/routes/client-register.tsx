@@ -48,7 +48,7 @@ export default function ClientRegister() {
   const bn=language==="bn";
   const result=useActionData<typeof action>()?.result;
   const busy=useNavigation().state!=="idle";
-  return <main className="entry-public"><nav className="entry-nav"><a href="/login">{bn?"স্টাফ লগইন":"Staff sign in"}</a><a href="/client/login">{bn?"ক্লায়েন্ট লগইন":"Client sign in"}</a><button className="entry-back" onClick={toggle}>{bn?"English":"বাংলা"}</button></nav>
+  return <main className="entry-public"><nav className="entry-nav"><a href="/login">{bn?"লগইন করুন":"Sign in"}</a><button className="entry-back" onClick={toggle}>{bn?"English":"বাংলা"}</button></nav>
     <div className="entry-center"><section className="entry-card" data-erp-style="client-registration">
       <h1>{bn?"ক্লায়েন্ট রেজিস্ট্রেশন":"Client registration"}</h1>
       {result==="received"?<p role="status">{bn?"তথ্য মিললে আমাদের টিম আপনার পোর্টাল অ্যাক্সেসের আবেদন পর্যালোচনা করবে।":"If your details match, our team will review your request for portal access."}</p>:

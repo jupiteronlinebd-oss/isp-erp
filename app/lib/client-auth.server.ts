@@ -7,7 +7,7 @@ const SESSION_TTL_SECONDS = 60 * 60 * 8;
 function randomToken(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
-function readToken(request: Request): string | null {
+export function readClientSessionToken(request: Request): string | null {
   const authorization = request.headers.get("Authorization") || "";
   const bearer = /^Bearer\s+([0-9a-f]{64})$/i.exec(authorization)?.[1];
   if (bearer) return bearer;
@@ -27,16 +27,22 @@ export async function createClientSession(env: AuthEnv, customerId: number): Pro
   await env.CACHE.put("client-auth:session:" + token, JSON.stringify({ customerId }), { expirationTtl: SESSION_TTL_SECONDS });
   return token;
 }
-export async function destroyClientSession(env: AuthEnv, request: Request): Promise<void> {
-  const token = readToken(request);
-  if (token) await env.CACHE.delete("client-auth:session:" + token);
+async function revokeClientToken(env:AuthEnv,token:string){
+  await Promise.all([
+    env.CACHE.put("client-auth:revoked:"+token,"1",{expirationTtl:SESSION_TTL_SECONDS}),
+    env.CACHE.delete("client-auth:session:"+token),
+  ]);
 }
-export async function getClientSession(env: AuthEnv, request: Request): Promise<ClientSession | null> {
-  const token = readToken(request);
+export async function destroyClientSession(env: AuthEnv, request: Request): Promise<void> {
+  const token = readClientSessionToken(request);
+  if (token) await revokeClientToken(env,token);
+}
+export async function getClientSession(env: AuthEnv, request: Request, options:{touch?:boolean;throwOnError?:boolean}={}): Promise<ClientSession | null> {
+  const token = readClientSessionToken(request);
   if (!token) return null;
   try {
-    const raw = await env.CACHE.get("client-auth:session:" + token);
-    if (!raw) return null;
+    const [raw,revoked] = await Promise.all([env.CACHE.get("client-auth:session:" + token),env.CACHE.get("client-auth:revoked:" + token)]);
+    if (!raw || revoked==="1") return null;
     const parsed = JSON.parse(raw) as { customerId?: number };
     const customerId = Number(parsed.customerId);
     if (!Number.isSafeInteger(customerId) || customerId <= 0) return null;
@@ -49,8 +55,10 @@ export async function getClientSession(env: AuthEnv, request: Request): Promise<
       await env.CACHE.delete("client-auth:session:" + token);
       return null;
     }
+    if(options.touch)await env.CACHE.put("client-auth:session:"+token,raw,{expirationTtl:SESSION_TTL_SECONDS});
     return { customerId: Number(row.id), name: row.name, clientCode: row.client_code };
-  } catch {
+  } catch (error) {
+    if(options.throwOnError)throw error;
     return null;
   }
 }
@@ -79,12 +87,10 @@ export async function setClientPassword(env: AuthEnv, customerId: number, passwo
     for (const key of page.keys) {
       const value = await env.CACHE.get(key.name);
       if (!value) continue;
-      try {
-        const session = JSON.parse(value) as { customerId?: number };
-        if (Number(session.customerId) === customerId) await env.CACHE.delete(key.name);
-      } catch {
-        await env.CACHE.delete(key.name);
-      }
+      let session:{customerId?:number};
+      try { session=JSON.parse(value); }
+      catch { await env.CACHE.delete(key.name); continue; }
+      if(Number(session.customerId)===customerId)await revokeClientToken(env,key.name.slice("client-auth:session:".length));
     }
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
