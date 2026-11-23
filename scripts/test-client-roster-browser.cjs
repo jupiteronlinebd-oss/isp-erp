@@ -271,6 +271,7 @@ async function checkSavedCollection(page,name,label){
   await dialog.locator('button[type="submit"]').click();
   assert.ok(await note.evaluate(element=>element===document.activeElement&&!element.validity.valid),'Blank Advance reason is blocked and focused');
   await note.fill('Advance requested by fixture customer');
+  assert.equal(await dialog.locator('[data-collection-method]').inputValue(),'cash','Cash is the initial Advance method');
   for(const method of ['cash','bkash','nagad']){
     await dialog.locator('[data-collection-method]').selectOption(method);
     const picked=dialog.locator('[data-collection-method] option:checked');
@@ -289,6 +290,8 @@ async function checkSavedCollection(page,name,label){
   assert.match(await dialog.innerText(),/VAT is not tracked/);
   assert.equal(await advanced.isVisible(),true);
   const method=dialog.locator('[data-collection-method]');
+  assert.equal(await method.inputValue(),'nagad','Unrelated receiver changes preserve the selected method');
+  await method.selectOption('cash');
   assert.equal(await method.inputValue(),'cash');
   assert.equal(await method.locator('option').first().getAttribute('value'),'cash');
   assert.ok((await method.boundingBox()).height>=44);
@@ -381,10 +384,13 @@ async function checkBillingSettingsWorkflow(page,label){
   await dialog.waitFor({state:'hidden'});await assertSingleUpdate(page,before,'billing-settings');
   assert.equal(await page.locator('dialog[open].cbs-dialog').count(),0,'A verified expiry/grace/VIP save closes its form automatically');
   assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).length),successfulPostsBefore+1,'Successful settings save performs exactly one POST');
-  assert.equal(await menu.evaluate(element=>{
+  // The existing settings dialog restores focus in requestAnimationFrame after unmount.
+  await page.waitForFunction(element=>{
     const target=element.open?element.querySelector('[data-roster-action="extend-date"]'):element.querySelector('summary');
-    return target===document.activeElement&&target.getBoundingClientRect().width>0&&target.getBoundingClientRect().height>0;
-  }),true,'Automatic close restores focus to the visible expiry trigger or closed Action summary');
+    return !!target&&target===document.activeElement&&target.getBoundingClientRect().width>0&&target.getBoundingClientRect().height>0;
+  },await menu.elementHandle(),{timeout:3000}).catch(error=>{
+    throw new Error('Automatic close did not restore focus to the visible expiry trigger or closed Action summary',{cause:error});
+  });
   const saved=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).at(-1));
   assert.deepEqual(saved.body,{customer_id:1,version:'1'.padStart(64,'0'),changes:{expiry:'2026-12-05',graceUntil:'2026-12-07',isVip:true,remarks:'Fixture requested extension and VIP protection.'}});
   if(await menu.getAttribute('open')===null)await menu.locator('summary').click();
