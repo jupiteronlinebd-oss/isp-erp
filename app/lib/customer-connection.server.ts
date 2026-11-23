@@ -56,21 +56,34 @@ export async function customerConnectionRead(db:D1Database,customerId:number){
    pppoe_unique:Boolean(user&&Number(count?.n)===1),
    agent:agent?.connection_mode==="router_agent"?agent:null};
 }
-export async function requestConnection(db:D1Database,customerId:number,desired:DesiredConnection,actor:number,expectedVersion:number){
+/** Internal callers may atomically guard a scheduled request and append its
+ * schedule/queue audit. SQL is server-owned, never supplied by an API caller.
+ */
+export type ConnectionRequestTransaction = {
+ condition:string; bindings:(string|number|null)[];
+ afterAccepted:(version:number)=>D1PreparedStatement[];
+};
+export async function requestConnection(db:D1Database,customerId:number,desired:DesiredConnection,actor:number,expectedVersion:number,transaction?:ConnectionRequestTransaction){
  const customer=await db.prepare("SELECT trim(COALESCE(username,'')) AS username FROM customers WHERE id=? AND archived_at IS NULL").bind(customerId).first<{username:string}>();
  if(!customer)return json({success:false,error:"Customer unavailable"},404);
  const requestedPppoe=customer.username;
  const previous=await db.prepare("SELECT desired_state,version,sync_state,requested_pppoe_username FROM customer_connection_control WHERE customer_id=?").bind(customerId).first<Row>();
  const version=Number(previous?.version||0);
  if(version!==expectedVersion)return json({success:false,error:"Connection state changed; refresh before retrying"},409);
- if(previous?.desired_state===desired&&previous.requested_pppoe_username===requestedPppoe)return json({success:true,data:previous,version,sync_state:previous.sync_state});
+ if(previous?.desired_state===desired&&previous.requested_pppoe_username===requestedPppoe)
+  return transaction?json({success:false,error:"Scheduled Internet setting is no longer a change"},409):json({success:true,data:previous,version,sync_state:previous.sync_state});
  const next=version+1;
+ const condition=transaction?" AND ("+transaction.condition+")":"";
+ const bindings=transaction?.bindings||[];
  const command=previous
-  ? db.prepare("UPDATE customer_connection_control SET desired_state=?,sync_state='pending',version=?,requested_pppoe_username=?,requested_by_staff_id=?,requested_at=datetime('now'),last_error=NULL,next_retry_at=NULL,retry_count=0 WHERE customer_id=? AND version=?")
-   .bind(desired,next,requestedPppoe,actor,customerId,version)
-  : db.prepare("INSERT OR IGNORE INTO customer_connection_control(customer_id,desired_state,sync_state,version,requested_pppoe_username,requested_by_staff_id) VALUES(? ,?,'pending',1,?,?)")
-   .bind(customerId,desired,requestedPppoe,actor);
- const result=await command.run();
+  ? db.prepare("UPDATE customer_connection_control SET desired_state=?,sync_state='pending',version=?,requested_pppoe_username=?,requested_by_staff_id=?,requested_at=datetime('now'),last_error=NULL,next_retry_at=NULL,retry_count=0 WHERE customer_id=? AND version=?"+condition)
+   .bind(desired,next,requestedPppoe,actor,customerId,version,...bindings)
+  : transaction
+   ? db.prepare("INSERT OR IGNORE INTO customer_connection_control(customer_id,desired_state,sync_state,version,requested_pppoe_username,requested_by_staff_id) SELECT ?,?,'pending',1,?,? WHERE ("+transaction.condition+")")
+     .bind(customerId,desired,requestedPppoe,actor,...bindings)
+   : db.prepare("INSERT OR IGNORE INTO customer_connection_control(customer_id,desired_state,sync_state,version,requested_pppoe_username,requested_by_staff_id) VALUES(? ,?,'pending',1,?,?)")
+     .bind(customerId,desired,requestedPppoe,actor);
+ const result=transaction?(await db.batch([command,...transaction.afterAccepted(next)]))[0]:await command.run();
  if(Number(result.meta?.changes)!==1)
   return json({success:false,error:"Concurrent request; refresh and retry"},409);
  // The database trigger writes requested audit in the same SQLite transaction.
@@ -95,7 +108,8 @@ export async function pullConnectionCommands(db:D1Database,routerId:number):Prom
  AND mr.is_active=1 AND COALESCE(d.router_count,0)<=1
  AND (d.device_router_id IS NULL OR p.mikrotik_router_id IS NULL OR d.device_router_id=p.mikrotik_router_id)
  JOIN network_ingest_routers ir ON ir.mikrotik_router_id=mr.id AND ir.id=? AND ir.is_active=1
- WHERE c.archived_at IS NULL AND q.sync_state IN ('pending','failed') AND (q.desired_state!='off' OR q.requested_by_staff_id IS NOT NULL OR COALESCE(${customerGraceSql},'')<date('now','+6 hours'))
+ WHERE c.archived_at IS NULL AND q.sync_state IN ('pending','failed')
+   AND (q.desired_state!='off' OR q.requested_by_staff_id IS NOT NULL OR (COALESCE(c.is_vip,0)=0 AND COALESCE(${customerGraceSql},'')<date('now','+6 hours')))
    AND (q.next_retry_at IS NULL OR datetime(q.next_retry_at)<=datetime('now'))
    AND length(trim(COALESCE(c.username,'')))>0
    AND q.requested_pppoe_username=trim(c.username)

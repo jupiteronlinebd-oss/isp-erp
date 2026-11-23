@@ -1,6 +1,9 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer, getCustomersPaginated } from "../lib/db";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
+import { listActionGranted, listForStaff, readListLayout } from "../lib/list-layout.server";
+import { mergeTable, tableSettings } from "../lib/ui-table.server";
 
 /**
  * Permission-checked customer directory and creation endpoint.
@@ -13,6 +16,22 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if (!session) return Response.json({ success: false, message: "Authentication required" }, { status: 401 });
   if (!hasPermission(session, "customers.view")) return Response.json({ success: false, message: "Customer view permission required" }, { status: 403 });
   const url = new URL(request.url);
+  if(url.searchParams.get("view")==="profile"){
+    const rawId=url.searchParams.get("customer_id")||"",id=Number(rawId);
+    if(!/^[1-9]\d*$/.test(rawId)||!Number.isSafeInteger(id))return Response.json({success:false,message:"Valid customer required"},{status:400});
+    const admin=session.role==="admin"||session.role==="super_admin";
+    const customer=await env.DB.prepare(`SELECT c.id,c.client_code,c.name,c.username,c.phone,c.mobile_number,c.address,c.expire_date,c.billing_status,c.monthly_bill,p.name AS package_name,p.speed_mbps
+      FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL${admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL}`)
+      .bind(id,...(admin?[]:[session.staffId])).first<Record<string,unknown>>();
+    if(!customer)return Response.json({success:false,message:"Customer unavailable"},{status:404});
+    for(const list of ["clients","billing"] as const){
+      const layout=await mergeTable(env.DB,list,await readListLayout(env.DB,list),await tableSettings(env.DB,list));
+      if(!listActionGranted(session,layout,"profile"))return Response.json({success:false,message:"Profile action permission required"},{status:403});
+      await listForStaff(env.DB,session,list,[customer],layout);
+    }
+    if(!hasPermission(session,"billing.view")&&!hasPermission(session,"payments.view")){delete customer.monthly_bill;delete customer.billing_status;}
+    return Response.json({success:true,customer_id:id,customer,canViewBilling:hasPermission(session,"billing.view")},{headers:{"Cache-Control":"no-store"}});
+  }
   const rawPage = url.searchParams.get("page") ?? "1";
   const rawLimit = url.searchParams.get("limit") ?? "20";
   const page = Number(rawPage);

@@ -16,6 +16,22 @@ const output = ts.transpileModule(fs.readFileSync(path.resolve('app/root.tsx'), 
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 const exported = {};
+// Exercise the real update hook during shell SSR without a browser or network.
+// Effects stay deferred until hydration; error presentation must never call it.
+const customerUpdates = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/customer-updates.ts', 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, {
+  exports: customerUpdates,
+  require(name) {
+    if (name === 'react') return React;
+    if (name === 'react-router') return {
+      useNavigation: () => ({ state: 'idle' }),
+      useRevalidator: () => ({ state: 'idle', revalidate: unexpected }),
+    };
+    throw new Error('Unexpected update-hook dependency: ' + name);
+  },
+});
 vm.runInNewContext(output, {
   exports: exported,
   require(specifier) {
@@ -24,8 +40,9 @@ vm.runInNewContext(output, {
       useRouteError: () => routeError,
       isRouteErrorResponse: value => value != null && typeof value.status === 'number' && typeof value.statusText === 'string' && typeof value.internal === 'boolean' && 'data' in value,
     };
-    if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/CustomerSearch','./components/PageGlobalSearch','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
+    if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/CustomerSearch','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
+    if (specifier === './lib/customer-updates') return customerUpdates;
     if (specifier === './lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected };
     if (specifier === './lib/customer-branch-scope.server') return { STAFF_CUSTOMER_SCOPE_SQL: 'fixture-scope' };
     if (specifier === './locales') return { translateText: text => text };
@@ -66,6 +83,105 @@ for (const [error, title, detail, signIn] of [
   assert.equal(apiCalls, 0);
 }
 console.log('PASS actual shared ErrorBoundary:401 sign-in,403 access denied,404 not found,503 manual retry,500/unknown safe fallback; no internal detail, automatic redirects or server calls.');
+
+// Render the real shell and CustomerSearch. The outlet represents a page-owned
+// GET form; global navigation must neither add a second launcher nor remove it.
+const link = ({to, children, end, ...props}) => React.createElement('a', {...props, href:to}, children);
+const searchModule = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/CustomerSearch.tsx','utf8'), {
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+}).outputText, {exports:searchModule,require:name=>name==='react-router'?{Link:link}:require(name)});
+let shellPath = '/billing/list', shellData;
+const localSearch = React.createElement('form', {method:'get',action:'/billing/list','aria-label':'Local billing search'},
+  React.createElement('input',{name:'q',defaultValue:'local query'}),React.createElement('button',{type:'submit'},'Search billing'));
+const shell = {};
+vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetch:unexpected,
+  require(name) {
+    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    if(name==='react-router')return {useLoaderData:()=>shellData,useLocation:()=>({pathname:shellPath,hash:''}),NavLink:link,Outlet:()=>localSearch};
+    if(name==='./components/CustomerSearch')return searchModule;
+    if(name==='./lib/customer-updates')return customerUpdates;
+    if(name==='./lib/use-ui-language')return {useUiLanguage:()=>({language:'en',t:value=>value,select:()=>{}})};
+    if(name==='./lib/ui-navigation')return {navGroups:[]};
+    if(name==='./lib/ui-catalog')return {defaultUi:()=>JSON.parse(fs.readFileSync('docs/white-label/jupiter-defaults.json','utf8'))};
+    if(name==='./components/PublishedUi')return {PublishedRules:()=>null,PageWidgets:()=>null,themeVariables:()=>({})};
+    if(name==='./lib/ui-language-context')return {UiLanguageContext:React.createContext('en')};
+    if(name==='./components/PageHelp')return {PageHelp:()=>null};
+    if(name==='./components/StaffAccountMenu')return {StaffAccountMenu:()=>null};
+    if(name==='./components/ErpAppearance')return {ErpAppearance:()=>null};
+    if(name==='./components/SessionLocationGuard'||name==='./components/StaffErpPageAudit')return {default:()=>null};
+    if(name.endsWith('.css')||name.startsWith('./lib/')||name==='./components/PublishedUi'||name==='./locales')return {};
+    throw Error('Unexpected shell dependency: '+name);
+  },
+});
+for(const [role,permissions,allowed] of [['admin',[],true],['super_admin',[],true],['staff',['customers.view'],true],['staff',['*'],true],['staff',['billing.view'],false],['staff',['customers.list'],false],[null,[],false]]) {
+  shellData={ui:null,brand:null,appearance:null,stats:null,subscription:null,sessionRole:role,sessionPermissions:permissions,assignedRoleNames:[],staffPhotoId:null,staffName:'Fixture'};
+  for(const pathname of ['/billing/list','/billing/collections','/customers','/customers/','/network/online-clients','/customers/42','/support','/','/login']) {
+    shellPath=pathname;
+    const html=renderToStaticMarkup(React.createElement(shell.default));
+    const customerForms=Array.from(html.matchAll(/<form\b[^>]*action="\/customers"[^>]*>[\s\S]*?<\/form>/g),match=>match[0]);
+    const localDirectory=['/billing/list','/billing/collections','/customers','/customers/','/network/online-clients'].includes(pathname);
+    assert.equal(customerForms.length,allowed&&!localDirectory&&!['/','/login'].includes(pathname)?1:0,'Header search respects access; directories keep only their page-owned search');
+    for(const form of customerForms) {
+      assert.match(form,/method="get"/);
+      assert.equal((form.match(/name="q"/g)||[]).length,1);
+      assert.equal((form.match(/<button[^>]*type="submit"/g)||[]).length,1,'Header retains native GET search/Enter fallback');
+    }
+    assert.ok(html.includes(renderToStaticMarkup(localSearch)),'The page-owned local search stays intact');
+    assert.doesNotMatch(html,/page-global-launch|page-global-dialog/);
+  }
+}
+assert.equal(apiCalls,0);
+console.log('PASS actual App/CustomerSearch: permitted header GET search on other pages; no duplicate directory/dashboard/public search; local page search preserved.');
+
+// A published menu with untouched colours still receives the V4 defaults.
+// Explicitly edited palettes and pages outside the list retain their theme.
+const defaultConfig=JSON.parse(fs.readFileSync('docs/white-label/jupiter-defaults.json','utf8'));
+shellData={ui:{...defaultConfig,revision:1,customNav:false},brand:null,appearance:null,stats:null,subscription:null,sessionRole:'admin',sessionPermissions:['*'],assignedRoleNames:[],staffPhotoId:null,staffName:'Fixture'};
+shellPath='/customers';
+assert.match(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'Publishing menu/layout settings must not restore the legacy palette');
+shellData.ui.theme.presets[0].light.primary='#9844CC';
+assert.doesNotMatch(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'An explicit custom palette retains priority');
+shellData.ui.theme.presets[0].light.primary='#195d7a';
+assert.match(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'Colour case alone does not indicate customization');
+shellPath='/support';
+assert.doesNotMatch(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'The list palette does not affect other pages');
+console.log('PASS actual shell palette selection: published default receives V4 theme; custom palette and non-list pages remain unchanged.');
+
+// Execute the actual private target-discovery function against a small DOM
+// boundary fixture. No selector or target-selection logic is copied from it.
+const help = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/PageHelp.tsx','utf8')+'\nexport const testHelpTargets=helpTargets;\n', {
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+}).outputText, {exports:help,getComputedStyle:()=>({visibility:'visible'}),require:name=>name==='react'||name==='react/jsx-runtime'?require(name):{}});
+const modalSelector='dialog[open]:not(.page-help-dialog),[role=dialog]:not(.page-help-dialog)';
+function helpNode(tag,attributes={},text='') {
+  return {tagName:tag.toUpperCase(),textContent:text,hidden:false,queries:{},ancestors:{},
+    getAttribute(name){return attributes[name]??null;},hasAttribute(name){return Object.hasOwn(attributes,name);},
+    matches(selector){return selector===tag||selector==='.'+attributes.class;},
+    closest(selector){return this.ancestors[selector]??null;},
+    querySelectorAll(selector){return this.queries[selector]||[];},querySelector(selector){return this.querySelectorAll(selector)[0]||null;},
+    getClientRects(){return this.hidden?[]:[{}];},cloneNode(){return {textContent:text,querySelectorAll:()=>[]};},
+  };
+}
+const helpRoot=helpNode('main',{class:'j-content'}), heading=helpNode('h1',{},'Billing');
+const field=helpNode('input',{'aria-label':'Customer search'});
+const forms=[{}, {method:'get'}, {method:'GET'}, {method:'post'}, {method:'GET','data-help-section':''}, {method:'post'}].map(attributes=>{
+  const form=helpNode('form',attributes);form.queries['input:not([type=hidden]),select,textarea']=[field];return form;
+});
+forms[5].hidden=true;
+const dialog=helpNode('dialog',{'aria-label':'Receive bill'}),dialogForm=helpNode('form',{method:'post'});
+dialog.queries.form=[dialogForm];dialogForm.ancestors[modalSelector]=dialog;dialogForm.queries['input:not([type=hidden]),select,textarea']=[field];
+const section=helpNode('section',{'data-help-section':'','aria-label':'Advanced options'});
+helpRoot.queries['h1,h2,h3,[role=heading]']=[heading];helpRoot.queries[modalSelector]=[dialog];
+helpRoot.queries['form,[data-help-section]']=[...forms,dialogForm,section];
+const targets=Array.from(help.testHelpTargets(helpRoot));
+assert.deepEqual(targets.map(target=>target.type),['page','dialog','form','form','section']);
+assert.equal(targets[0].scope,helpRoot,'Page help retains the full page, including GET filter fields');
+assert.equal(targets[2].scope,forms[3],'POST entry forms retain their guide');
+assert.equal(targets[3].scope,forms[4],'Explicit help sections remain available on GET forms');
+assert.ok(!targets.some(target=>forms.slice(0,3).includes(target.scope)),'Utility GET forms do not receive another toolbar child');
+console.log('PASS actual PageHelp discovery: page/dialog/POST/explicit-section guides retained; default/GET utility forms and hidden forms do not gain toolbar buttons.');
 
 
 // Exercise the actual root loader as well: a missing/malformed optional UI
@@ -129,12 +245,13 @@ void (async () => {
         hasPermission: () => false,
       };
       if (name === './lib/hrm-staff-document-access.server') return { permittedStaffDocumentAction: () => false };
+      if (name === './lib/customer-updates') return customerUpdates;
       if (name === './lib/erp-appearance') return { appearanceKey: 'erp.appearance', validAppearance: () => false };
       if (name.endsWith('.css')) return {};
       if ([
         './lib/use-ui-language', './lib/ui-catalog', './components/PublishedUi',
         './lib/ui-navigation', './components/ErpAppearance', './components/StaffAccountMenu',
-        './components/PageHelp', './components/PageGlobalSearch', './components/CustomerSearch',
+        './components/PageHelp', './components/CustomerSearch',
         './lib/software-subscription', './locales', './lib/ui-language-context',
         './components/SessionLocationGuard', './components/StaffErpPageAudit',
       ].includes(name)) return {};

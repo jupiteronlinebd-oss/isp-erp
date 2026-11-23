@@ -10,6 +10,9 @@ import { DatabaseSync } from 'node:sqlite';
 
 let principal = null;
 let notificationCalls = 0;
+let smsGatewayReady = false;
+let smsOutcome = {success:true};
+const sentMessages = [];
 const root = process.cwd();
 const context = vm.createContext({ Response, Request, URL, Headers, crypto, console, TextEncoder, TextDecoder, Date, setTimeout, clearTimeout });
 const modules = new Map();
@@ -17,14 +20,36 @@ const auth = {
   getStaffSession: async () => principal,
   hasPermission: (actor, key) => !!actor && (actor.permissions.includes('*') || actor.permissions.includes(key)),
   isSameOrigin: request => request.headers.get('Origin') === new URL(request.url).origin,
+  currentStaffPermissions: async () => principal?.permissions || [],
+  digestHex: async value => Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))).toString('hex'),
 };
 const mocks = {
   'auth.server.ts': auth,
   'pppoe-secret.server.ts': {encryptPppoeSecret: async () => {throw new Error('Unexpected credential write');}},
   'nid-encryption.server.ts': {encryptNid: async () => {throw new Error('Unexpected NID write');}},
-  'sms.ts': {sendSms: async () => {notificationCalls++; return {success:true};},getSmsConfig: async () => ({apiUrl:null})},
+  'sms.ts': {sendSms: async (_db,phone,message) => {notificationCalls++; sentMessages.push({phone,message}); return smsOutcome;},getSmsConfig: async () => ({apiUrl:smsGatewayReady?'https://gateway.example.invalid/send':null})},
   'email.ts': {sendInvoiceEmail: async () => {notificationCalls++; return {success:true};}},
 };
+function loaderDeclaration(original) {
+  const start = /^export\s+async\s+function\s+loader\s*\(/m.exec(original)?.index;
+  assert.notEqual(start,undefined,'Customer page loader must remain discoverable');
+  // The security job uses Node alone. Let its TypeScript parser find the first
+  // complete declaration instead of counting braces inside SQL/templates or
+  // including unrelated JSX helpers before the page's default export.
+  let lastError;
+  for (let end=original.indexOf('}',start);end!==-1;end=original.indexOf('}',end+1)) {
+    const candidate=original.slice(start,end+1);
+    try {
+      const stripped=stripTypeScriptTypes(candidate,{mode:'strip'});
+      // A type-only overload signature is not the executable loader.
+      if (/^export\s+async\s+function\s+loader\s*\(/.test(stripped.trim())) return candidate;
+    } catch(error) {
+      if(error.code!=='ERR_INVALID_TYPESCRIPT_SYNTAX')throw error;
+      lastError=error;
+    }
+  }
+  throw new Error('Customer page loader must be a complete executable declaration',{cause:lastError});
+}
 async function load(filename) {
   const absolute = path.resolve(root,filename);
   if (modules.has(absolute)) return modules.get(absolute);
@@ -36,12 +61,9 @@ async function load(filename) {
   let original = fs.readFileSync(absolute,'utf8');
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
-    const start = original.indexOf('export async function loader(');
-    const end = original.indexOf('export default function CustomersPage()',start);
-    assert.ok(start>=0&&end>start,'Customer page loader must remain discoverable');
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
-    assert.equal(imports.length,8,'Load the page data dependencies from source');
-    original=imports.join('\n')+'\n'+original.slice(start,end);
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
+    assert.equal(imports.length,9,'Load the page data dependencies from source');
+    original=imports.join('\n')+'\n'+loaderDeclaration(original);
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});
   const module = new vm.SourceTextModule(source,{context,identifier:absolute});
@@ -156,6 +178,38 @@ for(const [staff,expected] of [[100,[1,7,9]],[101,[1,2,7,9]],[200,[3]],[900,[]]]
 }
 principal=actor();
 assert.equal((await customerPage.loader(args('/customers?q=Customer%203'))).total,0,'HTML directory search cannot bypass scope');
+// A hidden financial/network source field must not leak through counters,
+// option inventories, or blind filters on the same directory.
+const clientLayoutModule=await load('app/lib/list-layout.ts');
+if(clientLayoutModule.status!=='evaluated')await clientLayoutModule.evaluate();
+const setDeniedClientColumn=id=>sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run('staff_list_layout_v1:clients',JSON.stringify({version:2,revision:1,items:clientLayoutModule.namespace.initialItems('clients').map(item=>item.id===id?{...item,permission:'settings.private'}:item)}));
+for(const id of ['c13','c15']){
+  setDeniedClientColumn(id);
+  const denied=await customerPage.loader(args('/customers'));
+  assert.equal(denied.filterPayments,false);assert.equal(denied.stats.due,undefined);
+  assert.ok(denied.data.every(row=>!('list_payment_status' in row)));
+  await assert.rejects(customerPage.loader(args('/customers?payment_status=paid')),error=>error.status===403);
+  if(id==='c15')await assert.rejects(customerPage.loader(args('/customers?sort=due')),error=>error.status===403);
+}
+setDeniedClientColumn('c18');
+const deniedServer=await customerPage.loader(args('/customers'));
+assert.equal(deniedServer.canFilterServer,false);assert.equal(deniedServer.filterOptions.servers.length,0);
+assert.ok(deniedServer.data.every(row=>!('server_name' in row)));
+await assert.rejects(customerPage.loader(args('/customers?server=router-1')),error=>error.status===403);
+for(const id of ['c19','c20']){
+  setDeniedClientColumn(id);
+  const denied=await customerPage.loader(args('/customers'));
+  assert.equal(denied.canFilterConnection,false);
+  for(const state of ['online','offline','unknown']){
+    assert.equal(denied.stats.presence[state],undefined);
+    await assert.rejects(customerPage.loader(args('/customers?connection_status='+state)),error=>error.status===403);
+  }
+  assert.ok(denied.data.every(row=>!('connection_status' in row)));
+  if(id==='c19')assert.ok(denied.data.every(row=>!('last_online_at' in row)));
+}
+sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:clients');
+assert.equal((await customerPage.loader(args('/customers'))).filterPayments,true,'Restoring source permission restores the authorized status action');
+console.log('PASS customer field permissions: financial status/counters, server options, presence counters, and blind filters follow their source permissions');
 principal=null;await assert.rejects(customerPage.loader(args('/customers')),error=>error.status===401);
 principal=actor(100,'manager',[]);await assert.rejects(customerPage.loader(args('/customers')),error=>error.status===403);
 principal=actor();
@@ -210,5 +264,68 @@ assert.equal((await (await customerApi.loader(args('/api/customers'))).json()).d
 const mobileAuth=fs.readFileSync('apps/mobile/src/auth/auth-context.tsx','utf8');
 assert.ok(mobileAuth.includes('Number(position.timestamp)')&&mobileAuth.includes('captured_at: capturedAt'),'Do not restamp old GPS fixes');
 
-sqlite.close();
+
 console.log('PASS: actual staff APIs isolate Branch/POP rows, aggregates, search, report exports and denied writes; admin ticket audit preserved');
+
+// Reference row actions read only the clicked, scoped client and send only
+// through an explicit authorized, idempotent action. All SMS calls are stubs.
+sqlite.exec("INSERT INTO staff_branch_scopes(staff_id,branch_id,pop_id) VALUES(100,10,1); CREATE TABLE system_logs(id INTEGER PRIMARY KEY,level TEXT,category TEXT,message TEXT,entity_type TEXT,entity_id INTEGER,staff_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP)");
+principal=actor();
+for(const id of [2,3,4,5,6,8])assert.equal((await customerApi.loader(args('/api/customers?view=profile&customer_id='+id))).status,404,'Profile drawer rejects foreign, conflicting, archived or unmapped clients');
+let profile=(await (await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).json());
+assert.equal(profile.customer_id,1);assert.equal(profile.customer.name,'Customer 1');assert.ok(!('pppoe_secret' in profile.customer));
+setDeniedClientColumn('c3');
+profile=(await (await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).json());
+assert.equal(profile.customer.phone,undefined,'Profile drawer keeps field denial');
+const smsApi=await route('api.sms-send.tsx');
+let composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();
+assert.equal(composer.phone,null,'Message composer cannot recover a denied phone');
+const message=(overrides={})=>({customer_id:1,message:'Fixture message',request_id:crypto.randomUUID(),...overrides});
+const callsBefore=notificationCalls;
+for(const list of ['clients','billing']){
+  const key='staff_list_layout_v1:'+list;
+  const original=sqlite.prepare('SELECT value FROM settings WHERE key=?').get(key);
+  const actionLayout=action=>({version:2,revision:3,items:clientLayoutModule.namespace.initialItems(list).map(item=>item.id===action?{...item,permission:'private.action'}:item)});
+  sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,JSON.stringify(actionLayout('message')));
+  assert.equal((await smsApi.loader(args('/api/sms-send?customer_id=1'))).status,403,'Both saved action grants protect the composer');
+  assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,403,'Both saved action grants protect sending');
+  sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,JSON.stringify(actionLayout('profile')));
+  assert.equal((await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).status,403,'Profile action grant is enforced at the API');
+  if(original)sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,original.value);else sqlite.prepare('DELETE FROM settings WHERE key=?').run(key);
+}
+assert.equal(notificationCalls,callsBefore);
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,400);
+sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:clients');
+composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();
+assert.equal(composer.customer_id,1);assert.equal(composer.phone,'8801700000001');assert.equal(composer.gateway_ready,false);
+assert.equal(notificationCalls,callsBefore,'Opening composer does not send');
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,503);
+smsGatewayReady=true;
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message(),'https://foreign.example.invalid'))).status,403);
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message({customer_id:3})))).status,404);
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message({message:'x'.repeat(641)})))).status,400);
+principal=actor(100,'manager',['customers.view']);
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,403);
+composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();assert.equal(composer.can_send,false);assert.equal(composer.phone,'8801700000001');
+principal=actor();
+const valid=message();
+const submitted=await smsApi.action(args('/api/sms-send','POST',valid));assert.equal(submitted.status,200);assert.equal((await submitted.json()).status,'accepted');
+assert.equal(notificationCalls,callsBefore+1);assert.deepEqual(sentMessages.at(-1),{phone:'8801700000001',message:'Fixture message'});
+assert.equal((await smsApi.action(args('/api/sms-send','POST',valid))).status,200);assert.equal(notificationCalls,callsBefore+1,'Duplicate request must not send again');
+assert.equal((await smsApi.action(args('/api/sms-send','POST',{...valid,message:'Different message'}))).status,409);
+smsOutcome={success:false,error:'Network timeout'};
+const uncertain=message();assert.equal((await smsApi.action(args('/api/sms-send','POST',uncertain))).status,502);
+assert.equal((await smsApi.action(args('/api/sms-send','POST',uncertain))).status,409);assert.equal(notificationCalls,callsBefore+2,'Uncertain provider delivery must not auto-retry');
+const audit=sqlite.prepare("SELECT message FROM system_logs WHERE category='sms' ORDER BY id LIMIT 1").get();
+assert.equal(JSON.parse(audit.message).status,'accepted');assert.ok(!audit.message.includes('Fixture message'));assert.ok(!audit.message.includes('8801700000001'));
+const remaining=30-sqlite.prepare("SELECT COUNT(*) n FROM system_logs WHERE category='sms' AND staff_id=100").get().n;
+for(let i=0;i<remaining;i++)sqlite.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms','{}',100)").run();
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,409);assert.equal(notificationCalls,callsBefore+2,'Sending cap is enforced before gateway call');
+console.log('PASS scoped profile/message actions: source grants, clicked-client identity, no send on read, permission/origin/size gates, duplicate and uncertain-delivery protection, masked audit, rate cap');
+
+const notificationsApi=await route('api.billing-notifications.tsx');
+const writesBeforeNotice=writes;
+assert.equal((await notificationsApi.action(args('/api/billing-notifications','POST',{ids:[3],channel:'sms'}))).status,404);
+assert.equal(writes,writesBeforeNotice,'Out-of-scope notification must not queue or audit another client');
+assert.equal(notificationCalls,callsBefore+2);
+sqlite.close();

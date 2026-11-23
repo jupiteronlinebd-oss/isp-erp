@@ -1,11 +1,21 @@
+import { CustomerBillingSettings } from "../components/CustomerBillingSettings";
 import type { LoaderFunctionArgs } from "react-router";
 import { Form, Link, redirect, useLoaderData, useNavigation, useRevalidator } from "react-router";
-import { useContext, useEffect } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { translateText } from "../locales";
 import { UiLanguageContext } from "../lib/ui-language-context";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { loadClientNetworkObservations, type ClientNetworkObservation } from "../lib/online-client-monitoring.server";
+import { columnNames } from "../lib/list-layout";
+import { listForStaff, readListLayout } from "../lib/list-layout.server";
+import { mergeTable, tableSettings } from "../lib/ui-table.server";
+import { CustomerConnectionControl, CustomerConnectionBulkControl } from "../components/customer-connection-control";
+import { ClientNetworkDetails, ClientRemoteIpLink, ClientTrafficSparkline } from "../components/ClientNetworkDetails";
+import { BrandIcon, PaymentMethodBadge } from "../components/BrandIcon";
+import { BillingStatusAction } from "../components/BillingStatusAction";
+import { ListActions } from "../components/ListColumns";
+import "../styles/client-roster.css";
 
 type Option={id:number;name:string;parent_id?:number|null};
 type Client={
@@ -14,6 +24,8 @@ type Client={
  mikrotik_profile:string|null;zone_name:string|null;sub_zone_name:string|null;
  box_name:string|null;package_name:string|null;live_status:string;
  last_checked_at:string|null;online_since:string|null;offline_since:string|null;olt_name?:string|null;
+ payment_status?:"paid"|"partial"|"unpaid"|"no-invoice";due?:number;received?:number;
+ expire_date?:string|null;last_payment?:string|null;payment_method?:string|null;
  network?:ClientNetworkObservation;
 };
 const live="CASE WHEN julianday(ccs.last_checked_at) BETWEEN julianday('now','-5 minutes') AND julianday('now') AND ccs.connection_status IN ('online','offline') THEN ccs.connection_status ELSE 'unknown' END";
@@ -28,6 +40,27 @@ export async function loader({context,request}:LoaderFunctionArgs){
    throw new Response("Customer monitoring view permission required",{status:403});
  const canOlt=admin||hasPermission(session,"network.olt.view");
  const canAccounting=admin||hasPermission(session,"btrc.accounting.view");
+ const canInternet=admin||(hasPermission(session,"customers.update")&&hasPermission(session,"network.mikrotik.manage"));
+ const canViewPayments=hasPermission(session,"payments.view");
+ const canEditPayment=canViewPayments&&(hasPermission(session,"payments.remarks.edit")||hasPermission(session,"payments.assign_receiver"));
+ // Shared row actions and payment fields use the published source-list grants.
+ const layouts=await Promise.all((["clients","billing"] as const).map(async list=>({list,
+  layout:await mergeTable(db,list,await readListLayout(db,list),await tableSettings(db,list))})));
+ const permitted=(permission:string|undefined)=>!permission||hasPermission(session,permission);
+ const fieldsPermitted=(labels:string[])=>layouts.every(({list,layout})=>labels.every(label=>{
+   const field=layout.items.find(item=>item.id==="c"+columnNames[list].indexOf(label));
+   return !field||(permitted(field.permission)&&permitted(field.resourcePermission));
+ }));
+ const canViewBillingStatus=(hasPermission(session,"billing.view")||canViewPayments)&&fieldsPermitted(["Due","Received","B.Status"]);
+ const canNetworkDetails=(admin||(hasPermission(session,"customers.view")&&hasPermission(session,"network.nms.view")))&&fieldsPermitted(["Server","M.Status / Last Seen"]);
+ const canViewExpiry=canViewBillingStatus&&fieldsPermitted(["Expire Date","R.Days"]);
+ const canViewPaymentMetadata=canViewBillingStatus&&canViewPayments&&fieldsPermitted(["Payment Date"]);
+ const canPay=canViewBillingStatus&&canViewPayments&&hasPermission(session,"payments.create")&&layouts.every(({layout})=>{
+   const action=layout.items.find(item=>item.id==="receive");
+   return Boolean(action?.enabled&&permitted(action.permission)&&permitted(action.resourcePermission));
+ });
+ const actionView=await listForStaff(db,session,"clients",[],layouts.find(source=>source.list==="clients")!.layout);
+ if(!canNetworkDetails)actionView.items=actionView.items.filter(item=>item.id!=="laser");
  const scope=admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL,scopeArgs=admin?[]:[session.staffId];
  const customerFrom=" FROM customers c LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'";
  const visibleCustomers=" WHERE c.archived_at IS NULL"+scope;
@@ -65,9 +98,54 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const stats={total:Number(summary?.total||0),online:Number(summary?.online||0),offline:Number(summary?.offline||0),unknown:Number(summary?.unknown||0)};
  const matching=f.status?stats[f.status as "online"|"offline"|"unknown"]:stats.total;
  const totalPages=Math.max(1,Math.ceil(matching/100)),currentPage=Math.min(page,totalPages);
- const result=await db.prepare("SELECT c.id,c.name,c.phone,c.client_code,c.username,c.server_name,c.protocol_type,c.connection_type,c.mikrotik_profile,pkg.name AS package_name,b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,"+live+" AS live_status,ccs.last_checked_at,ccs.online_since,ccs.offline_since"+from+" LEFT JOIN packages pkg ON pkg.id=c.package_id"+where+(f.status?" AND "+live+"=?":"")+" ORDER BY c.id DESC LIMIT 100 OFFSET ?").bind(...args,...(f.status?[f.status]:[]),(currentPage-1)*100).all<Client>();
+ const result=await db.prepare("SELECT c.id,c.name,c.phone,c.client_code,c.username,c.server_name,c.protocol_type,c.connection_type,c.mikrotik_profile,pkg.name AS package_name,"+(canViewExpiry?"c.expire_date,":"")+"b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,"+live+" AS live_status,ccs.last_checked_at,ccs.online_since,ccs.offline_since"+from+" LEFT JOIN packages pkg ON pkg.id=c.package_id"+where+(f.status?" AND "+live+"=?":"")+" ORDER BY c.id DESC LIMIT 100 OFFSET ?").bind(...args,...(f.status?[f.status]:[]),(currentPage-1)*100).all<Client>();
  const clients=result.results||[];
- const network=await loadClientNetworkObservations(db,clients.map(c=>c.id),{staffId:session.staffId,allBranches:admin},admin);
+ if(canViewBillingStatus&&clients.length){
+  // Only enrich this already scoped page. Recheck scope in the same statement
+  // and join payments by both invoice and customer so a mismatched legacy entry
+  // cannot change another subscriber's balance. Pending payments never settle it.
+  for(let offset=0;offset<clients.length;offset+=90){
+   const batch=clients.slice(offset,offset+90),ids=batch.map(client=>client.id);
+   type PaymentSummary={id:number;due:number;received:number;payment_status:NonNullable<Client["payment_status"]>};
+   const balances=await db.prepare(`WITH scoped_clients AS (
+    SELECT c.id FROM customers c WHERE c.archived_at IS NULL AND c.id IN (${ids.map(()=>"?").join(",")})${scope}
+   ), invoice_balances AS (
+    SELECT i.customer_id,i.id,i.status,ROUND(i.amount*100) AS amount_cents,
+     COALESCE(SUM(ROUND(py.amount*100)+ROUND(COALESCE(py.discount_amount,0)*100)),0) AS settled_cents,
+     COALESCE(SUM(ROUND(py.amount*100)+ROUND(COALESCE(py.advance_amount,0)*100)),0) AS received_cents
+    FROM invoices i JOIN scoped_clients scoped ON scoped.id=i.customer_id
+    LEFT JOIN payments py ON py.invoice_id=i.id AND py.customer_id=i.customer_id AND lower(py.payment_status)='completed'
+    WHERE i.archived_at IS NULL AND i.status IN ('paid','unpaid','partial','overdue')
+    GROUP BY i.id,i.customer_id,i.status,i.amount
+   ), customer_balances AS (
+    SELECT scoped.id,
+     COALESCE(SUM(CASE WHEN invoice.status IN ('unpaid','partial','overdue') THEN MAX(invoice.amount_cents-invoice.settled_cents,0) ELSE 0 END),0) AS due_cents,
+     COALESCE(SUM(invoice.received_cents),0) AS received_cents,
+     COUNT(CASE WHEN invoice.status='paid' OR invoice.amount_cents>0 THEN 1 END) AS billable_count,
+     MAX(CASE WHEN invoice.status IN ('unpaid','partial','overdue') AND invoice.settled_cents>0 AND invoice.amount_cents>invoice.settled_cents THEN 1 ELSE 0 END) AS partly_settled
+    FROM scoped_clients scoped LEFT JOIN invoice_balances invoice ON invoice.customer_id=scoped.id GROUP BY scoped.id
+   ) SELECT id,due_cents/100.0 AS due,received_cents/100.0 AS received,
+    CASE WHEN partly_settled=1 THEN 'partial' WHEN due_cents>0 THEN 'unpaid'
+     WHEN billable_count>0 THEN 'paid' ELSE 'no-invoice' END AS payment_status
+   FROM customer_balances`).bind(...ids,...scopeArgs).all<PaymentSummary>();
+   const byId=new Map<number,PaymentSummary>((balances.results||[]).map((row:PaymentSummary)=>[row.id,row]));
+   for(const client of batch){const balance=byId.get(client.id);if(balance){client.due=balance.due;client.received=balance.received;client.payment_status=balance.payment_status;}}
+   if(canViewPaymentMetadata){
+    type Receipt={customer_id:number;payment_method:string|null;payment_date:string|null};
+    const receipts=await db.prepare(`SELECT customer_id,payment_method,payment_date FROM (
+     SELECT py.customer_id,py.payment_method,py.payment_date,
+      ROW_NUMBER() OVER(PARTITION BY py.customer_id ORDER BY py.payment_date DESC,py.id DESC) receipt_rank
+     FROM payments py JOIN invoices i ON i.id=py.invoice_id AND i.customer_id=py.customer_id
+     JOIN customers c ON c.id=py.customer_id
+     WHERE c.archived_at IS NULL AND c.id IN (${ids.map(()=>"?").join(",")})${scope}
+      AND i.archived_at IS NULL AND i.status IN ('paid','unpaid','partial','overdue') AND lower(py.payment_status)='completed'
+    ) WHERE receipt_rank=1`).bind(...ids,...scopeArgs).all<Receipt>();
+    const receiptsById=new Map<number,Receipt>((receipts.results||[]).map((receipt:Receipt)=>[receipt.customer_id,receipt]));
+    for(const client of batch){const receipt=receiptsById.get(client.id);client.last_payment=receipt?.payment_date||null;client.payment_method=receipt?.payment_method||null;}
+   }
+  }
+ }
+ const network=await loadClientNetworkObservations(db,clients.map(c=>c.id),{staffId:session.staffId,allBranches:admin},admin,Date.now(),true);
  for(const client of clients)client.network=network.observations.get(client.id);
  if(canOlt&&clients.length&&olts.length){
   const ids=clients.map(c=>c.id),lookup=new Map<number,string>();
@@ -79,12 +157,8 @@ export async function loader({context,request}:LoaderFunctionArgs){
   for(const c of clients)c.olt_name=lookup.get(c.id)||null;
  }
  return {clients,stats,options:{olts,zones:zonesR.results||[],subZones:subZonesR.results||[],boxes:boxesR.results||[],servers:(serversR.results||[]).map(o=>o.value),protocols:(protocolsR.results||[]).map(o=>o.value),types:(typesR.results||[]).map(o=>o.value)},
-         f,matching,currentPage,totalPages,canOlt,canAccounting,canViewAllocatedIp:admin,availability:network.availability};
+         f,matching,currentPage,totalPages,actionView,canOlt,canAccounting,canInternet,canNetworkDetails,canViewBillingStatus,canViewExpiry,canViewPaymentMetadata,canPay,canViewPayments,canEditPayment,canViewAllocatedIp:admin,availability:network.availability};
 }
-const card:React.CSSProperties={padding:16,background:"var(--surface,#fff)",border:"1px solid var(--line,#deebf1)",borderRadius:12};
-const input:React.CSSProperties={padding:"9px 10px",width:"100%",minWidth:0,border:"1px solid var(--line,#cfdce6)",borderRadius:8,background:"var(--surface,#fff)",color:"inherit",fontSize:12};
-const label:React.CSSProperties={display:"grid",gap:5,fontSize:11,fontWeight:700,color:"var(--muted,#607387)"};
-const button:React.CSSProperties={padding:"9px 13px",borderRadius:8,border:0,background:"#123d5b",color:"#fff",fontSize:12,fontWeight:700,cursor:"pointer"};
 function bd(v:string|null){
  if(!v)return "—";
  const n=v.replace(" ","T"),d=new Date(/(?:Z|[+-]\d\d:\d\d)$/.test(n)?n:n+"Z");
@@ -96,19 +170,31 @@ function duration(v:string|null,status:string){
  if(!Number.isFinite(d.getTime()))return "—";
  const s=Math.max(0,Math.floor((Date.now()-d.getTime())/1000)),days=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
  const hh=String(h).padStart(2,"0"),mm=String(m).padStart(2,"0"),ss=String(s%60).padStart(2,"0");
- return days>0?days+"d "+hh+":"+mm+":"+ss:"0d."+hh+":"+mm+":"+ss;
+ return days>0?days+"d "+hh+":"+mm+":"+ss:hh+":"+mm+":"+ss;
 }
-function statusColor(status:string):React.CSSProperties{
- return {display:"inline-block",fontSize:11,fontWeight:700,borderRadius:5,padding:"5px 8px",
-  color:status==="online"?"#086645":status==="offline"?"#a12439":"#64748b",
-  background:status==="online"?"#defaea":status==="offline"?"#ffe5e7":"#edf1f5"};
-}
+const monitoringStyles=`
+.ocm-page{--ocm-paper:var(--jos-paper,#fff);--ocm-soft:var(--jos-wash,#edf4ff);--ocm-ink:var(--jos-ink,#142440);--ocm-muted:var(--jos-muted,#64748b);--ocm-line:var(--jos-line,#dce5f1);--ocm-accent:var(--jos-action,#1266ed);max-width:100%;min-width:0;color:var(--ocm-ink);font-size:13px;line-height:1.4}
+.ocm-page *{box-sizing:border-box}.ocm-page :is(h1,h2,p,dl){margin:0}.ocm-page a{text-decoration:none}.ocm-page a:hover{text-decoration:underline}.ocm-muted{color:var(--ocm-muted)}.ocm-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.ocm-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.ocm-heading h1{font-size:22px;line-height:1.2;font-weight:800}.ocm-live-note{display:flex;align-items:center;gap:7px;margin-top:8px!important;font-size:11px;color:var(--ocm-muted)}.ocm-live-note:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ocm-accent);flex:none}.ocm-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ocm-page .ocm-btn{display:inline-flex;justify-content:center;align-items:center;gap:6px;min-height:34px;padding:7px 10px;border:1px solid var(--ocm-line);border-radius:7px;background:var(--ocm-paper);color:var(--ocm-ink);font-family:inherit;font-size:11px;line-height:1.3;font-weight:700;cursor:pointer;text-align:center;text-decoration:none}.ocm-page .ocm-btn-primary{background:var(--ocm-accent);color:var(--jos-action-text,#fff);border-color:transparent}.ocm-page .ocm-btn:disabled{opacity:.65;cursor:wait}.ocm-page :is(a,button,summary,input,select):focus-visible{outline:2px solid var(--ocm-accent);outline-offset:3px}
+.ocm-stats{grid-template-columns:repeat(4,minmax(0,1fr))}.ocm-stat[aria-current=page]{border-color:var(--ocm-accent);box-shadow:0 0 0 1px var(--ocm-accent)}.ocm-stat[data-status=online] .roster-kpi-icon{color:#169647;background:#e2f8e8}.ocm-stat[data-status=offline] .roster-kpi-icon{color:#dc3c5b;background:#ffe8ed}.ocm-stat[data-status=unknown] .roster-kpi-icon{color:#b98408;background:#fff5d4}
+.ocm-filters{margin:10px 0;min-width:0}.ocm-filter-form{display:grid;grid-template-columns:minmax(0,1fr) auto 36px;align-items:center;gap:7px}.ocm-quick-filters{display:grid;grid-template-columns:minmax(150px,1fr) repeat(2,minmax(90px,.4fr)) 36px;gap:6px;min-width:0}.ocm-field{display:grid;gap:5px;min-width:0;font-size:11px;font-weight:600;color:var(--ocm-muted)}.ocm-search-field{position:relative}.ocm-search-field kbd{position:absolute;right:9px;top:11px;font-size:9px;pointer-events:none;color:var(--ocm-muted)}.ocm-page .ocm-input{font:inherit;font-size:11px;line-height:1.4;font-weight:400;width:100%;min-width:0;height:36px;padding:7px 9px;border:1px solid var(--ocm-line);border-radius:8px;background:var(--ocm-paper);color:var(--ocm-ink)}.ocm-search-field .ocm-input{padding-right:49px}.ocm-page .ocm-input::placeholder{color:var(--ocm-muted);opacity:1}.ocm-search-submit{width:36px!important;min-height:36px!important;padding:0!important}.ocm-tabs{flex-wrap:nowrap;gap:5px}.ocm-tabs a{min-height:36px;padding:6px 8px;font-size:11px}
+.ocm-advanced{position:relative;min-width:0}.ocm-advanced>summary{display:flex;align-items:center;justify-content:center;position:relative;width:36px;height:36px;border:1px solid var(--ocm-line);border-radius:8px;background:var(--ocm-paper);font-size:17px;cursor:pointer;list-style:none}.ocm-advanced>summary::-webkit-details-marker{display:none}.ocm-filter-count{position:absolute;right:-4px;top:-5px;background:var(--ocm-accent);color:var(--jos-action-text,#fff);border-radius:10px;padding:0 4px;font-size:9px;line-height:14px}.ocm-advanced-panel{position:absolute;z-index:40;top:calc(100% + 6px);right:0;width:min(680px,calc(100vw - 40px));padding:12px;border:1px solid var(--ocm-line);border-radius:10px;background:var(--ocm-paper);box-shadow:0 8px 24px #17305120}.ocm-filter-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.ocm-filter-tools{display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:12px}.ocm-filter-tools>a{font-size:11px;color:var(--ocm-muted)}.ocm-active-filters{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap}.ocm-active-filters a{display:inline-flex;align-items:center;gap:8px;padding:4px 8px;font-size:10px;border:1px solid var(--ocm-line);border-radius:7px;background:var(--ocm-paper);color:var(--ocm-ink);max-width:100%;overflow-wrap:anywhere}.ocm-active-filters a>span:last-child{font-size:14px}
+.ocm-results{overflow:visible;min-width:0}.ocm-phone{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.ocm-whatsapp{display:inline-flex;align-items:center;justify-content:center;min-width:18px;min-height:18px}.ocm-identity{display:grid;gap:2px;min-width:0}.ocm-identity small{font-size:10px;color:var(--ocm-muted);overflow-wrap:anywhere}.ocm-code{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.ocm-copy{border:0;background:transparent;color:var(--ocm-accent);font-size:10px;padding:1px;line-height:1;cursor:pointer}.ocm-optical{font-size:10px;margin-top:2px}.ocm-status{display:inline-flex;align-items:center;max-width:100%;font-size:10px;line-height:1.3;font-weight:700;border-radius:20px;padding:2px 9px;background:var(--ocm-soft);color:var(--ocm-muted);white-space:nowrap}.ocm-status[data-status=online]{color:#166534;background:#e6f7ed}.ocm-status[data-status=offline]{color:#b42335;background:#ffedf0}.ocm-status[data-status=unknown]{color:var(--ocm-muted);background:var(--ocm-soft)}.j-shell[data-theme=dark] .ocm-status[data-status=online]{color:#9ae7c1;background:#173f35}.j-shell[data-theme=dark] .ocm-status[data-status=offline]{color:#ffb4c6;background:#482b3b}
+.ocm-rate{display:flex;gap:8px;font-size:10px;line-height:1.4;margin-top:2px}.ocm-rate strong{font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}.ocm-down{color:var(--ocm-accent)}.ocm-up{color:#159457}.ocm-traffic-meta{font-size:10px;margin-top:2px}.ocm-observation{color:var(--ocm-muted);font-size:10px}.ocm-payment-main{display:flex;align-items:center;gap:4px 6px;flex-wrap:wrap}.ocm-payment-value{font-size:12px;font-weight:800}.ocm-payment-value[data-payment=paid]{color:#198754}.ocm-payment-value[data-payment=unpaid]{color:#d22c4f}.ocm-payment-value[data-payment=partial]{color:#b5790b}.ocm-payment-value[data-payment=no-invoice]{font-size:11px;font-weight:600;color:var(--ocm-muted)}.ocm-payment-date{font-size:10px;color:var(--ocm-muted);white-space:nowrap}.ocm-expiry{display:inline-flex;gap:4px;font-size:10px;margin-top:4px;color:#15803d}.ocm-expiry.expired{color:#c52c48}.ocm-expiry.unknown{color:var(--ocm-muted)}.j-shell[data-theme=dark] .ocm-payment-value[data-payment=paid],.j-shell[data-theme=dark] .ocm-expiry{color:#8ee0b5}.j-shell[data-theme=dark] .ocm-payment-value[data-payment=unpaid],.j-shell[data-theme=dark] .ocm-expiry.expired{color:#ff9cb5}.j-shell[data-theme=dark] .ocm-payment-value[data-payment=partial]{color:#f7ce77}
+.ocm-details{position:relative;margin-top:2px;min-width:0}.ocm-details>summary{display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:10px;color:var(--ocm-muted);list-style:none}.ocm-details>summary::-webkit-details-marker{display:none}.ocm-details>summary:after{content:"⌄"}.ocm-details[open]>summary:after{content:"⌃"}.ocm-details>div{position:absolute;z-index:30;top:100%;left:0;width:230px;max-width:calc(100vw - 40px);padding:10px;background:var(--ocm-paper);border:1px solid var(--ocm-line);border-radius:9px;box-shadow:0 8px 24px #17305120}.ocm-monitor-link{display:inline-flex;align-items:center;gap:5px;min-height:28px;font-size:11px;font-weight:700;color:var(--ocm-accent)}.ocm-detail-grid{display:grid;gap:8px;margin-top:8px!important}.ocm-detail-grid>div{min-width:0}.ocm-detail-grid dt{color:var(--ocm-muted);font-size:10px}.ocm-detail-grid dd{margin:2px 0 0;overflow-wrap:anywhere;font-size:11px}.ocm-detail-grid small{display:block;color:var(--ocm-muted);font-size:10px;margin-top:2px}
+.ocm-empty{padding:28px 16px;text-align:center;color:var(--ocm-muted);font-size:13px}.ocm-pagination{margin-top:4px}.ocm-source{margin-top:12px;padding:2px 12px;border:1px solid var(--ocm-line);border-radius:10px;color:var(--ocm-muted);font-size:11px;background:var(--ocm-paper)}.ocm-source>summary{cursor:pointer;min-height:32px;display:flex;align-items:center;gap:8px;font-weight:650}.ocm-source>summary:after{content:"⌄";margin-left:auto}.ocm-source[open]>summary:after{content:"⌃"}.ocm-source>div{padding:2px 0 10px;display:grid;gap:8px}.ocm-source a{color:var(--ocm-accent);text-decoration:underline}.ocm-notice{margin:8px 0!important;padding:8px 12px;border:1px solid var(--ocm-line);border-radius:8px;background:var(--ocm-soft);color:var(--ocm-muted);font-size:11px}.ocm-copy-notice:empty{display:none}.ocm-copy-notice{position:fixed;bottom:16px;right:16px;z-index:50;padding:8px 12px;border:1px solid var(--ocm-line);border-radius:8px;background:var(--ocm-paper)}
+@media(min-width:1201px){.j-shell .j-content .ocm-page .client-roster-table [data-roster-group=actions]{width:82px}}
+@media(max-width:1200px){.ocm-details>div{position:static;width:auto;max-width:100%;margin-top:5px;box-shadow:none}.ocm-details>summary{min-height:24px}.ocm-filter-form{grid-template-columns:minmax(0,1fr) 36px}.ocm-quick-filters{grid-column:1/-1}.ocm-tabs{justify-self:start}.ocm-advanced{justify-self:end}.ocm-page .ocm-stats{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:600px){.ocm-heading{gap:12px}.ocm-heading>.ocm-actions{width:100%;justify-content:flex-end}.ocm-page .ocm-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.ocm-quick-filters{grid-template-columns:repeat(2,minmax(0,1fr)) 36px}.ocm-search-field{grid-column:1/3}.ocm-quick-filters>.ocm-search-submit{grid-column:3;grid-row:1}.ocm-quick-filters>.ocm-field:not(.ocm-search-field){grid-row:2}.ocm-quick-filters>.ocm-field:nth-last-child(2){grid-column:2/4}.ocm-search-field .ocm-input{font-size:16px;padding-right:9px}.ocm-search-field kbd{display:none}.ocm-tabs{width:auto}.ocm-tabs a{padding:6px;font-size:10px}.ocm-filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.ocm-pagination{flex-wrap:wrap}.ocm-page .roster-name{font-size:14px}}
+@media(prefers-reduced-motion:reduce){.ocm-page *{scroll-behavior:auto}}
+`;
 export default function OnlineClientMonitoring(){
  const language=useContext(UiLanguageContext);
  const tr=(text:string)=>translateText(text,language);
- const {clients,stats,options,f,matching,currentPage,totalPages,canOlt,canAccounting,canViewAllocatedIp,availability}=useLoaderData<typeof loader>();
- const revalidator=useRevalidator();
- const navigation=useNavigation();
+ const {clients,stats,options,f,matching,currentPage,totalPages,actionView,canOlt,canAccounting,canInternet,canNetworkDetails,canViewBillingStatus,canViewExpiry,canViewPaymentMetadata,canPay,canViewPayments,canEditPayment,canViewAllocatedIp,availability}=useLoaderData<typeof loader>();
+ const revalidator=useRevalidator(),navigation=useNavigation(),searchInput=useRef<HTMLInputElement>(null);
+ const [selected,setSelected]=useState<number[]>([]),[copyNotice,setCopyNotice]=useState("");
  useEffect(()=>{
    let stopped=false,inFlight=false;
    const refresh=async()=>{
@@ -121,74 +207,64 @@ export default function OnlineClientMonitoring(){
    document.addEventListener("visibilitychange",refresh);
    return()=>{stopped=true;window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
  },[revalidator,navigation.state]);
+ useEffect(()=>{const focus=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==="k"){event.preventDefault();searchInput.current?.focus();}};document.addEventListener("keydown",focus);return()=>document.removeEventListener("keydown",focus);},[]);
+ useEffect(()=>{setSelected(previous=>canInternet?previous.filter(id=>clients.some(client=>client.id===id)):[]);},[clients,canInternet]);
+ const copy=async(value:string)=>{try{await navigator.clipboard.writeText(value);setCopyNotice(tr("Copied"));}catch{setCopyNotice(tr("Copy unavailable"));}};
  const ipState=(value:ClientNetworkObservation["ip_state"]|undefined)=>tr(value==="live"?"Fresh PPPoE sample":value==="stale"?"Stale accounting":value==="ambiguous"?"Multiple active sessions":value==="offline"?"Session no longer current":value==="unavailable"?"Accounting unavailable":"Waiting for accounting");
- const rate=(value:number|null|undefined)=>value===null||value===undefined?"—":(value/1_000_000).toLocaleString("en-BD",{maximumFractionDigits:3})+" Mbps";
- const pageLink=(page:number,status=f.status)=>{const p=new URLSearchParams();
-   for(const [k,v] of Object.entries(f))if(v&&k!=="status")p.set(k,v);
-   if(status)p.set("status",status);p.set("page",String(page));return "/network/online-clients?"+p.toString();};
- const select=(name:string,values:{value:string;label:string}[],all:string,translateValues=false)=><select name={name} style={input} defaultValue={String(f[name as keyof typeof f]||"")} key={name+":"+f[name as keyof typeof f]}>
-   <option value="">{tr(all)}</option>{values.map(v=><option key={v.value} value={v.value}>{translateValues?tr(v.label):v.label}</option>)}
- </select>;
- const nameOpt=(items:Option[])=>items.map(i=>({value:String(i.id),label:i.name}));
- const stringOpt=(items:string[])=>items.map(i=>({value:i,label:i}));
- return <div data-erp-style="item:network-online-clients" style={{maxWidth:1600,margin:"0 auto",display:"grid",gap:14}}>
-  <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}>
-   <div><div style={{fontSize:12,color:"#6c7b8c"}}>{tr("Network / Client Monitoring")}</div><h1 style={{fontSize:25,color:"inherit",margin:"5px 0"}}>{tr("Online Clients Monitoring")}</h1><p style={{margin:0,fontSize:12,color:"#657588"}}>{tr("MikroTik PPPoE monitoring · ERP data")}</p></div>
-   <div style={{display:"flex",gap:8}}>{canOlt&&<Link to="/network/olt-dashboard" style={{...button,background:"#0d7f75"}}>{tr("OLT Dashboard")}</Link>}<button style={button} onClick={()=>revalidator.revalidate()} disabled={revalidator.state!=="idle"} type="button">{revalidator.state==="idle"?tr("↻ Refresh"):tr("Refreshing…")}</button></div>
-  </header>
-  <section data-erp-style="item:client-monitoring-source" style={{...card,padding:12,fontSize:12}}>
-   <p style={{margin:"0 0 7px"}}>{tr("Counts use verified ERP client checks from the last 5 minutes. The separate portal.jupiterbd.net monitoring database is not connected. Stale status is shown as Unknown, not Offline.")}</p>
-   <p style={{margin:0}}>{tr("Refreshes every 30 seconds while this page is visible. Live PPPoE IP and measured rates appear when the existing enabled router accounting sender delivers fresh samples.")}</p>
-   {(!availability.sessions||!availability.usage)&&<p role="status">{tr("Some accounting data is unavailable. Client monitoring will retry automatically.")}</p>}
-   {canAccounting&&<Link to="/network/accounting" style={{textDecoration:"underline"}}>{tr("View accounting source status")}</Link>}
-  </section>
-  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:10}}>
-   {([["Total Users",stats.total,"#0988b8"],["Online Users",stats.online,"#0c9a94"],["Offline Users",stats.offline,"#50616c"],["Unknown / Stale",stats.unknown,"#b58219"]] as const).map(([name,value,color])=><div key={name} style={{...card,border:0,background:color,color:"#fff"}}><div style={{fontSize:12,fontWeight:700}}>{tr(name)}</div><strong style={{fontSize:28}}>{Number(value).toLocaleString("en-BD")}</strong></div>)}
-  </div>
-  <section data-erp-style="item:client-monitoring-filters" style={card}>
-   <Form method="get" style={{display:"grid",gap:12}}>
-    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10}}>
-     <label style={label}>{tr("SERVER")}{select("server",stringOpt(options.servers),"All Servers")}</label>
-     <label style={label}>{tr("PROTOCOL")}{select("protocol",stringOpt(options.protocols),"All Protocols")}</label>
-     <label style={label}>{tr("STATUS")}{select("status",stringOpt(["online","offline","unknown"]),"All Statuses",true)}</label>
-     <label style={label}>{tr("ZONE")}{select("zone",nameOpt(options.zones),"All Zones")}</label>
-     <label style={label}>{tr("SUB ZONE")}{select("sub_zone",nameOpt(options.subZones),"All Sub Zones")}</label>
-     <label style={label}>{tr("BOX")}{select("box",nameOpt(options.boxes),"All Boxes")}</label>
-     <label style={label}>{tr("CONNECTION TYPE")}{select("connection_type",stringOpt(options.types),"All Connection Types")}</label>
-     {canOlt&&<label style={label}>{tr("OLT")}{select("olt",nameOpt(options.olts),"All OLTs")}</label>}
-     <label style={label}>{tr("CLIENT / PPPoE")}<input name="q" style={input} maxLength={80} defaultValue={f.q} placeholder={tr("Code / PPPoE / name / phone")}/></label>
-    </div>
-    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:10}}>
-     <small style={{color:"#748295"}}>{tr("Showing {shown} of {total} clients").replace("{shown}",clients.length.toLocaleString("en-BD")).replace("{total}",matching.toLocaleString("en-BD"))}</small>
-     <div style={{display:"flex",gap:8}}><Link to="/network/online-clients" style={{...button,background:"#edf2f5",color:"#23435b"}}>{tr("Reset")}</Link><button type="submit" style={button}>{tr("Apply Filters")}</button></div>
-    </div>
-   </Form>
-  </section>
-  <section data-erp-style="item:client-monitoring-results" style={{...card,padding:0,overflow:"hidden"}}>
-   <div style={{overflowX:"auto"}}><table style={{borderCollapse:"collapse",fontSize:12,minWidth:1450,width:"100%"}}>
-    <thead><tr style={{background:"#23445b",color:"#fff",textAlign:"left"}}>{["Code / PPPoE","Client","Live PPPoE IP","Download / Upload",...(canViewAllocatedIp?["Saved allocation"]:[]),"Zone / Sub Zone / Box","Server / Protocol","Profile / Package","Connection Type","Status","OLT Mapping","Duration","Last Checked"].map(t=><th key={t} style={{padding:"11px 9px",whiteSpace:"nowrap"}}>{tr(t)}</th>)}</tr></thead>
-    <tbody>{clients.map(c=><tr key={c.id} style={{borderBottom:"1px solid #e5edf3"}}>
-     <td style={{padding:9}}><strong>{c.client_code||"—"}</strong><div>{c.username||"—"}</div></td>
-     <td style={{padding:9}}><Link to={"/customers/"+c.id} style={{color:"#116597",fontWeight:700}}>{c.name}</Link><div style={{color:"#68798a"}}>{c.phone||"—"}</div><Link to={"/customers/"+c.id+"?tab=monitoring"} style={{textDecoration:"underline"}}>{tr("Monitoring")}</Link></td>
-     <td data-erp-style="item:client-live-pppoe-ip" style={{padding:9}}><strong>{c.network?.live_pppoe_ip||"—"}</strong><div style={{color:"var(--muted,#68798a)",fontSize:11}}>{ipState(c.network?.ip_state)}</div><small>{bd(c.network?.ip_checked_at||null)}</small></td>
-     <td data-erp-style="item:client-live-traffic" style={{padding:9,whiteSpace:"nowrap"}}><div>{tr("Download")}: {rate(c.network?.download_bps)}</div><div>{tr("Upload")}: {rate(c.network?.upload_bps)}</div><small style={{color:"var(--muted,#68798a)"}}>{c.network?.rate_sampled_at?bd(c.network.rate_sampled_at):tr("Waiting for two valid samples")}</small></td>
-     {canViewAllocatedIp&&<td data-erp-style="item:client-saved-ip" style={{padding:9}}>{c.network?.allocated_ip||"—"}<div style={{color:"var(--muted,#68798a)",fontSize:11}}>{tr(availability.allocations?"Saved allocation, not live IP":"Saved allocation unavailable")}</div></td>}
-     <td style={{padding:9}}>{c.zone_name||"—"}<div style={{color:"#68798a"}}>{[c.sub_zone_name,c.box_name].filter(Boolean).join(" / ")||"—"}</div></td>
-     <td style={{padding:9}}>{c.server_name||"—"}<div style={{color:"#68798a"}}>{c.protocol_type||"—"}</div></td>
-     <td style={{padding:9}}>{c.mikrotik_profile||c.package_name||"—"}</td>
-     <td style={{padding:9}}>{c.connection_type||"—"}</td>
-     <td style={{padding:9}}><span style={statusColor(c.live_status)}>{tr(c.live_status==="online"?"Connected":c.live_status==="offline"?"Offline":"Unknown")}</span></td>
-     <td style={{padding:9}}>{canOlt?(c.olt_name?c.olt_name:tr("Unmapped")):"—"}</td>
-     <td style={{padding:9,whiteSpace:"nowrap"}}>{duration(c.live_status==="online"?c.online_since:c.offline_since,c.live_status)}</td>
-     <td style={{padding:9,whiteSpace:"nowrap"}}>{bd(c.last_checked_at)}</td>
-    </tr>)}
-    {!clients.length&&<tr><td colSpan={canViewAllocatedIp?13:12} style={{padding:22,textAlign:"center",color:"#6b7789"}}>{tr("No matching clients.")}</td></tr>}
-    </tbody></table></div>
-   <div style={{padding:12,display:"flex",justifyContent:"space-between",alignItems:"center",gap:9,fontSize:12}}>
-    <span>{tr("Page {current} / {total}").replace("{current}",String(currentPage)).replace("{total}",String(totalPages))}</span><div style={{display:"flex",gap:7}}>{currentPage>1&&<Link style={button} to={pageLink(currentPage-1)}>{tr("Previous")}</Link>}{currentPage<totalPages&&<Link style={button} to={pageLink(currentPage+1)}>{tr("Next")}</Link>}</div>
-   </div>
-  </section>
-  <p style={{fontSize:11,color:"#708297",margin:0}}>{tr("Read-only view. PPPoE status is not optical LOS, RX or TX verification. No router configuration, billing, or scheduler changes are made.")}</p>
-  <p style={{fontSize:11,color:"var(--muted,#708297)",margin:0}}>{tr("Live PPPoE IP is the subscriber address. Destination IP, port and ASN require separate verified flow records and are not inferred from a PPPoE session.")}</p>
- </div>;
+ const rate=(value:number|null|undefined)=>value===null||value===undefined?"—":(value/1_000_000).toLocaleString("en-BD",{maximumFractionDigits:1})+" Mbps";
+ const money=(value:number|undefined)=>value==null?"—":"৳"+Number(value).toLocaleString("en-BD",{maximumFractionDigits:2});
+ const shortDate=(value:string|null|undefined)=>{const day=String(value||"").slice(0,10),date=new Date(day+"T00:00:00Z");return Number.isFinite(date.getTime())?date.toLocaleDateString(language==="bn"?"bn-BD":"en-GB",{day:"2-digit",month:"short",timeZone:"UTC"}):"—";};
+ const expiry=(client:Client)=>{const day=String(client.expire_date||"").slice(0,10),end=Date.parse(day+"T00:00:00Z"),today=Date.parse(new Date(Date.now()+6*3600000).toISOString().slice(0,10)+"T00:00:00Z");const days=Number.isFinite(end)?Math.round((end-today)/86400000):null;return <span className={"ocm-expiry "+(days==null?"unknown":days<0?"expired":"future")} title={client.expire_date||tr("Not set")}>{tr("Exp")}: {shortDate(client.expire_date)}{days!==null?" · "+(days<0?tr("Expired"):days+"d"):""}</span>;};
+ const pageLink=(page:number,status=f.status)=>{const p=new URLSearchParams();for(const [k,v] of Object.entries(f))if(v&&k!=="status")p.set(k,v);if(status)p.set("status",status);p.set("page",String(page));return "/network/online-clients?"+p.toString();};
+ const select=(name:string,values:{value:string;label:string}[],all:string)=><select name={name} className="ocm-input" defaultValue={String(f[name as keyof typeof f]||"")} key={name+":"+f[name as keyof typeof f]}><option value="">{tr(all)}</option>{values.map(v=><option key={v.value} value={v.value}>{v.label}</option>)}</select>;
+ const nameOpt=(items:Option[])=>items.map(i=>({value:String(i.id),label:i.name})),stringOpt=(items:string[])=>items.map(i=>({value:i,label:i}));
+ const filterFields=[
+   {name:"server",label:"Server",values:stringOpt(options.servers),all:"All Servers"},
+   {name:"zone",label:"ZONE",values:nameOpt(options.zones),all:"All Zones"},
+   {name:"protocol",label:"PROTOCOL",values:stringOpt(options.protocols),all:"All Protocols"},
+   {name:"sub_zone",label:"SUB ZONE",values:nameOpt(options.subZones),all:"All Sub Zones"},
+   {name:"box",label:"BOX",values:nameOpt(options.boxes),all:"All Boxes"},
+   {name:"connection_type",label:"CONNECTION TYPE",values:stringOpt(options.types),all:"All Connection Types"},
+   ...(canOlt?[{name:"olt",label:"OLT",values:nameOpt(options.olts),all:"All OLTs"}]:[])
+ ];
+ const primaryFields=filterFields.slice(0,2),advancedFields=filterFields.slice(2),activeFilters=filterFields.filter(field=>f[field.name as keyof typeof f]),activeAdvanced=advancedFields.filter(field=>f[field.name as keyof typeof f]);
+ const removeFilter=(name:string)=>{const p=new URLSearchParams();for(const [key,value] of Object.entries(f))if(value&&key!==name)p.set(key,value);return "/network/online-clients"+(p.size?"?"+p.toString():"");};
+ const statusBadge=(client:Client)=><span className="ocm-status" data-status={client.live_status}>{tr(client.live_status==="online"?"Online":client.live_status==="offline"?"Offline":"Unknown")}</span>;
+ const identity=(client:Client)=><><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(client.name||"C").trim().split(/\s+/).slice(0,2).map(word=>word[0]).join("").toUpperCase()}<span className={"roster-presence-dot "+client.live_status}/></span><div className="ocm-identity"><Link className="roster-name" to={"/customers/"+client.id}>{client.name}</Link><small className="ocm-code">PPP: <ClientRemoteIpLink ip={client.network?.live_pppoe_ip} state={client.network?.ip_state}>{client.username||"—"}</ClientRemoteIpLink>{client.username&&<button type="button" className="ocm-copy" aria-label={tr("Copy PPPoE username")} onClick={()=>void copy(client.username!)}>⧉</button>}<span>· {tr("Code")}: {client.client_code||"—"}</span>{client.client_code&&<button type="button" className="ocm-copy" aria-label={tr("Copy customer code")} onClick={()=>void copy(client.client_code!)}>⧉</button>}</small></div></div>{canNetworkDetails&&<div className="ocm-optical"><ClientNetworkDetails customerId={client.id} allowed={canNetworkDetails}/></div>}</>;
+ const sampleNote=(client:Client)=>client.network?.rate_sampled_at?tr("Traffic updated {time}").replace("{time}",bd(client.network.rate_sampled_at)):tr(client.network?.ip_state==="stale"?"Traffic sample is old":client.network?.ip_state==="live"?"Waiting for speed samples":"No current traffic sample")+(client.network?.ip_state==="stale"&&client.network.ip_checked_at?" · "+bd(client.network.ip_checked_at):"");
+ const monitoringLink=(client:Client)=><Link className="ocm-monitor-link" data-menu-key="client-monitoring-profile" to={"/customers/"+client.id+"?tab=monitoring#customer-profile-monitoring"}>{tr("Monitoring")} <span aria-hidden="true">↗</span></Link>;
+ const clientDetails=(client:Client)=><details className="ocm-details" data-erp-style="item:client-monitoring-details"><summary>{tr("Details")}</summary><div>{monitoringLink(client)}<dl className="ocm-detail-grid">
+   <div><dt>{tr("Phone")}</dt><dd>{client.phone||"—"}</dd></div>
+   <div><dt>{tr("Code / PPPoE")}</dt><dd>{client.client_code||"—"} / {client.username||"—"}</dd></div>
+   <div><dt>{tr("Zone / Sub Zone / Box")}</dt><dd>{[client.zone_name,client.sub_zone_name,client.box_name].filter(Boolean).join(" / ")||"—"}</dd></div>
+   <div><dt>{tr("Server / Protocol")}</dt><dd>{[client.server_name,client.protocol_type].filter(Boolean).join(" / ")||"—"}</dd></div>
+   <div><dt>{tr("Connection Type")}</dt><dd>{client.connection_type||"—"}</dd></div>
+   {canOlt&&<div><dt>{tr("OLT Mapping")}</dt><dd>{client.olt_name||tr("Unmapped")}</dd></div>}
+   <div><dt>{tr("Last Checked")}</dt><dd>{bd(client.last_checked_at)}</dd></div>
+   <div><dt>{tr(client.live_status==="online"?"Online duration":client.live_status==="offline"?"Offline duration":"Duration")}</dt><dd>{duration(client.live_status==="online"?client.online_since:client.offline_since,client.live_status)}</dd></div>
+   <div><dt>{tr("Live PPPoE IP")}</dt><dd>{client.network?.live_pppoe_ip||"—"}<small>{ipState(client.network?.ip_state)} · {bd(client.network?.ip_checked_at||null)}</small></dd></div>
+   <div><dt>{tr("Live Bandwidth")}</dt><dd className="ocm-observation">{sampleNote(client)}</dd></div>
+   {canViewAllocatedIp&&<div data-erp-style="item:client-saved-ip"><dt>{tr("Saved allocation")}</dt><dd>{client.network?.allocated_ip||"—"}<small>{tr(availability.allocations?"Saved allocation, not live IP":"Saved allocation unavailable")}</small></dd></div>}
+  </dl></div></details>;
+ return <main className="ocm-page" data-erp-style="item:network-online-clients">
+  <style>{monitoringStyles}</style>
+  <header className="ocm-heading"><div><div className="roster-breadcrumb"><span>{tr("Network / Client Monitoring")}</span></div><div className="roster-page-title"><h1>{tr("Online Clients Monitoring")} (V4)</h1></div><p className="ocm-live-note">{tr("Auto-refresh every 30 seconds")} · {tr("Verified within 5 min")}</p></div><div className="ocm-actions">{canOlt&&<Link data-menu-key="client-monitoring-olt" className="ocm-btn" to="/network/olt-dashboard">{tr("OLT Dashboard")}</Link>}<button data-erp-style="item:client-monitoring-refresh" className="ocm-btn ocm-btn-primary" onClick={()=>revalidator.revalidate()} disabled={revalidator.state!=="idle"||navigation.state!=="idle"} type="button">{revalidator.state==="idle"?tr("↻ Refresh"):tr("Refreshing…")}</button></div></header>
+  <span className="ocm-copy-notice" role="status" aria-live="polite">{copyNotice}</span>
+  <nav className="ocm-stats roster-kpis" aria-label={tr("Connection status")} data-erp-style="item:client-monitoring-summary">{([["Total Users",stats.total,"","♙"],["Online Users",stats.online,"online","◉"],["Offline Users",stats.offline,"offline","◌"],["Unknown / Stale",stats.unknown,"unknown","?"]] as const).map(([name,value,status,icon])=><Link key={name} className="ocm-stat roster-kpi" data-status={status||"all"} data-menu-key={"client-monitoring-status-"+(status||"all")} aria-current={f.status===status?"page":undefined} to={pageLink(1,status)}><span className="roster-kpi-icon" aria-hidden="true">{icon}</span><span><strong>{Number(value).toLocaleString("en-BD")}</strong><small>{tr(name)}</small></span></Link>)}</nav>
+  {(!availability.sessions||!availability.usage)&&<p className="ocm-notice" role="status">{tr("Some accounting data is unavailable. Client monitoring will retry automatically.")}</p>}
+  <section className="ocm-filters" data-erp-style="item:client-monitoring-filters" aria-label={tr("Filters")}><Form method="get" action="/network/online-clients" className="ocm-filter-form" role="search"><input type="hidden" name="status" value={f.status}/><div className="ocm-quick-filters"><label className="ocm-field ocm-search-field"><span className="ocm-sr-only">{tr("CLIENT / PPPoE")}</span><input ref={searchInput} className="ocm-input" type="search" data-list-search="online-clients" name="q" key={"q:"+f.q} maxLength={80} defaultValue={f.q} placeholder={tr("Code / PPPoE / name / phone")}/><kbd>Ctrl K</kbd></label>{primaryFields.map(field=><label className="ocm-field" key={field.name}><span className="ocm-sr-only">{tr(field.label)}</span>{select(field.name,field.values,field.all)}</label>)}<button type="submit" className="ocm-btn ocm-btn-primary ocm-search-submit" data-erp-style="item:client-monitoring-apply" aria-label={tr("Apply Filters")} title={tr("Apply Filters")}>⌕</button></div><nav className="roster-tabs ocm-tabs" aria-label={tr("Connection status")}>{([["All",stats.total,""],["Online",stats.online,"online"],["Offline",stats.offline,"offline"],["Unknown",stats.unknown,"unknown"]] as const).map(([name,value,status])=><Link key={name} aria-current={f.status===status?"page":undefined} to={pageLink(1,status)}>{tr(name)} <b>{value}</b></Link>)}</nav><details className="ocm-advanced"><summary aria-label={tr("Advanced Filters")} title={tr("Advanced Filters")}><span aria-hidden="true">☷</span>{activeAdvanced.length>0&&<span className="ocm-filter-count">{activeAdvanced.length}</span>}</summary><div className="ocm-advanced-panel"><div className="ocm-filter-grid">{advancedFields.map(field=><label className="ocm-field" key={field.name}>{tr(field.label)}{select(field.name,field.values,field.all)}</label>)}</div><div className="ocm-filter-tools"><Link to="/network/online-clients">{tr("Reset")}</Link><button type="submit" className="ocm-btn ocm-btn-primary">{tr("Apply Filters")}</button></div></div></details>{activeFilters.length>0&&<nav className="ocm-active-filters" aria-label={tr("Active filters")}>{activeFilters.map(field=><Link key={field.name} to={removeFilter(field.name)} aria-label={tr("Remove filter: {filter}").replace("{filter}",tr(field.label))}><span>{tr(field.label)}: {field.values.find(option=>option.value===f[field.name as keyof typeof f])?.label||f[field.name as keyof typeof f]}</span><span aria-hidden="true">×</span></Link>)}</nav>}</Form></section>
+  <section className="ocm-results" data-erp-style="item:client-monitoring-results">{clients.length>0?<div className="client-roster-wrap"><table className="client-roster-table" aria-label={tr("Online Clients Monitoring")}><thead><tr>{canInternet&&<th className="roster-select"><input type="checkbox" aria-label={tr("Select all clients on this page")} checked={clients.length>0&&clients.every(client=>selected.includes(client.id))} onChange={event=>setSelected(event.target.checked?clients.map(client=>client.id):[])}/></th>}<th scope="col" data-roster-group="identity">{tr("Client / PPPoE / Code")}</th><th scope="col" data-roster-group="contact">{tr("Contact & Location")}</th><th scope="col" data-roster-group="package">{tr("Package & Live Bandwidth")}</th><th scope="col" data-roster-group="payment">{tr("Payment & Expiry")}</th><th scope="col" data-roster-group="network">{tr("Router / OLT / ONU")}</th>{canInternet&&<th scope="col" data-roster-group="control">{tr("ON / OFF")}</th>}<th scope="col" data-roster-group="status">{tr("Status")}</th><th scope="col" data-roster-group="actions">{tr("Action")}</th></tr></thead><tbody>{clients.map(client=><tr key={client.id} data-client-id={client.id}>
+   {canInternet&&<td className="roster-select"><input type="checkbox" aria-label={tr("Select")+" "+client.name} checked={selected.includes(client.id)} onChange={event=>setSelected(previous=>event.target.checked?[...new Set([...previous,client.id])]:previous.filter(id=>id!==client.id))}/></td>}
+   <td className="roster-group" data-roster-group="identity" data-roster-label={tr("Client")}>{identity(client)}</td>
+   <td className="roster-group" data-roster-group="contact" data-roster-label={tr("Contact & Location")}><div className="roster-group-content"><span className="ocm-phone">{client.phone?<><a href={"tel:"+encodeURIComponent(client.phone)}>{client.phone}</a>{/\d{10,}/.test(client.phone.replace(/\D/g,""))&&<a className="ocm-whatsapp" href={"https://wa.me/"+(client.phone.replace(/\D/g,"").startsWith("0")?"88":"")+client.phone.replace(/\D/g,"")} target="_blank" rel="noopener noreferrer" title={tr("Open WhatsApp")} aria-label={tr("Open WhatsApp")}><BrandIcon brand="whatsapp"/></a>}</>:"—"}</span><small className="roster-code">⌖ {[client.zone_name,client.sub_zone_name,client.box_name].filter(Boolean).join(" · ")||tr("Not assigned")}</small></div></td>
+   <td className="roster-group" data-roster-group="package" data-roster-label={tr("Package & Live Bandwidth")} data-erp-style="item:client-live-traffic"><span className="roster-package">{client.mikrotik_profile||client.package_name||"—"}</span><div className="ocm-rate" title={sampleNote(client)}><span className="ocm-down" title={tr("Download")}>↓ <strong>{rate(client.network?.download_bps)}</strong></span><span className="ocm-up" title={tr("Upload")}>↑ <strong>{rate(client.network?.upload_bps)}</strong></span></div><ClientTrafficSparkline history={client.network?.rate_history} compact/><div className="ocm-traffic-meta"><ClientNetworkDetails customerId={client.id} allowed={canNetworkDetails} mode="traffic" label={tr("Live graph")}/></div></td>
+   <td className="roster-group" data-roster-group="payment" data-roster-label={tr("Payment & Expiry")}>{canViewBillingStatus?<><div className="ocm-payment-main"><strong className="ocm-payment-value" data-payment={client.payment_status}>{client.payment_status==="paid"?money(client.received):client.payment_status==="partial"?tr("Partial")+": "+money(client.due):client.payment_status==="unpaid"?tr("Due")+": "+money(client.due):client.payment_status==="no-invoice"?tr("No Invoice"):"—"}</strong>{canViewPaymentMetadata&&client.payment_method&&<PaymentMethodBadge method={client.payment_method}/>} {canViewPaymentMetadata&&client.last_payment&&<span className="ocm-payment-date" title={client.last_payment}>{shortDate(client.last_payment)}</span>}</div>{canViewExpiry&&<CustomerBillingSettings customerId={client.id} customerName={client.name} expiry={client.expire_date} allowed={actionView.items.some(item=>["extend-date","grace-date","edit"].includes(item.id))} from="monitoring" variant="inline">{expiry(client)}</CustomerBillingSettings>}</>:<span className="ocm-muted">—</span>}</td>
+   <td className="roster-group" data-roster-group="network" data-roster-label={tr("Router / OLT / ONU")} data-erp-style="item:client-live-pppoe-ip"><div className="roster-group-content"><span className="roster-package">◉ {client.server_name||tr("Not assigned")}</span>{canOlt&&<small className="ocm-muted">{tr("OLT")}: {client.olt_name||tr("Unmapped")}</small>}{clientDetails(client)}</div></td>
+   {canInternet&&<td className="roster-group" data-roster-group="control" data-roster-label={tr("ON / OFF")}><CustomerConnectionControl customerId={client.id} customerName={client.name||undefined} customerCode={client.client_code||undefined} observedStatus={client.live_status} allowed={canInternet} lazy compact/></td>}
+   <td className="roster-group" data-roster-group="status" data-roster-label={tr("Status")}><div className="roster-group-content">{canViewBillingStatus&&client.payment_status&&<BillingStatusAction customerId={client.id} customerCode={client.client_code||client.username||""} customerName={client.name} phone={client.phone||undefined} due={client.due} received={client.received} expiry={canViewExpiry?client.expire_date||undefined:undefined} status={client.payment_status} allowed={canPay&&canViewPayments} canViewPayments={canViewPayments} canEditPayment={canEditPayment}/>}<div>{statusBadge(client)}</div></div></td>
+   <td className="roster-group roster-actions" data-roster-group="actions" data-roster-label={tr("Action")}><ListActions returnTo="monitoring" list="clients" mode="row" view={actionView} row={{...client,connection_status:client.live_status}} exclude={["receive"]} commands={{}}/></td>
+  </tr>)}</tbody></table></div>:<p className="ocm-empty">{tr("No matching clients.")}</p>}<nav className="ocm-pagination roster-footer" aria-label={tr("Pagination")}><span>{tr("Showing {shown} of {total} clients").replace("{shown}",clients.length.toLocaleString("en-BD")).replace("{total}",matching.toLocaleString("en-BD"))}</span><div className="ocm-actions"><span>{tr("Page {current} / {total}").replace("{current}",String(currentPage)).replace("{total}",String(totalPages))}</span>{currentPage>1&&<Link className="ocm-btn" to={pageLink(currentPage-1)}>{tr("Previous")}</Link>}{currentPage<totalPages&&<Link className="ocm-btn" to={pageLink(currentPage+1)}>{tr("Next")}</Link>}</div></nav></section>
+  {canInternet&&selected.length>0&&<aside className="roster-bulk-bar" aria-label={tr("Selected clients")}><strong>{selected.length} {tr("selected")}</strong><CustomerConnectionBulkControl ids={selected} allowed={canInternet} onUpdated={()=>revalidator.revalidate()}/><button type="button" onClick={()=>setSelected([])}>{tr("Clear Selection")}</button></aside>}
+  <details className="ocm-source" data-erp-style="item:client-monitoring-source"><summary>{tr("About monitoring data")}</summary><div><p>{tr("Status uses checks received within the last 5 minutes. Older checks appear as Unknown.")}</p><p>{tr("A client can be online while traffic samples are unavailable. Download, upload and live IP appear only after valid recent measurements arrive.")}</p>{canAccounting&&<Link to="/network/accounting">{tr("View accounting source status")}</Link>}<p>{tr("PPPoE status is not optical LOS, RX or TX verification.")} {canInternet?tr("Internet requests wait for router acknowledgement. Billing status is unchanged."):tr("Read-only monitoring. You do not have permission to change Internet ON/OFF.")}</p><p>{tr("Live PPPoE IP is the subscriber address. Destination IP, port and ASN require separate verified flow records and are not inferred from a PPPoE session.")}</p></div></details>
+ </main>;
 }

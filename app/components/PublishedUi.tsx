@@ -25,7 +25,9 @@ export function PublishedRules({ui,path}:{ui:StaffUi;path:string}){
  const esc=(s:string)=>s.replace(/[^a-zA-Z0-9-]/g,c=>"\\"+c.codePointAt(0)!.toString(16)+" ");
  const rules:string[]=[];
  const table=ui.tables.find(t=>t.key===(path==="/customers"?"clients":path==="/billing/list"?"billing":""));
- if(table)rules.push("[data-list-col]{padding-block:"+(table.density==="compact"?3:9)+"px!important}");
+ // Field IDs also mark grouped content and nested visibility guards. Apply
+ // table density once at the cell, never again to each inner field wrapper.
+ if(table)rules.push("th[data-list-col],td[data-list-col],.client-roster-table td[data-roster-group]{padding-block:"+(table.density==="compact"?3:9)+"px!important}");
  for(const w of ui.widgets){if(w.visible&&w.renderer!=="shortcut"&&w.page===routeKey(path))rules.push(':is(.jbd-hero-grid,.jbd-mini-grid,.jbd-chart-grid,.jbd-ops-grid,.jbd-table-grid,div):has(>[data-dash-card="'+esc(w.key)+'"]){grid-template-columns:repeat(12,minmax(0,1fr))!important}');}
  for(const h of ui.helpLocations)if(!h.visible&&h.page===routeKey(path))rules.push('[data-help-location="'+esc(h.location)+'"]{display:none!important}');
  // Explicit item colours outrank shared chrome defaults; legacy per-item overrides retain their two-ID priority.

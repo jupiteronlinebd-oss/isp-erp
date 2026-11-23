@@ -78,7 +78,7 @@ def extended_router_pull_tests():
         PRAGMA foreign_keys=ON;
         CREATE TABLE customers(
            id INTEGER PRIMARY KEY, username TEXT, package_id INTEGER,
-           archived_at TEXT, status TEXT DEFAULT 'active');
+           archived_at TEXT, status TEXT DEFAULT 'active',is_vip INTEGER DEFAULT 0);
         CREATE TABLE packages(id INTEGER PRIMARY KEY, mikrotik_router_id INTEGER);
         CREATE TABLE erp_mikrotik_routers(
            id INTEGER PRIMARY KEY, branch_id INTEGER, pop_id INTEGER, is_active INTEGER);
@@ -94,7 +94,7 @@ def extended_router_pull_tests():
         INSERT INTO network_ingest_routers VALUES(21,8,1);
         INSERT INTO packages VALUES(10,7);
         INSERT INTO packages VALUES(11,8);
-        INSERT INTO customers VALUES(1,'test_ppp',10,NULL,'active');
+        INSERT INTO customers VALUES(1,'test_ppp',10,NULL,'active',0);
         INSERT INTO invoices VALUES(1,1,1000);
         INSERT INTO payments VALUES(1,1,200);
     """)
@@ -114,6 +114,22 @@ def extended_router_pull_tests():
 
     assert [x["version"] for x in commands(20)] == [1]
     assert commands(21) == [], "Command leaked to a different router"
+
+    # VIP/grace protect automatic queued OFF, without overriding explicit staff OFF.
+    db.execute("UPDATE customers SET is_vip=1 WHERE id=1")
+    assert len(commands(20)) == 1, "VIP must preserve an explicit manual OFF"
+    db.execute("UPDATE customer_connection_control SET requested_by_staff_id=NULL WHERE customer_id=1")
+    assert commands(20) == [], "VIP must block a queued automatic OFF at delivery"
+    db.execute("UPDATE customer_connection_control SET desired_state='on' WHERE customer_id=1")
+    assert len(commands(20)) == 1, "VIP must not block ON"
+    db.execute("UPDATE customer_connection_control SET desired_state='off' WHERE customer_id=1")
+    db.execute("UPDATE customers SET is_vip=0 WHERE id=1")
+    assert len(commands(20)) == 1, "Unprotected automatic OFF remains deliverable"
+    db.execute("INSERT INTO settings VALUES('billing.customer_grace_until.1','2999-12-31')")
+    assert commands(20) == [], "Inclusive customer grace blocks automatic OFF"
+    db.execute("UPDATE customer_connection_control SET requested_by_staff_id=5 WHERE customer_id=1")
+    assert len(commands(20)) == 1, "Grace must preserve an explicit manual OFF"
+    db.execute("DELETE FROM settings WHERE key='billing.customer_grace_until.1'")
 
     # Offline operator updates: only newest version must be exposed on reconnect.
     assert db.execute("""UPDATE customer_connection_control SET desired_state='on',version=2
@@ -141,7 +157,7 @@ def extended_router_pull_tests():
 
     # Duplicate PPPoE IDs must fail closed, even with an otherwise valid router map.
     db.execute("UPDATE customer_connection_control SET desired_state='on',version=4,sync_state='pending' WHERE customer_id=1")
-    db.execute("INSERT INTO customers VALUES(2,'TEST_PPP',11,NULL,'active')")
+    db.execute("INSERT INTO customers VALUES(2,'TEST_PPP',11,NULL,'active',0)")
     assert commands(20) == [], "Duplicate PPPoE identity should block pull"
     db.execute("UPDATE customers SET username='different_user' WHERE id=2")
     assert len(commands(20)) == 1
@@ -173,20 +189,29 @@ def verify_single_onoff_control():
     component = (ROOT / "app" / "components" / "customer-connection-control.tsx").read_text(encoding="utf-8")
     assert 'role="switch"' in component
     assert component.count('role="switch"') == 1, "Exactly one Internet switch required"
-    assert '`${t("PPPoE")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}`' in component, "Requested PPPoE ON/OFF/Unknown state must be visible inside button"
+    # The approved V4 switch displays two ON/OFF segments rather than the old
+    # text-only PPPoE button. Confirm both configured states and the accessible
+    # Unknown state while preserving the single actual switch and audit flow.
+    assert 'displayed==="on"?(confirmed?"#15803d":"#64748b"):"transparent"' in component, "Only confirmed ON is green; pending/disconnected ON is gray"
+    assert 'displayed==="off"?(confirmed?"#dc2626":"#64748b"):"transparent"' in component, "Only confirmed OFF is red; pending/disconnected OFF is gray"
+    assert 'const confirmed=connectionState==="on"||connectionState==="off";' in component
+    assert 'agent&&agent.agent_online!==1?"disconnected"' in component and 'data-connection-state={connectionState}' in component
+    assert 'aria-label={`${customerIdentity} · ${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}' in component, "Announce customer identity and requested ON/OFF/Unknown state on the switch"
+    single_control = component.split('export function CustomerConnectionBulkControl')[0]
+    assert 'window.confirm' not in single_control, "Per-client ON/OFF sends its guarded request directly"
     assert 't("Actual connection")' in component and 'observed==="off"?"Offline":"Unknown"' in component, "Show live connectivity separately, including Unknown"
-    assert 'background:"#334155"' in component, "Desired PPPoE state must not use live connectivity colors"
+    assert 'background:"var(--jos-paper, #fff)"' in component, "Use the ERP theme background rather than implying a live connection state with button color"
     assert 't(actualStatus)' in component and '#166534' in component and '#b4232c' in component and '#64748b' in component, "Live Online/Offline/Unknown use green/red/neutral"
     assert "Pending Sync" in component and "Sync failed" in component and "Synced" in component
     assert 'observedStatus' in component, "Preserve original switch and live status"
-    assert 'const switchable=Boolean(allowed&&!busy&&loaded&&mapped&&unique);' in component, "Block actions without verified router mapping and unique PPPoE login"
+    assert 'const switchable=Boolean(allowed&&!busy&&loaded&&mapped&&unique&&Number.isSafeInteger(customerId)&&customerId>0);' in component, "Block actions without valid customer identity, verified router mapping and unique PPPoE login"
     assert 'onClick={()=>void requestState(displayed==="on"?"off":"on")}' in component, "Unknown switch should request Internet ON"
     assert "if(!allowed)return;" in component and "if(lazy||!allowed)return;" not in component, "Hydrate saved ON/OFF even for lazy rows"
     assert "const displayed:State|null=optimistic??desired;" in component, "Do not infer configured PPPoE state from observed connectivity"
     assert 'aria-checked={displayed===null?"mixed":displayed==="on"}' in component, "Unknown configured state must be accessible and indeterminate"
     pages = {
         "customers._index.tsx": "observedStatus={customer.connection_status}",
-        "billing-list.tsx": "observedStatus={r.connection_status}",
+        "billing-list.tsx": "observedStatus={observedPresence(r)}",
         "customers.$customerId.tsx": "observedStatus={c.connection_status}",
         "customers.$customerId.edit.tsx": "observedStatus={c.connection_status}",
     }
@@ -196,7 +221,7 @@ def verify_single_onoff_control():
         assert source.count("<CustomerConnectionControl ") == 1, f"Duplicate controls in {filename}"
         assert expected in source, f"Missing live status binding in {filename}"
         assert 'aria-label={`MikroTik connection' not in source, f"Legacy duplicate slider found in {filename}"
-    print("PASS: single ON/OFF button with internal text, queue indication, four pages")
+    print("PASS: single V4 segmented ON/OFF switch, accessible requested state, separate observed state, queue indication, four pages")
 
 if __name__ == "__main__":
     main()

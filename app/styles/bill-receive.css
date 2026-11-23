@@ -10,7 +10,7 @@
 .receive-account small,.receive-extras small {display:block;font-size:12px;line-height:1.35;color:var(--jos-muted);overflow-wrap:anywhere;}
 .receive-due {text-align:end;align-self:center;}
 .receive-account-links {grid-column:1/-1;display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:12px;}
-.receive-account-links summary,.receive-extras summary {cursor:pointer;font-weight:650;}
+.receive-account-links summary {cursor:pointer;font-weight:650;}
 .receive-account-links dl {margin:6px 0 0;}
 .receive-account-links dl div {display:flex;gap:7px;flex-wrap:wrap;}
 .receive-account-links dd {margin:0;}
@@ -28,3 +28,9 @@
 @media(max-width:350px){.receive-grid{grid-template-columns:1fr}.receive-account-links{flex-wrap:wrap}}
 
 .receive-allocation{display:flex;flex-wrap:wrap;gap:6px 16px;padding:9px 12px;background:var(--card-bg,#f1f8f7);border:1px solid #9bcabc;border-radius:8px;font-size:.84rem}.receive-allocation b{white-space:nowrap}
+
+.collection .receive-card .receive-method{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:5px;min-width:0}
+.collection .receive-card .receive-cash{min-height:34px;padding:4px 8px;color:var(--jos-ink);background:var(--jos-paper);border:1px solid var(--jos-line);border-radius:6px;white-space:nowrap;font-weight:700}
+.collection .receive-card .receive-cash[aria-pressed=true]{background:var(--jos-wash);border-color:var(--jos-action)}
+.collection .receive-card .receive-cash:focus-visible{outline:2px solid var(--jos-action);outline-offset:2px}
+@media(max-width:520px){.collection .receive-card .receive-cash{min-height:44px}}

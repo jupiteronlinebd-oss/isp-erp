@@ -9,7 +9,8 @@ export type ListItem = ActionAppearance & {
   id: string; label: string; labelBn?:string; resourcePermission?:string; place: Place; enabled: boolean; permission: string;
   text: string; background: string; href: string; showByDefault?: boolean;
 };
-export type ListLayout = {revision: number; items: ListItem[]};
+export type ListLayout = {revision: number; items: ListItem[]; rosterVersion?:4; rosterOrder?:"reference"|"custom"; rosterActionsVersion?:1};
+export const rosterActionIds = ["profile","extend-date","message","package-scheduler","status-scheduler","history","laser","edit"] as const;
 export const listPaths = {clients:"/customers", billing:"/billing/list"};
 export const isList = (value: unknown): value is ListName => value === "clients" || value === "billing";
 export const bulkActions:Record<string,string> = {
@@ -21,8 +22,8 @@ export const columnNames = {
   billing: ["Customer Code","ID / PPPoE","Customer Name","Mobile Number","Zone","Client Type","Connection Type","Registered Address","Package","Speed","Expire Date","Monthly Bill","Received","VAT","Due","Advance","Payment Date","Server","M.Status / Last Seen","B.Status"],
 };
 export const compactHidden = {
-  clients: ["Client Type","Connection Type","Registered Address","MikroTik Profile","Device MAC / Serial","Expire Date","Received","VAT","Due","Advance","Payment Date","Server","R.Days"],
-  billing: ["Client Type","Connection Type","Registered Address","Speed","VAT","Advance","Server","M.Status / Last Seen"],
+  clients: ["Client Type","Connection Type","Registered Address","MikroTik Profile","Device MAC / Serial","Received","VAT","Advance","Payment Date","R.Days"],
+  billing: ["Client Type","Connection Type","Registered Address","Speed","VAT","Advance"],
 };
 export function listItem(id:string,label:string,place:Place,href=""):ListItem {
   return {id,label,place,href,enabled:true,permission:"",text:"",background:""};
@@ -43,6 +44,10 @@ export function initialItems(list:ListName) {
     action("status","Customer Status","row"),
     action("extend-date","Extend Date","row","/customers/{id}/billing-date/expiry?from="+list),
     action("grace-date","Customer grace period","row","/customers/{id}/billing-date/grace?from="+list),
+    action("message","Send SMS / WhatsApp","row","/customers/{id}?tab=messages"),
+    action("package-scheduler","Package Scheduler","row","/customers/scheduler?customer_id={id}&kind=package"),
+    action("status-scheduler","Status Scheduler","row","/customers/scheduler?customer_id={id}&kind=status"),
+    action("laser","OLT Laser Check","row","/customers/{id}?tab=network"),
   ];
   if(list==="billing") links.push(action("changelog","Customer Change Log","row","/customers/{id}?tab=changelog"),action("statuslog","Customer Enable/Disable Log","row","/customers/{id}?tab=statuslog"));
   const top = list==="clients" ? [action("new","Add Customer","toolbar","/customers/new"),action("import","Bulk Import Preview","menu","/customers/bulk-import")] : [];
@@ -53,6 +58,43 @@ export function initialItems(list:ListName) {
     ...Object.entries(bulkActions).filter(([key])=>list==="clients"||key!=="set-package")
       .map(([key,label])=>action("bulk-"+key,label,"selected")),
     action("clear","Clear Selection","selected"),...links];
+}
+
+/** Upgrade presentation without changing the saved revision or any field grant.
+ * Legacy lists could disable the source fields now used by the compact roster.
+ * Explicit V4 edits remain customizable; inherited layouts use the V4 defaults.
+ */
+export function normalizeRosterLayout(list:ListName, layout:ListLayout):ListLayout {
+  // Older saved menus predate the reference actions. Upgrade their actions
+  // separately from column customization, before applying staff permissions.
+  // Original IDs/hrefs stay valid so existing saved configurations still load.
+  if(layout.rosterActionsVersion!==1){
+    const defaults=initialItems(list),existing=new Map(layout.items.map(item=>[item.id,item]));
+    const canonical=new Set<string>(rosterActionIds);
+    const items=layout.items.filter(item=>!canonical.has(item.id)).map(item=>
+      ["row","row-button"].includes(item.place)&&item.id!=="receive"&&!item.id.startsWith("link_")?{...item,enabled:false}:item);
+    for(const id of rosterActionIds){const item=existing.get(id)||defaults.find(item=>item.id===id)!;items.push({...item,place:"row",enabled:true});}
+    layout={...layout,rosterActionsVersion:1,items};
+  }
+  if(layout.rosterVersion===4 && layout.rosterOrder==="custom")return layout;
+  const required=initialItems(list).filter(item=>item.place==="column"&&item.showByDefault!==false);
+  const requiredIds=new Set(required.map(item=>item.id));
+  const existingIds=new Set(layout.items.map(item=>item.id));
+  const items=layout.items.map(item=>{
+    if(item.place==="column"&&requiredIds.has(item.id))return {...item,enabled:true,showByDefault:true};
+    if(item.place==="row-button"&&item.id!=="receive")return {...item,place:"row" as const};
+    return item;
+  });
+  const upgraded=[...items,...required.filter(item=>!existingIds.has(item.id))];
+  // Keep the editor's source order aligned too, so saving a label/color edit
+  // cannot restore the old Code → PPPoE → Name arrangement.
+  const order=list==="clients"?[2,1,0,5,6,3,4,7,8,12,15,11,13,14,16,17,21,18,9,10,23,22,20,19,24]
+    :[2,1,0,5,6,3,4,7,8,9,14,16,10,11,12,13,15,17,18,19];
+  const columns=upgraded.filter(item=>item.place==="column").sort((a,b)=>{
+    const position=(item:ListItem)=>{const index=order.indexOf(Number(item.id.slice(1)));return index<0?order.length:index;};
+    return position(a)-position(b);
+  });
+  return {...layout,rosterVersion:4,rosterOrder:"reference",items:[...columns,...upgraded.filter(item=>item.place!=="column")]};
 }
 export function validListHref(value:string) {
   return /^\/[a-zA-Z0-9/_?&=#.:{}%-]*$/.test(value) && !value.startsWith("//") &&

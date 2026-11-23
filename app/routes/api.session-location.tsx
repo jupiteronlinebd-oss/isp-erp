@@ -26,7 +26,12 @@ export async function action({request,context}:ActionFunctionArgs){
  const mode=await currentGeoMode(env,request,session);
  if(mode==="disabled")return json({success:true,required:false,timeout_enforced:false,mode});
  let payload:any;try{payload=await request.json()}catch{return json({success:false,error:"Valid location fix required"},400);}
- const lat=Number(payload?.latitude),lon=Number(payload?.longitude),accuracy=Number(payload?.accuracy),capturedAt=Number(payload?.captured_at);
+ // A missing/null/boolean/array GPS field must never be coerced to 0/1: a
+ // fabricated (0,0) fix can falsely trip an explicit block geofence.
+ // Keep finite numeric strings compatible with older location clients.
+ const fixNumber=(value:unknown):number=>
+  typeof value==="number" ? value : typeof value==="string"&&value.trim()!=="" ? Number(value) : NaN;
+ const lat=fixNumber(payload?.latitude),lon=fixNumber(payload?.longitude),accuracy=fixNumber(payload?.accuracy),capturedAt=fixNumber(payload?.captured_at);
  if(!Number.isFinite(lat)||lat< -90||lat>90||!Number.isFinite(lon)||lon< -180||lon>180||
    !Number.isFinite(accuracy)||accuracy<=0||accuracy>10000||
    !Number.isFinite(capturedAt)||capturedAt>Date.now()+30_000||capturedAt<Date.now()-30_000)

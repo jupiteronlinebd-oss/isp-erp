@@ -106,6 +106,7 @@ export async function runScheduledMikrotikAgentReconcile(env: any): Promise<void
         FROM customers c JOIN packages p ON p.id=c.package_id
         LEFT JOIN customer_mikrotik_service_desired d ON d.customer_id=c.id
         WHERE COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=? AND lower(COALESCE(c.protocol_type,''))='pppoe' AND c.archived_at IS NULL AND trim(COALESCE(c.username,''))<>''
+          AND COALESCE(c.is_vip,0)=0
           AND COALESCE(${customerGraceSql},'')<? AND c.expire_date IS NOT NULL AND substr(c.expire_date,1,10)<>'' AND substr(c.expire_date,1,10)<?
           AND COALESCE(d.desired_enabled,1)<>0 AND COALESCE(d.manual_override,0)=0
         ON CONFLICT(customer_id) DO UPDATE SET desired_enabled=0,target_router_id=excluded.target_router_id,
@@ -474,8 +475,9 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     const controlValid = Number.isSafeInteger(controlVersion) && controlVersion > 0 &&
       String(customer.control_username || "").trim() === username &&
       ["on", "off"].includes(String(customer.control_desired_state || ""));
-    if(!controlValid && !storedEnabled && !customer.manual_override && customer.desired_reason==="Automatically disabled after expiry date" && String(customer.grace_until||"")>=dhakaDateString()){
-      await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error='Customer grace period active' WHERE id=?").bind(queued.id).run();
+    if(!controlValid && !storedEnabled && !customer.manual_override && customer.desired_reason==="Automatically disabled after expiry date" &&
+      (Number(customer.is_vip||0)!==0||String(customer.grace_until||"")>=dhakaDateString())){
+      await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error='Automatic disconnection blocked: VIP or customer grace protection active' WHERE id=?").bind(queued.id).run();
       continue;
     }
     const enabled = controlValid
@@ -721,7 +723,11 @@ export async function handleMikrotikAgentAccounting(request: Request, env: any):
   for (const row of records) {
     const username = String(row?.pppoe_username || "").trim().slice(0, 128);
     const sessionId = String(row?.session_id || "").trim().slice(0, 128);
-    const upload = Number(row?.upload_bytes_total), download = Number(row?.download_bytes_total);
+    // Missing RouterOS counters can serialize as null. Number(null), false and
+    // an empty string all become zero; none is a measured zero-byte counter.
+    const counterValue = (value: unknown) => typeof value === "number" ||
+      (typeof value === "string" && /^\d+$/.test(value)) ? Number(value) : NaN;
+    const upload = counterValue(row?.upload_bytes_total), download = counterValue(row?.download_bytes_total);
     const rawSessionUptimeSeconds = Number(row?.session_uptime_seconds);
     const sessionUptimeSeconds = parseRouterOsUptimeSeconds(row?.session_uptime) ??
       (Number.isSafeInteger(rawSessionUptimeSeconds) && rawSessionUptimeSeconds >= 0 && rawSessionUptimeSeconds <= 315576000

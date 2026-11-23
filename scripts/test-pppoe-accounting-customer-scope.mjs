@@ -116,6 +116,36 @@ async function ingest(f, records, { token = tokenA, eventId = "test-event-0001",
   return { status: response.status, body: await response.json() };
 }
 
+// A missing/unsupported RouterOS interface counter must never turn into a
+// fabricated zero-byte sample, including when it shares a batch with valid data.
+for (const invalidCounter of [null, "", " ", false, true, [], [0], {}, undefined, -1, 1.5, "1.5", "-1", "NaN", Number.MAX_SAFE_INTEGER + 1]) {
+  for (const key of ["upload_bytes_total", "download_bytes_total"]) {
+    const f = fixture();
+    try {
+      f.customer(1, "valid-counter", 27);
+      f.customer(2, "missing-counter", 27);
+      const response = await ingest(f, [record("valid-counter", "valid-session"), {
+        ...record("missing-counter", "missing-session"), [key]: invalidCounter,
+      }]);
+      assert.equal(response.status, 400, `${key} ${JSON.stringify(invalidCounter)} is not a measured byte counter`);
+      assert.equal(f.rows("network_pppoe_sessions").length, 0);
+      assert.equal(f.rows("network_pppoe_usage_samples").length, 0);
+      assert.equal(f.rows("network_accounting_events").length, 0, "Invalid counter batches are not acknowledged or partially stored");
+    } finally { f.sqlite.close(); }
+  }
+}
+for (const validCounter of [0, "0", 500, "500", Number.MAX_SAFE_INTEGER]) {
+  const f = fixture();
+  try {
+    f.customer(1, "measured-counter", 27);
+    const response = await ingest(f, [{ ...record("measured-counter"), upload_bytes_total: validCounter, download_bytes_total: validCounter }]);
+    assert.equal(response.status, 200);
+    assert.equal(response.body.accepted, 1);
+    assert.equal(f.rows("network_pppoe_usage_samples")[0].upload_bytes_total, Number(validCounter));
+    assert.equal(f.rows("network_pppoe_usage_samples")[0].download_bytes_total, Number(validCounter));
+  } finally { f.sqlite.close(); }
+}
+
 for (const ipv6Columns of [[], ["ipv6_prefix"], ["ipv6_address"], ["ipv6_prefix", "ipv6_address"]]) {
   const f = fixture(ipv6Columns);
   try {

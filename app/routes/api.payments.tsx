@@ -1,3 +1,4 @@
+import { normalizeReferencedMonths } from "../lib/payment-referenced-months";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
@@ -148,6 +149,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
   if (!hasPermission(session, "payments.create")) return Response.json({success:false,error:"Payment entry permission required"},{status:403});
   const db = env.DB;
+  const referencedMonths=input.referenced_months===undefined?[]:normalizeReferencedMonths(input.referenced_months);
+  if(!referencedMonths)return Response.json({success:false,error:"Choose up to 12 valid referenced months."},{status:400});
+  if(referencedMonths.length&&!Number.isSafeInteger(input.linked_customer_id))
+    return Response.json({success:false,error:"Select the exact customer and invoice before adding referenced months."},{status:400});
+
   if(receiverId!==null&&(!Number.isSafeInteger(receiverId)||receiverId<=0))return Response.json({success:false,error:"Select a valid receiving staff member"},{status:400});
   if(receiverId!==null&&Number(receiverId)!==session.staffId&&!hasPermission(session,"payments.assign_receiver"))return Response.json({success:false,error:"You do not have permission to assign another receiver"},{status:403});
   if(discount>0&&!hasPermission(session,"payments.discount.apply"))return Response.json({success:false,error:"Discount permission required"},{status:403});
@@ -196,18 +202,33 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const paid = await db.prepare("SELECT COALESCE(SUM(amount+discount_amount),0) AS total FROM payments WHERE invoice_id=? AND payment_status IN ('completed','pending')").bind(invoiceId).first<{total:number}>();
   const remaining = Math.max(0, Number(invoice.amount) - Number(paid?.total || 0));
   const paisa=(value:number)=>Math.round(value*100);
+  // Optional confirmation snapshot for collection clients. The existing atomic INSERT below
+  // still guards against concurrent ledger changes between this read and write.
+  if (input.expected_remaining_paisa !== undefined
+    && (!Number.isSafeInteger(input.expected_remaining_paisa) || input.expected_remaining_paisa !== paisa(remaining))) {
+    return Response.json({success:false,error:"Invoice balance changed. Reload and review the payment."},{status:409,headers:{"Cache-Control":"no-store"}});
+  }
   if(Math.abs(amount*100-paisa(amount))>0.00001 || Math.abs(discount*100-paisa(discount))>0.00001){
     return Response.json({success:false,error:"Use at most two decimal places."},{status:400});
   }
   if(paisa(discount)>paisa(remaining))return Response.json({success:false,error:"Discount exceeds invoice due."},{status:409});
   const invoiceCash=Math.min(paisa(amount),Math.max(0,paisa(remaining)-paisa(discount)));
+  // The row form opts in explicitly. Daily Collection, mobile and older API callers are unchanged.
+  const needsRemark=paisa(amount)!==paisa(Number(invoice.amount))||paisa(discount)>0;
+  if (input.collection_entry_context === "web_row_receive_bill" && needsRemark && !notes) {
+    return Response.json({success:false,error:"Enter a remark for a different amount or a discount."},{status:400,headers:{"Cache-Control":"no-store"}});
+  }
   const allocation={applied:invoiceCash/100,advance:(paisa(amount)-invoiceCash)/100,due:(paisa(remaining)-invoiceCash-paisa(discount))/100};
 
+  if(referencedMonths.length&&!(await db.prepare("PRAGMA table_info(payments)").all<{name:string}>()).results.some(column=>column.name==="referenced_months_json"))
+    return Response.json({success:false,error:"Referenced months are unavailable for this collection."},{status:409,headers:{"Cache-Control":"no-store"}});
   const paymentId = crypto.randomUUID();
   try {
     await db.batch([
       db.prepare("INSERT INTO payments (invoice_id,customer_id,amount,advance_amount,discount_amount,payment_method,transaction_id,reference,notes,payment_status,payment_date,entry_by,received_by,entered_customer_code,payer_name,payer_phone) VALUES ((SELECT id FROM invoices WHERE id=? AND customer_id=? AND archived_at IS NULL AND status<>'cancelled' AND amount=? AND COALESCE((SELECT SUM(amount+discount_amount) FROM payments WHERE invoice_id=invoices.id AND payment_status IN ('completed','pending')),0)=?),?,?,?,?,?,?,?,?,'pending',?,?,?,?,?,?)")
         .bind(invoiceId,customer.id,invoice.amount,paid?.total||0,customer.id,allocation.applied,allocation.advance,discount,method,paymentId,reference||null,notes||null,paymentDate,session.staffId,receiverId,customerCode,payerName||null,payerPhone||null),
+      ...(referencedMonths.length?[db.prepare("UPDATE payments SET referenced_months_json=? WHERE transaction_id=? AND customer_id=? AND invoice_id=?")
+        .bind(JSON.stringify(referencedMonths),paymentId,customer.id,invoiceId)]:[]),
       ...(reference?[db.prepare("INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(lower(trim(?)),'payment',?)").bind(reference,paymentId)]:[]),
       db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
         .bind(session.staffId,"payment.created","payments","payment",paymentId,JSON.stringify({customer_id:customer.id,customer_code:customerCode,invoice_id:invoiceId,amount,...allocation,discount_amount:discount,method,reference,payment_date:paymentDate,entry_by:session.staffId,received_by:receiverId,payer_name:payerName,payer_phone:payerPhone}))
@@ -220,4 +241,3 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
   return Response.json({success:true,message:"Payment submitted for approval",receipt_id:paymentId,remaining:allocation.due,...allocation},{status:201,headers:{"Cache-Control":"no-store"}});
 }
-

@@ -1,0 +1,839 @@
+// Run in a supported browser environment (CI installs pinned Playwright/Chromium).
+// Uses synthetic fixtures, serves repository assets locally and blocks all external requests.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const { chromium } = require('playwright');
+const { buildPreview } = require('./client-roster-preview.cjs');
+const repo = path.resolve(__dirname, '..');
+const output = path.join(repo, 'artifacts/client-roster');
+const referenceActions=['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit'];
+
+async function serve() {
+  const server = http.createServer((request, response) => {
+    const pathname = new URL(request.url, 'http://localhost').pathname;
+    const base = ['/app.js', '/index.html', '/'].includes(pathname) ? output : path.join(repo, 'public');
+    const file = path.resolve(base, pathname === '/' ? 'index.html' : pathname.slice(1));
+    if (!file.startsWith(base + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { response.writeHead(404); response.end('Fixture asset unavailable'); return; }
+    const type = { '.html': 'text/html', '.js': 'application/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.css': 'text/css' }[path.extname(file)] || 'application/octet-stream';
+    response.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' }); fs.createReadStream(file).pipe(response);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { server, origin: 'http://127.0.0.1:' + server.address().port };
+}
+async function metrics(page) {
+  return page.evaluate(() => {
+    const visible = element => Boolean(element.offsetWidth || element.offsetHeight || element.getClientRects().length) && getComputedStyle(element).visibility !== 'hidden';
+    const table = document.querySelector('table.client-roster-table');
+    const rows = [...table.querySelectorAll('tbody > tr')];
+    const tallestRow=rows.reduce((tallest,row)=>!tallest||row.getBoundingClientRect().height>tallest.getBoundingClientRect().height?row:tallest,null);
+    const mobileGroups = [...table.querySelectorAll('tbody [data-roster-group]')].filter(visible);
+    const controls = [...table.querySelectorAll('button[role="switch"],.billing-status-button')].filter(visible);
+    const controlBounds = controls.map(element => {
+      const box = element.getBoundingClientRect(), cell = element.closest('td').getBoundingClientRect();
+      return { kind: element.getAttribute('role') === 'switch' ? 'connection' : 'billing', label: element.textContent.trim(),
+        left: Math.round(box.left), right: Math.round(box.right), width: Math.round(box.width),
+        cellLeft: Math.round(cell.left), cellRight: Math.round(cell.right),
+        overflow: box.left < cell.left - 1 || box.right > cell.right + 1 || box.left < -1 || box.right > innerWidth + 1 || element.scrollWidth > element.clientWidth + 1 };
+    });
+    const wrappedSwitchLabels = [...table.querySelectorAll('button[role="switch"] > span')].filter(visible).filter(element => {
+      const range = document.createRange(); range.selectNodeContents(element);
+      return range.getClientRects().length > 1;
+    }).map(element => element.textContent);
+    const paymentInk=[...table.querySelectorAll('.billing-status-button.paid,.billing-status-button.unpaid')].filter(visible).map(element=>({status:element.classList.contains('paid')?'paid':'unpaid',colors:[element,...element.querySelectorAll('span')].filter(visible).map(node=>getComputedStyle(node).color)}));
+    const monitoringLinkProblems=[...table.querySelectorAll('.ocm-monitor-link')].filter(element=>visible(element)&&!element.closest('details:not([open])')).flatMap(element=>{
+      const text=[...element.childNodes].find(node=>node.nodeType===Node.TEXT_NODE&&node.textContent.trim()),range=document.createRange();
+      if(text)range.selectNodeContents(text);
+      const box=element.getBoundingClientRect(),panel=(element.closest('.ocm-details')?.querySelector(':scope>div')||element.closest('td')).getBoundingClientRect(),lines=text?range.getClientRects().length:0;
+      return lines!==1||box.left<panel.left-1||box.right>panel.right+1||box.left<0||box.right>innerWidth+1||element.scrollWidth>element.clientWidth+1?[{text:element.textContent.trim(),lines,left:box.left,right:box.right,panelLeft:panel.left,panelRight:panel.right}]:[];
+    });
+    return {
+      viewport: innerWidth, documentWidth: document.documentElement.scrollWidth, bodyWidth: document.body.scrollWidth,
+      searches: [...document.querySelectorAll('input[type="search"],input[name="q"]')].filter(visible).length,
+      tableCount: document.querySelectorAll('table.client-roster-table').length,
+      rowCount: rows.length, controlCount: table.querySelectorAll('button[role="switch"]').length,
+      rowHeights: rows.map(row => Math.round(row.getBoundingClientRect().height)),
+      tallestRowCells:tallestRow?[...tallestRow.children].map(cell=>({group:cell.dataset.rosterGroup||'select',width:Math.round(cell.getBoundingClientRect().width),contentHeight:Math.round(cell.firstElementChild?.getBoundingClientRect().height||0)})):[],
+      rowWidths: rows.map(row => Math.round(row.getBoundingClientRect().width)),
+      groupOverflows: mobileGroups.filter(element => element.getBoundingClientRect().right > innerWidth + 1).map(element => element.dataset.rosterGroup),
+      controlBounds, controlOverflows: controlBounds.filter(control => control.overflow), wrappedSwitchLabels,paymentInk,monitoringLinkProblems,
+      billingStatusCount: table.querySelectorAll('.billing-status-button').length,
+      rowActionIds: rows[0]?[...rows[0].querySelectorAll('[data-roster-action]')].map(element=>element.dataset.rosterAction):[],
+      legacyReceiveCount: table.querySelectorAll('.bill-receive-button').length,
+      mobileHeader: (()=>{const header=document.querySelector('.j-topbar'),brand=document.querySelector('.j-list-mobile-brand');const box=header.getBoundingClientRect();return{height:Math.round(box.height),brand:brand?.textContent,brandWidth:brand?.clientWidth,brandScrollWidth:brand?.scrollWidth,brandVisible:brand?visible(brand):false};})(),
+      duplicateMobileLists: document.querySelectorAll('.customer-mobile-list,.bl-mobile-list').length,
+      theme: document.querySelector('.j-shell')?.dataset.theme,
+    };
+  });
+}
+async function settleLayout(page) { await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))); }
+async function assertMenuBounds(page, panel, label) {
+  await panel.waitFor({state:'visible'});await settleLayout(page);
+  const bounds=await panel.evaluate(element=>{const box=element.getBoundingClientRect();return{left:box.left,right:box.right,top:box.top,bottom:box.bottom,width:innerWidth,height:innerHeight,scrollWidth:element.scrollWidth,clientWidth:element.clientWidth};});
+  assert.ok(bounds.left>=0&&bounds.right<=bounds.width+1&&bounds.top>=0&&bounds.bottom<=bounds.height+1,`${label} remains inside viewport: ${JSON.stringify(bounds)}`);
+  assert.ok(bounds.scrollWidth<=bounds.clientWidth+1,`${label} content is not clipped horizontally`);
+}
+async function checkMenus(page, name, label) {
+  const table=page.locator('table.client-roster-table');
+  const rowCount=await table.locator('tbody>tr').count();
+  for(const index of [0,rowCount-1]){
+    const row=table.locator('tbody>tr').nth(index);
+      const menu=row.locator('.list-row-actions');
+      // Scrolling an off-screen customer into view legitimately hydrates its
+      // lazy ON/OFF state. Settle that read before measuring the menu itself.
+      await menu.locator('summary').scrollIntoViewIfNeeded();
+      await row.locator('button[role="switch"]:not([disabled])').waitFor({state:'visible'});
+      await settleLayout(page);
+      const before=await row.evaluate(element=>element.getBoundingClientRect().height);
+      await menu.locator('summary').click();
+      await assertMenuBounds(page,menu.locator(':scope > .roster-menu-panel'),'Action menu');
+      assert.deepEqual(await menu.locator('[data-roster-action]').evaluateAll(items=>items.map(item=>item.dataset.rosterAction)),referenceActions,'All three pages expose the same eight canonical actions in the reference order');
+      for(const action of referenceActions)assert.equal(await menu.locator(`[data-roster-action="${action}"]`).isVisible(),true,action+' is visible in the open shared Action menu');
+      assert.equal(await menu.locator('[data-roster-action="extend-date"]').getAttribute('aria-haspopup'),'dialog','Expiry now opens the scoped billing settings dialog');
+      for(const [action,pathname] of [['edit',`/customers/${index+1}/edit`]]){
+        const href=await menu.locator(`[data-roster-action="${action}"]`).getAttribute('href');
+        assert.ok(href,action+' retains its existing customer-scoped route');assert.equal(new URL(href,page.url()).pathname,pathname);
+      }
+      for(const [action,kind] of [['package-scheduler','package'],['status-scheduler','status']]){
+        const href=await menu.locator(`[data-roster-action="${action}"]`).getAttribute('href'),target=new URL(href,page.url());
+        assert.equal(target.pathname,'/customers/scheduler');assert.equal(target.searchParams.get('customer_id'),String(index+1));assert.equal(target.searchParams.get('kind'),kind,'The scheduler opens the intended customer and schedule type');
+      }
+      const after=await row.evaluate(element=>element.getBoundingClientRect().height);
+      assert.ok(Math.abs(after-before)<2,`Opening an Action menu does not change row height: ${before.toFixed(2)}px to ${after.toFixed(2)}px`);
+      if(index===rowCount-1)await page.screenshot({path:path.join(output,label+'-action-menu.png'),fullPage:false});
+      await page.keyboard.press('Escape');
+      assert.equal(await menu.getAttribute('open'),null,'Escape closes the native Action disclosure');
+  }
+  const paidMenus=table.locator('.billing-status-menu'),paidCount=await paidMenus.count();
+  for(const index of [...new Set([0,paidCount-1])].filter(index=>index>=0&&paidCount>0)){
+    const paid=paidMenus.nth(index);
+    await paid.locator('summary').click();
+    await paid.locator('a[href*="payment-receipt"]').waitFor();
+    await assertMenuBounds(page,paid.locator(':scope > .roster-menu-panel'),'Paid receipt menu');
+    if(index===paidCount-1)await page.screenshot({path:path.join(output,label+'-paid-menu.png'),fullPage:false});
+    await page.keyboard.press('Escape');
+    assert.equal(await paid.getAttribute('open'),null,'Escape closes Paid and restores its trigger focus');
+  }
+  if(name!=='billing'&&paidCount>0)assert.ok(await page.evaluate(()=>window.__fixtureRequests.some(request=>request.url.includes('view=approved-receipt'))),'An aggregate payment status resolves its approved receipt when opened');
+}
+async function checkMonitoringDetails(page) {
+  const table=page.locator('table.client-roster-table');
+  assert.equal(await table.locator('a[data-menu-key="client-monitoring-profile"]').count(),5);
+  assert.equal(await table.locator('.ocm-status[data-status="online"]').count(),3);
+  assert.equal(await table.locator('.ocm-status[data-status="offline"]').count(),1);
+  assert.equal(await table.locator('.ocm-status[data-status="unknown"]').count(),1);
+  const row=table.locator('tbody>tr').first();
+  assert.equal(await row.locator('a[data-menu-key="client-monitoring-profile"]').getAttribute('href'),'/customers/1?tab=monitoring#customer-profile-monitoring');
+  const details=row.locator('.ocm-details');
+  await details.locator('summary').click();
+  await details.getByText('Last Checked',{exact:true}).waitFor();
+  await details.getByText('Online duration',{exact:true}).waitFor();
+  // The desktop panel deliberately overlays a wider area than its summary.
+  // Measure the displayed panel and its fields, not the summary's scroll area.
+  const panel=details.locator(':scope>div');
+  const bounds=await panel.evaluate(element=>{const box=element.getBoundingClientRect();return{left:box.left,right:box.right,viewport:innerWidth,scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,clippedFields:[...element.querySelectorAll('dt,dd,small,a')].filter(field=>{const rect=field.getBoundingClientRect();return rect.width<=0||rect.height<=0||rect.left<box.left-1||rect.right>box.right+1||field.scrollWidth>field.clientWidth+1;}).map(field=>field.textContent)};});
+  assert.ok(bounds.left>=0&&bounds.right<=bounds.viewport+1&&bounds.scrollWidth<=bounds.clientWidth+1,'Monitoring details retain the diagnostic fields without horizontal clipping');
+  assert.deepEqual(bounds.clippedFields,[],'All Monitoring diagnostic labels, values and links remain visibly inside the panel');
+  assert.deepEqual((await metrics(page)).monitoringLinkProblems,[],'The open Monitoring link stays on one line inside its diagnostic panel and viewport');
+  if(page.viewportSize().width>1200){
+    const control=await row.locator('[data-roster-group="control"]').boundingBox();
+    assert.ok(control&&bounds.right<=control.x+1,'The diagnostic panel opens away from Internet ON/OFF controls');
+  }
+  await details.locator('summary').click();
+  assert.equal(await details.getAttribute('open'),null);
+}
+async function checkActionDialogs(page,name,label,readOnly=false){
+  const row=page.locator('table.client-roster-table tbody>tr').first(),menu=row.locator('.list-row-actions');
+  const start=await page.evaluate(()=>window.__fixtureRequests.length);
+  for(const action of readOnly?['profile','message']:['profile','message','history','laser']){
+    if(await menu.getAttribute('open')===null)await menu.locator('summary').click();
+    if(readOnly)assert.deepEqual(await menu.locator('[data-roster-action]').evaluateAll(items=>items.map(item=>item.dataset.rosterAction)),['profile','message'],'Read-only staff can only read the profile and compose a message for the scoped phone');
+    await menu.locator(`[data-roster-action="${action}"]`).click();
+    const dialog=page.locator(`dialog[data-roster-dialog="${action}"]`);await dialog.waitFor({state:'visible'});
+    if(action==='profile'){
+      await dialog.locator('.roster-profile-fields').waitFor();assert.match(await dialog.innerText(),/Rafiqul Islam/);
+      assert.equal(await dialog.locator('iframe').count(),0,'Profile content uses the bounded customer read instead of a frame blocked by production headers');
+      if(readOnly){assert.doesNotMatch(await dialog.innerText(),/Monthly Bill|৳/,'The read-only profile response does not invent financial access');assert.equal(await dialog.locator('[data-menu-key="profile-generated-bills-tab"]').count(),0,'Generated Bills requires its independent financial permission');}
+    }else if(action==='message'){
+      await dialog.locator('textarea').waitFor();await dialog.locator('textarea').fill('Fixture message — do not send');
+      const whatsapp=dialog.locator('[data-menu-key="client-message-whatsapp"]'),target=new URL(await whatsapp.getAttribute('href'));
+      assert.equal(target.origin,'https://wa.me');assert.equal(target.pathname,'/8801712345670');assert.equal(target.searchParams.get('text'),'Fixture message — do not send');
+      assert.equal(await whatsapp.getAttribute('rel'),'noopener noreferrer');
+      assert.equal(await dialog.locator('[data-menu-key="client-message-send"]').count(),readOnly?0:1,'SMS gateway submission requires its independent permission');
+    }else if(action==='history'){
+      await dialog.locator('a[href*="payment-receipt"]').waitFor();
+      assert.equal(await dialog.locator('a[href*="payment-receipt"]').getAttribute('href'),'/billing/payment-receipt?payment_id=1');
+    }else{
+      await dialog.getByText('Fixture OLT',{exact:true}).waitFor();assert.match(await dialog.innerText(),/-18\.4 dBm/);
+      const before=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.url.startsWith('/api/nms')).length);
+      await dialog.locator('[data-menu-key="refresh-laser"]').click();
+      await dialog.getByText('Fixture OLT',{exact:true}).waitFor();
+      assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.url.startsWith('/api/nms')).length),before+1,'Refresh Laser repeats only the scoped read');
+    }
+    await assertMenuBounds(page,dialog,action+' dialog');
+    if(await page.locator('.j-shell').getAttribute('data-theme')==='dark')assert.notEqual(await dialog.evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(255, 255, 255)','Portal dialogs inherit the dark shell palette');
+    await page.screenshot({path:path.join(output,label+'-'+action+'-dialog.png'),fullPage:false});
+    await dialog.locator('header button').first().click();await dialog.waitFor({state:'hidden'});await settleLayout(page);
+    assert.equal(await menu.locator('summary').evaluate(element=>element===document.activeElement),true,'Closing a portal dialog returns focus to the visible Action trigger');
+    await page.keyboard.press('Escape');
+  }
+  const requests=await page.evaluate(index=>window.__fixtureRequests.slice(index),start);
+  assert.deepEqual(requests.filter(request=>!['GET','HEAD','LOADER'].includes(request.method)&&!['/api/hrm/erp-page-view','/api/session-heartbeat'].includes(new URL(request.url, 'https://fixture.invalid').pathname)),[],'Opening the four customer dialogs performs no send, payment, scheduler or router mutation');
+  assert.ok(requests.some(request=>request.url==='/api/customers?view=profile&customer_id=1'));
+  assert.ok(requests.some(request=>request.url==='/api/sms-send?customer_id=1'));
+}
+async function checkVisibility(page, name) {
+  const columns=page.locator('.list-columns');
+  await columns.locator('summary').click();
+  const server=columns.getByLabel('Server',{exact:true});
+  await server.uncheck();await settleLayout(page);
+  const groups=page.locator('table.client-roster-table [data-roster-group="network"]');
+  assert.equal(await groups.count(),6,'The same permitted header and five field groups remain mounted');
+  assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Hiding the last visible field hides its entire group and heading');
+  assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),0,'Nested optical source markers honor Server visibility');
+  assert.equal(await page.locator('.client-traffic-sparkline:visible').count(),0,'Nested traffic source markers honor Server visibility');
+  assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),0,'Hiding the network source also hides derived remote-IP links');
+  assert.equal(await page.locator('.client-remote-fallback:visible').first().innerText(),'rafiq1081','The PPPoE username remains readable when its network source is hidden');
+  await page.reload();await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
+  assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Saved visibility survives a reload');
+  await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('Server',{exact:true}).check();
+  await page.locator('.list-columns>summary').click();await settleLayout(page);
+  assert.equal(await page.locator('table.client-roster-table tbody [data-roster-group="network"]:visible').count(),5,'Restoring a source field restores every group');
+  assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),5);
+  assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3,'Only three fresh session IPs regain username links');
+  if((await page.viewportSize()).width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1);
+}
+async function checkRemoteIpLinks(page) {
+  const rows=page.locator('table.client-roster-table tbody>tr');
+  for(const [index,text,href] of [[0,'rafiq1081','http://100.64.1.11/'],[2,'fatema3001','http://[2001:db8::13]/']]){
+    const link=rows.nth(index).locator('a[data-menu-key="client-remote-ip"]:visible');
+    assert.equal(await link.innerText(),text,'The username itself is the live-IP link');
+    assert.equal(await link.getAttribute('href'),href);
+    assert.equal(await link.getAttribute('target'),'_blank');
+    assert.equal(await link.getAttribute('rel'),'noopener noreferrer');
+  }
+  for(const index of [1,4])assert.equal(await rows.nth(index).locator('a[data-menu-key="client-remote-ip"]').count(),0,'Offline or stale observations never create a remote link');
+  assert.equal(await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3);
+  assert.equal(await rows.locator('svg[data-brand="whatsapp"]').count(),5,'Each permitted phone uses the real local WhatsApp icon');
+}
+async function checkDirectConnectionToggle(page,label){
+  const row=page.locator('table.client-roster-table tbody>tr').first(),button=row.locator('button[role="switch"]');
+  await button.scrollIntoViewIfNeeded();await row.locator('button[data-connection-state="on"]').waitFor();
+  const confirmations=[],listener=dialog=>{confirmations.push(dialog.type());void dialog.dismiss();};page.on('dialog',listener);
+  await button.click();await row.locator('button[data-connection-state="pending"]').waitFor();await settleLayout(page);
+  const requests=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&new URL(request.url,location.origin).pathname==='/api/customer-connection-control'));
+  assert.deepEqual(confirmations,[],'A single Internet ON/OFF click never opens a native confirmation');
+  assert.equal(await page.locator('dialog[open]').count(),0,'A single Internet ON/OFF click never opens an application confirmation');
+  assert.equal(requests.length,1,'One click submits one guarded router request');
+  assert.deepEqual(requests[0].body,{customer_id:1,desired_state:'off',expected_version:7});
+  assert.equal(await button.locator('span').nth(1).evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
+  assert.equal(await row.locator('.connection-sync-toast').count(),0,'Queue acceptance never claims MikroTik Sync Completed');
+  await page.screenshot({path:path.join(output,label+'-connection-pending.png'),fullPage:false});page.off('dialog',listener);
+}
+async function assertReceiveBrand(dialog,label){
+  const palette=await dialog.evaluate(element=>{
+    const style=node=>getComputedStyle(node);
+    const theme=element.closest('.j-shell').dataset.theme;
+    const title=element.querySelector('h2');
+    const primary=element.querySelector('.quick-collect-sticky button[type="submit"]');
+    const panel=element.querySelector('.quick-collect-customer');
+    const entry=element.querySelector('input[type=month]');
+    return {theme,heading:style(title).color,headingBg:style(title.closest("header")).backgroundColor,background:style(element).backgroundColor,body:style(element).color,
+      accent:style(panel).borderInlineStartColor,cta:style(primary).backgroundColor,ctaInk:style(primary).color,
+      ctaHovered:primary.matches(':hover'),entryLine:style(entry).borderTopColor,entryBg:style(entry).backgroundColor};
+  });
+  const expected=palette.theme==='dark'
+    ? {heading:'rgb(255, 255, 255)',background:'rgb(25, 23, 41)',accent:'rgb(83, 204, 248)',hover:'rgb(152, 47, 153)'}
+    : {heading:'rgb(255, 255, 255)',background:'rgb(255, 255, 255)',accent:'rgb(0, 152, 210)',hover:'rgb(112, 32, 113)'};
+  for(const key of ['heading','background','accent'])assert.equal(palette[key],expected[key],label+' '+key+' matches logo palette');
+  assert.equal(palette.cta,palette.ctaHovered?expected.hover:'rgb(140, 37, 142)');
+  const lum=color=>color.match(/\d+/g).map(x=>Number(x)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((v,x,i)=>v+x*[.2126,.7152,.0722][i],0);
+  const contrast=(a,b)=>{const levels=[lum(a),lum(b)].sort((x,y)=>y-x);return(levels[0]+.05)/(levels[1]+.05);};
+  for(const [fg,bg] of [[palette.heading,palette.headingBg],[palette.body,palette.background],[palette.ctaInk,palette.cta]])assert.ok(contrast(fg,bg)>=4.5,label+' text meets 4.5:1 contrast');
+  assert.ok(contrast(palette.entryLine,palette.entryBg)>=3,label+' input outline meets 3:1 contrast');
+}
+async function checkSavedCollection(page,name,label){
+  const rows=page.locator('table.client-roster-table tbody>tr'),paid=rows.first().locator('.billing-status-menu');
+  await paid.locator('summary').click();await paid.locator('[data-menu-key="collect-payment-advance"]').click();
+  let dialog=page.locator('dialog.quick-collect-dialog');await dialog.locator('[data-collection-invoice]').waitFor({state:'attached'});
+  assert.equal(await dialog.locator('[data-collection-invoice]').inputValue(),'101','A paid customer keeps an exact existing invoice for advance allocation');
+  assert.equal(await dialog.locator('[data-collection-print-invoice]').getAttribute('href'),'/billing/invoices/print?invoice_id=101&customer_id=1');
+  assert.equal(await dialog.locator('input[type="month"]').inputValue(),'2026-11','Paid starts with the true invoice month');
+  assert.equal(await dialog.locator('[data-collection-amount]').inputValue(),'','A paid invoice does not prefill a fabricated amount');
+  await dialog.locator('[data-collection-amount]').fill('125');
+  assert.equal(await dialog.locator('[data-allocation="applied"]').innerText(),'৳0');
+  assert.equal(await dialog.locator('[data-allocation="advance"]').innerText(),'৳125');
+  await assertReceiveBrand(dialog,label);
+  const note=dialog.locator('.quick-collect-note textarea');
+  assert.equal(await note.getAttribute('required'),'','Paid Advance requires a reason');
+  await dialog.locator('button[type="submit"]').click();
+  assert.ok(await note.evaluate(element=>element===document.activeElement&&!element.validity.valid),'Blank Advance reason is blocked and focused');
+  await note.fill('Advance requested by fixture customer');
+  for(const method of ['cash','bkash','nagad']){
+    await dialog.locator('[data-collection-method]').selectOption(method);
+    assert.equal(await dialog.locator(`svg[data-brand="${method}"]`).count(),1,'The chosen payment method uses its real local symbol');
+  }
+  const advanced=dialog.locator('.quick-collect-extra');
+  assert.equal(await advanced.isVisible(),true);
+  assert.match(await advanced.innerText(),/Received By/i);
+  const receiver=advanced.locator('[data-collection-receiver]');
+  assert.equal(await receiver.inputValue(),'19','Received By defaults to the authenticated staff');
+  await receiver.selectOption('20');
+  assert.equal(await receiver.inputValue(),'20','Already scoped staff can be selected');
+  assert.equal(await dialog.locator('input[aria-label="Discount"]').count(),0,'Advance-only cannot apply discount');
+  assert.match(await dialog.innerText(),/VAT is not tracked/);
+  assert.equal(await advanced.isVisible(),true);
+  const cash=dialog.locator('[data-collection-cash]');
+  await cash.click();
+  assert.equal(await cash.getAttribute('aria-pressed'),'true');
+  assert.equal(await dialog.locator('[data-collection-method]').inputValue(),'cash');
+  await page.screenshot({path:path.join(output,label+'-paid-advance.png'),fullPage:false});
+  await dialog.locator('.quick-collect-close').click();await page.keyboard.press('Escape');
+  const noInvoice=rows.nth(3).locator('.billing-status-button.no-invoice');
+  assert.equal(await noInvoice.isEnabled(),true,'No invoice can open the authorized customer collection workflow');
+  await noInvoice.click();dialog=page.locator('dialog.quick-collect-dialog');
+  await dialog.locator('[data-menu-key="create-customer-bill"]').waitFor();
+  assert.equal(await dialog.locator('form').count(),0,'A customer without any invoice cannot submit a fabricated invoice payment');
+  assert.equal(await dialog.locator('[data-menu-key="create-customer-bill"]').getAttribute('href'),'/billing?customer_id=4');
+  await page.screenshot({path:path.join(output,label+'-no-invoice.png'),fullPage:false});await dialog.locator('.quick-collect-close').click();
+  assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url==='/api/payments').length),0,'Opening Paid and No invoice workflows does not submit a payment');
+  if(name==='billing'){
+    const url=new URL(page.url());url.searchParams.set('entry','other-month');await page.goto(url.href);
+    await page.locator('table.client-roster-table tbody>tr').nth(3).locator('.billing-status-button.no-invoice').click();
+    dialog=page.locator('dialog.quick-collect-dialog');
+    await dialog.getByText('No eligible invoice for the selected month. Choose another month.',{exact:true}).waitFor();
+    assert.equal(await dialog.locator('input[type="month"]').inputValue(),'2026-11');
+    assert.equal(await dialog.locator('form').count(),0,'No invoice from another month leaks into the selected month');
+    const requestsBefore=await page.evaluate(()=>window.__fixtureRequests.length);
+    await dialog.locator('input[type="month"]').fill('2026-10');
+    await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='204');
+    assert.deepEqual(await page.evaluate(start=>window.__fixtureRequests.slice(start).filter(request=>request.url!=='/api/session-heartbeat').map(({url,method})=>({url,method})),requestsBefore),[
+      {url:'/billing/collections?customer_id=4&billing_period=2026-10&collection_request=1',method:'LOADER'}
+    ]);
+    assert.equal(await dialog.locator('[data-collection-amount]').inputValue(),'400.00');
+    assert.equal(await dialog.locator('[data-allocation="due"]').innerText(),'৳0');
+    assert.equal(await dialog.locator('select[data-collection-invoice]').count(),0);await dialog.locator('.quick-collect-close').click();
+  }
+}
+async function paletteMetrics(page) {
+  return page.evaluate(()=>{const shell=document.querySelector('.j-shell'),active=document.querySelector('.j-sidebar a[aria-current="page"]');return{reference:shell.dataset.listReference||null,header:getComputedStyle(document.querySelector('.j-topbar')).backgroundColor,canvas:getComputedStyle(document.querySelector('.j-content')).backgroundColor,action:getComputedStyle(shell).getPropertyValue('--jos-action').trim(),active:active?{text:active.textContent,color:getComputedStyle(active).color,background:getComputedStyle(active).backgroundImage==='none'?getComputedStyle(active).backgroundColor:getComputedStyle(active).backgroundImage}:null};});
+}
+const updateCounts=page=>page.evaluate(()=>({updates:window.__fixtureUpdates.length,revalidations:window.__revalidations,invoiceReads:window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length}));
+async function settleUpdates(page){await page.waitForFunction(()=>window.__fixtureRevalidationState==='idle');await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,120)));}
+async function assertSingleUpdate(page,before,change){
+  await page.waitForFunction(start=>window.__fixtureUpdates.length>start,before.updates);await settleUpdates(page);
+  const after=await updateCounts(page);assert.equal(after.updates,before.updates+1,'One successful save publishes one deduplicated customer event');
+  assert.equal(after.revalidations,before.revalidations+1,'The real shell performs one loader refresh without a loading/idle loop');
+  const event=await page.evaluate(()=>window.__fixtureUpdates.at(-1));assert.equal(event.customerId,1);assert.equal(event.change,change);
+  return after;
+}
+async function openProfileBills(page){
+  const menu=page.locator('table.client-roster-table tbody>tr').first().locator('.list-row-actions');
+  if(await menu.getAttribute('open')===null)await menu.locator('summary').click();
+  await menu.locator('[data-roster-action="profile"]').click();
+  const profile=page.locator('dialog[data-roster-dialog="profile"]');
+  await profile.locator('[data-menu-key="profile-generated-bills-tab"]').click();
+  const panel=profile.locator('[data-menu-key="customer-generated-bills"]');await panel.locator('tr[data-invoice-id="101"]').waitFor();
+  return {profile,panel};
+}
+async function checkBillingSettingsWorkflow(page,label){
+  const menu=page.locator('table.client-roster-table tbody>tr').first().locator('.list-row-actions');
+  await menu.locator('summary').click();await menu.locator('[data-roster-action="extend-date"]').click();
+  const dialog=page.locator('dialog.cbs-dialog');await dialog.locator('[data-billing-setting="expiry"]').waitFor();
+  assert.equal(await dialog.locator('input[aria-label="Client code"]').inputValue(),'JBD-1001');
+  assert.equal(await dialog.locator('input[aria-label="PPPoE username"]').inputValue(),'rafiq1081');
+  assert.equal(await dialog.locator('[data-billing-setting="expiry"]').inputValue(),'2026-11-28');
+  assert.equal(await dialog.locator('[data-billing-setting="vip"]').isChecked(),false);
+  await dialog.locator('[data-billing-setting="remarks"]').fill('Fixture requested extension and VIP protection.');
+  await dialog.locator('[data-billing-setting="expiry"]').fill('2026-12-05');
+  await dialog.locator('[data-billing-setting="grace"]').fill('2026-12-07');
+  await dialog.locator('[data-billing-setting="vip"]').check();
+  assert.match(await dialog.innerText(),/Bills, dues and collections continue/);
+  await assertMenuBounds(page,dialog,'Expiry/Grace/VIP editor');
+  if(label.endsWith('dark'))assert.notEqual(await dialog.evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(255, 255, 255)');
+  await page.screenshot({path:path.join(output,label+'-settings.png'),fullPage:false});
+  let before=await updateCounts(page);await dialog.locator('[data-menu-key="save-billing-settings"]').click();
+  await dialog.getByText('Customer billing settings saved.',{exact:true}).waitFor();await assertSingleUpdate(page,before,'billing-settings');
+  const saved=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).at(-1));
+  assert.deepEqual(saved.body,{customer_id:1,version:'1'.padStart(64,'0'),changes:{expiry:'2026-12-05',graceUntil:'2026-12-07',isVip:true,remarks:'Fixture requested extension and VIP protection.'}});
+  assert.equal(await dialog.locator('[data-menu-key="save-billing-settings"]').isDisabled(),true,'Unchanged settings cannot be posted twice');
+  for(const outcome of ['conflict','unknown','missing']){
+    await dialog.locator('[data-billing-setting="remarks"]').fill('Fixture '+outcome+' outcome');
+    await page.evaluate(value=>window.__fixtureSettingsOutcome=value,outcome);before=await updateCounts(page);
+    const count=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).length);
+    await dialog.locator('[data-menu-key="save-billing-settings"]').click();await dialog.locator('[data-menu-key="reload-billing-settings"]').waitFor();
+    await assertMenuBounds(page,dialog,'Billing settings validation error');
+    assert.equal(await dialog.locator('[data-menu-key="save-billing-settings"]').isDisabled(),true,'A '+outcome+' outcome requires an explicit reload');
+    await settleUpdates(page);
+    assert.equal((await updateCounts(page)).updates,before.updates,'Unverified settings do not publish a success');
+    assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).length),count+1,'No automatic settings retry');
+    await dialog.locator('[data-menu-key="reload-billing-settings"]').click();await dialog.locator('[data-billing-setting="expiry"]').waitFor();
+  }
+  await dialog.locator('[data-menu-key="close-billing-settings"]').click();await dialog.waitFor({state:'hidden'});await page.keyboard.press('Escape');
+}
+async function checkGeneratedBillsWorkflow(page,label){
+  const {profile,panel}=await openProfileBills(page);
+  await panel.locator('[data-menu-key="profile-generate-bill"]').click();
+  let editor=page.locator('dialog[data-roster-dialog="bill-editor"]');await editor.waitFor({state:'visible'});
+  await editor.locator('[data-menu-key="profile-bill-month"]').fill('2027-01');
+  await editor.locator('[data-menu-key="profile-bill-due-date"]').fill('2027-01-28');
+  await editor.locator('[data-menu-key="profile-bill-package"]').selectOption('2');
+  await editor.locator('[data-menu-key="profile-bill-amount"]').fill('650');
+  await editor.locator('[data-menu-key="profile-bill-remarks"]').fill('Fixture January bill.');
+  assert.equal(await editor.locator('[data-menu-key="profile-bill-update-service"]').count(),0,'Generating one invoice does not change the current package');
+  await assertMenuBounds(page,editor,'Generated bill editor');await page.screenshot({path:path.join(output,label+'-generate-bill.png'),fullPage:false});
+  let before=await updateCounts(page);await editor.locator('button[type="submit"]').click();
+  const row=panel.locator('tr[data-invoice-id="1001"]');await row.waitFor();let after=await assertSingleUpdate(page,before,'invoice');
+  assert.equal(after.invoiceReads,before.invoiceReads+1,'The matching invoice panel reloads once after generation');
+  const created=await page.evaluate(()=>window.__fixtureRequests.find(request=>request.method==='POST'&&request.url==='/api/invoices'));
+  assert.deepEqual(created.body,{customer_id:1,package_id:2,amount:650,notes:'Fixture January bill.',billing_period:'2027-01',due_date:'2027-01-28',notify:false});
+  assert.match(await row.innerText(),/2027-01/);assert.match(await row.innerText(),/Premium 50 Mbps/);assert.match(await row.innerText(),/650/);
+  assert.match(await page.locator('table.client-roster-table tbody>tr').first().locator('.billing-status-button.partial').textContent(),/650/,'The authorized customer roster projection refreshes its new outstanding balance');
+  await row.locator('[data-menu-key="profile-edit-generated-bill"]').click();editor=page.locator('dialog[data-roster-dialog="bill-editor"]');
+  assert.equal(await editor.locator('[data-menu-key="profile-bill-month"]').isDisabled(),true,'An issued invoice keeps its original billing month');
+  const current=editor.locator('[data-menu-key="profile-bill-update-service"]');assert.equal(await current.isChecked(),false,'Changing an invoice never silently changes current service');
+  await editor.locator('[data-menu-key="profile-bill-amount"]').fill('725');await editor.locator('[data-menu-key="profile-bill-remarks"]').fill('Fixture approved invoice revision.');
+  await assertMenuBounds(page,editor,'Issued bill editor');await page.screenshot({path:path.join(output,label+'-edit-bill.png'),fullPage:false});
+  before=await updateCounts(page);await editor.locator('button[type="submit"]').click();await editor.waitFor({state:'hidden'});await assertSingleUpdate(page,before,'invoice');
+  let patch=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='PATCH'&&request.url==='/api/invoices').at(-1));
+  assert.deepEqual(patch.body,{customer_id:1,invoice_id:1001,package_id:2,amount:725,notes:'Fixture approved invoice revision.',expected_snapshot:'fixture-invoice-1001-1',update_current_package:false,expected_customer_snapshot:'fixture-customer-1-1'});
+  assert.match(await row.innerText(),/725/);assert.match(await row.innerText(),/Fixture approved invoice revision/);
+  await row.locator('[data-menu-key="profile-edit-generated-bill"]').click();editor=page.locator('dialog[data-roster-dialog="bill-editor"]');
+  await editor.locator('[data-menu-key="profile-bill-update-service"]').check();await editor.locator('[data-menu-key="profile-bill-amount"]').fill('775');
+  await editor.locator('[data-menu-key="profile-bill-remarks"]').fill('Fixture explicitly changes future service.');
+  assert.match(await editor.innerText(),/Future monthly charge: ৳900/);assert.match(await editor.innerText(),/Router synchronization runs separately/);
+  before=await updateCounts(page);await editor.locator('button[type="submit"]').click();await editor.waitFor({state:'hidden'});await assertSingleUpdate(page,before,'package');
+  patch=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='PATCH'&&request.url==='/api/invoices').at(-1));
+  assert.equal(patch.body.update_current_package,true);assert.equal(patch.body.expected_snapshot,'fixture-invoice-1001-1-next');assert.equal(patch.body.expected_customer_snapshot,'fixture-customer-1-1');
+  assert.match(await panel.innerText(),/Current package updated; check the router sync state/);assert.doesNotMatch(await panel.innerText(),/MikroTik Sync Completed/);
+  assert.match(await page.locator('table.client-roster-table tbody>tr').first().locator('[data-roster-group="package"]').innerText(),/Premium 50 Mbps/,'The same-tab roster refreshes the explicitly changed current package');
+  for(const outcome of ['conflict','unknown']){
+    await row.locator('[data-menu-key="profile-edit-generated-bill"]').click();editor=page.locator('dialog[data-roster-dialog="bill-editor"]');
+    await editor.locator('[data-menu-key="profile-bill-amount"]').fill(outcome==='conflict'?'800':'825');
+    await editor.locator('[data-menu-key="profile-bill-remarks"]').fill('Fixture '+outcome+' invoice response');
+    await page.evaluate(value=>window.__fixtureInvoiceOutcome=value,outcome);before=await updateCounts(page);
+    const count=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='PATCH'&&request.url==='/api/invoices').length);
+    await editor.locator('button[type="submit"]').click();await editor.locator('[role="alert"]').waitFor();
+    await assertMenuBounds(page,editor,'Invoice conflict or unknown outcome');
+    assert.equal(await editor.locator('button[type="submit"]').isDisabled(),true,'A '+outcome+' invoice outcome requires a fresh read');
+    await settleUpdates(page);assert.equal((await updateCounts(page)).updates,before.updates,'An unverified invoice write never publishes success');
+    assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='PATCH'&&request.url==='/api/invoices').length),count+1,'No automatic invoice retry');
+    await editor.locator('header button').click();await editor.waitFor({state:'hidden'});
+    await panel.getByRole('button',{name:'Refresh List',exact:true}).click();
+    await page.waitForFunction(start=>window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length>start,before.invoiceReads);await settleLayout(page);
+  }
+  assert.match(await row.innerText(),/825/,'An explicit read resolves an unknown save without repeating the write');
+  await assertMenuBounds(page,profile,'Profile with generated bills');await page.screenshot({path:path.join(output,label+'-generated-bills.png'),fullPage:false});
+  await profile.locator('header button').first().click();await profile.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&['/api/payments','/api/customer-connection-control','/api/sms-send'].includes(new URL(request.url,location.origin).pathname)).length),0,'Bill/settings edits do not create a payment, send a message or claim router completion');
+}
+async function checkUpdateChannels(page,peer){
+  await Promise.all([page.waitForFunction(()=>window.__fixtureCustomerUpdates&&document.querySelector('table.client-roster-table')),peer.waitForFunction(()=>window.__fixtureCustomerUpdates&&document.querySelector('table.client-roster-table'))]);
+  await Promise.all([settleLayout(page),settleLayout(peer)]);
+  const before=await updateCounts(page),peerBefore=await updateCounts(peer);
+  await page.evaluate(()=>window.__fixtureCustomerUpdates.publishCustomerUpdate(1,'invoice'));
+  await page.waitForFunction(start=>window.__fixtureUpdates.length>start,before.updates);await peer.waitForFunction(start=>window.__fixtureUpdates.length>start,peerBefore.updates);
+  await page.bringToFront();await peer.bringToFront();await Promise.all([settleUpdates(page),settleUpdates(peer)]);
+  const local=await updateCounts(page),remote=await updateCounts(peer);
+  assert.equal(local.updates,before.updates+1);assert.equal(remote.updates,peerBefore.updates+1,'BroadcastChannel and storage deliver one deduplicated cross-tab update');
+  assert.equal(local.revalidations,before.revalidations+1);assert.equal(remote.revalidations,peerBefore.revalidations+1,'A cross-tab update refreshes the other route once');
+  await page.evaluate(()=>{
+    const update=window.__fixtureUpdates.at(-1),channel=new BroadcastChannel('jupiter-customer-updates');
+    window.dispatchEvent(new CustomEvent('jupiter:customer-updated',{detail:update}));channel.postMessage(update);channel.close();
+    localStorage.setItem('jupiter-customer-updates',JSON.stringify(update));localStorage.removeItem('jupiter-customer-updates');
+    for(const invalid of [{...update,nonce:'stale',at:0},{...update,nonce:'wrong-customer',customerId:-1},{...update,nonce:'wrong-kind',change:'secret'}])window.dispatchEvent(new CustomEvent('jupiter:customer-updated',{detail:invalid}));
+  });
+  await Promise.all([settleUpdates(page),settleUpdates(peer)]);
+  assert.deepEqual(await updateCounts(page),local,'Duplicate and invalid events do not cause a same-tab revalidation loop');
+  assert.deepEqual(await updateCounts(peer),remote,'The duplicate cross-tab delivery does not refresh again');
+}
+async function main() {
+  const built = await buildPreview(output);
+  const { server, origin } = await serve();
+  const all = [], failures = [];
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    for (const name of ['customers', 'billing', 'monitoring']) for (const width of [1536, 1440, 390, 360]) for (const theme of ['light', 'dark']) {
+      const page = await browser.newPage({ viewport: { width, height: width > 1000 ? 960 : 844 }, deviceScaleFactor: 1 });
+      page.setDefaultTimeout(10_000);
+      const errors = [], externalRequests = [];
+      page.on('pageerror', error => errors.push(error.message));
+      await page.route('**/*', route => {
+        const request = route.request();
+        if (new URL(request.url()).origin === origin) return route.continue();
+        externalRequests.push(request.url()); return route.abort();
+      });
+      const label = `${name}-${width}-${theme}`;
+      try {
+        await page.goto(`${origin}/?page=${name}&theme=${theme}`);
+        await page.locator('table.client-roster-table tbody > tr').first().waitFor();
+        await page.locator('.j-shell[data-theme="' + theme + '"]').waitFor();
+        await page.waitForTimeout(250);
+        const measured = await metrics(page);
+        all.push({ name, width, theme, ...measured, errors, externalRequests });
+        await page.screenshot({ path: path.join(output, label + '.png'), fullPage: true });
+        assert.deepEqual(errors, [], 'Actual application render must not throw');
+        assert.equal(measured.theme, theme);
+        assert.equal(measured.searches, 1, 'Exactly one visible directory search');
+        assert.equal(measured.tableCount, 1, 'One responsive roster');
+        assert.equal(measured.rowCount, 5);
+        assert.equal(measured.controlCount, 5, 'Exactly one connection control per customer');
+        assert.equal(measured.billingStatusCount,5,'Five payment statuses, each serving as the existing collection/receipt action');
+        assert.equal(measured.legacyReceiveCount,0,'No duplicate legacy Receive Bill buttons');
+        assert.equal(measured.duplicateMobileLists, 0, 'No second hidden mobile control tree');
+        assert.ok(measured.documentWidth <= width + 1, `Page overflows: ${measured.documentWidth}px at ${width}px`);
+        assert.ok(measured.bodyWidth <= width + 1, `Body overflows: ${measured.bodyWidth}px at ${width}px`);
+        assert.deepEqual(measured.controlOverflows, [], 'Connection and payment buttons fit their own cells without clipped labels');
+        assert.deepEqual(measured.wrappedSwitchLabels, [], 'ON and OFF labels remain on one line');
+        assert.deepEqual(measured.monitoringLinkProblems,[],'Visible Monitoring labels stay on one line inside their diagnostic panel and viewport');
+        for(const button of measured.paymentInk)for(const color of button.colors)assert.equal(color,'rgb(255, 255, 255)',`${button.status} keeps readable white default text in both themes`);
+        if (width < 500) {
+          assert.deepEqual(measured.groupOverflows, [], 'Card fields and controls remain inside mobile viewport');
+          assert.ok(measured.mobileHeader.height<=66,'Phone header stays on one compact row');
+          assert.ok(measured.mobileHeader.brandVisible&&measured.mobileHeader.brand==='JupiterBD');
+          assert.ok(measured.mobileHeader.brandScrollWidth<=measured.mobileHeader.brandWidth+1,'Company brand is not truncated to Jup…');
+        }
+        if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 95, 'Default desktop rows remain compact at95px or less');
+        const palette=await paletteMetrics(page);
+        if(theme==='light'){
+          assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');
+          assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
+          assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
+        }
+        if(width===1440||width===390){
+          await checkRemoteIpLinks(page);
+          await checkMenus(page,name,label);
+          if(name==='monitoring')await checkMonitoringDetails(page);
+          else await checkVisibility(page,name);
+        }
+        if ((name === 'billing'||name==='monitoring') && width === 1440 && theme === 'light') {
+          assert.equal(await page.evaluate(() => window.__fixtureRequests.filter(request => request.url.startsWith('/api/nms')).length), 0,
+            'Closed optical/traffic disclosures make no row requests');
+          await page.locator('button[data-menu-key="client-optical-details"]').first().click();
+          const network = page.locator('.client-network-popover');
+          await network.getByText('Fixture OLT', { exact: true }).waitFor();
+          assert.match(await network.innerText(), /-18\.4 dBm/);
+          await page.screenshot({ path: path.join(output, label + '-optical.png'), fullPage: false });
+          await network.getByRole('button', { name: 'Close', exact: true }).click();
+        }
+        if(width===1440&&theme==='light')await checkDirectConnectionToggle(page,label);
+        if(width===1440)await checkActionDialogs(page,name,label);
+        if (width === 390 || width === 360) {
+          await page.locator('.billing-status-button.unpaid').first().click();
+          const dialog = page.locator('dialog.quick-collect-dialog'); await dialog.waitFor({ state: 'visible' });
+          await dialog.locator('form').waitFor();
+          assert.match(await dialog.locator('.quick-collect-options').innerText(), /Set Next Billing Date.*Unavailable.*Send SMS.*Unavailable/s);
+          assert.equal(await dialog.locator('input[type="checkbox"]:checked').count(), 0);
+          assert.match(await dialog.locator('[data-collection-client-code]').innerText(),/^JBD-1002$/);
+          const note=dialog.locator('.quick-collect-note textarea');
+          assert.equal(await note.isVisible(),true,'Remarks is visible without expanding Collection details');
+          assert.equal(await dialog.locator('[data-collection-cash]').getAttribute('aria-pressed'),'true','Cash starts visibly selected');
+          assert.equal(await dialog.locator('input[aria-label="Discount"]').isVisible(),true,'Authorized discount is visible');
+          assert.equal(await note.getAttribute('required'),null,'Remarks remains optional');
+          await note.focus();await page.keyboard.type('Fixture keyboard note');
+          assert.equal(await note.inputValue(),'Fixture keyboard note');
+          await page.keyboard.press('Tab');
+          assert.ok(await dialog.evaluate(element=>element.contains(document.activeElement)),'Keyboard focus stays in the modal after Remarks');
+          const action=await dialog.locator('button[type="submit"]').boundingBox();
+          assert.ok(action&&action.height>=43&&action.y>=0&&action.y+action.height<=page.viewportSize().height,'Sticky submission remains reachable at '+width+'px');
+          await page.screenshot({ path: path.join(output, label + '-quick-collect.png'), fullPage: false });
+          await dialog.locator('button[type="submit"]').click();
+          await dialog.getByRole('status').waitFor();
+          assert.match(await dialog.innerText(), /Submitted for approval/);
+          assert.equal(await dialog.locator('form').count(), 0);
+          const postCount = await page.evaluate(() => window.__fixtureRequests.filter(request => request.url === '/api/payments' && request.method === 'POST').length);
+          assert.equal(postCount, 1);
+          assert.equal(await page.evaluate(()=>window.__fixtureRequests.find(request=>request.url==='/api/payments'&&request.method==='POST')?.body?.notes),'Fixture keyboard note');
+          await page.screenshot({ path: path.join(output, label + '-pending.png'), fullPage: false });
+        }
+        assert.deepEqual(errors, [], 'Application interactions must not throw');
+        console.log('PASS ' + label + ' ' + JSON.stringify(measured));
+      } catch (error) {
+        failures.push(label + ': ' + error.message);
+        await page.screenshot({ path: path.join(output, label + '-failure.png'), fullPage: true }).catch(() => {});
+        console.error('FAIL ' + failures.at(-1));
+      } finally { await page.close(); }
+    }
+    const savedCases=[];
+    for(const name of ['customers','billing']){
+      for(const width of [1910,390])for(const theme of ['light','dark'])savedCases.push({name,width,theme,layout:'legacy',denied:false});
+      for(const layout of ['legacy-disabled','legacy-published','legacy-local'])savedCases.push({name,width:1910,theme:'light',layout,denied:false});
+      for(const width of [1910,390])savedCases.push({name,width,theme:'light',layout:'legacy',denied:true});
+    }
+    for(const test of savedCases){
+      const {name,width,theme,layout,denied}=test,label=`${name}-${width}-${theme}-${layout}${denied?'-denied':''}`;
+      const page=await browser.newPage({viewport:{width,height:width>1000?960:844}}),errors=[];page.setDefaultTimeout(10_000);
+      page.on('pageerror',error=>errors.push(error.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(`${origin}/?page=${name}&theme=${theme}&layout=${layout}${denied?'&permissions=fields-denied':''}`);
+        await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
+        const measured=await metrics(page),projected=await page.evaluate(()=>{
+          const state=window.__fixtureSavedState,list=state.table.key;
+          return {revision:state.view.revision,version:state.view.rosterVersion,order:state.view.rosterOrder,raw:state.raw,columns:state.view.items.filter(item=>item.place==='column'),queries:state.queries.map(query=>query.sql),oldHidden:JSON.parse(localStorage.getItem(state.legacyKey)),expectedOldHidden:state.legacyHidden,newHidden:localStorage.getItem(`jupiter-list-columns:v4:${list}:7`),network:state.canReadNetwork,finance:state.canReadFinance};
+        });
+        all.push({...test,...measured,projected,errors});await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+        assert.deepEqual(errors,[]);assert.equal(projected.revision,7,'An old saved revision is preserved');
+        assert.equal(projected.version,4);assert.equal(projected.order,'reference','Restored source order reaches the actual route');
+        assert.ok(projected.queries.some(sql=>sql.includes('FROM settings WHERE key='))&&projected.queries.some(sql=>sql.includes('erp_ui_publication'))&&projected.queries.some(sql=>sql.includes('erp_ui_capabilities')),'Fixtures use the real saved-layout, publication and capability projection');
+        assert.deepEqual(projected.oldHidden,projected.expectedOldHidden,'Legacy local visibility remains intact instead of being destructively rewritten');
+        assert.equal(projected.newHidden,null,'V4 presentation starts independently of the old hidden list');
+        assert.deepEqual(projected.columns.slice(0,3).map(item=>item.id),['c2','c1','c0']);
+        assert.equal(projected.columns.find(item=>item.id==='c1').label,'Subscriber ID','Custom saved labels survive the upgrade');
+        assert.equal(projected.columns.find(item=>item.id==='c1').text,'#174b85');
+        assert.equal(projected.columns.find(item=>item.id==='c1').background,'#e4efff');
+        assert.equal(measured.rowCount,5);assert.equal(measured.searches,1);assert.equal(measured.legacyReceiveCount,0);
+        assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Saved settings do not overflow the page');
+        assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
+        if(width<500)assert.deepEqual(measured.groupOverflows,[]);
+        const table=page.locator('table.client-roster-table'),list=name==='customers'?'clients':'billing';
+        assert.deepEqual(await table.locator('tbody>tr').first().locator('[data-roster-group="identity"] .roster-group-content > .roster-field').evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),['c2','c1','c0'],'A saved Code-first layout is rendered name-first');
+        assert.equal(await page.locator(`[data-menu-key="${list}-profile"]:visible`).count(),0,'Legacy standalone profile buttons are consolidated in Action');
+        assert.equal(await page.locator(`[data-menu-key="${list}-refresh"]:visible`).count(),0,'Legacy Refresh stays in the compact overflow menu');
+        assert.equal(await page.locator(`[data-menu-key="${list}-export"]:visible`).count(),1,'Saved revisions retain the compact Export toolbar');
+        if(denied){
+          assert.equal(projected.network,false);assert.equal(projected.finance,false);
+          assert.equal(measured.controlCount,0,'Restoration does not restore denied source controls');
+          assert.equal(measured.billingStatusCount,0,'Restoration does not bypass denied billing fields');
+          assert.equal(await table.locator('[data-roster-group="network"]').count(),0);
+          assert.equal(await table.locator('a[data-menu-key="client-remote-ip"]').count(),0);
+          assert.equal(await table.locator('[data-menu-key="client-optical-details"]').count(),0);
+          assert.doesNotMatch(await table.innerText(),/JOS-R5|100\.64\.1\.|2001:db8/);
+          const requests=await page.evaluate(()=>window.__fixtureRequests.filter(request=>/\/api\/(?:nms|customer-connection-control|payments)(?:\?|$)|\/billing\/collections/.test(request.url)));
+          assert.deepEqual(requests,[],'Denied saved fields make no network, payment or receipt request');
+        }else{
+          assert.equal(projected.network,true);assert.equal(projected.finance,true);
+          assert.equal(measured.controlCount,5,'All five permitted controls are restored despite legacy hiding');
+          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator('tbody [data-roster-group="network"]:visible').count(),5);
+          await checkRemoteIpLinks(page);
+          if(layout==='legacy'){
+            await checkMenus(page,name,label);
+            const first=table.locator('tbody>tr').first().locator('.list-row-actions');await first.locator('summary').click();
+            for(const title of ['View Profile','Extend Expire Date','Money Receipt','Edit Client'])assert.equal(await first.getByText(title,{exact:true}).isVisible(),true);
+            await page.keyboard.press('Escape');
+            if(width===390){await checkSavedCollection(page,name,label);await checkVisibility(page,name);}
+          }
+        }
+        assert.deepEqual(errors,[]);console.log('PASS '+label+' '+JSON.stringify(measured));
+      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
+    for(const width of [390,1440]){
+      const page=await browser.newPage({viewport:{width,height:900}}),label='daily-'+width;
+      const fixtureErrors=[];page.on('pageerror',error=>fixtureErrors.push(error.message));
+      page.setDefaultTimeout(10_000);
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(origin+'/?page=daily&theme=light');
+        const ledger=page.locator('.collection'),trigger=ledger.locator('[data-collection-row-receive]');
+        await trigger.waitFor();
+        assert.match(await ledger.innerText(),/To invoice:.*500.*Advance:.*100/);
+        const current=page.url();
+        await page.screenshot({path:path.join(output,label+'-ledger.png'),fullPage:false});
+        await trigger.click();
+        const modal=page.locator('dialog[open].quick-collect-dialog');
+        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='101');
+        assert.equal(await modal.locator('select[data-collection-invoice]').count(),0);
+        assert.equal(await modal.locator('[data-collection-cash]').getAttribute('aria-pressed'),'true');
+        assert.equal(await modal.locator('.quick-collect-extra').isVisible(),true);
+        await modal.locator('[data-collection-amount]').fill('125');
+        assert.equal(await modal.locator('[data-allocation="advance"]').innerText(),'৳125');
+        await page.screenshot({path:path.join(output,label+'-receive.png'),fullPage:false});
+        await modal.locator('.quick-collect-close').click();
+        assert.equal(page.url(),current);
+        await ledger.locator('.receive-cta').click();
+        await ledger.locator('.customer-modal input').fill('Mamun');
+        await ledger.locator('[data-collection-customer-result]').first().click();
+        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='102');
+        assert.equal(page.url(),current);
+        await modal.locator('.quick-collect-close').click();
+        assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
+        console.log('PASS '+label+' exact same-page shared receive modal from ledger row and standalone picker');
+      }catch(error){failures.push(label+': '+error.message+' '+fixtureErrors.join('; '));console.error('FAIL '+failures.at(-1));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:false}).catch(()=>{});}
+      finally{await page.close();}
+    }
+    for(const [id,state] of [[101,'Paid'],[102,'Due']]){
+      const page=await browser.newPage({viewport:{width:920,height:960}}),label='invoice-print-'+state.toLowerCase();
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(origin+'/?page=print&invoice_id='+id);
+        const sheet=page.locator('.jos-invoice');
+        await sheet.waitFor();
+        assert.equal(await sheet.count(),1);
+        assert.equal(await sheet.locator('.ji-number h2').innerText(),'JBD-2026-'+(id-100));
+        assert.equal(await sheet.locator('.ji-status').innerText(),state);
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+      }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
+    for(const name of ['customers','billing']){
+      const label=name+'-1910-custom-v4',page=await browser.newPage({viewport:{width:1910,height:960}}),errors=[];page.setDefaultTimeout(10_000);
+      page.on('pageerror',error=>errors.push(error.message));await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(`${origin}/?page=${name}&theme=light&layout=custom-v4`);await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
+        const measured=await metrics(page),view=await page.evaluate(()=>window.__fixtureSavedState.view);all.push({name,width:1910,theme:'light',layout:'custom-v4',...measured,errors});
+        assert.equal(view.revision,8);assert.equal(view.rosterOrder,'custom');assert.equal(view.rosterActionsVersion,1);
+        assert.deepEqual(await page.locator('table.client-roster-table tbody>tr').first().locator('[data-roster-group="identity"] .roster-group-content > .roster-field').evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),['c0','c1','c2'],'An explicit V4 custom order is preserved');
+        const menu=page.locator('table.client-roster-table tbody>tr').first().locator('.list-row-actions');await menu.locator('summary').click();
+        assert.deepEqual(await menu.locator('[data-roster-action]').evaluateAll(items=>items.map(item=>item.dataset.rosterAction)),referenceActions.filter(id=>id!=='laser'),'An explicit V4 hidden action is not restored as a legacy default');
+        assert.equal(await menu.locator('[data-roster-action="profile"]').innerText(),'Open subscriber');
+        assert.equal(await menu.locator('[data-roster-action="profile"]').evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(23, 75, 133)');
+        await assertMenuBounds(page,menu.locator(':scope>.roster-menu-panel'),'Custom Action menu');await page.screenshot({path:path.join(output,label+'.png'),fullPage:false});
+        assert.deepEqual(errors,[]);assert.ok(measured.documentWidth<=1911);console.log('PASS '+label);
+      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
+    // The user's recording is Bengali, with a collapsed published sidebar,
+    // 100 entries selected and 13 rows whose older invoices are outside the
+    // selected billing month. Keep this distinct from the five-row reference.
+    for(const name of ['customers','billing','monitoring'])for(const theme of ['light','dark']){
+      const width=1402,label=`${name}-${width}-video-bn-${theme}`,page=await browser.newPage({viewport:{width,height:912}}),errors=[];
+      page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=video`);
+        await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
+        const measured=await metrics(page),table=page.locator('table.client-roster-table');
+        const state=await page.evaluate(()=>({language:document.documentElement.lang,nav:document.querySelector('.j-shell').dataset.navMode,sidebarRight:document.querySelector('.j-sidebar').getBoundingClientRect().right,revision:window.__fixtureSavedState.view.revision,oldActions:window.__fixtureSavedState.raw.items.filter(item=>item.enabled&&['row','row-button'].includes(item.place)&&item.id!=='receive').map(item=>item.id)}));
+        all.push({name,width,theme,scenario:'video',...measured,...state,errors});
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+        assert.deepEqual(errors,[]);assert.equal(state.language,'bn');assert.equal(state.nav,'collapsible');assert.ok(state.sidebarRight<=1,'The video fixture uses the actual closed desktop sidebar');
+        assert.equal(state.revision,7);assert.deepEqual(state.oldActions.sort(),['edit','grace-date','monitor','profile']);
+        assert.equal(measured.rowCount,13);assert.equal(measured.controlCount,13);assert.equal(measured.billingStatusCount,13);assert.equal(measured.searches,1);assert.equal(measured.legacyReceiveCount,0);
+        assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1);
+        assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
+        assert.ok(Math.max(...measured.rowHeights)<=95,'Bengali saved-layout rows remain compact with stale/missing observations');
+        assert.equal(await table.locator('details[open]').count(),0,'Row diagnostics are closed initially, matching the video');
+        assert.equal(await table.locator('tbody input[type="checkbox"]').count(),13,'All three list pages retain one selection control per customer');
+        assert.deepEqual(await table.locator('thead [data-roster-group]').evaluateAll(cells=>cells.map(cell=>cell.dataset.rosterGroup)),['identity','contact','package','payment','network','control','status','actions'],'The same eight groups appear on all three pages');
+        assert.equal(await table.locator('.billing-status-button.paid').count(),name==='billing'?0:4,'Billing selected-month status stays separate from older approved aggregate payments');
+        assert.equal(await table.locator('.billing-status-button.unpaid').count(),1);
+        assert.equal(await table.locator('.billing-status-button.no-invoice').count(),name==='billing'?12:8);
+        assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.url.startsWith('/api/nms')).length),0,'Stale rows do not start per-row optical or traffic reads while closed');
+        await checkMenus(page,name,label);
+        assert.deepEqual(errors,[]);console.log('PASS '+label+' '+JSON.stringify(measured));
+      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
+    for(const published of ['default','custom']){
+      const page=await browser.newPage({viewport:{width:1440,height:960}}),label='customers-1440-published-'+published;
+      const errors=[];page.on('pageerror',error=>errors.push(error.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(`${origin}/?page=customers&theme=light&published=${published}`);
+        await page.locator('table.client-roster-table tbody>tr').first().waitFor();
+        await page.locator('.j-menu-toggle').click();await page.locator('.j-sidebar.j-sidebar-open').waitFor();await settleLayout(page);
+        const palette=await paletteMetrics(page);all.push({name:'customers',width:1440,theme:'light',published,palette,errors});
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+        assert.deepEqual(errors,[]);
+        if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');assert.match(palette.active.background,/18, 102, 237/);}
+        else{assert.equal(palette.reference,null);assert.equal(palette.header,'rgb(40, 66, 57)');assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action,'#276749');assert.equal(palette.active.background,'rgb(39, 103, 73)');}
+      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));all.push({name:'customers',width:1440,theme:'light',published,errors});await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});}
+      finally{await page.close();}
+    }
+    for(const permission of ['read-only','billing-hidden'])for(const width of [1440,390]){
+      const page=await browser.newPage({viewport:{width,height:width>1000?960:844}}),label=`monitoring-${width}-${permission}`;
+      const errors=[];page.on('pageerror',error=>errors.push(error.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(`${origin}/?page=monitoring&theme=light&permissions=${permission}`);
+        await page.locator('table.client-roster-table tbody>tr').first().waitFor();
+        await settleLayout(page);
+        const measured=await metrics(page);
+        const requests=await page.evaluate(()=>window.__fixtureRequests);
+        all.push({name:'monitoring',width,theme:'light',permission,...measured,requests,errors});
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+        assert.deepEqual(errors,[]);
+        assert.equal(measured.rowCount,5,'Read-only monitoring retains the scoped customer roster');
+        assert.equal(measured.controlCount,permission==='read-only'?0:5,'Router controls follow their independent write permission');
+        assert.equal(measured.billingStatusCount,0,'Hidden billing permission removes every collection and receipt control');
+        assert.equal(measured.legacyReceiveCount,0);
+        assert.equal(await page.locator('.client-roster-table .ocm-status').count(),5,'Connection observations remain independent of payment access');
+        assert.doesNotMatch(await page.locator('table.client-roster-table').innerText(),/\b(?:Paid|Due|Partial)\b|৳/,'The rendered roster does not disclose hidden financial fields');
+        assert.equal(await page.locator('button[data-menu-key="client-optical-details"]').count(),permission==='read-only'?0:5);
+        assert.equal(await page.locator('button[data-menu-key="client-bandwidth-details"]').count(),permission==='read-only'?0:5);
+        assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Permission changes do not overflow the layout');
+        assert.deepEqual(measured.controlOverflows,[]);
+        // The actual authenticated shell audits page views and renews its
+        // session. Those two known POSTs are distinct from row operations.
+        const forbidden=requests.filter(request=>{
+          const url=new URL(request.url,origin),method=request.method.toUpperCase();
+          const allowedShellWrite=method==='POST'&&['/api/hrm/erp-page-view','/api/session-heartbeat'].includes(url.pathname);
+          const unexpectedWrite=!['GET','HEAD','LOADER'].includes(method)&&!allowedShellWrite;
+          return unexpectedWrite||['/api/nms','/api/payments','/api/pay','/billing/collections'].includes(url.pathname)||url.searchParams.get('view')==='approved-receipt'||permission==='read-only'&&url.pathname==='/api/customer-connection-control';
+        });
+        assert.deepEqual(forbidden,[],'Opening a restricted monitoring page triggers no payment/receipt lookup, network-details read or unauthorized row write');
+        if(permission==='read-only'&&width===390)await checkActionDialogs(page,'monitoring',label,true);
+        console.log('PASS '+label+' '+JSON.stringify(measured));
+      }catch(error){failures.push(label+': '+error.message);await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
+    for(const width of [1440,390])for(const theme of ['light','dark']){
+      const label=`customer-workflows-${width}-${theme}`,page=await browser.newPage({viewport:{width,height:width>1000?960:844}}),errors=[];
+      page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(`${origin}/?page=customers&theme=${theme}`);await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
+        await checkBillingSettingsWorkflow(page,label);await checkGeneratedBillsWorkflow(page,label);assert.deepEqual(errors,[]);
+        all.push({name:'customer-workflows',width,theme,errors,updates:await page.evaluate(()=>window.__fixtureUpdates),revalidations:await page.evaluate(()=>window.__revalidations),requests:await page.evaluate(()=>window.__fixtureRequests)});
+        console.log('PASS '+label);
+      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
+    {
+      const context=await browser.newContext({viewport:{width:1440,height:960}}),page=await context.newPage(),peer=await context.newPage(),errors=[];
+      for(const tab of [page,peer]){tab.setDefaultTimeout(10_000);tab.on('pageerror',error=>errors.push(error.message));await tab.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());}
+      try{
+        await Promise.all([page.goto(`${origin}/?page=customers&theme=light`),peer.goto(`${origin}/?page=billing&theme=light`)]);
+        await checkUpdateChannels(page,peer);assert.deepEqual(errors,[]);
+        all.push({name:'customer-update-channels',width:1440,theme:'light',local:await updateCounts(page),crossTab:await updateCounts(peer),errors});console.log('PASS customer-update-channels');
+      }catch(error){failures.push('customer-update-channels: '+error.message);console.error('FAIL '+failures.at(-1));}
+      finally{await context.close();}
+    }
+    for(const kind of ['package','status'])for(const width of [1440,390]){
+      const from=kind==='package'?'billing':'monitoring',label=`scheduler-${kind}-${width}-light`,page=await browser.newPage({viewport:{width,height:width>1000?960:844}}),errors=[];
+      page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(`${origin}/?page=scheduler&kind=${kind}&from=${from}&theme=light`);
+        const scheduler=page.locator('.customer-scheduler');await scheduler.locator('.scheduler-form').waitFor();
+        assert.match(await scheduler.locator('.customer-scheduler-identity').innerText(),/Rafiqul Islam/);
+        assert.equal(await scheduler.locator(':scope>a').first().getAttribute('href'),from==='billing'?'/billing/list':'/network/online-clients');
+        assert.equal(await scheduler.locator('input[name="customer_id"]').first().inputValue(),'1');
+        assert.equal(await scheduler.locator('input[name="kind"]').first().inputValue(),kind);
+        assert.match(await scheduler.innerText(),/Time zone: Bangladesh \(Asia\/Dhaka\)/);
+        if(kind==='package'){
+          await scheduler.locator('[data-menu-key="schedule-target-package"]').selectOption('2');
+          assert.match(await scheduler.locator('.scheduler-preview').innerText(),/Premium 50 Mbps.*900\.00/);
+          assert.match(await scheduler.locator('.scheduler-preview').innerText(),/Internet remains ON/);
+        }else{
+          // Playwright's isDisabled() follows the enclosing label to its select;
+          // inspect each native option so this gate checks the no-op option itself.
+          assert.equal(await scheduler.locator('[data-menu-key="schedule-internet-state"] option[value="on"]').evaluate(option=>option.disabled),true,'The current ON setting cannot be scheduled as a no-op');
+          assert.equal(await scheduler.locator('[data-menu-key="schedule-internet-state"] option[value="off"]').evaluate(option=>option.disabled),false,'The different OFF setting remains selectable');
+          await scheduler.locator('[data-menu-key="schedule-internet-state"]').selectOption('off');
+          assert.match(await scheduler.locator('.scheduler-preview').innerText(),/Scheduled setting: OFF/);
+        }
+        await scheduler.locator('[data-menu-key="schedule-date-time"]').fill(new Date(Date.now()+7*3_600_000).toISOString().slice(0,16));
+        await scheduler.locator('[data-menu-key="schedule-notes"]').fill('Visual preview only; no schedule is submitted.');
+        assert.equal(await scheduler.locator('[data-menu-key="schedule-confirm"]').isChecked(),false,'The preview never confirms a scheduled mutation');
+        await settleLayout(page);
+        const measured=await page.evaluate(()=>({documentWidth:document.documentElement.scrollWidth,bodyWidth:document.body.scrollWidth,controlOverflows:[...document.querySelectorAll('.scheduler-form select,.scheduler-form input:not([type="hidden"]),.scheduler-form textarea,.scheduler-form button')].filter(element=>{const box=element.getBoundingClientRect();return box.left<0||box.right>innerWidth+1||element.scrollWidth>element.clientWidth+1}).map(element=>element.getAttribute('data-menu-key')||element.tagName)}));
+        const requests=await page.evaluate(()=>window.__fixtureRequests);
+        all.push({name:'scheduler',kind,width,theme:'light',...measured,errors,requests});
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+        assert.deepEqual(errors,[]);assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'The actual scheduler form remains inside the page');assert.deepEqual(measured.controlOverflows,[],'Scheduler inputs and review controls are not clipped');
+        assert.deepEqual(requests.filter(request=>!['GET','HEAD','LOADER'].includes(request.method)&&!['/api/hrm/erp-page-view','/api/session-heartbeat'].includes(new URL(request.url,origin).pathname)),[],'Selecting a target/date never submits a schedule or another mutation');
+        console.log('PASS '+label+' '+JSON.stringify(measured));
+      }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
+  } finally {
+    fs.writeFileSync(path.join(output, 'metrics.json'), JSON.stringify({ built, captures: all, failures }, null, 2));
+    await browser?.close(); await new Promise(resolve => server.close(resolve));
+  }
+  assert.deepEqual(failures, [], 'Browser visual regressions; inspect artifacts/client-roster');
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -68,6 +68,9 @@
         "$ref": "#/$defs/help"
       },
       "maxItems": 500
+    },
+    "billReceiveDesign": {
+      "$ref": "#/$defs/billReceiveDesign"
     }
   },
   "required": [
@@ -1684,6 +1687,225 @@
         "inputs",
         "submitButton",
         "content"
+      ]
+    },
+    "billReceiveDesign": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "en": {
+              "$ref": "#/$defs/billReceiveLabels"
+            },
+            "bn": {
+              "$ref": "#/$defs/billReceiveLabels"
+            }
+          }
+        },
+        "palette": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "light": {
+              "$ref": "#/$defs/billReceivePalette"
+            },
+            "dark": {
+              "$ref": "#/$defs/billReceivePalette"
+            }
+          }
+        }
+      }
+    },
+    "billReceiveLabels": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "customerHeading": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "receivedDate": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "userName": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "clientCode": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "mobile": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "package": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "receiveFrom": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "monthlyBill": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "dueAmount": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "receivedBy": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "billingMonth": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "monthSelect": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "monthSelectHelp": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "amount": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "method": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "reference": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "remarks": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "amountHelp": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "remarksHelp": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "payableAmount": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "discount": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "vat": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "totalReceived": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "balanceDue": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "nextBillingDate": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "sms": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "submit": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        },
+        "cancel": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[^<>\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+        }
+      }
+    },
+    "billReceivePalette": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accent": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "accentInk": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "surface": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "ink": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "border": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        }
+      },
+      "required": [
+        "accent",
+        "accentInk",
+        "surface",
+        "ink",
+        "border"
       ]
     }
   }

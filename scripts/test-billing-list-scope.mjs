@@ -4,19 +4,36 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { stripTypeScriptTypes } from 'node:module';
+import { createRequire, stripTypeScriptTypes } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
 
 let principal = null;
+let authOutage = false;
 let smsReads = 0;
 const context = vm.createContext({ Response, Request, URL, Date, Intl, console });
 const scopeSource = fs.readFileSync('app/lib/customer-branch-scope.server.ts', 'utf8');
 vm.runInContext(scopeSource.replace('export const', 'const') + '\nglobalThis.STAFF_CUSTOMER_SCOPE_SQL=STAFF_CUSTOMER_SCOPE_SQL;', context);
-context.getStaffSession = async () => principal;
-// Layout permissions and concurrent edits are covered by test-staff-list-layout.
+context.getStaffSession = async () => {
+  if (authOutage) throw new Error('Fixture private session-store outage');
+  return principal;
+};
+// Load the real column projection as well as the route. Layout persistence and
+// concurrent edits remain covered by test-staff-list-layout.
 context.tableSettings=async()=>null;context.mergeTable=async(db,list,layout)=>layout;context.readListLayout=async()=>({revision:0,items:[]});
-context.listForStaff = async () => ({revision:0,items:[],canManage:false});
+const listLayoutModule=await import('../app/lib/list-layout.ts');
+context.columnNames=listLayoutModule.columnNames;
+context.normalizeRosterLayout=listLayoutModule.normalizeRosterLayout;
+context.VERIFIED_CUSTOMER_ONU_SQL=(await import('../app/lib/verified-customer-onu.server.ts')).VERIFIED_CUSTOMER_ONU_SQL;
 context.hasPermission = (session, key) => session?.permissions.some(p => p === '*' || p === key);
+context.manageLists='settings.list_layout.manage';
+const layoutSource=fs.readFileSync('app/lib/list-layout.server.ts','utf8');
+const projectionSource=layoutSource.slice(layoutSource.indexOf('const actionRights'),layoutSource.indexOf('export async function saveList'));
+vm.runInContext(stripTypeScriptTypes(projectionSource,{mode:'strip'}).replace('export async function listForStaff','async function listForStaff')+'\nglobalThis.listForStaff=listForStaff;',context);
+let networkReads=0,networkSamples=new Map();
+context.loadClientNetworkObservations=async(db,ids)=>{networkReads++;return {observations:new Map(ids.map(id=>[id,networkSamples.get(id)||{live_pppoe_ip:null,ip_state:'waiting',download_bps:null,upload_bps:null,rate_sampled_at:null,rate_history:[]}]))};};
 context.getSmsConfig = async () => { smsReads++; return { apiUrl: 'https://sms.example.invalid/' }; };
 const source = fs.readFileSync('app/routes/billing-list.tsx', 'utf8');
 const loaderSource = source.slice(source.indexOf('const PAGE_SIZES'), source.indexOf('\nconst money='));
@@ -110,7 +127,8 @@ const expectedSummary = ids => ({
   generated: ids.reduce((sum, id) => sum + ledger.get(id).generated, 0),
   monthly: ids.reduce((sum, id) => sum + ledger.get(id).monthly, 0),
 });
-sqlite.exec("ALTER TABLE payments ADD COLUMN advance_amount REAL NOT NULL DEFAULT 0; UPDATE payments SET amount=amount-100,advance_amount=100 WHERE id=3");
+sqlite.exec("ALTER TABLE payments ADD COLUMN advance_amount REAL NOT NULL DEFAULT 0; ALTER TABLE payments ADD COLUMN payment_method TEXT; ALTER TABLE payments ADD COLUMN approved_at TEXT; UPDATE payments SET amount=amount-100,advance_amount=100 WHERE id=3");
+sqlite.exec("UPDATE payments SET payment_method=CASE WHEN id=3 THEN 'bkash' WHEN id=9 THEN 'nagad' WHEN id=12 THEN 'bank_transfer' ELSE 'cash' END,approved_at=CASE WHEN payment_status='completed' THEN payment_date ELSE NULL END; UPDATE payments SET payment_method='bkash' WHERE id=101");
 const north = [1, 3, 9, 12, 13, 14];
 for (const [staffId, ids, staffIds, auditIds] of [[100, north, [100, 110], [1, 14]], [101, [...north, 4].sort((a, b) => a - b), [100, 101, 110, 111], [1, 4, 14]], [200, [2], [200], [2]], [900, [], [], []]]) {
   principal = actor(staffId);
@@ -152,6 +170,184 @@ assert.deepEqual(sortedIds((await call('?payment_status=due')).rows), north.filt
 assert.deepEqual(sortedIds((await call('?payment_status=partial')).rows), [9]);
 assert.deepEqual(sortedIds((await call('?connection_status=online')).rows), north);
 
+// V4 period values follow invoice billing month, include only completed receipts,
+// preserve older debt separately, and never expose pending entries as paid.
+const periodView=await call();
+assert.equal(periodView.periodSummary.total_bills,north.length);
+assert.equal(periodView.periodSummary.paid_clients,1);
+assert.equal(periodView.periodSummary.partial_clients,1);
+assert.equal(periodView.periodSummary.due_clients,north.length-1);
+assert.equal(periodView.rows.find(row=>row.id===1).due-periodView.rows.find(row=>row.id===1).period_due,445);
+assert.equal(periodView.rows.find(row=>row.id===3).period_payment_status,'paid');
+assert.equal(periodView.rows.find(row=>row.id===9).period_payment_status,'partial');
+assert.equal(periodView.rows.find(row=>row.id===1).period_receipt_payment_id,undefined,'Receipt identifiers require payment view permission');
+assert.deepEqual(sortedIds((await call('?payment_method=bkash')).rows),[3],'Pending bKash entry does not match the completed-method filter');
+assert.deepEqual(sortedIds((await call('?payment_method=bank')).rows),[12],'Bank includes the supported bank_transfer ledger value');
+const oldPeriod=await call('?period=2000-01&payment_status=due');
+assert.deepEqual(sortedIds(oldPeriod.rows),[1]);assert.equal(oldPeriod.periodSummary.total_bills,1);assert.equal(oldPeriod.periodSummary.due,445);assert.equal(oldPeriod.periodSummary.collected,50);
+const noBills=await call('?period=2099-12');assert.equal(noBills.periodSummary.total_bills,0);assert.ok(noBills.rows.every(row=>row.period_payment_status==='no-invoice'));
+principal=actor(100,['billing.view','payments.view']);
+const withReceipt=await call();assert.equal(withReceipt.rows.find(row=>row.id===3).period_receipt_payment_id,3);
+const originalDate=sqlite.prepare('SELECT payment_date FROM payments WHERE id=3').get().payment_date;
+sqlite.prepare("UPDATE payments SET payment_date='2099-01-02' WHERE id=3").run();
+assert.equal((await call()).periodSummary.collected,periodView.periodSummary.collected,'A payment received later remains attached to the selected invoice month');
+sqlite.prepare('UPDATE payments SET payment_date=? WHERE id=3').run(originalDate);
+const normalLayout=context.readListLayout;
+context.readListLayout=async()=>({revision:1,items:[{id:'c14',place:'column',permission:'finance.secret',resourcePermission:''}]});
+const hiddenDue=await call();assert.ok(hiddenDue.rows.every(row=>!('period_due' in row)&&!('period_payment_status' in row)));assert.ok(!('due' in hiddenDue.periodSummary));
+context.readListLayout=normalLayout;principal=actor(100);
+const invalidBefore=reads;await assert.rejects(call('?period=2026-13'),error=>error.status===400);assert.equal(reads,invalidBefore);
+sqlite.prepare("INSERT INTO invoices VALUES(777,3,500,'unpaid',NULL,?,?)").run(period,`${period}-05`);
+const mixed=await call();
+assert.equal(mixed.periodSummary.total_bills,north.length+1);assert.equal(mixed.periodSummary.billed_clients,north.length,'Invoice count and customer denominator are distinct');
+assert.equal(mixed.rows.find(row=>row.id===3).period_payment_status,'partial','Paid and unpaid invoices in one month form a partially paid client');
+assert.deepEqual(sortedIds((await call('?payment_status=partial')).rows),[3,9]);
+assert.deepEqual(sortedIds((await call('?payment_status=unpaid')).rows),north.filter(id=>![3,9].includes(id)));
+assert.deepEqual(sortedIds((await call('?payment_status=due')).rows),north,'Legacy Due retains every outstanding balance including partial clients');
+assert.equal(mixed.periodSummary.paid_clients+mixed.periodSummary.unpaid_clients+mixed.periodSummary.partial_clients,mixed.periodSummary.billed_clients,'Visible status categories partition billed clients');
+sqlite.exec('DELETE FROM invoices WHERE id=777');
+// Existing zero-balance invoices are billed, even if their stored status has
+// not yet changed to paid. Only an absent invoice may be called No invoice.
+sqlite.exec(`INSERT INTO invoices VALUES(901,1,0,'unpaid',NULL,'2099-11','2099-11-01'),
+ (902,3,500,'unpaid',NULL,'2099-11','2099-11-01'),(903,9,500,'unpaid',NULL,'2099-11','2099-11-01');
+ INSERT INTO payments(id,invoice_id,customer_id,amount,discount_amount,payment_status,payment_date,advance_amount)
+ VALUES(902,902,3,450,50,'completed','2099-11-02',0),(903,903,9,500,0,'pending','2099-11-02',0);`);
+const edgeMonth=await call('?period=2099-11');
+assert.equal(edgeMonth.periodSummary.total_clients,north.length);assert.equal(edgeMonth.periodSummary.total_bills,3);
+assert.equal(edgeMonth.periodSummary.billed_clients,3);assert.equal(edgeMonth.periodSummary.no_invoice_clients,north.length-3);
+assert.equal(edgeMonth.periodSummary.paid_clients,2);assert.equal(edgeMonth.periodSummary.unpaid_clients,1);
+assert.equal(edgeMonth.rows.find(row=>row.id===1).period_payment_status,'paid','Existing zero-amount invoice is not missing');
+assert.equal(edgeMonth.rows.find(row=>row.id===3).period_payment_status,'paid','Completed amount plus discount settles the invoice without inventing a receipt');
+assert.equal(edgeMonth.rows.find(row=>row.id===9).period_payment_status,'unpaid','Pending amount does not settle the invoice');
+assert.deepEqual(sortedIds((await call('?period=2099-11&payment_status=paid')).rows),[1,3]);
+assert.deepEqual(sortedIds((await call('?period=2099-11&payment_status=billed')).rows),[1,3,9]);
+assert.deepEqual(sortedIds((await call('?period=2099-11&payment_status=no-invoice')).rows),north.filter(id=>![1,3,9].includes(id)));
+assert.ok(edgeMonth.rows.every(row=>(row.period_payment_status==='no-invoice')===(row.period_invoice_count===0)));
+assert.equal(edgeMonth.periodSummary.paid_clients+edgeMonth.periodSummary.unpaid_clients+edgeMonth.periodSummary.partial_clients+edgeMonth.periodSummary.no_invoice_clients,north.length);
+sqlite.exec('DELETE FROM payments WHERE id IN (902,903); DELETE FROM invoices WHERE id IN (901,902,903);');
+console.log('PASS V4 Billing month: invoice-period balances/receipts, real status counts, completed-method filters, later settlement, receipt authorization and column alias redaction.');
+
+// Denied fields cannot reappear in legacy totals, month aliases, options, or
+// filter/sort results. Exercise the real listForStaff row redaction too.
+principal=actor(100);
+const denyField=(id,key='permission')=>async()=>({revision:1,items:listLayoutModule.initialItems('billing').map(item=>item.id===id?{...item,[key]:'payments.view'}:item)});
+for(const [id,key,rowKeys,summaryKeys,monthKeys] of [
+  ['c14','permission',['due','period_due','list_payment_status','period_payment_status'],['due','paid_clients','unpaid_clients'],['due','paid_clients','unpaid_clients','partial_clients','due_clients','no_invoice_clients']],
+  ['c12','resourcePermission',['received','period_received','list_payment_status','period_payment_status'],['received','paid_clients','unpaid_clients'],['collected','paid_clients','unpaid_clients','partial_clients','due_clients','no_invoice_clients']],
+  ['c11','permission',['monthly_bill','period_amount','period_invoice_count'],['generated','monthly'],[]],
+  ['c15','resourcePermission',['advance'],['advance'],[]],
+  ['c16','permission',['last_payment','period_last_payment','period_payment_method','period_receipt_payment_id'],[],[]],
+]){
+  context.readListLayout=denyField(id,key);
+  const denied=await call();
+  assert.ok(!denied.listView.items.some(item=>item.id===id),'Denied field is excluded from rendered layout');
+  for(const field of rowKeys)assert.ok(denied.rows.every(row=>!(field in row)),id+' does not return row alias '+field);
+  for(const field of summaryKeys)assert.ok(!(field in denied.summary),id+' does not return legacy summary '+field);
+  for(const field of monthKeys)assert.ok(!(field in denied.periodSummary),id+' does not return month summary '+field);
+  if(id==='c14'||id==='c12'){
+    const readsBefore=reads;
+    await assert.rejects(call('?payment_status=due'),error=>error.status===403);
+    assert.equal(reads,readsBefore,'Denied payment status cannot be inferred through filters');
+  }
+  if(id==='c14')await assert.rejects(call('?sort=due'),error=>error.status===403,'Denied due amounts cannot be ranked');
+  if(id==='c16')await assert.rejects(call('?payment_method=cash'),error=>error.status===403);
+}
+context.readListLayout=denyField('c17');
+const serverReads=executed.length,hiddenServer=await call();
+assert.deepEqual(Array.from(hiddenServer.servers),[]);
+assert.equal(hiddenServer.canFilterServer,false);
+assert.ok(hiddenServer.rows.every(row=>!('server_name' in row)));
+assert.ok(executed.slice(serverReads).every(sql=>!sql.includes('SELECT DISTINCT c.server_name')),'Denied Server options are not fetched');
+await assert.rejects(call('?server=server-1'),error=>error.status===403);
+context.readListLayout=denyField('c18','resourcePermission');
+const hiddenConnection=await call();
+assert.equal(hiddenConnection.canFilterConnection,false);
+for(const field of ['connection_status','observed_connection_status','last_checked_at','last_online_at','online_since','offline_since','status_source','live_traffic'])assert.ok(hiddenConnection.rows.every(row=>!(field in row)),'Denied M.Status does not return '+field);
+for(const state of ['online','offline','unknown'])await assert.rejects(call('?connection_status='+state),error=>error.status===403);
+context.readListLayout=normalLayout;
+const restored=await call();
+assert.deepEqual(plain(restored.summary),expectedSummary(north),'Allowed financial totals are unchanged');
+assert.equal(restored.servers.length,north.length);assert.equal(restored.canFilterServer,true);assert.equal(restored.canFilterConnection,true);
+console.log('PASS Billing field permissions: real row projection, financial aliases and legacy summaries, server options, and blind filter/sort rejection.');
+
+// The existing scoped observation batch is the sole Remote IP source. Neither a
+// stale sample nor a saved allocation may masquerade as the current remote IP.
+principal=actor(100,['billing.view','customers.view','network.nms.view']);
+networkSamples=new Map([[1,{live_pppoe_ip:'192.0.2.1',ip_state:'live',allocated_ip:'198.51.100.1',download_bps:123,upload_bps:45,rate_sampled_at:timestamp,rate_history:[]}],
+ [3,{live_pppoe_ip:'192.0.2.3',ip_state:'stale',allocated_ip:'198.51.100.3'}],
+ [9,{live_pppoe_ip:null,ip_state:'waiting',allocated_ip:'198.51.100.9'}]]);
+const liveIpData=await call();
+assert.equal(liveIpData.rows.find(row=>row.id===1).live_traffic.live_pppoe_ip,'192.0.2.1');
+assert.equal(liveIpData.rows.find(row=>row.id===3).live_traffic.live_pppoe_ip,null);
+assert.equal(liveIpData.rows.find(row=>row.id===9).live_traffic.live_pppoe_ip,null);
+assert.ok(!JSON.stringify(liveIpData.rows).includes('198.51.100.'),'Allocated IP never enters the response');
+for(const field of ['c17','c18']){
+ context.readListLayout=denyField(field);const beforeNetworkReads=networkReads;
+ const deniedIp=await call();assert.equal(networkReads,beforeNetworkReads,'Denied '+field+' does not load network samples');
+ assert.ok(deniedIp.rows.every(row=>!('live_traffic' in row)));
+}
+context.readListLayout=denyField('c8');
+const packageDenied=await call();
+assert.deepEqual(Object.keys(packageDenied.rows.find(row=>row.id===1).live_traffic).sort(),['ip_state','live_pppoe_ip'],'Package permission does not expose hidden traffic fields or suppress permitted Remote IP');
+context.readListLayout=normalLayout;networkSamples=new Map();principal=actor(100);
+console.log('PASS Billing Remote IP projection: existing scoped batch, fresh live address only, no allocations, source-field permissions and traffic redaction.');
+
+const originalConnection=sqlite.prepare('SELECT connection_status,last_checked_at FROM customer_connection_state WHERE customer_id=1').get();
+for(const [status,lastChecked,expected] of [
+  ['online',new Date(Date.now()-60_000).toISOString(),'online'],
+  ['offline',new Date(Date.now()-60_000).toISOString(),'offline'],
+  ['online',new Date(Date.now()-360_000).toISOString(),'unknown'],
+  ['online',new Date(Date.now()+86_400_000).toISOString(),'unknown'],
+  ['offline','invalid-timestamp','unknown'],
+  ['online',null,'unknown'],
+  ['invalid',new Date(Date.now()-60_000).toISOString(),'unknown'],
+]){
+  sqlite.prepare('UPDATE customer_connection_state SET connection_status=?,last_checked_at=? WHERE customer_id=1').run(status,lastChecked);
+  assert.equal((await call()).rows.find(row=>row.id===1).connection_status,expected);
+  for(const filter of ['online','offline','unknown'])assert.equal((await call('?connection_status='+filter)).rows.some(row=>row.id===1),filter===expected,'Rendered state and '+filter+' filter agree for '+String(lastChecked));
+}
+sqlite.prepare('UPDATE customer_connection_state SET connection_status=?,last_checked_at=? WHERE customer_id=1').run(originalConnection.connection_status,originalConnection.last_checked_at);
+console.log('PASS Billing observation window: valid fresh Online/Offline only; stale, future, missing, and invalid observations match Unknown filters.');
+
+// Search only verified NMS identities visible through the original network fields.
+// Optional schema absence removes the NMS match, never the ordinary scoped search.
+const networkLayout=()=>({revision:0,items:listLayoutModule.initialItems('billing')});
+context.readListLayout=async()=>networkLayout();
+principal=actor(100,['billing.view','customers.view','network.nms.view']);
+const absentNms=await call('?q=Client+1');assert.ok(sortedIds(absentNms.rows).includes(1));assert.equal(absentNms.networkSearchAvailable,false);
+assert.equal((await call('?q=SearchOnlyNorthOLT')).total,0);
+sqlite.exec(`
+  CREATE TABLE network_devices(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,status TEXT);
+  CREATE TABLE nms_olt_onus(id INTEGER PRIMARY KEY,olt_device_id INTEGER,pon_port_key TEXT,onu_key TEXT,serial_number TEXT,learned_mac TEXT);
+  CREATE TABLE nms_onu_pppoe_mappings(onu_id INTEGER PRIMARY KEY,customer_id INTEGER,pppoe_username TEXT,confidence TEXT,caller_id_mac TEXT);
+  CREATE TABLE network_device_router_links(device_id INTEGER,router_id INTEGER,removed_at TEXT);
+  CREATE TABLE network_ingest_device_map(device_id INTEGER,router_id INTEGER);
+  CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
+  INSERT INTO network_devices VALUES(10,'SearchOnlyNorthOLT',1,100,'active'),(20,'SearchOnlyForeignOLT',2,200,'active');
+  INSERT INTO nms_olt_onus VALUES(101,10,'PON-1','ONU-ONE','ONT-SEARCH-ONE','AA:BB:CC:00:00:01'),(103,10,'PON-1','ONU-THREE','ONT-SEARCH-THREE','AA:BB:CC:00:00:03'),(102,20,'PON-2','ONU-FOREIGN','ONT-SEARCH-FOREIGN','AA:BB:CC:00:00:02');
+  INSERT INTO nms_onu_pppoe_mappings VALUES(101,1,'client1','manual',NULL),(103,3,'client3','auto_mac','aa-bb-cc-00-00-03'),(102,2,'client2','manual',NULL);
+  INSERT INTO network_device_router_links VALUES(10,10,NULL);
+`);
+for(const [term,ids] of [['SearchOnlyNorthOLT',[1,3]],['ONU-ONE',[1]],['ONT-SEARCH-THREE',[3]],['AA-BB-CC-00-00-01',[1]],['aabbcc000003',[3]],['SearchOnlyForeignOLT',[]],['ONU-FOREIGN',[]]])assert.deepEqual(sortedIds((await call('?q='+encodeURIComponent(term))).rows),ids,'Verified network lookup '+term);
+for(const permissions of [['billing.view'],['billing.view','network.nms.view']]){
+  principal=actor(100,permissions);const before=executed.length;
+  assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0);
+  assert.ok(executed.slice(before).every(sql=>!sql.includes('nms_onu_pppoe_mappings')),'No metadata probe or match without both customer and network permission');
+}
+principal=actor(100,['billing.view','customers.view','network.nms.view']);
+sqlite.exec("UPDATE nms_onu_pppoe_mappings SET pppoe_username='stale-identity' WHERE onu_id=101");assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0);sqlite.exec("UPDATE nms_onu_pppoe_mappings SET pppoe_username='client1' WHERE onu_id=101");
+sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=20 WHERE id=101");assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0);sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=10 WHERE id=101");
+sqlite.exec("INSERT INTO nms_onu_pppoe_mappings VALUES(104,1,'client1','manual',NULL)");assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Multiple eligible mappings fail closed');sqlite.exec('DELETE FROM nms_onu_pppoe_mappings WHERE onu_id=104');
+sqlite.exec("UPDATE network_device_router_links SET removed_at='2026-01-01'");assert.equal((await call('?q=ONT-SEARCH-THREE')).total,0,'Automatic MAC mapping needs an active router/OLT link');assert.deepEqual(sortedIds((await call('?q=ONT-SEARCH-ONE')).rows),[1],'Explicit manual mapping retains its approved behavior');sqlite.exec('UPDATE network_device_router_links SET removed_at=NULL');
+sqlite.exec("INSERT INTO nms_olt_onus VALUES(105,20,'PON-2','DUPLICATE','OTHER-SERIAL','AA:BB:CC:00:00:03')");assert.equal((await call('?q=ONT-SEARCH-THREE')).total,0,'Ambiguous automatic MAC identity is not searched');sqlite.exec('DELETE FROM nms_olt_onus WHERE id=105');
+context.readListLayout=async()=>{const layout=networkLayout();layout.items.find(item=>item.id==='c17').permission='network.secret';return layout;};assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Source column permission also gates blind searches');
+context.readListLayout=async()=>{const layout=networkLayout();layout.items.find(item=>item.id==='c18').enabled=false;return layout;};assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Disabled network field cannot introduce a secondary search');
+context.readListLayout=async()=>networkLayout();sqlite.exec('ALTER TABLE nms_olt_onus RENAME COLUMN serial_number TO unavailable_serial');assert.equal((await call('?q=ONT-SEARCH-ONE')).total,0,'Older optional schema falls back to ordinary search');sqlite.exec('ALTER TABLE nms_olt_onus RENAME COLUMN unavailable_serial TO serial_number');
+context.readListLayout=normalLayout;principal=actor(100);
+console.log('PASS Billing NMS search: scoped verified customer/router/OLT/MAC identities, mapping ambiguity, permission/field gates, and absent or older schema fallback.');
+
+
+
 const allUnarchived = [...ledger.keys()].filter(id => id !== 6);
 for (const role of ['admin', 'super_admin']) {
   principal = actor(1, ['*'], role);
@@ -163,9 +359,218 @@ for (const role of ['admin', 'super_admin']) {
   const pageTwo = await call('?limit=10&page=2');
   assert.equal(pageTwo.rows.length, 3); assert.equal(pageTwo.total, 13); assert.equal(pageTwo.pages, 2);
 }
+// Render the real route with its real scoped loader data. Searching must submit
+// this list's GET form and retain active filters, without carrying an old page.
+principal=actor(100);
+const params=new URLSearchParams({q:'Client 1',limit:'25',server:'server-1',payment_status:'due',sort:'username',dir:'desc',page:'3'});
+let pageData=await call('?'+params);
+const require=createRequire(import.meta.url),pageExports={};
+let renderActualGroups=false;
+const brandComponents={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/BrandIcon.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:brandComponents,
+  require(name){
+    if(name==='react'||name==='react/jsx-runtime'||name==='react-dom')return require(name);
+    if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({t:value=>value,language:'en'})};
+    if(name.endsWith('.css'))return {};
+    throw Error('Unexpected brand renderer dependency: '+name);
+  },
+});
+const networkComponents={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ClientNetworkDetails.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:networkComponents,URL,Date,
+  require(name){
+    if(name==='react'||name==='react/jsx-runtime'||name==='react-dom')return require(name);
+    if(name==='./ListColumns')return {restoreDisclosureFocus:()=>{}};
+    if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({t:value=>value,language:'en'})};
+    throw Error('Unexpected network renderer dependency: '+name);
+  },
+});
+const listComponents={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumns.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:listComponents,console,
+  require(name){
+    if(name==='react'||name==='react/jsx-runtime'||name==='react-dom')return require(name);
+    if(name==='react-router')return {Link:({to,children,...props})=>React.createElement('a',{...props,href:to},children)};
+    if(name.endsWith('/list-layout'))return listLayoutModule;
+    if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({t:value=>value,language:'en'})};
+    if(name.endsWith('/ClientNetworkDetails'))return networkComponents;
+    if(name.endsWith('/BrandIcon'))return brandComponents;
+    if(name.endsWith('/CustomerBillsPanel'))return {CustomerBillsPanel:()=>null};
+    if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
+    if(name.endsWith('/customer-updates'))return {subscribeCustomerUpdates:()=>()=>{}};
+    if(name.endsWith('/BillingStatusAction'))return {};
+    if(name.endsWith('/BillReceiveButton')||name.endsWith('.css'))return {};
+    throw Error('Unexpected action renderer dependency: '+name);
+  },
+});
+vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:pageExports,URLSearchParams,Date,Intl,console,
+  require(name){
+    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    if(name==='react-router')return {useLoaderData:()=>pageData,useSearchParams:()=>[params],useRevalidator:()=>({state:'idle'}),useNavigation:()=>({state:'idle'}),Form:props=>React.createElement('form',props),Link:({to,children,...props})=>React.createElement('a',{...props,href:to},children)};
+    if(name.endsWith('use-ui-language'))return {useUiLanguage:()=>({t:value=>value})};
+    if(name.endsWith('/list-layout'))return {bulkActions:{},columnNames:{billing:[]}};
+    if(name.endsWith('/ListColumns'))return {...listComponents,ListColumns:props=>renderActualGroups?React.createElement(listComponents.ListColumns,props):null,ListCells:({children})=>children,GroupedListCells:props=>renderActualGroups?React.createElement(listComponents.GroupedListCells,props):props.children};
+    if(name.endsWith('/connection-duration'))return {ConnectionDuration:({status})=>React.createElement('span',{'data-observed-duration':status||'unknown'})};
+    if(name.endsWith('/ClientNetworkDetails'))return {...networkComponents,ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
+    if(name.endsWith('/BrandIcon'))return brandComponents;
+    if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
+    if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
+    if(name.endsWith('/customer-connection-control'))return {CustomerConnectionControl:({observedStatus,details})=>React.createElement('span',{'data-observed-control':observedStatus||'unknown'},React.createElement('details',{'data-control-details':true},details)),CustomerConnectionBulkControl:()=>null};
+    if(name.startsWith('../lib/')||name.endsWith('.css'))return {};
+    throw Error('Unexpected billing view dependency: '+name);
+  },
+  fetch:()=>{throw Error('Rendering/search GET must not call a mutation API');},
+});
+const pageHtml=renderToStaticMarkup(React.createElement(pageExports.default));
+const searchForms=Array.from(pageHtml.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/g),match=>match[0]).filter(form=>/type="search"/.test(form));
+assert.equal(searchForms.length,1);
+const searchForm=searchForms[0];
+assert.match(searchForm,/<form[^>]*method="get"/);assert.match(searchForm,/<form[^>]*action="\/billing\/list"/);
+assert.equal((searchForm.match(/name="q"/g)||[]).length,1);
+assert.equal((searchForm.match(/<button[^>]*type="submit"/g)||[]).length,1,'Billing search has exactly one native local submit');
+const submitted=new URLSearchParams();
+for(const [input] of searchForm.matchAll(/<input\b[^>]*>/g)) {
+  const name=input.match(/\bname="([^"]*)"/)?.[1],value=input.match(/\bvalue="([^"]*)"/)?.[1]??'';
+  if(name)submitted.append(name,value);
+}
+for(const key of ['q','limit','server','payment_status','sort','dir'])assert.equal(submitted.get(key),params.get(key),'Search preserves '+key);
+assert.equal(submitted.has('page'),false,'A new search starts from the first page');
+submitted.set('q','client1');
+const searched=await call('?'+submitted);
+assert.deepEqual(sortedIds(searched.rows),[1]);assert.equal(searched.page,1);assert.equal(searched.limit,25);
+console.log('PASS actual Billing List GET search: one local submit, query/filter/page-size retention, page reset, scoped loader round trip.');
+
+// Render the actual header and shared action/disclosure components. V4 groups
+// controls for saved layouts too, without dropping commands, grants or styles.
+const beforeHeaderData=pageData;
+const headerView={revision:0,canManage:true,items:listLayoutModule.initialItems('billing')};
+const renderHeader=(view=headerView,generate=true)=>{
+  pageData={...beforeHeaderData,listView:view,canGenerate:generate};
+  return renderToStaticMarkup(React.createElement(pageExports.default)).match(/<header class="bl-topbar[\s\S]*?<\/header>/)[0];
+};
+const defaultHeader=renderHeader();
+assert.equal((defaultHeader.match(/class="list-menu roster-page-more"/g)||[]).length,1,'One default overflow menu');
+assert.equal((defaultHeader.match(/data-menu-key="billing-refresh"/g)||[]).length,1,'Refresh remains one real action');
+assert.equal((defaultHeader.match(/data-menu-key="billing-excel"/g)||[]).length,1);
+assert.equal((defaultHeader.match(/data-menu-key="billing-csv"/g)||[]).length,1);
+assert.match(defaultHeader,/data-menu-key="billing-generate-bill"/);
+assert.match(defaultHeader,/<button[^>]*data-menu-key="billing-import"[^>]*disabled=""/,'Unsupported invoice import stays honestly disabled');
+const exportMenu=defaultHeader.match(/<details class="list-menu roster-page-export"[\s\S]*?<\/details>/)[0];
+assert.match(exportMenu,/data-menu-key="billing-excel"/);assert.match(exportMenu,/data-menu-key="billing-csv"/);
+assert.doesNotMatch(exportMenu,/billing-refresh|billing-settings/);
+const moreMenu=defaultHeader.match(/<details class="list-menu roster-page-more"[\s\S]*?<\/details>/)[0];
+for(const key of ['billing-refresh','billing-print','billing-grace-settings','billing-settings','billing-action-settings'])assert.ok(moreMenu.includes('data-menu-key="'+key+'"'),key+' remains available inside overflow');
+assert.doesNotMatch(defaultHeader,/data-menu-key="billing-customize"|>Tools<\/summary>/,'No separate legacy Tools or customization gear in default header');
+const restrictedHeader=renderHeader({...headerView,canManage:false,items:headerView.items.filter(item=>!['excel','csv','refresh','grace-settings'].includes(item.id))},false);
+assert.doesNotMatch(restrictedHeader,/billing-export|billing-excel|billing-csv|billing-refresh|billing-grace-settings|billing-settings|billing-action-settings|billing-generate-bill|billing-import/,'Denied actions and configuration links are not recreated');
+const savedHeader=renderHeader({...headerView,revision:7,items:headerView.items.map(item=>item.id==='refresh'?{...item,label:'Saved refresh',text:'#123456',background:'#fedcba'}:item)});
+assert.equal((savedHeader.match(/class="list-menu roster-page-more"/g)||[]).length,1,'Saved layouts use the same single V4 overflow');
+assert.equal((savedHeader.match(/class="list-menu roster-page-export"/g)||[]).length,1,'Saved layouts use the same actual export choices');
+assert.match(savedHeader,/data-menu-key="billing-refresh"[^>]*color:#123456;background:#fedcba[^>]*>Saved refresh<\/button>/);
+assert.doesNotMatch(savedHeader,/data-menu-key="billing-customize"|>Tools<\/summary>/,'A saved revision cannot bring back the legacy Tools/gear arrangement');
+assert.match(savedHeader,/data-menu-key="billing-settings"/,'Customization remains reachable inside overflow');
+pageData=beforeHeaderData;
+console.log('PASS actual Billing header: primary actions, real export formats, one overflow for fresh and saved layouts, retained permissions/commands/labels/colors.');
+
+pageData={...noBills,listView:headerView,rows:noBills.rows.filter(row=>row.id===1)};
+const noInvoiceHtml=renderToStaticMarkup(React.createElement(pageExports.default));
+assert.match(noInvoiceHtml,/All clients <b>6<\/b>/);
+assert.match(noInvoiceHtml,/data-menu-key="billing-billed-month"[^>]*>Billed this month <b>0<\/b>/);
+assert.match(noInvoiceHtml,/data-menu-key="billing-no-invoice"[^>]*>No Invoice <b>6<\/b>/);
+assert.match(noInvoiceHtml,/<span title="No invoice for Dec 2099" class="bl-payment-line is-unbilled">No Invoice<\/span>/,'Compact row label keeps the exact selected-month context');
+assert.match(noInvoiceHtml,/<small class="bl-package-charge" data-list-col="c11" title="Monthly package charge" aria-label="Monthly package charge: ৳1,001">Package: ৳1,001<\/small>/,'Configured charge stays distinct and accessible without repeating a long label in every row');
+pageData={...pageData,listView:{...headerView,items:headerView.items.filter(item=>item.id!=='c11')}};
+assert.doesNotMatch(renderToStaticMarkup(React.createElement(pageExports.default)),/<small class="bl-package-charge"/,'A denied Monthly Bill field cannot reappear under the payment group');
+pageData={...pageData,canFilterPayment:false};
+assert.doesNotMatch(renderToStaticMarkup(React.createElement(pageExports.default)),/data-menu-key="billing-(?:billed-month|no-invoice)"/,'Invoice status counts retain their payment-field gate');
+pageData=beforeHeaderData;
+console.log('PASS Billing invoice coverage labels: all customers versus billed/missing invoices, explicit selected month and separately permission-guarded package charge.');
+
+// Presence is an observed network state, separate from the account's active
+// billing setting. Stale/future samples and denied source fields fail closed.
+const originalPageData=pageData;
+const presenceFields=[{id:'c17',place:'column',label:'Server'},{id:'c18',place:'column',label:'M.Status / Last Seen'}];
+const presenceHtml=(row={},items=presenceFields,allowed=true)=>{
+  pageData={...originalPageData,canNetworkDetails:allowed,listView:{...originalPageData.listView,items},rows:[{...originalPageData.rows[0],connection_status:'online',last_checked_at:new Date().toISOString(),billing_status:'active',expire_date:'2099-01-01',live_traffic:{live_pppoe_ip:'192.0.2.1',ip_state:'live'},...row}]};
+  return renderToStaticMarkup(React.createElement(pageExports.default));
+};
+const onlineHtml=presenceHtml();
+assert.match(onlineHtml,/<span class="roster-presence-dot online" data-list-col="c18"/);
+assert.match(onlineHtml,/<small class="bl-observed-status is-online" data-list-col="c18">Online<\/small>/);
+assert.match(onlineHtml,/data-observed-control="online"/);assert.match(onlineHtml,/data-observed-duration="online"/);
+assert.equal((onlineHtml.match(/data-network-mode="optical"/g)||[]).length,1,'Optical detail trigger is rendered once');
+assert.match(onlineHtml,/<div data-list-col="c17"><div data-list-col="c18"><div class="bl-live-rates">/,'Traffic under Package retains both original source-field visibility hooks');
+assert.match(onlineHtml,/<span class="bl-expiry is-future">2099-01-01/);
+assert.match(onlineHtml,/<span class="bl-pppoe">PPP: <span class="client-remote-username" data-remote-columns="c17 c18"><span class="client-remote-fallback">client1<\/span><span data-list-col="c17"><span data-list-col="c18"><a class="client-remote-ip-link" data-menu-key="client-remote-ip" data-ip-state="live" href="http:\/\/192\.0\.2\.1\/" target="_blank" rel="noopener noreferrer"[^>]*>client1<\/a>/,'PPPoE username opens the fresh Remote IP with both original source visibility hooks');
+assert.doesNotMatch(onlineHtml,/class="bl-remote-ip"|>192\.0\.2\.1</,'No separate IP field or raw IP label remains');
+assert.match(onlineHtml,/<\/span><button[^>]*aria-label="Copy PPPoE username"/,'Copy stays a separate action outside the remote IP anchor');
+const staleIpHtml=presenceHtml({live_traffic:{live_pppoe_ip:'192.0.2.199',ip_state:'stale',allocated_ip:'198.51.100.199'}});
+assert.doesNotMatch(staleIpHtml,/192\.0\.2\.199|198\.51\.100\.199|data-menu-key="client-remote-ip"/,'Stale and allocated addresses never replace a live remote IP');
+assert.match(staleIpHtml,/data-ip-state="stale"[^>]*>client1<\/span>/,'Unavailable Remote IP retains the plain PPPoE username');
+const offlineHtml=presenceHtml({connection_status:'offline',expire_date:'2000-01-01'});
+assert.match(offlineHtml,/<span class="roster-presence-dot offline"/);
+assert.match(offlineHtml,/<small class="bl-observed-status is-offline" data-list-col="c18">Offline<\/small>/);
+assert.match(offlineHtml,/data-observed-control="offline"/);assert.match(offlineHtml,/data-observed-duration="offline"/);
+assert.match(offlineHtml,/<span class="bl-expiry is-expired">2000-01-01 · Expired/);
+for(const last_checked_at of ['',new Date(Date.now()-360_000).toISOString(),new Date(Date.now()+60_000).toISOString()]){
+  const unknownHtml=presenceHtml({last_checked_at});
+  assert.match(unknownHtml,/<small class="bl-observed-status is-unknown" data-list-col="c18">Unknown<\/small>/);
+  assert.doesNotMatch(unknownHtml,/<span class="roster-presence-dot online"/);
+  assert.match(unknownHtml,/data-observed-control="unknown"/);assert.match(unknownHtml,/data-observed-duration="unknown"/);
+}
+const redactedPresenceHtml=presenceHtml({},presenceFields.filter(field=>field.id!=='c18'));
+assert.doesNotMatch(redactedPresenceHtml,/<(?:span|small) class="(?:roster-presence-dot|bl-observed-status)/,'Denied M.Status prevents duplicated state disclosure');
+assert.doesNotMatch(redactedPresenceHtml,/data-network-mode=/,'Denied M.Status also prevents moved network triggers');
+assert.doesNotMatch(redactedPresenceHtml,/data-menu-key="client-remote-ip"/,'Denied M.Status suppresses the duplicate Remote IP presentation');
+assert.match(redactedPresenceHtml,/<span class="bl-pppoe">PPP: client1<\/span>/,'Denied network fields preserve the permitted plain PPPoE username');
+assert.doesNotMatch(presenceHtml({},presenceFields.filter(field=>field.id!=='c17')),/data-network-mode=/,'Denied Server prevents moved network triggers');
+assert.doesNotMatch(presenceHtml({},presenceFields.filter(field=>field.id!=='c17')),/data-menu-key="client-remote-ip"/,'Denied Server also suppresses Remote IP');
+assert.doesNotMatch(presenceHtml({},presenceFields,false),/data-network-mode=/,'NMS permission remains required for optical and traffic details');
+assert.doesNotMatch(presenceHtml({},presenceFields,false),/data-menu-key="client-remote-ip"/,'NMS permission remains required for Remote IP');
+const brandedHtml=presenceHtml({mobile_number:'01712345678',period_payment_method:'bkash',period_last_payment:'2026-11-01'});
+assert.match(brandedHtml,/<a class="bl-whatsapp"[^>]*href="https:\/\/wa\.me\/8801712345678"[^>]*aria-label="Open WhatsApp"><svg[^>]*data-brand="whatsapp"/,'Real WhatsApp logo remains on the existing normalized contact link');
+assert.match(brandedHtml,/data-payment-method="bkash"><svg[^>]*data-brand="bkash"/,'Recorded bKash method renders the shared logo badge');
+assert.doesNotMatch(presenceHtml({period_payment_method:null}),/data-payment-method=/,'Missing payment methods never acquire a fabricated brand');
+pageData=originalPageData;
+console.log('PASS Billing presence/expiry rendering: fresh observed state, stale/future unknown, denied-field guards, single optical trigger, and semantic expiry pills.');
+
+// Render the actual shared grouping against the real scoped loader's rows.
+// A passing flat-cell mock must not hide a missing/reordered roster column.
+const savedRenderingActor=principal,savedRenderingLayout=context.readListLayout;
+context.readListLayout=async()=>listLayoutModule.normalizeRosterLayout('billing',{revision:7,items:listLayoutModule.initialItems('billing')});
+principal=actor(1,['*'],'admin');pageData=await call('?limit=100');renderActualGroups=true;
+const groupedHtml=renderToStaticMarkup(React.createElement(pageExports.default));
+const rosterHtml=groupedHtml.match(/<table id="billing-list-table"[\s\S]*?<\/table>/)[0];
+const rosterHead=rosterHtml.match(/<thead>[\s\S]*?<\/thead>/)[0];
+assert.equal((rosterHead.match(/<th\b/g)||[]).length,9,'Actual Billing renderer supplies nine columns for authorized staff');
+assert.deepEqual([...rosterHead.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
+assert.ok(rosterHead.includes('Package &amp; Live Bandwidth'));
+const groupedRows=rosterHtml.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>[\s\S]*?<\/tr>/g)||[];
+assert.equal(groupedRows.length,pageData.rows.length);
+for(const row of groupedRows){
+ assert.equal((row.match(/<td\b/g)||[]).length,9,'Same grouped fields in every actual row');
+ assert.ok(/data-control-details="true"[\s\S]*?class="bl-control-duration"/.test(row),'Duration is available inside the control disclosure, not another default row line');
+ assert.deepEqual([...row.matchAll(/data-roster-action="([^"]+)"/g)].map(match=>match[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit']);
+}
+renderActualGroups=false;pageData=originalPageData;principal=savedRenderingActor;context.readListLayout=savedRenderingLayout;
+console.log('PASS actual Billing grouping: nine reference columns, real loader rows, exact shared Action menu, and secondary duration without duplicate markup.');
+
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);
 principal = actor(100, []); await assert.rejects(call(), error => error.status === 403); assert.equal(reads, before, 'Reject unauthorized callers before any database access');
+// A second authentication lookup may fail after the Worker gate succeeded.
+// Treat infrastructure failure as retryable 503; do not redirect to login.
+principal = actor(100);
+authOutage = true;
+await assert.rejects(call(), error => error.status === 503);
+assert.equal(reads, before, 'Transient auth outage must not run billing/customer reads');
+authOutage = false;
+// The adjacent Client List loader uses the same fail-closed status contract.
+const clientSource = fs.readFileSync('app/routes/customers._index.tsx', 'utf8');
+assert.ok(clientSource.includes('getStaffSession(env, request, false, {throwOnError:true})'));
+assert.ok(clientSource.includes('Session verification temporarily unavailable'));
 principal = actor(100); failure = 'visible_billing_customers';
 const failedBefore = executed.length;
 await assert.rejects(call(), /Fixture scoped read failure/);

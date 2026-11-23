@@ -4,14 +4,19 @@
 No production credentials, remote database, or live payments are used.
 """
 import pathlib
+import json
 import re
 import sqlite3
+import subprocess
 import unittest
 
-SOURCE = (pathlib.Path(__file__).resolve().parent.parent / "app/routes/api.invoices.tsx").read_text(encoding="utf-8")
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SOURCE = (ROOT / "app/routes/api.invoices.tsx").read_text(encoding="utf-8")
+# Keep the stable statement-shape assertion, but execute the complete prepared
+# SQL emitted by the real route, including actor/source/scope/month predicates.
 INVOICE_SQL_MATCH = re.search(
-    r"INSERT INTO invoices \(invoice_number, customer_id, package_id, amount, status, due_date, notes\)"
-    r"\s*SELECT \?, c\.id, \?, \?, 'unpaid', \?, \?\s*FROM customers c\s*"
+    r"INSERT INTO invoices \(invoice_number, customer_id, package_id, amount, status, due_date, notes, billing_period\)"
+    r"\s*SELECT \?, c\.id, \?, \?, 'unpaid', \?, \?, \?\s*FROM customers c\s*"
     r"WHERE c\.id=\? AND c\.archived_at IS NULL AND lower\(trim\(c\.status\)\)='active'",
     SOURCE, re.S)
 AUDIT_SQL_MATCH = re.search(
@@ -28,22 +33,40 @@ class InvoiceLifecycleTests(unittest.TestCase):
             raise AssertionError("Server-side conditional INSERT or atomic manual-invoice audit SQL missing")
         if "await env.DB.batch([" not in SOURCE:
             raise AssertionError("Expected invoice INSERT and audit to be D1 batch atomic")
-        cls.invoice_sql = INVOICE_SQL_MATCH.group(0)
-        cls.audit_sql = AUDIT_SQL_MATCH.group(0)
+        result = subprocess.run(
+            ["node", "scripts/test-invoice-editor.mjs", "--manual-create-sql"],
+            cwd=ROOT, check=True, text=True, capture_output=True)
+        cls.prepared = json.loads(result.stdout)
+        cls.invoice_sql = cls.prepared["invoice"]["sql"]
+        cls.audit_sql = cls.prepared["audit"]["sql"]
+        for guard in ["actor.is_active=1", "revoked_after_ms", "staff_branch_scopes",
+                      "erp_ui_publication", "billing_period"]:
+            if guard not in cls.invoice_sql:
+                raise AssertionError("Prepared invoice guard missing: " + guard)
 
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
+        for table in self.prepared["tables"]:
+            self.db.execute(table["sql"])
+            if table["rows"]:
+                columns = ",".join('"' + name + '"' for name in table["columns"])
+                marks = ",".join("?" for _ in table["columns"])
+                self.db.executemany(
+                    'INSERT INTO "' + table["name"] + '" (' + columns + ') VALUES (' + marks + ')',
+                    table["rows"])
         self.db.executescript("""
           CREATE TABLE customers (
-            id INTEGER PRIMARY KEY, status TEXT NOT NULL, archived_at TEXT);
+            id INTEGER PRIMARY KEY, status TEXT NOT NULL, archived_at TEXT,
+            mikrotik_router_id INTEGER DEFAULT 10, package_id INTEGER DEFAULT 1);
           CREATE TABLE invoices (
             id INTEGER PRIMARY KEY, invoice_number TEXT NOT NULL UNIQUE,
             customer_id INTEGER, package_id INTEGER, amount REAL, status TEXT,
-            due_date TEXT, notes TEXT);
+            due_date TEXT, notes TEXT, billing_period TEXT,
+            issue_date TEXT DEFAULT CURRENT_TIMESTAMP);
           CREATE TABLE erp_audit_logs (
             id INTEGER PRIMARY KEY, actor_staff_id INTEGER, action TEXT,
             module TEXT, entity_type TEXT, entity_id TEXT, after_json TEXT);
-          INSERT INTO customers VALUES
+          INSERT INTO customers(id,status,archived_at) VALUES
             (1,'active',NULL),(2,'inactive',NULL),(3,'blocked',NULL),
             (4,'active','2026-11-10 00:00:00'),(5,' Active ',NULL);
           INSERT INTO invoices(invoice_number,customer_id,amount,status)
@@ -56,9 +79,12 @@ class InvoiceLifecycleTests(unittest.TestCase):
 
     def create_invoice(self, customer_id, invoice_number):
         with self.db:
-            invoice = self.db.execute(self.invoice_sql, (
-                invoice_number, None, 250, "2026-11-30", None, customer_id))
-            audit = self.db.execute(self.audit_sql, (1, '{"source":"manual"}', invoice_number))
+            invoice_args = list(self.prepared["invoice"]["args"])
+            invoice_args[0], invoice_args[6] = invoice_number, customer_id
+            audit_args = list(self.prepared["audit"]["args"])
+            audit_args[-1] = invoice_number
+            invoice = self.db.execute(self.invoice_sql, invoice_args)
+            audit = self.db.execute(self.audit_sql, audit_args)
             return invoice.rowcount, audit.rowcount
 
     def test_active_and_case_whitespace_normalization(self):
@@ -79,6 +105,16 @@ class InvoiceLifecycleTests(unittest.TestCase):
         self.db.execute("UPDATE customers SET status='inactive' WHERE id=1")
         self.db.commit()
         self.assertEqual(self.create_invoice(1, "RACE-SAFE"), (0, 0))
+
+    def test_current_actor_permission_guard_blocks_creation(self):
+        self.db.execute("INSERT INTO hrm_staff_permission_overrides VALUES(100,3,0)")
+        self.db.commit()
+        self.assertEqual(self.create_invoice(1, "REVOKED"), (0, 0))
+
+    def test_published_source_policy_guard_blocks_creation(self):
+        self.db.execute("UPDATE erp_ui_revisions SET config_json='{}' WHERE id=1")
+        self.db.commit()
+        self.assertEqual(self.create_invoice(1, "POLICY-CHANGED"), (0, 0))
 
     def test_reactivation_resumes_future_invoices_without_backbilling(self):
         self.assertEqual(self.create_invoice(2, "PRE-REACTIVATE"), (0, 0))
