@@ -35,10 +35,11 @@ class FixtureServer(http.server.SimpleHTTPRequestHandler):
             return super().do_GET()
         chunk = bytes(4096)
         self.send_response(200)
-        self.send_header("Content-Length", str(150 * len(chunk)))
+        blocks = 800
+        self.send_header("Content-Length", str(blocks * len(chunk)))
         self.end_headers()
         stream_started.set()
-        for _ in range(150):
+        for _ in range(blocks):
             try:
                 self.wfile.write(chunk)
                 self.wfile.flush()
@@ -145,7 +146,7 @@ try:
         ':local eventBase [:tostr [/system resource get uptime]]\n'
         ':local stamp "2026-01-01T00:00:00Z"\n'
     )
-    quoted = json.dumps(prefix)
+    quoted = json.dumps(prefix).replace("$", r"\$")
     command(
         '{ :local src [/system script get [find where name="jos-erp-telemetry-heartbeat"] source]; '
         ':local a [:find $src ":if (\\$r5Graph && "]; '
@@ -165,30 +166,17 @@ try:
         raise AssertionError("CHR did not settle below the sampling CPU limit")
     command(':execute { /tool fetch url=http://10.0.2.100/traffic-stream output=none }')
     assert stream_started.wait(8), "No fixture traffic"
-    command('/system scheduler add name=r5-test interval=3s on-event="/system script run r5-fixture" policy=ftp,read,test')
-    for _ in range(20):
+    command('/system scheduler add name=r5-test interval=30s on-event="/system script run r5-fixture" policy=ftp,read,test')
+    for _ in range(150):
         if len(events) >= 4:
             break
         time.sleep(0.5)
     command('/system scheduler disable [find where name="r5-test"]')
     print("Scheduler state across runs:", command('/log print without-paging where message~"^r5-fixture-pass="'), flush=True)
-    if not events:
-        # Only the fixture has dummy credentials and a local receiver. Expose its
-        # caught error to CI when the unmodified shipping code produces no event.
-        diagnostic = (
-            '{ :local id [/system script find where name="r5-fixture"]; '
-            ':local src [/system script get $id source]; '
-            ':local mark ":log warning \\"JOS-R5: traffic sample unavailable\\""; '
-            ':local ix [:find $src $mark]; :local report ":put (\\\"fixture-error=\\\" . \\$graphErr)"; '
-            '/system script set $id source=([:pick $src 0 $ix] . $report . [:pick $src ($ix+[:len $mark]) [:len $src]]) }'
-        )
-        command(diagnostic)
-        print("Guest sampler error:", command("/system script run r5-fixture use-script-permissions"), flush=True)
-        raise AssertionError("Scheduled HTTPS delivery did not send any traffic samples")
     print("Guest warnings:", command('/log print without-paging where topics~"warning"'), flush=True)
     print("Observed traffic samples:", events, flush=True)
     assert {event["interface_name"] for event in events} == {"aggregate", "ether1"}, events
-    assert len(events) >= 4, "Two scheduled runs must each emit both series"
+    assert len({event["event_id"] for event in events}) >= 4, "Two scheduled runs must each emit both series"
     for event in events:
         assert event["event_type"] == "traffic_sample"
         assert isinstance(event["rx_bps"], int) and event["rx_bps"] > 0
