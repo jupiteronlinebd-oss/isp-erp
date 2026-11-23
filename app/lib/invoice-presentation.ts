@@ -1,24 +1,28 @@
 import type {UiConfig, UiDocument} from "./ui-types";
 export const invoiceBrandKey = "billing.invoice_brand.v1";
 export const invoiceBrandPermission = "settings.invoice_brand.manage";
-export const invoiceDefaults = { showLogo: true, showAddress: false, address: "", revision: "" };
+export const invoiceDefaults = { showLogo: true, showAddress: false, address: "", revision: "", logoAsset:"", customPresentation:false };
 export type InvoiceBrand = typeof invoiceDefaults;
 export async function readInvoiceBrand(db: D1Database): Promise<InvoiceBrand> {
   const row = await db.prepare("SELECT value FROM settings WHERE key=?").bind(invoiceBrandKey).first<{value:string}>();
   if (!row) return invoiceDefaults;
   const value = JSON.parse(row.value) as InvoiceBrand;
   return { showLogo:value.showLogo === true, showAddress:value.showAddress === true,
-    address:String(value.address || ""), revision:String(value.revision || "") };
+    address:String(value.address || ""), revision:String(value.revision || ""), logoAsset:/^a[a-f0-9-]{36}$/.test(String(value.logoAsset))?value.logoAsset:"", customPresentation:value.customPresentation===true };
 }
 export async function printedBrand(db:D1Database,kind:"invoice"|"receipt"="invoice") {
   let row:{config_json:string}|null=null;
   try{row=await db.prepare("SELECT config_json FROM erp_ui_publication p JOIN erp_ui_revisions r ON r.id=p.revision_id WHERE p.singleton=1").first<{config_json:string}>();}
   catch(error){if(!String(error).includes("no such table"))throw error;}
+  const local=await readInvoiceBrand(db);
+  const dedicated=kind==="invoice";
+  const invoiceLogo=dedicated&&local.logoAsset?"/ui-assets/"+local.logoAsset:"";
   if(row){const config=JSON.parse(row.config_json) as UiConfig,brand=config.branding,document=config.documents.find(d=>d.kind===kind)!;
-    return {showLogo:document.showLogo&&brand.logoMode!=="hidden",logo:brand.logoMode==="uploaded"?"/ui-assets/"+brand.logoAsset:"/jupiter-logo.svg",
-      companyName:brand.companyName,address:document.showAddress?brand.address:"",document};}
-  const brand=await readInvoiceBrand(db);
-  return {showLogo:brand.showLogo,address:brand.showAddress?brand.address:"",companyName:"Jupiter Online Services",logo:"/jupiter-logo.svg",document:null as UiDocument|null};
+    const own=dedicated&&local.customPresentation;
+    return {showLogo:(own?local.showLogo:document.showLogo)&&(!!invoiceLogo||brand.logoMode!=="hidden"),logo:invoiceLogo||(brand.logoMode==="uploaded"?"/ui-assets/"+brand.logoAsset:"/jupiter-logo.svg"),
+      companyName:brand.companyName,address:own?(local.showAddress?local.address:""):(document.showAddress?brand.address:""),document};}
+  const brand=local;
+  return {showLogo:brand.showLogo,address:brand.showAddress?brand.address:"",companyName:"Jupiter Online Services",logo:invoiceLogo||"/jupiter-logo.svg",document:null as UiDocument|null};
 }
 
 export type PrintedBrand = Awaited<ReturnType<typeof printedBrand>>;
