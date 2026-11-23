@@ -21,8 +21,8 @@ export const columnNames = {
   billing: ["Customer Code","ID / PPPoE","Customer Name","Mobile Number","Zone","Client Type","Connection Type","Registered Address","Package","Speed","Expire Date","Monthly Bill","Received","VAT","Due","Advance","Payment Date","Server","M.Status / Last Seen","B.Status"],
 };
 export const compactHidden = {
-  clients: ["Client Type","Connection Type","Registered Address","MikroTik Profile","Device MAC / Serial","Expire Date","Received","VAT","Due","Advance","Payment Date","Server","R.Days"],
-  billing: ["Client Type","Connection Type","Registered Address","Speed","VAT","Advance","Server","M.Status / Last Seen"],
+  clients: ["Client Type","Connection Type","Registered Address","MikroTik Profile","Device MAC / Serial","Received","VAT","Advance","Payment Date","R.Days"],
+  billing: ["Client Type","Connection Type","Registered Address","Speed","VAT","Advance"],
 };
 export function listItem(id:string,label:string,place:Place,href=""):ListItem {
   return {id,label,place,href,enabled:true,permission:"",text:"",background:""};

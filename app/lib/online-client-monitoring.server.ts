@@ -1,5 +1,6 @@
 import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
 
+export type ClientRatePoint = { sampled_at:string; download_bps:number|null; upload_bps:number|null };
 export type ClientNetworkObservation = {
   live_pppoe_ip: string | null;
   ip_state: "waiting" | "live" | "stale" | "offline" | "ambiguous" | "unavailable";
@@ -8,6 +9,7 @@ export type ClientNetworkObservation = {
   download_bps: number | null;
   rate_sampled_at: string | null;
   allocated_ip: string | null;
+  rate_history?: ClientRatePoint[];
 };
 type SessionRow = {
   id: number; customer_id: number; remote_ip: string | null; session_id: string;
@@ -35,7 +37,7 @@ function timestamp(value: string | null) {
  */
 export async function loadClientNetworkObservations(
   db: D1Database, customerIds: number[], actor: { staffId: number; allBranches: boolean },
-  canViewAllocatedIp: boolean, now = Date.now(),
+  canViewAllocatedIp: boolean, now = Date.now(), includeHistory = false,
 ) {
   const ids = [...new Set(customerIds)].filter(id => Number.isSafeInteger(id) && id > 0);
   const observations = new Map(ids.map(id => [id, emptyObservation()]));
@@ -110,23 +112,28 @@ export async function loadClientNetworkObservations(
               AND lower(trim(u.pppoe_username))=lower(trim(s.pppoe_username))
           WHERE s.id IN (${sessionIds.map(() => "?").join(",")})
             AND julianday(u.sampled_at)>=julianday('now','-8 minutes')
-        ) SELECT * FROM ranked WHERE sample_rank<=2`).bind(...sessionIds).all<UsageRow>();
+        ) SELECT * FROM ranked WHERE sample_rank<=${includeHistory?32:2}`).bind(...sessionIds).all<UsageRow>();
         for (const session of liveSessions) {
-          const samples = (result.results || []).filter(row => Number(row.session_row_id) === Number(session.id));
-          const latest = samples.find(row => Number(row.sample_rank) === 1);
-          const previous = samples.find(row => Number(row.sample_rank) === 2);
-          if (!latest || !previous) continue;
-          const end = timestamp(latest.sampled_at), start = timestamp(previous.sampled_at);
-          const elapsed = (end - start) / 1000;
-          const counters = [latest.upload_bytes_total, latest.download_bytes_total, previous.upload_bytes_total, previous.download_bytes_total].map(Number);
-          if (!(end <= now && end >= now - 180_000 && end <= timestamp(session.last_seen_at)
-            && start >= timestamp(session.started_at) && elapsed >= 1 && elapsed <= 180)
-            || counters.some(value => !Number.isSafeInteger(value) || value < 0)
-            || counters[0] < counters[2] || counters[1] < counters[3]) continue;
+          const samples = ((result.results || []) as UsageRow[]).filter(row => Number(row.session_row_id) === Number(session.id));
           const item = observations.get(Number(session.customer_id))!;
-          item.upload_bps = (counters[0] - counters[2]) * 8 / elapsed;
-          item.download_bps = (counters[1] - counters[3]) * 8 / elapsed;
-          item.rate_sampled_at = latest.sampled_at;
+          const measuredPair=(latest:UsageRow|undefined,previous:UsageRow|undefined)=>{
+            if(!latest||!previous)return null;
+            const end=timestamp(latest.sampled_at),start=timestamp(previous.sampled_at),elapsed=(end-start)/1000;
+            const counters=[latest.upload_bytes_total,latest.download_bytes_total,previous.upload_bytes_total,previous.download_bytes_total].map(Number);
+            if(!(end<=now&&end<=timestamp(session.last_seen_at)&&start>=timestamp(session.started_at)&&elapsed>=1&&elapsed<=180)
+              ||counters.some(value=>!Number.isSafeInteger(value)||value<0)||counters[0]<counters[2]||counters[1]<counters[3])return null;
+            return {sampled_at:latest.sampled_at,upload_bps:(counters[0]-counters[2])*8/elapsed,download_bps:(counters[1]-counters[3])*8/elapsed};
+          };
+          const latest=samples.find(row=>Number(row.sample_rank)===1),previous=samples.find(row=>Number(row.sample_rank)===2);
+          const current=measuredPair(latest,previous);
+          if(current&&timestamp(current.sampled_at)>=now-180_000){
+            item.upload_bps=current.upload_bps;item.download_bps=current.download_bps;item.rate_sampled_at=current.sampled_at;
+          }
+          if(includeHistory){
+            const ordered=samples.filter(row=>timestamp(row.sampled_at)<=now).sort((a,b)=>timestamp(a.sampled_at)-timestamp(b.sampled_at));
+            // A missing/invalid interval stays a gap, never a zero or interpolated rate.
+            item.rate_history=ordered.slice(1).map((sample,index)=>measuredPair(sample,ordered[index])||{sampled_at:sample.sampled_at,upload_bps:null,download_bps:null});
+          }
         }
       } catch { availability.usage = false; }
     }
