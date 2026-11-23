@@ -204,6 +204,46 @@ assert.match(clientSource, /if\(submittingTicket\.current\)return/);
 assert.match(clientSource, /submittingTicket\.current=true;setSending\(true\)/);
 assert.match(clientSource, /finally\{submittingTicket\.current=false;setSending\(false\);\}/);
 console.log('Native customer refresh ordering, unmount cancellation and ticket double-tap lock passed');
+
+// Render the route wrapper with controlled identities. The inner component
+// must not mount (and thus cannot read customer data) for unauthorized actors.
+// React's keyed reconciliation remounts all inner state when the code changes.
+let routeIdentity = null;
+const customerElement = (type, props, key) => ({ type, props, key });
+const customerRoute = loadTs('apps/mobile/src/app/client.tsx', {
+  'react': {},
+  'react/jsx-runtime': { jsx: customerElement, jsxs: customerElement },
+  'react-native': { SafeAreaView: 'SafeAreaView', View: 'View', Text: 'Text', Pressable: 'Pressable', StyleSheet: { create: styles => styles } },
+  'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+  'expo-router': { router: { replace() {} } },
+  '@/auth/auth-context': { useAuth: () => ({ identity: routeIdentity, logout: async () => {} }) },
+  '@/lib/api': { apiRequest: () => { throw new Error('Route wrapper must not request customer data'); } },
+  '@/components/brand': {},
+  '@/components/app-icon': {},
+  '@/lib/mobile-language': { useMobileLanguage: () => ({ language: 'en' }) },
+}).default;
+for (const unauthorized of [null, staff(['*']), { kind: 'client', name: 'Missing code' }]) {
+  routeIdentity = unauthorized;
+  assert.equal(customerRoute().type, 'SafeAreaView', 'Unverified customer must not mount dashboard');
+}
+routeIdentity = { kind: 'client', name: 'Customer A', customerCode: 'A' };
+const firstCustomer = customerRoute();
+assert.equal(typeof firstCustomer.type, 'function');
+assert.equal(firstCustomer.key, 'A');
+assert.equal(firstCustomer.props.identity, routeIdentity);
+routeIdentity = { kind: 'client', name: 'Customer B', customerCode: 'B' };
+const nextCustomer = customerRoute();
+assert.equal(nextCustomer.type, firstCustomer.type);
+assert.equal(nextCustomer.key, 'B');
+assert.notEqual(nextCustomer.key, firstCustomer.key, 'Account switch must remount private dashboard state');
+routeIdentity = null;
+assert.equal(customerRoute().type, 'SafeAreaView', 'Logout must unmount private dashboard state');
+assert.match(clientSource, /if\(!active\.current\)return;const requestId/);
+assert.match(clientSource, /active\.current=false;clearTimeout\(timer\);requestSequence\.current\+\+/);
+assert.match(clientSource, /await asJson\(r\);if\(!active\.current\)return;if\(!r\.ok/);
+assert.match(clientSource, /if\(\(r\.status===401\|\|r\.status===403\)&&requestId===requestSequence\.current\)setData\(null\)/);
+console.log('Customer account route isolation and authorization-loss guards passed');
+
 console.log('Native Support create/status validation, review gate, role policy, double-tap lock and expired/uncertain handling passed');
 console.log('Native modules, role navigation, read adapter authorization and credential allowlists passed');
 
