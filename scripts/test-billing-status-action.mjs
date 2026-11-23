@@ -11,9 +11,14 @@ const compiled = ts.transpileModule(fs.readFileSync("app/components/BillingStatu
   reportDiagnostics: true,
 });
 assert.equal(compiled.diagnostics?.length || 0, 0);
+const brandCompiled = ts.transpileModule(fs.readFileSync("app/components/BrandIcon.tsx", "utf8"), {
+  fileName: "BrandIcon.tsx", compilerOptions: {module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}, reportDiagnostics:true,
+});
+assert.equal(brandCompiled.diagnostics?.length || 0, 0);
 const defaults = { customerId: 7, customerCode: "C-007", customerName: "Fixture client", phone: "01000000000", due: 600,
   received: 100, period: "2026-11", status: "partial", allowed: true, canViewPayments: true };
 function fixture({ status = 201, body = { success: true, receipt_id: "test-payment", applied: 450, advance: 0, due: 0 }, reject = false, canCreate = true, canDiscount = true,
+  collectionData = {},
   receiptData = { customer_id: 7, billing_period: null, receipt_payment_id: 31 } } = {}) {
   let owner, current;
   const calls = [], loads = [], posts = [];
@@ -24,7 +29,10 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
       { id: 11, customer_id: 7, invoice_number: "OLD", amount: 999, received: 0, status: "unpaid", billing_period: "2026-10" },
       { id: 12, customer_id: 8, invoice_number: "OTHER", amount: 100, received: 0, status: "unpaid", billing_period: "2026-11" },
       { id: 13, customer_id: 7, invoice_number: "CURRENT", amount: 600, received: 150, status: "partial", billing_period: "2026-11" },
+      { id: 14, customer_id: 7, invoice_number: "PAID", amount: 600, received: 600, status: "paid", billing_period: "2026-09" },
+      { id: 15, customer_id: 7, invoice_number: "CANCELLED", amount: 100, received: 0, status: "cancelled", billing_period: "2026-11" },
     ], canCreate, canDiscount, canBackdate: false, staffId: 19,
+    ...collectionData,
   };
   const fetcher = { state: "idle", data: undefined, load(url) { loads.push(url); this.data = url.includes("view=approved-receipt") ? receiptData : data; owner.dirty = true; return Promise.resolve(); } };
   const hook = () => { const index = current.cursor++; return { index, old: current.hooks[index] }; };
@@ -39,6 +47,13 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
     onToggle:event=>onToggle?.(event.currentTarget.open),children:[{type:"summary",props:{...summaryProps,children:summary}},{type:"nav",props:{className:panelClassName,children}}]}});
   const jsx = (type, props) => type === disclosure ? disclosure(props) : ({ type, props });
   const exports = {};
+  const brandExports = {};
+  vm.runInNewContext(brandCompiled.outputText, {exports:brandExports,require(name){
+    if(name==="react/jsx-runtime")return {jsx,jsxs:jsx};
+    if(name==="../lib/use-ui-language")return {useUiLanguage:()=>({t:value=>value,language:"en"})};
+    if(name.endsWith(".css"))return {};
+    throw new Error("Unexpected brand import "+name);
+  }});
   vm.runInNewContext(compiled.outputText, {
     exports, document: { activeElement: { focus() {} } }, Intl, Date, Number,
     fetch(url, options) { calls.push({ url, options }); return new Promise((resolve, rejectPromise) => posts.push(() => reject ? rejectPromise(new Error("uncertain response")) : resolve(Response.json(body, { status })))); },
@@ -47,11 +62,13 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "react-router") return { useFetcher: () => fetcher };
       if (name === "./ListColumns") return { ListActionDisclosure: disclosure };
+      if (name === "./BrandIcon") return brandExports;
       if (name === "../lib/use-ui-language") return { useUiLanguage: () => ({ t: value => value, language: "en" }) };
       if (name.endsWith(".css")) return {};
       throw new Error("Unexpected import " + name);
     },
   });
+  Object.assign(exports,brandExports);
   function render() {
     current = owner; owner.cursor = 0; owner.effects = []; owner.dirty = false;
     owner.tree = (typeof owner.component === "function" ? owner.component : exports[owner.component])(owner.props);
@@ -71,13 +88,37 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
 function nodes(tree) { if (Array.isArray(tree)) return tree.flatMap(nodes); if (!tree || typeof tree !== "object") return []; return [tree, ...nodes(tree.props?.children)]; }
 function find(tree, match) { return nodes(tree).find(match); }
 function text(tree) { if (Array.isArray(tree)) return tree.map(text).join(" "); if (tree == null || typeof tree === "boolean") return ""; if (typeof tree === "object") return text(tree.props?.children); return String(tree); }
+const invoiceSelect = fixture => find(fixture.tree, node => node.type === "select" && node.props["data-collection-invoice"] !== undefined);
+const cashInput = fixture => find(fixture.tree, node => node.type === "input" && node.props["data-collection-amount"] !== undefined);
+const setCash = (fixture, amount) => cashInput(fixture).props.onChange({target:{value:String(amount)}});
+const chooseInvoice = (fixture, id) => invoiceSelect(fixture).props.onChange({target:{value:String(id)}});
+const allocation = (fixture, kind) => text(find(fixture.tree, node => node.props?.["data-allocation"] === kind));
+
+for(const brand of ["whatsapp","bkash","nagad","cash"]){
+ const icon=fixture().mount("BrandIcon",{brand});
+ assert.equal(icon.tree.type,"svg");assert.equal(icon.tree.props["data-brand"],brand);assert.equal(icon.tree.props["aria-hidden"],"true");
+ assert.ok(nodes(icon.tree).some(node=>node.type==="path"||node.type==="polyline"),"known methods use bundled vector geometry");
+ assert.equal(nodes(icon.tree).some(node=>node.type==="image"||node.type==="img"||node.type==="script"),false,"logos need no runtime external images or scripts");
+ assert.equal(icon.loads.length+icon.calls.length,0);
+}
+for(const [method,label,brand] of [["bKash","bKash","bkash"],["nagad","Nagad","nagad"],["cash","Cash","cash"],["bank_transfer","Bank Transfer",null],[null,"Not recorded",null]]){
+ const badge=fixture().mount("PaymentMethodBadge",{method});assert.match(text(badge.tree),new RegExp(label));
+ assert.equal(find(badge.tree,node=>typeof node.type==="function"&&node.type.name==="BrandIcon")?.props.brand??null,brand);
+}
 
 const f = fixture().mount();
 await f.flush();
 assert.deepEqual(f.loads, ["/billing/collections?customer_id=7"]);
 assert.equal(find(f.tree, node => node.type === "select" && node.props.required)?.props.value, "13", "selected month/customer invoice only");
 assert.equal(find(f.tree, node => node.type === "input" && node.props.type === "number")?.props.value, "450.00", "prefill excludes approved and already pending payments");
-assert.deepEqual(nodes(f.tree).filter(node => node.type === "option").map(node => node.props.value).filter(value => ["11", "12", 11, 12].includes(value)), []);
+assert.ok(nodes(f.tree).some(node => node.type === "option" && node.props.value === 11), "another month is available only as an explicit invoice choice");
+assert.ok(nodes(f.tree).some(node => node.type === "option" && node.props.value === 14), "a real paid invoice remains available for advance");
+assert.equal(nodes(f.tree).some(node => node.type === "option" && [12,15].includes(node.props.value)), false, "foreign and cancelled invoices are excluded");
+const methodSelect=find(f.tree,node=>node.type==="select"&&node.props["data-collection-method"]!==undefined);
+assert.equal(methodSelect.props["aria-label"],"Payment Method");
+assert.equal(find(f.tree,node=>typeof node.type==="function"&&node.type.name==="PaymentMethodBadge")?.props.method,"cash");
+methodSelect.props.onChange({target:{value:"bkash"}});await f.flush();
+assert.equal(find(f.tree,node=>typeof node.type==="function"&&node.type.name==="PaymentMethodBadge")?.props.method,"bkash","selected method and real logo stay in sync");
 for (const checkbox of nodes(f.tree).filter(node => node.type === "input" && node.props.type === "checkbox")) { assert.equal(checkbox.props.disabled, true); assert.equal(checkbox.props.checked, false); }
 const first = f.submit();
 const second = f.submit();
@@ -89,6 +130,7 @@ assert.equal(payload.linked_customer_id, 7);
 assert.equal(payload.customer_code, "C-007");
 assert.equal(payload.amount, 450);
 assert.equal(payload.received_by, 19);
+assert.equal(payload.payment_method,"bkash");
 assert.equal(payload.auto_unblock, undefined);
 assert.equal(payload.send_sms, undefined);
 f.respond(); await first; await second; await f.flush();
@@ -121,24 +163,108 @@ assert.match(text(paid.tree), /✓ Paid/);
 assert.equal(find(paid.tree,node=>node.type==="summary")?.props["data-menu-key"],"billing-status-paid","appearance control identity must not depend on the customer's name");
 assert.equal(find(paid.tree, node => node.type === "a" && node.props.href === "/billing/payment-receipt?payment_id=31") !== undefined, true);
 assert.equal(nodes(paid.tree).some(node => node.type === "a" && /Refund|Edit/.test(text(node))), false);
+const paidCollection = find(paid.tree, node => node.type === "button" && node.props["data-menu-key"] === "collect-payment-advance");
+assert.equal(text(paidCollection), "Collect Payment / Advance");
+paidCollection.props.onClick();await paid.flush();
+const paidDialog = find(paid.tree, node => typeof node.type === "function" && node.type.name === "QuickCollectDialog");
+assert.equal(paidDialog?.props.customerId, 7, "Paid collection stays bound to the clicked customer");
+assert.equal(paidDialog?.props.status, "paid", "an initially paid row still opens its collection dialog");
+paidDialog.props.onSubmitted();await paid.flush();
+assert.match(text(paid.tree), /Payment submitted.*Check approval/, "an advance on a paid bill retains a factual submission acknowledgement");
+const paidDenied = fixture().mount("BillingStatusAction", { status:"paid", allowed:false });
+assert.equal(find(paidDenied.tree, node => node.props?.["data-menu-key"] === "collect-payment-advance"), undefined);
+assert.equal(paidDenied.loads.length, 0);
 const privatePaid = fixture().mount("BillingStatusAction", { status: "paid", receiptPaymentId: 31, canViewPayments: false });
 assert.equal(nodes(privatePaid.tree).filter(node => node.type === "a").length, 0);
-const wrongMonth = fixture().mount("QuickCollectDialog", { period: "2026-12" }); await wrongMonth.flush();
-assert.equal(find(wrongMonth.tree, node => node.type === "form"), undefined);
-assert.match(text(wrongMonth.tree), /No collectable balance/);
+const wrongMonth = fixture({body:{success:true,receipt_id:"old-month-payment",applied:999,advance:0,due:0}}).mount("QuickCollectDialog", { period: "2026-12", status:"no-invoice" }); await wrongMonth.flush();
+assert.ok(find(wrongMonth.tree, node => node.type === "form"));
+assert.equal(invoiceSelect(wrongMonth).props.value, "", "a missing month never silently selects a different month's invoice");
+assert.equal(cashInput(wrongMonth).props.value, "");
+assert.match(text(wrongMonth.tree), /No invoice is available for the selected month.*Choose an existing invoice/);
+await wrongMonth.submit();assert.equal(wrongMonth.calls.length, 0, "explicit invoice choice is required before collection");
+chooseInvoice(wrongMonth,11);await wrongMonth.flush();
+assert.equal(invoiceSelect(wrongMonth).props.value, "11");
+assert.equal(cashInput(wrongMonth).props.value, "999.00");
+assert.match(text(wrongMonth.tree), /Selected invoice.*OLD.*2026-10/);
+const oldMonthSubmit = wrongMonth.submit();assert.equal(wrongMonth.calls.length,1);
+assert.equal(JSON.parse(wrongMonth.calls[0].options.body).invoice_id,11);
+assert.equal(JSON.parse(wrongMonth.calls[0].options.body).linked_customer_id,7);
+assert.equal(JSON.parse(wrongMonth.calls[0].options.body).billing_period,undefined,"collection does not fabricate an invoice in the selected month");
+wrongMonth.respond();await oldMonthSubmit;await wrongMonth.flush();
 const allMonths = fixture().mount("QuickCollectDialog", { period: undefined }); await allMonths.flush();
 assert.equal(find(allMonths.tree, node => node.type === "select" && node.props.required)?.props.value, "11", "Customers may collect an outstanding invoice from any month");
 assert.match(text(allMonths.tree), /Total due/);assert.doesNotMatch(text(allMonths.tree), /Selected month due/);
 assert.equal(nodes(allMonths.tree).some(node => node.type === "option" && node.props.value === 12), false, "all-month collection still excludes another customer");
 
-for (const [status, action] of [["unpaid", "Pay Now"], ["partial", "Pay Remaining"]]) {
+for (const [status, action] of [["unpaid", "Pay Now"], ["partial", "Pay Remaining"], ["no-invoice", "Open Collection"]]) {
   const row = fixture().mount("BillingStatusAction", { status, style: { color:"#123456", background:"#abcdef" } });
   const button = find(row.tree, node => node.type === "button" && node.props["data-menu-key"] === "receive-bill");
   assert.equal(text(find(button, node => node.props?.className === "billing-status-hover")), action, "action is real hover/focus text, not only a tooltip");
   assert.ok(button.props["aria-label"].includes(action), "keyboard and screen-reader action matches the status");
   assert.equal(button.props.style["--billing-status-custom-background"], "#abcdef");
   assert.equal(button.props.style["--billing-status-custom-color"], "#123456");
+  assert.equal(button.props.disabled,false);
+  button.props.onClick();await row.flush();
+  assert.equal(find(row.tree,node=>typeof node.type==="function"&&node.type.name==="QuickCollectDialog")?.props.customerId,7);
 }
+
+const noInvoiceDenied = fixture().mount("BillingStatusAction", {status:"no-invoice",allowed:false});
+assert.equal(find(noInvoiceDenied.tree,node=>node.props?.["data-menu-key"]==="receive-bill")?.props.disabled,true);
+const noInvoices = fixture({collectionData:{invoices:[],canCreateInvoice:true}}).mount("QuickCollectDialog",{status:"no-invoice"});await noInvoices.flush();
+assert.match(text(noInvoices.tree),/Fixture client.*C-007/);
+assert.match(text(noInvoices.tree),/No existing invoice is available for this customer/);
+assert.equal(find(noInvoices.tree,node=>node.type==="form"),undefined);
+assert.equal(find(noInvoices.tree,node=>node.props?.["data-menu-key"]==="create-customer-bill")?.props.href,"/billing?customer_id=7");
+assert.deepEqual(noInvoices.loads,["/billing/collections?customer_id=7"]);
+assert.equal(noInvoices.calls.length,0,"opening No invoice never creates a bill, sends a notification, or records money");
+const cannotCreateInvoice = fixture({collectionData:{invoices:[],canCreateInvoice:false}}).mount();await cannotCreateInvoice.flush();
+assert.equal(find(cannotCreateInvoice.tree,node=>node.props?.["data-menu-key"]==="create-customer-bill"),undefined);
+assert.match(text(cannotCreateInvoice.tree),/Invoice creation permission is required/);
+
+const paidAdvance = fixture({collectionData:{invoices:[{id:14,customer_id:7,invoice_number:"PAID",amount:600,received:600,status:"paid",billing_period:"2026-11"}]},
+  body:{success:true,receipt_id:"advance-payment",applied:0,advance:735.25,due:0}}).mount("QuickCollectDialog",{status:"paid",due:0});
+await paidAdvance.flush();assert.equal(invoiceSelect(paidAdvance).props.value,"14");
+assert.equal(cashInput(paidAdvance).props.value,"","advance requires the operator to enter an amount");
+assert.equal(cashInput(paidAdvance).props.max,"100000000");
+assert.match(text(paidAdvance.tree),/New cash will be submitted as Advance/);
+setCash(paidAdvance,735.25);await paidAdvance.flush();
+assert.deepEqual([allocation(paidAdvance,"applied"),allocation(paidAdvance,"advance"),allocation(paidAdvance,"due")],["৳0","৳735.25","৳0"]);
+const advanceSubmit=paidAdvance.submit();const advanceDuplicate=paidAdvance.submit();
+assert.equal(paidAdvance.calls.length,1,"advance retains the same-frame duplicate guard");
+const advancePayload=JSON.parse(paidAdvance.calls[0].options.body);
+assert.deepEqual([advancePayload.linked_customer_id,advancePayload.invoice_id,advancePayload.customer_code,advancePayload.amount,advancePayload.discount_amount],[7,14,"C-007",735.25,0]);
+paidAdvance.respond();await advanceSubmit;await advanceDuplicate;await paidAdvance.flush();
+assert.match(text(paidAdvance.tree),/Submitted for approval.*Advance.*735\.25/);
+assert.equal(nodes(paidAdvance.tree).some(node=>node.type==="a"&&/payment-receipt/.test(node.props.href||"")),false);
+
+const surplus=fixture({body:{success:true,receipt_id:"surplus-payment",applied:440,advance:60.75,due:0}}).mount();await surplus.flush();
+setCash(surplus,500.75);await surplus.flush();
+const discountInput=find(surplus.tree,node=>node.type==="input"&&node.props.type==="number"&&node.props.min==="0");
+discountInput.props.onChange({target:{value:"10"}});await surplus.flush();
+assert.equal(cashInput(surplus).props.value,"500.75","changing discount never silently removes intended advance cash");
+assert.deepEqual([allocation(surplus,"applied"),allocation(surplus,"advance"),allocation(surplus,"due")],["৳440","৳60.75","৳0"]);
+const surplusSubmit=surplus.submit();assert.equal(surplus.calls.length,1);
+assert.equal(JSON.parse(surplus.calls[0].options.body).amount,500.75);
+assert.equal(JSON.parse(surplus.calls[0].options.body).discount_amount,10);
+surplus.respond();await surplusSubmit;await surplus.flush();
+
+const fullyPending=fixture({collectionData:{invoices:[{id:13,customer_id:7,invoice_number:"PENDING",amount:600,received:600,status:"unpaid",billing_period:"2026-11"}]}}).mount();await fullyPending.flush();
+assert.equal(cashInput(fullyPending).props.value,"");
+assert.match(text(fullyPending.tree),/after approved and pending payments/);
+assert.doesNotMatch(text(fullyPending.tree),/✓ Paid|Payment approved/);
+
+const forbiddenChoice=fixture().mount();await forbiddenChoice.flush();chooseInvoice(forbiddenChoice,12);await forbiddenChoice.flush();
+assert.equal(invoiceSelect(forbiddenChoice).props.value,"");setCash(forbiddenChoice,100);await forbiddenChoice.flush();
+await forbiddenChoice.submit();assert.equal(forbiddenChoice.calls.length,0,"tampering the invoice choice cannot submit another customer's invoice");
+const foreignCustomer=fixture({collectionData:{initialCustomer:{id:8,client_code:"C-008",name:"Foreign"}}}).mount();await foreignCustomer.flush();
+assert.equal(find(foreignCustomer.tree,node=>node.type==="form"),undefined);assert.equal(foreignCustomer.calls.length,0);
+const revoked=fixture().mount();await revoked.flush();revoked.update({allowed:false});await revoked.flush();
+assert.equal(find(revoked.tree,node=>node.type==="form"),undefined);assert.equal(revoked.calls.length,0);
+const invalidAmounts=fixture().mount();await invalidAmounts.flush();setCash(invalidAmounts,"1.999");await invalidAmounts.flush();await invalidAmounts.submit();await invalidAmounts.flush();
+assert.equal(invalidAmounts.calls.length,0);assert.match(text(invalidAmounts.tree),/Use at most two decimal places/);
+setCash(invalidAmounts,600);find(invalidAmounts.tree,node=>node.type==="input"&&node.props.type==="number"&&node.props.min==="0").props.onChange({target:{value:"451"}});
+await invalidAmounts.flush();await invalidAmounts.submit();await invalidAmounts.flush();
+assert.equal(invalidAmounts.calls.length,0);assert.match(text(invalidAmounts.tree),/Check the payment amount and discount/);
 
 // A confirmed local submission must not leave a stale approval claim after the
 // server's amounts change while the status remains partially paid.
@@ -200,6 +326,9 @@ sqlite.exec(`
    (72,'LEGACY-OLD',7,1,500,'partial','2026-10-31','2026-10-03',NULL,NULL),
    (73,'NO-MONTH',7,1,100,'unpaid',NULL,NULL,NULL,NULL),
    (74,'ARCHIVED',7,1,100,'paid',NULL,'2026-11-01','2026-11','2026-11-02'),
+   (75,'OLDER-PAID',7,1,100,'paid',NULL,'2026-09-01','2026-09',NULL),
+   (76,'LATEST-PAID',7,1,200,'paid',NULL,'2026-10-01','2026-10',NULL),
+   (77,'CANCELLED',7,1,100,'cancelled',NULL,'2026-11-01','2026-11',NULL),
    (81,'FOREIGN',8,2,100,'paid',NULL,'2026-11-01','2026-11',NULL);
  INSERT INTO payments VALUES
    (710,71,7,100,0,'completed','2026-11-20 10:00:00','2026-11-20'),
@@ -209,7 +338,9 @@ sqlite.exec(`
    (714,74,7,100,0,'completed','2026-11-26 10:00:00','2026-11-26'),
    (715,81,8,100,0,'completed','2026-11-26 10:00:00','2026-11-26'),
    (716,71,7,20,0,'completed','2026-11-22 10:00:00','2026-11-22'),
-   (720,72,7,50,0,'completed','2026-10-20 10:00:00','2026-10-20');
+   (720,72,7,50,0,'completed','2026-10-20 10:00:00','2026-10-20'),
+   (750,75,7,100,0,'completed','2026-09-02 10:00:00','2026-09-02'),
+   (760,76,7,200,0,'completed','2026-10-02 10:00:00','2026-10-02');
 `);
 const sqlCalls=[];
 function statement(sql,args=[]) { return {bind(...values){return statement(sql,values);},async first(){sqlCalls.push(sql);return sqlite.prepare(sql).get(...args)??null;},async all(){sqlCalls.push(sql);return {results:sqlite.prepare(sql).all(...args)};},run(){throw new Error("Receipt/invoice reads must never write");}}; }
@@ -246,5 +377,17 @@ assert.equal(linked.invoices.find(invoice=>invoice.id===71).billing_period,"2026
 assert.equal(linked.invoices.find(invoice=>invoice.id===72).billing_period,"2026-10");
 assert.equal(linked.invoices.find(invoice=>invoice.id===73).billing_period,null,"unknown issue month stays unknown");
 assert.ok(linked.invoices.every(invoice=>invoice.customer_id===7));
+assert.equal(linked.invoices.find(invoice=>invoice.id===71).received,180,"the available balance includes pending as well as completed payments");
+assert.equal(linked.invoices.find(invoice=>invoice.id===76).received,200,"the latest real paid invoice is returned for advance collection");
+assert.equal(linked.invoices.some(invoice=>[74,75,77,81].includes(invoice.id)),false,"archived, older paid, cancelled and foreign invoices are excluded");
+assert.equal(linked.canCreateInvoice,false);
+const emptyLinked=await request("customer_id=9");assert.equal(emptyLinked.invoices.length,0);assert.equal(emptyLinked.initialCustomer.id,9);
+for(const permissions of [[...cashier.permissions,"billing.create_invoice"],[...cashier.permissions,"billing.view"]]){
+ principal={...cashier,permissions};assert.equal((await request("customer_id=9")).canCreateInvoice,false,"Create Bill requires the existing page and invoice-creation permissions");
+}
+principal={...cashier,permissions:[...cashier.permissions,"billing.view","billing.create_invoice"]};
+assert.equal((await request("customer_id=9")).canCreateInvoice,true);
+sqlCalls.length=0;await assert.rejects(request("customer_id=8"),error=>error.status===404);
+assert.equal(sqlCalls.some(sql=>sql.includes("FROM invoices i")),false,"invoice creation permission never bypasses customer scope");
 sqlite.close();
-console.log("PASS Billing status action: month/all-invoice collection, pending balance, permissions, one submit, stale approval notice reset, hover/focus actions, custom colors, lazy approved receipt scope and nullable legacy invoice month");
+console.log("PASS Billing status action: Paid/No invoice collection, explicit cross-month choice, paid-invoice advance and surplus allocation, customer/permission locks, pending balance, duplicate/uncertain guards, scoped Create Bill, approval acknowledgement and approved receipt scope");

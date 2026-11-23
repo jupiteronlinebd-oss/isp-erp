@@ -86,6 +86,7 @@ function find(node,predicate){
  return null;
 }
 const control=owner=>find(owner.tree,node=>node.props?.role==="switch");
+const segment=(owner,label)=>find(control(owner),node=>node.type==="span"&&node.props?.children===label);
 
 // A large list must not start a request or polling timer for each off-screen row.
 let f=fixture();
@@ -97,6 +98,8 @@ for(const row of rows.slice(0,8))f.show(row);await f.flush();
 assert.equal(f.calls.length,8,"Only eight visible rows hydrate");
 assert.equal(f.timers.size,8,"Only visible pending rows poll");
 assert.equal(control(rows[0]).props["aria-checked"],false,"Saved OFF is preserved despite observed online telemetry");
+assert.equal(control(rows[0]).props["data-connection-state"],"pending");
+assert.equal(segment(rows[0],"OFF").props.style.background,"#64748b","Unacknowledged desired OFF stays gray");
 assert.equal(control(rows[0]).props.disabled,false);
 f.tick();await f.flush();assert.equal(f.calls.length,16,"One read per visible pending row per interval");
 f.hideTab();const hidden=f.calls.length;f.tick();await f.flush();assert.equal(f.calls.length,hidden,"No polling while the page is hidden");
@@ -138,16 +141,64 @@ f=fixture();row=f.mount({customerId:31});const oldObserver=[...f.observers][0];f
 oldObserver.callback([{isIntersecting:true,target:row.node}]);await f.flush();
 assert.equal(f.calls.length,0,"Queued observer callback from a departed row cannot activate a new row");f.dispose();
 
-// Keep command confirmation/version behavior. Only a deliberate click sends one POST.
-f=fixture({ignoreAbort:true});row=f.mount();f.show(row);await f.flush();f.hold(true);f.tick();await f.flush();const earlier=f.calls.at(-1);
+// One deliberate click sends one versioned POST without a native confirmation.
+f=fixture({ignoreAbort:true,confirm:false});row=f.mount({customerName:"Test Client",customerCode:"JBD-001"});f.show(row);await f.flush();f.hold(true);f.tick();await f.flush();const earlier=f.calls.at(-1);
+assert.match(control(row).props["aria-label"],/^Test Client · JBD-001 · PPPoE desired state:/);
 control(row).props.onClick();await f.flush();
 const posts=f.calls.filter(call=>call.options.method==="POST");assert.equal(posts.length,1);
+assert.equal(f.confirmations.length,0,"Per-client ON/OFF never opens a native confirmation");
 assert.deepEqual(JSON.parse(posts[0].options.body),{customer_id:1,desired_state:"on",expected_version:7});
 assert.equal(earlier.options.signal.aborted,true,"A stale read cannot overwrite the command result");
 assert.equal(control(row).props["aria-checked"],true);
+assert.equal(control(row).props["data-connection-state"],"pending");
+assert.equal(segment(row,"ON").props.style.background,"#64748b","Queue acceptance does not turn ON green");
 earlier.resolve({success:true,data:{desired_state:"off",sync_state:"pending",version:7},router_mapped:true,pppoe_unique:true});await f.flush();
 assert.equal(control(row).props["aria-checked"],true,"Late pre-command GET stays ignored even if transport ignores abort");
 f.tick();await f.flush();assert.equal(f.calls.filter(call=>call.options.method==="POST").length,1,"Polling never retries commands");f.dispose();
+
+// Confirmed colors require the server ACK and no reported disconnection/error.
+for(const desired of ["on","off"]){
+ f=fixture({readPayloads:{1:{success:true,data:{desired_state:desired,sync_state:"synced",version:7},router_mapped:true,pppoe_unique:true,
+  agent:{router_name:"Fixture router",agent_online:1,connection_mode:"router_agent"}}}});
+ row=f.mount({lazy:false,compact:true,observedStatus:desired==="on"?"offline":"online"});await f.flush();
+ assert.equal(control(row).props["data-connection-state"],desired);
+ assert.equal(segment(row,desired.toUpperCase()).props.style.background,desired==="on"?"#15803d":"#dc2626","Only acknowledged desired state uses green/red");
+ assert.deepEqual([...f.timers.values()].map(timer=>timer.ms),[30000],"Synced visible rows refresh connectivity at a slower read-only cadence");
+ f.hold(true);f.tick();await f.flush();f.calls.at(-1).resolve({success:true,data:{desired_state:desired,sync_state:"synced",version:7},router_mapped:true,pppoe_unique:true,
+  agent:{router_name:"Fixture router",agent_online:0,connection_mode:"router_agent"}});await f.flush();
+ assert.equal(control(row).props["data-connection-state"],"disconnected");
+ assert.equal(segment(row,desired.toUpperCase()).props.style.background,"#64748b","A disconnected router cannot remain green/red from an old ACK");
+ assert.equal(control(row).props.disabled,false,"Disconnected routers still accept a guarded queued request");
+ control(row).props.onClick();await f.flush();
+ assert.equal(f.calls.filter(call=>call.options.method==="POST").length,1);
+ assert.equal(f.confirmations.length,0);
+ assert.equal(control(row).props["data-connection-state"],"pending");
+ assert.equal(segment(row,desired==="on"?"OFF":"ON").props.style.background,"#64748b");
+ f.dispose();
+}
+f=fixture({readPayloads:{1:{success:true,data:{desired_state:"on",sync_state:"synced",version:7},router_mapped:true,pppoe_unique:true}}});
+row=f.mount({lazy:false});await f.flush();f.hold(true);f.tick();await f.flush();
+f.calls.at(-1).resolve({success:false,error:"Connection status unavailable"});await f.flush();
+assert.equal(control(row).props["data-connection-state"],"disconnected");
+assert.equal(segment(row,"ON").props.style.background,"#64748b","Lost ERP status read clears confirmed color without changing saved desired state");
+assert.equal(control(row).props["aria-checked"],true);
+assert.equal(f.calls.filter(call=>call.options.method==="POST").length,0,"Read failure never resubmits a router command");f.dispose();
+
+// Old row callbacks and invalid/denied identities cannot submit after a rerender.
+for(const replacement of [{customerId:2},{allowed:false}]){
+ f=fixture();row=f.mount({lazy:false});await f.flush();const oldClick=control(row).props.onClick;
+ f.update(row,replacement);await f.flush();oldClick();await f.flush();
+ assert.equal(f.calls.filter(call=>call.options.method==="POST").length,0,"A stale identity/permission callback cannot submit");f.dispose();
+}
+for(const payload of [
+ {success:true,data:{desired_state:"on",sync_state:"synced",version:7},router_mapped:false,pppoe_unique:true},
+ {success:true,data:{desired_state:"on",sync_state:"synced",version:7},router_mapped:true,pppoe_unique:false}
+]){
+ f=fixture({readPayloads:{1:payload}});row=f.mount({lazy:false});await f.flush();control(row).props.onClick();await f.flush();
+ assert.equal(f.calls.filter(call=>call.options.method==="POST").length,0,"Unmapped/nonunique identity remains blocked even when handler is invoked directly");f.dispose();
+}
+f=fixture();row=f.mount({lazy:false,customerId:0});await f.flush();assert.equal(control(row).props.disabled,true);control(row).props.onClick();await f.flush();
+assert.equal(f.calls.filter(call=>call.options.method==="POST").length,0);f.dispose();
 
 // A foreground event or fast second click cannot interleave with an unfinished command.
 f=fixture({holdPost:true});row=f.mount({lazy:false});await f.flush();
@@ -156,8 +207,11 @@ const command=f.calls.find(call=>call.options.method==="POST");
 assert.equal(f.calls.filter(call=>call.options.method==="POST").length,1,"Synchronous command guard blocks a double click");
 const duringPost=f.calls.length;f.hideTab();f.showTab();f.tick();await f.flush();
 assert.equal(f.calls.length,duringPost,"Visibility resume/poll must not read stale state during a pending POST");
+assert.equal(control(row).props["data-connection-state"],"pending");
+assert.equal(segment(row,"ON").props.style.background,"#64748b","An in-flight POST remains gray");
 assert.equal(command.options.signal,undefined,"Mutation request is never aborted or blindly retried");
 command.resolve();await f.flush();assert.equal(control(row).props["aria-checked"],true);
+assert.equal(control(row).props.disabled,false,"Queue acceptance releases the submit lock while waiting for router sync");
 f.tick();await f.flush();assert.equal(f.calls.filter(call=>call.options.method==="POST").length,1);f.dispose();
 
 // A completed command for a departed row must not change another customer's control.
@@ -211,6 +265,7 @@ for(const state of ['failed','mapping','permission']){
  assert.match(text,/Actual.*Unknown/);
  assert.ok(text.includes(state==='failed'?'Sync failed':state==='mapping'?'Mapping required':'No permission'),'Collapsed control preserves failure/block reason');
  if(state!=='failed')assert.equal(control(row).props.disabled,true);
+ if(state==='failed')assert.equal(segment(row,"OFF").props.style.background,"#64748b","Failed sync is not confirmed OFF");
  f.dispose();
 }
 // Batch OFF uses the same current/versioned API with one explicit confirmation.
@@ -262,4 +317,4 @@ assert.equal(f.calls.length,1,'Revoked UI permission during GET prevents the fir
 f=fixture({component:'CustomerConnectionBulkControl'});row=f.mount({ids:[1],allowed:false});await f.flush();assert.equal(row.tree,null);assert.equal(f.calls.length,0);f.dispose();
 console.log('PASS batch OFF: explicit confirmation, 100 unique-ID bound, sequential current-version POST, skip unsafe/already OFF, no false sync success, duplicate click guard, stop/unmount/revoked-permission boundary.');
 
-console.log("PASS actual customer connection effects: 100 lazy rows / 8 visible reads; viewport and hidden-tab pause; single-flight GET; abort/stale identity protection; eager fallback; no GET during POST; no double command; explicit versioned POST preserved; compact diagnostics disclose details while pending/failed/unknown remain visible.");
+console.log("PASS actual customer connection effects: 100 lazy rows / 8 visible reads; viewport and hidden-tab pause; single-flight GET; stale identity/permission protection; direct per-client click without confirmation; one versioned POST; gray pending/disconnected/failed states; confirmed-only green/red; read-only connectivity refresh; truthful sync notices.");
