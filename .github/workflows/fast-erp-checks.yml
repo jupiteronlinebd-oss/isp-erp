@@ -142,7 +142,9 @@ jobs:
       - name: Jupiter reference logo and client form UI preservation
         run: node scripts/test-jupiter-reference-ui.mjs
       - name: OLT and Switch inventory server rendering
-        run: node scripts/test-network-inventory-ssr.cjs
+        run: |
+          node scripts/test-network-inventory-ssr.cjs
+          node scripts/test-network-location.cjs
       - name: Route error status and recovery links
         run: node scripts/test-route-error-boundary.cjs
       - name: New Client protocol and package bill preview

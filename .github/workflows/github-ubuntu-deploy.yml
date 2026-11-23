@@ -119,6 +119,7 @@ jobs:
           node scripts/test-geofence-alert-sessions.mjs
           node scripts/test-session-location-guard.mjs
           node scripts/test-network-inventory-ssr.cjs
+          node scripts/test-network-location.cjs
           node scripts/test-route-error-boundary.cjs
           node --experimental-vm-modules scripts/test-record-archive-scope.mjs
           node --experimental-vm-modules scripts/test-customer-nid-documents.mjs

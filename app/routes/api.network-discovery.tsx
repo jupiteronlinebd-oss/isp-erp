@@ -49,8 +49,8 @@ export async function action({context,request}:ActionFunctionArgs){
      "SELECT c.*,r.branch_id,r.pop_id FROM network_discovery_candidates c JOIN erp_mikrotik_routers r ON r.id=c.router_id WHERE c.id=?"
    ).bind(candidateId).first<any>();
    if(!candidate)return res({success:false,error:"Candidate not found"},404);
-   if(candidate.device_id)return res({success:false,error:"Already registered; refresh the page"},409);
    if(!await ownScope(db,session,candidate.branch_id,candidate.pop_id))return res({success:false,error:"Router outside Branch/POP scope"},403);
+   if(candidate.device_id)return res({success:false,error:"Already registered; refresh the page"},409);
    const type=String(form.get("device_type")||candidate.device_type_hint||"").toLowerCase();
    if(op==="ignore"&&!((authorize(session,"olt")||authorize(session,"switch"))))
      return res({success:false,error:"Network device manage permission required"},403);
@@ -74,31 +74,30 @@ export async function action({context,request}:ActionFunctionArgs){
      return res({success:false,error:"Use a non-default, read-only SNMP community (1–120 printable characters)"},400);
    if(community&&!/^[0-9a-f]{64}$/i.test(env.NID_ENCRYPTION_KEY||""))
      return res({success:false,error:"Private encryption key missing; cannot save SNMP community"},503);
-   const existing=await db.prepare(
-     "SELECT id FROM network_devices WHERE lower(coalesce(device_type,type))=? AND (ip_address=? OR management_host=?) AND lower(coalesce(status,''))!='archived' LIMIT 1"
-   ).bind(type,address,address).first();
-   if(existing)return res({success:false,error:"A registered "+type+" already has this IP. Edit or map the existing device instead of adding a duplicate."},409);
-   // The address, branch and POP come from authenticated router evidence and
-   // are never automatically elevated into proof of a physical topology.
-   const inserted=await db.prepare(
-     "INSERT INTO network_devices(type,device_type,name,ip_address,management_host,management_port,branch_id,pop_id,mac_address,vendor,status,notes,created_by) "+
-     "VALUES(?,?,?,?,?,?,?,?,?,?,'unknown',?,?) RETURNING id"
-   ).bind(type,type,name,address,address,port,candidate.branch_id,candidate.pop_id,candidate.mac_address||null,advertisedVendor(candidate.identity,candidate.platform),
-     "Approved discovery candidate #"+candidate.id+" ("+candidate.source+", not independently verified physical topology)",session.staffId)
-    .first<{id:number}>();
-   if(!inserted?.id)return res({success:false,error:"Device creation failed"},500);
-   const newId=inserted.id;
+   // Encryption binds the credential to the final inventory ID. If another
+   // device claims that ID first, the guarded batch asks the operator to retry.
+   const reserved=community?await db.prepare("SELECT max(coalesce((SELECT max(id) FROM network_devices),0),coalesce((SELECT seq FROM sqlite_sequence WHERE name='network_devices'),0))+1 AS id").first<{id:number}>():null;
+   const secret=community&&reserved?await encryptCommunity(community,env.NID_ENCRYPTION_KEY!,reserved.id):null;
+   if(community&&!secret)return res({success:false,error:"Could not reserve the device ID. Retry."},409);
    const writes=[
-     db.prepare("INSERT INTO network_device_router_links(device_id,router_id,linked_by) VALUES(?,?,?) ON CONFLICT(device_id,router_id) DO UPDATE SET removed_at=NULL,removed_by=NULL,linked_at=datetime('now'),linked_by=excluded.linked_by").bind(newId,candidate.router_id,session.staffId),
-     db.prepare("UPDATE network_discovery_candidates SET device_id=?,ignored_at=NULL,ignored_by=NULL WHERE id=? AND device_id IS NULL").bind(newId,candidateId),
-     db.prepare("INSERT INTO network_device_activity_audit(device_id,router_id,candidate_id,actor_staff_id,action,detail) VALUES(?,?,?,?,'approved',?)").bind(newId,candidate.router_id,candidateId,session.staffId,type)
+     db.prepare(`INSERT INTO network_devices(id,type,device_type,name,ip_address,management_host,management_port,branch_id,pop_id,mac_address,vendor,status,notes,created_by)
+       SELECT ?,?,?,?,?,?,?,?,?,?,?,'unknown',?,?
+       WHERE NOT EXISTS(SELECT 1 FROM network_devices d WHERE d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.device_type,d.type))=?
+         AND (d.ip_address=? OR d.management_host=?) AND lower(coalesce(d.status,''))!='archived')
+       AND NOT EXISTS(SELECT 1 FROM network_devices WHERE id=?)
+       AND EXISTS(SELECT 1 FROM network_discovery_candidates c JOIN erp_mikrotik_routers r ON r.id=c.router_id WHERE c.id=?
+         AND c.device_id IS NULL AND c.ignored_at IS NULL AND r.branch_id IS ? AND r.pop_id IS ? AND r.is_active=1)`)
+       .bind(reserved?.id??null,type,type,name,address,address,port,candidate.branch_id,candidate.pop_id,candidate.mac_address||null,
+         advertisedVendor(candidate.identity,candidate.platform),"Approved discovery candidate #"+candidate.id+" ("+candidate.source+")",session.staffId,
+         candidate.branch_id,candidate.pop_id,type,address,address,reserved?.id??null,candidateId,candidate.branch_id,candidate.pop_id),
+     db.prepare("UPDATE network_discovery_candidates SET device_id=last_insert_rowid() WHERE id=? AND device_id IS NULL AND changes()=1").bind(candidateId),
+     db.prepare("INSERT INTO network_device_router_links(device_id,router_id,linked_by) SELECT device_id,router_id,? FROM network_discovery_candidates WHERE id=? AND changes()=1").bind(session.staffId,candidateId),
+     db.prepare("INSERT INTO network_device_activity_audit(device_id,router_id,candidate_id,actor_staff_id,action,detail) SELECT device_id,router_id,id,?,'approved',? FROM network_discovery_candidates WHERE id=? AND changes()=1").bind(session.staffId,type,candidateId)
    ];
-   if(community){
-     const {ciphertext,nonce}=await encryptCommunity(community,env.NID_ENCRYPTION_KEY!,newId);
-     writes.push(db.prepare("INSERT INTO network_device_snmp_credentials(device_id,ciphertext,nonce,updated_by) VALUES(?,?,?,?)").bind(newId,ciphertext,nonce,session.staffId));
-   }
-   await db.batch(writes);
-   return res({success:true,message:"Device registered and linked. Collector must be configured separately; no SNMP write performed.",device_id:newId});
+   if(secret)writes.push(db.prepare("INSERT INTO network_device_snmp_credentials(device_id,ciphertext,nonce,updated_by) SELECT device_id,?,?,? FROM network_discovery_candidates WHERE id=? AND changes()=1").bind(secret.ciphertext,secret.nonce,session.staffId,candidateId));
+   const [created]=await db.batch(writes);
+   if(created.meta.changes!==1)return res({success:false,error:"This device already exists in this Branch/POP or the observation changed. Refresh discovery."},409);
+   return res({success:true,message:"Device registered and linked.",device_id:created.meta.last_row_id});
  }
  if(!Number.isSafeInteger(id)||id<1)return res({success:false,error:"Valid device ID required"},400);
  const device=await db.prepare(
