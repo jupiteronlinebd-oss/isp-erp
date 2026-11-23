@@ -11,9 +11,12 @@ import tempfile
 root = Path(__file__).resolve().parent.parent
 files = [next((root / "migrations").glob(f"{i:04d}_*.sql")) for i in range(145, 154)]
 parser = argparse.ArgumentParser()
-parser.add_argument("mode", choices=["check", "apply"])
+parser.add_argument("mode", choices=["check", "apply","check-advance","apply-advance"])
 parser.add_argument("--local-fixture", type=Path)
 args = parser.parse_args()
+if args.mode.endswith("-advance"):
+    files=[root / "migrations/0154_payment_advances.sql"]
+    args.mode=args.mode.removesuffix("-advance")
 fixture = sqlite3.connect(args.local_fixture) if args.local_fixture else None
 if fixture:
     fixture.row_factory = sqlite3.Row

@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       release_schema:
-        description: 'Check or apply only the additive white-label release migrations (0145–0153)'
+        description: 'Check or apply the selected additive ERP schema release'
         required: false
         type: choice
         default: none
-        options: [none, check, apply]
+        options: [none, check, apply, check-advance, apply-advance]
   # Default production workflow: GitHub-hosted Ubuntu, tests and build before deploy.
 
 permissions:
@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   release-schema:
-    if: github.event_name == 'workflow_dispatch' && (inputs.release_schema == 'check' || inputs.release_schema == 'apply')
+    if: github.event_name == 'workflow_dispatch' && inputs.release_schema != 'none' && inputs.release_schema != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
