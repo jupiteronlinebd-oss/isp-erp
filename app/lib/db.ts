@@ -142,7 +142,7 @@ export async function getCustomersPaginated(
       ) settled ON settled.invoice_id=i.id WHERE i.archived_at IS NULL GROUP BY i.customer_id
     ) inv ON inv.customer_id=c.id
     LEFT JOIN (
-      SELECT customer_id,SUM(amount) received,MAX(payment_date) last_payment
+      SELECT customer_id,SUM(amount+advance_amount) received,SUM(advance_amount) advance,MAX(payment_date) last_payment
       FROM payments WHERE lower(payment_status)='completed' GROUP BY customer_id
     ) pay ON pay.customer_id=c.id
     LEFT JOIN customer_connection_state ccs ON ccs.customer_id=c.id`;
@@ -163,7 +163,7 @@ export async function getCustomersPaginated(
       c.device_serial,c.monthly_bill,c.balance,c.connection_date,c.expire_date,c.client_code,c.username,c.server_name,
       c.is_vip,c.created_at,c.updated_at,p.name AS package_name,p.speed_mbps,
       b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,
-      COALESCE(inv.due,0) AS due,COALESCE(pay.received,0) AS received,pay.last_payment,
+      COALESCE(inv.due,0) AS due,COALESCE(pay.advance,0) AS advance,COALESCE(pay.received,0) AS received,pay.last_payment,
       ${paymentState} AS list_payment_status,
       CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') AND datetime(ccs.last_checked_at)<=datetime('now','+1 minute') THEN ccs.connection_status ELSE 'unknown' END AS connection_status,
       ccs.connection_status AS observed_connection_status,

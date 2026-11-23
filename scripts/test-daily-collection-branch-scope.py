@@ -107,6 +107,7 @@ CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,sta
 CREATE TABLE payments(invoice_id INTEGER,amount REAL,discount_amount REAL,payment_status TEXT);
 INSERT INTO invoices SELECT id,id,100,'partial',strftime('%Y-%m','now','+6 hours'),NULL,NULL,NULL FROM customers;
 INSERT INTO payments SELECT id,25,0,'completed' FROM invoices;
+ALTER TABLE payments ADD COLUMN advance_amount REAL NOT NULL DEFAULT 0;
 CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,category TEXT,parent_id INTEGER);
 INSERT INTO config_options VALUES
  (10,'North','zone',NULL),(11,'North sub','sub-zone',10),(12,'North box','box',11),

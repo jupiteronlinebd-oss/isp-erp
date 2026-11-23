@@ -26,3 +26,5 @@
 .receive-empty {margin-bottom:0;}
 @media(max-width:520px){.receive-grid{grid-template-columns:1fr 1fr;gap:8px}.collection .receive-card .receive-grid :is(input,select,textarea){font-size:16px;min-height:39px}.receive-submit button{width:100%}.receive-account{padding:9px}.receive-avatar{display:none}}
 @media(max-width:350px){.receive-grid{grid-template-columns:1fr}.receive-account-links{flex-wrap:wrap}}
+
+.receive-allocation{display:flex;flex-wrap:wrap;gap:6px 16px;padding:9px 12px;background:var(--card-bg,#f1f8f7);border:1px solid #9bcabc;border-radius:8px;font-size:.84rem}.receive-allocation b{white-space:nowrap}

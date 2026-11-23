@@ -345,14 +345,14 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   };
   const downloadCsv = () => {
     const headers = ["Customer Code","PPPoE Username","Client Name","Mobile","Zone","Sub Zone","Box","Client Type","Connection Type","Registered Address","Package","Speed Mbps","MikroTik Profile","Device MAC / Serial","Expire Date","Monthly Bill","Received","VAT","Due","Advance","Payment Date","Server","MikroTik Status","Last Seen","Billing Status","Client Status"].map(t);
-    const rows = (data as any[]).map((c:any) => [c.client_code,c.username,c.name,c.mobile_number||c.phone,c.zone_name,c.sub_zone_name,c.box_name,c.client_type,c.connection_type,c.present_address||c.address,c.package_name,c.speed_mbps,c.mikrotik_profile,c.device_serial,c.expire_date,c.monthly_bill,c.received,t("Not tracked"),c.due,t("Not tracked"),c.last_payment,c.server_name,c.connection_status,c.last_online_at,c.billing_status,c.status]);
+    const rows = (data as any[]).map((c:any) => [c.client_code,c.username,c.name,c.mobile_number||c.phone,c.zone_name,c.sub_zone_name,c.box_name,c.client_type,c.connection_type,c.present_address||c.address,c.package_name,c.speed_mbps,c.mikrotik_profile,c.device_serial,c.expire_date,c.monthly_bill,c.received,t("Not tracked"),c.due,c.advance,c.last_payment,c.server_name,c.connection_status,c.last_online_at,c.billing_status,c.status]);
     const csv = "\uFEFF" + [headers,...rows].map((row:any[]) => row.map(value => `"${String(value??"").replaceAll('"','""')}"`).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
     const anchor = document.createElement("a"); anchor.href=url; anchor.download=`clients-page-${page}.csv`; anchor.click(); URL.revokeObjectURL(url);
   };
   const downloadExcel = () => {
     const headers = ["Customer Code","PPPoE Username","Client Name","Mobile","Zone","Sub Zone","Box","Client Type","Connection Type","Registered Address","Package","Speed Mbps","MikroTik Profile","Device MAC / Serial","Expire Date","Monthly Bill","Received","VAT","Due","Advance","Payment Date","Server","MikroTik Status","Last Seen","Billing Status","Client Status"].map(t);
-    const rows = (data as any[]).map((c:any) => [c.client_code,c.username,c.name,c.mobile_number||c.phone,c.zone_name,c.sub_zone_name,c.box_name,c.client_type,c.connection_type,c.present_address||c.address,c.package_name,c.speed_mbps,c.mikrotik_profile,c.device_serial,c.expire_date,c.monthly_bill,c.received,t("Not tracked"),c.due,t("Not tracked"),c.last_payment,c.server_name,c.connection_status,c.last_online_at,c.billing_status,c.status]);
+    const rows = (data as any[]).map((c:any) => [c.client_code,c.username,c.name,c.mobile_number||c.phone,c.zone_name,c.sub_zone_name,c.box_name,c.client_type,c.connection_type,c.present_address||c.address,c.package_name,c.speed_mbps,c.mikrotik_profile,c.device_serial,c.expire_date,c.monthly_bill,c.received,t("Not tracked"),c.due,c.advance,c.last_payment,c.server_name,c.connection_status,c.last_online_at,c.billing_status,c.status]);
     const escape = (value:unknown) => String(value??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/\"/g,"&quot;");
     const row = (values:unknown[]) => "<Row>"+values.map(value=>"<Cell><Data ss:Type=\"String\">"+escape(value)+"</Data></Cell>").join("")+"</Row>";
     const workbook = '<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Clients"><Table>'+row(headers)+rows.map(row).join("")+'</Table></Worksheet></Workbook>';
@@ -756,7 +756,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                 <th>{t("Received")}</th>
                 <th title={t("VAT is not tracked in the customer ledger")}>{t("VAT")}</th>
                 <th><Link to={sortUrl("due")}>{t("Due")} ↕</Link></th>
-                <th title={t("Advance ledger is not configured")}>{t("Advance")}</th>
+                <th>{t("Advance")}</th>
                 <th>{t("Payment Date")}</th>
                 <th>{t("Server")}</th>
                 <th>{t("M.Status / Last Seen")}</th>
@@ -795,7 +795,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <td>{money(customer.received)}</td>
                     <td title={t("VAT is not tracked in the customer ledger")}>—</td>
                     <td><span className={"customer-status "+(Number(customer.due)>0?"":"active")}>{money(customer.due)}</span></td>
-                    <td title={t("Advance ledger is not configured")}>—</td>
+                    <td>{money(customer.advance)}</td>
                     <td>{customer.last_payment || "—"}</td>
                     <td>{customer.server_name || "—"}</td>
                     <td>{localizedKnownStatus(customer.connection_status||"unknown")} <ConnectionDuration status={customer.observed_connection_status} since={customer.observed_connection_status==="online"?customer.online_since:customer.offline_since}/></td>

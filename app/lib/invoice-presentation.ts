@@ -22,7 +22,7 @@ export async function printedBrand(db:D1Database,kind:"invoice"|"receipt"="invoi
 }
 
 export type PrintedBrand = Awaited<ReturnType<typeof printedBrand>>;
-export type InvoicePayment = {payment_date:string; method:string; amount:number; discount:number};
+export type InvoicePayment = {payment_date:string; method:string; amount:number; advance?:number; discount:number};
 export type PrintedInvoice = {
   id:number; invoice_number:string; amount:number; status:string; issue_date:string; due_date:string;
   billing_period:string; customer_name:string; client_code:string; username:string; phone:string;
@@ -32,8 +32,8 @@ export const printableInvoiceQuery = `SELECT i.id,i.invoice_number,i.amount,i.st
   c.name AS customer_name,c.client_code,c.username,COALESCE(NULLIF(c.mobile_number,''),c.phone) AS phone,c.address,
   p.name AS package_name,p.speed_mbps,
   (SELECT json_group_array(json_object('payment_date',payment_date,'method',payment_method,
-    'amount',amount,'discount',COALESCE(discount_amount,0))) FROM
-      (SELECT py.payment_date,py.payment_method,py.amount,py.discount_amount FROM payments py
+    'amount',amount,'advance',advance_amount,'discount',COALESCE(discount_amount,0))) FROM
+      (SELECT py.payment_date,py.payment_method,py.amount,py.advance_amount,py.discount_amount FROM payments py
        WHERE py.invoice_id=i.id AND py.customer_id=i.customer_id AND lower(py.payment_status)='completed'
        ORDER BY py.payment_date,py.id)) AS payments_json
   FROM invoices i JOIN customers c ON c.id=i.customer_id

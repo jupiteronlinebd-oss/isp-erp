@@ -21,7 +21,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const tab:Tab=tabs.includes(raw as Tab)?raw as Tab:"pending";
  const filter=tab==="pending"?"p.payment_status='pending' AND (s.status IS NULL OR s.status='pending')":
   tab==="auto"?"s.status='auto_settled'":"(s.status='rejected' OR (s.id IS NULL AND p.payment_status='rejected'))";
- const sql="SELECT p.id,p.id AS payment_id,p.invoice_id,p.customer_id,p.amount,p.payment_method,p.payment_status,"+
+ const sql="SELECT p.id,p.id AS payment_id,p.invoice_id,p.customer_id,(p.amount+p.advance_amount) AS amount,p.advance_amount,p.payment_method,p.payment_status,"+
   "COALESCE(s.sender_number,p.payer_phone) AS sender_number,COALESCE(s.transaction_id,p.reference,p.transaction_id) AS transaction_id,"+
   "c.name AS customer_name,c.client_code AS customer_code,i.invoice_number,"+
   "COALESCE(b.name,rb.name) AS branch_name,COALESCE(po.name,rp.name) AS pop_name,"+

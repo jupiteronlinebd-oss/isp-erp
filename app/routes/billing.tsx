@@ -65,7 +65,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const summary = await db.prepare(`SELECT
     COUNT(*) AS total,
     COALESCE(SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(i.amount-COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status)='completed'),0),0) ELSE 0 END),0) AS due,
-    COALESCE((SELECT SUM(p.amount) FROM payments p JOIN invoices i ON i.id=p.invoice_id JOIN customers c ON c.id=i.customer_id WHERE lower(p.payment_status)='completed' AND i.archived_at IS NULL ${scope}),0) AS collected
+    COALESCE((SELECT SUM(p.amount+p.advance_amount) FROM payments p JOIN invoices i ON i.id=p.invoice_id JOIN customers c ON c.id=i.customer_id WHERE lower(p.payment_status)='completed' AND i.archived_at IS NULL ${scope}),0) AS collected
     FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.archived_at IS NULL ${scope}`).bind(...scopeArgs,...scopeArgs).first();
   return {publishedSections:await formSections(db,"billing"),invoices,customers,summary,total,page:current,pages,limit,showAll,status,q,customerId:Number.isSafeInteger(customerId)&&customerId>0?customerId:null,canCreate:hasPermission(session,"billing.create_invoice")};
 }

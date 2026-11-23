@@ -37,7 +37,7 @@ const protectedKeys:Record<string,string[]> = {
   "Client Type":["client_type"],"Connection Type":["connection_type"],"Registered Address":["address","present_address","permanent_address"],
   "Package / Speed":["package_name","speed_mbps"],"Package":["package_name"],"Speed":["speed_mbps"],"MikroTik Profile":["mikrotik_profile"],
   "Device MAC / Serial":["device_serial"],"Expire Date":["expire_date"],"Monthly Bill":["monthly_bill"],"Received":["received"],
-  "Due":["due","balance"],"Payment Date":["last_payment"],"Server":["server_name"],"B.Status":["billing_status"],"C.Status":["connection_status"],
+  "Due":["due","balance"],"Advance":["advance"],"Payment Date":["last_payment"],"Server":["server_name"],"B.Status":["billing_status"],"C.Status":["connection_status"],
   "M.Status / Last Seen":["connection_status","observed_connection_status","last_checked_at","online_since","offline_since","live_traffic"],"R.Days":["expire_date"],
 };
 export async function listForStaff(db:D1Database, actor:StaffSession, list:ListName, rows:Record<string,any>[], saved?:ListLayout) {

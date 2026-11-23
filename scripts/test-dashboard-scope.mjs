@@ -89,6 +89,7 @@ sqlite.prepare("INSERT INTO payments VALUES(100,1,1,5000,'pending','cash',?,100,
 sqlite.exec(`
   ALTER TABLE invoices ADD COLUMN billing_period TEXT;
   ALTER TABLE invoices ADD COLUMN issue_date TEXT;
+  ALTER TABLE payments ADD COLUMN advance_amount REAL NOT NULL DEFAULT 0;
   ALTER TABLE payments ADD COLUMN discount_amount REAL DEFAULT 0;
   CREATE TABLE nms_olt_onus(olt_device_id INT,last_seen_at TEXT,rx_power_dbm REAL);
   INSERT INTO nms_olt_onus VALUES(10,datetime('now'),-29),(10,datetime('now','-1 hour'),-30),(11,datetime('now'),-22);

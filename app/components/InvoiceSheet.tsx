@@ -18,8 +18,8 @@ export function InvoiceSheet({invoice,brand,language,token}:{token?:string;invoi
     <div className="ji-item"><span>{t("Service description")}</span><span>{t("Amount")}</span></div>
     <div className="ji-service"><div><strong>{invoice.package_name||t("Monthly Bill")}</strong><p>{t("Monthly Bill")}{invoice.speed_mbps?" · "+invoice.speed_mbps+" Mbps":""}</p></div><b>{money(invoice.amount)}</b></div>
     <dl className="ji-totals">{[["Total Amount",invoice.amount],["Amount Received",paid],["Discount",discount],["Balance Due",due]].map(([label,value])=><div key={label}><dt>{t(String(label))}</dt><dd>{money(Number(value))}</dd></div>)}</dl>
-    {payments.length>0&&<section className="ji-payments"><h3>{t("Payment History")}</h3><table><thead><tr>{["Payment Date","Payment Method","Amount Received","Discount"].map(k=><th key={k}>{t(k)}</th>)}</tr></thead>
-      <tbody>{payments.map((p,i)=><tr key={i}><td>{date(p.payment_date)}</td><td>{t(p.method)}</td><td>{money(p.amount)}</td><td>{money(p.discount)}</td></tr>)}</tbody></table></section>}
+    {payments.length>0&&<section className="ji-payments"><h3>{t("Payment History")}</h3><table><thead><tr>{["Payment Date","Payment Method","Amount Received","Advance","Discount"].map(k=><th key={k}>{t(k)}</th>)}</tr></thead>
+      <tbody>{payments.map((p,i)=><tr key={i}><td>{date(p.payment_date)}</td><td>{t(p.method)}</td><td>{money(p.amount+(p.advance||0))}</td><td>{money(p.advance||0)}</td><td>{money(p.discount)}</td></tr>)}</tbody></table></section>}
     <DocumentNotes brand={brand} lang={language} token={token}/>
   </article>;
 }

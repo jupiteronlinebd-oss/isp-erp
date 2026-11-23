@@ -20,7 +20,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     throw new Response("Valid payment id required", { status: 400 });
 
   const payment = await env.DB.prepare(`
-    SELECT p.id,p.invoice_id,p.customer_id,p.amount,p.discount_amount,p.payment_method,
+    SELECT p.id,p.invoice_id,p.customer_id,p.amount,p.advance_amount,p.discount_amount,p.payment_method,
       p.transaction_id,p.reference,p.payment_date,p.approved_at,
       c.name AS customer_name,c.client_code,c.username,c.phone,c.mobile_number,c.address,
       i.invoice_number,i.amount AS invoice_amount,i.billing_period,
@@ -72,7 +72,9 @@ export default function BillingPaymentReceiptPage() {
         <div style={{ textAlign: "right" }}><b>{t("Payment Receipt")}</b><h2>JOS-RCPT-{payment.id}</h2><div className="receipt-muted">{t("Payment Date")}: {text(payment.payment_date)}</div></div></div>
       <div className="receipt-grid"><div><small>{t("Customer")}</small><h2>{text(payment.customer_name)}</h2><div>{text(payment.client_code)}{payment.username ? " · " + payment.username : ""}</div><div>{text(payment.mobile_number || payment.phone)}</div><div className="receipt-muted">{text(payment.address)}</div></div>
         <div><small>{t("Invoice")}</small><h2>{text(payment.invoice_number)}</h2><div>{t("Billing Period")}: {text(payment.billing_period)}</div><div className="receipt-muted">{t("Payment Method")}: {text(payment.payment_method)}</div><div className="receipt-muted">{t("Transaction / Reference")}: {text(payment.reference || payment.transaction_id)}</div></div></div>
-      <div className="receipt-line"><span>{t("Amount Received")}</span><b>{money(payment.amount)}</b></div>
+      <div className="receipt-line"><span>{t("Amount Received")}</span><b>{money(payment.amount+payment.advance_amount)}</b></div>
+      <div className="receipt-line"><span>{language==="bn"?"বিলে জমা":"Applied to bill"}</span><span>{money(payment.amount)}</span></div>
+      <div className="receipt-line"><span>{t("Advance")}</span><span>{money(payment.advance_amount)}</span></div>
       <div className="receipt-line"><span>{t("Discount Applied")}</span><span>{money(payment.discount_amount)}</span></div>
       <div className="receipt-line receipt-total"><span>{t("Invoice Balance Due")}</span><span>{money(payment.balance_due)}</span></div>
       <div className="receipt-grid"><div className="receipt-muted">{t("Received By")}: {text(payment.received_by_name)}</div><div className="receipt-muted">{t("Approved By")}: {text(payment.approved_by_name)}</div></div>
