@@ -85,7 +85,8 @@ export default function SessionLocationGuard(){
     // Do not leave inFlight stuck, and do not mistake a browser API failure for logout.
     inFlight=false;
     notice(true);
-    void probe();
+    // Defer the status probe until any outer in-progress probe has released its lock.
+    void Promise.resolve().then(()=>probe());
    }
   };
   tick();
