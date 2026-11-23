@@ -13,15 +13,15 @@ db.exec(`
  CREATE TABLE customers(id INTEGER PRIMARY KEY,client_code,name,phone,username,monthly_bill,expire_date,billing_status,present_address,address,box_id,package_id,archived_at);
  CREATE TABLE packages(id INTEGER PRIMARY KEY,name);
  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name,parent_id);
- CREATE TABLE invoices(id INTEGER PRIMARY KEY,invoice_number,customer_id,amount,status,package_id,billing_period,archived_at,due_date);
+ CREATE TABLE invoices(id INTEGER PRIMARY KEY,invoice_number,customer_id,amount,status,package_id,billing_period,archived_at,due_date,issue_date TEXT DEFAULT (datetime('now')));
  CREATE TABLE payments(id INTEGER PRIMARY KEY, invoice_id, amount, discount_amount, payment_status);
  CREATE TABLE staff(id INTEGER PRIMARY KEY,name,is_active);
  INSERT INTO staff VALUES(1,'Cashier',1);
  INSERT INTO customers(id,name,client_code) VALUES(1,'First account','ONE'),(2,'Second account','TWO'),(3,'Third account','THREE');
  INSERT INTO customers(id,name,client_code,archived_at) VALUES(4,'Archived account','FOUR','2026-01-01');
  WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<501)
- INSERT INTO invoices(id,invoice_number,customer_id,amount,status,due_date) SELECT i,'OTHER-'||i,1,20,'unpaid','2020-01-01' FROM n;
- INSERT INTO invoices(id,invoice_number,customer_id,amount,status,due_date) VALUES(502,'ONLY-SECOND',2,100,'partial','2026-01-01');
+ INSERT INTO invoices(id,invoice_number,customer_id,amount,status,due_date,issue_date) SELECT i,'OTHER-'||i,1,20,'unpaid','2020-01-01','2020-01-01' FROM n;
+ INSERT INTO invoices(id,invoice_number,customer_id,amount,status,due_date,issue_date) VALUES(502,'ONLY-SECOND',2,100,'partial','2026-01-01','2025-12-15');
  INSERT INTO payments VALUES(1,502,40,5,'completed'),(2,502,5,0,'pending');
 `);
 function statement(sql,bindings=[]){
@@ -48,6 +48,10 @@ const load=id=>exports.loader({request:new Request("https://erp.test/billing/col
 data=await load(2);
 assert.equal(data.initialCustomer.id,2);
 assert.deepEqual(Array.from(data.invoices,x=>x.id),[502]);
+assert.equal(data.invoices[0].billing_period,'2025-12','Legacy invoice month follows its issue date, not its later due date');
+db.exec("UPDATE invoices SET billing_period='2026-01' WHERE id=502");
+assert.equal((await load(2)).invoices[0].billing_period,'2026-01','An explicit billing period remains authoritative');
+db.exec('UPDATE invoices SET billing_period=NULL WHERE id=502');
 const linked=renderToStaticMarkup(React.createElement(exports.default));
 assert.match(linked,/Second account/);
 assert.match(linked,/ONLY-SECOND/);
@@ -88,6 +92,7 @@ for(const [period,periodValue,from,to] of [['daily','2026-11-14','2026-11-14','2
  const filters=new URLSearchParams({period,period_value:periodValue,zone:'10',q:'Second',username:'second-pppoe',received_by:'1',approved_by:'1',entry_by:'1',method:'cash',status:'completed',limit:'25',page:'5'});
  data=await ledger(filters);
  assert.equal(data.initialCustomer,null);assert.equal(data.total,1);
+ assert.ok(data.invoices.length>0&&data.invoices.every(invoice=>invoice.billing_period==='2020-01'),'Unlinked invoice picker uses the same issue-date fallback');
  const html=renderToStaticMarkup(React.createElement(exports.default));
  const forms=Array.from(html.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/g),match=>match[0]);
  const localForms=forms.filter(form=>/type="search"/.test(form));

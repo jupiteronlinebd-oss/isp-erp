@@ -16,7 +16,8 @@ const customerRemainingDays = (value: string | null | undefined): string => {
 
 import { ConnectionDuration } from "../components/connection-duration";
 import { CustomerConnectionControl } from "../components/customer-connection-control";
-import { ClientNetworkDetails } from "../components/ClientNetworkDetails";
+import { ClientNetworkDetails, ClientTrafficSparkline } from "../components/ClientNetworkDetails";
+import { BillingStatusAction } from "../components/BillingStatusAction";
 import { CustomerStatusToggle } from "../components/customer-status-toggle";
 import { useUiLanguage } from "../lib/use-ui-language";
 
@@ -28,6 +29,7 @@ import { getCustomersPaginated } from "../lib/db";
 import { getCustomerPresenceCounts } from "../lib/customer-presence-summary";
 import { getStaffSession, hasPermission } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
+import { loadClientNetworkObservations } from "../lib/online-client-monitoring.server";
 import { getSmsConfig } from "../lib/sms";
 
 const filterLabel = {display:"grid",gap:5,fontSize:11,fontWeight:700,color:"#526777"} as const;
@@ -65,6 +67,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const filterPayments = (hasPermission(session,"billing.view") || hasPermission(session,"payments.view"))
     && mayReadColumn("Due") && mayReadColumn("Received");
   const filterInternet = hasPermission(session,"customers.update") && hasPermission(session,"network.mikrotik.manage") && mayReadColumn("Internet ON/OFF");
+  const canNetworkDetails = (adminScope || hasPermission(session,"network.nms.view")) && mayReadColumn("Server") && mayReadColumn("M.Status / Last Seen");
+  const canFilterServer = mayReadColumn("Server");
+  const canFilterConnection = mayReadColumn("C.Status") && mayReadColumn("M.Status / Last Seen");
+  if ((clean("server") && !canFilterServer) || (clean("connection_status") && !canFilterConnection)) throw new Response("Filter permission required", {status:403});
+  if (sort === "due" && !mayReadColumn("Due")) throw new Response("Sort permission required", {status:403});
   const payment = clean("payment_status"), internet = clean("internet_state");
   if ((payment&&!filterPayments)||(internet&&!filterInternet)) throw new Response("Filter permission required",{status:403});
   const filters = {
@@ -83,55 +90,20 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
   const result = await getCustomersPaginated(db, search, requestedPage, pageSize, status, filters, sort, direction, session);
   const { data: customerRows, pagination } = result;
-  // Derive live rates from the two newest cumulative samples belonging to each
-  // customer's current PPPoE session. A missing telemetry table/sample must not
-  // take down the customer list.
-  const liveTrafficByCustomer = new Map<number, any>();
-  const pageCustomerIds = customerRows.map((row: any) => Number(row.id)).filter((id: number) => Number.isSafeInteger(id) && id > 0);
-  try {
-    for (let offset = 0; offset < pageCustomerIds.length; offset += 100) {
-      const batch = pageCustomerIds.slice(offset, offset + 100);
-      const placeholders = batch.map(() => "?").join(",");
-      const liveRows = await db.prepare(`WITH active_sessions AS (
-        SELECT customer_id,router_id,session_id,ROW_NUMBER() OVER(PARTITION BY customer_id ORDER BY last_seen_at DESC,started_at DESC) AS active_rank
-        FROM network_pppoe_sessions WHERE status='active' AND ended_at IS NULL AND customer_id IN (${placeholders})
-      ), ranked_samples AS (
-        SELECT u.customer_id,u.download_bytes_total,u.upload_bytes_total,u.sampled_at,
-          ROW_NUMBER() OVER(PARTITION BY u.customer_id ORDER BY u.sampled_at DESC,u.id DESC) AS sample_rank
-        FROM network_pppoe_usage_samples u JOIN active_sessions a
-          ON a.customer_id=u.customer_id AND a.router_id=u.router_id AND a.session_id=u.session_id AND a.active_rank=1
-      )
-      SELECT latest.customer_id,latest.sampled_at,
-        CASE WHEN previous.sampled_at IS NOT NULL AND (julianday(latest.sampled_at)-julianday(previous.sampled_at))*86400.0 BETWEEN 1 AND 180
-          THEN MAX(0,latest.download_bytes_total-previous.download_bytes_total)*8.0/((julianday(latest.sampled_at)-julianday(previous.sampled_at))*86400.0) END AS download_bps,
-        CASE WHEN previous.sampled_at IS NOT NULL AND (julianday(latest.sampled_at)-julianday(previous.sampled_at))*86400.0 BETWEEN 1 AND 180
-          THEN MAX(0,latest.upload_bytes_total-previous.upload_bytes_total)*8.0/((julianday(latest.sampled_at)-julianday(previous.sampled_at))*86400.0) END AS upload_bps,
-        CASE WHEN previous.sampled_at IS NOT NULL
-          AND (julianday(latest.sampled_at)-julianday(previous.sampled_at))*86400.0 BETWEEN 1 AND 180
-          AND datetime(latest.sampled_at)>=datetime('now','-180 seconds') THEN 1 ELSE 0 END AS is_fresh
-      FROM ranked_samples latest LEFT JOIN ranked_samples previous
-        ON previous.customer_id=latest.customer_id AND previous.sample_rank=2
-      WHERE latest.sample_rank=1`).bind(...batch).all<any>();
-      for (const row of liveRows.results || []) liveTrafficByCustomer.set(Number(row.customer_id), row);
-      const durationRows = await db.prepare(`SELECT c.id AS customer_id,
-        (SELECT MAX(0,CAST((julianday('now')-julianday(s.started_at))*86400 AS INTEGER))
-          FROM network_pppoe_sessions s WHERE s.customer_id=c.id AND s.status='active' AND s.ended_at IS NULL
-          ORDER BY s.last_seen_at DESC,s.started_at DESC LIMIT 1) AS online_seconds,
-        CASE WHEN ccs.offline_since IS NOT NULL
-          THEN MAX(0,CAST((julianday('now')-julianday(ccs.offline_since))*86400 AS INTEGER)) END AS offline_seconds
-        FROM customers c LEFT JOIN customer_connection_state ccs ON ccs.customer_id=c.id
-        WHERE c.id IN (${placeholders})`).bind(...batch).all<any>();
-      for (const row of durationRows.results || []) {
-        const live = liveTrafficByCustomer.get(Number(row.customer_id)) || {};
-        live.online_seconds = row.online_seconds;
-        live.offline_seconds = row.offline_seconds;
-        liveTrafficByCustomer.set(Number(row.customer_id), live);
-      }
-    }
-  } catch {
-    // Keep the directory usable when accounting telemetry is unavailable.
-  }
-  const data = customerRows.map((row: any) => ({ ...row, live_traffic: liveTrafficByCustomer.get(Number(row.id)) || null }));
+  // Reuse the verified current-session reader for measured rates and sparklines.
+  // It rechecks Branch/POP, router identity, duplicate usernames and sample age.
+  const observations = canNetworkDetails ? await loadClientNetworkObservations(
+    db, customerRows.map((row: any) => Number(row.id)),
+    { staffId: session.staffId, allBranches: adminScope }, false, Date.now(), true,
+  ) : null;
+  const data = customerRows.map((row: any) => {
+    const observation = observations?.observations.get(Number(row.id));
+    return { ...row, live_traffic: observation ? {
+      download_bps: observation.download_bps, upload_bps: observation.upload_bps,
+      sampled_at: observation.rate_sampled_at, is_fresh: Boolean(observation.rate_sampled_at),
+      rate_history: observation.rate_history || [],
+    } : null };
+  });
   const [activeCount, dueCount, newCount, presence] = await Promise.all([
     db.prepare("SELECT COUNT(*) AS n FROM customers c WHERE c.archived_at IS NULL AND c.status = 'active'" + scopeSql).bind(...scopeArgs).first<any>(),
     db.prepare(`SELECT COUNT(DISTINCT c.id) AS n
@@ -175,7 +147,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare("SELECT z.id,z.name FROM config_options z WHERE z.category='zone' AND z.status='active'" + zoneScope + " ORDER BY z.name").bind(...scopeArgs).all<any>(),
     db.prepare("SELECT sz.id,sz.name,sz.parent_id FROM config_options sz WHERE sz.category='sub-zone' AND sz.status='active'" + subZoneScope + " ORDER BY sz.name").bind(...scopeArgs).all<any>(),
     db.prepare("SELECT p.id,p.name,p.speed_mbps,p.price FROM packages p WHERE p.is_active=1" + packageScope + " ORDER BY p.name").bind(...scopeArgs).all<any>(),
-    db.prepare("SELECT DISTINCT c.server_name AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.server_name,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>(),
+    canFilterServer ? db.prepare("SELECT DISTINCT c.server_name AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.server_name,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>() : Promise.resolve({results:[]}),
     db.prepare("SELECT DISTINCT c.protocol_type AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.protocol_type,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>(),
     db.prepare("SELECT DISTINCT c.mikrotik_profile AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.mikrotik_profile,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>(),
     db.prepare("SELECT DISTINCT c.client_type AS value FROM customers c WHERE c.archived_at IS NULL AND trim(COALESCE(c.client_type,''))<>''" + scopeSql + " ORDER BY value").bind(...scopeArgs).all<any>(),
@@ -183,9 +155,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare("SELECT v.value, COALESCE(c.name,upper(substr(v.value,1,1))||substr(v.value,2)) AS label FROM (SELECT 'left' AS value UNION ALL SELECT 'free' UNION ALL SELECT 'personal' UNION ALL SELECT 'inactive' UNION ALL SELECT 'active') v LEFT JOIN config_options c ON c.id=(SELECT id FROM config_options WHERE category='billing-status' AND lower(coalesce(code,name))=v.value ORDER BY id LIMIT 1)").all<any>(),
   ]);
 
+  const listView = await listForStaff(db,session,"clients",data,layout);
+  if (!mayReadColumn("M.Status / Last Seen")) for (const row of data) delete row.last_online_at;
   return {
     data,
-    listView: await listForStaff(db,session,"clients",data,layout),
+    listView,
+    canFilterServer, canFilterConnection,
     filterPayments,filterInternet,
     search,
     status,
@@ -201,13 +176,15 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       servers: serverRows.results || [], protocols: protocolRows.results || [], profiles: profileRows.results || [],
       clientTypes: clientTypeRows.results || [], connectionTypes: connectionRows.results || [], billingStatuses: billingRows.results || [],
     },
-    stats: { active: Number(activeCount?.n || 0), due: Number(dueCount?.n || 0), newThisMonth: Number(newCount?.n || 0), presence },
+    stats: { active: Number(activeCount?.n || 0), due: filterPayments ? Number(dueCount?.n || 0) : undefined, newThisMonth: Number(newCount?.n || 0), presence: canFilterConnection ? presence : {...presence, online:undefined, offline:undefined, unknown:undefined} },
     canBulk: Boolean(session && hasPermission(session,"customers.update")),
     canSync: Boolean(session && hasPermission(session,"network.mikrotik.manage")),
     canNotify,
     canPay,
     canBillingView: Boolean(session && hasPermission(session,"billing.view")),
-    canNetworkDetails: (adminScope || hasPermission(session,"network.nms.view")) && mayReadColumn("Server") && mayReadColumn("M.Status / Last Seen"),
+    canViewPayments: hasPermission(session,"payments.view"),
+    canEditPayment: hasPermission(session,"payments.remarks.edit") || hasPermission(session,"payments.assign_receiver"),
+    canNetworkDetails,
     smsConfigured: Boolean(smsConfig?.apiUrl),
     emailConfigured: Boolean(integrationEnv.RESEND_API_KEY?.trim() && integrationEnv.INVOICE_FROM_EMAIL?.trim()),
     staff: staffRows.results || [], boxes: boxRows.results || [],
@@ -238,7 +215,7 @@ export default function CustomersPage() {
     const labels: Record<string,string> = { active:"Active", inactive:"Inactive", left:"Left", blocked:"Blocked", online:"Online", offline:"Offline", unknown:"Unknown", pending:"Pending", paid:"Paid", unpaid:"Unpaid", overdue:"Overdue", partial:"Partially Paid", completed:"Completed", failed:"Failed", disabled:"Disabled", enabled:"Enabled", expired:"Expired", cancelled:"Cancelled" };
     return labels[key] ? t(labels[key]) : raw || t("Unknown");
   };
-const { listView, data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, canNetworkDetails, filterPayments, filterInternet, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
+const { listView, data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, canViewPayments, canEditPayment, canNetworkDetails, canFilterServer, canFilterConnection, filterPayments, filterInternet, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
     useLoaderData<typeof loader>();
   const navigate=useNavigate();
   const revalidator = useRevalidator();
@@ -249,6 +226,10 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
     return () => window.clearInterval(timer);
   }, [revalidator]);
   const canSelect = canBulk || canSync || canNotify || canBillingView;
+  const receiveAction = listView.items.find(item => item.id === "receive");
+  const mayCollect = Boolean(canPay && canViewPayments && receiveAction);
+  const sourceFieldVisible = (id: string) => listView.items.some(item => item.id === id && item.place === "column");
+  const canShowNetworkDetails = canNetworkDetails && sourceFieldVisible("c18") && sourceFieldVisible("c19");
   const [selected, setSelected] = useState<number[]>([]);
   const [bulkOpen,setBulkOpen]=useState(false);
   const [bulkAction, setBulkAction] = useState("set-status");
@@ -320,15 +301,6 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
     let rate = bps, unit = 0;
     while (rate >= 1000 && unit < units.length - 1) { rate /= 1000; unit++; }
     return `${rate.toFixed(unit === 0 ? 0 : 2)} ${units[unit]}`;
-  };
-  const formatStatusDuration = (value: unknown) => {
-    const seconds = Math.max(0, Math.floor(Number(value) || 0));
-    const days = Math.floor(seconds / 86400), hours = Math.floor((seconds % 86400) / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    if (days) return `${days}d ${hours}h`;
-    if (hours) return `${hours}h ${minutes}m`;
-    if (minutes) return `${minutes}m ${seconds % 60}s`;
-    return `${seconds}s`;
   };
 
   const directoryParams = (number: number) => {
@@ -422,7 +394,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
       <div className="customer-header">
         <div className="roster-page-title">
           <h1>{t("Client List (V4)")}</h1>
-          <span className="roster-title-count">{t("Total")} {stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"} · {t("Online")} {stats.presence.available?stats.presence.online.toLocaleString("en-BD"):"—"} · {t("Offline")} {stats.presence.available?stats.presence.offline.toLocaleString("en-BD"):"—"}</span>
+          <span className="roster-title-count">{t("Total")} {stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"} · {t("Online")} {stats.presence.available?stats.presence.online?.toLocaleString("en-BD")||"—":"—"} · {t("Offline")} {stats.presence.available?stats.presence.offline?.toLocaleString("en-BD")||"—":"—"}</span>
         </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -443,11 +415,11 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
 
       <section className="roster-kpis" aria-label={t("Customer Summary")}>
         <Link className="roster-kpi" to="/customers"><span className="roster-kpi-icon" aria-hidden="true">♙</span><span><strong>{stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"}</strong><small>{t("Total Clients")}</small></span></Link>
-        <Link className="roster-kpi" to="/customers?connection_status=online"><span className="roster-kpi-icon" aria-hidden="true">◉</span><span><strong>{stats.presence.available?stats.presence.online.toLocaleString("en-BD"):"—"}</strong><small>{t("Online Clients")}</small></span></Link>
-        <Link className="roster-kpi" to="/customers?connection_status=offline"><span className="roster-kpi-icon" aria-hidden="true">◉</span><span><strong>{stats.presence.available?stats.presence.offline.toLocaleString("en-BD"):"—"}</strong><small>{t("Offline Clients")}</small></span></Link>
+        {canFilterConnection&&<Link className="roster-kpi" to="/customers?connection_status=online"><span className="roster-kpi-icon" aria-hidden="true">◉</span><span><strong>{stats.presence.available?stats.presence.online?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Online Clients")}</small></span></Link>}
+        {canFilterConnection&&<Link className="roster-kpi" to="/customers?connection_status=offline"><span className="roster-kpi-icon" aria-hidden="true">◉</span><span><strong>{stats.presence.available?stats.presence.offline?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Offline Clients")}</small></span></Link>}
         <Link className="roster-kpi" to="/customers?status=active"><span className="roster-kpi-icon" aria-hidden="true">▤</span><span><strong>{stats.active.toLocaleString("en-BD")}</strong><small>{t("Running Clients")}</small></span></Link>
-        {filterPayments&&<Link className="roster-kpi" to={filterUrl({payment_status:"unpaid"})}><span className="roster-kpi-icon" aria-hidden="true">◷</span><span><strong>{stats.due.toLocaleString("en-BD")}</strong><small>{t("Clients With Due")}</small></span></Link>}
-        <Link className="roster-kpi" to="/customers?connection_status=unknown" title={t("Unverified or stale")}><span className="roster-kpi-icon" aria-hidden="true">?</span><span><strong>{stats.presence.available?stats.presence.unknown.toLocaleString("en-BD"):"—"}</strong><small>{t("Unknown / Stale Clients")}</small></span></Link>
+        {filterPayments&&<Link className="roster-kpi" to={filterUrl({payment_status:"unpaid"})}><span className="roster-kpi-icon" aria-hidden="true">◷</span><span><strong>{stats.due?.toLocaleString("en-BD")||"—"}</strong><small>{t("Clients With Due")}</small></span></Link>}
+        {canFilterConnection&&<Link className="roster-kpi" to="/customers?connection_status=unknown" title={t("Unverified or stale")}><span className="roster-kpi-icon" aria-hidden="true">?</span><span><strong>{stats.presence.available?stats.presence.unknown?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Unknown / Stale Clients")}</small></span></Link>}
       </section>
       <nav className="roster-filterbar" aria-label={t("Client filters")}>
         <div className="list-search"><input data-list-search form="client-list-filters" aria-label={t("Search")} type="search" name="q" defaultValue={search} placeholder={t("Search name, code, PPPoE, mobile…")} /><button type="submit" form="client-list-filters">{t("Search")}</button></div>
@@ -455,8 +427,8 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         <select aria-label={t("Package")} value={filters.packageId} onChange={e=>navigate(filterUrl({package:e.target.value}))}><option value="">{t("All Packages")}</option>{filterOptions.packages.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
         <div className="roster-tabs">
           <Link to={filterUrl({connection_status:"",payment_status:"",internet_state:""})} aria-current={!filters.connectionStatus&&!filters.paymentStatus&&!filters.internetState?"page":undefined}>{t("All")}</Link>
-          <Link to={filterUrl({connection_status:"online",payment_status:""})} aria-current={filters.connectionStatus==="online"?"page":undefined}>{t("Online")}</Link>
-          <Link to={filterUrl({connection_status:"offline",payment_status:""})} aria-current={filters.connectionStatus==="offline"?"page":undefined}>{t("Offline")}</Link>
+          {canFilterConnection&&<Link to={filterUrl({connection_status:"online",payment_status:""})} aria-current={filters.connectionStatus==="online"?"page":undefined}>{t("Online")}</Link>}
+          {canFilterConnection&&<Link to={filterUrl({connection_status:"offline",payment_status:""})} aria-current={filters.connectionStatus==="offline"?"page":undefined}>{t("Offline")}</Link>}
           {filterPayments&&<Link to={filterUrl({payment_status:"unpaid",connection_status:""})} aria-current={filters.paymentStatus==="unpaid"?"page":undefined}>{t("Due")}</Link>}
         </div>
         <ListColumns list="clients" view={listView}/>
@@ -478,7 +450,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
           {label:"Offline",params:{connection_status:"offline"}},
           {label:"Disabled",params:{status:"blocked"}},
           {label:"Expiring Soon",params:{expire_from:new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()),expire_to:new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(Date.now()+7*86400000))}}
-        ] as const).map(item=>{
+        ] as const).filter(item=>canFilterConnection||!["Online","Offline"].includes(item.label)).map(item=>{
           const current=directoryParams(1);
           ["page","connection_status","status","expire_from","expire_to"].forEach(key=>current.delete(key));
           if(item.label==="All"){current.delete("payment_status");current.delete("internet_state");}
@@ -491,7 +463,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
               <label style={filterLabel}>{t("Customer Status")}
             <select name="status" defaultValue={status} aria-label={t("Filter customer status")}><option value="">{t("All client statuses")}</option><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option><option value="deactivated">{t("Deactivated")}</option><option value="waiver">{t("Waiver")}</option></select>
               </label>
-              <label style={filterLabel}>{t("Server")}<select name="server" defaultValue={filters.server} style={filterControl}><option value="">{t("All Servers")}</option>{filterOptions.servers.map((x:any)=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></label>
+              <label style={filterLabel}>{t("Server")}<select disabled={!canFilterServer} name="server" defaultValue={filters.server} style={filterControl}><option value="">{t("All Servers")}</option>{filterOptions.servers.map((x:any)=><option key={x.value} value={x.value}>{x.label||x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Protocol Type")}<select name="protocol" defaultValue={filters.protocol} style={filterControl}><option value="">{t("All Protocols")}</option>{filterOptions.protocols.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Profile")}<select name="profile" defaultValue={filters.profile} style={filterControl}><option value="">{t("All Profiles")}</option>{filterOptions.profiles.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Sub Zone")}<select name="sub_zone" defaultValue={filters.subZone} style={filterControl}><option value="">{t("All Sub Zones")}</option>{filterOptions.subZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
@@ -500,7 +472,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
               <label style={filterLabel}>{t("Client Type")}<select name="client_type" defaultValue={filters.clientType} style={filterControl}><option value="">{t("All Client Types")}</option>{filterOptions.clientTypes.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Connection Type")}<select name="connection_type" defaultValue={filters.connectionType} style={filterControl}><option value="">{t("All Connection Types")}</option>{filterOptions.connectionTypes.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
               <label style={filterLabel}>{t("Billing Status")}<select name="billing_status" defaultValue={filters.billingStatus} style={filterControl}><option value="">{t("All Billing Statuses")}</option>{filterOptions.billingStatuses.map((x:any)=><option key={x.value} value={x.value}>{x.value}</option>)}</select></label>
-              <label style={filterLabel}>{t("MikroTik Status")}<select name="connection_status" defaultValue={filters.connectionStatus} style={filterControl}><option value="">{t("All Live Statuses")}</option><option value="online">{t("Online")}</option><option value="offline">{t("Offline")}</option><option value="unknown">{t("Unknown / stale")}</option></select></label>
+              <label style={filterLabel}>{t("MikroTik Status")}<select disabled={!canFilterConnection} name="connection_status" defaultValue={filters.connectionStatus} style={filterControl}><option value="">{t("All Live Statuses")}</option><option value="online">{t("Online")}</option><option value="offline">{t("Offline")}</option><option value="unknown">{t("Unknown / stale")}</option></select></label>
               <label style={filterLabel}>{t("Assigned To")}<select name="assigned_to" defaultValue={filters.assignedTo} style={filterControl}><option value="">{t("All Staff")}</option>{filterOptions.staff.map((x:any)=><option key={x.id} value={x.name}>{x.name}</option>)}</select></label>
               <label style={filterLabel}>{t("Expire Date From")}<input type="date" name="expire_from" defaultValue={filters.expireFrom} style={filterControl}/></label>
               <label style={filterLabel}>{t("Expire Date To")}<input type="date" name="expire_to" defaultValue={filters.expireTo} style={filterControl}/></label>
@@ -572,13 +544,13 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <GroupedListCells groups={clientGroups} list="clients" view={listView} row={customer}>
                     <td><CopyClientValue label={t("Code")} value={customer.client_code}/></td>
                     <td><CopyClientValue label="PPP" value={customer.username}/></td>
-                    <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}<i className={"roster-presence-dot "+String(customer.connection_status||"unknown")}/></span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div></td>
+                    <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}{sourceFieldVisible("c20")&&<i className={"roster-presence-dot "+String(customer.connection_status||"unknown")} data-list-col="c20"/>}</span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
                     <td><div className="roster-phone">{customer.mobile_number||customer.phone||"—"}{(customer.mobile_number||customer.phone)&&<a href={whatsAppUrl(customer.mobile_number||customer.phone)} target="_blank" rel="noreferrer" aria-label={t("Open WhatsApp")} title={t("Open WhatsApp")}>↗</a>}</div></td>
                     <td><span className="roster-code">⌖ {[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" · ")||t("Not assigned")}</span></td>
                     <td>{customer.client_type||"—"}</td>
                     <td>{customer.connection_type||"—"}</td>
                     <td>{customer.present_address||customer.address||"—"}</td>
-                    <td><span className="roster-package">{customer.package_name||t("No package")}{customer.speed_mbps&&!String(customer.package_name||"").toLowerCase().includes(String(customer.speed_mbps)+" mbps")?` · ${customer.speed_mbps} Mbps`:""}</span><div className={"roster-traffic "+(customer.connection_status==="online"&&customer.live_traffic?.is_fresh?"is-fresh":"")} title={customer.live_traffic?.sampled_at||t("Waiting for fresh samples from this active PPPoE session")}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.download_bps):"—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.upload_bps):"—"}{!(customer.connection_status==="online"&&customer.live_traffic?.is_fresh)&&<small> · {t("no fresh sample")}</small>}</div><ClientNetworkDetails customerId={Number(customer.id)} allowed={canNetworkDetails} mode="traffic" label={t("Live graph")}/></td>
+                    <td><span className="roster-package">{customer.package_name||t("No package")}{customer.speed_mbps&&!String(customer.package_name||"").toLowerCase().includes(String(customer.speed_mbps)+" mbps")?` · ${customer.speed_mbps} Mbps`:""}</span>{canShowNetworkDetails&&<div className="roster-bandwidth" data-list-col="c18"><div data-list-col="c19"><div className={"roster-traffic "+(customer.connection_status==="online"&&customer.live_traffic?.is_fresh?"is-fresh":"")} title={customer.live_traffic?.sampled_at||t("Waiting for fresh samples from this active PPPoE session")}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.download_bps):"—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.upload_bps):"—"}{!(customer.connection_status==="online"&&customer.live_traffic?.is_fresh)&&<small> · {t("no fresh sample")}</small>}</div>{customer.connection_status==="online"&&customer.live_traffic?.is_fresh&&<ClientTrafficSparkline history={customer.live_traffic.rate_history||[]} compact/>}<ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="traffic" label={t("Live graph")}/></div></div>}</td>
                     <td>{customer.mikrotik_profile||"—"}</td>
                     <td>{customer.device_serial||"—"}</td>
                     <td><span className={"roster-expiry "+(customerRemainingDays(customer.expire_date).startsWith("Expired")?"expired":"")}>{t("Exp")}: {customer.expire_date?String(customer.expire_date).slice(0,10):"—"} {customer.expire_date&&`(${customerRemainingDays(customer.expire_date)})`}</span></td>
@@ -588,13 +560,13 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <td><span className={Number(customer.due)>0?"roster-due":"roster-paid"}>{money(customer.due)}</span></td>
                     <td>{money(customer.advance)}</td>
                     <td>{customer.last_payment||"—"}</td>
-                    <td><span className="roster-package">◉ {customer.server_name||t("Not assigned")}</span><ClientNetworkDetails customerId={Number(customer.id)} allowed={canNetworkDetails}/></td>
+                    <td><span className="roster-package">◉ {customer.server_name||t("Not assigned")}</span></td>
                     <td><ConnectionDuration status={customer.observed_connection_status} since={customer.observed_connection_status==="online"?customer.online_since:customer.offline_since}/></td>
                     <td><span className={"roster-presence "+String(customer.connection_status||"unknown")}>{localizedKnownStatus(customer.connection_status||"unknown")}</span></td>
                     <td>{customerRemainingDays(customer.expire_date)}</td>
-                    <td><span className={"customer-status "+String(customer.billing_status||"pending")}>{localizedKnownStatus(customer.billing_status||"pending")}</span></td>
+                    <td><div title={t("Billing status")+": "+localizedKnownStatus(customer.billing_status)}>{filterPayments?<BillingStatusAction customerId={Number(customer.id)} customerCode={customer.client_code||customer.username||""} customerName={customer.name||""} phone={customer.mobile_number||customer.phone||undefined} due={customer.due} received={customer.received} expiry={customer.expire_date} status={customer.list_payment_status||"no-invoice"} style={{color:receiveAction?.text||undefined,background:receiveAction?.background||undefined}} allowed={mayCollect} canViewPayments={canViewPayments} canEditPayment={canEditPayment} onUpdated={()=>revalidator.revalidate()}/>:<span className={"customer-status "+String(customer.billing_status||"pending")}>{localizedKnownStatus(customer.billing_status||"pending")}</span>}</div></td>
                     <td><CustomerConnectionControl customerId={Number(customer.id)} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact/></td>
-                    <td><ListActions list="clients" mode="row" view={listView} row={customer} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
+                    <td><ListActions list="clients" mode="row" view={listView} row={customer} exclude={["receive"]} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
                     </GroupedListCells>
                   </tr>
                 ))

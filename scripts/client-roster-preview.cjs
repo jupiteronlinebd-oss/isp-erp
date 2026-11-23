@@ -40,6 +40,7 @@ function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-roster
   const rootId = gather(path.join(repo, 'app/root.tsx'));
   const customerId = gather(path.join(repo, 'app/routes/customers._index.tsx'));
   const billingId = gather(path.join(repo, 'app/routes/billing-list.tsx'));
+  const monitoringId = gather(path.join(repo, 'app/routes/network-online-clients.tsx'));
   const logo = 'data:image/svg+xml;base64,' + fs.readFileSync(path.join(repo, 'public/jupiter-logo.svg')).toString('base64');
   const entry = `import * as React from 'react';
 import * as ReactDOM from 'react-dom';
@@ -54,7 +55,7 @@ const cache={};
 function __r(id){if(id==='react')return React;if(id==='react-dom')return ReactDOM;if(id==='react-dom/client')return ReactDOMClient;if(id==='react/jsx-runtime')return jsxRuntime;if(id==='react-router')return Router;if(cache[id])return cache[id].exports;const module=cache[id]={exports:{}};if(!modules[id])throw Error('Unmapped fixture module '+id);modules[id](module,module.exports);return module.exports;}
 ${fs.readFileSync(path.join(__dirname, 'fixtures/client-roster-preview.js'), 'utf8')}
 const Root=__r(${JSON.stringify(rootId)});
-const Route=__r(page==='billing'?${JSON.stringify(billingId)}:${JSON.stringify(customerId)}).default;
+const Route=__r(page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:${JSON.stringify(customerId)}).default;
 ReactDOMClient.createRoot(document).render(React.createElement(Root.Layout,null,React.createElement(DataContext.Provider,{value:rootData},React.createElement(Root.default))));
 `;
   const entryPath = path.join(outputDirectory, 'entry.jsx');
@@ -63,7 +64,7 @@ ReactDOMClient.createRoot(document).render(React.createElement(Root.Layout,null,
     target: 'chrome120', nodePaths: [path.join(repo, 'node_modules')], define: { 'process.env.NODE_ENV': '"development"' }, logLevel: 'error' });
   fs.writeFileSync(path.join(outputDirectory, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script src="./app.js"></script></body></html>');
   const inlineScript = fs.readFileSync(path.join(outputDirectory, 'app.js'), 'utf8').replace(/<\/script/gi, '<\\/script');
-  for (const page of ['customers', 'billing']) fs.writeFileSync(path.join(outputDirectory, `jupiter-${page}-preview.html`),
+  for (const page of ['customers', 'billing', 'monitoring']) fs.writeFileSync(path.join(outputDirectory, `jupiter-${page}-preview.html`),
     `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JupiterBD ${page} — actual UI, fixture data</title></head><body><script>window.__previewPage=${JSON.stringify(page)};\n${inlineScript}</script></body></html>`);
   return { directory: outputDirectory, modules: modules.size, styles: styles.map(item => item.id) };
 }

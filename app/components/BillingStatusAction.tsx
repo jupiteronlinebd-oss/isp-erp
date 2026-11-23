@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useFetcher } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
+import { ListActionDisclosure } from "./ListColumns";
 import "../styles/billing-status-action.css";
 
 export type BillingStatusActionProps = {
@@ -17,46 +18,80 @@ export type BillingStatusActionProps = {
   canViewPayments?: boolean;
   canEditPayment?: boolean;
   receiptPaymentId?: number | null;
+  style?: CSSProperties;
   onUpdated?: () => void;
 };
 
 const money = (value: number) => "৳" + value.toLocaleString("en-BD", { maximumFractionDigits: 2 });
 const collectionUrl = (customerId: number) => "/billing/collections?customer_id=" + encodeURIComponent(String(customerId));
+const ledgerKey = (props: BillingStatusActionProps) => JSON.stringify([props.customerId, props.period || null,
+  props.status, props.due ?? null, props.received ?? null, props.receiptPaymentId ?? null]);
+
+type ApprovedReceiptData = { customer_id: number; billing_period: string | null; receipt_payment_id: number | null };
+function ApprovedReceiptLink({ customerId, period }: { customerId: number; period?: string }) {
+  const { language } = useUiLanguage();
+  const bn = language === "bn";
+  const fetcher = useFetcher<ApprovedReceiptData>();
+  useEffect(() => {
+    void fetcher.load(collectionUrl(customerId) + "&view=approved-receipt" + (period ? "&billing_period=" + encodeURIComponent(period) : ""));
+  }, [customerId, period]);
+  const data = fetcher.data;
+  const ready = fetcher.state === "idle" && data?.customer_id === customerId && data?.billing_period === (period || null);
+  if (!ready) return <span className="billing-unavailable" role="status">{bn ? "অনুমোদিত রসিদ খোঁজা হচ্ছে…" : "Checking approved receipt…"}</span>;
+  if (!Number.isSafeInteger(data.receipt_payment_id) || Number(data.receipt_payment_id) < 1)
+    return <span className="billing-unavailable">{bn ? "অনুমোদিত রসিদ পাওয়া যায়নি" : "Approved receipt unavailable"}</span>;
+  return <a href={`/billing/payment-receipt?payment_id=${data.receipt_payment_id}`} target="_blank" rel="noopener noreferrer">
+    {period ? (bn ? "রসিদ দেখুন / প্রিন্ট" : "View / Print Receipt") : (bn ? "সর্বশেষ অনুমোদিত রসিদ" : "Latest Approved Receipt")}
+  </a>;
+}
 
 /** The bill status is the collection action; settlement still belongs to the existing payment API. */
 export function BillingStatusAction(props: BillingStatusActionProps) {
   const { t, language } = useUiLanguage();
   const bn = language === "bn";
-  const [open, setOpen] = useState(false);
-  const [pending, setPending] = useState(false);
-  useEffect(() => { if (props.status === "paid") setPending(false); }, [props.status]);
+  const identity = `${props.customerId}:${props.period || "all"}`;
+  const currentLedger = ledgerKey(props);
+  const [openFor, setOpenFor] = useState<string | null>(null);
+  const [receiptOpenFor, setReceiptOpenFor] = useState<string | null>(null);
+  const [submittedFor, setSubmittedFor] = useState<string | null>(null);
+  const open = openFor === identity && props.allowed;
+  const submitted = submittedFor === currentLedger && props.status !== "paid" && props.canViewPayments;
+  // A local submission notice cannot assert the approval state after the ledger
+  // changes, including a partial approval that leaves the status "partial".
+  useEffect(() => { setSubmittedFor(null); }, [currentLedger]);
+  useEffect(() => { setOpenFor(null); setReceiptOpenFor(null); }, [identity, props.allowed]);
+  useEffect(() => { if (props.status === "paid") setOpenFor(null); }, [props.status]);
   const amount = typeof props.due === "number" && Number.isFinite(props.due) ? " " + money(Math.max(0, props.due)) : "";
   const label = props.status === "paid" ? "✓ " + t("Paid") : props.status === "partial"
     ? t("Partial") + amount : props.status === "no-invoice" ? (bn ? "ইনভয়েস নেই" : "No invoice") : t("Due") + amount;
   const ledgerUrl = "/billing/collections?period=custom&q=" + encodeURIComponent(props.customerCode);
   const hasReceipt = props.canViewPayments && Number.isSafeInteger(props.receiptPaymentId) && Number(props.receiptPaymentId) > 0;
+  const actionLabel = props.status === "partial" ? (bn ? "বাকি টাকা দিন" : "Pay Remaining") : (bn ? "এখন বিল দিন" : "Pay Now");
+  const buttonStyle = { ...props.style, "--billing-status-custom-background": props.style?.background || props.style?.backgroundColor,
+    "--billing-status-custom-color": props.style?.color } as CSSProperties;
+  const paidSummaryProps = {className:"billing-status-button paid", style:buttonStyle, "data-menu-key":"billing-status-paid", "aria-label":`${label}: ${props.customerName}`};
 
   return <div className="billing-status-action" data-menu-key="billing-status">
-    {props.status === "paid" ? <details className="billing-status-menu">
-      <summary className="billing-status-button paid" aria-label={`${label}: ${props.customerName}`}>
-        {label}<span aria-hidden="true">⌄</span>
-      </summary>
-      <div className="billing-status-options">
+    {props.status === "paid" ? <ListActionDisclosure key={identity} className="billing-status-menu" panelClassName="billing-status-options"
+      summaryProps={paidSummaryProps}
+      summary={<><span>{label}</span><span aria-hidden="true">⌄</span></>}
+      onToggle={isOpen => setReceiptOpenFor(isOpen ? identity : null)}>
         {hasReceipt ? <a href={`/billing/payment-receipt?payment_id=${props.receiptPaymentId}`} target="_blank" rel="noopener noreferrer">{bn ? "রসিদ দেখুন / প্রিন্ট" : "View / Print Receipt"}</a>
+          : props.canViewPayments && receiptOpenFor === identity ? <ApprovedReceiptLink key={identity} customerId={props.customerId} period={props.period} />
           : <span className="billing-unavailable">{bn ? "অনুমোদিত রসিদ পাওয়া যায়নি" : "Approved receipt unavailable"}</span>}
         {props.canViewPayments && <a href={ledgerUrl}>{bn ? "আদায়ের ইতিহাস" : "Payment History"}</a>}
         {props.canViewPayments && props.canEditPayment && <a href={ledgerUrl}>{bn ? "আদায়ের মন্তব্য সম্পাদনা" : "Edit Payment Notes"}</a>}
         <button type="button" disabled>{bn ? "WhatsApp / SMS রসিদ পাঠানো অনুপলব্ধ" : "WhatsApp / SMS receipt unavailable"}</button>
         <button type="button" disabled>{bn ? "রিফান্ড অনুপলব্ধ" : "Refund unavailable"}</button>
-      </div>
-    </details> : <button type="button" className={`billing-status-button ${props.status}`}
+    </ListActionDisclosure> : <button type="button" className={`billing-status-button ${props.status}`} style={buttonStyle}
       data-menu-key="receive-bill" disabled={!props.allowed || props.status === "no-invoice"}
-      title={props.allowed ? (bn ? "দ্রুত বিল আদায়" : "Pay Now — Quick Collect") : (bn ? "বিল আদায়ের অনুমতি প্রয়োজন" : "Payment collection permission required")}
-      aria-label={`${label}: ${props.customerName}; ${bn ? "দ্রুত বিল আদায়" : "Quick Collect"}`}
-      onClick={() => setOpen(true)}><span aria-hidden="true">{props.status === "no-invoice" ? "—" : "▣"}</span>{label}</button>}
-    {pending && <small className="billing-pending-note" role="status">{bn ? "আদায় জমা হয়েছে · অনুমোদন বাকি" : "Payment submitted · approval pending"}</small>}
-    {open && <QuickCollectDialog key={`${props.customerId}:${props.period || "all"}`} {...props}
-      onClose={() => setOpen(false)} onSubmitted={() => { setPending(true); props.onUpdated?.(); }} />}
+      title={props.allowed ? actionLabel : (bn ? "বিল আদায়ের অনুমতি প্রয়োজন" : "Payment collection permission required")}
+      aria-label={`${label}: ${props.customerName}${props.allowed && props.status !== "no-invoice" ? "; " + actionLabel : ""}`}
+      onClick={() => setOpenFor(identity)}><span className="billing-status-label" aria-hidden="true"><span>{props.status === "no-invoice" ? "—" : "▣"}</span>{label}</span>
+      {props.allowed && props.status !== "no-invoice" && <span className="billing-status-hover" aria-hidden="true">{actionLabel}</span>}</button>}
+    {submitted && <small className="billing-pending-note" role="status">{bn ? "আদায় জমা হয়েছে · অনুমোদনের অবস্থা দেখুন" : "Payment submitted · Check approval"}</small>}
+    {open && <QuickCollectDialog key={identity} {...props}
+      onClose={() => setOpenFor(null)} onSubmitted={() => { setSubmittedFor(currentLedger); props.onUpdated?.(); }} />}
   </div>;
 }
 
@@ -164,19 +199,21 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
       <header><div><small>{props.period || t("Billing")}</small><h2 id={`quick-collect-title-${props.customerId}`}>{bn ? "দ্রুত বিল আদায়" : "Quick Collect"}</h2></div>
         <button type="button" className="quick-collect-close" disabled={saving} aria-label={t("Close")} onClick={props.onClose}>×</button></header>
       <section className="quick-collect-customer"><div><strong>{props.customerName}</strong><small>{props.customerCode}{props.phone ? " · " + props.phone : ""}</small></div>
-        {props.due !== undefined && <div><small>{bn ? "নির্বাচিত মাসের বকেয়া" : "Selected month due"}</small><strong>{money(Math.max(0, props.due))}</strong></div>}</section>
+        {props.due !== undefined && <div><small>{props.period ? (bn ? "নির্বাচিত মাসের বকেয়া" : "Selected month due") : (bn ? "মোট বকেয়া" : "Total due")}</small><strong>{money(Math.max(0, props.due))}</strong></div>}</section>
       {submission ? <section className="quick-collect-result" role="status">
         <h3>{bn ? "আদায় জমা হয়েছে" : "Payment submitted"}</h3>
-        <p>{bn ? "অনুমোদন বাকি। অনুমোদিত হওয়ার পর Paid স্ট্যাটাস ও রসিদ পাওয়া যাবে।" : "Approval pending. Paid status and the approved receipt become available after approval."}</p>
+        <p>{bn ? "অনুমোদনের জন্য জমা হয়েছে। বর্তমান অবস্থা আদায়ের ইতিহাসে দেখুন।" : "Submitted for approval. Check payment history for current status."}</p>
         <dl><div><dt>{t("Reference")}</dt><dd>{submission.receipt_id}</dd></div>
-          {submission.applied !== undefined && <div><dt>{bn ? "বিলে জমা (অনুমোদন বাকি)" : "Applied to invoice (pending)"}</dt><dd>{money(submission.applied)}</dd></div>}
+          {submission.applied !== undefined && <div><dt>{bn ? "বিলে জমা দেওয়া পরিমাণ" : "Submitted toward invoice"}</dt><dd>{money(submission.applied)}</dd></div>}
           {Number(submission.advance || 0) > 0 && <div><dt>{t("Advance")}</dt><dd>{money(Number(submission.advance))}</dd></div>}</dl>
         <div className="quick-collect-footer"><a href={"/billing/collections?period=custom&q=" + encodeURIComponent(String(submission.receipt_id))}>{bn ? "আদায়ের তথ্য দেখুন" : "View Payment Entry"}</a>
           <button type="button" onClick={props.onClose}>{t("Done")}</button></div>
       </section> : <>
         {!ready && <p role="status">{bn ? "ইনভয়েসের তথ্য আসছে…" : "Loading invoice details…"}</p>}
         {ready && !data?.canCreate && <p role="alert">{bn ? "বিল আদায়ের অনুমতি প্রয়োজন।" : "Payment collection permission required."}</p>}
-        {ready && !invoices.some(invoice => Number(invoice.amount) > Number(invoice.received || 0)) && <p role="status">{bn ? "এই মাসের আদায়যোগ্য বকেয়া নেই। কোনো আদায়ের অনুমোদন বাকি থাকতে পারে।" : "No collectable balance for this month. A payment may already be awaiting approval."}</p>}
+        {ready && !invoices.some(invoice => Number(invoice.amount) > Number(invoice.received || 0)) && <p role="status">{props.period
+          ? (bn ? "এই মাসের আদায়যোগ্য বকেয়া নেই। কোনো আদায়ের অনুমোদন বাকি থাকতে পারে।" : "No collectable balance for this month. A payment may already be awaiting approval.")
+          : (bn ? "আদায়যোগ্য বকেয়া নেই। কোনো আদায়ের অনুমোদন বাকি থাকতে পারে।" : "No collectable balance. A payment may already be awaiting approval.")}</p>}
         {ready && data?.canCreate && invoices.length > 0 && <form onSubmit={submit}>
           <fieldset disabled={saving || uncertain}>
             <label>{t("Invoice")}<select required value={invoiceId} onChange={event => {

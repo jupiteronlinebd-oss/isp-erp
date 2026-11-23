@@ -20,13 +20,17 @@ context.getStaffSession = async () => {
   if (authOutage) throw new Error('Fixture private session-store outage');
   return principal;
 };
-// Layout permissions and concurrent edits are covered by test-staff-list-layout.
+// Load the real column projection as well as the route. Layout persistence and
+// concurrent edits remain covered by test-staff-list-layout.
 context.tableSettings=async()=>null;context.mergeTable=async(db,list,layout)=>layout;context.readListLayout=async()=>({revision:0,items:[]});
-context.listForStaff = async () => ({revision:0,items:[],canManage:false});
 const listLayoutModule=await import('../app/lib/list-layout.ts');
 context.columnNames=listLayoutModule.columnNames;
 context.VERIFIED_CUSTOMER_ONU_SQL=(await import('../app/lib/verified-customer-onu.server.ts')).VERIFIED_CUSTOMER_ONU_SQL;
 context.hasPermission = (session, key) => session?.permissions.some(p => p === '*' || p === key);
+context.manageLists='settings.list_layout.manage';
+const layoutSource=fs.readFileSync('app/lib/list-layout.server.ts','utf8');
+const projectionSource=layoutSource.slice(layoutSource.indexOf('const actionRights'),layoutSource.indexOf('export async function saveList'));
+vm.runInContext(stripTypeScriptTypes(projectionSource,{mode:'strip'}).replace('export async function listForStaff','async function listForStaff')+'\nglobalThis.listForStaff=listForStaff;',context);
 context.loadClientNetworkObservations=async(db,ids)=>({observations:new Map(ids.map(id=>[id,{download_bps:null,upload_bps:null,rate_sampled_at:null,rate_history:[]}]))});
 context.getSmsConfig = async () => { smsReads++; return { apiUrl: 'https://sms.example.invalid/' }; };
 const source = fs.readFileSync('app/routes/billing-list.tsx', 'utf8');
@@ -202,6 +206,66 @@ assert.equal(mixed.periodSummary.paid_clients+mixed.periodSummary.unpaid_clients
 sqlite.exec('DELETE FROM invoices WHERE id=777');
 console.log('PASS V4 Billing month: invoice-period balances/receipts, real status counts, completed-method filters, later settlement, receipt authorization and column alias redaction.');
 
+// Denied fields cannot reappear in legacy totals, month aliases, options, or
+// filter/sort results. Exercise the real listForStaff row redaction too.
+principal=actor(100);
+const denyField=(id,key='permission')=>async()=>({revision:1,items:listLayoutModule.initialItems('billing').map(item=>item.id===id?{...item,[key]:'payments.view'}:item)});
+for(const [id,key,rowKeys,summaryKeys,monthKeys] of [
+  ['c14','permission',['due','period_due','list_payment_status','period_payment_status'],['due','paid_clients','unpaid_clients'],['due','paid_clients','unpaid_clients','partial_clients','due_clients']],
+  ['c12','resourcePermission',['received','period_received','list_payment_status','period_payment_status'],['received','paid_clients','unpaid_clients'],['collected','paid_clients','unpaid_clients','partial_clients','due_clients']],
+  ['c11','permission',['monthly_bill','period_amount','period_invoice_count'],['generated','monthly'],[]],
+  ['c15','resourcePermission',['advance'],['advance'],[]],
+  ['c16','permission',['last_payment','period_last_payment','period_payment_method','period_receipt_payment_id'],[],[]],
+]){
+  context.readListLayout=denyField(id,key);
+  const denied=await call();
+  assert.ok(!denied.listView.items.some(item=>item.id===id),'Denied field is excluded from rendered layout');
+  for(const field of rowKeys)assert.ok(denied.rows.every(row=>!(field in row)),id+' does not return row alias '+field);
+  for(const field of summaryKeys)assert.ok(!(field in denied.summary),id+' does not return legacy summary '+field);
+  for(const field of monthKeys)assert.ok(!(field in denied.periodSummary),id+' does not return month summary '+field);
+  if(id==='c14'||id==='c12'){
+    const readsBefore=reads;
+    await assert.rejects(call('?payment_status=due'),error=>error.status===403);
+    assert.equal(reads,readsBefore,'Denied payment status cannot be inferred through filters');
+  }
+  if(id==='c14')await assert.rejects(call('?sort=due'),error=>error.status===403,'Denied due amounts cannot be ranked');
+  if(id==='c16')await assert.rejects(call('?payment_method=cash'),error=>error.status===403);
+}
+context.readListLayout=denyField('c17');
+const serverReads=executed.length,hiddenServer=await call();
+assert.deepEqual(Array.from(hiddenServer.servers),[]);
+assert.equal(hiddenServer.canFilterServer,false);
+assert.ok(hiddenServer.rows.every(row=>!('server_name' in row)));
+assert.ok(executed.slice(serverReads).every(sql=>!sql.includes('SELECT DISTINCT c.server_name')),'Denied Server options are not fetched');
+await assert.rejects(call('?server=server-1'),error=>error.status===403);
+context.readListLayout=denyField('c18','resourcePermission');
+const hiddenConnection=await call();
+assert.equal(hiddenConnection.canFilterConnection,false);
+for(const field of ['connection_status','observed_connection_status','last_checked_at','last_online_at','online_since','offline_since','status_source','live_traffic'])assert.ok(hiddenConnection.rows.every(row=>!(field in row)),'Denied M.Status does not return '+field);
+for(const state of ['online','offline','unknown'])await assert.rejects(call('?connection_status='+state),error=>error.status===403);
+context.readListLayout=normalLayout;
+const restored=await call();
+assert.deepEqual(plain(restored.summary),expectedSummary(north),'Allowed financial totals are unchanged');
+assert.equal(restored.servers.length,north.length);assert.equal(restored.canFilterServer,true);assert.equal(restored.canFilterConnection,true);
+console.log('PASS Billing field permissions: real row projection, financial aliases and legacy summaries, server options, and blind filter/sort rejection.');
+
+const originalConnection=sqlite.prepare('SELECT connection_status,last_checked_at FROM customer_connection_state WHERE customer_id=1').get();
+for(const [status,lastChecked,expected] of [
+  ['online',new Date(Date.now()-60_000).toISOString(),'online'],
+  ['offline',new Date(Date.now()-60_000).toISOString(),'offline'],
+  ['online',new Date(Date.now()-360_000).toISOString(),'unknown'],
+  ['online',new Date(Date.now()+86_400_000).toISOString(),'unknown'],
+  ['offline','invalid-timestamp','unknown'],
+  ['online',null,'unknown'],
+  ['invalid',new Date(Date.now()-60_000).toISOString(),'unknown'],
+]){
+  sqlite.prepare('UPDATE customer_connection_state SET connection_status=?,last_checked_at=? WHERE customer_id=1').run(status,lastChecked);
+  assert.equal((await call()).rows.find(row=>row.id===1).connection_status,expected);
+  for(const filter of ['online','offline','unknown'])assert.equal((await call('?connection_status='+filter)).rows.some(row=>row.id===1),filter===expected,'Rendered state and '+filter+' filter agree for '+String(lastChecked));
+}
+sqlite.prepare('UPDATE customer_connection_state SET connection_status=?,last_checked_at=? WHERE customer_id=1').run(originalConnection.connection_status,originalConnection.last_checked_at);
+console.log('PASS Billing observation window: valid fresh Online/Offline only; stale, future, missing, and invalid observations match Unknown filters.');
+
 // Search only verified NMS identities visible through the original network fields.
 // Optional schema absence removes the NMS match, never the ordinary scoped search.
 const networkLayout=()=>({revision:0,items:listLayoutModule.initialItems('billing')});
@@ -258,6 +322,18 @@ principal=actor(100);
 const params=new URLSearchParams({q:'Client 1',limit:'25',server:'server-1',payment_status:'due',sort:'username',dir:'desc',page:'3'});
 let pageData=await call('?'+params);
 const require=createRequire(import.meta.url),pageExports={};
+const listComponents={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumns.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:listComponents,console,
+  require(name){
+    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    if(name==='react-router')return {Link:({to,children,...props})=>React.createElement('a',{...props,href:to},children)};
+    if(name.endsWith('/list-layout'))return listLayoutModule;
+    if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({t:value=>value,language:'en'})};
+    if(name.endsWith('/BillReceiveButton')||name.endsWith('.css'))return {};
+    throw Error('Unexpected action renderer dependency: '+name);
+  },
+});
 vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
   exports:pageExports,URLSearchParams,Date,Intl,console,
   require(name){
@@ -265,11 +341,11 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name==='react-router')return {useLoaderData:()=>pageData,useSearchParams:()=>[params],useRevalidator:()=>({state:'idle'}),useNavigation:()=>({state:'idle'}),Form:props=>React.createElement('form',props),Link:({to,children,...props})=>React.createElement('a',{...props,href:to},children)};
     if(name.endsWith('use-ui-language'))return {useUiLanguage:()=>({t:value=>value})};
     if(name.endsWith('/list-layout'))return {bulkActions:{},columnNames:{billing:[]}};
-    if(name.endsWith('/ListColumns'))return {ListColumns:()=>null,ListActions:()=>null,ListCells:({children})=>children,GroupedListCells:({children})=>children};
-    if(name.endsWith('/connection-duration'))return {ConnectionDuration:()=>null};
+    if(name.endsWith('/ListColumns'))return {...listComponents,ListColumns:()=>null,ListCells:({children})=>children,GroupedListCells:({children})=>children};
+    if(name.endsWith('/connection-duration'))return {ConnectionDuration:({status})=>React.createElement('span',{'data-observed-duration':status||'unknown'})};
     if(name.endsWith('/ClientNetworkDetails'))return {ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
-    if(name.endsWith('/customer-connection-control'))return {CustomerConnectionControl:()=>null,CustomerConnectionBulkControl:()=>null};
+    if(name.endsWith('/customer-connection-control'))return {CustomerConnectionControl:({observedStatus})=>React.createElement('span',{'data-observed-control':observedStatus||'unknown'}),CustomerConnectionBulkControl:()=>null};
     if(name.startsWith('../lib/')||name.endsWith('.css'))return {};
     throw Error('Unexpected billing view dependency: '+name);
   },
@@ -294,6 +370,36 @@ const searched=await call('?'+submitted);
 assert.deepEqual(sortedIds(searched.rows),[1]);assert.equal(searched.page,1);assert.equal(searched.limit,25);
 console.log('PASS actual Billing List GET search: one local submit, query/filter/page-size retention, page reset, scoped loader round trip.');
 
+// Render the actual header and shared action/disclosure components. The default
+// groups controls without dropping commands, while saved placement stays intact.
+const beforeHeaderData=pageData;
+const headerView={revision:0,canManage:true,items:listLayoutModule.initialItems('billing')};
+const renderHeader=(view=headerView,generate=true)=>{
+  pageData={...beforeHeaderData,listView:view,canGenerate:generate};
+  return renderToStaticMarkup(React.createElement(pageExports.default)).match(/<header class="bl-topbar[\s\S]*?<\/header>/)[0];
+};
+const defaultHeader=renderHeader();
+assert.equal((defaultHeader.match(/class="list-menu roster-page-more"/g)||[]).length,1,'One default overflow menu');
+assert.equal((defaultHeader.match(/data-menu-key="billing-refresh"/g)||[]).length,1,'Refresh remains one real action');
+assert.equal((defaultHeader.match(/data-menu-key="billing-excel"/g)||[]).length,1);
+assert.equal((defaultHeader.match(/data-menu-key="billing-csv"/g)||[]).length,1);
+assert.match(defaultHeader,/data-menu-key="billing-generate-bill"/);
+assert.match(defaultHeader,/<button[^>]*data-menu-key="billing-import"[^>]*disabled=""/,'Unsupported invoice import stays honestly disabled');
+const exportMenu=defaultHeader.match(/<details class="list-menu roster-page-export"[\s\S]*?<\/details>/)[0];
+assert.match(exportMenu,/data-menu-key="billing-excel"/);assert.match(exportMenu,/data-menu-key="billing-csv"/);
+assert.doesNotMatch(exportMenu,/billing-refresh|billing-settings/);
+const moreMenu=defaultHeader.match(/<details class="list-menu roster-page-more"[\s\S]*?<\/details>/)[0];
+for(const key of ['billing-refresh','billing-print','billing-grace-settings','billing-settings','billing-action-settings'])assert.ok(moreMenu.includes('data-menu-key="'+key+'"'),key+' remains available inside overflow');
+assert.doesNotMatch(defaultHeader,/data-menu-key="billing-customize"|>Tools<\/summary>/,'No separate legacy Tools or customization gear in default header');
+const restrictedHeader=renderHeader({...headerView,canManage:false,items:headerView.items.filter(item=>!['excel','csv','refresh','grace-settings'].includes(item.id))},false);
+assert.doesNotMatch(restrictedHeader,/billing-export|billing-excel|billing-csv|billing-refresh|billing-grace-settings|billing-settings|billing-action-settings|billing-generate-bill|billing-import/,'Denied actions and configuration links are not recreated');
+const savedHeader=renderHeader({...headerView,revision:7,items:headerView.items.map(item=>item.id==='refresh'?{...item,label:'Saved refresh',text:'#123456',background:'#fedcba'}:item)});
+assert.doesNotMatch(savedHeader,/roster-page-more|roster-page-export/,'Saved toolbar placements retain their original rendering');
+assert.match(savedHeader,/data-menu-key="billing-refresh"[^>]*color:#123456;background:#fedcba[^>]*>Saved refresh<\/button>/);
+assert.match(savedHeader,/data-menu-key="billing-customize"/,'Saved customization placement is preserved');
+pageData=beforeHeaderData;
+console.log('PASS actual Billing header: primary actions, real export formats, single default overflow, retained permissions/commands and saved-layout placement/colors.');
+
 // Presence is an observed network state, separate from the account's active
 // billing setting. Stale/future samples and denied source fields fail closed.
 const originalPageData=pageData;
@@ -305,16 +411,20 @@ const presenceHtml=(row={},items=presenceFields,allowed=true)=>{
 const onlineHtml=presenceHtml();
 assert.match(onlineHtml,/<span class="roster-presence-dot online" data-list-col="c18"/);
 assert.match(onlineHtml,/<small class="bl-observed-status is-online" data-list-col="c18">Online<\/small>/);
+assert.match(onlineHtml,/data-observed-control="online"/);assert.match(onlineHtml,/data-observed-duration="online"/);
 assert.equal((onlineHtml.match(/data-network-mode="optical"/g)||[]).length,1,'Optical detail trigger is rendered once');
+assert.match(onlineHtml,/<div data-list-col="c17"><div data-list-col="c18"><div class="bl-live-rates">/,'Traffic under Package retains both original source-field visibility hooks');
 assert.match(onlineHtml,/<span class="bl-expiry is-future">2099-01-01/);
 const offlineHtml=presenceHtml({connection_status:'offline',expire_date:'2000-01-01'});
 assert.match(offlineHtml,/<span class="roster-presence-dot offline"/);
 assert.match(offlineHtml,/<small class="bl-observed-status is-offline" data-list-col="c18">Offline<\/small>/);
+assert.match(offlineHtml,/data-observed-control="offline"/);assert.match(offlineHtml,/data-observed-duration="offline"/);
 assert.match(offlineHtml,/<span class="bl-expiry is-expired">2000-01-01 · Expired/);
 for(const last_checked_at of ['',new Date(Date.now()-360_000).toISOString(),new Date(Date.now()+60_000).toISOString()]){
   const unknownHtml=presenceHtml({last_checked_at});
   assert.match(unknownHtml,/<small class="bl-observed-status is-unknown" data-list-col="c18">Unknown<\/small>/);
   assert.doesNotMatch(unknownHtml,/<span class="roster-presence-dot online"/);
+  assert.match(unknownHtml,/data-observed-control="unknown"/);assert.match(unknownHtml,/data-observed-duration="unknown"/);
 }
 const redactedPresenceHtml=presenceHtml({},presenceFields.filter(field=>field.id!=='c18'));
 assert.doesNotMatch(redactedPresenceHtml,/<(?:span|small) class="(?:roster-presence-dot|bl-observed-status)/,'Denied M.Status prevents duplicated state disclosure');

@@ -85,6 +85,8 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     if(name==='./components/CustomerSearch')return searchModule;
     if(name==='./lib/use-ui-language')return {useUiLanguage:()=>({language:'en',t:value=>value,select:()=>{}})};
     if(name==='./lib/ui-navigation')return {navGroups:[]};
+    if(name==='./lib/ui-catalog')return {defaultUi:()=>JSON.parse(fs.readFileSync('docs/white-label/jupiter-defaults.json','utf8'))};
+    if(name==='./components/PublishedUi')return {PublishedRules:()=>null,PageWidgets:()=>null,themeVariables:()=>({})};
     if(name==='./lib/ui-language-context')return {UiLanguageContext:React.createContext('en')};
     if(name==='./components/PageHelp')return {PageHelp:()=>null};
     if(name==='./components/StaffAccountMenu')return {StaffAccountMenu:()=>null};
@@ -113,6 +115,20 @@ for(const [role,permissions,allowed] of [['admin',[],true],['super_admin',[],tru
 }
 assert.equal(apiCalls,0);
 console.log('PASS actual App/CustomerSearch: permitted header GET search on other pages; no duplicate directory/dashboard/public search; local page search preserved.');
+
+// A published menu with untouched colours still receives the V4 defaults.
+// Explicitly edited palettes and pages outside the list retain their theme.
+const defaultConfig=JSON.parse(fs.readFileSync('docs/white-label/jupiter-defaults.json','utf8'));
+shellData={ui:{...defaultConfig,revision:1,customNav:false},brand:null,appearance:null,stats:null,subscription:null,sessionRole:'admin',sessionPermissions:['*'],assignedRoleNames:[],staffPhotoId:null,staffName:'Fixture'};
+shellPath='/customers';
+assert.match(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'Publishing menu/layout settings must not restore the legacy palette');
+shellData.ui.theme.presets[0].light.primary='#9844CC';
+assert.doesNotMatch(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'An explicit custom palette retains priority');
+shellData.ui.theme.presets[0].light.primary='#195d7a';
+assert.match(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'Colour case alone does not indicate customization');
+shellPath='/support';
+assert.doesNotMatch(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'The list palette does not affect other pages');
+console.log('PASS actual shell palette selection: published default receives V4 theme; custom palette and non-list pages remain unchanged.');
 
 // Execute the actual private target-discovery function against a small DOM
 // boundary fixture. No selector or target-selection logic is copied from it.

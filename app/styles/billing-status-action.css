@@ -1,16 +1,22 @@
 .billing-status-action{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:4px;max-width:100%}
-.billing-status-button{box-sizing:border-box;display:inline-flex!important;align-items:center;justify-content:center;gap:7px;min-height:32px;min-width:88px;width:auto;padding:6px 12px!important;border:1px solid #9ba5b8!important;border-radius:8px!important;color:#fff!important;font-family:inherit;font-size:12px;font-weight:750;line-height:1.25;white-space:nowrap;box-shadow:inset 0 1px 0 #ffffff60,0 2px 0 #00000020;cursor:pointer;list-style:none}
+.billing-status-button{box-sizing:border-box;display:inline-grid!important;grid-template-columns:1fr;align-items:center;justify-content:center;gap:7px;min-height:34px;min-width:112px;max-width:100%;width:auto;padding:6px 12px!important;border:1px solid #9ba5b8!important;border-bottom-width:3px!important;border-radius:8px!important;color:var(--billing-status-custom-color,#fff)!important;font-family:inherit;font-size:12px;font-weight:750;line-height:1.25;white-space:nowrap;box-shadow:inset 0 1px 0 #ffffff70,0 2px 3px #17255424;cursor:pointer;list-style:none;transition:transform .12s ease,filter .12s ease,box-shadow .12s ease}
 .billing-status-button::-webkit-details-marker{display:none}
-.billing-status-button.paid{background:linear-gradient(#21a35f,#087944)!important;border-color:#0e8049!important}
-.billing-status-button.unpaid{background:linear-gradient(#f65d65,#d52235)!important;border-color:#c12739!important}
-.billing-status-button.partial{background:linear-gradient(#f2b640,#c9850b)!important;border-color:#b77a0c!important}
-.billing-status-button.no-invoice{background:var(--jos-wash,#edf2f7)!important;color:var(--jos-muted,#64748b)!important}
-.j-shell[data-theme] .j-content .billing-status-button{color:#fff!important;border-bottom-width:3px!important}
-.j-shell[data-theme] .j-content .billing-status-button.partial{color:#342108!important}
-.j-shell[data-theme] .j-content .billing-status-button.no-invoice{color:var(--jos-muted,#64748b)!important}
-.billing-status-button:not(:disabled):hover{filter:brightness(1.07);transform:translateY(-1px)}
+.billing-status-button.paid{display:inline-flex!important;background:var(--billing-status-custom-background,linear-gradient(#128148,#087944))!important;border-color:#0e8049!important}
+.billing-status-button.unpaid{background:var(--billing-status-custom-background,linear-gradient(#d52235,#bf2235))!important;border-color:#c12739!important}
+.billing-status-button.partial{background:var(--billing-status-custom-background,linear-gradient(#f2b640,#c9850b))!important;border-color:#b77a0c!important;color:var(--billing-status-custom-color,#342108)!important}
+.billing-status-button.no-invoice{background:var(--billing-status-custom-background,var(--jos-wash,#edf2f7))!important;color:var(--billing-status-custom-color,var(--jos-muted,#64748b))!important}
+.j-shell[data-theme] .j-content .billing-status-button{color:var(--billing-status-custom-color,#fff)!important;border-bottom-width:3px!important}
+.j-shell[data-theme] .j-content .billing-status-button.partial{color:var(--billing-status-custom-color,#342108)!important}
+.j-shell[data-theme] .j-content .billing-status-button.no-invoice{color:var(--billing-status-custom-color,var(--jos-muted,#64748b))!important}
+.billing-status-label,.billing-status-hover{grid-area:1/1;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.billing-status-hover{visibility:hidden}
+.billing-status-button:not(:disabled):focus-visible .billing-status-label{visibility:hidden}
+.billing-status-button:not(:disabled):focus-visible .billing-status-hover{visibility:visible}
+@media(hover:hover){.billing-status-button:not(:disabled):hover{filter:brightness(1.07);transform:translateY(-1px)}.billing-status-button:not(:disabled):hover .billing-status-label{visibility:hidden}.billing-status-button:not(:disabled):hover .billing-status-hover{visibility:visible}}
+.billing-status-button:not(:disabled):active{transform:translateY(1px);box-shadow:inset 0 1px 2px #00000020}
 .billing-status-button:focus-visible,.billing-status-options a:focus-visible{outline:3px solid var(--jos-cyan,#0098d2);outline-offset:3px}
 .billing-status-button:disabled{cursor:not-allowed;opacity:.75}
+@media(prefers-reduced-motion:reduce){.billing-status-button{transition:none}}
 .billing-status-options{display:grid;gap:3px;margin-top:6px;padding:7px;border:1px solid var(--jos-line,#d8e1ef);border-radius:9px;background:var(--jos-paper,#fff);box-shadow:0 4px 16px #17255415;max-width:230px;min-width:170px}
 .billing-status-options a,.billing-status-options button,.billing-status-options .billing-unavailable{display:block;white-space:normal;text-align:left;padding:7px 8px!important;font-size:12px!important;font-weight:600;line-height:1.4;color:var(--jos-ink,#172b4d)!important;background:transparent!important;border:0!important;border-radius:5px;text-decoration:none}
 .billing-status-options a:hover{background:var(--jos-wash,#eff6ff)!important}
