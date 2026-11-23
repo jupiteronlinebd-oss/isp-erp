@@ -107,8 +107,10 @@ async function checkMenus(page, name, label) {
       return copy.textContent.trim();
     });
     assert.equal(headingText,'Receive Bill');
-    assert.ok(cust.includes(await collect.locator('.quick-collect-customer strong').innerText()),'Paid opens the selected customer form');
-    await collect.getByRole('combobox',{name:'Invoice',exact:true}).waitFor();
+    assert.ok(cust.includes(await collect.locator('.quick-collect-customer > div:first-child > strong').innerText()),'Paid opens the selected customer form');
+    const invoice=collect.getByRole('combobox',{name:'Invoice',exact:true});
+    await invoice.waitFor();
+    assert.equal(await invoice.inputValue(),String(101+index),'The exact clicked fixture customer supplies the selected invoice');
     await collect.getByText('This collection will be submitted as an advance for approval.',{exact:true}).waitFor();
     await collect.getByText('Receipt and payment history',{exact:true}).click();
     if(name!=='billing')await collect.getByRole('button',{name:'Find approved receipt'}).click();
