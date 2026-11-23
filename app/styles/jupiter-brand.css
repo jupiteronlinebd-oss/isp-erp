@@ -620,3 +620,23 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
   .j-shell .j-content :is(.client-list-toolbar,.bl-toolbar) {padding:10px;gap:8px;}
   .j-shell .j-content :is(.customer-table,.bl-table) tbody td {padding:9px;}
 }
+
+/* Online-client list V4 follows the same live ERP appearance mode. */
+.j-shell .j-content .ocm-page {
+  --ocm-paper:var(--jos-paper);--ocm-line:var(--jos-line);
+  --ocm-ink:var(--jos-ink);--ocm-muted:var(--jos-muted);
+  color:var(--jos-ink);
+}
+.j-shell .j-content .ocm-page :is(.ocm-panel,.ocm-stat,.ocm-client-card) {
+  background:var(--jos-paper);border-color:var(--jos-line);color:var(--jos-ink);
+  border-radius:14px;
+}
+.j-shell .j-content .ocm-page :is(.ocm-search-field input,.ocm-field select,.ocm-field input) {
+  background:var(--jos-paper);color:var(--jos-ink);border-color:var(--jos-line);
+}
+.j-shell .j-content .ocm-page :is(.ocm-result-heading,.ocm-filter-form) {
+  background:var(--jos-paper);color:var(--jos-ink);
+}
+.j-shell .j-content .ocm-page :is(.ocm-table-wrap th,.ocm-table th) {
+  background:var(--jos-wash);color:var(--jos-ink);
+}
