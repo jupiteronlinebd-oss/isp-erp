@@ -21,8 +21,11 @@ assert 'await SecureStore.deleteItemAsync(SESSION_KEY); return null;' in api, 'I
 assert 'login({identifier:identifier.trim(),password})' in home, 'Unified login must normalize ID whitespace without modifying password'
 assert 'setAccountType(' not in home and 'setLoginType(' not in home
 assert 'setRememberMe' not in home and 'Remember me?' not in home, 'Do not advertise a remember-me option without secure persistence semantics'
-assert 'onPress={openPasswordRecovery}' in home and '`${ERP_ORIGIN}/forgot-password`' in home, 'Staff recovery control must open the existing password reset flow'
-assert 'Customers: contact your ISP' in home and 'অনুমোদিত সহায়তায় যোগাযোগ করুন' in home, 'Explain that customer portal recovery requires authorized support'
+recovery_modal = Path("apps/mobile/src/components/password-recovery.tsx").read_text()
+recovery_transport = Path("apps/mobile/src/lib/staff-recovery.ts").read_text()
+assert 'setRecoveryOpen(true)' in home and '<PasswordRecovery language={language}' in home, 'Password recovery must open inside the app'
+assert '/api/password-reset/request' in recovery_transport and "channel: 'email'" in recovery_transport, 'Reuse existing staff-only email reset route'
+assert "actor !== 'staff'" in recovery_modal and 'Staff recovery does not reset customer accounts.' in recovery_modal and 'সাপোর্টে যোগাযোগ করুন' in recovery_modal, 'Gate staff requests and explain authorized customer support without promising an OTP'
 geo_route = Path("app/routes/api.session-location.tsx").read_text()
 auth_server = Path("app/lib/auth.server.ts").read_text()
 assert 'export function readSessionToken(request:Request)' in auth_server, 'Reuse the same authenticated staff bearer/cookie token parser'

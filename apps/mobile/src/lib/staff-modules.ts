@@ -5,6 +5,7 @@ export const STAFF_MODULES = [
   { key: 'customers', label: 'Clients', permissions: ['customers.view'], icon: '♙' },
   { key: 'billing', label: 'Billing & collections', permissions: ['billing.view', 'payments.view'], icon: '৳' },
   { key: 'support', label: 'Support tickets', permissions: ['customers.view'], icon: '◌' },
+  { key: 'onlineClients', label: 'Online Client Monitoring', permissions: ['customers.view', 'customers.list'], icon: '⌁' },
   { key: 'network', label: 'Network monitoring', permissions: ['network.nms.view'], icon: '⌁' },
   { key: 'hrm', label: 'Attendance & field work', permissions: ['hrm.attendance.self'], icon: '◷' },
   { key: 'branches', label: 'Branch / POP', permissions: ['branches.manage'], icon: '⌖', adminOnly: true },
@@ -44,6 +45,7 @@ export function staffDataPath(module: StaffModuleKey, query: StaffQuery): string
   if (module === 'customers') return `/api/customers?${params}&limit=20`;
   if (module === 'billing') return query.tab === 'payments' ? `/api/payments?${params}` : '/api/invoices';
   if (module === 'support') return '/api/tickets';
+  if (module === 'onlineClients') return `/api/mobile/online-clients?${params}`;
   if (module === 'network' || module === 'olt') return '/api/nms';
   if (module === 'accounting') {
     params.set('view', ACCOUNTING_VIEWS.has(query.tab) ? query.tab : 'sessions');
