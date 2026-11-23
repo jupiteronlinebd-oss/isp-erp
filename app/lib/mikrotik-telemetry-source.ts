@@ -38,6 +38,25 @@ const lines = [
   `:local token "${token}"`,
   dateBlock,
   ':local eventBase ($isoDate . "-" . $t)',
+  ':local hb ("{\\"event_id\\":\\"hb-" . $eventBase . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")',
+  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$hb check-certificate=yes output=none',
+  ...(ingestRosVersion === "7" ? [
+    ':local targetConfig [:toarray ""]',
+    ':local collectDiscovery false',
+    ':local collectPing false',
+    ':local collectGraph false',
+    ':local collectMonitoring false',
+    ':do {',
+    ':local targetResponse [/tool fetch url=($endpoint . "/ping-targets") mode=https http-method=get http-header-field=("Authorization: Bearer " . $token) check-certificate=yes output=user as-value]',
+    ':set targetConfig [:deserialize from=json value=($targetResponse->"data") options=json.no-string-conversion]',
+    ':local policy ($targetConfig->"collection")',
+    ':set collectDiscovery (($policy->"discovery") = true)',
+    ':set collectPing (($policy->"ping") = true)',
+    ':set collectGraph (($policy->"graph") = true)',
+    ':set collectMonitoring (($policy->"monitoring") = true)',
+    '} on-error={ :log warning "ERP collection settings unavailable" }'
+  ] : [':local collectPing true', ':local collectMonitoring true']),
+  ':if ($collectMonitoring) do={',
   ':local identity [:pick [/system identity get name] 0 64]',
   ':local board "unknown"',
   ':do { :set board [/system routerboard get model] } on-error={}',
@@ -48,12 +67,12 @@ const lines = [
   ':local total [/system resource get total-memory]',
   ':local meta ("{\\"event_id\\":\\"meta-" . $eventBase . "\\",\\"event_type\\":\\"router_snapshot\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"identity\\":\\"" . $identity . "\\",\\"board_name\\":\\"" . $board . "\\",\\"routeros_version\\":\\"" . $version . "\\",\\"uptime\\":\\"" . $uptime . "\\",\\"cpu_load\\":" . $cpu . ",\\"free_memory\\":" . $free . ",\\"total_memory\\":" . $total . "}")',
   '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$meta check-certificate=yes output=none',
-  ':local hb ("{\\"event_id\\":\\"hb-" . $eventBase . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")',
-  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$hb check-certificate=yes output=none'
+  '}'
 ];
 // Resolve the active default route once so every ping sample carries the actual egress metadata.
 // Prefer the route's configured preferred source; otherwise use an address assigned to its WAN interface.
 lines.push(
+  ':if ($collectPing || $collectMonitoring) do={',
   ':local gateway ""',
   ':local routeId ""',
   ':local immediate ""',
@@ -128,6 +147,7 @@ const pingTargets = [
   { key: "imo", address: "imo.im", resolve: true },
   { key: "cloudflare", address: "cloudflare.com", resolve: true }
 ];
+lines.push(':if ($collectPing) do={');
 pingTargets.forEach((target, index) => {
   const n = index + 1;
   lines.push(
@@ -151,6 +171,8 @@ pingTargets.forEach((target, index) => {
   );
 });
 lines.push(
+  '}',
+  ':if ($collectMonitoring) do={',
   ':local wanState "down"',
   ':local wanIds [/interface find name=$wanIf]',
   ':if ([:len $wanIds] > 0) do={ :if ([/interface get [:pick $wanIds 0] running] = true) do={ :set wanState "up" } }',
@@ -158,6 +180,8 @@ lines.push(
   ':local wanEvent ("{\\"event_id\\":\\"wan-" . $eventBase . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $wanIf . "\\",\\"link_type\\":\\"wan\\",\\"status\\":\\"" . $wanState . "\\"}")',
   '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$wanEvent check-certificate=yes output=none',
   '}',
+  '}',
+  ':if ($collectPing) do={',
   ':local gwResult [:toarray ""]',
   ':local gwProbeOk true',
   ':if ($gateway != "") do={ :do { :if ($sourceIp != "") do={ :set gwResult [/ping address=$gateway count=3 as-value src-address=$sourceIp] } else={ :set gwResult [/ping address=$gateway count=3 as-value] } } on-error={ :set sourceIp ""; :do { :set gwResult [/ping address=$gateway count=3 as-value] } on-error={ :set gwProbeOk false; :log warning "JupiterBD: gateway ping failed" } } } else={ :set gwProbeOk false }',
@@ -175,44 +199,16 @@ lines.push(
   ':if ($gwProbeOk) do={',
   ':local gwPing ("{\\\"event_id\\\":\\\"pg-gateway-" . $eventBase . "\\\",\\\"event_type\\\":\\\"ping_sample\\\",\\\"timestamp\\\":\\\"" . $stamp . "\\\",\\\"target_key\\\":\\\"gateway\\\",\\\"target_address\\\":\\\"" . $gateway . "\\\",\\\"source_ip\\\":\\\"" . $sourceIp . "\\\",\\\"destination_ip\\\":\\\"" . $gateway . "\\\",\\\"wan_interface\\\":\\\"" . $wanIf . "\\\",\\\"gateway_ip\\\":\\\"" . $gateway . "\\\",\\\"status\\\":\\\"" . $gwPingState . "\\\",\\\"latency_ms\\\":" . $gwLatency . ",\\\"packet_loss\\\":" . $gwLoss . "}")',
   '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$gwPing check-certificate=yes output=none',
+  ':if ($collectMonitoring) do={',
   ':local gwEvent ("{\\"event_id\\":\\"gw-" . $eventBase . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"default-gateway\\",\\"link_type\\":\\"gateway\\",\\"status\\":\\"" . $gwState . "\\"}")',
   '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$gwEvent check-certificate=yes output=none',
   '}'
 );
-lines.push(
-  ':local ifIndex 0',
-  ':foreach iface in=[/interface find] do={',
-  ':set ifIndex ($ifIndex + 1)',
-  ':if ($ifIndex <= 50) do={',
-  ':local ifName [/interface get $iface name]',
-  ':local ifRunning [/interface get $iface running]',
-  ':local ifState "down"',
-  ':if ($ifRunning = true) do={ :set ifState "up" }',
-  ':local ifPayload ("{\\"event_id\\":\\"if-" . $eventBase . "-" . $ifIndex . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $ifName . "\\",\\"link_type\\":\\"interface\\",\\"status\\":\\"" . $ifState . "\\"}")',
-  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$ifPayload check-certificate=yes output=none',
-  '}',
-  '}'
-);
-// RouterOS v7 aggregate traffic command is not supported on RouterOS v6.
-if (ingestRosVersion === "7") {
-// RouterOS v7: send router-wide aggregate RX/TX with the same authenticated telemetry token.
-// This supplements heartbeat and is intentionally not presented as per-subscriber usage.
-lines.push(
-  ':global jupiterTrafficRx 0',
-  ':global jupiterTrafficTx 0',
-  '/interface monitor-traffic aggregate once do={ :global jupiterTrafficRx; :global jupiterTrafficTx; :set jupiterTrafficRx $"received-bits-per-second"; :set jupiterTrafficTx $"sent-bits-per-second" }',
-  ':local trafficRx [:tonum $jupiterTrafficRx]',
-  ':local trafficTx [:tonum $jupiterTrafficTx]',
-  ':local trafficEvent ("{\\"event_id\\":\\"traffic-" . $eventBase . "\\",\\"event_type\\":\\"traffic_sample\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"aggregate\\",\\"rx_bps\\":" . $trafficRx . ",\\"tx_bps\\":" . $trafficTx . "}")',
-  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$trafficEvent check-certificate=yes output=none'
-);
-}
+lines.push('}'); // End the gateway block; custom pings use the same route metadata.
 // Dynamic custom targets are polled only by the updated RouterOS v7 script.
-// Appended after built-in pings and traffic: errors must not interrupt telemetry.
+// Reuse the policy response so a single authenticated read serves all collectors.
 if (ingestRosVersion === "7") {
   lines.push(String.raw`:do {
- :local targetResponse [/tool fetch url=($endpoint . "/ping-targets") mode=https http-method=get http-header-field=("Authorization: Bearer " . $token) check-certificate=yes output=user as-value]
- :local targetConfig [:deserialize from=json value=($targetResponse->"data") options=json.no-string-conversion]
  :local customCount 0
  :foreach site in=($targetConfig->"targets") do={
   :if ($customCount < 12) do={
@@ -253,5 +249,39 @@ if (ingestRosVersion === "7") {
 } on-error={}`);
 }
 
+lines.push('}', '}'); // Ping collection and route metadata.
+lines.push(
+  ':if ($collectMonitoring) do={',
+  ':local ifIndex 0',
+  ':foreach iface in=[/interface find] do={',
+  ':set ifIndex ($ifIndex + 1)',
+  ':if ($ifIndex <= 50) do={',
+  ':local ifName [/interface get $iface name]',
+  ':local ifRunning [/interface get $iface running]',
+  ':local ifState "down"',
+  ':if ($ifRunning = true) do={ :set ifState "up" }',
+  ':local ifPayload ("{\\"event_id\\":\\"if-" . $eventBase . "-" . $ifIndex . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $ifName . "\\",\\"link_type\\":\\"interface\\",\\"status\\":\\"" . $ifState . "\\"}")',
+  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$ifPayload check-certificate=yes output=none',
+  '}',
+  '}'
+);
+lines.push('}');
+
+// RouterOS v7 aggregate traffic command is not supported on RouterOS v6.
+if (ingestRosVersion === "7") {
+// RouterOS v7: send router-wide aggregate RX/TX with the same authenticated telemetry token.
+// This supplements heartbeat and is intentionally not presented as per-subscriber usage.
+lines.push(
+  ':if ($collectGraph) do={',
+  ':global jupiterTrafficRx 0',
+  ':global jupiterTrafficTx 0',
+  '/interface monitor-traffic aggregate once do={ :global jupiterTrafficRx; :global jupiterTrafficTx; :set jupiterTrafficRx $"received-bits-per-second"; :set jupiterTrafficTx $"sent-bits-per-second" }',
+  ':local trafficRx [:tonum $jupiterTrafficRx]',
+  ':local trafficTx [:tonum $jupiterTrafficTx]',
+  ':local trafficEvent ("{\\"event_id\\":\\"traffic-" . $eventBase . "\\",\\"event_type\\":\\"traffic_sample\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"aggregate\\",\\"rx_bps\\":" . $trafficRx . ",\\"tx_bps\\":" . $trafficTx . "}")',
+  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$trafficEvent check-certificate=yes output=none'
+);
+lines.push('}');
+}
   return lines.join("\n");
 }

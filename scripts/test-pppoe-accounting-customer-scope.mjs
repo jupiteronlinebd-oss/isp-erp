@@ -12,6 +12,8 @@ const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8"
 const transpile = source => ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
+const collection = {};
+runInNewContext(transpile(read("app/lib/mikrotik-collection.server.ts")), {exports:collection});
 const grace = {};
 runInNewContext(transpile(read("app/lib/customer-grace.ts")), { exports: grace });
 const exports = {};
@@ -20,6 +22,7 @@ runInNewContext(transpile(read("workers/lib/mikrotik-agent.ts")), {
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("mikrotik-collection.server")) return collection;
     if (name.endsWith("customer-grace")) return grace;
     if (name.endsWith("pppoe-secret.server")) return { decryptPppoeSecret: async () => { throw new Error("Accounting must not decrypt secrets"); } };
     if (name.endsWith("olt-router-discovery.server")) return { recordRouterOltNeighbors: async () => { throw new Error("Accounting must not change discovery"); } };
@@ -38,6 +41,8 @@ function fixture() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(`
     PRAGMA foreign_keys=ON;
+    CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+    INSERT INTO settings VALUES('network.mikrotik.collection.inventory.27','{"discovery":false,"ping":false,"graph":false,"monitoring":false}');
     CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,is_active INTEGER,connection_mode TEXT);
     CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER PRIMARY KEY,token_hash TEXT,pending_token_hash TEXT,is_active INTEGER,profiles_synced_at TEXT);
     CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER,last_seen_at TEXT);

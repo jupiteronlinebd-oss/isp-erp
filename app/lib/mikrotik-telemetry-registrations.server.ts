@@ -1,3 +1,4 @@
+import {collectionKeyPrefix,collectionPreset} from "./mikrotik-collection.server";
 export type TelemetryRegistration = {
   id: number;
   name: string;
@@ -22,7 +23,7 @@ export async function listTelemetryRegistrations(db: D1Database, role: string, s
 // Create both identities in one D1 transaction. An older unassigned registration
 // can only be placed by an administrator who selects that registration explicitly.
 export async function registerScopedHttpsRouter(db: D1Database, session: {staffId: number; role: string},
-  name: string, branchId: number, popId: number | null, registrationId: number | null): Promise<Response> {
+  name: string, branchId: number, popId: number | null, registrationId: number | null, collect = false): Promise<Response> {
   const admin = session.role === "admin" || session.role === "super_admin";
   if (registrationId !== null && !admin) return Response.json({success:false,error:"Administrator permission required."},{status:403});
   const host = "router-agent-" + crypto.randomUUID() + ".invalid";
@@ -50,13 +51,16 @@ export async function registerScopedHttpsRouter(db: D1Database, session: {staffI
       : prepare(`UPDATE network_ingest_routers SET mikrotik_router_id=(SELECT r.id FROM named r JOIN location q ON r.host=q.host)
           WHERE id=(SELECT registration FROM location) AND is_active=1 AND mikrotik_router_id IS NULL
           AND EXISTS(SELECT 1 FROM named r JOIN location q ON r.host=q.host)`),
+    db.prepare(context+`INSERT OR IGNORE INTO settings(key,value)
+      SELECT ?||r.id,? FROM named r JOIN location q ON r.host=q.host WHERE q.registration IS NULL`)
+      .bind(...inputs,collectionKeyPrefix+"inventory.",JSON.stringify(collectionPreset(collect))),
     prepare(`SELECT t.id,t.name,t.is_active,t.last_seen_at,t.mikrotik_router_id FROM named r
       JOIN network_ingest_routers t ON t.mikrotik_router_id=r.id JOIN location q
       WHERE r.is_active=1 AND t.is_active=1 AND (q.registration IS NULL OR q.registration=t.id)
       AND (SELECT count(*) FROM named)=1`)
   ]);
   if (!results[0].results?.length) return Response.json({success:false,error:"Select an active location in your assigned Branch/POP."},{status:403});
-  const router = results[3].results?.[0];
+  const router = results[4].results?.[0];
   if (!router) return Response.json({success:false,error:"An existing registration needs review. Select the saved router in HTTPS setup to confirm its identity."},{status:409});
   return Response.json({success:true,router,already_registered:results[1].meta.changes===0},{headers:{"Cache-Control":"no-store"}});
 }

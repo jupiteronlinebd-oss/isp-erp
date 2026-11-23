@@ -73,15 +73,21 @@ const monitorExports={};
 const monitorCode=ts.transpileModule(adminHelper+"\n"+worker.slice(monitorStart,monitorEnd)+"\nexports.handle=handleNetworkMonitoring;",{
   compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
 }).outputText;
-let allFailed=false;
+const collectionExports={};
+const collectionSource=readFileSync(new URL("../app/lib/mikrotik-collection.server.ts",import.meta.url),"utf8");
+runInNewContext(ts.transpileModule(collectionSource,{
+  compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
+}).outputText,{exports:collectionExports});
+let allFailed=false, collection=null, probes=0;
 const devices=[1,2,3].map(id=>({id,name:"Fixture switch "+id,ip_address:"192.0.2."+id,type:"switch",device_type:"switch",branch_id:1,pop_id:1}));
 const monitorDb={prepare(sql){return {async all(){return {results:sql.includes("FROM erp_mikrotik_routers")
-  ?[{id:1,name:"Fixture router",host:"192.0.2.100",port:8729,username:"fixture",password_ciphertext:"fixture",timeout_seconds:5,branch_id:1,pop_id:1}]:devices};}};}};
+  ?[{collection,id:1,name:"Fixture router",host:"192.0.2.100",port:8729,username:"fixture",password_ciphertext:"fixture",timeout_seconds:5,branch_id:1,pop_id:1}]:devices};}};}};
 runInNewContext(monitorCode,{
-  exports:monitorExports,Response,Date,
+  exports:monitorExports,Response,Date,...collectionExports,
   hasPermission:()=>true,networkBranchPopAllowed:async()=>true,decryptRouterPassword:async()=>"fixture-only",
   routerDefaultGateways:async()=>[],
   routerPing:async(_host,_port,_user,_password,_timeout,target)=>{
+    probes++;
     if(allFailed||target.endsWith(".3"))throw new Error("Fixture transport failure, not an ICMP reply");
     const online=target.endsWith(".1");
     return {online,latency_ms:online?1:null,packet_loss:online?0:100,sent:4,received:online?4:0,raw:"fixture"};
@@ -101,6 +107,11 @@ allFailed=true;
 const unavailable=await (await monitorExports.handle(...monitorArgs)).json();
 assert.equal(unavailable.mode,"unavailable","No measured target must not display a LIVE badge");
 assert.ok(unavailable.targets.every(target=>target.online===null));
+
+collection=JSON.stringify(collectionExports.collectionPreset(false));
+const before=probes;
+assert.equal((await (await monitorExports.handle(...monitorArgs)).json()).mode,"paused");
+assert.equal(probes,before,"Disabled router must not receive probes");
 
 // Empty successful API responses also lack measurement evidence. Evaluate the
 // real ping parser with a local socket double; no router or network is contacted.

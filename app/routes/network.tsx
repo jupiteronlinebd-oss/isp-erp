@@ -170,11 +170,11 @@ const [data, setData] = useState<Payload | null>(null);
           headers: { Accept: "application/json" },
           cache: "no-store"
         });
-        const j = await r.json();
+        const j = await r.json() as {success?:boolean; mode?:string; targets?:unknown[]; checked_at?:string; error?:string};
         if (!r.ok || !j.success) throw new Error(j.error || "Live RouterOS monitoring unavailable.");
         if (active) {
           setMonitoring({
-            mode: j.mode === "unavailable" ? "unavailable" : j.mode === "live" && Array.isArray(j.targets) && j.targets.length ? "live" : "unconfigured",
+            mode: j.mode === "paused" ? "paused" : j.mode === "unavailable" ? "unavailable" : j.mode === "live" && Array.isArray(j.targets) && j.targets.length ? "live" : "unconfigured",
             checked_at: j.checked_at || null,
             targets: Array.isArray(j.targets) ? j.targets : []
           });
@@ -472,13 +472,13 @@ const [data, setData] = useState<Payload | null>(null);
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.last_link_up||"—"}</td>
           </tr>)}</tbody>
         </table>
-      </div>:interfaceRouter&&!interfaceLoading&&!interfaceError?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>{t("No interface data has been received from this router yet.")}</p>:!interfaceRouter?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>{t("To show port-by-port traffic and API-SSL interface details, the router must first be registered in ERP's MikroTik Servers inventory with API-SSL credentials. Until then, aggregate RX/TX from existing HTTPS telemetry is shown above. No router configuration is changed.")}</p>:null}      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>{t("This is read-only RouterOS API polling. No configuration, port enable/disable, routing, or firewall commands are run.")}</p>
+      </div>:interfaceRouter&&!interfaceLoading&&!interfaceError?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>{interfaceData?.paused?t("Interface monitoring is off for this router."):t("No interface data has been received from this router yet.")}</p>:!interfaceRouter?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>{t("To show port-by-port traffic and API-SSL interface details, the router must first be registered in ERP's MikroTik Servers inventory with API-SSL credentials. Until then, aggregate RX/TX from existing HTTPS telemetry is shown above. No router configuration is changed.")}</p>:null}      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>{t("This is read-only RouterOS API polling. No configuration, port enable/disable, routing, or firewall commands are run.")}</p>
     </section>
 
     <section style={{ ...card, marginTop: 16 }}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
         <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("Router-originated Live Ping")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>{t("ICMP probes run from your connected MikroTik router · refreshes every 30 seconds")}</p></div>
-        <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?t("● LIVE ROUTER PROBES"):monitoring?.mode==="unavailable"?t("● PROBES UNAVAILABLE"):t("● NOT CONNECTED")}</span>
+        <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?t("● LIVE ROUTER PROBES"):monitoring?.mode==="paused"?t("Ping collection is off"):monitoring?.mode==="unavailable"?t("● PROBES UNAVAILABLE"):t("● NOT CONNECTED")}</span>
       </div>
       {monitorError ? <p role="alert" style={{color:"#c24141",fontSize:13}}>{monitorError}</p> : null}
       {monitoring?.mode==="unconfigured" ? <p style={{fontSize:13,color:"#64748b",marginBottom:0}}>{t("No HTTPS ping telemetry sample has been received from this router yet. Even if the router heartbeat is active, no demo result is shown until ping samples arrive.")}</p> : null}

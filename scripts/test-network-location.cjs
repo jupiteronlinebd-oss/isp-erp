@@ -11,9 +11,12 @@ function compiled(source, globals = {}) {
   Function('exports', ...Object.keys(globals), js)(exports, ...Object.values(globals));
   return exports;
 }
-const {registerScopedHttpsRouter, listTelemetryRegistrations} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'));
+const controls=compiled(read('app/lib/mikrotik-collection.server.ts'));
+const {registerScopedHttpsRouter, listTelemetryRegistrations} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'),{require:()=>controls});
 const {recordNetworkDiscovery} = compiled(read('app/lib/network-discovery.server.ts'));
 database.exec(`
+  CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);
+  CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json);
   CREATE TABLE branches(id INTEGER PRIMARY KEY,status TEXT);
   CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,status TEXT);
   CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
@@ -50,17 +53,17 @@ const staff = id => ({role:'staff',staffId:id});
 const admin = {role:'admin',staffId:1};
 const scalar = sql => Object.values(database.prepare(sql).get())[0];
 async function test() {
-  const register = async (user, name, branch, pop, id=null) => {
-    const response = await registerScopedHttpsRouter(db,user,name,branch,pop,id);
+  const register = async (user, name, branch, pop, id=null,collect=false) => {
+    const response = await registerScopedHttpsRouter(db,user,name,branch,pop,id,collect);
     return {status:response.status, ...await response.json()};
   };
   for (const [branch,pop] of [[1,12],[1,null],[2,21],[1,21]]) assert.equal((await register(staff(7),'Router',branch,pop)).status,403);
   assert.equal((await register(admin,'Inactive POP',2,22)).status,403);
   const first = await register(staff(7),'Router',1,11);
-  const retry = await register(staff(7),'router',1,11);
+  const retry = await register(staff(7),'router',1,11,null,true);
   assert.equal(first.status,200); assert.equal(retry.already_registered,true);
   assert.equal(first.router.id,retry.router.id);
-  const other = await register(staff(8),'Router',1,12);
+  const other = await register(staff(8),'Router',1,12,null,true);
   assert.equal(other.status,200);
   assert.notEqual(other.router.id, first.router.id);
   assert.equal(scalar('SELECT count(*) FROM erp_mikrotik_routers'),2);
@@ -70,8 +73,48 @@ async function test() {
   assert.deepEqual((await listTelemetryRegistrations(db,'admin',true)).map(row=>row.id),[40]);
   assert.equal((await register(staff(7),'Legacy',1,11,40)).status,403);
   assert.equal((await register(admin,'Legacy',2,21)).status,409);
+  const off=controls.collectionPreset(false),on=controls.collectionPreset(true);
+  assert.deepEqual(await controls.routerCollection(db,'telemetry',first.router.id),off);
+  assert.deepEqual(await controls.routerCollection(db,'inventory',other.router.mikrotik_router_id),on);
+  assert.deepEqual(await controls.routerCollection(db,'telemetry',40),on);
+  const update=(actor,kind,id,expected,policy)=>controls.manageRouterCollection(db,actor,kind,id,{expected,policy});
+  const mixed={...off,graph:true};
+  assert.equal((await update(admin,'telemetry',40,null,mixed)).status,200);
+  assert.equal((await update(admin,'telemetry',40,null,off)).status,409);
+  assert.equal((await controls.manageRouterCollection(db,staff(8),'inventory',first.router.mikrotik_router_id)).status,404);
+  assert.equal((await update(staff(8),'inventory',first.router.mikrotik_router_id,JSON.stringify(off),on)).status,409);
+  assert.equal((await controls.manageRouterCollection(db,staff(7),'telemetry',40)).status,404);
+  assert.equal(controls.validCollection({...off,graph:'false'}),false);
+  assert.equal(scalar('SELECT count(*) FROM erp_audit_logs'),1);
+  const env={DB:db};
+  let actor=staff(7),manage=true;
+  const api=compiled(read('app/routes/api.mikrotik.collection.ts'),{require:name=>name.includes('auth.server')?{
+    getStaffSession:async()=>actor,hasPermission:(_,key)=>key.endsWith('.manage')?manage:true,
+    isSameOrigin:req=>req.headers.get('Origin')===new URL(req.url).origin
+  }:controls});
+  const endpoint='https://erp.example/api/mikrotik/collection?kind=inventory&id='+first.router.mikrotik_router_id;
+  const readPolicy=()=>api.loader({request:new Request(endpoint),context:{cloudflare:{env}}});
+  const post=(body,origin='https://erp.example')=>api.action({context:{cloudflare:{env}},request:new Request(endpoint,{
+    method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)
+  })});
+  const initial=await (await readPolicy()).json();
+  assert.deepEqual(initial.policy,off);
+  assert.equal((await post({expected:initial.version,policy:on},'https://other.example')).status,403);
+  assert.equal((await post({expected:initial.version,policy:{...off,graph:1}})).status,400);
+  manage=false;assert.equal((await post({expected:initial.version,policy:on})).status,403);
+  manage=true;actor=staff(8);assert.equal((await readPolicy()).status,404);
+  actor=staff(7);assert.equal((await post({expected:initial.version,policy:mixed})).status,200);
+  assert.deepEqual((await (await readPolicy()).json()).policy,mixed);
+  actor=null;assert.equal((await readPolicy()).status,401);
   const assigned=await register(admin,'Legacy',2,21,40);
   assert.equal(assigned.router.id,40);
+  assert.deepEqual(await controls.routerCollection(db,'inventory',assigned.router.mikrotik_router_id),mixed);
+  assert.equal((await update(staff(9),'inventory',assigned.router.mikrotik_router_id,JSON.stringify(mixed),off)).status,200);
+  assert.deepEqual(await controls.routerCollection(db,'telemetry',40),off);
+  database.prepare("INSERT INTO network_ingest_routers(id,name) VALUES(?,?)").run(88,'Standalone');
+  database.prepare("INSERT INTO erp_mikrotik_routers(id,name,host,port,username,password_ciphertext) VALUES(88,'Different','collision.invalid',0,'router-agent','')").run();
+  assert.equal((await update(admin,'telemetry',88,null,off)).status,200);
+  assert.deepEqual(await controls.routerCollection(db,'inventory',88),on);
   assert.equal((await register(admin,'Legacy',2,21,40)).router.id,40);
   assert.equal((await register(admin,'Legacy',1,11,40)).status,409);
   assert.equal(scalar('SELECT count(*) FROM network_ingest_credentials WHERE router_id=40'),1);

@@ -1,3 +1,4 @@
+import {CollectionPresetField} from "./RouterCollectionSettings";
 import {useUiLanguage} from "../lib/use-ui-language";
 import {NetworkLocationFields,type NetworkLocationOptions} from "./NetworkLocationFields";
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
@@ -85,8 +86,10 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
  };
  const addHttpsRouter=async(form:HTMLFormElement,legacy?:{id:number;name:string})=>{
   const name=legacy?.name??addRouterName.trim();
-  const branchId=Number(new FormData(form).get("branch_id"))||null;
-  const popId=Number(new FormData(form).get("pop_id"))||null;
+  const fields=new FormData(form);
+  const collection_on=fields.get("collection_on")==="on";
+  const branchId=Number(fields.get("branch_id"))||null;
+  const popId=Number(fields.get("pop_id"))||null;
   const existing=legacy?null:addInventoryRouterId;
   if(!canManage||busy||(!name&&!addInventoryRouterId))return;
   if(!existing&&!branchId&&!payload?.can_link){setError("Select your assigned Branch/POP.");return;}
@@ -95,7 +98,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
    const j=await read(await fetch("/api/network-ingest/routers",{
     method:"POST",credentials:"same-origin",
     headers:{"Content-Type":"application/json",Accept:"application/json"},
-    body:JSON.stringify(!existing&&branchId?{operation:"register_scoped",name,branch_id:branchId,pop_id:popId,registration_id:legacy?.id??null}:{name,mikrotik_router_id:addInventoryRouterId?Number(addInventoryRouterId):null})
+    body:JSON.stringify(!existing&&branchId?{operation:"register_scoped",name,collection_on,branch_id:branchId,pop_id:popId,registration_id:legacy?.id??null}:{name,collection_on,mikrotik_router_id:addInventoryRouterId?Number(addInventoryRouterId):null})
    }));
    const id=Number(j.router?.id);
    if(!Number.isSafeInteger(id)||id<=0)throw new Error("Router registration returned no valid ID");
@@ -170,6 +173,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
       <label style={{display:"grid",gap:5,fontSize:13,fontWeight:700}}>New HTTPS Router Name
        <input style={input} value={addRouterName} onChange={e=>setAddRouterName(e.target.value)} placeholder="e.g. New-POP-MikroTik" maxLength={80} required={!addInventoryRouterId} disabled={busy}/>
       </label>
+      {!addInventoryRouterId&&<CollectionPresetField/>}
       {!addInventoryRouterId&&<NetworkLocationFields branches={branches} pops={pops} allowUnassigned={Boolean(payload?.can_link)}/>}
       <details onToggle={event=>{if(!event.currentTarget.open)setAddInventoryRouterId("");}}>
         <summary>{t("Use a router already in inventory")}</summary>
