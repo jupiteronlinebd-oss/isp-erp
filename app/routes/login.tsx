@@ -2,7 +2,7 @@ import "../styles/staff-entry.css";
 import {useRouteLoaderData} from "react-router";
 import {imageUrl} from "../lib/ui-catalog";
 import type {UiBrand} from "../lib/ui-types";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
 type Notice = { text: string; error: boolean } | null;
 export default function LoginPage() {
@@ -11,8 +11,33 @@ export default function LoginPage() {
 
   const {language,t,toggle}=useUiLanguage();
  const [notice,setNotice]=useState<Notice>(null);const [busy,setBusy]=useState(false);
- async function submit(path:string,payload:Record<string,string|boolean|number>){setBusy(true);setNotice(null);try{const response=await fetch(path,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});const result=await response.json() as {success?:boolean;error?:string};if(!response.ok||!result.success){setNotice({text:result.error||"Request failed. Please try again.",error:true});return;}window.location.assign("/");}catch{setNotice({text:"Could not connect to the server. Please try again.",error:true});}finally{setBusy(false);}}
- function login(event:FormEvent<HTMLFormElement>){event.preventDefault();const form=new FormData(event.currentTarget);if(!navigator.geolocation){setNotice({text:"This browser does not support location verification. Please use a supported browser.",error:true});return;}setBusy(true);setNotice({text:"Please allow location access to securely sign in…",error:false});const sendLogin=(latitude:number,longitude:number,accuracy:number)=>void submit("/api/login",{email:String(form.get("email")||""),password:String(form.get("password")||""),rememberMe:form.get("rememberMe")==="on",latitude,longitude,accuracy});navigator.geolocation.getCurrentPosition(position=>{sendLogin(position.coords.latitude,position.coords.longitude,position.coords.accuracy);},error=>{setBusy(false);const message=error.code===1?"Location permission is required. Allow location access in your browser settings, then try again.":error.code===2?"Your location could not be determined. Enable device location and try again.":"Location verification timed out. Please try again.";setNotice({text:message,error:true});},{enableHighAccuracy:false,maximumAge:60000,timeout:5000});}
+ const submitting=useRef(false);
+ async function login(event:FormEvent<HTMLFormElement>){
+   event.preventDefault();
+   if(submitting.current)return;
+   const form=new FormData(event.currentTarget);
+   if(!navigator.geolocation){setNotice({text:"This browser does not support location verification. Please use a supported browser.",error:true});return;}
+   submitting.current=true;
+   setBusy(true);
+   setNotice({text:"Please allow location access to securely sign in…",error:false});
+   try{
+     const position=await new Promise<GeolocationPosition>((ok,fail)=>navigator.geolocation.getCurrentPosition(ok,fail,{enableHighAccuracy:false,maximumAge:60000,timeout:15000}));
+     const {latitude,longitude,accuracy}=position.coords;
+     const response=await fetch("/api/login",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+       email:form.get("email"),password:form.get("password"),rememberMe:form.has("rememberMe"),latitude,longitude,accuracy
+     })});
+     const result=await response.json() as {success?:boolean;error?:string};
+     if(!response.ok||!result.success){setNotice({text:result.error||"Request failed. Please try again.",error:true});return;}
+     window.location.assign("/");
+   }catch(error){
+     const code=typeof error==="object"&&error!==null&&"code" in error?error.code:undefined;
+     const detail=code===1?"Location permission is required. Allow location access in your browser settings, then try again.":code===2?"Your location could not be determined. Enable device location and try again.":code===3?"Location verification timed out. Please try again.":"Could not connect to the server. Please try again.";
+     setNotice({text:detail,error:true});
+   }finally{
+     submitting.current=false;
+     setBusy(false);
+   }
+ }
  const bn=language==="bn";
  return <main className="staff-entry">
    <aside className="staff-entry-brand" data-erp-style="login-brand">
@@ -33,9 +58,9 @@ export default function LoginPage() {
      <div className="entry-center"><section className="entry-card" data-erp-style="staff-login">
        <h1>{bn?"স্টাফ লগইন":"Staff sign in"}</h1>
        {notice&&<p className={"entry-message"+(notice.error?" error":"")} role={notice.error?"alert":"status"}>{t(notice.text)}</p>}
-       <form id="j-staff-login" onSubmit={login}>
+       <form id="j-staff-login" method="post" action="/api/login" onSubmit={login}>
          <label htmlFor="j-login-email">{t("Email or username")}</label><input id="j-login-email" name="email" autoComplete="username" required maxLength={254}/>
-         <label htmlFor="j-login-password">{t("Password")}</label><input id="j-login-password" name="password" type="password" autoComplete="current-password" required maxLength={256}/>
+         <label htmlFor="j-login-password">{t("Password")}</label><input id="j-login-password" name="password" type="password" autoComplete="current-password" enterKeyHint="go" required maxLength={256}/>
          <div className="entry-options"><label><input type="checkbox" name="rememberMe"/>{t("Remember me")}</label><a href="/forgot-password">{t("Forgot password?")}</a></div>
          <button data-erp-style="staff-login-submit" className="entry-submit" type="submit" disabled={busy}>{busy?t("Signing in…"):(bn?"লগইন করুন":"Sign in")}</button>
        </form>
