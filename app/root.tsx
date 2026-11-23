@@ -22,6 +22,7 @@ import SessionLocationGuard from "./components/SessionLocationGuard";
 import StaffErpPageAudit from "./components/StaffErpPageAudit";
 import "./styles/jupiter-reference-ui.css";
 import "./styles/jupiter-brand.css";
+import "./styles/erp-responsive.css";
 
 // Sidebar navigation: Report > BTRC and Tutorials at bottom; UI-only change. Production build revalidation.
 export const meta: MetaFunction = () => [
@@ -33,8 +34,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const pathname = new URL(request.url).pathname;
   const runtime = context.cloudflare.env as Env;
   const snapshot=await published(runtime.DB,runtime.CACHE);
-  const brand=snapshot.revision?{...snapshot.config.branding,address:"",helpline:""}:null;
-  if (pathname === "/login" || pathname === "/forgot-password" || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
+  const brand=snapshot.revision?{...snapshot.config.branding,address:"",helpline:"",publicTheme:snapshot.config.theme}:null;
+  if (["/login","/forgot-password","/client/register","/client/login"].includes(pathname) || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
     return { ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   }
   const env = context.cloudflare.env as Env;
@@ -171,7 +172,7 @@ export default function App() {
   useEffect(()=>{
     const read=()=>{
       try {
-        const mode=window.localStorage.getItem("jupiter-dashboard-theme")||ui?.theme.mode;
+        const mode=window.localStorage.getItem("jupiter-dashboard-theme")||ui?.theme.mode||brand?.publicTheme.mode;
         setErpTheme(mode==="dark"||(mode==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light");
         const accent=window.localStorage.getItem("jupiter-erp-accent")||"blue";
         setErpAccent(["blue","green","purple","gold","teal","pink","amber","gray"].includes(accent)?accent:"blue");
@@ -183,7 +184,7 @@ export default function App() {
     window.addEventListener("jupiter-theme-change",read);
     window.addEventListener("storage",read);
     return ()=>{media.removeEventListener?.("change",read);window.removeEventListener("jupiter-theme-change",read);window.removeEventListener("storage",read);};
-  },[ui?.theme.mode]);
+  },[ui?.theme.mode,brand?.publicTheme.mode]);
 
   useEffect(() => {
     // Refresh staff geofence verification only with previously granted location access.
@@ -247,7 +248,7 @@ export default function App() {
   useEffect(() => { setSidebarOpen(false); }, [location.pathname]);
   // No inactivity logout; server revocation and location verification remain enforced.
   useEffect(() => {
-    if (["/login", "/forgot-password", "/client/login"].includes(location.pathname)) return;
+    if (["/login", "/forgot-password", "/client/login", "/client/register"].includes(location.pathname)) return;
     const heartbeat = window.setInterval(async () => {
       if (document.visibilityState !== "visible") return;
       try {
@@ -257,7 +258,27 @@ export default function App() {
     }, 60 * 1000);
     return () => window.clearInterval(heartbeat);
   }, [location.pathname]);
-  if (location.pathname === "/login" || location.pathname === "/forgot-password" || location.pathname === "/client/login") return <div data-help-page="">{(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view"))&&<PageGlobalSearch key={location.pathname} language={uiLanguage} t={t}/>}<PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><Outlet context={{ stats }} /></div>;
+  useEffect(()=>{
+    if(location.pathname!=="/")return;
+    const bar=document.querySelector<HTMLElement>(".j-main>.j-topbar");
+    const shell=bar?.closest<HTMLElement>(".j-shell");
+    if(!bar||!shell)return;
+    const measure=()=>shell.style.setProperty("--account-bar-width",Math.ceil(bar.getBoundingClientRect().width)+"px");
+    measure();
+    const observer=new ResizeObserver(measure);
+    observer.observe(bar);
+    return ()=>{observer.disconnect();shell.style.removeProperty("--account-bar-width");};
+  },[location.pathname]);
+  useEffect(()=>{
+    if(erpTheme!=="dark")return;
+    const root=document.querySelector<HTMLElement>(".j-shell,.erp-public");
+    if(!root)return;
+    let disposed=false;
+    let stop:(()=>void)|undefined;
+    void import("./lib/readable-ink").then(({watchReadableInk})=>{if(!disposed)stop=watchReadableInk(root);});
+    return ()=>{disposed=true;stop?.();};
+  },[erpTheme,location.pathname]);
+  if (["/login","/forgot-password","/client/login","/client/register"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view"))&&<PageGlobalSearch key={location.pathname} language={uiLanguage} t={t}/>}<PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><Outlet context={{ stats }} /></div>;
   return (
     <div className="j-shell" data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}

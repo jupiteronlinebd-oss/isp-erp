@@ -168,6 +168,6 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
      <a href="/modules/hrm-attendance-history" style={{color:"#136892",fontWeight:700}}>{t("My GPS / Selfie History")}</a>
      <a href="/modules/leave" style={{color:"#136892",fontWeight:700}}>{t("My Leave Requests")}</a>
     </div>
-   </section>:<div style={{fontSize:12,textAlign:"right"}}><a href="/modules/hrm-my-attendance" style={{color:"#0e6291",fontWeight:750}}>{t("View my daily & monthly report →")}</a></div>}
+   </section>:null}
   </Container>;
 }

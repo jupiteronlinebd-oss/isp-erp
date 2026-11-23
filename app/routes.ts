@@ -115,6 +115,7 @@ export default [
   route("internet-expired", "routes/expiry-information.tsx"),
   route("login", "routes/login.tsx"),
   route("forgot-password", "routes/forgot-password.tsx"),
+  route("client/register", "routes/client-register.tsx"),
   route("client/login", "routes/client-login.tsx"),
   route("client", "routes/client-portal.tsx"),
   route("client/usage", "routes/client-usage-graph.tsx"),

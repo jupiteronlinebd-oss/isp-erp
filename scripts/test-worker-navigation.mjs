@@ -46,7 +46,7 @@ for (const [path,login] of [
   assert.equal(res.headers.get("X-Remix-Reload-Document"),"true");
   assert.equal(await res.text(),"");
 }
-for (const path of ["/login.data", "/client/login.data"]) {
+for (const path of ["/login.data", "/client/login.data", "/client/register.data", "/forgot-password.data"]) {
   const response=await request(path);
   assert.equal(response.status,200,path);
   assert.equal(response.headers.get("X-Remix-Response"),"yes");

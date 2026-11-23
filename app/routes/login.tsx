@@ -1,7 +1,8 @@
+import "../styles/staff-entry.css";
 import {useRouteLoaderData} from "react-router";
 import {imageUrl} from "../lib/ui-catalog";
 import type {UiBrand} from "../lib/ui-types";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
 type Notice = { text: string; error: boolean } | null;
 export default function LoginPage() {
@@ -10,35 +11,38 @@ export default function LoginPage() {
 
   const {language,t,toggle}=useUiLanguage();
  const [notice,setNotice]=useState<Notice>(null);const [busy,setBusy]=useState(false);
- const locationRef=useRef<{latitude:number;longitude:number;accuracy:number;capturedAt:number}|null>(null);
- useEffect(()=>{let active=true;
-  if(!navigator.geolocation||!navigator.permissions?.query)return;
-  void navigator.permissions.query({name:"geolocation"}).then(permission=>{
-   if(!active||permission.state!=="granted")return;
-   navigator.geolocation.getCurrentPosition(position=>{
-    if(active)locationRef.current={latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy,capturedAt:Date.now()};
-   },()=>{},{enableHighAccuracy:false,maximumAge:30000,timeout:3000});
-  }).catch(()=>{});
-  return()=>{active=false;};
- },[]);
-
  async function submit(path:string,payload:Record<string,string|boolean|number>){setBusy(true);setNotice(null);try{const response=await fetch(path,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});const result=await response.json() as {success?:boolean;error?:string};if(!response.ok||!result.success){setNotice({text:result.error||"Request failed. Please try again.",error:true});return;}window.location.assign("/");}catch{setNotice({text:"Could not connect to the server. Please try again.",error:true});}finally{setBusy(false);}}
- function login(event:FormEvent<HTMLFormElement>){event.preventDefault();const form=new FormData(event.currentTarget);if(!navigator.geolocation){setNotice({text:"This browser does not support location verification. Please use a supported browser.",error:true});return;}setBusy(true);setNotice({text:"Please allow location access to securely sign in…",error:false});const sendLogin=(latitude:number,longitude:number,accuracy:number)=>void submit("/api/login",{email:String(form.get("email")||""),password:String(form.get("password")||""),rememberMe:form.get("rememberMe")==="on",latitude,longitude,accuracy});const cached=locationRef.current;if(cached&&Date.now()-cached.capturedAt<30000&&cached.accuracy>0&&cached.accuracy<=10000){sendLogin(cached.latitude,cached.longitude,cached.accuracy);return;}navigator.geolocation.getCurrentPosition(position=>{sendLogin(position.coords.latitude,position.coords.longitude,position.coords.accuracy);},error=>{setBusy(false);const message=error.code===1?"Location permission is required. Allow location access in your browser settings, then try again.":error.code===2?"Your location could not be determined. Enable device location and try again.":"Location verification timed out. Please try again.";setNotice({text:message,error:true});},{enableHighAccuracy:false,maximumAge:60000,timeout:5000});}
- return <main className="j-login"><style>{`
- .j-login{--ink:#142b3b;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:28px 18px;background:#12344a;position:relative;overflow:hidden;color:var(--ink);font-family:Inter,system-ui,sans-serif}
- .j-login:before,.j-login:after{content:"";position:absolute;border:1px solid #f4c9ed24;border-radius:50%;pointer-events:none}.j-login:before{width:620px;height:620px;left:-310px;top:-360px}.j-login:after{width:780px;height:780px;right:-430px;bottom:-500px}
- .j-login-glow{position:absolute;width:460px;height:460px;border-radius:50%;background:#079bd344;filter:blur(90px);left:50%;top:48%;transform:translate(-50%,-50%);pointer-events:none}.j-login-shell{position:relative;z-index:1;width:min(100%,470px)}
- .j-login-brand{display:flex;align-items:center;justify-content:center;gap:13px;color:#f4ffff;margin:0 auto 24px;text-align:left}.j-login-mark{width:220px;height:165px;border-radius:0;background:transparent;display:grid;place-items:center;box-shadow:none;flex:none}.j-login-mark img{width:220px;height:165px;object-fit:contain;filter:none}
- .j-login-brand>span:last-child{display:none!important}.j-login-card{background:#fff;border:1px solid #ead7e8;border-radius:26px;padding:clamp(24px,6vw,38px);box-shadow:0 28px 90px #03121c66}
- .j-login-kicker{display:flex;align-items:center;gap:8px;color:#8d278f;font-size:11px;font-weight:800;letter-spacing:1.7px;text-transform:uppercase;margin-bottom:13px}.j-login-kicker:before{content:"";width:23px;height:2px;background:#00aeef;border-radius:4px}
- .j-login-title{font-size:28px;line-height:1.15;letter-spacing:-.8px;margin:0 0 25px;color:#142f40;font-weight:800}
- .j-login-field{display:grid;gap:8px;margin:0 0 16px}.j-login-field label{font-size:12px;font-weight:700;color:#385365}.j-login-input{height:52px;width:100%;box-sizing:border-box;border:1px solid #d8e4e8;border-radius:12px;background:#fff;padding:0 15px;color:#173448;font-size:14px;outline:none;transition:border .15s,box-shadow .15s}.j-login-input:focus{border-color:#00aeef;box-shadow:0 0 0 4px #00aeef1b}
- .j-login-options{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:4px 0 21px;font-size:12px;color:#738693}.j-login-remember{display:flex;align-items:center;gap:7px}.j-login-remember input{accent-color:#8d278f}.j-login-forgot{color:#941b81;font-weight:700;text-decoration:none;background:transparent;border:0;padding:0;font:inherit;cursor:pointer}
- .j-login-submit{height:52px;width:100%;border:0;border-radius:12px;background:linear-gradient(105deg,#184d98,#116eb3);color:#fff;font-size:14px;font-weight:800;letter-spacing:.2px;cursor:pointer;box-shadow:0 9px 22px #079bd333}.j-login-submit:focus-visible{outline:3px solid #63bce8;outline-offset:3px}.j-login-submit span{margin-inline-start:6px}.j-login-submit:disabled{opacity:.65;cursor:wait}
- .j-login-notice{padding:11px 13px;border-radius:10px;font-size:12px;line-height:1.5;margin:0 0 16px}.j-login-notice.error{background:#fff0ef;color:#a33b35}.j-login-foot{display:flex;justify-content:center;gap:7px;align-items:center;color:#8ba0a9;font-size:11px;margin-top:19px}.j-login-foot i{width:6px;height:6px;border-radius:50%;background:#00aeef}
- @media(max-width:420px){.j-login{padding:20px 15px}.j-login-brand{margin-bottom:18px}.j-login-mark{width:112px;height:86px;border-radius:0}.j-login-mark img{width:112px;height:86px}.j-login-brand strong{font-size:16px}.j-login-card{border-radius:22px}.j-login-title{font-size:25px}}
- .j-login{box-sizing:border-box;padding-top:64px}
- .j-login-tools{position:absolute;top:max(10px,env(safe-area-inset-top));right:max(10px,env(safe-area-inset-right));display:flex;align-items:center;gap:8px;z-index:2}
- .j-login-tools .j-login-submit{width:auto;min-width:74px;height:36px;padding:0 12px;font-size:13px;background:#d7eaff;color:#163d66;border:1px solid #b4cfe8;border-radius:8px;box-shadow:none}
- `}</style><div className="j-login-glow"/><header className="j-login-tools"><div role="group" aria-label="Select interface language" style={{display:"inline-flex",border:"1px solid #d6dded",borderRadius:999,overflow:"hidden",background:"#fff",margin:0}}><button type="button" aria-pressed={language==="en"} onClick={()=>language!=="en"&&toggle()} style={{border:0,background:language==="en"?"#6536bd":"transparent",color:language==="en"?"#fff":"#475569",padding:"8px 12px",fontWeight:800,cursor:"pointer"}}>EN</button><button type="button" aria-pressed={language==="bn"} onClick={()=>language!=="bn"&&toggle()} style={{border:0,background:language==="bn"?"#6536bd":"transparent",color:language==="bn"?"#fff":"#475569",padding:"8px 12px",fontWeight:800,cursor:"pointer"}}>বাংলা</button></div><button className="j-login-submit" type="submit" form="j-staff-login" disabled={busy}>{busy?t("Signing in…"):t("Sign in")} <span aria-hidden="true">→</span></button></header><div className="j-login-shell">{brand?.bannerMode==="uploaded"&&<img className="ui-login-banner" src={imageUrl(brand.bannerMode,brand.bannerAsset,"")} alt=""/>}<header className="j-login-brand">{brandLogo&&<span className="j-login-mark"><img src={brandLogo} alt={brand?.companyName||"Jupiter logo"}/></span>}<span><strong>{brand?.companyName||"Jupiter Online Services"}</strong><small>{brand?.tagline[language]||"ISP operations platform"}</small></span></header><section className="j-login-card"><div className="j-login-kicker">{t("Secure access")}</div><h1 className="j-login-title">{t("Welcome back.")}</h1>{notice&&<p role="alert" className={`j-login-notice ${notice.error?"error":"success"}`}>{notice.text}</p>}<form id="j-staff-login" onSubmit={login}><div className="j-login-field"><label htmlFor="j-login-email">{t("Email or username")}</label><input className="j-login-input" id="j-login-email" name="email" type="text" autoComplete="username" placeholder={t("Enter your email address or username")} required maxLength={254}/></div><div className="j-login-field"><label htmlFor="j-login-password">{t("Password")}</label><input className="j-login-input" id="j-login-password" name="password" type="password" autoComplete="current-password" placeholder={t("Enter your password")} required maxLength={256}/></div><div className="j-login-options"><label className="j-login-remember"><input type="checkbox" name="rememberMe"/> {t("Remember me")}</label><button type="button" className="j-login-forgot" onClick={() => window.location.assign("/forgot-password")}>{t("Forgot password?")}</button></div><p style={{fontSize:11,lineHeight:1.6,color:"#52677a",margin:"12px 0 0"}}>Work account security uses your location during ERP sessions to verify approved office or duty areas. If location verification is unavailable for 60 seconds, the employee session ends automatically. Location and access records are kept for authorized security review.</p></form></section><footer className="j-login-foot"><i/> JupiterBD ERP <span>·</span> Authorized personnel only</footer></div></main>;
+ function login(event:FormEvent<HTMLFormElement>){event.preventDefault();const form=new FormData(event.currentTarget);if(!navigator.geolocation){setNotice({text:"This browser does not support location verification. Please use a supported browser.",error:true});return;}setBusy(true);setNotice({text:"Please allow location access to securely sign in…",error:false});const sendLogin=(latitude:number,longitude:number,accuracy:number)=>void submit("/api/login",{email:String(form.get("email")||""),password:String(form.get("password")||""),rememberMe:form.get("rememberMe")==="on",latitude,longitude,accuracy});navigator.geolocation.getCurrentPosition(position=>{sendLogin(position.coords.latitude,position.coords.longitude,position.coords.accuracy);},error=>{setBusy(false);const message=error.code===1?"Location permission is required. Allow location access in your browser settings, then try again.":error.code===2?"Your location could not be determined. Enable device location and try again.":"Location verification timed out. Please try again.";setNotice({text:message,error:true});},{enableHighAccuracy:false,maximumAge:60000,timeout:5000});}
+ const bn=language==="bn";
+ return <main className="staff-entry">
+   <aside className="staff-entry-brand" data-erp-style="login-brand">
+     {brand?.bannerMode==="uploaded"&&<img className="banner" src={imageUrl(brand.bannerMode,brand.bannerAsset,"")} alt=""/>}
+     {brandLogo&&<div className="entry-logo"><img src={brandLogo} alt={brand?.companyName||"Jupiter Online Services"}/></div>}
+     <strong>{brand?.companyName||"Jupiter Online Services"}</strong>
+     {brand?.tagline[language]&&<small>{brand.tagline[language]}</small>}
+   </aside>
+   <section className="entry-main">
+     <nav className="entry-nav" aria-label={bn?"গ্রাহক সেবা":"Customer services"}>
+       <a data-menu-key="new-connection" href="https://jupiterbd.net/#cta">{bn?"নতুন সংযোগের আবেদন":"Request New Connection"}</a>
+       <a data-menu-key="client-registration" href="/client/register">{bn?"ক্লায়েন্ট রেজিস্ট্রেশন":"Client Registration"}</a>
+       <div className="entry-lang" role="group" aria-label={bn?"ভাষা":"Language"}>
+         <button type="button" aria-pressed={!bn} onClick={()=>bn&&toggle()}>EN</button>
+         <button type="button" aria-pressed={bn} onClick={()=>!bn&&toggle()}>বাংলা</button>
+       </div>
+     </nav>
+     <div className="entry-center"><section className="entry-card" data-erp-style="staff-login">
+       <h1>{bn?"স্টাফ লগইন":"Staff sign in"}</h1>
+       {notice&&<p className={"entry-message"+(notice.error?" error":"")} role={notice.error?"alert":"status"}>{t(notice.text)}</p>}
+       <form id="j-staff-login" onSubmit={login}>
+         <label htmlFor="j-login-email">{t("Email or username")}</label><input id="j-login-email" name="email" autoComplete="username" required maxLength={254}/>
+         <label htmlFor="j-login-password">{t("Password")}</label><input id="j-login-password" name="password" type="password" autoComplete="current-password" required maxLength={256}/>
+         <div className="entry-options"><label><input type="checkbox" name="rememberMe"/>{t("Remember me")}</label><a href="/forgot-password">{t("Forgot password?")}</a></div>
+         <button data-erp-style="staff-login-submit" className="entry-submit" type="submit" disabled={busy}>{busy?t("Signing in…"):(bn?"লগইন করুন":"Sign in")}</button>
+       </form>
+       <details className="entry-note"><summary>{bn?"লগইনে লোকেশন কেন লাগে?":"Why is location used?"}</summary>
+         <p>{bn?"লগইনের সময় অফিস বা কর্মস্থল যাচাইয়ের জন্য লোকেশন চাওয়া হয়। সেশন চলাকালে লোকেশন যাচাই ও সেশন বন্ধের নিয়ম আপনার স্টাফ অ্যাকাউন্টের নীতির ওপর নির্ভর করে।":"Sign-in requests your location to verify your office or duty area. Your staff policy determines how location is checked during a session and when access expires."}</p>
+       </details>
+     </section></div>
+   </section>
+ </main>;
 }
