@@ -36,8 +36,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const language=requestLanguage(request.headers.get("Cookie"));
   const pathname = new URL(request.url).pathname;
   const runtime = context.cloudflare.env as Env;
-  const snapshot=await published(runtime.DB,runtime.CACHE);
-  const brand=snapshot.revision?{...snapshot.config.branding,address:"",helpline:"",publicTheme:snapshot.config.theme}:null;
+  // Published UI customization is presentation-only; its unavailable revision or
+  // D1 read failure must not crash every ERP route or change staff authentication.
+  const snapshot=await published(runtime.DB,runtime.CACHE).catch(() => null);
+  const brand=snapshot?.revision?{...snapshot.config.branding,address:"",helpline:"",publicTheme:snapshot.config.theme}:null;
   if (["/login","/forgot-password","/client/register","/client/login"].includes(pathname) || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
     return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   }
@@ -68,7 +70,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   ]);
   // The shared layout renders two badges, not a complete business dashboard.
   // Serialize only their authorized scoped values, including on public routes.
-  return { language,ui:snapshot.revision?await staffProjection(env.DB,session,snapshot,(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission):null,brand,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
+  return { language,ui:snapshot?.revision?await staffProjection(env.DB,session,snapshot,(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission).catch(() => null):null,brand,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
 }
