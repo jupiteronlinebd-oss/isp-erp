@@ -1,4 +1,9 @@
 export const bn = {
+  "MikroTik Agent Create / Manage": "MikroTik এজেন্ট তৈরি ও পরিচালনা",
+  "This registration is unavailable for editing.": "এই নিবন্ধনটি এখন সম্পাদনা করা যাচ্ছে না।",
+  "Save name": "নাম সংরক্ষণ করুন",
+  "Save the name before assigning a location.": "অবস্থান নির্ধারণের আগে নতুন নামটি সংরক্ষণ করুন।",
+  "Add or edit a MikroTik router": "MikroTik রাউটার যোগ বা সম্পাদনা করুন",
   "Use a router already in inventory": "ইনভেন্টরিতে থাকা রাউটার বেছে নিন",
   "Select saved router": "সংরক্ষিত রাউটার বেছে নিন",
   "Assign location to this router": "এই রাউটারের Branch/POP নির্ধারণ করুন",

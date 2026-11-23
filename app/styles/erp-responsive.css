@@ -54,3 +54,10 @@
   [data-theme=dark] [data-erp-ink=light]:not(#erp-ink-override) {color:white!important;}
   [data-theme=dark] [data-erp-ink=dark]:not(#erp-ink-override) {color:black!important;}
 }
+
+.mikrotik-workspace-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:4px;margin:0 0 16px;border:1px solid var(--erp-border,#cbd5e1);border-radius:12px;background:var(--erp-card,#fff)}
+.mikrotik-workspace-tabs a{display:flex;align-items:center;justify-content:center;min-height:44px;padding:6px 10px;border-radius:8px;text-align:center;text-decoration:none;font-weight:600;color:var(--erp-text,#24384a)}
+.mikrotik-workspace-tabs a[aria-current="page"]{background:var(--erp-primary,#24465d);color:var(--erp-onPrimary,#fff);box-shadow:inset 0 -3px 0 currentColor}
+.mikrotik-workspace-tabs a:focus-visible{outline:2px solid currentColor;outline-offset:-3px}
+@media(max-width:720px){.mikrotik-workspace-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media print{.mikrotik-workspace-tabs{display:none}}
