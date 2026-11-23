@@ -26,10 +26,12 @@ runInNewContext(moduleJs, { exports, require: loadTelemetry, URL, Error }, { tim
 
 const generated = exports.buildMikrotikRouterAgentInstaller(
   "josmt_" + "a".repeat(64), "https://erp.jupiterbd.net");
-const allFallbacks = generated.split(/\r?\n/).filter(line => line.includes(":set pollBody"));
-assert.equal(allFallbacks.length, 6, "the same three fallbacks occur in existing-script upgrade and new-install source");
-const fallback = allFallbacks.slice(0, 3);
-assert.deepEqual(allFallbacks.slice(3), fallback, "upgrades and fresh installs must contain identical safe fallbacks");
+assert.equal((generated.match(/source=\$newSource/g)||[]).length,2,"install and upgrade use the same program");
+const declaration=generated.split(":local newSource (")[1].split(");\n  :local checkedProgram")[0];
+const program=declaration.split(" . "+String.fromCharCode(92,10)+"    ")
+  .map(line=>JSON.parse(line.replaceAll(String.fromCharCode(92)+"$","$"))).join("");
+const fallback=program.split(/\r?\n/).filter(line=>line.includes(":set pollBody"));
+assert.equal(fallback.length,3,"the shared program retains all three snapshot fallbacks");
 assert.ok(fallback[0].includes('"profiles"') === false, "RouterOS should have escaped JSON keys, not nested bare quotes");
 assert.ok(fallback[0].includes('profiles') && fallback[0].includes('active_sessions'),
   "first fallback must drop OLT neighbor metadata while retaining active PPPoE snapshot");
