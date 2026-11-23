@@ -14,7 +14,7 @@ const read=async(r:Response)=>{const j=await r.json().catch(()=>({})) as Record<
 
 export type RegistrationRequest = {id:number; editName?:string};
 
-export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops,requestedRegistration,onRegistrationChanged}:NetworkLocationOptions & {routers:Router[];canManage:boolean;requestedRegistration:RegistrationRequest|null;onRegistrationChanged:()=>Promise<void>}){
+export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops,requestedRegistration,onRegistrationChanged,setupVisibleInSettings=false}:NetworkLocationOptions & {setupVisibleInSettings?:boolean;routers:Router[];canManage:boolean;requestedRegistration:RegistrationRequest|null;onRegistrationChanged:()=>Promise<void>}){
  const {t}=useUiLanguage();
  const [payload,setPayload]=useState<SetupResult|null>(null);
  const [selected,setSelected]=useState("");
@@ -184,7 +184,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
       </details>
       <button type="submit" style={{...action,background:"#1e415c",color:"white"}} disabled={busy||(!addRouterName.trim()&&!addInventoryRouterId)}>{busy?"Working…":"Add HTTPS Router"}</button>
      </form>
-     <p style={{fontSize:12,color:"#475569",margin:"9px 0 0"}}>For a new telemetry sender token, use <a href="/modules/mikrotik/telemetry/setup#mikrotik-agent-setup" style={{color:"#0369a1"}}>{t("Router Telemetry Setup")}</a>. Existing tokens are never automatically rotated.</p>
+     {!setupVisibleInSettings&&<p style={{fontSize:12,color:"#475569",margin:"9px 0 0"}}>For a new telemetry sender token, use <a href="/modules/mikrotik/telemetry/setup#mikrotik-agent-setup" style={{color:"#0369a1"}}>{t("Router Telemetry Setup")}</a>. Existing tokens are never automatically rotated.</p>}
     </div>:null}
    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(230px,1fr))",gap:12}}>
     <label style={{display:"grid",gap:5,fontSize:13,fontWeight:700}}>Registered MikroTik

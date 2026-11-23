@@ -1,3 +1,4 @@
+import { Link } from "react-router";
 import { useEffect, useState } from "react";
 import type { CollectionPolicy, RouterKind } from "../lib/mikrotik-collection.server";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -67,7 +68,7 @@ export function RouterCollectionSettings({ kind, id, name, canManage, telemetryI
   const dirty = draft && saved && features.some(([key]) => draft[key] !== saved.policy[key]);
   return <section className="router-collection-panel" id="router-collection-panel">
     <h3>{t("Collection settings")} · {name} <small>{kind === "telemetry" ? "HTTPS" : t("Inventory")} #{id}</small></h3>
-    {telemetryId&&<p><a data-menu-key="router-telemetry-setup" href={"/modules/mikrotik/telemetry/setup?router_id="+telemetryId+"#mikrotik-agent-setup"}>{t("Router Telemetry Setup")}</a></p>}
+    {telemetryId&&<p><Link data-menu-key="router-telemetry-setup" to={"/modules/mikrotik/telemetry/setup?router_id="+telemetryId+"#mikrotik-agent-setup"}>{t("Router Telemetry Setup")}</Link></p>}
     {error && <p role="alert">{error} <button type="button" onClick={() => setReload(n => n + 1)}>{t("Reload")}</button></p>}
     {!error && !draft && <p role="status">{t("Loading settings")}</p>}
     {draft && <><div className="router-collection-grid">

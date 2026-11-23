@@ -262,6 +262,8 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const visibleTelemetry=unlinked.filter(r=>routerView==="active"?r.is_active===1:routerView==="archived"&&r.is_active!==1);
   const visibleInventory=savedRouters.filter(inCurrentTab);
   const selectedCollectionRouter=collectionTarget && (collectionTarget.kind==="inventory"?visibleInventory:visibleTelemetry).find(r=>r.id===collectionTarget.id&&r.is_active===1);
+  const settingsTelemetryId=selectedCollectionRouter && collectionTarget && !routerLoadError && !routerAccessDenied
+    ? collectionTarget.kind==="telemetry"?collectionTarget.id:visibleInventory.find(r=>r.id===collectionTarget.id)?.telemetry_router_id : null;
   const collectionButton=(kind:"inventory"|"telemetry",id:number)=><button type="button" aria-controls="router-collection-panel"
     aria-expanded={collectionTarget?.kind===kind&&collectionTarget.id===id}
     onClick={()=>setCollectionTarget(current=>current?.kind===kind&&current.id===id?null:{kind,id})}>{t("Collection settings")}</button>;
@@ -330,7 +332,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
         </div></td>
       </tr>)}</tbody></table></div>}
       {selectedCollectionRouter&&collectionTarget&&!routerLoadError&&!routerAccessDenied&&<RouterCollectionSettings
-        key={collectionTarget.kind+":"+collectionTarget.id} kind={collectionTarget.kind} id={collectionTarget.id} telemetryId={collectionTarget.kind==="telemetry"?collectionTarget.id:visibleInventory.find(r=>r.id===collectionTarget.id)?.telemetry_router_id} name={selectedCollectionRouter.name} canManage={canManage}/>}
+        key={collectionTarget.kind+":"+collectionTarget.id} kind={collectionTarget.kind} id={collectionTarget.id} telemetryId={settingsTelemetryId} name={selectedCollectionRouter.name} canManage={canManage}/>}
       {modeSettingsRouter&&!routerLoadError&&!routerAccessDenied&&savedRouters.some(r=>r.id===modeSettingsRouter.id&&r.is_active===1)&&<RouterFailoverSettings key={modeSettingsRouter.id} id={modeSettingsRouter.id} name={modeSettingsRouter.name} canManage={canManage} onInstall={modeSettingsRouter.connection_mode==="router_agent"?undefined:()=>void rotateRouterAgentToken(modeSettingsRouter)}/>}
       {agentTokenError?<div role="alert" style={{marginTop:12,padding:11,border:"1px solid #fecaca",borderRadius:8,background:"#fff1f2",color:"#991b1b",fontSize:13}}>{agentTokenError}</div>:null}
       {stagedAgentToken?<div role="group" aria-label={t("One-time MikroTik Router Agent installer")} style={{display:"grid",gap:10,marginTop:14,padding:14,border:"1px solid #f0abfc",background:"#fdf4ff",borderRadius:10}}>
@@ -350,7 +352,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       </form>:null}
     </section>
     {savedRouters.some(r=>r.connection_mode==="router_agent")?<p style={{margin:0,padding:"10px 14px",border:"1px solid #bfdbfe",borderRadius:9,background:"#eff6ff",fontSize:13,color:"#1e3a8a"}}>{t("JOS Router Agent status is shown in the PPPoE Agent column above. The separate")} <code>jos-erp-router-agent</code> {t("script uses")} <code>/api/mikrotik/agent/poll</code> {t("for PPPoE control and accounting. The existing")} <code>jos-erp-telemetry-heartbeat</code> {t("keeps its own telemetry credential and continues independently. The PPPoE Webhook setup below is a separate integration. Do not generate or rotate a separate webhook key for the working Router Agent.")}</p>:null}
-    <MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage} branches={branches} pops={pops} requestedRegistration={requestedRegistration} onRegistrationChanged={reloadRouters}/>
+    <MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage} setupVisibleInSettings={Boolean(settingsTelemetryId)} branches={branches} pops={pops} requestedRegistration={requestedRegistration} onRegistrationChanged={reloadRouters}/>
     <section style={{background:"#eff8ff",border:"1px solid #bae6fd",borderRadius:12,padding:18}}>
       <h2 style={{fontSize:17,margin:"0 0 5px",color:"#164e63"}}>{t("RADIUS usage accounting")}</h2>
       <p style={{fontSize:13,lineHeight:1.55,color:"#36546a",margin:0}}>{t("No separate RADIUS server/database is needed if this router supports MikroTik User Manager. The planned setup keeps PPPoE authentication in the router's local secrets and uses RADIUS for accounting only. User Manager package/model support will be checked before enabling it.")}</p>
