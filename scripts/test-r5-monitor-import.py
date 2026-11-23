@@ -69,6 +69,10 @@ try:
         guest.send(("n" if step == 1 else password if step == 2 else "") + "\r")
     else:
         raise RuntimeError("CHR console did not finish initial setup")
+    # First-boot setup may repaint its last prompt. Discard any pending console echo.
+    guest.send(':put ("R5-LAB-" . "READY")\r')
+    guest.expect_exact("R5-LAB-READY")
+    guest.expect(prompt)
     require_output(":put [/system resource get version]", "7.24.5")
     command("/system identity set name=JOS-R5")
     command("/ip address add address=10.0.2.19/24 interface=ether1")
