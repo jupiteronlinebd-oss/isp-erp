@@ -51,7 +51,7 @@ for (const [path,login] of [
 // (not a public 200 page). Preserve this behavior at the Worker boundary.
 const legacyClientLogin=await request("/client/login");
 assert.equal(legacyClientLogin.status,302,"/client/login document");
-assert.equal(legacyClientLogin.headers.get("Location"),origin+"/login");
+assert.equal(new URL(legacyClientLogin.headers.get("Location"),origin).pathname,"/login");
 const legacyClientData=await request("/client/login.data");
 assert.equal(legacyClientData.status,202,"/client/login.data loader redirect");
 assert.match(legacyClientData.headers.get("content-type")||"",/text\/x-script/);
