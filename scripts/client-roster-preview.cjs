@@ -114,6 +114,7 @@ async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-
   const rootId = gather(path.join(repo, 'app/root.tsx'));
   const customerId = gather(path.join(repo, 'app/routes/customers._index.tsx'));
   const billingId = gather(path.join(repo, 'app/routes/billing-list.tsx'));
+  const dailyId = gather(path.join(repo, 'app/routes/daily-collection.tsx'));
   const monitoringId = gather(path.join(repo, 'app/routes/network-online-clients.tsx'));
   const logo = 'data:image/svg+xml;base64,' + fs.readFileSync(path.join(repo, 'public/jupiter-logo.svg')).toString('base64');
   const entry = `import * as React from 'react';
@@ -130,7 +131,7 @@ function __r(id){if(id==='react')return React;if(id==='react-dom')return ReactDO
 const __savedRosterStates=${JSON.stringify(savedStates)};
 ${fixtureSource}
 const Root=__r(${JSON.stringify(rootId)});
-const Route=__r(page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:${JSON.stringify(customerId)}).default;
+const Route=__r(page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:page==='daily'?${JSON.stringify(dailyId)}:${JSON.stringify(customerId)}).default;
 ReactDOMClient.createRoot(document).render(React.createElement(Root.Layout,null,React.createElement(DataContext.Provider,{value:rootData},React.createElement(Root.default))));
 `;
   const entryPath = path.join(outputDirectory, 'entry.jsx');

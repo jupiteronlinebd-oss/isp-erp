@@ -192,7 +192,7 @@ async function assertReceiveBrand(dialog,label){
 async function checkSavedCollection(page,name,label){
   const rows=page.locator('table.client-roster-table tbody>tr'),paid=rows.first().locator('.billing-status-menu');
   await paid.locator('summary').click();await paid.locator('[data-menu-key="collect-payment-advance"]').click();
-  let dialog=page.locator('dialog.quick-collect-dialog');await dialog.locator('[data-collection-invoice]').waitFor();
+  let dialog=page.locator('dialog.quick-collect-dialog');await dialog.locator('[data-collection-invoice]').waitFor({state:'attached'});
   assert.equal(await dialog.locator('[data-collection-invoice]').inputValue(),'101','A paid customer keeps an exact existing invoice for advance allocation');
   assert.equal(await dialog.locator('input[type="month"]').inputValue(),'2026-11','Paid starts with the true invoice month');
   assert.equal(await dialog.locator('[data-collection-amount]').inputValue(),'','A paid invoice does not prefill a fabricated amount');
@@ -423,6 +423,39 @@ async function main() {
         }
         assert.deepEqual(errors,[]);console.log('PASS '+label+' '+JSON.stringify(measured));
       }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
+    for(const width of [390,1440]){
+      const page=await browser.newPage({viewport:{width,height:900}}),label='daily-'+width;
+      page.setDefaultTimeout(10_000);
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(origin+'/?page=daily&theme=light');
+        const ledger=page.locator('.collection'),trigger=ledger.locator('[data-collection-row-receive]');
+        await trigger.waitFor();
+        assert.match(await ledger.innerText(),/To invoice:.*500.*Advance:.*100/);
+        const current=page.url();
+        await page.screenshot({path:path.join(output,label+'-ledger.png'),fullPage:false});
+        await trigger.click();
+        const modal=page.locator('dialog[open].quick-collect-dialog');
+        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='101');
+        assert.equal(await modal.locator('select[data-collection-invoice]').count(),0);
+        assert.equal(await modal.locator('[data-collection-cash]').getAttribute('aria-pressed'),'true');
+        assert.equal(await modal.locator('.quick-collect-extra').isVisible(),true);
+        await modal.locator('[data-collection-amount]').fill('125');
+        assert.equal(await modal.locator('[data-allocation="advance"]').innerText(),'৳125');
+        await page.screenshot({path:path.join(output,label+'-receive.png'),fullPage:false});
+        await modal.locator('.quick-collect-close').click();
+        assert.equal(page.url(),current);
+        await ledger.locator('.receive-cta').click();
+        await ledger.locator('.customer-modal input').fill('Mamun');
+        await ledger.locator('[data-collection-customer-result]').first().click();
+        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='102');
+        assert.equal(page.url(),current);
+        await modal.locator('.quick-collect-close').click();
+        assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
+        console.log('PASS '+label+' exact same-page shared receive modal from ledger row and standalone picker');
+      }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }
     for(const published of ['default','custom']){

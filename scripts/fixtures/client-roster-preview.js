@@ -4,7 +4,7 @@ const readOnlyMonitoring=page==='monitoring'&&search.get('permissions')==='read-
 const hiddenBillingMonitoring=page==='monitoring'&&search.get('permissions')==='billing-hidden';
 const savedState=__savedRosterStates[page==='customers'?'clients':page]?.[search.get('layout')]?.[search.get('permissions')==='fields-denied'?'denied':'authorized'];
 try{localStorage.setItem('jupiter-dashboard-theme',mode);localStorage.setItem('jupiter-ui-language','en');document.cookie='jupiter-language=en; Path=/';}catch{}
-const routePath=page==='billing'?'/billing/list':page==='monitoring'?'/network/online-clients':'/customers';
+const routePath=page==='billing'?'/billing/list':page==='monitoring'?'/network/online-clients':page==='daily'?'/billing/collections':'/customers';
 const DataContext=React.createContext(null);
 const routeLocation={pathname:routePath,search:'',hash:'',key:'fixture'};
 const rootData={language:'en',ui:null,brand:null,appearance:null,stats:{openTickets:3,unpaidInvoices:2},subscription:null,sessionRole:'super_admin',sessionPermissions:['*'],assignedRoleNames:['Super Admin'],staffPhotoId:null,staffName:'Admin'};
@@ -53,6 +53,8 @@ window.fetch=async(url,options={})=>{
  const method=(options.method||'GET').toUpperCase(),u=new URL(String(url),'https://fixture.invalid');
  let body=null;try{body=typeof options.body==='string'?JSON.parse(options.body):null;}catch{}
  window.__fixtureRequests.push({url:String(url),method,...(body?{body}:{})});
+ if(u.pathname==='/api/customers')return Response.json({success:true,data:rows.filter(row=>row.name.toLowerCase().includes((u.searchParams.get('q')||'').toLowerCase()))});
+
  if(u.pathname==='/api/customer-connection-control'){
   const id=Number(method==='POST'?body?.customer_id:u.searchParams.get('customer_id'));
   const current=fixtureConnectionState.get(id)||{desired_state:id===2?'off':'on',sync_state:id===3?'pending':'synced',version:7};
@@ -123,4 +125,11 @@ const monitoring={clients:monitoringClients,stats:{total:5,online:3,offline:1,un
  canOlt:!readOnlyMonitoring,canAccounting:!readOnlyMonitoring,canInternet:!readOnlyMonitoring,canNetworkDetails:!readOnlyMonitoring,canViewAllocatedIp:!readOnlyMonitoring&&!hiddenBillingMonitoring,
  canViewBillingStatus:canViewMonitoringBilling,canPay:!readOnlyMonitoring,canViewPayments:!readOnlyMonitoring,canEditPayment:!readOnlyMonitoring&&!hiddenBillingMonitoring,
  availability:{sessions:true,usage:true,allocations:true}};
-const routeData=page==='billing'?billing:page==='monitoring'?monitoring:clients;
+const daily={initialCustomer:null,canCreate:true,canApprove:false,canAssignReceiver:true,canEditRemarks:false,
+  payments:[{id:90,customer_id:1,customer_name:rows[0].name,client_code:rows[0].client_code,customer_phone:rows[0].phone,
+    invoice_id:101,amount:600,applied_amount:500,advance_amount:100,discount_amount:0,monthly_bill:500,
+    payment_date:'2026-11-20',payment_method:'cash',balance_due:0,payment_status:'completed',
+    approved_at:'2026-11-20',received_by_name:'Fixture Cashier',billing_period:'2026-11'}],
+  page:1,pages:1,limit:25,total:1,period:'monthly',periodValue:'2026-11',from:'2026-11-01',to:'2026-11-30',q:'fixture',zones:[],staff:[],
+  summary:{received:600,discount:0,transactions:1},due:{due:0},methodTotals:[]};
+const routeData=page==='billing'?billing:page==='monitoring'?monitoring:page==='daily'?daily:clients;
