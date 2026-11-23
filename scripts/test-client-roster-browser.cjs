@@ -101,7 +101,12 @@ async function checkMenus(page, name, label) {
     const heading=collect.locator('h2[id="'+headingId+'"]');
     await heading.waitFor({state:'visible'});
     // The shell injects a global Help button inside eligible headings.
-    assert.match((await heading.innerText()).replace(/\s+/g,' ').trim(),/^Receive Bill(?: ?Help)?$/);
+    const headingText=await heading.evaluate(element=>{
+      const copy=element.cloneNode(true);
+      copy.querySelectorAll('[data-page-help]').forEach(help=>help.remove());
+      return copy.textContent.trim();
+    });
+    assert.equal(headingText,'Receive Bill');
     assert.ok(cust.includes(await collect.locator('.quick-collect-customer strong').innerText()),'Paid opens the selected customer form');
     await collect.getByRole('combobox',{name:'Invoice',exact:true}).waitFor();
     await collect.getByText('This collection will be submitted as an advance for approval.',{exact:true}).waitFor();
