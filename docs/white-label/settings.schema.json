@@ -355,6 +355,37 @@
               "type": "null"
             }
           ]
+        },
+        "loginTitleDisplay": {
+          "enum": [
+            "company",
+            "custom",
+            "hidden"
+          ]
+        },
+        "loginTitle": {
+          "$ref": "#/$defs/label"
+        },
+        "loginLogoMode": {
+          "enum": [
+            "company",
+            "uploaded",
+            "hidden"
+          ]
+        },
+        "loginLogoAsset": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,95}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "loginDesign": {
+          "$ref": "#/$defs/loginDesign"
         }
       },
       "required": [
@@ -435,6 +466,64 @@
             "properties": {
               "bannerAsset": {
                 "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "loginLogoMode"
+            ],
+            "properties": {
+              "loginLogoMode": {
+                "const": "uploaded"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "loginLogoAsset"
+            ],
+            "properties": {
+              "loginLogoAsset": {
+                "$ref": "#/$defs/key"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "loginLogoAsset": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "loginTitleDisplay"
+            ],
+            "properties": {
+              "loginTitleDisplay": {
+                "const": "custom"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "loginTitle"
+            ],
+            "properties": {
+              "loginTitle": {
+                "properties": {
+                  "en": {
+                    "pattern": "\\S"
+                  },
+                  "bn": {
+                    "pattern": "\\S"
+                  }
+                }
               }
             }
           }
@@ -1325,6 +1414,276 @@
         "page",
         "location",
         "visible"
+      ]
+    },
+    "loginDesign": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "backdrop": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "paletteSource": {
+              "enum": [
+                "page",
+                "global"
+              ]
+            },
+            "backgroundStyle": {
+              "enum": [
+                "waves",
+                "solid",
+                "gradient",
+                "image"
+              ]
+            },
+            "backgroundColor": {
+              "$ref": "#/$defs/color"
+            },
+            "backgroundEnd": {
+              "$ref": "#/$defs/color"
+            },
+            "alignment": {
+              "enum": [
+                "left",
+                "center",
+                "right"
+              ]
+            }
+          },
+          "required": [
+            "paletteSource",
+            "backgroundStyle",
+            "backgroundColor",
+            "backgroundEnd",
+            "alignment"
+          ]
+        },
+        "panel": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cardColor": {
+              "$ref": "#/$defs/color"
+            },
+            "cardText": {
+              "$ref": "#/$defs/color"
+            },
+            "linkColor": {
+              "$ref": "#/$defs/color"
+            },
+            "borderColor": {
+              "$ref": "#/$defs/color"
+            },
+            "cardWidth": {
+              "type": "integer",
+              "minimum": 300,
+              "maximum": 840
+            },
+            "cardPadding": {
+              "type": "integer",
+              "minimum": 12,
+              "maximum": 64
+            },
+            "cardRadius": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 48
+            },
+            "logoSize": {
+              "type": "integer",
+              "minimum": 48,
+              "maximum": 300
+            },
+            "logoPlacement": {
+              "enum": [
+                "overlap",
+                "inside"
+              ]
+            }
+          },
+          "required": [
+            "cardColor",
+            "cardText",
+            "linkColor",
+            "borderColor",
+            "cardWidth",
+            "cardPadding",
+            "cardRadius",
+            "logoSize",
+            "logoPlacement"
+          ]
+        },
+        "typeface": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "fontFamily": {
+              "enum": [
+                "system-ui",
+                "Arial",
+                "Inter",
+                "Roboto",
+                "Nirmala UI",
+                "Georgia",
+                "Verdana"
+              ]
+            },
+            "headingSize": {
+              "type": "integer",
+              "minimum": 18,
+              "maximum": 58
+            },
+            "bodySize": {
+              "type": "integer",
+              "minimum": 14,
+              "maximum": 26
+            },
+            "fontWeight": {
+              "type": "integer",
+              "minimum": 400,
+              "maximum": 800
+            },
+            "headingWeight": {
+              "type": "integer",
+              "minimum": 400,
+              "maximum": 900
+            }
+          },
+          "required": [
+            "fontFamily",
+            "headingSize",
+            "bodySize",
+            "fontWeight",
+            "headingWeight"
+          ]
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "fieldColor": {
+              "$ref": "#/$defs/color"
+            },
+            "fieldText": {
+              "$ref": "#/$defs/color"
+            },
+            "fieldBorder": {
+              "$ref": "#/$defs/color"
+            },
+            "fieldHeight": {
+              "type": "integer",
+              "minimum": 42,
+              "maximum": 84
+            },
+            "fieldRadius": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 35
+            }
+          },
+          "required": [
+            "fieldColor",
+            "fieldText",
+            "fieldBorder",
+            "fieldHeight",
+            "fieldRadius"
+          ]
+        },
+        "submitButton": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "buttonStyle": {
+              "enum": [
+                "gradient",
+                "solid"
+              ]
+            },
+            "buttonColor": {
+              "$ref": "#/$defs/color"
+            },
+            "buttonEnd": {
+              "$ref": "#/$defs/color"
+            },
+            "buttonText": {
+              "$ref": "#/$defs/color"
+            },
+            "buttonHeight": {
+              "type": "integer",
+              "minimum": 42,
+              "maximum": 96
+            },
+            "buttonWidth": {
+              "type": "integer",
+              "minimum": 40,
+              "maximum": 100
+            },
+            "buttonSize": {
+              "type": "integer",
+              "minimum": 14,
+              "maximum": 32
+            },
+            "buttonWeight": {
+              "type": "integer",
+              "minimum": 400,
+              "maximum": 900
+            },
+            "buttonRadius": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 48
+            },
+            "buttonLabel": {
+              "$ref": "#/$defs/label"
+            }
+          },
+          "required": [
+            "buttonStyle",
+            "buttonColor",
+            "buttonEnd",
+            "buttonText",
+            "buttonHeight",
+            "buttonWidth",
+            "buttonSize",
+            "buttonWeight",
+            "buttonRadius",
+            "buttonLabel"
+          ]
+        },
+        "content": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "newConnectionLink": {
+              "type": "boolean"
+            },
+            "registrationLink": {
+              "type": "boolean"
+            },
+            "showFooter": {
+              "type": "boolean"
+            },
+            "footerLabel": {
+              "$ref": "#/$defs/label"
+            }
+          },
+          "required": [
+            "newConnectionLink",
+            "registrationLink",
+            "showFooter",
+            "footerLabel"
+          ]
+        }
+      },
+      "required": [
+        "backdrop",
+        "panel",
+        "typeface",
+        "inputs",
+        "submitButton",
+        "content"
       ]
     }
   }

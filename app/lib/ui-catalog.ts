@@ -1,8 +1,9 @@
 import defaults from "../../docs/white-label/jupiter-defaults.json";
-import type { UiConfig,UiNavItem,UiLabel } from "./ui-types";
+import type { UiConfig,UiNavItem,UiLabel,UiBrand } from "./ui-types";
 import {navGroups,type NavItem} from "./ui-navigation";
 import {translateText} from "../locales";
 
+export const defaultLoginDesign=defaults.branding.loginDesign;
 export const defaultUi=()=>structuredClone(defaults) as UiConfig;
 export const label=(en:string,bn=translateText(en,"bn")):UiLabel=>({en,bn});
 export const routeKey=(path:string)=>path==="/"?"dashboard":path.replace(/^\//,"").replace(/[^a-zA-Z0-9_.:-]/g,"-");
@@ -27,3 +28,12 @@ export const capability=(kind:string,key:string,verb="view")=>"ui.resource."+kin
 export type PublicUi={revision:number;branding:UiConfig["branding"];theme:UiConfig["theme"]};
 export type StaffUi=PublicUi & {customNav:boolean} & Pick<UiConfig,"navigation"|"widgets"|"actions"|"tables"|"helpLocations"|"appearanceOverrides">;
 
+
+export function loginIdentity(brand:UiBrand|null|undefined, language:"en"|"bn"){
+ const company=brand?.companyName?.trim() || "JupiterBD ERP";
+ const title=brand?.loginTitleDisplay==="hidden" ? "" : brand?.loginTitleDisplay==="custom" ? brand.loginTitle?.[language]?.trim() || company : company;
+ const logo=brand?.loginLogoMode==="hidden" ? "" : brand?.loginLogoMode==="uploaded"
+   ? imageUrl("uploaded",brand.loginLogoAsset??null,"")
+   : imageUrl(brand?.logoMode??"builtin",brand?.logoAsset??null,"/jupiter-logo.svg?v=20261122-ref");
+ return {title,logo};
+}

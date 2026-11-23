@@ -1,7 +1,7 @@
 import {useUiLanguage} from "./lib/use-ui-language";
 import {requestLanguage} from "./lib/language-preference";
 import {published,staffProjection} from "./lib/ui-settings.server";
-import {imageUrl,routeKey} from "./lib/ui-catalog";
+import {imageUrl,routeKey,loginIdentity} from "./lib/ui-catalog";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
 import {navGroups} from "./lib/ui-navigation";
@@ -169,7 +169,7 @@ export default function App() {
   useEffect(()=>{if(!brand)return;
     const favicon=document.querySelector<HTMLLinkElement>("link[rel=icon]")||document.head.appendChild(document.createElement("link"));
     favicon.rel="icon";favicon.href=imageUrl(brand.faviconMode,brand.faviconAsset,"/jupiter-logo.svg")||"data:,";
-    document.title=brand.companyName+" | ISP ERP";
+    if(location.pathname!=="/login")document.title=brand.companyName+" | ISP ERP";
   },[brand,location.pathname]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [erpTheme,setErpTheme]=useState<"light"|"dark">("light");
@@ -191,44 +191,10 @@ export default function App() {
     return ()=>{media.removeEventListener?.("change",read);window.removeEventListener("jupiter-theme-change",read);window.removeEventListener("storage",read);};
   },[ui?.theme.mode,brand?.publicTheme.mode]);
 
-  useEffect(() => {
-    // Refresh staff geofence verification only with previously granted location access.
-    // Never prompt for permission in the background or modify idle-session handling.
-    if (!sessionRole || typeof navigator === "undefined" || !navigator.geolocation || !navigator.permissions?.query) return;
-    let disposed = false;
-    let lastAttempt = 0;
-    const refresh = async () => {
-      if (disposed || document.visibilityState !== "visible" || Date.now() - lastAttempt < 5 * 60_000) return;
-      try {
-        const permission = await navigator.permissions.query({ name: "geolocation" });
-        if (disposed || permission.state !== "granted") return;
-        lastAttempt = Date.now();
-        navigator.geolocation.getCurrentPosition(position => {
-          if (disposed || document.visibilityState !== "visible") return;
-          void fetch("/api/session-location", {
-            method: "POST", credentials: "same-origin",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              latitude: position.coords.latitude, longitude: position.coords.longitude,
-              accuracy: position.coords.accuracy, captured_at: Date.now()
-            })
-          }).then(response => {
-            if ((response.status === 401 || response.status === 403) && !disposed) {
-              // Let the existing session/login flow handle reauthentication.
-              window.dispatchEvent(new Event("focus"));
-            }
-          }).catch(() => {});
-        }, () => {}, { enableHighAccuracy: false, maximumAge: 0, timeout: 10000 });
-      } catch { /* Unsupported permission API: leave existing login verification unchanged. */ }
-    };
-    void refresh();
-    const timer = window.setInterval(() => { void refresh(); }, 60_000);
-    const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => { disposed = true; window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
-  }, [sessionRole]);
-
   const {language:uiLanguage,t,select:setUiLanguage}=useUiLanguage();
+  useEffect(()=>{
+    if(location.pathname==="/login")document.title=loginIdentity(brand,uiLanguage).title||(uiLanguage==="bn"?"লগইন":"Sign in");
+  },[location.pathname,brand,uiLanguage]);
   useEffect(()=>{
     document.documentElement.lang=uiLanguage;
     if(requestLanguage(document.cookie)!==uiLanguage)setUiLanguage(uiLanguage);
@@ -241,16 +207,21 @@ export default function App() {
   useEffect(() => { setSidebarOpen(false); }, [location.pathname]);
   // No inactivity logout; server revocation and location verification remain enforced.
   useEffect(() => {
-    if (["/login", "/forgot-password", "/client/login", "/client/register"].includes(location.pathname)) return;
-    const heartbeat = window.setInterval(async () => {
-      if (document.visibilityState !== "visible") return;
-      try {
-        const response = await fetch("/api/session-heartbeat", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
-        if (response.status === 401) window.location.assign("/login?reason=expired");
-      } catch { /* transient connectivity loss must not force logout */ }
-    }, 60 * 1000);
-    return () => window.clearInterval(heartbeat);
-  }, [location.pathname]);
+    const client=location.pathname==="/client"||["/client/usage","/client/jos-ai"].includes(location.pathname);
+    if(!client&&!sessionRole)return;
+    let disposed=false,inFlight=false;
+    const heartbeat=async()=>{
+      if(disposed||inFlight||document.visibilityState!=="visible")return;
+      inFlight=true;
+      try{
+        const response=await fetch(client?"/api/client/session-heartbeat":"/api/session-heartbeat",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:"{}"});
+        if(response.status===401&&(await response.json()).should_logout===true&&!disposed)window.location.assign(client?"/client/login":"/login?reason=expired");
+      }catch{/* Retry a transient failure on the next foreground heartbeat. */}finally{inFlight=false;}
+    };
+    const timer=window.setInterval(heartbeat,60_000);
+    document.addEventListener("visibilitychange",heartbeat);
+    return ()=>{disposed=true;window.clearInterval(timer);document.removeEventListener("visibilitychange",heartbeat);};
+  },[location.pathname,sessionRole]);
   useEffect(()=>{
     if(location.pathname!=="/")return;
     const bar=document.querySelector<HTMLElement>(".j-main>.j-topbar");
@@ -427,15 +398,15 @@ export default function App() {
             <div onClick={event=>{if((event.target as HTMLElement).closest("a"))event.currentTarget.closest("details")?.removeAttribute("open");}}
                  style={{position:"absolute",top:"calc(100% + 8px)",right:0,zIndex:1200,width:252,padding:7,background:"#fff",color:"#19374f",border:"1px solid #d9e4eb",borderRadius:10,boxShadow:"0 12px 30px #071d3440",display:"grid",gap:3}}>
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>p.startsWith("network.")&&p.endsWith(".view")))&&
-                <NavLink to="/network" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>◉ Network Monitoring</NavLink>}
+                <NavLink to="/network" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>{t("Network Monitoring")}</NavLink>}
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
-                <NavLink to="/network/olt-dashboard" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>◉ OLT Dashboard</NavLink>}
+                <NavLink to="/network/olt-dashboard" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>{t("OLT Dashboard")}</NavLink>}
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
-                <NavLink to="/network/olt-router-discovery" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>◎ OLT Router Auto Discovery</NavLink>}
+                <NavLink to="/network/olt-router-discovery" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>{t("OLT Router Auto Discovery")}</NavLink>}
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage"))&&
                 <NavLink to="/modules/olts" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>⚙ OLT Settings &amp; Devices</NavLink>}
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view")||sessionPermissions.includes("customers.list"))&&
-                <NavLink to="/network/online-clients" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>◉ Client Online / Offline</NavLink>}
+                <NavLink to="/network/online-clients" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>{t("Client Online / Offline")}</NavLink>}
               {(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view"))&&
                 <NavLink to="/network/traffic-graphs" style={{display:"block",padding:"10px",borderRadius:7,fontSize:13,fontWeight:700}}>▥ OLT Traffic Graphs</NavLink>}
             </div>

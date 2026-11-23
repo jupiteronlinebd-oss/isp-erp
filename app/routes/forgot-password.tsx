@@ -1,8 +1,9 @@
+import {PublicAuthFrame} from "../components/PublicAuthFrame";
 import {useState} from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
 import {useSearchParams} from "react-router";
 export default function ForgotPasswordPage(){
- const {language,t,toggle}=useUiLanguage();
+ const {language,t}=useUiLanguage();
  const [params]=useSearchParams();const token=params.get("token")||"";
  const [channel,setChannel]=useState<"email"|"mobile">("email");const [identity,setIdentity]=useState("");const [otp,setOtp]=useState("");const [otpSent,setOtpSent]=useState(false);const [password,setPassword]=useState("");const [confirm,setConfirm]=useState("");const [busy,setBusy]=useState(false);const [notice,setNotice]=useState("");
  async function submit(e:React.FormEvent){e.preventDefault();setBusy(true);setNotice("");try{
@@ -16,7 +17,27 @@ export default function ForgotPasswordPage(){
   if(r.ok&&completing)window.setTimeout(()=>window.location.assign("/login"),1200);
  }catch{setNotice("Could not connect. Please try again.");}finally{setBusy(false);}}
  const completing=!!token||otpSent;
- return <main style={{minHeight:"100vh",display:"grid",placeItems:"center",padding:20,background:"linear-gradient(152deg,#331d42,#61245f 58%,#115b75)",fontFamily:"Inter,system-ui,sans-serif"}}><section style={{width:"min(100%,460px)",background:"#f9fcfc",borderRadius:22,padding:28,boxSizing:"border-box"}}><div role="group" aria-label="Select interface language" style={{float:"right",display:"inline-flex",border:"1px solid #d6dded",borderRadius:999,overflow:"hidden",background:"#fff",marginBottom:8}}><button type="button" aria-pressed={language==="en"} onClick={()=>language!=="en"&&toggle()} style={{border:0,background:language==="en"?"#6536bd":"transparent",color:language==="en"?"#fff":"#475569",padding:"8px 12px",fontWeight:800,cursor:"pointer"}}>EN</button><button type="button" aria-pressed={language==="bn"} onClick={()=>language!=="bn"&&toggle()} style={{border:0,background:language==="bn"?"#6536bd":"transparent",color:language==="bn"?"#fff":"#475569",padding:"8px 12px",fontWeight:800,cursor:"pointer"}}>বাংলা</button></div><a href="/login" style={{color:"#087f83",fontSize:13}}>← {t("Back to login")}</a><h1 style={{color:"#142f40",fontSize:26,marginBottom:8}}>{completing?"Set a new password":"Recover your password"}</h1><p style={{color:"#718394",fontSize:13,lineHeight:1.6}}>{token?"Choose a strong password with at least 12 characters.":otpSent?"Enter the six-digit code sent to your registered mobile, then choose a new password.":"Choose email or mobile recovery. Email reset links and mobile OTPs expire in 5 minutes."}</p>{notice&&<p role="status" style={{padding:12,borderRadius:9,background:"#eaf8f1",color:"#087443",fontSize:13}}>{notice}</p>}
- <form onSubmit={submit}>{!token&&!otpSent?<><div style={{display:"flex",gap:8,margin:"18px 0"}}><button type="button" onClick={()=>setChannel("email")} style={{flex:1,padding:11,borderRadius:9,border:"1px solid #cbd5e1",background:channel==="email"?"#dff5f2":"white"}}>{t("Email")}</button><button type="button" onClick={()=>setChannel("mobile")} style={{flex:1,padding:11,borderRadius:9,border:"1px solid #cbd5e1",background:channel==="mobile"?"#dff5f2":"white"}}>{t("Mobile OTP")}</button></div><label style={{display:"grid",gap:7,fontSize:12,color:"#385365"}}>{channel==="email"?"Email address":"Registered mobile number"}<input required value={identity} onChange={e=>setIdentity(e.target.value)} type={channel==="email"?"email":"tel"} maxLength={254} placeholder={channel==="email"?"name@example.com":"+8801XXXXXXXXX"} style={{height:48,padding:"0 12px",border:"1px solid #d8e4e8",borderRadius:10,fontSize:14}}/></label>{channel==="mobile"&&<p style={{fontSize:11,color:"#9a6410"}}>{t("Mobile OTP will activate after the SMS Gateway is connected. You can use Email recovery now.")}</p>}</>:<>{otpSent&&<label style={{display:"grid",gap:7,fontSize:12,color:"#385365",marginTop:18}}>{t("6-digit OTP")}<input required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={otp} onChange={e=>setOtp(e.target.value.replace(/[^0-9]/g,"").slice(0,6))} placeholder={t("Enter OTP")} style={{height:48,padding:"0 12px",border:"1px solid #d8e4e8",borderRadius:10}}/></label>}<label style={{display:"grid",gap:7,fontSize:12,color:"#385365",marginTop:18}}>{t("New password")}<input required minLength={12} maxLength={256} type="password" autoComplete="new-password" value={password} onChange={e=>setPassword(e.target.value)} style={{height:48,padding:"0 12px",border:"1px solid #d8e4e8",borderRadius:10}}/></label><label style={{display:"grid",gap:7,fontSize:12,color:"#385365",marginTop:14}}>{t("Confirm password")}<input required minLength={12} maxLength={256} type="password" autoComplete="new-password" value={confirm} onChange={e=>setConfirm(e.target.value)} style={{height:48,padding:"0 12px",border:"1px solid #d8e4e8",borderRadius:10}}/></label></>}
- <button disabled={busy} style={{width:"100%",height:50,marginTop:20,border:0,borderRadius:10,background:"var(--erp-primary,#852780)",color:"white",fontWeight:800}}>{busy?t("Please wait…"):completing?t("Update password"):t("Send recovery instructions")}</button></form></section></main>;
+ const bn=language==="bn";
+ return <PublicAuthFrame styleKey="password-recovery" title={completing?(bn?"নতুন পাসওয়ার্ড দিন":"Set a new password"):(bn?"পাসওয়ার্ড পুনরুদ্ধার":"Recover your password")}>
+  <form method="post" action="/api/password-reset/request" onSubmit={submit}>
+   {!completing&&<>
+    <div className="recovery-channels" role="group" aria-label={bn?"যাচাইয়ের মাধ্যম":"Recovery method"}>
+      <button type="button" aria-pressed={channel==="email"} onClick={()=>setChannel("email")}>{bn?"ইমেইল":"Email"}</button>
+      <button type="button" aria-pressed={channel==="mobile"} onClick={()=>setChannel("mobile")}>{bn?"মোবাইল ওটিপি":"Mobile OTP"}</button>
+    </div>
+    <label htmlFor="recovery-identity">{channel==="email"?(bn?"নিবন্ধিত ইমেইল":"Registered email"):(bn?"নিবন্ধিত মোবাইল নম্বর":"Registered mobile number")}</label>
+    <input id="recovery-identity" required type={channel==="email"?"email":"tel"} autoComplete={channel==="email"?"email":"tel"} maxLength={254} value={identity} onChange={e=>setIdentity(e.target.value)}/>
+   </>}
+   {completing&&<>
+    {otpSent&&<><label htmlFor="recovery-otp">{bn?"৬ সংখ্যার ওটিপি":"6-digit verification code"}</label><input id="recovery-otp" required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={otp} onChange={e=>setOtp(e.target.value.replace(/[^0-9]/g,""))}/></>}
+    <label htmlFor="recovery-password">{bn?"নতুন পাসওয়ার্ড (অন্তত ১২ অক্ষর)":"New password (at least 12 characters)"}</label>
+    <input id="recovery-password" required type="password" autoComplete="new-password" minLength={12} maxLength={256} value={password} onChange={e=>setPassword(e.target.value)}/>
+    <label htmlFor="recovery-confirm">{bn?"পাসওয়ার্ড আবার দিন":"Confirm password"}</label>
+    <input id="recovery-confirm" required type="password" autoComplete="new-password" minLength={12} maxLength={256} value={confirm} onChange={e=>setConfirm(e.target.value)}/>
+   </>}
+   {notice&&<p className="entry-message" role="status">{t(notice)}</p>}
+   <button type="submit" disabled={busy} className="entry-submit">{busy?t("Please wait…"):completing?(bn?"পাসওয়ার্ড সংরক্ষণ":"Save password"):(bn?"পুনরুদ্ধারের নির্দেশনা পাঠান":"Send recovery instructions")}</button>
+  </form>
+  <a className="entry-return" href="/login">{bn?"← লগইনে ফিরুন":"← Back to sign in"}</a>
+ </PublicAuthFrame>;
 }

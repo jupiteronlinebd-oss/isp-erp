@@ -28,7 +28,7 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as UiEnv,id=params.asset||"";
  if(!/^a[a-f0-9-]{36}$/.test(id))throw new Response("Not found",{status:404});
  const {config}=await published(env.DB,env.CACHE);
- let allowed=[config.branding.logoAsset,config.branding.faviconAsset,config.branding.bannerAsset].includes(id);
+ let allowed=[config.branding.loginLogoMode==="uploaded"?config.branding.loginLogoAsset:null,config.branding.logoAsset,config.branding.faviconAsset,config.branding.bannerAsset].includes(id);
  if(!allowed){
  const actor=await getStaffSession(env,request);
  allowed=!!actor&&(hasPermission(actor,"ui.brand.assets")||config.documents.some(d=>d.showSignature&&d.signatureAsset===id&&hasPermission(actor,d.kind==="invoice"?"billing.view":"payments.view")));
