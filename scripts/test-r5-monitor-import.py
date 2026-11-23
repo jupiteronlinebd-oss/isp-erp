@@ -154,6 +154,18 @@ try:
     command(':execute { /tool fetch url=http://10.0.2.100/traffic-stream output=none }')
     assert stream_started.wait(8), "No fixture traffic"
     command("/system script run r5-fixture use-script-permissions")
+    if not events:
+        # Only the fixture has dummy credentials and a local receiver. Expose its
+        # caught error to CI when the unmodified shipping code produces no event.
+        diagnostic = (
+            '{ :local id [/system script find where name="r5-fixture"]; '
+            ':local src [/system script get $id source]; '
+            ':local mark ":log warning \\"JOS-R5: traffic sample unavailable\\""; '
+            ':local ix [:find $src $mark]; :local report ":put (\\\"fixture-error=\\\" . \\$graphErr)"; '
+            '/system script set $id source=([:pick $src 0 $ix] . $report . [:pick $src ($ix+[:len $mark]) [:len $src]]) }'
+        )
+        command(diagnostic)
+        print("Guest sampler error:", command("/system script run r5-fixture use-script-permissions"), flush=True)
     print("Guest warnings:", command('/log print without-paging where topics~"warning"'), flush=True)
     print("Observed traffic samples:", events, flush=True)
     assert {event["interface_name"] for event in events} == {"aggregate", "ether1"}, events
