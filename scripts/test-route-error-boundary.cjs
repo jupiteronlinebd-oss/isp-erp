@@ -24,7 +24,7 @@ vm.runInNewContext(output, {
       useRouteError: () => routeError,
       isRouteErrorResponse: value => value != null && typeof value.status === 'number' && typeof value.statusText === 'string' && typeof value.internal === 'boolean' && 'data' in value,
     };
-    if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/CustomerSearch','./components/PageGlobalSearch','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
+    if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/CustomerSearch','./components/PageGlobalSearch','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
     if (specifier === './lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected };
     if (specifier === './lib/customer-branch-scope.server') return { STAFF_CUSTOMER_SCOPE_SQL: 'fixture-scope' };
@@ -74,7 +74,7 @@ void (async () => {
   const staff = { staffId: 9, name: 'Scoped staff fixture', email: 'staff@example.invalid', role: 'staff', permissions: [] };
   const fixtureUi = { revision: 4, config: {
     branding: { companyName: 'Fixture', tagline: { en: 'Fixture', bn: 'Fixture' } },
-    theme: { mode: 'light', activePreset: 'default', presets: [] },
+    theme: { mode: 'light', activePreset: 'default', presets: [{ key: 'default', light: {}, dark: {} }], typography: {fontFamily: 'Inter'} },
     navigation: { items: [] }, actions: [], widgets: [], tables: []
   } };
   const scopedUi = { revision: 4, navigation: { items: [] }, actions: [] };
@@ -91,12 +91,29 @@ void (async () => {
           if (fault === 'publication') throw new Error('D1 publication read failed');
           if (fault === 'malformed') return { revision: 4, config: { branding: null, theme: null } };
           if (fault === 'missing-tagline') return { revision: 4, config: { ...fixtureUi.config, branding: { companyName: 'Incomplete' } } };
+          if (fault === 'empty-presets') return { revision: 4, config: { ...fixtureUi.config, theme: { ...fixtureUi.config.theme, presets: [] } } };
+          if (fault === 'missing-typography') return { revision: 4, config: { ...fixtureUi.config, theme: { ...fixtureUi.config.theme, typography: null } } };
           return fixtureUi;
         },
         async staffProjection() {
           projectionChecks++;
           if (fault === 'projection') throw new Error('Optional capabilities query failed');
           return scopedUi;
+        },
+      };
+      if (name === './lib/ui-contract') return {
+        validateUi(config) {
+          // Mirror the contract's theme invariant at this isolated loader boundary.
+          // A top-level array check alone misses an empty preset list, which
+          // would throw in themeVariables() during shared menu rendering.
+          if (!config?.branding?.companyName || !config.branding.tagline?.en || !config.branding.tagline?.bn
+            || !Array.isArray(config.theme?.presets)
+            || !config.theme.presets.some(p => p?.key === config.theme.activePreset)
+            || !config.theme.typography?.fontFamily
+            || !Array.isArray(config.navigation?.items) || !Array.isArray(config.actions)
+            || !Array.isArray(config.widgets) || !Array.isArray(config.tables)) {
+            throw new Error('Invalid published UI contract');
+          }
         },
       };
       if (name === './lib/auth.server') return {
@@ -142,7 +159,7 @@ void (async () => {
 
   // Previous root fallback caught thrown reads, but not a *returned* corrupt
   // cached JSON snapshot (brand.tagline/theme access could still throw).
-  for (const bad of ['malformed', 'missing-tagline']) {
+  for (const bad of ['malformed', 'missing-tagline', 'empty-presets', 'missing-typography']) {
     fault = bad;
     const publicFallback = await load('/login');
     assert.equal(publicFallback.brand, null, 'Public login must survive invalid cached branding');
@@ -164,7 +181,7 @@ void (async () => {
   assert.equal(healthy.ui, scopedUi, 'Healthy scoped customization must remain unchanged');
   assert.equal(healthy.sessionRole, 'staff');
   assert.equal(projectionChecks, 2);
-  assert.equal(sessionChecks, 5);
+  assert.equal(sessionChecks, 7);
   assert.equal(apiCalls, 0, 'Optional UI tests must never access a real service');
   console.log('PASS actual root loader: public/staff navigation survives optional publication or scoped UI projection failures without broadening permissions.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
