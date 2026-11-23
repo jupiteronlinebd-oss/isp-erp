@@ -10,7 +10,6 @@ import {ErpAppearance} from "./components/ErpAppearance";
 import {validAppearance, appearanceKey, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
 import { PageHelp } from "./components/PageHelp";
-import { PageGlobalSearch } from "./components/PageGlobalSearch";
 import { CustomerSearch } from "./components/CustomerSearch";
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useRouteLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
@@ -18,7 +17,7 @@ import { getDashboardStats } from "./lib/db";
 import { getStaffSession, hasPermission, type AuthEnv } from "./lib/auth.server";
 import { permittedStaffDocumentAction } from "./lib/hrm-staff-document-access.server";
 import { readSoftwareSubscription } from "./lib/software-subscription";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { translateText } from "./locales";
 import { UiLanguageContext } from "./lib/ui-language-context";
 import SessionLocationGuard from "./components/SessionLocationGuard";
@@ -278,12 +277,7 @@ export default function App() {
   },[erpTheme,location.pathname]);
   const canSearchCustomers = sessionRole === "admin" || sessionRole === "super_admin"
     || sessionPermissions.includes("*") || sessionPermissions.includes("customers.view");
-  const pageTools = (
-    <Fragment key={location.pathname}>
-      {canSearchCustomers && <PageGlobalSearch language={uiLanguage} t={t}/>}
-      <PageHelp path={location.pathname} language={uiLanguage}/>
-    </Fragment>
-  );
+  const pageTools = <PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/>;
   if (["/login","/forgot-password","/client/login","/client/register"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></div>;
   return (
     <div className="j-shell" data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
@@ -428,7 +422,7 @@ export default function App() {
         <header className="j-topbar" data-dashboard={location.pathname==="/"}>
           
           <button type="button" className="j-menu-toggle" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
-          {location.pathname!=="/" && <CustomerSearch key={location.pathname} t={t}/>}
+          {canSearchCustomers && location.pathname!=="/" && <CustomerSearch key={location.pathname} t={t}/>}
           <div className="j-top-actions">
             <div className="j-header-preferences" ref={preferencesMenu} data-open={preferencesOpen} onBlur={event=>{
               if(event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setPreferencesOpen(false);

@@ -4,8 +4,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { stripTypeScriptTypes } from 'node:module';
+import { createRequire, stripTypeScriptTypes } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
 
 let principal = null;
 let smsReads = 0;
@@ -163,6 +166,46 @@ for (const role of ['admin', 'super_admin']) {
   const pageTwo = await call('?limit=10&page=2');
   assert.equal(pageTwo.rows.length, 3); assert.equal(pageTwo.total, 13); assert.equal(pageTwo.pages, 2);
 }
+// Render the real route with its real scoped loader data. Searching must submit
+// this list's GET form and retain active filters, without carrying an old page.
+principal=actor(100);
+const params=new URLSearchParams({q:'Client 1',limit:'25',server:'server-1',payment_status:'due',sort:'username',dir:'desc',page:'3'});
+const pageData=await call('?'+params);
+const require=createRequire(import.meta.url),pageExports={};
+vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:pageExports,URLSearchParams,Date,Intl,console,
+  require(name){
+    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    if(name==='react-router')return {useLoaderData:()=>pageData,useSearchParams:()=>[params],useRevalidator:()=>({}),Form:props=>React.createElement('form',props),Link:({to,children,...props})=>React.createElement('a',{...props,href:to},children)};
+    if(name.endsWith('use-ui-language'))return {useUiLanguage:()=>({t:value=>value})};
+    if(name.endsWith('/list-layout'))return {bulkActions:{},columnNames:{billing:[]}};
+    if(name.endsWith('/ListColumns'))return {ListColumns:()=>null,ListActions:()=>null,ListCells:({children})=>children};
+    if(name.endsWith('/connection-duration'))return {ConnectionDuration:()=>null};
+    if(name.endsWith('/customer-connection-control'))return {CustomerConnectionControl:()=>null};
+    if(name.startsWith('../lib/')||name.endsWith('.css'))return {};
+    throw Error('Unexpected billing view dependency: '+name);
+  },
+  fetch:()=>{throw Error('Rendering/search GET must not call a mutation API');},
+});
+const pageHtml=renderToStaticMarkup(React.createElement(pageExports.default));
+const searchForms=Array.from(pageHtml.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/g),match=>match[0]).filter(form=>/type="search"/.test(form));
+assert.equal(searchForms.length,1);
+const searchForm=searchForms[0];
+assert.match(searchForm,/<form[^>]*method="get"/);assert.match(searchForm,/<form[^>]*action="\/billing\/list"/);
+assert.equal((searchForm.match(/name="q"/g)||[]).length,1);
+assert.equal((searchForm.match(/<button[^>]*type="submit"/g)||[]).length,1,'Billing search has exactly one native local submit');
+const submitted=new URLSearchParams();
+for(const [input] of searchForm.matchAll(/<input\b[^>]*>/g)) {
+  const name=input.match(/\bname="([^"]*)"/)?.[1],value=input.match(/\bvalue="([^"]*)"/)?.[1]??'';
+  if(name)submitted.append(name,value);
+}
+for(const key of ['q','limit','server','payment_status','sort','dir'])assert.equal(submitted.get(key),params.get(key),'Search preserves '+key);
+assert.equal(submitted.has('page'),false,'A new search starts from the first page');
+submitted.set('q','client1');
+const searched=await call('?'+submitted);
+assert.deepEqual(sortedIds(searched.rows),[1]);assert.equal(searched.page,1);assert.equal(searched.limit,25);
+console.log('PASS actual Billing List GET search: one local submit, query/filter/page-size retention, page reset, scoped loader round trip.');
+
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);
 principal = actor(100, []); await assert.rejects(call(), error => error.status === 403); assert.equal(reads, before, 'Reject unauthorized callers before any database access');

@@ -33,14 +33,15 @@ const source=ts.transpileModule(sqlSource,{compilerOptions:{target:ts.ScriptTarg
 let data;
 const exports={};
 const staff={role:"admin",staffId:1,name:"Cashier",permissions:["*"]};
-vm.runInNewContext(source,{exports,Request,Response,URL,Intl,Date,console,
+vm.runInNewContext(source,{exports,Request,Response,URL,URLSearchParams,Intl,Date,console,
  require(id){
    if(id.endsWith(".css"))return {};
    if(id==="react"||id==="react/jsx-runtime")return require(id);
-   if(id==="react-router")return {Link:({to,children})=>React.createElement("a",{href:to},children),useLoaderData:()=>data,useNavigate:()=>()=>{},useRevalidator:()=>({})};
+   if(id==="react-router")return {Form:props=>React.createElement("form",props),Link:({to,children})=>React.createElement("a",{href:to},children),useLoaderData:()=>data,useNavigate:()=>()=>{},useRevalidator:()=>({})};
    if(id.endsWith("auth.server"))return {getStaffSession:async()=>staff,hasPermission:()=>true};
    if(id.endsWith("use-ui-language"))return {useUiLanguage:()=>({t:value=>value,language:"en"})};
-   if(id.endsWith("BillReceiveButton")||id.endsWith("customer-branch-scope.server"))return {};
+   if(id.endsWith("BillReceiveButton"))return {BillReceiveButton:()=>null};
+   if(id.endsWith("customer-branch-scope.server"))return {};
    throw Error("Unexpected dependency "+id);
  }});
 const load=id=>exports.loader({request:new Request("https://erp.test/billing/collections?customer_id="+id),context:{cloudflare:{env:{DB:{prepare:statement}}}}});
@@ -61,3 +62,54 @@ assert.match(paid,/\/customers\/3\?tab=payments/);
 assert.doesNotMatch(paid,/<button type="submit"|Second account/);
 for(const id of [0,4,999])await assert.rejects(load(id),error=>error.status===404);
 console.log("PASS selected customer, exact outstanding invoice beyond 500 rows, pending discounts, no due, archived and invalid customer.");
+
+// Exercise the unlinked ledger too: toolbar GET forms previously sent an empty
+// customer_id (404) and dropped the selected period/zone. Use actual rendering
+// and resubmit its fields through the real loader, with only fixture SQLite.
+for(const column of ['customer_id','received_by','entry_by','approved_by','advance_amount','payment_method','transaction_id','reference','payment_date','approved_at','notes','created_at'])db.exec('ALTER TABLE payments ADD COLUMN '+column);
+db.exec(`
+ ALTER TABLE config_options ADD COLUMN category;
+ ALTER TABLE config_options ADD COLUMN status;
+ CREATE TABLE payment_change_history(id INTEGER PRIMARY KEY,payment_id,field_name,old_value,new_value,created_at,changed_by);
+ INSERT INTO config_options VALUES(10,'North zone',NULL,'zone','active'),(20,'North subzone',10,'sub-zone','active'),(30,'North box',20,'box','active');
+ UPDATE customers SET box_id=30,username='second-pppoe' WHERE id=2;
+ UPDATE payments SET customer_id=2,received_by=1,entry_by=1,approved_by=1,advance_amount=0,payment_method='cash',payment_date='2026-11-14',notes='Fixture collection' WHERE id=1;
+`);
+const ledger=query=>exports.loader({request:new Request('https://erp.test/billing/collections?'+query),context:{cloudflare:{env:{DB:{prepare:statement}}}}});
+const formInputs=form=>{
+ const values=new URLSearchParams();
+ for(const [input] of form.matchAll(/<input\b[^>]*>/g)){
+  const name=input.match(/\bname="([^"]*)"/)?.[1],value=input.match(/\bvalue="([^"]*)"/)?.[1]??'';
+  if(name)values.append(name,value);
+ }
+ return values;
+};
+for(const [period,periodValue,from,to] of [['daily','2026-11-14','2026-11-14','2026-11-14'],['monthly','2026-11','2026-11-01','2026-11-30'],['yearly','2026','2026-01-01','2026-12-31']]){
+ const filters=new URLSearchParams({period,period_value:periodValue,zone:'10',q:'Second',username:'second-pppoe',received_by:'1',approved_by:'1',entry_by:'1',method:'cash',status:'completed',limit:'25',page:'5'});
+ data=await ledger(filters);
+ assert.equal(data.initialCustomer,null);assert.equal(data.total,1);
+ const html=renderToStaticMarkup(React.createElement(exports.default));
+ const forms=Array.from(html.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/g),match=>match[0]);
+ const localForms=forms.filter(form=>/type="search"/.test(form));
+ assert.equal(localForms.length,1);
+ const search=localForms[0];
+ assert.match(search,/<form[^>]*method="get"/);assert.match(search,/<form[^>]*action="\/billing\/collections"/);
+ assert.equal((search.match(/name="q"/g)||[]).length,1);
+ assert.equal((search.match(/<button[^>]*type="submit"/g)||[]).length,1,'Daily collection retains exactly one local search submit');
+ const pageSize=forms.find(form=>/<select[^>]*name="limit"/.test(form));
+ assert.ok(pageSize,'Page-size form remains available');
+ for(const form of [search,pageSize]){
+  const submitted=formInputs(form);
+  for(const key of ['period','period_value','zone','q','username','received_by','approved_by','entry_by','method','status'])assert.equal(submitted.get(key),filters.get(key),'Toolbar retains '+key);
+  assert.equal(submitted.has('customer_id'),false,'Normal ledger must never submit an empty linked-customer ID');
+  assert.equal(submitted.has('page'),false,'Search/page-size change resets old pagination');
+  submitted.set('limit',form===pageSize?'50':submitted.get('limit'));
+  submitted.set('q','Second account');
+  const result=await ledger(submitted);
+  assert.equal(result.total,1);assert.equal(result.page,1);assert.equal(result.from,from);assert.equal(result.to,to);assert.equal(result.zone,'10');
+ }
+ assert.ok(forms.every(form=>!formInputs(form).has('customer_id')),'Main filter also omits an absent linked-customer ID');
+}
+await assert.rejects(ledger('customer_id='),error=>error.status===404,'Invalid explicit customer IDs still fail closed');
+db.close();
+console.log('PASS actual Daily Collection GET forms: native local submit, historical daily/monthly/yearly periods and zone/staff filters retained, no empty customer_id, real loader round trips.');
