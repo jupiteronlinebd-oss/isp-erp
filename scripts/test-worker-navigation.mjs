@@ -11,6 +11,7 @@ registerHooks({resolve(id, context, next) {
 const { default: worker } = await import("../build/server/index.js");
 const origin = "https://erp.test";
 const token = randomBytes(32).toString("hex");
+let role = "staff";
 const env = {
   CACHE: { get: async key => key === "auth:session:" + token ? JSON.stringify({staffId:1,createdAt:Date.now()}) : null },
   DB: { prepare(sql) {
@@ -18,7 +19,7 @@ const env = {
       bind(){return this;},
       async first() {
         if (sql.includes("FROM staff s LEFT JOIN hrm_staff_account_controls")) {
-          return {id:1, role:"staff", name:"Test", email:"test@example.test", is_active:1, login_enabled:1, revoked_after_ms:0};
+          return {id:1, role, name:"Test", email:"test@example.test", is_active:1, login_enabled:1, revoked_after_ms:0};
         }
         if (sql.includes("erp_ui_publication") || sql.includes("FROM settings")) return null;
         throw Error("Unexpected query: " + sql);
@@ -65,3 +66,20 @@ for (const [path,permission] of [["/_root.data","dashboard.view"],["/network/nms
 }
 console.log("PASS Worker navigation: public login data, staff/client redirects, expired tabs, role checks, protected APIs.");
 
+
+role="admin";
+// Exercise the compiled routes: React Router wraps route exports with its own props.
+for(const [path,section] of [
+  ["/network","olt-topology-details"],
+  ["/modules/mikrotik/telemetry/setup","mikrotik-agent-setup"],
+  ["/modules/mikrotik/telemetry/live","mikrotik-operations"]
+]){
+  const response=await request(path,{headers:{Authorization:"Bearer "+token,Accept:"text/html"}});
+  assert.equal(response.status,200,path);
+  const html=await response.text();
+  for(const marker of ["olt-topology-details","mikrotik-agent-setup","mikrotik-operations"]){
+    assert.equal(html.includes('id="'+marker+'"'),marker===section,path+" renders "+marker);
+  }
+  assert.ok(!html.includes('class="mikrotik-workspace-tabs"'),"no second router navigation bar");
+}
+console.log("PASS compiled Worker renders distinct diagram, telemetry setup and live monitoring pages.");

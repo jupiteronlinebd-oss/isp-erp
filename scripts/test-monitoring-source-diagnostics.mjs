@@ -130,7 +130,7 @@ await assert.rejects(pingExports.ping("192.0.2.100",8729,"fixture","fixture",5,"
 pingRows=[{sent:"4",received:"0","packet-loss":"100"}];
 const offline=await pingExports.ping("192.0.2.100",8729,"fixture","fixture",5,"192.0.2.1");
 assert.equal(offline.online,false);assert.equal(offline.packet_loss,100);assert.equal(offline.sent,4);
-const networkPage=readFileSync(new URL("../app/routes/network.tsx",import.meta.url),"utf8");
+const networkPage=readFileSync(new URL("../app/components/NetworkWorkspace.tsx",import.meta.url),"utf8");
 assert.ok(!networkPage.includes('p.online?'),"UI must distinguish false from an unavailable/null measurement");
 assert.ok(networkPage.includes('p.online===false?t("OFFLINE"):t("UNKNOWN")'));
 assert.ok(networkPage.includes('t("● PROBES UNAVAILABLE")'));

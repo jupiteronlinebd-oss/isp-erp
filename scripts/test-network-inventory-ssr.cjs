@@ -277,14 +277,14 @@ async function verifyNetworkInventoryLoaderFailures() {
   routeData = {...routeData,canEditTelemetry:false};
   assert.doesNotMatch(standaloneAction(renderToStaticMarkup(React.createElement(exported.default))), /<button/);
 
-  const sidebar=JSON.stringify(loadLocalTypescript('app/lib/ui-navigation.ts').navGroups);
-  assert.ok(sidebar.includes('MikroTik Agent Create / Manage'));
-  assert.ok(!sidebar.includes('/modules/mikrotik/telemetry/live'));
-  assert.ok(!sidebar.includes('/network/packet-loss'));
-  const tabs=loadLocalTypescript('app/lib/ui-navigation.ts').mikrotikWorkspaceTabs;
-  assert.equal(tabs.length,4);
-  assert.ok(tabs.some(tab=>tab.to==='/network/packet-loss'));
-  assert.ok(!sidebar.includes('/modules/mikrotik/telemetry/setup'));
+  const {navGroups,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
+  const network=navGroups[0].items.find(item=>item.label==='Network');
+  assert.deepEqual(Array.from(network.children.slice(0,5),item=>item.label),['Network Diagram','IP Management','MikroTik','OLT Management','Switch Management']);
+  const router=network.children.find(item=>item.label==='MikroTik');
+  assert.deepEqual(Array.from(router.children,item=>item.to),['/modules/mikrotik','/modules/mikrotik/telemetry/live','/network/packet-loss']);
+  assert.equal(mikrotikDestinations.length,4);
+  assert.ok(!JSON.stringify(network).includes('/modules/mikrotik/telemetry/setup'));
+  assert.ok(!fs.readFileSync('app/root.tsx','utf8').includes('mikrotik-workspace-tabs'));
   const telemetry=loadLocalTypescript('app/routes/modules-mikrotik-telemetry.tsx');
   for(const section of ['setup','live']){
     routeData=telemetry.loader({params:{section}});
@@ -292,6 +292,7 @@ async function verifyNetworkInventoryLoaderFailures() {
     assert.equal(html.includes('id="mikrotik-agent-setup"'),section==='setup');
     assert.equal(html.includes('id="mikrotik-operations"'),section==='live');
     assert.ok(!html.includes('id="olt-topology-details"'));
+    assert.ok(!html.includes('Registered OLT Topology'));
   }
   assert.throws(()=>telemetry.loader({params:{section:'unknown'}}),error=>error.status===404);
   const normal = await load('olts');
