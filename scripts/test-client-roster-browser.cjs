@@ -95,7 +95,13 @@ async function checkMenus(page, name, label) {
     await row.locator('button[data-menu-key="billing-status-paid"]').click();
     const collect=page.locator('dialog[open].quick-collect-dialog');
     const cust=await row.innerText();
-    await collect.getByRole('heading',{name:'Receive Bill',exact:true}).waitFor();
+    await collect.waitFor({state:'visible'});
+    const headingId=await collect.getAttribute('aria-labelledby');
+    assert.match(headingId,/^quick-collect-title-\d+$/,'Open dialog references its actual row-scoped heading');
+    const heading=collect.locator('h2[id="'+headingId+'"]');
+    await heading.waitFor({state:'visible'});
+    // The shell injects a global Help button inside eligible headings.
+    assert.match((await heading.innerText()).replace(/\s+/g,' ').trim(),/^Receive Bill(?: ?Help)?$/);
     assert.ok(cust.includes(await collect.locator('.quick-collect-customer strong').innerText()),'Paid opens the selected customer form');
     await collect.getByRole('combobox',{name:'Invoice',exact:true}).waitFor();
     await collect.getByText('This collection will be submitted as an advance for approval.',{exact:true}).waitFor();
