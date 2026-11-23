@@ -173,9 +173,14 @@ def verify_single_onoff_control():
     component = (ROOT / "app" / "components" / "customer-connection-control.tsx").read_text(encoding="utf-8")
     assert 'role="switch"' in component
     assert component.count('role="switch"') == 1, "Exactly one Internet switch required"
-    assert '`${t("PPPoE")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}`' in component, "Requested PPPoE ON/OFF/Unknown state must be visible inside button"
+    # The approved V4 switch displays two ON/OFF segments rather than the old
+    # text-only PPPoE button. Confirm both configured states and the accessible
+    # Unknown state while preserving the single actual switch and audit flow.
+    assert 'displayed==="on"?"#15803d":"transparent"' in component, "ON segment must be green only for requested ON"
+    assert 'displayed==="off"?"#dc2626":"transparent"' in component, "OFF segment must be red only for requested OFF"
+    assert 'aria-label={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}' in component, "Announce requested ON/OFF/Unknown state on the switch"
     assert 't("Actual connection")' in component and 'observed==="off"?"Offline":"Unknown"' in component, "Show live connectivity separately, including Unknown"
-    assert 'background:"#334155"' in component, "Desired PPPoE state must not use live connectivity colors"
+    assert 'background:"var(--jos-paper, #fff)"' in component, "Use the ERP theme background rather than implying a live connection state with button color"
     assert 't(actualStatus)' in component and '#166534' in component and '#b4232c' in component and '#64748b' in component, "Live Online/Offline/Unknown use green/red/neutral"
     assert "Pending Sync" in component and "Sync failed" in component and "Synced" in component
     assert 'observedStatus' in component, "Preserve original switch and live status"
@@ -196,7 +201,7 @@ def verify_single_onoff_control():
         assert source.count("<CustomerConnectionControl ") == 1, f"Duplicate controls in {filename}"
         assert expected in source, f"Missing live status binding in {filename}"
         assert 'aria-label={`MikroTik connection' not in source, f"Legacy duplicate slider found in {filename}"
-    print("PASS: single ON/OFF button with internal text, queue indication, four pages")
+    print("PASS: single V4 segmented ON/OFF switch, accessible requested state, separate observed state, queue indication, four pages")
 
 if __name__ == "__main__":
     main()
