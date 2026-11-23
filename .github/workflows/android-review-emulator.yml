@@ -1,0 +1,70 @@
+# Synthetic debug QA only. Never uses EAS, signing credentials, or Cloudflare.
+name: Android review emulator (no egress)
+on:
+  push:
+    branches: ['review/android-approved-049d0bf']
+    paths:
+      - '.github/workflows/android-review-emulator.yml'
+      - 'scripts/android-emulator-qa/**'
+      - 'apps/mobile/**'
+permissions:
+  contents: read
+concurrency:
+  group: android-review-emulator-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  synthetic-debug:
+    if: github.repository == 'jupiteronlinebd-oss/isp-erp' && github.ref == 'refs/heads/review/android-approved-049d0bf'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      CI: 'true'
+      EXPO_NO_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Check isolation and fixture contract
+        run: |
+          test -c /dev/kvm
+          sudo ip netns add jupiterqa
+          sudo ip -n jupiterqa link set lo up
+          sudo ip -n jupiterqa -o link show
+          sudo chmod 666 /dev/kvm
+          cd scripts/android-emulator-qa
+          python3 test-fixture.py
+          bash test-tls.sh
+      - name: Provision Android emulator image before runtime isolation
+        run: |
+          sdkmanager --install 'emulator' 'platform-tools' 'system-images;android-35;google_apis;x86_64'
+          printf 'no\n' | avdmanager create avd --force --name jupiter-qa --package 'system-images;android-35;google_apis;x86_64' --device pixel_6
+      - name: Build exact source with disposable pinned QA overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          export QA_DIR="$RUNNER_TEMP/jupiter-qa"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p "$QA_DIR/src"
+          git archive HEAD | tar -xf - -C "$QA_DIR/src"
+          python3 scripts/android-emulator-qa/pin-qa-origin.py "$QA_DIR/src" --confirm-disposable-copy
+          bash scripts/android-emulator-qa/build-debug.sh "$QA_DIR"
+      - name: Launch and verify app in loopback-only network namespace
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo ip netns exec jupiterqa runuser -u "$USER" -- env -i HOME="$HOME"             PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:/usr/bin:/bin"             ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME"             bash "$GITHUB_WORKSPACE/scripts/android-emulator-qa/run-debug.sh" "$RUNNER_TEMP/jupiter-qa" "$GITHUB_WORKSPACE/scripts/android-emulator-qa"
+      - name: Preserve synthetic evidence only (never the APK)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-synthetic-qa-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/jupiter-qa/evidence/
+          if-no-files-found: ignore
+          retention-days: 7
