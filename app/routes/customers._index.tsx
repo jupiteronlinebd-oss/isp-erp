@@ -34,7 +34,10 @@ const filterControl = {width:"100%",minWidth:0,boxSizing:"border-box" as const,p
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const db = env.DB;
-  const session = await getStaffSession(env, request);
+  // The Worker has already checked the session, but this second loader read
+  // can fail independently. A temporary KV/D1 outage must not force login.
+  const session = await getStaffSession(env, request, false, {throwOnError:true})
+    .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503}); });
   if (!session) throw new Response("Authentication required", { status: 401 });
   if (!hasPermission(session, "customers.view")) throw new Response("Customer view permission required", { status: 403 });
   const adminScope = session.role === "admin" || session.role === "super_admin";

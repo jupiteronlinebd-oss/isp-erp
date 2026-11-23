@@ -11,11 +11,15 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 
 let principal = null;
+let authOutage = false;
 let smsReads = 0;
 const context = vm.createContext({ Response, Request, URL, Date, Intl, console });
 const scopeSource = fs.readFileSync('app/lib/customer-branch-scope.server.ts', 'utf8');
 vm.runInContext(scopeSource.replace('export const', 'const') + '\nglobalThis.STAFF_CUSTOMER_SCOPE_SQL=STAFF_CUSTOMER_SCOPE_SQL;', context);
-context.getStaffSession = async () => principal;
+context.getStaffSession = async () => {
+  if (authOutage) throw new Error('Fixture private session-store outage');
+  return principal;
+};
 // Layout permissions and concurrent edits are covered by test-staff-list-layout.
 context.tableSettings=async()=>null;context.mergeTable=async(db,list,layout)=>layout;context.readListLayout=async()=>({revision:0,items:[]});
 context.listForStaff = async () => ({revision:0,items:[],canManage:false});
@@ -209,6 +213,17 @@ console.log('PASS actual Billing List GET search: one local submit, query/filter
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);
 principal = actor(100, []); await assert.rejects(call(), error => error.status === 403); assert.equal(reads, before, 'Reject unauthorized callers before any database access');
+// A second authentication lookup may fail after the Worker gate succeeded.
+// Treat infrastructure failure as retryable 503; do not redirect to login.
+principal = actor(100);
+authOutage = true;
+await assert.rejects(call(), error => error.status === 503);
+assert.equal(reads, before, 'Transient auth outage must not run billing/customer reads');
+authOutage = false;
+// The adjacent Client List loader uses the same fail-closed status contract.
+const clientSource = fs.readFileSync('app/routes/customers._index.tsx', 'utf8');
+assert.ok(clientSource.includes('getStaffSession(env, request, false, {throwOnError:true})'));
+assert.ok(clientSource.includes('Session verification temporarily unavailable'));
 principal = actor(100); failure = 'visible_billing_customers';
 const failedBefore = executed.length;
 await assert.rejects(call(), /Fixture scoped read failure/);
