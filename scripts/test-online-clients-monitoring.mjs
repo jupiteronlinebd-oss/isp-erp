@@ -478,7 +478,23 @@ clearAccounting();const reset=session();sample(reset,-150,1000,2000);sample(rese
 details=await (await summaryRequest()).json();assert.equal(details.traffic.history[0].download_bps,null,'Counter reset is a chart gap');assert.ok(details.traffic.history[1].download_bps>0,'Next valid measured interval is retained');
 console.log('PASS customer network summary: dual permission checks, customer/OLT Branch/POP isolation, unique current ONU mapping, real optical timestamps, minimal payload, same-session measured history and reset gaps.');
 
-const {ClientNetworkDetails,ClientTrafficSparkline}=load('app/components/ClientNetworkDetails.tsx');
+const {ClientNetworkDetails,ClientRemoteIpLink,ClientTrafficSparkline}=load('app/components/ClientNetworkDetails.tsx');
+const remoteIp=(ip,state='live')=>renderToStaticMarkup(React.createElement(UiLanguageContext.Provider,{value:'en'},React.createElement(ClientRemoteIpLink,{ip,state})));
+for(const [ip,href] of [['192.0.2.12','http://192.0.2.12/'],['2001:db8::1','http://[2001:db8::1]/'],['[2001:db8::2]','http://[2001:db8::2]/']]){
+ const html=remoteIp(ip);assert.ok(html.includes(`href="${href}"`));assert.match(html,/target="_blank"/);assert.match(html,/rel="noopener noreferrer"/);
+}
+for(const ip of ['example.invalid','https://192.0.2.1/','192.0.2.1:8080','192.0.2.256','0177.0.0.1','2130706433','192.0.2.1/path','192.0.2.1@other.invalid','2001:db8:::1','[2001:db8::1]:80','fe80::1%eth0','2001:db8::1/evil','192.0.2.1\n@other.invalid'])assert.ok(!remoteIp(ip).includes('<a '),'Only strict IP literals produce HTTP links: '+ip);
+for(const state of ['stale','offline','unknown','LIVE'])assert.ok(!remoteIp('192.0.2.12',state).includes('<a '),'A non-live observation is never linked');
+const pppLink=renderToStaticMarkup(React.createElement(ClientRemoteIpLink,{ip:'192.0.2.12',state:'live'},'fixture-pppoe'));
+assert.match(pppLink,/>fixture-pppoe<\/a>/);assert.match(pppLink,/href="http:\/\/192\.0\.2\.12\/"/);
+const stalePpp=renderToStaticMarkup(React.createElement(ClientRemoteIpLink,{ip:'192.0.2.12',state:'stale'},'fixture-pppoe'));
+assert.ok(stalePpp.includes('fixture-pppoe')&&!stalePpp.includes('192.0.2.12')&&!stalePpp.includes('<a '),'Username remains plain without exposing a stale IP');
+const sourcedPpp=renderToStaticMarkup(React.createElement(ClientRemoteIpLink,{ip:'192.0.2.12',state:'live',sourceColumns:['c17','c18']},'fixture-pppoe'));
+assert.match(sourcedPpp,/data-remote-columns="c17 c18"/);assert.match(sourcedPpp,/class="client-remote-fallback">fixture-pppoe/);
+assert.match(sourcedPpp,/data-list-col="c17"><span data-list-col="c18"><a/);
+assert.equal((sourcedPpp.match(/<a /g)||[]).length,1,'Source visibility wraps one remote link and a plain username fallback');
+assert.ok(!remoteIp(null).includes('<a '));
+assert.ok(!renderToStaticMarkup(React.createElement(ClientRemoteIpLink,{state:'live',allocated_ip:'192.0.2.99'})).includes('192.0.2.99'),'A saved allocation is never a live-IP fallback');
 const graph=history=>renderToStaticMarkup(React.createElement(UiLanguageContext.Provider,{value:'en'},React.createElement(ClientTrafficSparkline,{history,compact:true})));
 assert.equal(graph([]),'','No decorative graph without measurements');
 assert.equal(graph([{sampled_at:time(-301),download_bps:1,upload_bps:1},{sampled_at:time(-300),download_bps:2,upload_bps:2}]),'','Old intervals are not presented as live bandwidth');

@@ -12,7 +12,7 @@ type AgentStatus = {router_name:string;connection_mode:string;agent_version:stri
 type Read = {success:boolean; data:Control|null; router_mapped:boolean; pppoe_unique:boolean; agent?:AgentStatus|null; error?:string};
 
 /** Internet control: never calls the customer Active/Inactive billing lifecycle API. */
-export function CustomerConnectionControl({customerId,lazy=false,allowed=true,observedStatus,compact=false}:{customerId:number;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;compact?:boolean}){
+export function CustomerConnectionControl({customerId,customerName,customerCode,lazy=false,allowed=true,observedStatus,compact=false}:{customerId:number;customerName?:string;customerCode?:string;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;compact?:boolean}){
  const {t}=useUiLanguage();
  const [control,setControl]=useState<Control|null>(null);
  const [loaded,setLoaded]=useState(false);
@@ -29,6 +29,8 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  const readCurrent=useRef<(()=>Promise<Control|null>)|null>(null);
  const cancelRead=useRef<(()=>void)|null>(null);
  const mutation=useRef<{reader:(()=>Promise<Control|null>)|null}|null>(null);
+ const target=useRef({customerId,allowed});
+ target.current={customerId,allowed};
  async function read():Promise<Control|null>{
   if(!readCurrent.current)throw new Error("Connection status unavailable");
   return readCurrent.current();
@@ -94,14 +96,17 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
   return()=>{active=false;document.removeEventListener("visibilitychange",refresh);cancel?.();};
  },[customerId,lazy,allowed,visible]);
  // Poll only hydrated, visible controls; share one in-flight read per control.
+ // Synced rows refresh less often so a disconnected ERP/router is not left green.
+ // Reads never resubmit commands; reconnect processing stays in the server queue.
  useEffect(()=>{
-  if(!allowed||!visible||busy||!loaded||!control||control.sync_state==="synced")return;
+  if(!allowed||!visible||busy||!loaded||!control)return;
   let active=true;
   const timer=window.setInterval(()=>{
    if(!active||mutation.current||document.visibilityState==="hidden")return;
-   void read()
-    .catch(()=>{/* Retain the last known desired state; never fabricate a router ACK. */});
-  },2000);
+   void read().catch(e=>{
+    if(active&&e?.name!=="AbortError")setError(e instanceof Error?e.message:"Status unavailable");
+   });
+  },control.sync_state==="synced"?30000:2000);
   return()=>{active=false;window.clearInterval(timer);};
  },[allowed,visible,busy,loaded,control?.version,control?.sync_state,customerId]);
  // A save/queue acknowledgement is not a MikroTik acknowledgement. Only the
@@ -115,12 +120,8 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
   }
  },[customerId,control?.version,control?.desired_state,control?.sync_state]);
  async function requestState(desired:State){
-  if(busy||mutation.current)return;
-  // Confirm a new Internet state request, but do not re-confirm an explicit retry
-  // of an already persisted pending/failed request.
-  if(control?.desired_state!==desired && !window.confirm(desired==="off"
-   ? "Request PPPoE Internet OFF for this customer? This does not change billing status. The router may apply it later when online."
-   : "Request PPPoE Internet ON for this customer? This does not change billing status. The router may apply it later when online."))return;
+  if(!allowed||!loaded||!mapped||!unique||!Number.isSafeInteger(customerId)||customerId<=0||busy||mutation.current)return;
+  if(target.current.customerId!==customerId||!target.current.allowed)return;
   const operation={reader:readCurrent.current};
   mutation.current=operation;
   const isCurrent=()=>mutation.current===operation&&readCurrent.current===operation.reader;
@@ -156,7 +157,12 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  // Never infer a RouterOS secret configuration from online/offline session telemetry.
  const displayed:State|null=optimistic??desired;
  // When live status is Unknown/offline, the original switch still accepts an Internet ON request.
- const switchable=Boolean(allowed&&!busy&&loaded&&mapped&&unique);
+ const switchable=Boolean(allowed&&!busy&&loaded&&mapped&&unique&&Number.isSafeInteger(customerId)&&customerId>0);
+ const connectionState=busy?"pending":!loaded||!control||!mapped||!unique?"unknown":error?"disconnected"
+  :control.sync_state==="pending"?"pending":control.sync_state==="failed"?"failed"
+  :agent&&agent.agent_online!==1?"disconnected":control.sync_state==="synced"?control.desired_state:"unknown";
+ const confirmed=connectionState==="on"||connectionState==="off";
+ const customerIdentity=[customerName?.trim(),customerCode?.trim()].filter((value,index,values)=>value&&values.indexOf(value)===index).join(" · ")||"#"+customerId;
  const stateDescription=control?.sync_state==="pending"
    ?`Requested ${desired?.toUpperCase()} · Pending Sync (not router-verified)`
    :control?.sync_state==="failed"
@@ -179,7 +185,7 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
  const detailsLabel=error?t("Status error")
    :blockedMessage?(!allowed?t("No permission"):!mapped?t("Mapping required"):t("PPPoE conflict"))
    :control?.sync_state==="failed"||agent?.command_status==="failed"?t("Sync failed")
-   :control?.sync_state==="pending"?t("Pending Sync"):t("Details");
+   :control?.sync_state==="pending"?t("Pending Sync"):agent&&agent.agent_online!==1?t("Agent offline"):t("Details");
  const detailsColor=error||blockedMessage||control?.sync_state==="failed"||agent?.command_status==="failed"
    ?"var(--connection-negative, #b42318)":control?.sync_state==="pending"?"var(--jos-due, #865025)":"var(--jos-muted, #64748b)";
  const hasDiagnostics=Boolean(stateDescription||blockedMessage||agent||error);
@@ -197,14 +203,14 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
   {error&&<small role="alert" style={{color:"var(--connection-negative, #b91c1c)"}}>{error}</small>}
  </>;
  return <div ref={root} className={"connection-control"+(compact?" connection-control-compact":"")} aria-label="Internet connection ON/OFF" style={{display:"inline-flex",alignItems:"flex-start",flexDirection:"column",gap:compact?3:4,maxWidth:compact?144:235,lineHeight:1.25}}>
-  <button type="button" role="switch" data-menu-key="internet-onoff" aria-label={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}; ${t("Actual connection")}: ${t(actualStatus)}; ${t("click to request")} ${displayed==="on"?"OFF":"ON"}`}
+  <button type="button" role="switch" data-menu-key="internet-onoff" data-connection-state={connectionState} aria-label={`${customerIdentity} · ${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}; ${t("Actual connection")}: ${t(actualStatus)}; ${t("click to request")} ${displayed==="on"?"OFF":"ON"}`}
    aria-checked={displayed===null?"mixed":displayed==="on"} disabled={!switchable}
    title={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"} · ${t("Actual connection")}: ${t(actualStatus)}`}
    onClick={()=>void requestState(displayed==="on"?"off":"on")}
    style={{display:"inline-flex",alignItems:"center",gap:2,minWidth:88,height:compact?30:32,border:"1px solid var(--jos-line, #cbd5e1)",borderRadius:18,padding:3,
     background:"var(--jos-paper, #fff)",color:"var(--jos-ink, #334155)",fontSize:12,fontWeight:800,cursor:switchable?"pointer":"not-allowed",opacity:switchable?1:.72}}>
-   <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="on"?"#15803d":"transparent",color:displayed==="on"?"white":"var(--jos-muted, #64748b)"}}>ON</span>
-   <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="off"?"#dc2626":"transparent",color:displayed==="off"?"white":"var(--jos-muted, #64748b)"}}>OFF</span>
+   <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="on"?(confirmed?"#15803d":"#64748b"):"transparent",color:displayed==="on"?"white":"var(--jos-muted, #64748b)"}}>ON</span>
+   <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="off"?(confirmed?"#dc2626":"#64748b"):"transparent",color:displayed==="off"?"white":"var(--jos-muted, #64748b)"}}>OFF</span>
   </button>
   {syncComplete&&<div className="connection-sync-toast" role="status" aria-live="polite"><span>{t("MikroTik Sync Completed!")}</span><button type="button" data-menu-key="dismiss-sync-notice" aria-label={t("Close")} onClick={()=>setSyncComplete(false)}>×</button></div>}
   {displayed===null&&<small className="connection-config-unknown" role="status" style={{fontSize:10,color:"var(--jos-muted, #64748b)"}}>{t("PPPoE desired state")}: {t("Unknown")}</small>}

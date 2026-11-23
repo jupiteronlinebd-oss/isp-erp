@@ -30,7 +30,7 @@ function load(file) {
   return exports;
 }
 const { GroupedListCells, ListColumns, ListActions } = load('app/components/ListColumns.tsx');
-const { listItem, initialItems } = load('app/lib/list-layout.ts');
+const { listItem, initialItems, normalizeRosterLayout } = load('app/lib/list-layout.ts');
 const h = React.createElement;
 let controlMounts = 0;
 function Control() { controlMounts++; return h('button', { type: 'button', role: 'switch', 'aria-checked': false }, 'OFF'); }
@@ -103,5 +103,15 @@ assert.match(toolbar,/class="list-menu roster-page-more"[\s\S]*data-menu-key="cl
 const customToolbar=renderToStaticMarkup(h(ListActions,{list:'clients',view:{...defaultView,revision:4,items:defaultView.items.map(item=>item.id==='new'?{...item,label:'My custom add',text:'#123456',background:'#fedcba'}:item)},commands,mode:'page',compact:true}));
 assert.match(customToolbar,/>My custom add<\/a>/);
 assert.match(customToolbar,/color:#123456;background:#fedcba/);
-assert.doesNotMatch(customToolbar,/roster-page-export|roster-page-more/,'saved placement is not replaced by the reference toolbar');
-console.log('PASS actual grouped roster: permission/visibility metadata, custom fields/order/colors, source-aware sorting, one control tree, default compact toolbar and saved toolbar preservation.');
+assert.match(customToolbar,/roster-page-export/,'saved labels/colors retain the compact export menu');
+assert.match(customToolbar,/class="list-menu roster-page-more"[\s\S]*data-menu-key="clients-refresh"/,'saved layouts also put refresh in the overflow');
+const legacyView={...normalizeRosterLayout('clients',{revision:7,items:initialItems('clients').map(item=>item.id==='profile'?{...item,place:'row-button',display:'both',symbol:'◆'}:item)}),canManage:true};
+const legacyRow=renderToStaticMarkup(h(ListActions,{list:'clients',view:legacyView,row:{id:1,client_code:'CLIENT-01'},commands:{},mode:'row',exclude:['receive']}));
+assert.match(legacyRow,/class="list-row-tools"><details class="list-row-actions"/,'one dropdown contains every default row action');
+assert.doesNotMatch(legacyRow,/◆|Receive Bill/);
+assert.ok(legacyRow.indexOf('clients-profile')<legacyRow.indexOf('clients-extend-date'));
+assert.ok(legacyRow.indexOf('clients-extend-date')<legacyRow.indexOf('clients-history'));
+const legacyIdentity=render(legacyView);
+assert.ok(legacyIdentity.indexOf('Allowed name')<legacyIdentity.indexOf('CLIENT-01'),'saved layouts also use name-first identity');
+assert.match(legacyIdentity,/data-roster-order="default"/);
+console.log('PASS actual grouped roster: permission/visibility metadata, custom fields/order/colors, source-aware sorting, one control tree, compact saved toolbar, reference identity and single Action menu.');
