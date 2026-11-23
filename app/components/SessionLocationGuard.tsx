@@ -70,7 +70,7 @@ export default function SessionLocationGuard(){
    inFlight=true;
    gpsStartedAt=Date.now();
    const attempt=++gpsAttempt;
-   const current=()=>mounted&&!expired&&gpsAttempt===attempt;
+   const current=()=>mounted&&!expired&&gpsAttempt===attempt&&document.visibilityState!=="hidden";
    const release=()=>{if(gpsAttempt===attempt)inFlight=false;};
    if(navigator.permissions?.query){
     try{
