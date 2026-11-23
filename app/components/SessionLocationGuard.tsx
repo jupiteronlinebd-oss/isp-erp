@@ -50,9 +50,13 @@ export default function SessionLocationGuard(){
     try{
      const permission=await navigator.permissions.query({name:"geolocation"});
      if(!mounted||expired||document.visibilityState==="hidden"){inFlight=false;return;}
-     if(permission.state!=="granted"){inFlight=false;notice(true);void probe();return;}
-    }catch{inFlight=false;notice(true);void probe();return;}
+     if(permission.state==="denied"){inFlight=false;notice(true);void probe();return;}
+    }catch{
+     // Some browsers reject Permissions API queries even when geolocation works.
+     // The normal GPS callback remains authoritative; never infer revocation.
+    }
    }
+   if(!mounted||expired||document.visibilityState==="hidden"){inFlight=false;return;}
    navigator.geolocation.getCurrentPosition(async position=>{
     if(!mounted||expired){inFlight=false;return;}
     try{
