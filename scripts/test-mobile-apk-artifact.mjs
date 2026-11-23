@@ -62,6 +62,13 @@ test('APK metadata parsers reject malformed manifests and absent SHA-256 certifi
   const sdkRangeSigner = `Signer (minSdkVersion=24, maxSdkVersion=32) certificate SHA-256 digest: ${certificate}\n`;
   assert.deepEqual(parseCertificateDigests(sdkRangeSigner), [certificate]);
   assert.deepEqual(parseCertificateDigests(`Signer (minSdkVersion=33) certificate SHA-256 digest: ${certificate}\n`), [certificate]);
+  // AOSP apksigner 37+ prints '(dev release=true)' for preview Android
+  // signing-key rotation ranges; the completed EAS APK must not fail parsing.
+  assert.deepEqual(parseCertificateDigests(`Signer (minSdkVersion=34 (dev release=true), maxSdkVersion=37) certificate SHA-256 digest: ${certificate}\
+`), [certificate]);
+  assert.deepEqual(parseCertificateDigests(`Signer (minSdkVersion=35 (dev release=true)) certificate SHA-256 digest: ${certificate}\
+`), [certificate]);
+
   assert.deepEqual(parseCertificateDigests(signature + sdkRangeSigner), [certificate]);
   // A source-stamp certificate or public-key digest cannot substitute for
   // a signer certificate, including when their fingerprints look plausible.
