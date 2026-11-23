@@ -56,6 +56,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Install root test dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
       - name: POP authorization and scope
         run: |
           node scripts/test-pop-authorization.mjs
@@ -67,6 +69,12 @@ jobs:
         run: python scripts/test-manual-invoice-inactive.py
       - name: Client billing dates, scheduler and additive migration
         run: python scripts/test-client-billing-date-modes.py
+      - name: List expiry, grace and VIP settings with automatic-off protection
+        run: node --experimental-vm-modules scripts/test-customer-billing-settings.mjs
+      - name: Issued bill edits, allocation preservation and current-package synchronization
+        run: node scripts/test-invoice-editor.mjs
+      - name: Scoped package and Internet schedules, atomic queue and additive gate
+        run: node --experimental-vm-modules scripts/test-customer-scheduler.mjs
       - name: Payment settlement RBAC
         run: python scripts/test-payment-settlement.py
       - name: Pay-linked invoice customer scoping

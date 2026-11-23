@@ -60,9 +60,11 @@ for(const list of ['clients','billing']){
   const preserved=merged.items.find(item=>item.id===serverId);
   assert.equal(preserved.label,'Saved router label');assert.equal(preserved.text,'#123456');assert.equal(preserved.background,'#fedcba');
   const allowed=await ctx.listForStaff(bind,admin,list,[{id:1}],merged);
+  assert.deepEqual(Array.from(allowed.items.filter(item=>item.place==='row'&&item.id!=='receive'),item=>item.id),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit'],'legacy menus restore every reference action, not just initial defaults');
   assert.ok(allowed.items.some(item=>item.id===serverId));assert.ok(allowed.items.some(item=>item.id===statusId));
   const protectedRows=[{id:1,server_name:'PRIVATE-ROUTER',live_traffic:{live_pppoe_ip:'192.0.2.44',ip_state:'live',download_bps:100},connection_status:'online'}];
   const denied=await ctx.listForStaff(bind,reader,list,protectedRows,merged);
+  assert.deepEqual(Array.from(denied.items.filter(item=>item.place==='row'),item=>item.id),['profile','message'],'canonical actions are filtered after normalization');
   assert.ok(!denied.items.some(item=>[serverId,statusId].includes(item.id)));
   assert.equal(protectedRows[0].server_name,undefined);assert.equal(protectedRows[0].live_traffic,undefined);assert.equal(protectedRows[0].connection_status,undefined);
   assert.equal(denied.revision,7);assert.equal(denied.rosterOrder,'reference');
@@ -74,10 +76,116 @@ for(const list of ['clients','billing']){
   const edited={...loaded,items:loaded.items.map(item=>item.id===serverId?{...item,enabled:false,showByDefault:false}:item)};
   assert.equal((await ctx.saveList(bind,list,edited)).status,200);
   const explicit=await ctx.readListLayout(bind,list);
-  assert.equal(explicit.revision,8);assert.equal(explicit.rosterOrder,'custom');assert.equal(explicit.items.find(item=>item.id===serverId).enabled,false);
+  assert.equal(explicit.revision,8);assert.equal(explicit.rosterOrder,list==='billing'?'reference':'custom');assert.equal(explicit.items.find(item=>item.id===serverId).enabled,false);
   const republished=await ctx.mergeTable(bind,list,explicit,table);
   assert.deepEqual(Array.from(republished.items.filter(item=>item.place==='column'),item=>item.id),Array.from(explicit.items.filter(item=>item.place==='column'),item=>item.id),'older publication cannot undo a V4 saved order');
   assert.equal(republished.items.find(item=>item.id===serverId).enabled,false);assert.equal(republished.items.find(item=>item.id===serverId).showByDefault,false);
   assert.equal(republished.items.find(item=>item.id===serverId).resourcePermission,'ui.resource.column.'+list+'.'+serverId+'.view','new presentation never bypasses published field grants');
 }
+// Initial and pre-V4 Billing still inherit published labels. The extra
+// inherited marker is transient and must not change Clients or persisted saves.
+{
+  const raw={version:2,revision:13,items:ctx.initialItems('billing').map(item=>item.id==='c17'?{...item,enabled:false,showByDefault:false}:item)};
+  db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run('staff_list_layout_v1:billing',JSON.stringify(raw));
+  const table={columns:raw.items.filter(item=>item.place==='column').map(item=>({key:item.id,label:{en:'Published '+item.id,bn:'প্রকাশিত '+item.id},visible:item.id!=='c17'}))};
+  const inherited=await ctx.readListLayout(bind,'billing');
+  assert.equal(inherited.billingPublicationInherited,true);assert.equal(inherited.billingRosterVersion,1);
+  const merged=await ctx.mergeTable(bind,'billing',inherited,table);
+  assert.equal(merged.items.find(item=>item.id==='c8').label,'Published c8');assert.equal(merged.items.find(item=>item.id==='c8').labelBn,'প্রকাশিত c8');
+  assert.equal(merged.items.find(item=>item.id==='c17').enabled,true);assert.equal(merged.items.find(item=>item.id==='c17').showByDefault,true,'pre-V4 network field restoration is preserved');
+  assert.deepEqual(await ctx.mergeTable(bind,'billing',merged,table),merged);
+  const projected=await ctx.listForStaff(bind,admin,'billing',[],merged);
+  assert.equal(projected.billingRosterVersion,1);assert.equal(Object.prototype.hasOwnProperty.call(projected,'billingPublicationInherited'),false,'inherited source bookkeeping is not needed by the roster');
+  const customized={...merged,items:merged.items.map(item=>item.id==='c8'?{...item,label:'Saved package label',text:'#135790',showByDefault:false}:item)};
+  assert.equal((await ctx.saveList(bind,'billing',customized)).status,200);
+  const stored=JSON.parse(db.prepare('SELECT value FROM settings WHERE key=?').get('staff_list_layout_v1:billing').value);
+  assert.equal(stored.rosterOrder,'reference');assert.equal(stored.billingRosterVersion,1);assert.equal(Object.prototype.hasOwnProperty.call(stored,'billingPublicationInherited'),false,'transient publication inheritance is never saved');
+  const saved=await ctx.mergeTable(bind,'billing',await ctx.readListLayout(bind,'billing'),table);
+  assert.equal(saved.items.find(item=>item.id==='c8').label,'Saved package label');assert.equal(saved.items.find(item=>item.id==='c8').text,'#135790');assert.equal(saved.items.find(item=>item.id==='c8').showByDefault,false);
+  db.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:billing');
+  const fresh=await ctx.mergeTable(bind,'billing',await ctx.readListLayout(bind,'billing'),table);
+  assert.equal(fresh.revision,0);assert.equal(fresh.items.find(item=>item.id==='c8').label,'Published c8','a fresh Billing list retains published label inheritance too');
+}
+
+// Billing's generic V4/custom stamp could still contain the old package-first
+// order and legacy actions. Repair that one uncovered state without treating
+// field visibility, labels, colors, custom links or grants as obsolete.
+{
+  const list='billing',linkId='link_00000000-0000-4000-8000-000000000003';
+  const expectedActions=['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit'];
+  const items=ctx.initialItems(list).map(item=>{
+    if(item.id==='c17')return {...item,enabled:false,showByDefault:false,label:'Chosen router label',text:'#234567',background:'#abcdef',permission:'router.private'};
+    if(item.id==='c3')return {...item,showByDefault:false,label:'Contact number',labelBn:'যোগাযোগ'};
+    if(item.id==='profile')return {...item,enabled:false,place:'row-button',permission:'profile.private',resourcePermission:'ui.resource.action.billing.profile.view',label:'Open chosen client',text:'#123456',background:'#fedcba',display:'icon',symbol:'P',image:profileIcon};
+    if(expectedActions.includes(item.id))return {...item,enabled:false};
+    return item;
+  });
+  items.push(ctx.listItem(customId,'Floor','column'),ctx.listItem(linkId,'Custom scoped link','row','/customers/{id}?tab=custom'));
+  const stamped={version:3,revision:19,rosterVersion:4,rosterOrder:'custom',rosterActionsVersion:1,
+    items:[...items.filter(item=>['c8','c9'].includes(item.id)),...items.filter(item=>!['c8','c9'].includes(item.id))]};
+  const storedBefore=JSON.stringify(stamped);
+  db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run('staff_list_layout_v1:billing',storedBefore);
+  db.prepare('INSERT INTO erp_ui_capabilities VALUES(?,?,?)').run('billing.c3','column','view');
+  const oldPublication={columns:stamped.items.filter(item=>item.place==='column').map(item=>({key:item.id,label:{en:'Old publication '+item.id,bn:''},visible:true}))};
+  const loaded=await ctx.readListLayout(bind,list);
+  assert.equal(loaded.revision,19);assert.equal(loaded.billingRosterVersion,1);assert.equal(loaded.rosterOrder,'reference');
+  assert.equal(JSON.stringify(stamped),storedBefore,'normalization never mutates the caller’s saved object');
+  assert.equal(db.prepare('SELECT value FROM settings WHERE key=?').get('staff_list_layout_v1:billing').value,storedBefore,'read-time repair does not write configuration');
+  const positions=Array.from(loaded.items.filter(item=>item.place==='column'),item=>item.id);
+  assert.equal(positions[0],'c2');assert.ok(positions.indexOf('c3')<positions.indexOf('c8'),'Contact precedes Package in the reference source order');
+  for(const id of ['c3','c17',customId,linkId])assert.equal(JSON.stringify(loaded.items.find(item=>item.id===id)),JSON.stringify(stamped.items.find(item=>item.id===id)),'preserved saved field/link '+id);
+  const beforeProfile=stamped.items.find(item=>item.id==='profile'),afterProfile=loaded.items.find(item=>item.id==='profile');
+  for(const key of ['label','permission','resourcePermission','text','background','display','symbol','image','href'])assert.equal(afterProfile[key],beforeProfile[key],'preserved action '+key);
+  assert.equal(afterProfile.enabled,true);assert.equal(afterProfile.place,'row');
+  assert.deepEqual(Array.from(loaded.items.filter(item=>item.enabled&&item.place==='row'&&item.id!==linkId),item=>item.id),expectedActions);
+  for(const id of ['kyc','monitor','devices','usage','invoices','billing','status','grace-date','changelog','statuslog'])assert.equal(loaded.items.find(item=>item.id===id).enabled,false,'legacy built-in is retired from default row menu: '+id);
+  const merged=await ctx.mergeTable(bind,list,loaded,oldPublication);
+  assert.equal(merged.billingRosterVersion,1);assert.equal(merged.revision,19);
+  assert.deepEqual(Array.from(merged.items.filter(item=>item.place==='column'),item=>item.id),positions,'legacy publication cannot restore package-first order');
+  for(const id of ['c3','c17']){
+    const original=stamped.items.find(item=>item.id===id),actual=merged.items.find(item=>item.id===id);
+    for(const key of ['enabled','showByDefault','label','labelBn','text','background','permission'])assert.equal(actual[key],original[key],'publication preserves saved '+id+' '+key);
+    assert.equal(actual.resourcePermission,'ui.resource.column.billing.'+id+'.view');
+  }
+  const projected=await ctx.listForStaff(bind,admin,list,[{id:1}],merged);
+  assert.equal(projected.billingRosterVersion,1,'custom-field projection carries the Billing marker');
+  assert.deepEqual(Array.from(projected.items.filter(item=>item.place==='row'&&item.id!==linkId),item=>item.id),expectedActions);
+  assert.equal(projected.items.some(item=>item.id==='c17'),false,'explicit V4 hidden field stays hidden');
+  const firstProjection=JSON.stringify(projected);
+  for(let repeat=0;repeat<3;repeat++){
+    const reread=await ctx.readListLayout(bind,list),remerged=await ctx.mergeTable(bind,list,reread,oldPublication);
+    assert.deepEqual(remerged,merged);assert.deepEqual(ctx.normalizeRosterLayout(list,remerged),merged);
+    assert.equal(JSON.stringify(await ctx.listForStaff(bind,admin,list,[{id:1}],remerged)),firstProjection,'whole read/merge/project pipeline is idempotent');
+  }
+  const protectedRows=[{id:1,phone:'PRIVATE',server_name:'PRIVATE-ROUTER',connection_status:'online',live_traffic:{live_pppoe_ip:'192.0.2.9',ip_state:'live',download_bps:100}}];
+  const denied=await ctx.listForStaff(bind,reader,list,protectedRows,merged);
+  assert.equal(denied.billingRosterVersion,1);assert.equal(denied.items.some(item=>item.id==='profile'),false,'repair cannot grant a denied action');
+  assert.equal(denied.items.some(item=>item.id==='c3'),false);assert.equal(protectedRows[0].phone,undefined);assert.equal(protectedRows[0].server_name,undefined);assert.equal(protectedRows[0].live_traffic.live_pppoe_ip,undefined);
+  assert.equal(ctx.normalizeRosterLayout(list,denied).items.some(item=>item.id==='profile'),false,'a repeated pass cannot restore a permission-filtered action');
+  const noCustom=await ctx.listForStaff(bind,admin,list,[],{...merged,items:merged.items.filter(item=>item.id!==customId)});
+  assert.equal(noCustom.billingRosterVersion,1,'ordinary projection also carries the marker');
+
+  // After this repair is shown, an authorized new save is intentional. Preserve
+  // a subsequent Code → PPPoE → Name order, disabled canonical action, legacy action,
+  // custom placement and visibility instead of repeating the one-time repair.
+  const futureItems=loaded.items.map(item=>item.id==='laser'?{...item,enabled:false}:item.id==='kyc'?{...item,enabled:true}:item.id===linkId?{...item,place:'row-button'}:item);
+  const future={revision:loaded.revision,items:[...['c0','c1','c2'].map(id=>futureItems.find(item=>item.id===id)),...futureItems.filter(item=>!['c0','c1','c2'].includes(item.id))]};
+  assert.equal((await ctx.saveList(bind,list,future)).status,200);
+  const saved=JSON.parse(db.prepare('SELECT value FROM settings WHERE key=?').get('staff_list_layout_v1:billing').value);
+  assert.equal(saved.billingRosterVersion,1);assert.equal(saved.revision,20);assert.equal(saved.rosterOrder,'custom');
+  const custom=await ctx.readListLayout(bind,list),customMerged=await ctx.mergeTable(bind,list,custom,oldPublication);
+  assert.deepEqual(Array.from(customMerged.items.filter(item=>item.place==='column').slice(0,3),item=>item.id),['c0','c1','c2'],'intentional Code → PPPoE → Name order remains custom');assert.equal(customMerged.items.find(item=>item.id==='laser').enabled,false);assert.equal(customMerged.items.find(item=>item.id==='kyc').enabled,true);assert.equal(customMerged.items.find(item=>item.id===linkId).place,'row-button');
+  assert.equal(customMerged.items.find(item=>item.id==='c17').enabled,false);assert.equal(customMerged.items.find(item=>item.id==='c3').showByDefault,false);assert.equal(customMerged.items.find(item=>item.id==='c3').resourcePermission,'ui.resource.column.billing.c3.view');
+  assert.deepEqual(ctx.normalizeRosterLayout(list,customMerged),customMerged);
+  assert.equal((await ctx.saveList(bind,list,future)).status,409,'revision compare-and-swap remains intact');
+
+  // No Billing marker or Billing-only repair is applied to Clients (Monitoring
+  // consumes the existing Clients projection), even for the same generic stamp.
+  const clients={revision:22,rosterVersion:4,rosterOrder:'custom',rosterActionsVersion:1,items:ctx.initialItems('clients').reverse()};
+  assert.deepEqual(ctx.normalizeRosterLayout('clients',clients),clients);
+  const clientView=await ctx.listForStaff(bind,admin,'clients',[],clients);
+  assert.equal(Object.prototype.hasOwnProperty.call(clientView,'billingRosterVersion'),false);
+}
+console.log('PASS stamped legacy Billing repair, canonical actions, preserved grants/visibility/appearance, pipeline idempotence and later intentional customization');
+
 console.log('PASS list settings isolation, view permissions, custom values, allowed links and conflict handling');

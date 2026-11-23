@@ -16,6 +16,22 @@ const output = ts.transpileModule(fs.readFileSync(path.resolve('app/root.tsx'), 
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 const exported = {};
+// Exercise the real update hook during shell SSR without a browser or network.
+// Effects stay deferred until hydration; error presentation must never call it.
+const customerUpdates = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/customer-updates.ts', 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, {
+  exports: customerUpdates,
+  require(name) {
+    if (name === 'react') return React;
+    if (name === 'react-router') return {
+      useNavigation: () => ({ state: 'idle' }),
+      useRevalidator: () => ({ state: 'idle', revalidate: unexpected }),
+    };
+    throw new Error('Unexpected update-hook dependency: ' + name);
+  },
+});
 vm.runInNewContext(output, {
   exports: exported,
   require(specifier) {
@@ -26,6 +42,7 @@ vm.runInNewContext(output, {
     };
     if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/CustomerSearch','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
+    if (specifier === './lib/customer-updates') return customerUpdates;
     if (specifier === './lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected };
     if (specifier === './lib/customer-branch-scope.server') return { STAFF_CUSTOMER_SCOPE_SQL: 'fixture-scope' };
     if (specifier === './locales') return { translateText: text => text };
@@ -83,6 +100,7 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     if(name==='react'||name==='react/jsx-runtime')return require(name);
     if(name==='react-router')return {useLoaderData:()=>shellData,useLocation:()=>({pathname:shellPath,hash:''}),NavLink:link,Outlet:()=>localSearch};
     if(name==='./components/CustomerSearch')return searchModule;
+    if(name==='./lib/customer-updates')return customerUpdates;
     if(name==='./lib/use-ui-language')return {useUiLanguage:()=>({language:'en',t:value=>value,select:()=>{}})};
     if(name==='./lib/ui-navigation')return {navGroups:[]};
     if(name==='./lib/ui-catalog')return {defaultUi:()=>JSON.parse(fs.readFileSync('docs/white-label/jupiter-defaults.json','utf8'))};
@@ -227,6 +245,7 @@ void (async () => {
         hasPermission: () => false,
       };
       if (name === './lib/hrm-staff-document-access.server') return { permittedStaffDocumentAction: () => false };
+      if (name === './lib/customer-updates') return customerUpdates;
       if (name === './lib/erp-appearance') return { appearanceKey: 'erp.appearance', validAppearance: () => false };
       if (name.endsWith('.css')) return {};
       if ([

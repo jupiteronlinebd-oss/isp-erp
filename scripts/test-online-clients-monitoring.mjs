@@ -27,7 +27,7 @@ function load(file){
     require(specifier){
       if(specifier.endsWith('.css'))return {};
       if(specifier==='react')return {...React,useEffect:fn=>effects.push(fn)};
-      if(specifier==='react/jsx-runtime')return require(specifier);
+      if(specifier==='react/jsx-runtime'||specifier==='react-dom')return require(specifier);
       if(specifier==='react-router')return {
         Form:({children,...props})=>React.createElement('form',props,children),
         Link:({children,to,...props})=>React.createElement('a',{...props,href:to},children),
@@ -82,7 +82,7 @@ sqlite.exec(fs.readFileSync('migrations/0048_client_usage_btrc_accounting.sql','
 const now=Date.now(),time=seconds=>new Date(now+seconds*1000).toISOString();
 function customer(id,options={}){
   const o={router:10,package:null,username:'client-'+id,protocol:'pppoe',archived:null,box:3,server:'North server',connection:'Fiber',...options};
-  sqlite.prepare('INSERT INTO customers VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,o.name||'Client '+id,'01700000000','FIX-'+id,o.username,o.package,o.router,o.archived,o.box,o.server,o.protocol,o.connection,'Fixture profile');
+  sqlite.prepare('INSERT INTO customers(id,name,phone,client_code,username,package_id,mikrotik_router_id,archived_at,box_id,server_name,protocol_type,connection_type,mikrotik_profile) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,o.name||'Client '+id,'01700000000','FIX-'+id,o.username,o.package,o.router,o.archived,o.box,o.server,o.protocol,o.connection,'Fixture profile');
   sqlite.prepare('INSERT INTO customer_connection_state VALUES(?,?,?,?,?,?)').run(id,'online',time(-5),time(-600),null,'session-'+id);
   sqlite.prepare('INSERT INTO pon_port_customers VALUES(?,?)').run(id,o.router===20?20:10);
 }
@@ -104,6 +104,12 @@ sqlite.exec(`
   (3,101,2,9999,0,0,'completed'),(4,101,1,9000,0,0,'failed'),(5,101,1,9000,0,0,'rejected'),
   (6,102,1,100,0,0,'COMPLETED'),(7,103,1,900,0,0,'completed'),(8,104,1,1110,0,0,'completed'),
   (9,301,3,300,0,0,'pending'),(10,401,4,400,0,20,'completed');
+ ALTER TABLE customers ADD COLUMN expire_date TEXT;
+ ALTER TABLE payments ADD COLUMN payment_method TEXT;
+ ALTER TABLE payments ADD COLUMN payment_date TEXT;
+ UPDATE customers SET expire_date=CASE WHEN id=3 THEN '2000-01-01' ELSE '2099-01-01' END;
+ UPDATE payments SET payment_method=CASE WHEN id=1 THEN 'bkash' WHEN id=6 THEN 'nagad' ELSE 'cash' END,
+  payment_date=CASE WHEN id=1 THEN '2026-11-01' WHEN id=6 THEN '2026-11-02' WHEN id=10 THEN '2026-11-03' ELSE '2099-12-01' END;
 `);
 let failedQuery='',queries=[];
 function statement(sql,args=[]){
@@ -178,8 +184,10 @@ for(const [permissions,readable,collectable] of [
  [['customers.view','payments.view','payments.create'],true,true],
 ]){
  principal=actor(100,'staff',permissions);queries=[];const result=await call();
- assert.equal(result.canViewBillingStatus,readable);assert.equal(result.canPay,collectable);
+ assert.equal(result.canViewBillingStatus,readable,permissions.join(','));assert.equal(result.canPay,collectable,permissions.join(','));
  assert.equal(result.canViewPayments,permissions.includes('payments.view'));
+ assert.equal(result.canViewExpiry,readable);
+ assert.equal(result.canViewPaymentMetadata,readable&&permissions.includes('payments.view'));
  assert.equal(financeQueries().length,readable?1:0,'No financial query without read permission');
  if(readable){
   assert.deepEqual(plain(result.clients.map(({id,payment_status,due,received})=>({id,payment_status,due,received}))),[
@@ -187,6 +195,12 @@ for(const [permissions,readable,collectable] of [
   ]);
   assert.deepEqual(financeQueries()[0].args,[3,1,100],'Finance read is bounded to current page IDs and rechecks staff scope');
  }
+ if(result.canViewPaymentMetadata){
+  const receipt=result.clients.find(client=>client.id===1);
+  assert.equal(receipt.payment_method,'nagad');assert.equal(receipt.last_payment,'2026-11-02','Latest eligible completed receipt excludes pending, failed, mismatched, archived and cancelled records');
+  assert.equal(result.clients.find(client=>client.id===3).payment_method,null,'Pending receipts do not supply a method badge');
+ }else assert.ok(result.clients.every(client=>!('payment_method' in client)&&!('last_payment' in client)),'No receipt metadata without payment read permission');
+ if(!readable)assert.ok(result.clients.every(client=>!('expire_date' in client)),'Network-only JSON does not disclose new billing metadata');
 }
 principal=actor(101,'staff',['customers.view','payments.view','payments.remarks.edit']);
 let financial=await call();assert.equal(financial.canEditPayment,true);
@@ -230,6 +244,32 @@ for(const list of ['clients','billing']){
  const items=plain(initialItems(list));items.find(item=>item.id==='receive').enabled=false;
  sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:'+list,JSON.stringify({version:2,revision:1,items}));
  principal=collector();financial=await call();assert.equal(financial.canViewBillingStatus,true);assert.equal(financial.canPay,false,'Disabled source receive action remains disabled');
+ sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
+}
+for(const list of ['clients','billing'])for(const label of ['Expire Date','Payment Date',...(list==='clients'?['R.Days']:[])]){
+ const items=plain(initialItems(list));items.find(item=>item.id==='c'+columnNames[list].indexOf(label)).permission='fixture.metadata.read';
+ sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:'+list,JSON.stringify({version:2,revision:1,items}));
+ principal=collector();queries=[];const result=await call();
+ assert.equal(result.canViewBillingStatus,true,'A denied metadata field does not conceal authorized balances');
+ if(label==='Payment Date'){
+  assert.equal(result.canViewPaymentMetadata,false);assert.ok(result.clients.every(client=>!('payment_method' in client)&&!('last_payment' in client)));
+  assert.equal(queries.filter(query=>query.sql.includes('receipt_rank')).length,0,'Denied metadata is not queried');
+ }else{assert.equal(result.canViewExpiry,false);assert.ok(result.clients.every(client=>!('expire_date' in client)));}
+ sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
+ const field='c'+columnNames[list].indexOf(label),resource=list+'.'+field;
+ sqlite.prepare('INSERT OR REPLACE INTO erp_ui_revisions VALUES(1,?)').run(JSON.stringify({tables:[{key:list,columns:[{key:field,label:{en:label,bn:label},visible:true}]}]}));
+ sqlite.exec('INSERT OR REPLACE INTO erp_ui_publication VALUES(1,1)');
+ sqlite.prepare('INSERT INTO erp_ui_capabilities VALUES(?,?,?)').run(resource,'column','view');
+ const published=await call();assert.equal(label==='Payment Date'?published.canViewPaymentMetadata:published.canViewExpiry,false,'Published metadata resource grant also applies');
+ sqlite.exec('DELETE FROM erp_ui_publication; DELETE FROM erp_ui_capabilities;');
+}
+for(const list of ['clients','billing'])for(const label of ['Server','M.Status / Last Seen']){
+ const items=plain(initialItems(list));items.find(item=>item.id==='c'+columnNames[list].indexOf(label)).permission='fixture.network.read';
+ sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:'+list,JSON.stringify({version:2,revision:1,items}));
+ principal=actor(100,'staff',['customers.view','network.nms.view']);
+ const denied=await call();assert.equal(denied.canNetworkDetails,false);
+ assert.ok(!denied.actionView.items.some(item=>item.id==='laser'),'The shared laser action cannot bypass either source layout');
+ principal.permissions.push('fixture.network.read');assert.equal((await call()).canNetworkDetails,true);
  sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
 }
 principal=collector();failedQuery='invoice_balances AS';
@@ -340,6 +380,9 @@ const renderPage=()=>renderToStaticMarkup(React.createElement(UiLanguageContext.
 const pageHtml=renderPage();
 const responsiveRows=pageHtml.match(/<tr data-client-id="[^"]+"[\s\S]*?<\/tr>/g)||[];
 assert.equal(responsiveRows.length,previewData.clients.length,'One mounted row per customer across viewport sizes');
+const headers=pageHtml.match(/<thead>[\s\S]*?<\/thead>/)[0];
+assert.equal((headers.match(/<th\b/g)||[]).length,9,'Monitoring uses the same nine-column authorized roster');
+assert.deepEqual([...headers.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
 for(const client of previewData.clients){
   const row=responsiveRows.find(html=>html.includes('data-client-id="'+client.id+'"'));
   assert.ok(row.includes('class="ocm-identity"')&&row.includes('class="ocm-status"'),'Identity and status in the same responsive row');
@@ -348,6 +391,11 @@ for(const client of previewData.clients){
   assert.ok(row.includes('title="Download"')&&row.includes('title="Upload"')&&row.includes('class="ocm-traffic-meta"'),'Both named rate directions, freshness and graph remain available');
   assert.ok(row.includes('href="/customers/'+client.id+'?tab=monitoring#customer-profile-monitoring"'),'Existing profile monitoring entry point');
   assert.ok(row.includes('class="ocm-details"'),'Secondary fields remain available');
+  const networkCell=row.match(/<td[^>]*data-roster-group="network"[\s\S]*?<\/td>/)[0];
+  const actionsCell=row.match(/<td[^>]*data-roster-group="actions"[\s\S]*?<\/td>/)[0];
+  assert.ok(networkCell.includes('class="ocm-details"')&&networkCell.includes('client-monitoring-profile'),'Original Monitoring deep link and diagnostics move into Network Details');
+  assert.ok(!actionsCell.includes('class="ocm-details"')&&!actionsCell.includes('ocm-monitor-link'),'Action cell no longer uses the legacy standalone links');
+  assert.deepEqual([...actionsCell.matchAll(/data-roster-action="([^"]+)"/g)].map(match=>match[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit'],'Actual shared action renderer supplies exactly the reference eight entries');
   assert.equal((row.match(/role="switch"/g)||[]).length,1,'One permission-gated Internet switch per customer');
   assert.equal((row.match(/class="billing-status-action"/g)||[]).length,1,'One shared Paid/Due/Partial action beside the existing switch');
   assert.ok(row.includes('billing-status-button '+client.payment_status),'Real ledger status controls the shared button');
@@ -358,6 +406,8 @@ assert.ok(responsiveRows.find(row=>row.includes('data-client-id="3"')).includes(
 assert.ok(responsiveRows.find(row=>row.includes('data-client-id="1"')).includes('Partial ৳250'),'Completed collection and discount reduce the rendered due');
 assert.ok(responsiveRows.find(row=>row.includes('data-client-id="4"')).includes('✓ Paid'),'Approved settlement renders the shared Paid menu');
 assert.ok(responsiveRows.find(row=>row.includes('data-client-id="5"')).includes('No invoice'),'Missing bill stays distinct from Paid');
+assert.ok(responsiveRows.find(row=>row.includes('data-client-id="1"')).includes('data-payment-method="nagad"'),'Payment group uses only the actual completed receipt method');
+assert.ok(responsiveRows.find(row=>row.includes('data-client-id="3"')).includes('class="ocm-expiry expired" title="2000-01-01"'),'Expiry data comes from the permitted customer field');
 assert.ok(!pageHtml.includes('ocm-cards'),'No hidden duplicate mobile markup');
 const rosterCss=fs.readFileSync('app/styles/client-roster.css','utf8');
 assert.match(rosterCss,/@media\(max-width:1200px\)/,'Card layout starts before desktop controls become cramped');
@@ -374,12 +424,13 @@ assert.ok(!pageHtml.includes('portal.jupiterbd.net'),'No unrelated implementatio
 // when selecting a status tile or moving to another results page.
 routeData={...previewData,f:{...previewData.f,q:'shared',server:'North server',zone:'1',status:'online'}};
 const filtered=renderPage();
-assert.match(filtered,/<details class="ocm-advanced" open="">/);
-assert.ok(filtered.includes('class="ocm-filter-count">2</span>'));
+assert.ok(filtered.includes('<details class="ocm-advanced">'),'Applied filters remain compact until the user opens their settings');
+assert.ok(filtered.indexOf('name="server"')<filtered.indexOf('class="ocm-advanced"')&&filtered.indexOf('name="zone"')<filtered.indexOf('class="ocm-advanced"'),'Server and zone move to the primary toolbar');
 assert.ok(filtered.includes('class="ocm-active-filters"'));
 assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;server=North+server&amp;zone=1&amp;status=offline&amp;page=1"'));
 assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;status=online&amp;zone=1"'),'Remove server filter preserves query and status');
 assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;server=North+server&amp;status=online"'),'Remove zone filter preserves other filters');
+for(const key of ['q','status','server','zone','protocol','sub_zone','box','connection_type','olt'])assert.equal((filtered.match(new RegExp('name="'+key+'"','g'))||[]).length,1,'One retained form value for '+key);
 
 // No saved allocations/OLT metadata are reintroduced through either layout when
 // permission is absent, including data passed by a stale browser loader cache.
@@ -391,6 +442,11 @@ assert.ok(!restricted.includes('North OLT')&&!restricted.includes('name="olt"'))
 assert.ok(!restricted.includes('href="/network/accounting"'));
 assert.ok(!restricted.includes('role="switch"'),'Read-only staff never mount Internet command controls');
 assert.ok(!restricted.includes('class="billing-status-action"')&&!restricted.includes('Due ৳')&&!restricted.includes('Partial ৳'),'Financial visibility guard suppresses stale loader values too');
+assert.ok(!restricted.includes('class="ocm-expiry ')&&!restricted.includes('data-payment-method='),'Hidden financial group never reintroduces receipt or expiry metadata');
+routeData={...previewData,canViewExpiry:false,canViewPaymentMetadata:false};
+const hiddenMetadata=renderPage();
+assert.ok(!hiddenMetadata.includes('class="ocm-expiry ')&&!hiddenMetadata.includes('data-payment-method='),'Individual metadata gates also protect stale browser loader fields');
+assert.ok(hiddenMetadata.includes('Partial ৳250'),'Authorized balances remain available when metadata is denied');
 routeData={...previewData,canPay:false,canViewPayments:false,canEditPayment:false};
 const billingOnly=renderPage(),dueOnly=billingOnly.match(/<tr data-client-id="3"[\s\S]*?<\/tr>/)[0];
 assert.match(dueOnly,/class="billing-status-button unpaid"[^>]*disabled=""/,'Billing read access does not grant payment collection');

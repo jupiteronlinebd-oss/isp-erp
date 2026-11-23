@@ -251,18 +251,28 @@ f=fixture({hold:true});row=f.mount({lazy:false,compact:true,observedStatus:"offl
 assert.match(visibleText(row.tree),/PPPoE desired state.*Unknown/,'Unhydrated desired state is visibly unknown');
 f.calls[0].resolve({success:true,data:{desired_state:"on",sync_state:"pending",version:8},router_mapped:true,pppoe_unique:true,
  agent:{router_name:"Fixture router",agent_online:1,agent_version:"1.21",command_status:"pending"}});await f.flush();
-assert.match(visibleText(row.tree),/Actual.*Offline/,'Live Offline is shown separately from desired ON');
+const actualStatus=find(row.tree,node=>node.props?.className==="connection-actual-status");
+assert.ok(actualStatus,'Compact control retains a separate observed connectivity status');
+assert.equal(actualStatus.props.role,"status");
+assert.equal(actualStatus.props["aria-label"],"Actual connection: Offline",'Accessible status identifies observed Offline');
+assert.equal(actualStatus.props.title,"Actual connection: Offline");
+assert.match(visibleText(actualStatus),/Offline/,'Observed Offline remains visible in the compact row');
+assert.equal(control(row).props["aria-checked"],true,'Desired ON stays selected independently of observed Offline');
+assert.match(control(row).props["aria-label"],/PPPoE desired state: ON; Actual connection: Offline;/,'Switch announces desired and observed state separately');
+assert.equal(segment(row,"ON").props.style.background,"#64748b",'Desired ON remains gray while the observed connection is Offline and sync is pending');
 assert.match(visibleText(row.tree),/Pending Sync/,'Collapsed compact control exposes the pending queue');
 assert.doesNotMatch(visibleText(row.tree),/Fixture router|Router command queued|Retry Sync/,'Diagnostics do not expand a closed list row');
 const details=find(row.tree,node=>node.type==="details");assert.ok(details);
 assert.match(visibleText({...details,props:{...details.props,open:true}}),/Fixture router.*Router command queued.*Retry Sync/,'Opening details exposes router context and retry');
-assert.equal(control(row).props["aria-checked"],true);f.dispose();
+f.dispose();
 
 for(const state of ['failed','mapping','permission']){
  f=fixture({hold:true});row=f.mount({lazy:false,compact:true,allowed:state!=="permission",observedStatus:null});await f.flush();
  if(state!=="permission")f.calls[0].resolve({success:true,data:{desired_state:"off",sync_state:state==='failed'?'failed':'pending',version:8},router_mapped:state!=='mapping',pppoe_unique:true});
  await f.flush();const text=visibleText(row.tree);
- assert.match(text,/Actual.*Unknown/);
+ const actual=find(row.tree,node=>node.props?.className==="connection-actual-status");
+ assert.equal(actual?.props["aria-label"],"Actual connection: Unknown",'Missing telemetry is explicitly unknown in the accessible status');
+ assert.match(visibleText(actual),/Unknown/,'Compact status does not replace unknown telemetry with desired OFF');
  assert.ok(text.includes(state==='failed'?'Sync failed':state==='mapping'?'Mapping required':'No permission'),'Collapsed control preserves failure/block reason');
  if(state!=='failed')assert.equal(control(row).props.disabled,true);
  if(state==='failed')assert.equal(segment(row,"OFF").props.style.background,"#64748b","Failed sync is not confirmed OFF");
