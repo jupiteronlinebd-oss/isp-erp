@@ -13,7 +13,7 @@ on:
         required: false
         type: choice
         default: none
-        options: [none, check, apply, check-advance, apply-advance, check-mikrotik, apply-mikrotik]
+        options: [none, check, apply, check-advance, apply-advance, check-mikrotik, apply-mikrotik, check-ipam, apply-ipam]
   # Default production workflow: GitHub-hosted Ubuntu, tests and build before deploy.
 
 permissions:
@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   release-schema:
-    if: github.event_name == 'workflow_dispatch' && inputs.release_schema != 'none' && inputs.release_schema != '' && (!endsWith(inputs.release_schema, '-mikrotik') || github.ref == 'refs/heads/main')
+    if: github.event_name == 'workflow_dispatch' && inputs.release_schema != 'none' && inputs.release_schema != '' && ((!endsWith(inputs.release_schema, '-mikrotik') && !endsWith(inputs.release_schema, '-ipam')) || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -120,6 +120,7 @@ jobs:
           node scripts/test-session-location-guard.mjs
           node scripts/test-network-inventory-ssr.cjs
           node scripts/test-network-location.cjs
+          node scripts/test-ipam-router-map.cjs
           node scripts/test-route-error-boundary.cjs
           node --experimental-vm-modules scripts/test-record-archive-scope.mjs
           node --experimental-vm-modules scripts/test-customer-nid-documents.mjs

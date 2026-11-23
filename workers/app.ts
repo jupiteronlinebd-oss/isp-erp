@@ -1,3 +1,5 @@
+import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
+import {ipamEnabled,recordIpam} from "../app/lib/ipam.server";
 import {collectionKeyPrefix,collectionPreset,routerCollection,inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
 import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
@@ -594,10 +596,10 @@ async function handleRouterPingTargetPull(request:Request,env:Env,routerId:numbe
  }
  const collection=await routerCollection(env.DB,"telemetry",routerId);
  const rows=collection.ping?await env.DB.prepare("SELECT target_key,name,address FROM network_ping_targets WHERE is_enabled=1 ORDER BY id ASC LIMIT 100").all<any>():{results:[]};
- return Response.json({success:true,collection,targets:rows.results||[]},{headers:{"Cache-Control":"no-store"}});
+ return Response.json({success:true,collection,ipam:collection.discovery && await ipamEnabled(env.DB,routerId),targets:rows.results||[]},{headers:{"Cache-Control":"no-store"}});
 }
 
-async function handleNetworkIngest(request:Request,env:Env,routerId:number):Promise<Response>{
+async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamOnly=false):Promise<Response>{
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405,headers:{"Cache-Control":"no-store"}});
   const unauthorized=()=>Response.json({success:false,error:"Unauthorized."},{status:401,headers:{"Cache-Control":"no-store","WWW-Authenticate":"Bearer realm=\"Jupiter ERP Network Telemetry\""}});
   const agent=await authenticateMikrotikAgentRequest(request,env);
@@ -616,8 +618,9 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
   if(Number(rate?.request_count||0)>180)return Response.json({success:false,error:"Router telemetry rate limit exceeded. Retry shortly."},{status:429,headers:{"Cache-Control":"no-store","Retry-After":"60"}});
   const contentType=request.headers.get("Content-Type")||"";
   if(contentType.split(";")[0].trim().toLowerCase()!=="application/json")return Response.json({success:false,error:"Content-Type must be application/json."},{status:415});
+  const maxBytes=ipamOnly?49152:8192;
   const declaredLength=Number(request.headers.get("Content-Length")||0);
-  if(declaredLength>8192)return Response.json({success:false,error:"Payload too large."},{status:413});
+  if(declaredLength>maxBytes)return Response.json({success:false,error:"Payload too large."},{status:413});
   if(!request.body)return Response.json({success:false,error:"Request body is required."},{status:400});
   const reader=request.body.getReader();
   const chunks:Uint8Array[]=[];let totalBytes=0;
@@ -625,7 +628,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
     while(true){
       const part=await reader.read();if(part.done)break;
       totalBytes+=part.value.byteLength;
-      if(totalBytes>8192){await reader.cancel();return Response.json({success:false,error:"Payload too large."},{status:413});}
+      if(totalBytes>maxBytes){await reader.cancel();return Response.json({success:false,error:"Payload too large."},{status:413});}
       chunks.push(part.value);
     }
   }catch{return Response.json({success:false,error:"Unable to read request body."},{status:400});}
@@ -637,8 +640,12 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
   const eventType=String(body?.event_type||"");
   const sourceTimestamp=typeof body?.timestamp==="string"?body.timestamp:"";
   const parsedTimestamp=Date.parse(sourceTimestamp);
-  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["heartbeat","device_status","traffic_sample","router_snapshot","ping_sample","link_status"].includes(eventType)||!Number.isFinite(parsedTimestamp)||Math.abs(Date.now()-parsedTimestamp)>5*60*1000)
+  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!(ipamOnly?["ipam"]:["heartbeat","device_status","traffic_sample","router_snapshot","ping_sample","link_status"]).includes(eventType)||!Number.isFinite(parsedTimestamp)||Math.abs(Date.now()-parsedTimestamp)>5*60*1000)
     return Response.json({success:false,error:"Invalid event_id, event_type, or timestamp."},{status:400});
+  if(ipamOnly){
+    const result=await recordIpam(env.DB,routerId,body,parsedTimestamp,eventId,new Date(parsedTimestamp).toISOString());
+    return result?Response.json({success:true,accepted:result.meta.changes>0,changed:result.changed}):Response.json({error:"IPAM is disabled or the sample is invalid."},{status:422});
+  }
   if(eventType!=="heartbeat"){
     const policy=await routerCollection(env.DB,"telemetry",routerId);
     const allowed=eventType==="traffic_sample"?policy.graph:eventType==="ping_sample"?policy.ping:
@@ -721,7 +728,14 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number):Prom
       if(Number(inserted.meta?.changes||0)===1)await env.DB.prepare("INSERT INTO network_router_link_state (router_id,interface_name,link_type,status,last_changed_at,last_seen_at) VALUES (?,?,?,?,datetime('now'),datetime('now')) ON CONFLICT(router_id,interface_name) DO UPDATE SET link_type=excluded.link_type,last_changed_at=CASE WHEN network_router_link_state.status<>excluded.status THEN datetime('now') ELSE network_router_link_state.last_changed_at END,status=excluded.status,last_seen_at=datetime('now')").bind(routerId,interfaceName,linkType,linkStatus).run();
     }
   }else{
-    inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,isoTimestamp).run();
+    if(eventType==="heartbeat"&&body.ipam&&typeof body.ipam==="object"){
+      const sampled=Date.parse(body.ipam.timestamp);
+      if(Number.isFinite(sampled)&&sampled<=parsedTimestamp&&Date.now()-sampled<=300000){
+        try{inserted=await recordIpam(env.DB,routerId,body.ipam,sampled,eventId,isoTimestamp);}
+        catch(error){console.error("IPAM heartbeat extension unavailable",error);}
+      }
+    }
+    if(!inserted)inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,isoTimestamp).run();
   }
   if(eventType!=="router_snapshot"&&Number(inserted.meta?.changes||0)===0)return Response.json({success:true,duplicate:true},{headers:{"Cache-Control":"no-store"}});
   await env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId).run();
@@ -1205,6 +1219,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/hrm/payroll/approve") return "hrm.payroll.approve";
   if (path.startsWith("/modules/staff") || path.startsWith("/modules/hr-payroll")) return "hrm.view";
   if (path === "/api/client-portal/credentials") return "customers.portal.manage";
+  if (path === "/api/ip-management" || path === "/api/ip-management/allocations") return method === "GET" || method === "HEAD" ? "network.view" : "network.manage";
   if (path === "/api/network-ingest/status" || path === "/api/network-monitoring") return null;
   // Graph API enforces per-category view permission and branch/POP scope itself.
   if (path === "/network/traffic-graphs" || path === "/api/network-traffic-graphs") return null;
@@ -1362,6 +1377,11 @@ export default {
 
     if (path === "/api/hrm/device-ingest") return securityHeaders(await handleHrmDeviceIngest(request,env));
 
+    if (path === "/api/ipam/telemetry") {
+      const id=Number(new URL(request.url).searchParams.get("router_id"));
+      if(!Number.isSafeInteger(id)||id<=0)return securityHeaders(Response.json({error:"Valid telemetry router ID required."},{status:400}));
+      return securityHeaders(await handleNetworkIngest(request,env,id,true));
+    }
     if (publicNetworkIngest) {
       const id=Number(publicNetworkIngest[1]);
       return securityHeaders(await handleNetworkIngest(request,env,id));
@@ -1452,6 +1472,7 @@ export default {
       return;
     }
     if (event.cron === "0 2 * * *") {
+      try { await runIpamRetention(env.DB); } catch (error) { console.error("IPAM retention unavailable",error); }
       try { await rollupNmsMetrics(env.DB); } catch (error) { console.error("Scheduled NMS metric roll-up failed", error); }
       try {
         const result=await runHrmSecurityArchive(env.DB,(env as Env & {BACKUPS?:R2Bucket}).BACKUPS,new Date(event.scheduledTime));
@@ -1474,6 +1495,7 @@ export default {
       return;
     }
     if (event.cron === "*/5 * * * *") {
+      ctx.waitUntil(compactIpamReceipts(env.DB).catch(error=>console.error("IPAM compaction unavailable",error)));
       try { await detectNmsDeviceOutages(env.DB); } catch (error) { console.error("Scheduled NMS outage detection failed", error); }
       try {
         const transition = await runMonthEndCustomerInactivity(env.DB, new Date(event.scheduledTime));
