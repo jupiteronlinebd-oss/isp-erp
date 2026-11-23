@@ -10,6 +10,9 @@ import { DatabaseSync } from 'node:sqlite';
 
 let principal = null;
 let notificationCalls = 0;
+let smsGatewayReady = false;
+let smsOutcome = {success:true};
+const sentMessages = [];
 const root = process.cwd();
 const context = vm.createContext({ Response, Request, URL, Headers, crypto, console, TextEncoder, TextDecoder, Date, setTimeout, clearTimeout });
 const modules = new Map();
@@ -17,12 +20,14 @@ const auth = {
   getStaffSession: async () => principal,
   hasPermission: (actor, key) => !!actor && (actor.permissions.includes('*') || actor.permissions.includes(key)),
   isSameOrigin: request => request.headers.get('Origin') === new URL(request.url).origin,
+  currentStaffPermissions: async () => principal?.permissions || [],
+  digestHex: async value => Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))).toString('hex'),
 };
 const mocks = {
   'auth.server.ts': auth,
   'pppoe-secret.server.ts': {encryptPppoeSecret: async () => {throw new Error('Unexpected credential write');}},
   'nid-encryption.server.ts': {encryptNid: async () => {throw new Error('Unexpected NID write');}},
-  'sms.ts': {sendSms: async () => {notificationCalls++; return {success:true};},getSmsConfig: async () => ({apiUrl:null})},
+  'sms.ts': {sendSms: async (_db,phone,message) => {notificationCalls++; sentMessages.push({phone,message}); return smsOutcome;},getSmsConfig: async () => ({apiUrl:smsGatewayReady?'https://gateway.example.invalid/send':null})},
   'email.ts': {sendInvoiceEmail: async () => {notificationCalls++; return {success:true};}},
 };
 function loaderDeclaration(original) {
@@ -259,5 +264,68 @@ assert.equal((await (await customerApi.loader(args('/api/customers'))).json()).d
 const mobileAuth=fs.readFileSync('apps/mobile/src/auth/auth-context.tsx','utf8');
 assert.ok(mobileAuth.includes('Number(position.timestamp)')&&mobileAuth.includes('captured_at: capturedAt'),'Do not restamp old GPS fixes');
 
-sqlite.close();
+
 console.log('PASS: actual staff APIs isolate Branch/POP rows, aggregates, search, report exports and denied writes; admin ticket audit preserved');
+
+// Reference row actions read only the clicked, scoped client and send only
+// through an explicit authorized, idempotent action. All SMS calls are stubs.
+sqlite.exec("INSERT INTO staff_branch_scopes(staff_id,branch_id,pop_id) VALUES(100,10,1); CREATE TABLE system_logs(id INTEGER PRIMARY KEY,level TEXT,category TEXT,message TEXT,entity_type TEXT,entity_id INTEGER,staff_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP)");
+principal=actor();
+for(const id of [2,3,4,5,6,8])assert.equal((await customerApi.loader(args('/api/customers?view=profile&customer_id='+id))).status,404,'Profile drawer rejects foreign, conflicting, archived or unmapped clients');
+let profile=(await (await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).json());
+assert.equal(profile.customer_id,1);assert.equal(profile.customer.name,'Customer 1');assert.ok(!('pppoe_secret' in profile.customer));
+setDeniedClientColumn('c3');
+profile=(await (await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).json());
+assert.equal(profile.customer.phone,undefined,'Profile drawer keeps field denial');
+const smsApi=await route('api.sms-send.tsx');
+let composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();
+assert.equal(composer.phone,null,'Message composer cannot recover a denied phone');
+const message=(overrides={})=>({customer_id:1,message:'Fixture message',request_id:crypto.randomUUID(),...overrides});
+const callsBefore=notificationCalls;
+for(const list of ['clients','billing']){
+  const key='staff_list_layout_v1:'+list;
+  const original=sqlite.prepare('SELECT value FROM settings WHERE key=?').get(key);
+  const actionLayout=action=>({version:2,revision:3,items:clientLayoutModule.namespace.initialItems(list).map(item=>item.id===action?{...item,permission:'private.action'}:item)});
+  sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,JSON.stringify(actionLayout('message')));
+  assert.equal((await smsApi.loader(args('/api/sms-send?customer_id=1'))).status,403,'Both saved action grants protect the composer');
+  assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,403,'Both saved action grants protect sending');
+  sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,JSON.stringify(actionLayout('profile')));
+  assert.equal((await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).status,403,'Profile action grant is enforced at the API');
+  if(original)sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,original.value);else sqlite.prepare('DELETE FROM settings WHERE key=?').run(key);
+}
+assert.equal(notificationCalls,callsBefore);
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,400);
+sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:clients');
+composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();
+assert.equal(composer.customer_id,1);assert.equal(composer.phone,'8801700000001');assert.equal(composer.gateway_ready,false);
+assert.equal(notificationCalls,callsBefore,'Opening composer does not send');
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,503);
+smsGatewayReady=true;
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message(),'https://foreign.example.invalid'))).status,403);
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message({customer_id:3})))).status,404);
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message({message:'x'.repeat(641)})))).status,400);
+principal=actor(100,'manager',['customers.view']);
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,403);
+composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();assert.equal(composer.can_send,false);assert.equal(composer.phone,'8801700000001');
+principal=actor();
+const valid=message();
+const submitted=await smsApi.action(args('/api/sms-send','POST',valid));assert.equal(submitted.status,200);assert.equal((await submitted.json()).status,'accepted');
+assert.equal(notificationCalls,callsBefore+1);assert.deepEqual(sentMessages.at(-1),{phone:'8801700000001',message:'Fixture message'});
+assert.equal((await smsApi.action(args('/api/sms-send','POST',valid))).status,200);assert.equal(notificationCalls,callsBefore+1,'Duplicate request must not send again');
+assert.equal((await smsApi.action(args('/api/sms-send','POST',{...valid,message:'Different message'}))).status,409);
+smsOutcome={success:false,error:'Network timeout'};
+const uncertain=message();assert.equal((await smsApi.action(args('/api/sms-send','POST',uncertain))).status,502);
+assert.equal((await smsApi.action(args('/api/sms-send','POST',uncertain))).status,409);assert.equal(notificationCalls,callsBefore+2,'Uncertain provider delivery must not auto-retry');
+const audit=sqlite.prepare("SELECT message FROM system_logs WHERE category='sms' ORDER BY id LIMIT 1").get();
+assert.equal(JSON.parse(audit.message).status,'accepted');assert.ok(!audit.message.includes('Fixture message'));assert.ok(!audit.message.includes('8801700000001'));
+const remaining=30-sqlite.prepare("SELECT COUNT(*) n FROM system_logs WHERE category='sms' AND staff_id=100").get().n;
+for(let i=0;i<remaining;i++)sqlite.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms','{}',100)").run();
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,409);assert.equal(notificationCalls,callsBefore+2,'Sending cap is enforced before gateway call');
+console.log('PASS scoped profile/message actions: source grants, clicked-client identity, no send on read, permission/origin/size gates, duplicate and uncertain-delivery protection, masked audit, rate cap');
+
+const notificationsApi=await route('api.billing-notifications.tsx');
+const writesBeforeNotice=writes;
+assert.equal((await notificationsApi.action(args('/api/billing-notifications','POST',{ids:[3],channel:'sms'}))).status,404);
+assert.equal(writes,writesBeforeNotice,'Out-of-scope notification must not queue or audit another client');
+assert.equal(notificationCalls,callsBefore+2);
+sqlite.close();

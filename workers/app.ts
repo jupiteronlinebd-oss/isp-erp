@@ -9,6 +9,7 @@ import { runStorageGovernanceReadOnly } from "../app/lib/storage-governance.serv
 import { runHrmSecurityArchive } from "../app/lib/hrm-security-archive.server";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { runScheduledAutoOff } from "../app/lib/scheduled-auto-off.server";
+import { runCustomerSchedules } from "../app/lib/customer-scheduler.server";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../app/lib/auth.server";
 import { handleHrmDeviceIngest } from "../app/lib/hrm-device-ingest.server";
 import { getClientSession } from "../app/lib/client-auth.server";
@@ -1180,6 +1181,9 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/network/accounting" || path === "/api/network-accounting") return "btrc.accounting.view";
   if (path === "/btrc/settings" || path === "/api/btrc-accounting-settings") return "btrc.accounting.manage";
   const staffPage=path.replace(/\.data$/,"");
+  if(staffPage==="/customers/scheduler")return method==="GET"||method==="HEAD"?"customers.view":"customers.update";
+  if(staffPage==="/api/sms-send")return method==="GET"||method==="HEAD"?"customers.view":"billing.create_invoice";
+  if(staffPage==="/api/billing-notifications")return "billing.create_invoice";
   if(staffPage==="/settings/customizer" || path==="/api/ui-settings" || path==="/api/ui-settings/roles")return "ui.customize";
   if(path==="/api/ui-settings/assets")return "ui.brand.assets";
   if(staffPage==="/settings/invoice-brand") return "settings.invoice_brand.manage";
@@ -1187,6 +1191,7 @@ function requiredPermission(path: string, method: string): string | null {
   if(/^\/settings\/list-layout\/(clients|billing)$/.test(staffPage))return "settings.list_layout.manage";
   if(/^\/customers\/\d+\/billing-date\/expiry$/.test(staffPage))return "customers.expiry.extend";
   if(/^\/customers\/\d+\/billing-date\/grace$/.test(staffPage))return "customers.grace.manage";
+  if(/^\/customers\/\d+\/billing-date\/settings$/.test(staffPage))return "customers.view";
   if(staffPage==="/customers/requests")return null; // The route enforces create, view and assignment independently.
   if (path === "/api/erp-appearance") return "settings.appearance.manage";
   if (path === "/staff-permissions") return "roles.manage";
@@ -1262,7 +1267,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path.startsWith("/billing") || path === "/api/invoices") {
     if (method === "DELETE" || /\/(delete|cancel)(\/|$)/i.test(path)) return "billing.delete_invoice";
     if (method !== "GET" && method !== "HEAD") {
-      if (path === "/api/invoices") return "billing.create_invoice";
+      if (path === "/api/invoices") return method === "PATCH" ? "billing.update_invoice" : "billing.create_invoice";
       return "billing.update_invoice";
     }
     return "billing.view";
@@ -1525,6 +1530,12 @@ export default {
         console.error("Invoice notification dispatch failed", error);
       }
 
+      try {
+        const result=await runCustomerSchedules(env,new Date(event.scheduledTime));
+        if(result.checked)console.info("Customer package and Internet schedules",result);
+      }catch(error){
+        console.error("Customer schedule runner unavailable",error);
+      }
       try {
         const result=await runScheduledAutoOff(env.DB,new Date(event.scheduledTime),enqueueMikrotikAgentCommand);
         if(result.queued||result.errors)console.info("Scheduled PPPoE OFF queue",result);

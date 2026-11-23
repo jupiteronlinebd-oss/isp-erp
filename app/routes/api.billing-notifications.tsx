@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { getSmsConfig } from "../lib/sms";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 
 type OutstandingInvoiceRow = {
   customer_id: number;
@@ -51,14 +52,15 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   const placeholders = ids.map(() => "?").join(",");
+  const admin=session.role==="admin"||session.role==="super_admin";
   const { results } = await env.DB.prepare(
     "SELECT c.id AS customer_id,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) AS phone,NULLIF(trim(c.email),'') AS email,i.id AS invoice_id " +
     "FROM customers c LEFT JOIN invoices i ON i.id=(" +
       "SELECT oi.id FROM invoices oi WHERE oi.customer_id=c.id AND oi.archived_at IS NULL " +
       "AND oi.status IN ('unpaid','partial','overdue') " +
       "ORDER BY COALESCE(oi.billing_period,substr(oi.issue_date,1,7),'') DESC,oi.id DESC LIMIT 1" +
-    ") WHERE c.id IN (" + placeholders + ") AND c.archived_at IS NULL"
-  ).bind(...ids).all<OutstandingInvoiceRow>();
+    ") WHERE c.id IN (" + placeholders + ") AND c.archived_at IS NULL"+(admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL)
+  ).bind(...ids,...(admin?[]:[session.staffId])).all<OutstandingInvoiceRow>();
 
   const rows = results || [];
   if (rows.length !== ids.length) {

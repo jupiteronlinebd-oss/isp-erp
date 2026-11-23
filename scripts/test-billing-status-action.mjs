@@ -21,7 +21,7 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
   collectionData = {}, deferMonths = false,
   receiptData = { customer_id: 7, billing_period: null, receipt_payment_id: 31 } } = {}) {
   let owner, current;
-  const calls = [], loads = [], posts = [];
+  const calls = [], loads = [], posts = [], published = [];
   let updates = 0;
   const data = {
     initialCustomer: { id: 7, client_code: "C-007", name: "Fixture client", phone: "01000000000" },
@@ -69,7 +69,8 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
       if (name === "react") return react;
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "react-router") return { useFetcher: () => fetcher };
-      if (name === "./ListColumns") return { ListActionDisclosure: disclosure };
+      if (name === "./ListColumns") return { ListActionDisclosure: disclosure, restoreDisclosureFocus() {} };
+      if (name === "../lib/customer-updates") return { publishCustomerUpdate(customerId,change) { published.push({customerId,change}); } };
       if (name === "./BrandIcon") return brandExports;
       if (name === "../lib/use-ui-language") return { useUiLanguage: () => ({ t: value => value, language: "en" }) };
       if (name.endsWith(".css")) return {};
@@ -86,7 +87,7 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
     if(textarea?.props.ref)textarea.props.ref.current={focus(){owner.noteFocused=true;}};
     for (const effect of owner.effects) effect();
   }
-  const api = { calls, loads, data, monthReplies, get noteFocused(){return owner.noteFocused===true;}, get tree() { return owner.tree; }, get updates() { return updates; },
+  const api = { calls, loads, data, monthReplies, published, get noteFocused(){return owner.noteFocused===true;}, get tree() { return owner.tree; }, get updates() { return updates; },
     mount(component = "QuickCollectDialog", props = {}) { owner = { component, props: { ...defaults, onClose() {}, onSubmitted() { updates++; }, ...props }, hooks: [], effects: [], dirty: true }; render(); return api; },
     update(props) { owner.props = { ...owner.props, ...props }; render(); return api; },
     async flush() { for (let i = 0; i < 8; i++) { await Promise.resolve(); if (owner.dirty) render(); } },
@@ -204,6 +205,7 @@ const paidDialog = find(paid.tree, node => typeof node.type === "function" && no
 assert.equal(paidDialog?.props.customerId, 7, "Paid collection stays bound to the clicked customer");
 assert.equal(paidDialog?.props.status, "paid", "an initially paid row still opens its collection dialog");
 paidDialog.props.onSubmitted();await paid.flush();
+assert.deepEqual(paid.published,[{customerId:7,change:"payment"}],"An accepted collection publishes one customer-bound invalidation");
 assert.match(text(paid.tree), /Payment submitted.*Check approval/, "an advance on a paid bill retains a factual submission acknowledgement");
 const paidDenied = fixture().mount("BillingStatusAction", { status:"paid", allowed:false });
 assert.equal(find(paidDenied.tree, node => node.props?.["data-menu-key"] === "collect-payment-advance"), undefined);

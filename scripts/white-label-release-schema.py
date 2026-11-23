@@ -11,9 +11,13 @@ import tempfile
 root = Path(__file__).resolve().parent.parent
 files = [next((root / "migrations").glob(f"{i:04d}_*.sql")) for i in range(145, 154)]
 parser = argparse.ArgumentParser()
-parser.add_argument("mode", choices=["check", "apply","check-advance","apply-advance","check-mikrotik","apply-mikrotik","check-ipam","apply-ipam"])
+parser.add_argument("mode", choices=["check", "apply","check-advance","apply-advance","check-mikrotik","apply-mikrotik","check-ipam","apply-ipam","check-scheduler","apply-scheduler"])
 parser.add_argument("--local-fixture", type=Path)
 args = parser.parse_args()
+scheduler = args.mode.endswith("-scheduler")
+if scheduler:
+    files=[root / "migrations/0161_customer_schedule_actions.sql"]
+    args.mode=args.mode.removesuffix("-scheduler")
 if args.mode.endswith("-advance"):
     files=[root / "migrations/0154_payment_advances.sql"]
     args.mode=args.mode.removesuffix("-advance")
@@ -77,6 +81,13 @@ def plan():
                     "mikrotik_agent_commands", "staff_branch_scopes", "customer_connection_control"}
     if ipam:
         required={"network_ingest_routers","network_ingest_events","ip_networks","ip_address_allocations","settings"}
+    if scheduler:
+        required={"customer_schedules","customers","packages","package_changes","customer_audit_logs","settings",
+                  "staff","hrm_staff_account_controls","roles","permissions","role_permissions",
+                  "staff_role_assignments","hrm_staff_permission_overrides","staff_branch_scopes",
+                  "customer_network_devices","erp_mikrotik_routers","mikrotik_router_agent_tokens",
+                  "mikrotik_router_connection_modes","mikrotik_ppp_profiles","mikrotik_agent_commands",
+                  "customer_connection_control","customer_mikrotik_agent_state"}
     if not required.issubset(metadata):
         raise RuntimeError("ERP prerequisite tables missing: "+str(sorted(required-set(metadata))))
     commands, creates, cols = [], {}, {}
@@ -111,7 +122,7 @@ def plan():
                 commands.append(sql.replace("INSERT INTO customer_entry_layout(", "INSERT OR IGNORE INTO customer_entry_layout("))
             else:
                 raise RuntimeError("Unexpected release operation in "+file.name)
-    if (mikrotik or ipam) and "d1_migrations" in metadata:
+    if (mikrotik or ipam or scheduler) and "d1_migrations" in metadata:
         applied = {row["name"] for row in query("SELECT name FROM d1_migrations")}
         commands.extend("INSERT OR IGNORE INTO d1_migrations(name) VALUES ('" + file.name + "');"
                         for file in files if file.name not in applied)
@@ -119,7 +130,7 @@ def plan():
 
 commands = plan()
 print(f"Validated the ERP schema. {len(commands)} additive or idempotent statements.")
-if mikrotik:
+if mikrotik or ipam or scheduler:
     print("Migration files:", ", ".join(file.name for file in files))
 if args.mode=="apply" and commands:
     script="\n".join(commands)
@@ -133,7 +144,7 @@ if args.mode=="apply" and commands:
         finally:
             os.unlink(f.name)
     remaining=plan()
-    if ((mikrotik or ipam) and remaining) or any(not s.startswith("INSERT OR IGNORE") for s in remaining):
+    if ((mikrotik or ipam or scheduler) and remaining) or any(not s.startswith("INSERT OR IGNORE") for s in remaining):
         raise RuntimeError("Release schema verification failed")
     print("All release tables, columns, indices and triggers verified.")
 
