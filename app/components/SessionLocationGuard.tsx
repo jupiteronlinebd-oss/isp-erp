@@ -10,6 +10,7 @@ export default function SessionLocationGuard(){
  useEffect(()=>{
   let mounted=true,inFlight=false,probing=false,required:boolean|null=null,expired=false;
   let gpsAttempt=0,gpsStartedAt=0,probeAttempt=0,probeStartedAt=0;
+  const permissionTimers=new Set<number>();
   type Status={success?:boolean;required?:boolean;should_logout?:boolean};
   const notice=(value:boolean)=>{if(mounted&&!expired)setUnavailable(value);};
   const observe=(response:Response,data:Status,locationVerified=false)=>{
@@ -73,12 +74,26 @@ export default function SessionLocationGuard(){
    const current=()=>mounted&&!expired&&gpsAttempt===attempt&&document.visibilityState!=="hidden";
    const release=()=>{if(gpsAttempt===attempt)inFlight=false;};
    if(navigator.permissions?.query){
+    let timeout:number|undefined;
     try{
-     const permission=await navigator.permissions.query({name:"geolocation"});
+     // Some embedded Android browsers never settle permissions.query(); do not
+     // let that optional preflight prevent a fresh, server-verified GPS sample.
+     const permission=await Promise.race([
+      navigator.permissions.query({name:"geolocation"}),
+      new Promise<null>(resolve=>{
+       timeout=window.setTimeout(()=>resolve(null),3_000);
+       permissionTimers.add(timeout);
+      })
+     ]);
      if(!current()||document.visibilityState==="hidden"){release();return;}
-     if(permission.state==="denied"){release();notice(true);void probe();return;}
+     if(permission?.state==="denied"){release();notice(true);void probe();return;}
     }catch{
      // A rejected Permissions API request is not session revocation.
+    }finally{
+     if(timeout!==undefined){
+      window.clearTimeout(timeout);
+      permissionTimers.delete(timeout);
+     }
     }
    }
    if(!current()||document.visibilityState==="hidden"){release();return;}
@@ -132,6 +147,8 @@ export default function SessionLocationGuard(){
   return()=>{
    mounted=false;
    window.clearInterval(retry);
+   for(const id of permissionTimers)window.clearTimeout(id);
+   permissionTimers.clear();
    document.removeEventListener("visibilitychange",onVisible);
   };
  },[]);
