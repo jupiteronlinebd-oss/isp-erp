@@ -204,6 +204,23 @@ assert.equal((await apiCall()).status,403);assert.equal(queries,before,'Forbidde
 principal=actor(100);failedQuery='AS cash';assert.equal((await call()).todayCollection,null,'D1 failure is unavailable, never a fabricated zero');
 failedQuery='SELECT COUNT(*) AS total FROM customers c';assert.equal((await call()).stats.customers,null,'Failed aggregate is unavailable');
 failedQuery='';
+// The shared root loader owns only optional chrome badges/appearance: a
+// degraded read must not turn every permitted menu/card into a route 500, or
+// fabricate a zero-valued financial total.
+const originalBadgeStats=context.getDashboardStats;
+principal=actor(100,['billing.view','support.view']);
+context.getDashboardStats=async()=>{throw Error('Fixture optional badge reader unavailable');};
+try {
+  const degraded=await layoutCall();
+  assert.deepEqual(plain(degraded.stats),{openTickets:null,unpaidInvoices:null},
+    'Root badge failure is unavailable, never a 500 or fabricated 0');
+  assert.equal(degraded.sessionRole,'manager','Degraded chrome must retain authenticated role');
+} finally { context.getDashboardStats=originalBadgeStats; }
+failedQuery='SELECT value FROM settings WHERE key=?';
+const missingAppearance=await layoutCall();
+assert.equal(missingAppearance.appearance,null,'Appearance lookup failure must not break authorized page layout');
+assert.equal(missingAppearance.sessionRole,'manager','Appearance failure must not clear the authenticated session');
+failedQuery='';
 const noSession=await context.getDashboardStats(env.DB,null);
 assert.equal(noSession.customers,0);assert.equal(noSession.devices,0);assert.equal(noSession.staff,0);
 // Dhaka midnight: verify the actual production collection SQL with mixed case,
