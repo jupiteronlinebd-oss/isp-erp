@@ -30,7 +30,7 @@ async function main(){
     INSERT INTO network_device_router_links VALUES(1,8,NULL),(1,9,NULL);
     INSERT INTO customers VALUES(11,'sample','pppoe',NULL,1,NULL),(12,'second','pppoe',NULL,1,NULL);
     INSERT INTO nms_olt_onus VALUES(1,8,'02:00:00:00:00:10'),(2,9,'02:00:00:00:00:10');`);
-  for(const f of ["0145_network_device_pon_port_count","0146_mikrotik_pppoe_bridge_observations","0147_mikrotik_connection_mode_health","0148_nms_onu_router_port_evidence"])
+  for(const f of ["0155_network_device_pon_port_count","0156_mikrotik_pppoe_bridge_observations","0157_mikrotik_connection_mode_health","0158_nms_onu_router_port_evidence"])
     sql.exec(readFileSync("migrations/"+f+".sql","utf8"));
   const sample={pppoe_username:"sample",caller_id_mac:"02:00:00:00:00:10",bridge_interface:"ether2",vlan_id:"40"};
   assert.equal(await recordBridgeObservations(db,1,[sample,sample]),1);
