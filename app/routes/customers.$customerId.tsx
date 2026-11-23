@@ -5,7 +5,8 @@ import { CustomerConnectionControl } from "../components/customer-connection-con
 import { CustomerStatusToggle } from "../components/customer-status-toggle";
 import "../styles/client-premium.css";
 import { useUiLanguage } from "../lib/use-ui-language";
-import { Link, useLoaderData, useRevalidator, useSearchParams } from "react-router";
+import { useEffect } from "react";
+import { Link, useLoaderData, useNavigation, useRevalidator, useSearchParams } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { decryptNid, maskNid } from "../lib/nid-encryption.server";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
@@ -235,6 +236,16 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,from,from,to,to,id
 }
 const money=(v:any)=>"৳"+Number(v||0).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
+function monitoringDate(value:unknown,compact=false):string {
+ // A billing/usage calendar date is not a UTC timestamp and must not shift days.
+ if(typeof value==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(value))return value;
+ const time=parseTrafficTimestamp(value);
+ if(!Number.isFinite(time))return "—";
+ return new Date(time).toLocaleString("en-GB",{
+  timeZone:"Asia/Dhaka",hour12:false,day:"2-digit",month:"short",year:compact?undefined:"numeric",
+  hour:"2-digit",minute:"2-digit",second:"2-digit",
+ })+(compact?"":" (Asia/Dhaka)");
+}
 const safeChanges=(value:any)=>{try{const parsed=JSON.parse(String(value||"{}"));return parsed&&typeof parsed==="object"&&!Array.isArray(parsed)?parsed:{}}catch{return {}};};
 // Historical audit entries may contain either {from,to} objects or legacy scalar values.
 const auditValue=(value:any,side:"from"|"to")=>{const selected=value!==null&&typeof value==="object"&&!Array.isArray(value)?value[side]:side==="to"?value:undefined;return selected===null||selected===undefined||typeof selected==="string"||typeof selected==="number"||typeof selected==="boolean"?selected:undefined;};
@@ -244,7 +255,10 @@ const th:any={padding:10,background:"#24465e",color:"#fff",fontSize:11,textAlign
 const td:any={padding:10,borderBottom:"1px solid #edf1f5",fontSize:12,verticalAlign:"top"};
 function Info({items}:any){const {t}=useUiLanguage();return <div className="cp-info">{items.map(([k,v]:any)=><div key={k}><small>{t(String(k))}</small><b>{v==null||v===""?"—":String(v)}</b></div>)}</div>}
 function profileStatus(value:any,t:(source:string)=>string){if(typeof value!=="string")return value;const normalized=value.trim().toLowerCase();return ["active","inactive","pending","paid","unpaid","overdue","online","offline","unknown","completed","failed","cancelled","canceled","partial","disabled","enabled","closed","open","stale","resolved"].includes(normalized)?t(normalized):value}
-function Table({headers,rows,empty}:any){const {t}=useUiLanguage();return <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:600,borderCollapse:"collapse"}}><thead><tr>{headers.map((x:string)=><th key={x} style={th}>{t(x)}</th>)}</tr></thead><tbody>{rows.length?rows.map((r:any)=><tr key={r.id}>{r.cells.map((v:any,i:number)=><td key={i} style={td}>{v==null?"—":headers[i]==="Status"||headers[i]==="Connection Status"?profileStatus(v,t):v}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",color:"#64748b"}}>{t(empty||"No records found.")}</td></tr>}</tbody></table></div>}
+function Table({headers,rows,empty}:any){const {t}=useUiLanguage();
+ if(!rows.length)return <p role="status" style={{margin:"8px 0",padding:10,minWidth:0,maxWidth:"100%",boxSizing:"border-box",whiteSpace:"normal",overflowWrap:"anywhere",fontSize:13,lineHeight:1.5,color:"var(--jos-muted, #64748b)"}}>{t(empty||"No records found.")}</p>;
+ return <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:600,borderCollapse:"collapse"}}><thead><tr>{headers.map((x:string)=><th key={x} style={th}>{t(x)}</th>)}</tr></thead><tbody>{rows.map((r:any)=><tr key={r.id}>{r.cells.map((v:any,i:number)=><td key={i} style={td}>{v==null?"—":headers[i]==="Status"||headers[i]==="Connection Status"?profileStatus(v,t):v}</td>)}</tr>)}</tbody></table></div>;
+}
 type CustomerTrafficSample={sampled_at:string;prev_at?:string|null;router_id?:number|null;session_id?:string|null;download_bps:number|null;upload_bps:number|null};
 type CustomerTrafficState={connection_status?:string;connection_checked_at?:string|null;connection_session_id?:string|null;online_since?:string|null;offline_since?:string|null};
 
@@ -272,7 +286,7 @@ function CustomerTrafficGraph({samples,customer}:{samples:CustomerTrafficSample[
  const x=(time:number)=>trafficPointX(time,start,end,width,pad);
  const y=(rate:number)=>175-rate/high*145;
  const line=(field:"rx"|"tx")=>series.points.map(p=>(p.segmentStart?"M":"L")+x(p.time).toFixed(2)+","+y(p[field]).toFixed(2)).join(" ");
- const stamp=(value:unknown)=>{const time=typeof value==="number"?value:parseTrafficTimestamp(value);return Number.isFinite(time)?new Date(time).toLocaleString("en-GB",{timeZone:"Asia/Dhaka",hour12:false,day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",second:"2-digit"}):"—";};
+ const stamp=(value:unknown)=>monitoringDate(value,true);
  const notice=status==="offline"?"Offline — the graph below shows recorded history. No current traffic rate is available.":status==="unknown"?"Current connection status is unverified. The graph below shows recorded history.":trafficFresh?"Recent measured traffic — gaps indicate missing samples or session changes.":"Online — waiting for consecutive samples from the current session.";
  return <div data-erp-style="item:customer-traffic-graph" data-traffic-state={status} style={{padding:12,border:"1px solid var(--line, #dfe5eb)",borderRadius:9,marginBottom:16,background:"var(--surface, #fff)",color:"inherit"}}>
   <div style={{display:"flex",gap:14,alignItems:"center",flexWrap:"wrap",fontSize:12}}>
@@ -308,9 +322,30 @@ export default function CustomerProfile(){
    const { t } = useUiLanguage();
 const {extraRows,customer:c,invoices,payments,tickets,usage,liveTrafficSamples,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
  const revalidator=useRevalidator();
+ const navigation=useNavigation();
  const [params,setParams]=useSearchParams();
  const tabs=[["service","Service Information"],["network","Network & Product Information"],["devices","Connected Devices"],["personal","Personal Information"],["invoices","Generated & Updated Bill/Invoices"],["payments","Received Bill History"],["tickets","Complain History"],["remarks","Remarks History"],["messages","Message History"],["changelog","Customer Change Log"],["statuslog","Customer Enable/Disable Log"],["sales","Product & Service Sales Invoices"],["usage","Usage & Sessions"],["monitoring","Monitoring"]];
  const active=params.get("tab")||"service";
+ useEffect(()=>{
+   if(active!=="monitoring"&&active!=="usage")return;
+   let stopped=false,inFlight=false;
+   let timer:ReturnType<typeof window.setInterval>|undefined;
+   const refresh=async()=>{
+     if(stopped||document.visibilityState!=="visible"||revalidator.state!=="idle"||navigation.state!=="idle"||inFlight)return;
+     inFlight=true;
+     try{await revalidator.revalidate();}catch{/* React Router owns loader error presentation. */}
+     finally{inFlight=false;}
+   };
+   const startTimer=()=>{timer=window.setInterval(()=>{void refresh();},30_000);};
+   const visibilityChanged=()=>{
+     if(timer!==undefined)window.clearInterval(timer);
+     timer=undefined;
+     if(!stopped&&document.visibilityState==="visible"){startTimer();void refresh();}
+   };
+   if(document.visibilityState==="visible")startTimer();
+   document.addEventListener("visibilitychange",visibilityChanged);
+   return()=>{stopped=true;if(timer!==undefined)window.clearInterval(timer);document.removeEventListener("visibilitychange",visibilityChanged);};
+ },[active,c.id,revalidator,navigation.state]);
  const primaryTabs=tabs.filter(([k])=>!["monitoring","devices","usage"].includes(k));
  const monitoringTabs=tabs.filter(([k])=>["monitoring","devices","usage"].includes(k));
  const title=tabs.find(([k])=>k===active)?.[1]||"Service Information";
@@ -354,9 +389,9 @@ const {extraRows,customer:c,invoices,payments,tickets,usage,liveTrafficSamples,s
   const stored=String(d.status||"unknown").toLowerCase();
   return stored==="online"&&!freshCustomerObservation(d.last_seen_at)?"Stale / unverified":d.status||"Unknown";
  };
- const sessionRows=sessions.map((s:any,i:number)=>({id:i,cells:[date(s.session_start),date(s.session_end),formatDuration(s.duration_sec),bytes(s.download_bytes),bytes(s.upload_bytes),s.ip_address,monitoringSessionStatus(s)]}));
- const deviceRows=devices.map((d:any)=>({id:d.id,cells:[d.hostname||"—",d.mac_address||"—",d.ip_address||"—",d.device_type||"—",d.ownership||"unknown",d.brand||"—",d.model||"—",d.serial_number||"—",d.pppoe_username||"—",d.status||"unknown",d.connection_source||"—",date(d.last_seen_at)]}));
- const deviceHistoryRows=deviceHistory.map((h:any)=>({id:h.id,cells:[date(h.created_at),h.event_type,h.old_mac_address,h.new_mac_address,h.source]}));
+ const sessionRows=sessions.map((s:any,i:number)=>({id:i,cells:[monitoringDate(s.session_start),monitoringDate(s.session_end),formatDuration(s.duration_sec),bytes(s.download_bytes),bytes(s.upload_bytes),s.ip_address,monitoringSessionStatus(s)]}));
+ const deviceRows=devices.map((d:any)=>({id:d.id,cells:[d.hostname||"—",d.mac_address||"—",d.ip_address||"—",d.device_type||"—",d.ownership||"unknown",d.brand||"—",d.model||"—",d.serial_number||"—",d.pppoe_username||"—",d.status||"unknown",d.connection_source||"—",monitoringDate(d.last_seen_at)]}));
+ const deviceHistoryRows=deviceHistory.map((h:any)=>({id:h.id,cells:[monitoringDate(h.created_at),h.event_type,h.old_mac_address,h.new_mac_address,h.source]}));
  return <main className="customer-profile"><style>{`
  .customer-profile{max-width:1280px;margin:auto;color:#243448;min-width:0}.cp-layout{display:grid;grid-template-columns:225px minmax(0,1fr);gap:15px;align-items:start}.cp-side,.cp-main{background:white;border:1px solid #dfe5eb;border-radius:9px;overflow:hidden}.cp-cover{height:70px;background:#21465e}.cp-avatar{width:92px;height:92px;border-radius:50%;border:5px solid white;background:#e3e9ee;color:#21465e;display:grid;place-items:center;font-size:30px;font-weight:800;margin:-43px auto 10px;position:relative}.cp-name{text-align:center;font-size:18px;margin:0 8px 12px}.cp-summary{padding:0 13px 14px}.cp-summary div{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #edf1f5;font-size:11px}.cp-summary b{text-align:right;overflow-wrap:anywhere}.cp-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:12px}.cp-summary .cp-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;justify-content:stretch;align-items:stretch}.cp-actions a{background:#21465e;color:white;text-align:center;padding:10px 5px;border-radius:5px;font-size:11px;font-weight:700;min-width:0;overflow-wrap:anywhere}.cp-tabs{display:flex;flex-wrap:wrap;gap:0 17px;padding:12px 15px 0;border-bottom:1px solid #e5eaf0}.cp-tabs a{font-size:11px;color:#64748b;padding:9px 0;border-bottom:2px solid transparent}.cp-tabs a.active{color:#21465e;border-color:#159cc1;font-weight:800}.cp-tab-group{display:inline-flex;align-items:center;gap:10px;flex:0 0 auto}.cp-tab-children{display:inline-flex;align-items:center;gap:10px;border-left:1px solid #dbe3ea;padding-left:10px}.cp-tab-children a{font-size:10px}.cp-content{padding:15px}.cp-bar{background:#21465e;color:white;border-radius:7px;padding:9px 12px;font-size:12px;margin:0 0 12px}.cp-info{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid #edf1f5}.cp-info>div{display:flex;justify-content:space-between;gap:10px;padding:11px;background:#f6f8fa;border-bottom:1px solid white;font-size:11px}.cp-info>div:nth-child(4n+2),.cp-info>div:nth-child(4n+3){background:#e9eef2}.cp-info small{color:#536273}.cp-info b{text-align:right;overflow-wrap:anywhere;font-weight:600}.cp-muted{font-size:11px;color:#64748b;line-height:1.5}
  @media(max-width:1100px){
@@ -413,20 +448,20 @@ const {extraRows,customer:c,invoices,payments,tickets,usage,liveTrafficSamples,s
   {section("Monitoring Data Sources",info([
     ["Mapped Router",monitoringSources.routerName||t("Not mapped / unavailable")],
     ["Router Agent",!monitoringSources.routerAgentLastSeen?t("No authenticated poll recorded"):freshCustomerObservation(monitoringSources.routerAgentLastSeen)?t("Online — heartbeat received"):t("Stale — no recent heartbeat")],
-    ["Router Agent Last Poll",date(monitoringSources.routerAgentLastSeen)],
+    ["Router Agent Last Poll",monitoringDate(monitoringSources.routerAgentLastSeen)],
     ["Router Agent Version",monitoringSources.routerAgentVersion||"—"],
     ["HTTPS Telemetry",!monitoringSources.telemetryLinked?t("Not linked"):freshCustomerObservation(monitoringSources.telemetryLastSeen)?t("Receiving recent samples"):t("Stale — no recent samples")],
     ["PPPoE Accounting Settings",monitoringSources.accountingState],
-    ["Latest PPPoE Usage Sample",date(monitoringSources.lastUsageSample)],
+    ["Latest PPPoE Usage Sample",monitoringDate(monitoringSources.lastUsageSample)],
     ["OLT Optical", t("Separate verified read-only LAN SNMP collector required")],
    ]))}
   <p className="cp-muted">{t("Router Agent Online means the router authenticated with ERP; it does not confirm this customer’s active session or usage. If accounting is disabled or optional D1 tables are missing, no new usage is claimed. Never rotate a working token to refresh this view.")}</p>
-  {section("Live Client Traffic",trafficGraph)}{section("Recorded Traffic Usage",usageSummary)}{section("Monitoring Summary",info([["PPPoE Username",c.username],["Current PPPoE Status",c.connection_status==="online"?t("Online (recent Router Agent observation)"):c.connection_status==="offline"?t("Offline (recent Router Agent observation)"):t("Unknown — no fresh verified session observation")],["Last Verified Check",date(c.connection_checked_at)],["Package",c.package_name],["Speed (Mbps)",c.speed_mbps],["Latest Recorded Session",sessions.length?date(sessions[0].session_start):t("No session data")],["Latest Usage Date",usage.length?usage[0].date:t("No usage data")],["Device Records (may be historical)",devices.length],["Latitude",c.latitude],["Longitude",c.longitude]]))}
+  {section("Live Client Traffic",trafficGraph)}{section("Recorded Traffic Usage",usageSummary)}{section("Monitoring Summary",info([["PPPoE Username",c.username],["Current PPPoE Status",c.connection_status==="online"?t("Online (recent Router Agent observation)"):c.connection_status==="offline"?t("Offline (recent Router Agent observation)"):t("Unknown — no fresh verified session observation")],["Last Verified Check",monitoringDate(c.connection_checked_at)],["Package",c.package_name],["Speed (Mbps)",c.speed_mbps],["Latest Recorded Session",sessions.length?monitoringDate(sessions[0].session_start):t("No session data")],["Latest Usage Date",usage.length?usage[0].date:t("No usage data")],["Device Records (may be historical)",devices.length],["Latitude",c.latitude],["Longitude",c.longitude]]))}
   {(c.connection_status==="online"||c.connection_status==="offline")&&<div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",padding:"10px 12px",marginBottom:14,border:"1px solid #dce6ef",borderRadius:8,background:"#f8fbff"}}><strong style={{fontSize:12}}>{t("Verified")} {profileStatus(c.connection_status,t)} {t("Duration")}</strong><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/><small style={{color:"#64748b"}}>{(c.connection_status==="online"?c.online_since:c.offline_since)?t("Router Agent observation — duration begins at first verified transition"):t("Awaiting the first verified transition timestamp")}</small></div>}
   <p className="cp-muted">{t("Internet ON/Synced is the requested service configuration, not proof of a live PPPoE connection. Current online/offline status needs a Router Agent observation from the last 5 minutes. Older usage, session and device records are historical; no live speed or session uptime is inferred from them.")}</p>
   {section("Data Usage — Last 30 Records",<Table headers={["Date","Download","Upload","Total","Peak Mbps","Online Hours","IP"]} rows={usageRows} empty="No usage telemetry recorded for this customer."/>)}
   {section("Session History — Last 30 Sessions",<Table headers={["Start","End","Duration","Download","Upload","IP","Status"]} rows={sessionRows} empty="No MikroTik/RADIUS session history available."/>)}
-  {section("Connected Devices",<Table headers={["Device","MAC","IP","Status","Last Seen"]} rows={devices.map((d:any)=>({id:d.id,cells:[d.hostname||d.device_type||t("Device"),d.mac_address||"—",d.ip_address||"—",monitoringDeviceStatus(d),date(d.last_seen_at)]}))} empty="No connected devices recorded."/>)}
+  {section("Connected Devices",<Table headers={["Device","MAC","IP","Status","Last Seen"]} rows={devices.map((d:any)=>({id:d.id,cells:[d.hostname||d.device_type||t("Device"),d.mac_address||"—",d.ip_address||"—",monitoringDeviceStatus(d),monitoringDate(d.last_seen_at)]}))} empty="No connected devices recorded."/>)}
   {section("Customer Location",<>{info([["Latitude",c.latitude],["Longitude",c.longitude]])}{Number.isFinite(Number(c.latitude))&&Number.isFinite(Number(c.longitude))&&c.latitude!=null&&c.longitude!=null&&Math.abs(Number(c.latitude))<=90&&Math.abs(Number(c.longitude))<=180?<p><a href={`https://www.openstreetmap.org/?mlat=${encodeURIComponent(String(c.latitude))}&mlon=${encodeURIComponent(String(c.longitude))}#map=16/${encodeURIComponent(String(c.latitude))}/${encodeURIComponent(String(c.longitude))}`} target="_blank" rel="noopener noreferrer">{t("View saved customer pin on map")}</a></p>:<p className="cp-muted">{t("Customer GPS location has not been saved.")}</p>}</>)}
  </>}
  {active==="remarks"&&section("Remarks History",<>{info([["Current Customer Remark",c.special_note||t("No remark recorded")]])}<p className="cp-muted">{t("Historical remarks are not stored in a dedicated customer-remarks table yet. This view does not invent historical entries.")}</p></>)}

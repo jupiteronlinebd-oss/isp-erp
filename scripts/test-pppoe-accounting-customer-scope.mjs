@@ -41,7 +41,7 @@ const tokenA = "josmt_" + "a".repeat(64);
 const tokenB = "josmt_" + "b".repeat(64);
 const hash = token => createHash("sha256").update(token).digest("hex");
 
-function fixture() {
+function fixture(ipv6Columns = []) {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(`
     PRAGMA foreign_keys=ON;
@@ -60,8 +60,12 @@ function fixture() {
   `);
   sqlite.exec(read("migrations/0048_client_usage_btrc_accounting.sql"));
   sqlite.exec(read("migrations/0049_accounting_ingest_controls.sql"));
-  // Current accounting schema also supports optional IPv6 metadata.
-  sqlite.exec("ALTER TABLE network_pppoe_sessions ADD COLUMN ipv6_prefix TEXT; ALTER TABLE network_pppoe_sessions ADD COLUMN ipv6_address TEXT;");
+  // The default fixture is exactly the shipped accounting schema. Some existing
+  // installations additionally carry either or both optional IPv6 columns.
+  for (const column of ipv6Columns) {
+    assert.ok(["ipv6_prefix", "ipv6_address"].includes(column));
+    sqlite.exec("ALTER TABLE network_pppoe_sessions ADD COLUMN " + column + " TEXT;");
+  }
   sqlite.prepare("INSERT INTO mikrotik_router_agent_tokens VALUES(?,?,NULL,1,NULL)").run(27, hash(tokenA));
   sqlite.prepare("INSERT INTO mikrotik_router_agent_tokens VALUES(?,?,NULL,1,NULL)").run(28, hash(tokenB));
   const statements = [];
@@ -102,14 +106,96 @@ function record(username, sessionId = "test-session-1", address = "192.0.2.10") 
     upload_bytes_total: 200, download_bytes_total: 800, session_uptime: "1m",
   };
 }
-async function ingest(f, records, { token = tokenA, eventId = "test-event-0001", complete = false } = {}) {
+async function ingest(f, records, { token = tokenA, eventId = "test-event-0001", complete = false, timestamp = new Date().toISOString() } = {}) {
   const request = new Request("https://example.test/api/mikrotik/agent/accounting", {
     method: "POST",
     headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-    body: JSON.stringify({ event_id: eventId, timestamp: new Date().toISOString(), records, snapshot_complete: complete }),
+    body: JSON.stringify({ event_id: eventId, timestamp, records, snapshot_complete: complete }),
   });
   const response = await exports.handleMikrotikAgentAccounting(request, f.env);
   return { status: response.status, body: await response.json() };
+}
+
+for (const ipv6Columns of [[], ["ipv6_prefix"], ["ipv6_address"], ["ipv6_prefix", "ipv6_address"]]) {
+  const f = fixture(ipv6Columns);
+  try {
+    f.customer(1, "schema-client-1", 27);
+    f.customer(2, "schema-client-2", 27);
+    const firstTime = new Date(Date.now() - 120000).toISOString();
+    const secondTime = new Date(Date.parse(firstTime) + 60000).toISOString();
+    const firstRecords = [1, 2].map(id => ({
+      ...record("schema-client-" + id, "schema-session-" + id), session_uptime: "00:02:00",
+      ipv6_prefix: "2001:db8:1::/64", ipv6_address: "2001:db8:1::" + id,
+    }));
+    let response = await ingest(f, firstRecords, { timestamp: firstTime });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.accepted, 2);
+    const sessionColumns = f.sqlite.prepare("PRAGMA table_info(network_pppoe_sessions)").all().map(column => column.name);
+    assert.deepEqual(sessionColumns.filter(column => column.startsWith("ipv6_")), ipv6Columns,
+      "Accounting must not add optional database columns");
+    for (const session of f.rows("network_pppoe_sessions")) {
+      if (ipv6Columns.includes("ipv6_prefix")) assert.equal(session.ipv6_prefix, "2001:db8:1::/64");
+      if (ipv6Columns.includes("ipv6_address")) assert.equal(session.ipv6_address, "2001:db8:1::" + session.customer_id);
+    }
+    const secondRecords = firstRecords.map((row, index) => ({
+      ...row, session_uptime: "00:03:00", upload_bytes_total: 500, download_bytes_total: 1400,
+      ipv6_prefix: index === 0 ? "" : "2001:db8:2::/64", ipv6_address: "2001:db8:2::" + (index + 1),
+    }));
+    response = await ingest(f, secondRecords, { eventId: "test-event-0002", timestamp: secondTime });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.accepted, 2);
+    assert.equal(f.rows("network_pppoe_sessions").length, 2, "A later sample updates the same sessions");
+    assert.equal(f.rows("network_pppoe_usage_samples").length, 4, "Both measured samples persist for each customer");
+    assert.deepEqual(f.rows("network_pppoe_usage_samples").slice(2).map(row => [row.upload_bytes_delta, row.download_bytes_delta]), [[300, 600], [300, 600]]);
+    for (const session of f.rows("network_pppoe_sessions")) {
+      assert.equal(session.duration_seconds, 180);
+      assert.equal(session.upload_bytes, 500);
+      assert.equal(session.download_bytes, 1400);
+      if (ipv6Columns.includes("ipv6_prefix")) assert.equal(session.ipv6_prefix, session.customer_id === 1 ? "2001:db8:1::/64" : "2001:db8:2::/64",
+        "An absent prefix preserves prior metadata; a new prefix updates it");
+      if (ipv6Columns.includes("ipv6_address")) assert.equal(session.ipv6_address, "2001:db8:2::" + session.customer_id);
+    }
+    assert.equal(f.statements.filter(sql => sql === "PRAGMA table_info(network_pppoe_sessions)").length, 2,
+      "Schema discovery runs once per request, not once per customer");
+    response = await ingest(f, secondRecords, { eventId: "test-event-0002", timestamp: new Date(Date.parse(secondTime) + 1000).toISOString() });
+    assert.equal(response.body.duplicate, true);
+    assert.equal(response.body.accepted, 0);
+    response = await ingest(f, firstRecords, { eventId: "out-of-order-event", timestamp: firstTime });
+    assert.equal(response.status, 409);
+    assert.equal(f.rows("network_pppoe_usage_samples").length, 4);
+    assert.equal(f.rows("network_accounting_events").length, 2);
+    assert.equal(f.statements.filter(sql => sql === "PRAGMA table_info(network_pppoe_sessions)").length, 2,
+      "Duplicate and out-of-order requests keep their existing checks before schema discovery");
+  } finally { f.sqlite.close(); }
+}
+{
+  const f = fixture();
+  try {
+    f.customer(1, "usage-only", 27);
+    f.sqlite.exec("UPDATE btrc_accounting_router_settings SET session_enabled=0 WHERE router_id=101");
+    assert.equal((await ingest(f, [record("usage-only")])).body.accepted, 1);
+    assert.equal(f.rows("network_pppoe_sessions").length, 0);
+    assert.equal(f.rows("network_pppoe_usage_samples").length, 1);
+    assert.ok(!f.statements.some(sql => sql.startsWith("PRAGMA")), "Disabled session collection needs no session schema probe");
+    assert.equal(f.sqlite.prepare("SELECT session_enabled FROM btrc_accounting_router_settings WHERE router_id=101").get().session_enabled, 0);
+  } finally { f.sqlite.close(); }
+}
+for (const failure of ["schema", "usage"]) {
+  const f = fixture();
+  try {
+    f.customer(1, "db-error", 27);
+    if (failure === "schema") {
+      const prepare = f.env.DB.prepare;
+      f.env.DB.prepare = sql => sql === "PRAGMA table_info(network_pppoe_sessions)"
+        ? { all: async () => { throw new Error("fixture schema read failed"); } } : prepare(sql);
+    } else {
+      f.sqlite.exec("CREATE TRIGGER fail_usage BEFORE INSERT ON network_pppoe_usage_samples BEGIN SELECT RAISE(ABORT,'fixture usage write failed'); END;");
+    }
+    await assert.rejects(ingest(f, [record("db-error")]), new RegExp("fixture " + failure + " (read|write) failed"));
+    assert.equal(f.rows("network_pppoe_sessions").length, 0, "Real D1 errors must not leave a partial session write");
+    assert.equal(f.rows("network_pppoe_usage_samples").length, 0);
+    assert.equal(f.rows("network_accounting_events").length, 0, "Failed accounting must never be acknowledged as accepted");
+  } finally { f.sqlite.close(); }
 }
 
 {
@@ -205,4 +291,4 @@ async function ingest(f, records, { token = tokenA, eventId = "test-event-0001",
     assert.deepEqual(f.rows("network_pppoe_usage_samples"), []);
   } finally { f.sqlite.close(); }
 }
-console.log("PASS PPPoE accounting customer scope: authenticated router, shared username, foreign rejection, package mapping, ambiguity and disabled sources");
+console.log("PASS PPPoE accounting: shipped schema, optional IPv6 variants, successive samples, atomic failures, authenticated router, shared username, foreign rejection, package mapping, ambiguity and disabled sources");
