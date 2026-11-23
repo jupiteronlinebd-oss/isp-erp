@@ -5,7 +5,7 @@ import {validateUi} from "./lib/ui-contract";
 import {imageUrl,routeKey,loginIdentity} from "./lib/ui-catalog";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
-import {navGroups,mikrotikWorkspaceTabs} from "./lib/ui-navigation";
+import {navGroups} from "./lib/ui-navigation";
 import {ErpAppearance} from "./components/ErpAppearance";
 import {validAppearance, appearanceKey, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
@@ -354,7 +354,7 @@ export default function App() {
 
                       return false;
                     }).map((child) => child.children ? (
-                    <details key={child.label} className="j-nav-parent" open={location.pathname === child.to || Boolean(child.children?.some((nested) => {
+                    <details key={child.label} className="j-nav-parent" open={location.pathname === child.to || (child.to==="/modules/mikrotik" && location.pathname.startsWith("/modules/mikrotik/")) || Boolean(child.children?.some((nested) => {
                       const hashIndex = nested.to.indexOf("#");
                       const nestedPath = hashIndex >= 0 ? nested.to.slice(0, hashIndex) : nested.to;
                       const nestedHash = hashIndex >= 0 ? nested.to.slice(hashIndex) : "";
@@ -369,9 +369,9 @@ export default function App() {
                         if (nested.to === "/network/olt-dashboard" || nested.to === "/network/olt-router-discovery") return isAdmin || can("network.olt.view");
                         if (nested.to === "/modules/olts") return isAdmin || can("network.olt.view") || can("network.olt.manage");
                         return true;
-                      }).map((nested) => <NavLink key={nested.to} to={nested.to}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
+                      }).map((nested) => <NavLink key={nested.to} to={nested.to} end={child.to==="/modules/mikrotik"}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
                     </details>
-                  ) : <NavLink key={child.label} to={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
+                  ) : <NavLink key={child.label} to={child.to} end={child.to==="/network"}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
                 </details>
               ) : (
                 item.to === "/" ? (
@@ -443,9 +443,6 @@ export default function App() {
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
         <main className="j-content" data-help-page="">{pageTools}<UiLanguageContext.Provider value={uiLanguage}>
-          {mikrotikWorkspaceTabs.some(tab=>tab.to===location.pathname.replace(/\/$/,""))&&<nav className="mikrotik-workspace-tabs" aria-label={t("MikroTik Server")}>
-            {mikrotikWorkspaceTabs.map(tab=><NavLink key={tab.to} data-menu-key={tab.to} to={tab.to} end>{t(tab.label)}</NavLink>)}
-          </nav>}
           <Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
       </section>
     </div>

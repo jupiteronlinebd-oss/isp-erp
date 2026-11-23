@@ -1,5 +1,5 @@
 import { useLoaderData, type LoaderFunctionArgs } from "react-router";
-import NetworkPage from "./network";
+import NetworkWorkspace from "../components/NetworkWorkspace";
 
 export function loader({params}: LoaderFunctionArgs) {
   const section = params.section;
@@ -9,5 +9,5 @@ export function loader({params}: LoaderFunctionArgs) {
 
 export default function MikroTikTelemetryRoute() {
   const {section} = useLoaderData<typeof loader>();
-  return <NetworkPage key={section} view={section}/>;
+  return <NetworkWorkspace key={section} view={section}/>;
 }
