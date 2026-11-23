@@ -173,6 +173,7 @@ vm.runInNewContext(graphOutput, {
   require(specifier) {
     if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
     if (specifier === '../lib/use-ui-language') return loadLocalTypescript('app/lib/use-ui-language.ts');
+    if (specifier === '../lib/traffic-graph') return loadLocalTypescript('app/lib/traffic-graph.ts');
     if (specifier === 'react-router') return { redirect: unexpected, useLoaderData: unexpected };
     if (specifier === '../lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected };
     throw new Error('Unexpected traffic graph import: ' + specifier);

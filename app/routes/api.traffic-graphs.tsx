@@ -77,11 +77,12 @@ async function samples(db:D1Database,type:DeviceType,id:number,port:string,windo
   if(bounds?.first_day==null||bounds.last_day==null)return [];
   const spanDays=Math.max(0,bounds.last_day-bounds.first_day);
   const bucket=spanDays<=1?"%Y-%m-%dT%H:%M:00":spanDays<=45?"%Y-%m-%dT%H:00:00":spanDays<=730?"%Y-%m-%d":"%Y-%m";
+  const bucketUnit=spanDays<=1?"minute":spanDays<=45?"hour":spanDays<=730?"day":"month";
   // Bangladesh-local averages with actual observed peaks, bounded for multi-year history.
   const sql="SELECT MIN(id) AS id,AVG(rx_bps) AS rx_bps,AVG(tx_bps) AS tx_bps,"+
    "MAX(rx_bps) AS peak_rx_bps,MAX(tx_bps) AS peak_tx_bps,COUNT(*) AS sample_count,"+
    "MIN(source_timestamp) AS source_timestamp,MAX(source_timestamp) AS last_source_timestamp,MAX(received_at) AS received_at,"+
-   "strftime(?,source_timestamp,'+6 hours') AS bucket FROM "+table+
+   "strftime(?,source_timestamp,'+6 hours') AS bucket,'"+bucketUnit+"' AS bucket_unit FROM "+table+
    " WHERE "+baseWhere+" GROUP BY bucket ORDER BY bucket ASC LIMIT 2000";
   const result=await db.prepare(sql).bind(bucket,id,port).all();
   return result.results;
@@ -101,10 +102,11 @@ async function samples(db:D1Database,type:DeviceType,id:number,port:string,windo
  // Older trends use server-side hourly/daily averages and maxima; no synthetic samples.
  // At most 366 buckets reach the mobile browser, regardless of number of recorded samples.
  const bucket=window.group==="hourly_avg"?"%Y-%m-%dT%H:00:00":"%Y-%m-%d";
+ const bucketUnit=window.group==="hourly_avg"?"hour":"day";
  const query="SELECT MIN(id) AS id,AVG(rx_bps) AS rx_bps,AVG(tx_bps) AS tx_bps,"+
   "MAX(rx_bps) AS peak_rx_bps,MAX(tx_bps) AS peak_tx_bps,COUNT(*) AS sample_count,"+
   "MIN(source_timestamp) AS source_timestamp,MAX(received_at) AS received_at,"+
-  "strftime('"+bucket+"',source_timestamp) AS bucket FROM "+table+
+  "strftime('"+bucket+"',source_timestamp) AS bucket,'"+bucketUnit+"' AS bucket_unit FROM "+table+
   " WHERE "+where+" GROUP BY bucket ORDER BY bucket ASC LIMIT 500";
  const result=await db.prepare(query).bind(...params).all();
  return result.results;
