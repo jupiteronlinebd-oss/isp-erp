@@ -63,3 +63,108 @@ for (const [error, title, detail, signIn] of [
   assert.equal(apiCalls, 0);
 }
 console.log('PASS actual shared ErrorBoundary:401 sign-in,403 access denied,404 not found,500/unknown safe fallback; no internal detail, automatic redirects or server calls.');
+
+
+// Exercise the actual root loader as well: a missing/malformed optional UI
+// publication or capability-table outage must not turn every Dashboard menu
+// navigation into an Unexpected Server Error. Staff authorization is still
+// checked independently; no production DB, KV, or external network is used.
+void (async () => {
+  let fault = 'publication';
+  const staff = { staffId: 9, name: 'Scoped staff fixture', email: 'staff@example.invalid', role: 'staff', permissions: [] };
+  const fixtureUi = { revision: 4, config: {
+    branding: { companyName: 'Fixture', tagline: { en: 'Fixture', bn: 'Fixture' } },
+    theme: { mode: 'light', activePreset: 'default', presets: [] },
+    navigation: { items: [] }, actions: [], widgets: [], tables: []
+  } };
+  const scopedUi = { revision: 4, navigation: { items: [] }, actions: [] };
+  let sessionChecks = 0, projectionChecks = 0;
+  const rootExports = {};
+  vm.runInNewContext(output, {
+    exports: rootExports,
+    require(name) {
+      if (name === 'react' || name === 'react/jsx-runtime') return require(name);
+      if (name === 'react-router') return {};
+      if (name === './lib/language-preference') return { requestLanguage: () => 'bn' };
+      if (name === './lib/ui-settings.server') return {
+        async published() {
+          if (fault === 'publication') throw new Error('D1 publication read failed');
+          if (fault === 'malformed') return { revision: 4, config: { branding: null, theme: null } };
+          if (fault === 'missing-tagline') return { revision: 4, config: { ...fixtureUi.config, branding: { companyName: 'Incomplete' } } };
+          return fixtureUi;
+        },
+        async staffProjection() {
+          projectionChecks++;
+          if (fault === 'projection') throw new Error('Optional capabilities query failed');
+          return scopedUi;
+        },
+      };
+      if (name === './lib/auth.server') return {
+        getStaffSession: async () => { sessionChecks++; return staff; },
+        hasPermission: () => false,
+      };
+      if (name === './lib/hrm-staff-document-access.server') return { permittedStaffDocumentAction: () => false };
+      if (name === './lib/erp-appearance') return { appearanceKey: 'erp.appearance', validAppearance: () => false };
+      if (name.endsWith('.css')) return {};
+      if ([
+        './lib/use-ui-language', './lib/ui-catalog', './components/PublishedUi',
+        './lib/ui-navigation', './components/ErpAppearance', './components/StaffAccountMenu',
+        './components/PageHelp', './components/PageGlobalSearch', './components/CustomerSearch',
+        './lib/software-subscription', './locales', './lib/ui-language-context',
+        './components/SessionLocationGuard', './components/StaffErpPageAudit',
+      ].includes(name)) return {};
+      if (name === './lib/db') return { getDashboardStats: unexpected };
+      throw new Error('Unexpected root loader import: ' + name);
+    },
+    console, URL, Date, Response, Request, Error, fetch: unexpected,
+  }, { filename: 'root.optional-ui-fallback.cjs' });
+  const env = {
+    CACHE: {},
+    DB: { prepare(sql) {
+      assert.ok(sql.includes('FROM settings'), 'Only the optional appearance read is needed for the scoped fixture');
+      return { bind: () => ({ first: async () => null }) };
+    } },
+  };
+  const context = { cloudflare: { env } };
+  const load = path => rootExports.loader({ context, request: new Request('https://erp.jupiterbd.net' + path) });
+
+  const publicPage = await load('/login');
+  assert.equal(publicPage.ui, null);
+  assert.equal(publicPage.brand, null);
+  assert.equal(publicPage.sessionRole, null);
+  assert.equal(sessionChecks, 0, 'Public route must not require authenticated staff');
+  const failedPublication = await load('/dashboard');
+  assert.equal(failedPublication.ui, null);
+  assert.equal(failedPublication.brand, null);
+  assert.equal(failedPublication.sessionRole, 'staff', 'UI outage never changes a valid staff identity');
+  assert.deepEqual(Array.from(failedPublication.sessionPermissions), [], 'Do not add permissions as a fallback');
+  assert.equal(projectionChecks, 0, 'No projection should run for an absent publication');
+
+  // Previous root fallback caught thrown reads, but not a *returned* corrupt
+  // cached JSON snapshot (brand.tagline/theme access could still throw).
+  for (const bad of ['malformed', 'missing-tagline']) {
+    fault = bad;
+    const publicFallback = await load('/login');
+    assert.equal(publicFallback.brand, null, 'Public login must survive invalid cached branding');
+    const staffFallback = await load('/dashboard');
+    assert.equal(staffFallback.brand, null);
+    assert.equal(staffFallback.ui, null, 'Never publish partial, unscoped UI settings');
+    assert.equal(staffFallback.sessionRole, 'staff', 'Invalid UI config must not revoke staff session');
+    assert.deepEqual(Array.from(staffFallback.sessionPermissions), [], 'No privilege escalation during fallback');
+    assert.equal(projectionChecks, 0, 'Invalid UI snapshot must not run projection');
+  }
+
+  fault = 'projection';
+  const failedProjection = await load('/dashboard');
+  assert.equal(failedProjection.ui, null, 'Failed permission-scoped customization must not be exposed');
+  assert.equal(failedProjection.sessionRole, 'staff');
+  assert.ok(failedProjection.brand, 'Branding can remain available when only projection fails');
+  fault = 'none';
+  const healthy = await load('/dashboard');
+  assert.equal(healthy.ui, scopedUi, 'Healthy scoped customization must remain unchanged');
+  assert.equal(healthy.sessionRole, 'staff');
+  assert.equal(projectionChecks, 2);
+  assert.equal(sessionChecks, 5);
+  assert.equal(apiCalls, 0, 'Optional UI tests must never access a real service');
+  console.log('PASS actual root loader: public/staff navigation survives optional publication or scoped UI projection failures without broadening permissions.');
+})().catch(error => { console.error(error); process.exitCode = 1; });
