@@ -78,6 +78,42 @@ m.setGps('success');await m.advance(20_000);
 assert.ok(m.calls.some(c=>c.options.method==='POST'),'Next interval can recover and submit a fresh fix');
 assert.equal(m.warnings.at(-1),false,'Verified recovery clears the warning');
 m.cleanup();
+// A hung browser geolocation request must not permanently suppress GPS
+// verification. Timeout recovery must also ignore late callbacks from a
+// superseded attempt (including stale positive samples).
+m=monitor({gps:'hold'});await flush();
+assert.equal(m.gpsCalls.length,1);
+const staleAttempt=m.gpsCalls[0];
+await m.advance(20_000);
+assert.equal(m.gpsCalls.length,1,'Do not prompt again before the watchdog threshold');
+await m.advance(20_000);
+assert.equal(m.gpsCalls.length,2,'A stalled GPS callback can be retried after 40 seconds');
+const previousPosts=m.calls.filter(c=>c.options.method==='POST').length;
+await staleAttempt.ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:1_800_000_000_000});
+await flush();
+assert.equal(m.calls.filter(c=>c.options.method==='POST').length,previousPosts,'Late stale GPS callback must not submit a location');
+await m.gpsCalls[1].ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:1_800_000_040_000});
+await flush();
+assert.equal(m.calls.filter(c=>c.options.method==='POST').length,previousPosts+1,'Latest GPS attempt may verify location');
+assert.equal(m.warnings.at(-1),false,'Latest server-verified recovery clears warning');
+assert.equal(m.redirects.length,0);
+m.cleanup();
+
+// Returning from the background invalidates old pending browser callbacks.
+m=monitor({gps:'hold'});await flush();
+const backgroundAttempt=m.gpsCalls[0];
+await m.visibility('hidden');
+await m.visibility('visible');
+assert.equal(m.gpsCalls.length,2,'Foreground status check starts a fresh GPS attempt');
+const foregroundPosts=m.calls.filter(c=>c.options.method==='POST').length;
+await backgroundAttempt.ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:1_800_000_000_000});
+await flush();
+assert.equal(m.calls.filter(c=>c.options.method==='POST').length,foregroundPosts,'Pre-background callbacks cannot submit after resume');
+await m.gpsCalls[1].ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:1_800_000_000_000});
+await flush();
+assert.equal(m.calls.filter(c=>c.options.method==='POST').length,foregroundPosts+1);
+m.cleanup();
+
 m=monitor({gps:'success',permission:'denied'});await flush();
 assert.equal(m.gpsCalls.length,0,'Known permission denial must not issue repeated GPS prompts');
 assert.equal(m.redirects.length,0,'Permission denial alone must not revoke session');
@@ -109,4 +145,4 @@ for(const language of ['en','bn']){
  m=monitor({required:false,initialWarning:true,language});assert.equal(m.rendered.props.role,'status');
  assert.match(m.rendered.props.children,language==='bn'?/লোকেশন/:/Location verification/);m.cleanup();
 }
-console.log('PASS actual location guard: permission prompt/denied/rejected/synchronous-throw handling, bounded GPS retries, offline/background recovery, explicit revocation only, cleanup and bilingual status.');
+console.log('PASS actual location guard: permission prompt/denied/rejected/synchronous-throw handling, stalled GPS watchdog, stale foreground callback rejection, bounded retries, offline/background recovery, explicit revocation only, cleanup and bilingual status.');
