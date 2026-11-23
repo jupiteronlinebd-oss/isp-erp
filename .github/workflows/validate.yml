@@ -92,3 +92,6 @@ jobs:
       - name: Build application
         run: npm run build
 
+      - name: Verify Worker navigation and unified client login alias
+        run: node scripts/test-worker-navigation.mjs
+
