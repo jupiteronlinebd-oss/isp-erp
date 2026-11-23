@@ -3484,9 +3484,7 @@ export const en = {
   "Overtime": "Overtime",
   "Management": "Management",
   "Monitoring": "Monitoring",
-  "Traffic Graphs": "Traffic Graphs",
-  "OLT / ONU Monitoring": "OLT / ONU Monitoring",
-  "Switches": "Switches",
+  "Overview / Live Traffic": "Overview / Live Traffic",
   // Reviewed route copy and customer form labels.
   "Unavailable": "Unavailable",
   "NID unavailable": "NID unavailable",

@@ -293,19 +293,21 @@ async function verifyNetworkInventoryLoaderFailures() {
   }
   const {navGroups,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
   const network=navGroups[0].items.find(item=>item.to==='/network');
-  assert.equal(network.label,'Monitoring');
-  assert.deepEqual(Array.from(network.children,item=>item.label),['Online Clients','Usage & Sessions','MikroTik','Traffic Graphs','OLT / ONU Monitoring','Switches','Network Diagram','IP Management']);
-  assert.deepEqual(Array.from(network.children,item=>item.catalogIndex),[3,7,4,1,5,6,0,2]);
+  assert.equal(network.label,'Network');
+  assert.deepEqual(Array.from(network.children,item=>item.label),['Network Diagram','IP Management','MikroTik','OLT Management','Switch Management','Network Traffic Analytics','Online Clients Monitoring']);
+  assert.deepEqual(Array.from(network.children,item=>item.catalogIndex),[0,2,4,5,6,1,3]);
+  assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');
+  assert.ok(!network.children.some(item=>item.to==='/network/accounting'),'Do not inject customer Usage & Sessions into the global Network menu');
   const router=network.children.find(item=>item.label==='MikroTik');
   assert.deepEqual(Array.from(router.children,item=>item.to),['/modules/mikrotik','/modules/mikrotik/telemetry/live','/network/packet-loss']);
   assert.equal(mikrotikDestinations.length,4);
   assert.ok(!JSON.stringify(network).includes('/modules/mikrotik/telemetry/setup'));
   const shell=fs.readFileSync('app/root.tsx','utf8');
   assert.ok(!shell.includes('mikrotik-workspace-tabs'));
-  assert.ok(!shell.includes('<details className="j-monitor-menu"'),'Only the main Monitoring menu remains');
-  assert.match(shell,/data-menu-key=\{item\.to==="\/network"\?"Network":item\.label\}/,'Saved default-menu appearance identity remains stable');
-  assert.doesNotMatch(shell,/item\.label\s*[!=]==\s*"Network"/,'Menu behavior must use the route identity, not its display name');
+  assert.ok(shell.includes('<details className="j-monitor-menu"'),'The original header shortcut remains available');
+  assert.match(shell,/data-menu-key=\{item\.label\}/,'The original Network appearance identity remains stable');
   assert.ok(shell.includes('<StaffAccountMenu')&&shell.includes('className="j-language-tabs"')&&shell.includes('aria-label="Open tickets"')&&shell.includes('aria-label="Unpaid invoices"'));
+  assert.ok(fs.readFileSync('app/routes/_index.tsx','utf8').includes('<Link to="/network"><span>⌁</span><span>{tr("Network")}</span></Link>'),'The existing dashboard shortcut remains Network');
   const telemetry=loadLocalTypescript('app/routes/modules-mikrotik-telemetry.tsx');
   for(const section of ['setup','live']){
     routeData=telemetry.loader({params:{section}});
@@ -379,7 +381,7 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.doesNotMatch(html, /Save Device/);
   assert.doesNotMatch(html, /Delete \(Archive\)/);
 }
-async function verifyMonitoringNavigation() {
+async function verifyGlobalNetworkNavigation() {
   const catalog=loadLocalTypescript('app/lib/ui-catalog.ts');
   const {defaultMenu,defaultUi,routeKey,label,capability}=catalog;
   const flatten=items=>Array.from(items).flatMap(item=>[item,...flatten(item.children)]);
@@ -436,20 +438,21 @@ async function verifyMonitoringNavigation() {
     })),
   });
   const childKeys=group=>Array.from(group.children,item=>item.key);
-  const usageKey='nav0.4.7',usageRoute=routeKey('/network/accounting'),graphKey='nav0.4.1.0';
+  const graphKey='nav0.4.1.0';
   const hasRoute=(items,route)=>flatten(items).some(item=>item.routeKey===routeKey(route));
   const item=(key,to,visible=true)=>({key,routeKey:routeKey(to),visible,label:label('Saved shortcut'),icon:'link',children:[]});
   for(const order of [[0,2,4,5,6,1,3],[0,1,2,3,4,5,6]]){
     const original=legacy(order),[shown]=await project(configFor([original]));
-    assert.equal(shown.label.en,'Monitoring');
-    assert.equal(shown.label.bn,'মনিটরিং');
-    assert.deepEqual(childKeys(shown),[3,7,4,1,5,6,0,2].map(index=>'nav0.4.'+index));
+    assert.equal(shown.label.en,'Network');
+    assert.equal(shown.label.bn,label('Network').bn);
+    assert.deepEqual(childKeys(shown),childKeys(original),'Saved Network layouts keep their own ordering');
     for(const saved of original.children)assert.equal(JSON.stringify(shown.children.find(child=>child.key===saved.key).label),JSON.stringify(saved.label));
+    assert.ok(!hasRoute([shown],'/network/accounting'),'Published layouts do not gain a Usage & Sessions link');
   }
   const withExtra=legacy();
   withExtra.children.splice(2,0,item('saved-extra','/my-profile'));
   const [withExtraShown]=await project(configFor([withExtra]));
-  assert.equal(withExtraShown.children[3].key,'saved-extra','Unknown custom children stay between the same layout slots after the new usage entry');
+  assert.equal(withExtraShown.children[2].key,'saved-extra','Custom children stay in their saved position');
   for(const customize of [
     group=>{group.label=label('Our operations');},
     group=>{group.children.reverse();},
@@ -457,28 +460,15 @@ async function verifyMonitoringNavigation() {
   ]){
     const original=legacy();customize(original);
     const [shown]=await project(configFor([original]));
-    assert.deepEqual(childKeys(shown),[...childKeys(original),usageKey],'Customized ordering must be preserved');
-    if(original.label.en!=='Network')assert.equal(JSON.stringify(shown.label),JSON.stringify(original.label));
+    assert.deepEqual(childKeys(shown),childKeys(original),'Customized ordering must be preserved');
+    assert.equal(JSON.stringify(shown.label),JSON.stringify(original.label));
   }
   const unfamiliar=legacy();unfamiliar.key='saved-network';
   const [unfamiliarShown]=await project(configFor([unfamiliar]));
   assert.equal(unfamiliarShown.label.en,'Network');
   assert.deepEqual(childKeys(unfamiliarShown),childKeys(unfamiliar),'Unrecognized published groups must not be rewritten');
 
-  const usageCapability=capability('menu',usageKey);
-  assert.ok(!hasRoute(await project(configFor([legacy()]),staff(['network.view'])),'/network/accounting'));
-  assert.ok(hasRoute(await project(configFor([legacy()]),staff(['btrc.accounting.view'])),'/network/accounting'));
-  assert.ok(!hasRoute(await project(configFor([legacy()]),staff(['btrc.accounting.view']),[usageCapability]),'/network/accounting'));
-  assert.ok(hasRoute(await project(configFor([legacy()]),staff(['btrc.accounting.view',usageCapability]),[usageCapability]),'/network/accounting'));
-  assert.equal((await project(configFor([legacy()]),staff(['btrc.accounting.view']),[capability('menu','nav0.4')])).length,0);
-  for(const hidden of [
-    item('hidden-usage','/network/accounting',false),
-    {...item('hidden-section','/my-profile',false),children:[item('saved-usage','/network/accounting')]},
-  ])assert.ok(!hasRoute(await project(configFor([legacy(),hidden])),'/network/accounting'),'A hidden accounting destination must never be resurrected');
-  const existingUsage=item('custom-usage','/network/accounting');
-  const existingShown=flatten(await project(configFor([legacy(),existingUsage]))).filter(node=>node.routeKey===usageRoute);
-  assert.equal(existingShown.length,1);assert.equal(existingShown[0].key,'custom-usage');
-  assert.ok(!hasRoute(await project(configFor([legacy(),item(usageKey,'/my-profile',false)])),'/network/accounting'),'A custom key collision must not be reused for a different destination');
+  assert.equal((await project(configFor([legacy()]),staff(['network.view']),[capability('menu','nav0.4')])).length,0);
   const hiddenGroup=legacy();hiddenGroup.visible=false;
   assert.equal((await project(configFor([hiddenGroup]))).length,0);
 
@@ -497,12 +487,13 @@ async function verifyMonitoringNavigation() {
   const PublishedMenu=loadLocalTypescript('app/components/PublishedUi.tsx').PublishedMenu;
   const html=renderToStaticMarkup(React.createElement(require('react-router').MemoryRouter,null,
     React.createElement(PublishedMenu,{items:await project(configFor([legacy()])),lang:'en'})));
-  assert.ok(html.includes('data-menu-key="nav0.4"')&&html.includes('href="/network/accounting"'));
+  assert.ok(html.includes('data-menu-key="nav0.4"')&&html.includes('Network'));
+  assert.ok(!html.includes('href="/network/accounting"'));
   assert.ok(!html.includes('href="/modules/mikrotik/telemetry/setup"'));
-  console.log('PASS Monitoring navigation: stable saved identities, default/legacy ordering, custom names and hidden entries, accounting and graph permissions, immutable published config and actual published-menu SSR.');
+  console.log('PASS global Network navigation: original menu and identities, unchanged saved ordering and labels, hidden entries, graph permissions, immutable published config and actual published-menu SSR.');
 }
 
 verifyNetworkInventoryLoaderFailures().then(async () => {
   console.log('PASS OLT/Switch loader: normal, missing devices, synchronous prepare failure, Branch/POP failures, MikroTik read-only fallback, RBAC, 401 and unavailable SSR.');
-  await verifyMonitoringNavigation();
+  await verifyGlobalNetworkNavigation();
 }).catch(error => { console.error(error); process.exitCode = 1; });

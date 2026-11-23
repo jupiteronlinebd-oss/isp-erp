@@ -42,14 +42,11 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/modules/events", label: "Events & Holidays" },
       { to: "/modules/affiliation", label: "Affiliation" }
     ] },
-    { to: "/network", label: "Monitoring", icon: "⌘", children: [
-      { to: "/network/online-clients", catalogIndex:3, label: "Online Clients" },
-      { to: "/network/accounting", catalogIndex:7, label: "Usage & Sessions" },
+    { to: "/network", label: "Network", icon: "⌘", children: [
+      { to: "/network", catalogIndex:0, label: "Network Diagram" },
+      { to: "/network/ip-management", catalogIndex:2, label: "IP Management" },
       { to: "/modules/mikrotik", catalogIndex:4, label: "MikroTik", children: mikrotikMenuItems },
-      { to: "/network/traffic-analytics", catalogIndex:1, label: "Traffic Graphs", children: [
-        { to: "/network/traffic-graphs", label: "Traffic Graph" },
-      ] },
-      { to: "/modules/olts", catalogIndex:5, label: "OLT / ONU Monitoring", children: [
+      { to: "/modules/olts", catalogIndex:5, label: "OLT Management", children: [
         { to: "/network/nms", label: "Enterprise NMS & FTTH" },
         { to: "/network/olt-dashboard", label: "OLT Dashboard" },
         { to: "/network/olt-snmp-monitoring", label: "OLT Optical Monitoring" },
@@ -58,12 +55,14 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
         { to: "/network#olt-topology-details", label: "PON / Splitter / ONU Topology" },
         { to: "/modules/network", label: "Shared OLT / Switch Device Tools" }
       ] },
-      { to: "/modules/switches", catalogIndex:6, label: "Switches", children: [
+      { to: "/modules/switches", catalogIndex:6, label: "Switch Management", children: [
         { to: "/modules/switches", label: "Switch Inventory" },
         { to: "/modules/network", label: "Shared OLT / Switch Device Tools" }
       ] },
-      { to: "/network", catalogIndex:0, label: "Network Diagram" },
-      { to: "/network/ip-management", catalogIndex:2, label: "IP Management" }
+      { to: "/network/traffic-analytics", catalogIndex:1, label: "Network Traffic Analytics", children: [
+        { to: "/network/traffic-graphs", label: "Traffic Graph" },
+      ] },
+      { to: "/network/online-clients", catalogIndex:3, label: "Online Clients Monitoring" }
     ] },
     { to: "/branches", label: "Branch Management", icon: "▥", children: [
       {to:"/pop/list",label:"Branch"},
