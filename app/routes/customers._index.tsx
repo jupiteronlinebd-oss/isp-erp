@@ -1,5 +1,5 @@
 import { bulkActions, columnNames } from "../lib/list-layout";
-import { ListColumns, ListActions, ListCells } from "../components/ListColumns";
+import { ListColumns, ListActions, GroupedListCells, type ListGroup } from "../components/ListColumns";
 import {mergeTable,tableSettings} from "../lib/ui-table.server";
 import { listForStaff, readListLayout } from "../lib/list-layout.server";
 const customerRemainingDays = (value: string | null | undefined): string => {
@@ -16,10 +16,12 @@ const customerRemainingDays = (value: string | null | undefined): string => {
 
 import { ConnectionDuration } from "../components/connection-duration";
 import { CustomerConnectionControl } from "../components/customer-connection-control";
+import { ClientNetworkDetails } from "../components/ClientNetworkDetails";
 import { CustomerStatusToggle } from "../components/customer-status-toggle";
 import { useUiLanguage } from "../lib/use-ui-language";
 
 import { useEffect, useState } from "react";
+import "../styles/customers.css";
 import { Form, Link, useLoaderData, useNavigate, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getCustomersPaginated } from "../lib/db";
@@ -205,10 +207,27 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     canNotify,
     canPay,
     canBillingView: Boolean(session && hasPermission(session,"billing.view")),
+    canNetworkDetails: (adminScope || hasPermission(session,"network.nms.view")) && mayReadColumn("Server") && mayReadColumn("M.Status / Last Seen"),
     smsConfigured: Boolean(smsConfig?.apiUrl),
     emailConfigured: Boolean(integrationEnv.RESEND_API_KEY?.trim() && integrationEnv.INVOICE_FROM_EMAIL?.trim()),
     staff: staffRows.results || [], boxes: boxRows.results || [],
   };
+}
+
+const clientGroups:ListGroup[]=[
+ {id:"identity",label:"Client / PPPoE / Code",columns:[2,1,0],secondary:[5,6]},
+ {id:"contact",label:"Contact & Location",columns:[3,4],secondary:[7]},
+ {id:"package",label:"Package & Live Bandwidth",columns:[8]},
+ {id:"payment",label:"Payment & Expiry",columns:[12,15,11],labels:[12,15],secondary:[13,14,16,17,21]},
+ {id:"network",label:"Router / OLT / ONU",columns:[18],secondary:[9,10]},
+ {id:"control",label:"ON / OFF",columns:[23]},
+ {id:"status",label:"Status",columns:[22,20],secondary:[19]},
+ {id:"actions",label:"Action",columns:[24]},
+];
+function whatsAppUrl(value:string){const digits=String(value).replace(/\D/g,"");return "https://wa.me/"+(digits.startsWith("0")?"88"+digits:digits);}
+function CopyClientValue({label,value}:{label:string;value?:string|null}){
+ const {t}=useUiLanguage();const [copied,setCopied]=useState(false);
+ return <span className="roster-code">{label}: <button className="roster-copy" type="button" disabled={!value} title={t("Copy")} onClick={async()=>{try{await navigator.clipboard.writeText(value||"");setCopied(true);}catch{setCopied(false);}}}>{value||"—"} <span aria-hidden="true">{copied?"✓":"▣"}</span></button><span className="sr-only" role="status">{copied?t("Copied"):""}</span></span>;
 }
 
 export default function CustomersPage() {
@@ -219,7 +238,7 @@ export default function CustomersPage() {
     const labels: Record<string,string> = { active:"Active", inactive:"Inactive", left:"Left", blocked:"Blocked", online:"Online", offline:"Offline", unknown:"Unknown", pending:"Pending", paid:"Paid", unpaid:"Unpaid", overdue:"Overdue", partial:"Partially Paid", completed:"Completed", failed:"Failed", disabled:"Disabled", enabled:"Enabled", expired:"Expired", cancelled:"Cancelled" };
     return labels[key] ? t(labels[key]) : raw || t("Unknown");
   };
-const { listView, data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, filterPayments, filterInternet, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
+const { listView, data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, canNetworkDetails, filterPayments, filterInternet, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
     useLoaderData<typeof loader>();
   const navigate=useNavigate();
   const revalidator = useRevalidator();
@@ -397,229 +416,17 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
 
   return (
     <div className="customers-page">
-      <style>{`
-        .customers-page { width:100%; color:#1e293b; }
-        .customer-header {
-          display:flex; justify-content:space-between;
-          align-items:center; gap:15px; flex-wrap:wrap;
-          margin-bottom:24px;
-        }
-        .customer-header h1 { font-size:25px; margin-bottom:5px; }
-        .customer-muted { color:#64748b; font-size:13px; }
-        .customer-btn {
-          display:inline-block; padding:11px 17px;
-          background:#941b81; color:white; border-radius:8px;
-          font-weight:600; font-size:14px;
-        }
-        .customer-card {
-          background:white; border-radius:12px;
-          padding:20px; border:1px solid #e2e8f0;
-          margin-bottom:18px;
-        }
-        .customer-search {
-          display:flex; gap:10px; flex-wrap:wrap;
-        }
-        .customer-search input {
-          flex:1; min-width:180px; padding:11px 13px;
-          border:1px solid #cbd5e1; border-radius:8px;
-          font-size:14px;
-        }
-        .customer-search select { padding:11px 12px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; font-size:14px; }        .customer-search button {
-          border:0; background:#1e293b; color:white;
-          border-radius:8px; padding:11px 20px;
-          cursor:pointer;
-        }
-        .customer-table-wrap { overflow-x:auto; width:100%; } .customer-mobile-list{display:none}.customer-mobile-item{border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-top:10px;background:#fff}.customer-mobile-head{display:flex;justify-content:space-between;gap:10px;margin-bottom:8px}.customer-mobile-code{font-weight:800;color:#1e3a5f;font-size:14px}.customer-mobile-name{font-weight:700;color:#941b81;font-size:14px}.customer-mobile-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:10px}.customer-mobile-grid small{display:block;color:#64748b;font-size:11px;margin-bottom:3px}.customer-mobile-item{font-size:14px}.customer-mobile-grid small{font-size:13px;font-weight:650}.customer-mobile-grid strong{font-size:14px;line-height:1.5}.customer-mobile-code,.customer-mobile-name{font-size:16px}.customer-mobile-actions a{font-size:14px;min-height:44px;display:inline-flex;align-items:center}.customer-mobile-grid strong{font-size:14px;overflow-wrap:anywhere}.customer-mobile-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px;padding-top:10px;border-top:1px solid #edf1f5}.customer-mobile-actions a{color:#941b81;font-size:12px;font-weight:700}.customer-mobile-menu{flex:0 0 auto}.customer-mobile-menu[open]{flex-basis:100%}.customer-mobile-menu summary{list-style:none;cursor:pointer;min-height:44px;display:inline-flex;align-items:center;color:#941b81;font-size:12px;font-weight:800}.customer-mobile-menu summary::-webkit-details-marker{display:none}
-        .customer-table {
-          width:100%; border-collapse:collapse;
-          min-width:750px; font-size:13px;
-        }
-        .customer-table th {
-          text-align:left; background:#f8fafc;
-          padding:13px 12px; color:#475569;
-          border-bottom:1px solid #e2e8f0;
-        }
-        .customer-table td {
-          padding:13px 12px; border-bottom:1px solid #f1f5f9;
-        }
-        .customer-table tr:hover { background:#f8fafc; }
-        .customer-status {
-          display:inline-block; padding:4px 9px;
-          border-radius:20px; font-size:12px;
-          background:#e2e8f0; color:#475569;
-        }
-        .customer-status.active {
-          background:#dcfce7; color:#166534;
-        }
-        .customer-pagination {
-          display:flex; justify-content:space-between;
-          align-items:center; gap:12px; flex-wrap:wrap;
-          margin-top:18px;
-        }
-        .customer-pages { display:flex; gap:7px; }
-        .customer-pages a {
-          padding:8px 12px; border:1px solid #cbd5e1;
-          border-radius:7px; font-size:13px;
-        }
-        .customer-pages a.current {
-          background:#941b81; color:white;
-          border-color:#941b81;
-        }
-        .customer-pages a.disabled {
-          opacity:.4; pointer-events:none;
-        }
 
-        /* JupiterBD customer workspace — calm brand palette */
-        .customers-page{--jb-purple:#941b81;--jb-purple-dark:#64105f;--jb-cyan:#079ed0;--jb-ink:#30243a;--jb-muted:#716779;--jb-line:#e7e0eb;--jb-soft:#f7f5f8;color:var(--jb-ink)}
-        .customers-page .customer-header h1{font-size:24px;font-weight:800;color:var(--jb-purple-dark);letter-spacing:-.3px}
-        .customers-page .customer-muted{color:var(--jb-muted)}
-        .customers-page .customer-btn{background:var(--jb-purple);border-radius:9px;box-shadow:0 3px 10px #64105f1a}
-        .customers-page .customer-btn:hover{background:var(--jb-purple-dark)}
-        .customers-page .customer-card{border:1px solid var(--jb-line);border-radius:14px;padding:18px;background:#fff;box-shadow:0 4px 16px #32102f08}
-        .customers-page .customer-search input,.customers-page .customer-search select{border:1px solid #ddd4e3;border-radius:9px;background:#fff;color:var(--jb-ink);min-height:42px}
-        .customers-page .customer-search input:focus,.customers-page .customer-search select:focus{outline:2px solid #079ed033;border-color:var(--jb-cyan)}
-        .customers-page .customer-search button{background:var(--jb-purple);border-radius:9px;font-weight:700}
-        .customers-page .customer-table{min-width:980px;border-collapse:separate;border-spacing:0;font-size:12.5px}
-        .customers-page .customer-table th{background:#f5f0f6;color:#5d3158;padding:13px 11px;font-weight:750;border-bottom:1px solid var(--jb-line);white-space:nowrap}
-        .customers-page .customer-table th:first-child{border-radius:8px 0 0 0}
-        .customers-page .customer-table th:last-child{border-radius:0 8px 0 0}
-        .customers-page .customer-table td{padding:13px 11px;border-bottom:1px solid #f0ebf2;color:#392f40;vertical-align:middle}
-        .customers-page .customer-table tr:hover td{background:#fbf8fc}
-        .customers-page .customer-table td a:not(.bill-receive-button){color:var(--jb-purple)!important}
-        .customers-page .customer-status{background:#f1edf3;color:#65566b;border:1px solid #e7e0eb;font-weight:650}
-        .customers-page .customer-status.active{background:#e8f8f6;color:#087e70;border-color:#c9eee8}
-        .customers-page .customer-pages a{border:1px solid var(--jb-line);border-radius:8px;color:var(--jb-purple);font-weight:650}
-        .customers-page .customer-pages a.current{background:var(--jb-purple);border-color:var(--jb-purple);color:#fff}
-        .customers-page .customer-mobile-item{border-color:var(--jb-line);border-radius:12px;box-shadow:0 3px 12px #32102f08}
-        .customers-page .customer-mobile-name{color:var(--jb-purple)!important}
-        @media(max-width:600px){.customers-page .customer-card{padding:13px}.customers-page .customer-header h1{font-size:21px}}
 
-        /* JupiterBD customer directory — navy/cyan workspace */
-        .customers-page{--jb-purple:#8d278f;--jb-purple-dark:#65216f;--jb-cyan:#079bd3;--jb-ink:#173448;--jb-muted:#687d8b;--jb-line:#dce6ed;--jb-soft:#f3f7fa;color:var(--jb-ink)}
-        .customers-page .customer-header{margin-bottom:18px}
-        .customers-page .customer-header h1{color:#12344a;font-size:25px;font-weight:850;letter-spacing:-.45px}
-        .customers-page .customer-muted{color:#687d8b}
-        .customers-page .customer-btn{background:#079bd3;border-radius:10px;box-shadow:0 4px 12px #079bd326}
-        .customers-page .customer-btn:hover{background:#087eae}
-        .customers-page .customer-card{border:1px solid #dce6ed;border-radius:14px;padding:18px;background:#fff;box-shadow:0 5px 18px #12344a0a}
-        .customers-page .customer-search input,.customers-page .customer-search select{border:1px solid #d4e0e7;border-radius:9px;background:#fff;color:#173448;min-height:43px}
-        .customers-page .customer-search input:focus,.customers-page .customer-search select:focus{outline:3px solid #079bd31c;border-color:#079bd3}
-        .customers-page .customer-search button{background:#12344a;border-radius:9px;font-weight:750}
-        .customers-page .customer-table{min-width:980px;border-collapse:separate;border-spacing:0;font-size:12.5px}
-        .customers-page .customer-table th{background:#edf5f9;color:#31566a;padding:13px 11px;font-weight:750;border-bottom:1px solid #dce6ed;white-space:nowrap}
-        .customers-page .customer-table th:first-child{border-radius:8px 0 0 0}
-        .customers-page .customer-table th:last-child{border-radius:0 8px 0 0}
-        .customers-page .customer-table td{padding:13px 11px;border-bottom:1px solid #edf2f5;color:#263f50;vertical-align:middle}
-        .customers-page .customer-table tr:hover td{background:#f5fafc}
-        .customers-page .customer-table td a:not(.bill-receive-button){color:#087eae!important;font-weight:700}
-        .customers-page .customer-status{background:#edf2f5;color:#5a6d79;border:1px solid #dce6ed;font-weight:650}
-        .customers-page .customer-status.active{background:#e8f8f6;color:#087e70;border-color:#c9eee8}
-        .customers-page .customer-pages a{border:1px solid #dce6ed;border-radius:8px;color:#087eae;font-weight:650}
-        .customers-page .customer-pages a.current{background:#12344a;border-color:#12344a;color:#fff}
-        .customers-page .customer-mobile-item{border-color:#dce6ed;border-radius:12px;box-shadow:0 3px 12px #12344a0a}
-        .customers-page .customer-mobile-name{color:#087eae!important}
-        .customers-page .customer-mobile-actions a{color:#087eae}
-        /* Legacy billing visual reference: pill actions, strong navy headings and clear cell boundaries. */
-        .customers-page .customer-table { border-collapse:collapse; }
-        .customers-page .customer-table th { background:#21445e; color:#fff; border:1px solid #426078; font-size:13px; font-weight:800; padding:13px 12px; }
-        .customers-page .customer-table td { border:1px solid #e3eaf0; padding:13px 12px; font-size:14px; line-height:1.45; }
-        .customers-page .customer-table td a { font-size:14px; }
-        .customers-page .customer-btn,.customers-page .customer-search button { border-radius:999px; background:#21445e; font-weight:800; min-height:43px; box-shadow:0 3px 7px #132d4220; }
-        .customers-page .customer-mobile-actions a { border-radius:999px; box-shadow:0 2px 5px #12344a12; }
-        .customers-page .customer-mobile-grid > div { border:1px solid #dce7ee; }
-        .customers-page .customer-mobile-item { border:1px solid #cbdde8; }
-        /* Compact billing-style customer rows on phones and tablets. */
-        @media screen and (max-width:1024px), screen and (max-device-width:760px) {
-          .customers-page .customer-table-wrap { display:none !important; }
-          .customers-page .customer-mobile-list { display:block !important; }
-          .customers-page .customer-mobile-item { padding:10px 12px !important; margin-top:7px !important; border-radius:9px !important; box-shadow:none !important; }
-          .customers-page .customer-mobile-head { margin-bottom:3px !important; align-items:center; }
-          .customers-page .customer-mobile-code { font-size:12px !important; margin-bottom:0 !important; }
-          .customers-page .customer-mobile-name { font-size:15px !important; line-height:1.2 !important; }
-          .customers-page .customer-mobile-item > .customer-muted { font-size:11px !important; }
-          .customers-page .customer-mobile-grid { grid-template-columns:repeat(3,minmax(0,1fr)) !important; gap:5px !important; margin-top:7px !important; }
-          .customers-page .customer-mobile-grid > div { padding:6px 7px !important; border-radius:5px !important; background:#f7fafc !important; }
-          .customers-page .customer-mobile-grid small { font-size:10px !important; font-weight:650 !important; margin-bottom:1px !important; }
-          .customers-page .customer-mobile-grid strong { font-size:12px !important; line-height:1.3 !important; }
-          .customers-page .customer-mobile-actions { display:flex !important; flex-wrap:wrap !important; gap:5px !important; margin-top:7px !important; padding-top:7px !important; }
-          .customers-page .customer-mobile-actions a { min-height:30px !important; padding:5px 9px !important; font-size:11px !important; border-radius:7px !important; flex:1 1 auto; box-shadow:none !important; }
-          .customers-page .customer-status { font-size:11px !important; padding:3px 7px !important; }
-          .customers-page .customer-card { padding:10px !important; margin-bottom:10px !important; }
-        }
-        @media screen and (max-width:380px), screen and (max-device-width:380px) {
-          .customers-page .customer-mobile-grid { grid-template-columns:repeat(2,minmax(0,1fr)) !important; }
-        }
-        /* Requested legacy Billing List layout: dense, horizontally scrollable table on phones. */
-        @media screen and (max-width:1024px), screen and (max-device-width:760px) {
-          .customers-page .customer-mobile-list { display:none !important; }
-          .customers-page .customer-table-wrap { display:block !important; overflow-x:auto !important; overflow-y:hidden; max-width:100%; -webkit-overflow-scrolling:touch; scrollbar-width:thin; }
-          .customers-page .customer-table { min-width:1180px !important; width:max-content !important; border-collapse:collapse !important; font-size:13px !important; }
-          .customers-page .customer-table th { background:#21445e !important; color:#fff !important; font-size:12px !important; padding:10px 9px !important; border:1px solid #49677b !important; }
-          .customers-page .customer-table td { font-size:13px !important; line-height:1.4 !important; padding:10px 9px !important; border:1px solid #e1e8ee !important; }
-          .customers-page .customer-table td a { font-size:13px !important; }
-          .customers-page .customer-table td .customer-muted { font-size:11px !important; }
-          .customers-page .customer-card { min-width:0; }
-        }
-        /* Mobile-first directory: readable cards even when a phone browser uses a wide CSS viewport. */
-        @media(max-width:1024px) {
-          .customers-page { width:100%; min-width:0; }
-          .customers-page .customer-table-wrap { display:none !important; }
-          .customers-page .customer-mobile-list { display:block !important; }
-          .customers-page .customer-card { padding:14px; border-radius:15px; }
-          .customers-page .customer-mobile-item { padding:16px; border-radius:15px; margin-top:13px; border:1px solid #d4e5ed; box-shadow:0 5px 18px #12344a0b; }
-          .customers-page .customer-mobile-head { align-items:flex-start; gap:12px; }
-          .customers-page .customer-mobile-code { font-size:15px; letter-spacing:.1px; margin-bottom:5px; }
-          .customers-page .customer-mobile-name { font-size:19px; line-height:1.35; display:inline-block; }
-          .customers-page .customer-mobile-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
-          .customers-page .customer-mobile-grid > div { padding:11px; border-radius:10px; background:#f3f8fb; min-width:0; }
-          .customers-page .customer-mobile-grid small { font-size:13px; font-weight:700; color:#506b7b; margin-bottom:5px; }
-          .customers-page .customer-mobile-grid strong { font-size:16px; line-height:1.4; color:#183b51; overflow-wrap:anywhere; }
-          .customers-page .customer-mobile-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; margin-top:14px; }
-          .customers-page .customer-mobile-actions a { display:flex; align-items:center; justify-content:center; text-align:center; min-height:46px; padding:10px 8px; border-radius:9px; font-size:14px; font-weight:800; background:#eaf5fa; color:#086c97; text-decoration:none; }
-          .customers-page .customer-mobile-actions a:first-child { background:#123e59; color:white !important; }
-          .customers-page .customer-mobile-actions a:nth-child(2) { background:#dff5f1; color:#087769 !important; }
-          .customers-page .customer-status { font-size:13px; padding:6px 10px; white-space:nowrap; }
-          .customers-page .customer-search { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:9px; }
-          .customers-page .customer-search input { grid-column:1/-1; width:100%; min-width:0; font-size:15px; }
-          .customers-page .customer-search select { min-width:0; width:100%; font-size:14px; }
-          .customers-page .customer-search button { min-height:45px; font-size:14px; }
-          .customers-page .customer-header h1 { font-size:23px; }
-        }
-        @media(max-width:380px) {
-          .customers-page .customer-mobile-grid { grid-template-columns:1fr; }
-          .customers-page .customer-mobile-actions { grid-template-columns:1fr; }
-        }
-        @media(max-width:600px) {
-          .customer-card { padding:13px; }
-          .customer-header h1 { font-size:21px; }
-          .customer-table-wrap { display:none; }
-          .customer-mobile-list { display:block; }
-          .customer-mobile-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
-          .customer-pagination { align-items:flex-start; }
-        }
-        /* Final mobile override: legacy billing's ONE CLIENT = ONE TABLE ROW. */
-        @media screen and (max-width:1024px), screen and (max-device-width:760px) {
-          .customers-page .customer-mobile-list { display:none !important; }
-          .customers-page .customer-table-wrap { display:block !important; width:100% !important; max-width:100% !important; overflow-x:auto !important; -webkit-overflow-scrolling:touch; }
-          .customers-page .customer-table { display:table !important; min-width:1120px !important; width:1120px !important; table-layout:auto; border-collapse:collapse !important; }
-          .customers-page .customer-table th { background:#21445e !important; color:white !important; padding:7px 8px !important; font-size:12px !important; border:1px solid #49677b !important; }
-          .customers-page .customer-table td { padding:6px 8px !important; font-size:12px !important; line-height:1.3 !important; border:1px solid #e1e8ee !important; }
-          .customers-page .customer-table td a { font-size:12px !important; }
-          .customers-page .customer-table .customer-muted { font-size:10px !important; }
-          .customers-page .customer-table td details summary { font-size:16px !important; }
-        }
-      `}</style>
-
+      <nav className="roster-breadcrumb" aria-label={t("Breadcrumb")}><Link to="/">⌂</Link><span>{t("Clients")}</span><span>›</span><strong>{t("Client List")}</strong></nav>
       <div className="customer-header">
-        <div>
-          <h1>{t("👥 Customers")}</h1>
-          <div className="customer-muted">
-            {t("Customer Management System")}
-          </div>
+        <div className="roster-page-title">
+          <h1>{t("Client List (V4)")}</h1>
+          <span className="roster-title-count">{t("Total")} {stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"} · {t("Online")} {stats.presence.available?stats.presence.online.toLocaleString("en-BD"):"—"} · {t("Offline")} {stats.presence.available?stats.presence.offline.toLocaleString("en-BD"):"—"}</span>
         </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <ListActions list="clients" mode="page" view={listView} selected={selected.length} commands={{
+          <ListActions compact list="clients" mode="page" view={listView} selected={selected.length} commands={{
             excel:<button onClick={downloadExcel}/>,csv:<button onClick={downloadCsv}/>,print:<button onClick={()=>window.print()}/>,
             refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
             download:canBillingView&&<button disabled={downloadInvoicesDisabled} onClick={downloadInvoices}/>,
@@ -634,21 +441,31 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         </div>
       </div>
 
-      <details className="list-overview"><summary>{t("Customer Summary")}</summary>
-      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,185px),1fr))",gap:12,marginBottom:16}}>
-        <div style={{background:"linear-gradient(135deg,#eff6ff,#ffffff)",color:"#1d4ed8",padding:15,borderRadius:14,border:"1px solid #bfdbfe",borderLeft:"4px solid #3b82f6",boxShadow:"0 4px 14px rgba(30,64,175,.07)"}}><small>{t("Running Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.active.toLocaleString("en-BD")}</div></div>
-        <Link to="/customers?connection_status=online" style={{textDecoration:"none",background:"linear-gradient(135deg,#ecfdf5,#ffffff)",color:"#166534",padding:15,borderRadius:14,border:"1px solid #a7f3d0",borderLeft:"4px solid #10b981",boxShadow:"0 4px 14px rgba(16,185,129,.07)"}}><small>{t("Online Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.online.toLocaleString("en-BD"):"—"}</div><small>● {t("Verified within 5 min")}</small></Link>
-        <Link to="/customers?connection_status=offline" style={{textDecoration:"none",background:"linear-gradient(135deg,#fff1f2,#ffffff)",color:"#be123c",padding:15,borderRadius:14,border:"1px solid #fecdd3",borderLeft:"4px solid #f43f5e",boxShadow:"0 4px 14px rgba(244,63,94,.07)"}}><small>{t("Offline Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.offline.toLocaleString("en-BD"):"—"}</div><small>● {t("Verified within 5 min")}</small></Link>
-        <Link to="/customers?connection_status=unknown" style={{textDecoration:"none",background:"linear-gradient(135deg,#f8fafc,#ffffff)",color:"#475569",padding:15,borderRadius:14,border:"1px solid #cbd5e1",borderLeft:"4px solid #94a3b8"}}><small>{t("Unknown / Stale Clients")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.presence.available?stats.presence.unknown.toLocaleString("en-BD"):"—"}</div><small>{t("Unverified or stale")}</small></Link>
-        <div style={{background:"linear-gradient(135deg,#faf5ff,#ffffff)",color:"#7e22ce",padding:15,borderRadius:14,border:"1px solid #e9d5ff",borderLeft:"4px solid #a855f7"}}><small>{t("Clients With Due")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.due.toLocaleString("en-BD")}</div></div>
-        <div style={{background:"linear-gradient(135deg,#ecfeff,#ffffff)",color:"#0e7490",padding:15,borderRadius:14,border:"1px solid #a5f3fc",borderLeft:"4px solid #06b6d4"}}><small>{t("New This Month")}</small><div style={{fontSize:19,fontWeight:700}}>{stats.newThisMonth.toLocaleString("en-BD")}</div></div>
-      </div>
-      <p style={{fontSize:11,color:"#64748b",margin:"0 0 14px"}}>{t("Online / Offline counts use fresh verified PPPoE state from the last 5 minutes. Missing or stale observations are counted separately, never assumed Offline.")}</p>
-      </details>
-      <nav className="client-quick-filters" aria-label={t("Quick client filters")}>
-        <label>{t("Area")} <select value={filters.zone} aria-label={t("Area")} onChange={e=>navigate(filterUrl({zone:e.target.value,sub_zone:"",box:""}))}>
-          <option value="">{t("All areas")}</option>{filterOptions.zones.map((z:any)=><option key={z.id} value={z.id}>{z.name}</option>)}
-        </select></label>
+      <section className="roster-kpis" aria-label={t("Customer Summary")}>
+        <Link className="roster-kpi" to="/customers"><span className="roster-kpi-icon" aria-hidden="true">♙</span><span><strong>{stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"}</strong><small>{t("Total Clients")}</small></span></Link>
+        <Link className="roster-kpi" to="/customers?connection_status=online"><span className="roster-kpi-icon" aria-hidden="true">◉</span><span><strong>{stats.presence.available?stats.presence.online.toLocaleString("en-BD"):"—"}</strong><small>{t("Online Clients")}</small></span></Link>
+        <Link className="roster-kpi" to="/customers?connection_status=offline"><span className="roster-kpi-icon" aria-hidden="true">◉</span><span><strong>{stats.presence.available?stats.presence.offline.toLocaleString("en-BD"):"—"}</strong><small>{t("Offline Clients")}</small></span></Link>
+        <Link className="roster-kpi" to="/customers?status=active"><span className="roster-kpi-icon" aria-hidden="true">▤</span><span><strong>{stats.active.toLocaleString("en-BD")}</strong><small>{t("Running Clients")}</small></span></Link>
+        {filterPayments&&<Link className="roster-kpi" to={filterUrl({payment_status:"unpaid"})}><span className="roster-kpi-icon" aria-hidden="true">◷</span><span><strong>{stats.due.toLocaleString("en-BD")}</strong><small>{t("Clients With Due")}</small></span></Link>}
+        <Link className="roster-kpi" to="/customers?connection_status=unknown" title={t("Unverified or stale")}><span className="roster-kpi-icon" aria-hidden="true">?</span><span><strong>{stats.presence.available?stats.presence.unknown.toLocaleString("en-BD"):"—"}</strong><small>{t("Unknown / Stale Clients")}</small></span></Link>
+      </section>
+      <nav className="roster-filterbar" aria-label={t("Client filters")}>
+        <div className="list-search"><input data-list-search form="client-list-filters" aria-label={t("Search")} type="search" name="q" defaultValue={search} placeholder={t("Search name, code, PPPoE, mobile…")} /><button type="submit" form="client-list-filters">{t("Search")}</button></div>
+        <select aria-label={t("Area")} value={filters.zone} onChange={e=>navigate(filterUrl({zone:e.target.value,sub_zone:"",box:""}))}><option value="">{t("All areas")}</option>{filterOptions.zones.map((z:any)=><option key={z.id} value={z.id}>{z.name}</option>)}</select>
+        <select aria-label={t("Package")} value={filters.packageId} onChange={e=>navigate(filterUrl({package:e.target.value}))}><option value="">{t("All Packages")}</option>{filterOptions.packages.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
+        <div className="roster-tabs">
+          <Link to={filterUrl({connection_status:"",payment_status:"",internet_state:""})} aria-current={!filters.connectionStatus&&!filters.paymentStatus&&!filters.internetState?"page":undefined}>{t("All")}</Link>
+          <Link to={filterUrl({connection_status:"online",payment_status:""})} aria-current={filters.connectionStatus==="online"?"page":undefined}>{t("Online")}</Link>
+          <Link to={filterUrl({connection_status:"offline",payment_status:""})} aria-current={filters.connectionStatus==="offline"?"page":undefined}>{t("Offline")}</Link>
+          {filterPayments&&<Link to={filterUrl({payment_status:"unpaid",connection_status:""})} aria-current={filters.paymentStatus==="unpaid"?"page":undefined}>{t("Due")}</Link>}
+        </div>
+        <ListColumns list="clients" view={listView}/>
+      </nav>
+      <div className="customer-card">
+        <Form id="client-list-filters" method="get" action="/customers" style={{display:"grid",gap:12}}>
+          <details className="list-filters">
+            <summary style={{cursor:"pointer",color:"#21465e",fontWeight:700,fontSize:13}}>{t("Advanced Filters")}</summary>
+                  <nav className="client-quick-filters" aria-label={t("Quick client filters")}>
         {filterInternet && <div role="group" aria-label={t("Internet ON/OFF")}>
           {["on","off"].map(state=><Link key={state} data-menu-key={"client-internet-"+state} aria-pressed={filters.internetState===state} title={t("Router-confirmed Internet setting")} to={filterUrl({internet_state:filters.internetState===state?"":state})}>{t(state==="on"?"Internet ON":"Internet OFF")}</Link>)}
         </div>}
@@ -670,10 +487,6 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
           return <Link key={item.label} to={`/customers?${current.toString()}`} aria-current={active?"page":undefined} style={{padding:"9px 14px",borderRadius:999,border:active?"1px solid #0f5c89":"1px solid #d5e2eb",background:active?"#e6f4fb":"#fff",color:"#21465e",fontSize:12,fontWeight:700,textDecoration:"none"}}>{t(item.label)}</Link>;
         })}
       </nav>
-      <div className="customer-card">
-        <Form id="client-list-filters" method="get" action="/customers" style={{display:"grid",gap:12}}>
-          <details className="list-filters">
-            <summary style={{cursor:"pointer",color:"#21465e",fontWeight:700,fontSize:13}}>{t("Advanced Filters")}</summary>
             <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10,marginTop:12}}>
               <label style={filterLabel}>{t("Customer Status")}
             <select name="status" defaultValue={status} aria-label={t("Filter customer status")}><option value="">{t("All client statuses")}</option><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option><option value="deactivated">{t("Deactivated")}</option><option value="waiver">{t("Waiver")}</option></select>
@@ -717,35 +530,12 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
       {bulkMessage&&<p role="status" className="customer-muted">{bulkMessage}</p>}
 
       <div className="customer-card">
-        <div className="customer-header">
-          <div>
-            <strong>{status ? `${localizedKnownStatus(status)} ${t("Clients")}` : t("Customer List")}</strong>
-            <div className="customer-muted">
-              {t("{count} customers found").replace("{count}",String(total))}
-            </div>
-          </div>
-          <div className="customer-muted">
-            {t("Page {page} of {totalPages}").replace("{page}",String(page)).replace("{totalPages}",String(totalPages))}
-          </div>
-        </div>
-
-        <div className="client-list-toolbar">
-            <label style={{display:"flex",alignItems:"center",gap:7,fontSize:12,color:"#526777"}}>{t("Show entries")}<select form="client-list-filters" name="limit" defaultValue={limit} aria-label={t("Show client entries")} onChange={e=>e.currentTarget.form?.requestSubmit()} style={{padding:10,border:"1px solid #d4e0e7",borderRadius:9,background:"white"}}>{[10,25,50,100,250,500,1000].map(n=><option key={n} value={n}>{n}</option>)}<option value="all">{t("All")}</option></select></label>
-          <ListColumns list="clients" view={listView}/>
-          <div className="list-search">
-            <input form="client-list-filters" aria-label={t("Search")} type="search" name="q" defaultValue={search} placeholder={t("Search code, name, mobile, PPPoE, package, address, server...")} />
-            <button type="submit" form="client-list-filters">{t("Search")}</button>
-          </div>
-        </div>
-        <p id="customer-table-scroll-hint" className="customer-scroll-hint">
-          {language === "bn" ? "সব কলাম ও Action দেখতে টেবিলটি ডানে-বামে সরান।" : "Swipe sideways to see all columns and actions."}
-        </p>
-        <div className="customer-table-wrap" tabIndex={0} role="region" aria-label={t("Customer List")} aria-describedby="customer-table-scroll-hint">
-          <table id="customer-list-table" className="customer-table">
+        <div className="customer-table-wrap client-roster-wrap" role="region" aria-label={t("Customer List")}>
+          <table id="customer-list-table" className="customer-table client-roster-table">
             <thead>
               <tr>
-                {canSelect && <th><input type="checkbox" aria-label={t("Select up to 100 clients on this page")} title={t("Selection is limited to 100 clients at a time")} checked={allSelected} onChange={e=>togglePageSelection(e.target.checked)}/></th>}
-                <ListCells list="clients" view={listView}>
+                {canSelect && <th className="roster-select"><input type="checkbox" aria-label={t("Select up to 100 clients on this page")} title={t("Selection is limited to 100 clients at a time")} checked={allSelected} onChange={e=>togglePageSelection(e.target.checked)}/></th>}
+                <GroupedListCells groups={clientGroups} list="clients" view={listView}>
                 <th><Link to={sortUrl("code")}>{t("Customer Code")} ↕</Link></th>
                 <th><Link to={sortUrl("username")}>{t("ID / PPPoE Username")} ↕</Link></th>
                 <th>{t("Customer Name")}</th>
@@ -770,7 +560,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                 <th>{t("B.Status")}</th>
                 <th>{t("Internet ON/OFF")}</th>
                 <th>{t("Action")}</th>
-                </ListCells>
+                </GroupedListCells>
               </tr>
             </thead>
 
@@ -778,43 +568,39 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
               {data.length > 0 ? (
                 data.map((customer: any) => (
                   <tr key={customer.id}>
-                    {canSelect && <td><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
-                    <ListCells list="clients" view={listView} row={customer}>
-                    <td style={{fontWeight:700,color:"#1e3a5f"}}>{customer.client_code || "—"}</td>
-                    <td>{customer.username || "—"}<div title={customer.live_traffic?.is_fresh ? `${t("Live traffic")} · ${t("sampled")} ${customer.live_traffic.sampled_at}` : t("Waiting for fresh samples from this active PPPoE session")} style={{marginTop:4,fontSize:11,fontWeight:700,color:customer.connection_status==="online"&&customer.live_traffic?.is_fresh?"#166534":"#64748b",whiteSpace:"nowrap"}}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? formatTrafficRate(customer.live_traffic.download_bps) : "—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? formatTrafficRate(customer.live_traffic.upload_bps) : "—"}{customer.connection_status==="online"&&customer.live_traffic?.is_fresh ? "" : " · "+t("no fresh sample")}</div>{customer.connection_status==="online"&&customer.live_traffic?.online_seconds!=null&&<div className="customer-muted" style={{fontSize:11,marginTop:2}}>{t("Online for")} {formatStatusDuration(customer.live_traffic.online_seconds)}</div>}{customer.connection_status==="offline"&&customer.live_traffic?.offline_seconds!=null&&<div className="customer-muted" style={{fontSize:11,marginTop:2}}>{t("Offline for")} {formatStatusDuration(customer.live_traffic.offline_seconds)}</div>}</td>
-                    <td><Link to={`/customers/${customer.id}`} style={{color:"#941b81",fontWeight:700}}>{customer.name}</Link><div className="customer-muted">{customer.email || t("No email")}</div></td>
-                    <td>{customer.mobile_number || customer.phone || "—"}</td>
-                    <td>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || t("Not assigned")}</td>
-                    <td>{customer.client_type || "—"}</td>
-                    <td>{customer.connection_type || "—"}</td>
-                    <td style={{minWidth:180,maxWidth:260,whiteSpace:"normal"}}>{customer.present_address || customer.address || "—"}</td>
-                    <td>
-                      {customer.package_name || t("No package")}
-                      {customer.speed_mbps
-                        ? ` (${customer.speed_mbps} Mbps)`
-                        : ""}
-                    </td>
-                    <td>{customer.mikrotik_profile || "—"}</td>
-                    <td>{customer.device_serial || "—"}</td>
-                    <td>{customer.expire_date || "—"}</td>
-                    <td>{money(customer.monthly_bill)}</td>
+                    {canSelect && <td className="roster-select"><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
+                    <GroupedListCells groups={clientGroups} list="clients" view={listView} row={customer}>
+                    <td><CopyClientValue label={t("Code")} value={customer.client_code}/></td>
+                    <td><CopyClientValue label="PPP" value={customer.username}/></td>
+                    <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}<i className={"roster-presence-dot "+String(customer.connection_status||"unknown")}/></span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div></td>
+                    <td><div className="roster-phone">{customer.mobile_number||customer.phone||"—"}{(customer.mobile_number||customer.phone)&&<a href={whatsAppUrl(customer.mobile_number||customer.phone)} target="_blank" rel="noreferrer" aria-label={t("Open WhatsApp")} title={t("Open WhatsApp")}>↗</a>}</div></td>
+                    <td><span className="roster-code">⌖ {[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" · ")||t("Not assigned")}</span></td>
+                    <td>{customer.client_type||"—"}</td>
+                    <td>{customer.connection_type||"—"}</td>
+                    <td>{customer.present_address||customer.address||"—"}</td>
+                    <td><span className="roster-package">{customer.package_name||t("No package")}{customer.speed_mbps&&!String(customer.package_name||"").toLowerCase().includes(String(customer.speed_mbps)+" mbps")?` · ${customer.speed_mbps} Mbps`:""}</span><div className={"roster-traffic "+(customer.connection_status==="online"&&customer.live_traffic?.is_fresh?"is-fresh":"")} title={customer.live_traffic?.sampled_at||t("Waiting for fresh samples from this active PPPoE session")}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.download_bps):"—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.upload_bps):"—"}{!(customer.connection_status==="online"&&customer.live_traffic?.is_fresh)&&<small> · {t("no fresh sample")}</small>}</div><ClientNetworkDetails customerId={Number(customer.id)} allowed={canNetworkDetails} mode="traffic" label={t("Live graph")}/></td>
+                    <td>{customer.mikrotik_profile||"—"}</td>
+                    <td>{customer.device_serial||"—"}</td>
+                    <td><span className={"roster-expiry "+(customerRemainingDays(customer.expire_date).startsWith("Expired")?"expired":"")}>{t("Exp")}: {customer.expire_date?String(customer.expire_date).slice(0,10):"—"} {customer.expire_date&&`(${customerRemainingDays(customer.expire_date)})`}</span></td>
+                    <td><strong>{money(customer.monthly_bill)}</strong></td>
                     <td>{money(customer.received)}</td>
                     <td title={t("VAT is not tracked in the customer ledger")}>—</td>
-                    <td><span className={"customer-status "+(Number(customer.due)>0?"":"active")}>{money(customer.due)}</span></td>
+                    <td><span className={Number(customer.due)>0?"roster-due":"roster-paid"}>{money(customer.due)}</span></td>
                     <td>{money(customer.advance)}</td>
-                    <td>{customer.last_payment || "—"}</td>
-                    <td>{customer.server_name || "—"}</td>
-                    <td>{localizedKnownStatus(customer.connection_status||"unknown")} <ConnectionDuration status={customer.observed_connection_status} since={customer.observed_connection_status==="online"?customer.online_since:customer.offline_since}/></td>
-                    <td>{localizedKnownStatus(customer.connection_status || "unknown")}</td><td>{customerRemainingDays(customer.expire_date)}</td>
-                    <td><span className="customer-status">{localizedKnownStatus(customer.billing_status || "pending")}</span></td>
+                    <td>{customer.last_payment||"—"}</td>
+                    <td><span className="roster-package">◉ {customer.server_name||t("Not assigned")}</span><ClientNetworkDetails customerId={Number(customer.id)} allowed={canNetworkDetails}/></td>
+                    <td><ConnectionDuration status={customer.observed_connection_status} since={customer.observed_connection_status==="online"?customer.online_since:customer.offline_since}/></td>
+                    <td><span className={"roster-presence "+String(customer.connection_status||"unknown")}>{localizedKnownStatus(customer.connection_status||"unknown")}</span></td>
+                    <td>{customerRemainingDays(customer.expire_date)}</td>
+                    <td><span className={"customer-status "+String(customer.billing_status||"pending")}>{localizedKnownStatus(customer.billing_status||"pending")}</span></td>
                     <td><CustomerConnectionControl customerId={Number(customer.id)} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact/></td>
                     <td><ListActions list="clients" mode="row" view={listView} row={customer} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
-                    </ListCells>
+                    </GroupedListCells>
                   </tr>
                 ))
               ) : (
                 <tr>
-                  <td colSpan={Math.max(1,listView.items.filter(i=>i.place==="column").length+Number(canSelect))} style={{ textAlign: "center", padding: 35 }}>
+                  <td colSpan={clientGroups.length+Number(canSelect)} style={{ textAlign: "center", padding: 35 }}>
                     {t("No customers found.")}
                   </td>
                 </tr>
@@ -823,27 +609,8 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
           </table>
         </div>
 
-        <div className="customer-mobile-list">
-          {data.length ? data.map((customer: any) => (
-            <article className="customer-mobile-item" key={`mobile-${customer.id}`}>
-              <div className="customer-mobile-head"><div><div className="customer-mobile-code">{customer.client_code || "—"}</div><Link className="customer-mobile-name" to={`/customers/${customer.id}`}>{customer.name}</Link></div><span className={"customer-status " + (customer.status === "active" ? "active" : "")}>{localizedKnownStatus(customer.status || "unknown")}</span></div>
-              <div className="customer-muted">{t("PPPoE")}: {customer.username || "—"}</div>
-              <div style={{marginTop:5,fontSize:12,fontWeight:700,color:customer.live_traffic?.is_fresh&&customer.connection_status==="online"?"#166534":"#64748b"}}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.download_bps):"—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.upload_bps):"—"}{customer.connection_status==="online"&&customer.live_traffic?.online_seconds!=null?` · ${t("Online")} ${formatStatusDuration(customer.live_traffic.online_seconds)}`:customer.connection_status==="offline"&&customer.live_traffic?.offline_seconds!=null?` · ${t("Offline")} ${formatStatusDuration(customer.live_traffic.offline_seconds)}`:` · ${localizedKnownStatus(customer.connection_status||"unknown")}`}</div>
-              <div className="customer-mobile-grid">
-                <div><small>C.Status</small><strong>{localizedKnownStatus(customer.connection_status || "unknown")}</strong></div>
-                <div><small>R.Days</small><strong>{customerRemainingDays(customer.expire_date)}</strong></div>
-                <div><small>{t("Mobile")}</small><strong>{customer.mobile_number || customer.phone || "—"}</strong></div>
-                <div><small>{t("Package")}</small><strong>{customer.package_name || t("No package")}</strong></div>
-                <div><small>{t("Monthly Bill")}</small><strong>{money(customer.monthly_bill)}</strong></div>
-                <div><small>{t("Balance Due")}</small><strong>{money(customer.balance)}</strong></div>
-                <div><small>{t("Billing Status")}</small><strong>{localizedKnownStatus(customer.billing_status || "pending")}</strong></div>
-                <div><small>{t("Zone / Sub Zone / Box")}</small><strong>{[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" / ") || t("Not assigned")}</strong></div>
-              </div>
-              <div className="customer-mobile-actions"><ListActions list="clients" mode="row" view={listView} row={customer} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></div>
-            </article>
-          )) : <div className="customer-muted" style={{padding:18,textAlign:"center"}}>{t("No customers found.")}</div>}
-        </div>
-        <div className="customer-pagination">
+        <div className="customer-pagination roster-footer">
+          <label>{t("Show entries")}<select form="client-list-filters" name="limit" defaultValue={limit} aria-label={t("Show client entries")} onChange={e=>e.currentTarget.form?.requestSubmit()}>{[10,25,50,100,250,500,1000].map(n=><option key={n} value={n}>{n}</option>)}<option value="all">{t("All")}</option></select></label>
           <div className="customer-muted">
             {t("Showing {start} - {end} of {total} entries").replace("{start}",String(total===0?0:(page-1)*pageSize+1)).replace("{end}",String(Math.min(page*pageSize,total))).replace("{total}",String(total))}
           </div>

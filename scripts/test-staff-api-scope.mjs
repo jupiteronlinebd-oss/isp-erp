@@ -25,6 +25,26 @@ const mocks = {
   'sms.ts': {sendSms: async () => {notificationCalls++; return {success:true};},getSmsConfig: async () => ({apiUrl:null})},
   'email.ts': {sendInvoiceEmail: async () => {notificationCalls++; return {success:true};}},
 };
+function loaderDeclaration(original) {
+  const start = /^export\s+async\s+function\s+loader\s*\(/m.exec(original)?.index;
+  assert.notEqual(start,undefined,'Customer page loader must remain discoverable');
+  // The security job uses Node alone. Let its TypeScript parser find the first
+  // complete declaration instead of counting braces inside SQL/templates or
+  // including unrelated JSX helpers before the page's default export.
+  let lastError;
+  for (let end=original.indexOf('}',start);end!==-1;end=original.indexOf('}',end+1)) {
+    const candidate=original.slice(start,end+1);
+    try {
+      const stripped=stripTypeScriptTypes(candidate,{mode:'strip'});
+      // A type-only overload signature is not the executable loader.
+      if (/^export\s+async\s+function\s+loader\s*\(/.test(stripped.trim())) return candidate;
+    } catch(error) {
+      if(error.code!=='ERR_INVALID_TYPESCRIPT_SYNTAX')throw error;
+      lastError=error;
+    }
+  }
+  throw new Error('Customer page loader must be a complete executable declaration',{cause:lastError});
+}
 async function load(filename) {
   const absolute = path.resolve(root,filename);
   if (modules.has(absolute)) return modules.get(absolute);
@@ -36,12 +56,9 @@ async function load(filename) {
   let original = fs.readFileSync(absolute,'utf8');
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
-    const start = original.indexOf('export async function loader(');
-    const end = original.indexOf('export default function CustomersPage()',start);
-    assert.ok(start>=0&&end>start,'Customer page loader must remain discoverable');
     const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
     assert.equal(imports.length,8,'Load the page data dependencies from source');
-    original=imports.join('\n')+'\n'+original.slice(start,end);
+    original=imports.join('\n')+'\n'+loaderDeclaration(original);
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});
   const module = new vm.SourceTextModule(source,{context,identifier:absolute});

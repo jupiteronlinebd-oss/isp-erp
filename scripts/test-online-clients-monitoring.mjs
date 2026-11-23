@@ -23,8 +23,9 @@ function load(file){
   const exported={};modules.set(file,exported);
   const javascript=ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
   vm.runInNewContext(javascript,{
-    exports:exported,Date,URL,URLSearchParams,Response,Request,Intl,console,window,document,
+    exports:exported,Date,URL,URLSearchParams,Response,Request,Intl,TextEncoder,console,window,document,
     require(specifier){
+      if(specifier.endsWith('.css'))return {};
       if(specifier==='react')return {...React,useEffect:fn=>effects.push(fn)};
       if(specifier==='react/jsx-runtime')return require(specifier);
       if(specifier==='react-router')return {
@@ -126,6 +127,7 @@ for(const [staff,expected] of [[100,[3,1]],[101,[4,3,1]],[200,[2]],[900,[]]]){
   assert.deepEqual(plain(data.clients.map(row=>row.id)),expected);
   assert.equal(data.stats.total,expected.length);assert.equal(data.matching,expected.length);
   assert.equal(data.canViewAllocatedIp,false);
+  assert.equal(data.canInternet,false);
   assert.ok(data.clients.every(row=>row.network.allocated_ip===null),'No saved IP in staff loader JSON');
   if(staff===100){
     assert.deepEqual(plain(data.options.servers),['North server']);
@@ -143,6 +145,11 @@ await assert.rejects(call('?olt=20'),error=>error.status===403);
 assert.equal((await call('?olt=10')).matching,2);
 assert.equal((await call('?server=Foreign+server')).stats.total,0);
 assert.equal((await call('?zone=11')).matching,0);
+
+for(const permissions of [['customers.view','customers.update'],['customers.view','network.mikrotik.manage'],['customers.view','customers.update','network.mikrotik.manage']]){
+ principal=actor(100,'staff',permissions);
+ assert.equal((await call()).canInternet,permissions.length===3,'Both customer update and MikroTik management are required');
+}
 
 // Same username on two routers is valid, but every observed address stays with
 // the current customer+router+username. Saved allocations never masquerade live.
@@ -241,16 +248,20 @@ for(const language of ['en','bn']){
 // CSS media contracts are checked here; this is SSR coverage, not a browser render.
 const renderPage=()=>renderToStaticMarkup(React.createElement(UiLanguageContext.Provider,{value:'en'},React.createElement(route.default)));
 const pageHtml=renderPage();
-const mobileArticles=pageHtml.match(/<article class="ocm-client-card"[\s\S]*?<\/article>/g)||[];
-assert.equal(mobileArticles.length,previewData.clients.length);
+const responsiveRows=pageHtml.match(/<tr data-client-id="[^"]+"[\s\S]*?<\/tr>/g)||[];
+assert.equal(responsiveRows.length,previewData.clients.length,'One mounted row per customer across viewport sizes');
 for(const client of previewData.clients){
-  const card=mobileArticles.find(html=>html.includes('data-client-id="'+client.id+'"'));
-  assert.ok(card.includes('class="ocm-identity"')&&card.includes('class="ocm-status"'),'Identity and status in the same card');
-  assert.ok(card.includes('class="ocm-card-rates"')&&card.includes('Live PPPoE IP'),'Current network data stays in the card');
-  assert.ok(card.includes('href="/customers/'+client.id+'?tab=monitoring#customer-profile-monitoring"'),'Existing profile monitoring entry point');
-  assert.ok(card.includes('class="ocm-details"'),'Secondary fields remain available');
+  const row=responsiveRows.find(html=>html.includes('data-client-id="'+client.id+'"'));
+  assert.ok(row.includes('class="ocm-identity"')&&row.includes('class="ocm-status"'),'Identity and status in the same responsive row');
+  assert.ok(row.includes('data-roster-group="package"')&&row.includes('Live PPPoE IP'),'Current network data stays in the responsive row');
+  assert.ok(row.includes('href="/customers/'+client.id+'?tab=monitoring#customer-profile-monitoring"'),'Existing profile monitoring entry point');
+  assert.ok(row.includes('class="ocm-details"'),'Secondary fields remain available');
+  assert.equal((row.match(/role="switch"/g)||[]).length,1,'One permission-gated Internet switch per customer');
 }
-assert.match(pageHtml,/@media\(max-width:1000px\)\{\.ocm-table-wrap\{display:none\}\.ocm-cards\{display:block\}/);
+assert.ok(!pageHtml.includes('ocm-cards'),'No hidden duplicate mobile markup');
+const rosterCss=fs.readFileSync('app/styles/client-roster.css','utf8');
+assert.match(rosterCss,/@media\(max-width:1200px\)/,'Card layout starts before desktop controls become cramped');
+assert.match(rosterCss,/\.client-roster-table tbody>tr\{[^}]*display:grid/,'One table becomes cards at phone width');
 assert.match(pageHtml,/@media\(max-width:600px\)[\s\S]*?\.ocm-stats\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
 assert.match(pageHtml,/<details class="ocm-advanced">/,'Advanced filters initially collapsed');
 assert.match(pageHtml,/<details class="ocm-source"[^>]*><summary>/,'Technical data notes initially collapsed');
@@ -272,20 +283,21 @@ assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;server=N
 
 // No saved allocations/OLT metadata are reintroduced through either layout when
 // permission is absent, including data passed by a stale browser loader cache.
-routeData={...previewData,canViewAllocatedIp:false,canOlt:false,canAccounting:false};
+routeData={...previewData,canViewAllocatedIp:false,canOlt:false,canAccounting:false,canInternet:false,canNetworkDetails:false};
 const restricted=renderPage();
 assert.ok(!restricted.includes('192.0.2.99'));
 assert.ok(!restricted.includes('data-erp-style="item:client-saved-ip"'));
 assert.ok(!restricted.includes('North OLT')&&!restricted.includes('name="olt"'));
 assert.ok(!restricted.includes('href="/network/accounting"'));
+assert.ok(!restricted.includes('role="switch"'),'Read-only staff never mount Internet command controls');
 
 // Unknown rates stay dashes while a real measured zero is visible in both layouts.
 const example=plain(previewData.clients.find(client=>client.id===1));
 routeData={...previewData,clients:[{...example,network:{...example.network,download_bps:0,upload_bps:0}}]};
 const measuredZero=renderPage();
-assert.equal((measuredZero.match(/0 Mbps/g)||[]).length,4,'Both measured zero rates appear in each responsive layout');
+assert.equal((measuredZero.match(/0 Mbps/g)||[]).length,2,'Both measured zero rates appear once in the shared responsive layout');
 routeData={...previewData,clients:[{...example,network:{...example.network,live_pppoe_ip:null,download_bps:null,upload_bps:null,rate_sampled_at:null,ip_state:'stale',ip_checked_at:'2026-11-15 00:00:00'}}]};
-const stale=renderPage(),staleCard=stale.match(/<article class="ocm-client-card"[\s\S]*?<\/article>/)[0];
+const stale=renderPage(),staleCard=stale.match(/<tr data-client-id="[^"]+"[\s\S]*?<\/tr>/)[0];
 assert.ok(!staleCard.includes('0 Mbps')&&staleCard.includes('>—</strong>'));
 assert.ok(staleCard.includes('Traffic sample is old')&&staleCard.includes('15 Nov'));
 routeData={...previewData,clients:[],matching:0};
@@ -294,8 +306,9 @@ assert.ok(empty.includes('class="ocm-empty">No matching clients.</p>'));
 assert.ok(!empty.includes('<table')&&!empty.includes('<article'),'Empty state does not require sideways scrolling');
 routeData=previewData;
 
-// Capture and run the actual useEffect callback with controlled document/timers.
-const cleanup=effects.at(-1)();
+// Capture the route effect independently of child control effects.
+effects=[];renderPage();
+const cleanup=effects[0]();
 assert.equal(listeners.has('visibilitychange'),true);
 const tick=async()=>{interval();await new Promise(setImmediate);};
 document.visibilityState='hidden';await tick();assert.equal(refreshes,0);
@@ -312,6 +325,67 @@ for(let id=100;id<205;id++)customer(id);
 principal=actor(1,'admin',['*']);data=await call();assert.equal(data.clients.length,100);assert.equal(data.totalPages,2);
 assert.equal((await call('?page=2')).clients.length,data.stats.total-100);
 assert.ok(queries.every(query=>query.args.length<=100));
+// The click-open summary branch must deny before any broad NMS query and return
+// only the one customer's uniquely verified ONU plus same-session measurements.
+const nms=load('app/routes/api.nms.tsx');
+sqlite.exec(`ALTER TABLE network_devices ADD COLUMN status TEXT;
+ CREATE TABLE network_device_router_links(device_id INTEGER,router_id INTEGER,removed_at TEXT);
+ CREATE TABLE network_ingest_device_map(device_id INTEGER,router_id INTEGER);
+ INSERT INTO network_device_router_links VALUES(10,10,NULL);
+ CREATE TABLE nms_olt_onus(id INTEGER PRIMARY KEY,olt_device_id INTEGER,pon_port_key TEXT,onu_key TEXT,serial_number TEXT,learned_mac TEXT,distance_m REAL,rx_power_dbm REAL,tx_power_dbm REAL,status TEXT,last_seen_at TEXT);
+ CREATE TABLE nms_onu_pppoe_mappings(onu_id INTEGER PRIMARY KEY,customer_id INTEGER,pppoe_username TEXT,caller_id_mac TEXT,confidence TEXT);
+ INSERT INTO nms_olt_onus VALUES(1,10,'1/1','1','SERIAL-ONE','AA:BB:CC:DD:EE:FF',1200,-18.4,2.1,'online',NULL);
+ INSERT INTO nms_onu_pppoe_mappings VALUES(1,1,'shared','AA-BB-CC-DD-EE-FF','auto_mac');`);
+sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-5));
+const summaryRequest=(id='1')=>nms.loader({context:{cloudflare:{env:{DB:db}}},request:new Request('https://erp.example.invalid/api/nms?view=customer&customer_id='+id)});
+queries=[];principal=null;assert.equal((await summaryRequest()).status,401);
+principal=actor(100,'staff',['customers.view']);assert.equal((await summaryRequest()).status,403);
+principal=actor(100,'staff',['network.nms.view']);assert.equal((await summaryRequest()).status,403);assert.equal(queries.length,0);
+principal=actor(100,'staff',['customers.view','network.nms.view']);
+for(const id of ['0','-1','1.2','bad'])assert.equal((await summaryRequest(id)).status,400);
+queries=[];assert.equal((await summaryRequest('2')).status,404);assert.ok(queries.every(q=>!q.sql.includes('nms_olt_onus')),'Foreign customer denied before optical reads');
+clearAccounting();const tracked=session();sample(tracked,-150,0,0);sample(tracked,-90,1000,2000);sample(tracked,-30,2000,4000);
+let details=await (await summaryRequest()).json();
+assert.equal(details.customer_id,1);assert.equal(details.optical_state,'fresh');
+assert.equal(details.optical.olt_name,'North OLT');assert.equal(details.optical.rx_power_dbm,-18.4);assert.equal(details.optical.distance_m,1200);
+assert.equal(details.traffic.history.length,2);assert.ok(details.traffic.history.every(p=>p.download_bps>0));
+for(const key of ['devices','agents','onus','alerts','interfaces','allocated_ip'])assert.ok(!(key in details),'No broad network payload: '+key);
+sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-301));
+assert.equal((await (await summaryRequest()).json()).optical_state,'stale');
+sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(30));
+assert.equal((await (await summaryRequest()).json()).optical_state,'unknown');
+sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-5));
+sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=20");details=await (await summaryRequest()).json();
+assert.equal(details.optical_state,'unverified');assert.equal(details.optical,null);assert.ok(!JSON.stringify(details).includes('Foreign'));
+sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=10; UPDATE nms_onu_pppoe_mappings SET caller_id_mac='AA:AA:AA:AA:AA:AA'");
+assert.equal((await (await summaryRequest()).json()).optical,null,'Changed ONU MAC invalidates an old automatic mapping');
+sqlite.exec("UPDATE nms_onu_pppoe_mappings SET caller_id_mac='AA-BB-CC-DD-EE-FF',pppoe_username='old-name'");
+assert.equal((await (await summaryRequest()).json()).optical,null,'Renamed PPPoE identity invalidates mapping');
+sqlite.exec("UPDATE nms_onu_pppoe_mappings SET pppoe_username='shared'; UPDATE network_device_router_links SET removed_at=CURRENT_TIMESTAMP");
+assert.equal((await (await summaryRequest()).json()).optical,null,'Removed router/OLT link invalidates automatic mapping');
+sqlite.exec("UPDATE network_device_router_links SET removed_at=NULL; INSERT INTO nms_olt_onus(id,olt_device_id,learned_mac) VALUES(2,10,'AA-BB-CC-DD-EE-FF')");
+assert.equal((await (await summaryRequest()).json()).optical,null,'Ambiguous learned MAC never selects one ONU arbitrarily');
+sqlite.exec("DELETE FROM nms_olt_onus WHERE id=2; INSERT INTO nms_onu_pppoe_mappings VALUES(2,1,'shared','AA-BB-CC-DD-EE-FF','manual')");
+details=await (await summaryRequest()).json();assert.equal(details.optical_state,'ambiguous');assert.equal(details.optical,null);
+sqlite.exec('DELETE FROM nms_onu_pppoe_mappings WHERE onu_id=2');
+failedQuery='nms_onu_pppoe_mappings';details=await (await summaryRequest()).json();assert.equal(details.optical_state,'unavailable');assert.equal(details.optical,null);failedQuery='';
+clearAccounting();const reset=session();sample(reset,-150,1000,2000);sample(reset,-90,500,1000);sample(reset,-30,1000,2000);
+details=await (await summaryRequest()).json();assert.equal(details.traffic.history[0].download_bps,null,'Counter reset is a chart gap');assert.ok(details.traffic.history[1].download_bps>0,'Next valid measured interval is retained');
+console.log('PASS customer network summary: dual permission checks, customer/OLT Branch/POP isolation, unique current ONU mapping, real optical timestamps, minimal payload, same-session measured history and reset gaps.');
+
+const {ClientNetworkDetails,ClientTrafficSparkline}=load('app/components/ClientNetworkDetails.tsx');
+const graph=history=>renderToStaticMarkup(React.createElement(UiLanguageContext.Provider,{value:'en'},React.createElement(ClientTrafficSparkline,{history,compact:true})));
+assert.equal(graph([]),'','No decorative graph without measurements');
+assert.equal(graph([{sampled_at:time(-301),download_bps:1,upload_bps:1},{sampled_at:time(-300),download_bps:2,upload_bps:2}]),'','Old intervals are not presented as live bandwidth');
+const zeroLine=graph([{sampled_at:time(-60),download_bps:0,upload_bps:0},{sampled_at:time(-30),download_bps:0,upload_bps:0}]);
+assert.ok(zeroLine.includes('<svg')&&!zeroLine.includes('NaN'),'Measured zero renders a valid flat line');
+const gapLine=graph([{sampled_at:time(-90),download_bps:1,upload_bps:1},{sampled_at:time(-60),download_bps:2,upload_bps:2},{sampled_at:time(-30),download_bps:null,upload_bps:null},{sampled_at:time(-5),download_bps:1,upload_bps:1}]);
+const polylines=[...gapLine.matchAll(/<polyline[^>]*points="([^"]+)"/g)];
+assert.equal(polylines.length,2);assert.ok(polylines.every(line=>line[1].split(' ').length===2),'A later isolated point is not joined across a missing interval');
+const closed=renderToStaticMarkup(React.createElement(UiLanguageContext.Provider,{value:'en'},React.createElement(ClientNetworkDetails,{customerId:1,allowed:true})));
+assert.match(closed,/aria-expanded="false"/);assert.ok(!closed.includes('role="dialog"'),'Data disclosure is closed until explicitly opened');
+assert.equal(renderToStaticMarkup(React.createElement(ClientNetworkDetails,{customerId:1,allowed:false})), '','No unauthorized network disclosure');
+
 if(process.env.ERP_MONITORING_PREVIEW){
   const css='body{font-family:Arial,sans-serif;margin:0;padding:20px;background:#f5f7fb;color:#172033}*{box-sizing:border-box}a{color:inherit;text-decoration:none}button,input,select{font:inherit}';
   fs.writeFileSync(process.env.ERP_MONITORING_PREVIEW,'<!doctype html><meta charset="utf-8"><title>Online Clients Monitoring — isolated fixture preview</title><style>'+css+'</style>'+preview);

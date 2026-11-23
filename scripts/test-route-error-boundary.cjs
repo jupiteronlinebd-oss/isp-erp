@@ -96,11 +96,12 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
 });
 for(const [role,permissions,allowed] of [['admin',[],true],['super_admin',[],true],['staff',['customers.view'],true],['staff',['*'],true],['staff',['billing.view'],false],['staff',['customers.list'],false],[null,[],false]]) {
   shellData={ui:null,brand:null,appearance:null,stats:null,subscription:null,sessionRole:role,sessionPermissions:permissions,assignedRoleNames:[],staffPhotoId:null,staffName:'Fixture'};
-  for(const pathname of ['/billing/list','/billing/collections','/customers','/network/online-clients','/','/login']) {
+  for(const pathname of ['/billing/list','/billing/collections','/customers','/customers/','/network/online-clients','/customers/42','/support','/','/login']) {
     shellPath=pathname;
     const html=renderToStaticMarkup(React.createElement(shell.default));
     const customerForms=Array.from(html.matchAll(/<form\b[^>]*action="\/customers"[^>]*>[\s\S]*?<\/form>/g),match=>match[0]);
-    assert.equal(customerForms.length,allowed&&!['/','/login'].includes(pathname)?1:0,'Header search respects customer access and avoids duplicate dashboard/public search');
+    const localDirectory=['/billing/list','/billing/collections','/customers','/customers/','/network/online-clients'].includes(pathname);
+    assert.equal(customerForms.length,allowed&&!localDirectory&&!['/','/login'].includes(pathname)?1:0,'Header search respects access; directories keep only their page-owned search');
     for(const form of customerForms) {
       assert.match(form,/method="get"/);
       assert.equal((form.match(/name="q"/g)||[]).length,1);
@@ -111,7 +112,7 @@ for(const [role,permissions,allowed] of [['admin',[],true],['super_admin',[],tru
   }
 }
 assert.equal(apiCalls,0);
-console.log('PASS actual App/CustomerSearch: one permitted header GET search; no duplicate dashboard/public search; local page search preserved.');
+console.log('PASS actual App/CustomerSearch: permitted header GET search on other pages; no duplicate directory/dashboard/public search; local page search preserved.');
 
 // Execute the actual private target-discovery function against a small DOM
 // boundary fixture. No selector or target-selection logic is copied from it.

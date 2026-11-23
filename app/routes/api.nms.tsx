@@ -1,6 +1,9 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { digestHex, getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { encryptNmsSnmpCredential } from "../lib/nms-snmp-secret.server";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
+import { loadClientNetworkObservations } from "../lib/online-client-monitoring.server";
+import { VERIFIED_CUSTOMER_ONU_SQL } from "../lib/verified-customer-onu.server";
 
 const json=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 const admin=(s:any)=>s.role==="admin"||s.role==="super_admin";
@@ -14,6 +17,43 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv, session=await getStaffSession(env,request);
  if(!session)return json({success:false,error:"Authentication required"},401);
  if(!can(session,"network.nms.view"))return json({success:false,error:"NMS view permission required"},403);
+ // A row popover receives only this authorized customer's measurements. Keep
+ // this branch before the existing whole-network dashboard reads.
+ const query=new URL(request.url);
+ if(query.searchParams.get("view")==="customer"){
+  if(!can(session,"customers.view"))return json({success:false,error:"Customer view permission required"},403);
+  const customerId=int(query.searchParams.get("customer_id"));
+  if(!customerId)return json({success:false,error:"Valid customer_id is required"},400);
+  const allBranches=admin(session),customerScope=allBranches?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;
+  const customer=await env.DB.prepare("SELECT c.id FROM customers c WHERE c.id=? AND c.archived_at IS NULL"+customerScope)
+    .bind(customerId,...(allBranches?[]:[session.staffId])).first<{id:number}>();
+  if(!customer)return json({success:false,error:"Customer not found"},404);
+  let optical:any=null,opticalState="unmapped";
+  try{
+   const count=await env.DB.prepare("SELECT COUNT(*) AS count FROM nms_onu_pppoe_mappings WHERE customer_id=? AND confidence IN ('manual','auto_mac')").bind(customerId).first<{count:number}>();
+   if(Number(count?.count)>1)opticalState="ambiguous";
+   else if(Number(count?.count)===1){
+    const record=await env.DB.prepare(`SELECT d.name AS olt_name,o.pon_port_key,o.onu_key,o.serial_number,
+      o.learned_mac AS mac_address,o.distance_m,o.rx_power_dbm,o.tx_power_dbm,o.status,o.last_seen_at,m.confidence
+      FROM nms_onu_pppoe_mappings m JOIN customers c ON c.id=m.customer_id AND c.archived_at IS NULL
+      LEFT JOIN packages p ON p.id=c.package_id
+      JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AND r.is_active=1
+      JOIN nms_olt_onus o ON o.id=m.onu_id JOIN network_devices d ON d.id=o.olt_device_id
+      WHERE m.customer_id=? AND ${VERIFIED_CUSTOMER_ONU_SQL}
+      LIMIT 1`).bind(customerId,allBranches?1:0,session.staffId).first<any>();
+    if(record){
+     const timestamp=String(record.last_seen_at||"").replace(" ","T"),seen=Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(timestamp)?timestamp:timestamp+"Z"),now=Date.now();
+     opticalState=!Number.isFinite(seen)||seen>now?"unknown":seen<now-300_000?"stale":"fresh";
+     const numeric=(value:unknown)=>value!==null&&value!==undefined&&Number.isFinite(Number(value))?Number(value):null;
+     optical={...record,distance_m:numeric(record.distance_m),rx_power_dbm:numeric(record.rx_power_dbm),tx_power_dbm:numeric(record.tx_power_dbm)};
+    }else opticalState="unverified";
+   }
+  }catch{opticalState="unavailable";}
+  const network=await loadClientNetworkObservations(env.DB,[customerId],{staffId:session.staffId,allBranches},false,Date.now(),true);
+  const observation=network.observations.get(customerId);
+  return json({success:true,customer_id:customerId,optical_state:opticalState,optical,
+    traffic:{download_bps:observation?.download_bps??null,upload_bps:observation?.upload_bps??null,sampled_at:observation?.rate_sampled_at??null,history:observation?.rate_history||[],state:observation?.ip_state||"unavailable"}});
+ }
  const restricted=!admin(session), scope="(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id)))";
  const bindScope=restricted?[0,session.staffId]:[1,session.staffId];
  const [devices,agents,onus,alerts,splitters,fiberRoutes,auditLogs,interfaces]=await Promise.all([

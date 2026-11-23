@@ -25,6 +25,7 @@ import StaffErpPageAudit from "./components/StaffErpPageAudit";
 import "./styles/jupiter-reference-ui.css";
 import "./styles/jupiter-brand.css";
 import "./styles/erp-responsive.css";
+import "./styles/client-list-shell.css";
 
 // Sidebar navigation: Report > BTRC and Tutorials at bottom; UI-only change. Production build revalidation.
 export const meta: MetaFunction = () => [
@@ -277,10 +278,25 @@ export default function App() {
   },[erpTheme,location.pathname]);
   const canSearchCustomers = sessionRole === "admin" || sessionRole === "super_admin"
     || sessionPermissions.includes("*") || sessionPermissions.includes("customers.view");
+  // These directories own the single, scoped search form for their results.
+  const hasDirectorySearch = ["/customers", "/billing/list", "/billing/collections", "/network/online-clients"].includes(location.pathname.replace(/\/$/, ""));
+  useEffect(()=>{
+    const focusSearch=(event:KeyboardEvent)=>{
+      if(event.defaultPrevented||event.altKey||!(event.ctrlKey||event.metaKey)||event.key.toLowerCase()!=="k")return;
+      const selector=hasDirectorySearch
+        ? '[data-list-search], .list-search input[type="search"], .ocm-filter-form input[name="q"]'
+        : '.j-top-search input[name="q"]';
+      const input=document.querySelector<HTMLInputElement>(selector);
+      if(!input)return;
+      event.preventDefault();input.focus();input.select();
+    };
+    document.addEventListener("keydown",focusSearch);
+    return()=>document.removeEventListener("keydown",focusSearch);
+  },[hasDirectorySearch,location.pathname]);
   const pageTools = <PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/>;
   if (["/login","/forgot-password","/client/login","/client/register"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></div>;
   return (
-    <div className="j-shell" data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+    <div className="j-shell" data-list-page={hasDirectorySearch?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
       {sessionRole && <StaffErpPageAudit />}
@@ -422,7 +438,8 @@ export default function App() {
         <header className="j-topbar" data-dashboard={location.pathname==="/"}>
           
           <button type="button" className="j-menu-toggle" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
-          {canSearchCustomers && location.pathname!=="/" && <CustomerSearch key={location.pathname} t={t}/>}
+          {hasDirectorySearch&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
+          {canSearchCustomers && location.pathname!=="/" && !hasDirectorySearch && <CustomerSearch key={location.pathname} t={t}/>}
           <div className="j-top-actions">
             <div className="j-header-preferences" ref={preferencesMenu} data-open={preferencesOpen} onBlur={event=>{
               if(event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setPreferencesOpen(false);
