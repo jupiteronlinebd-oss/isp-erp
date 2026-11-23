@@ -7,6 +7,7 @@ import {ErpAppearance} from "./components/ErpAppearance";
 import {validAppearance, appearanceKey, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
 import { PageHelp } from "./components/PageHelp";
+import { PageGlobalSearch } from "./components/PageGlobalSearch";
 import { CustomerSearch } from "./components/CustomerSearch";
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
@@ -256,7 +257,7 @@ export default function App() {
     }, 60 * 1000);
     return () => window.clearInterval(heartbeat);
   }, [location.pathname]);
-  if (location.pathname === "/login" || location.pathname === "/forgot-password" || location.pathname === "/client/login") return <div data-help-page=""><PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><Outlet context={{ stats }} /></div>;
+  if (location.pathname === "/login" || location.pathname === "/forgot-password" || location.pathname === "/client/login") return <div data-help-page="">{(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view"))&&<PageGlobalSearch key={location.pathname} language={uiLanguage} t={t}/>}<PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><Outlet context={{ stats }} /></div>;
   return (
     <div className="j-shell" data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
@@ -428,7 +429,7 @@ export default function App() {
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
-        <main className="j-content" data-help-page=""><PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
+        <main className="j-content" data-help-page="">{(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view"))&&<PageGlobalSearch key={location.pathname} language={uiLanguage} t={t}/>}<PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
       </section>
     </div>
   );

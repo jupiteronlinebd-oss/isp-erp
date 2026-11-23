@@ -3,10 +3,10 @@ import { Link } from "react-router";
 
 type CustomerMatch = { id:number; name:string; customer_code?:string; client_code?:string; phone?:string; username?:string };
 
-export function CustomerSearch({t}:{t:(label:string)=>string}) {
+export function CustomerSearch({t,initialQuery="",autoFocus=false,onSelect}:{t:(label:string)=>string;initialQuery?:string;autoFocus?:boolean;onSelect?:()=>void}) {
   const listId=useId();
-  const [query,setQuery]=useState("");
-  const [focused,setFocused]=useState(false);
+  const [query,setQuery]=useState(initialQuery);
+  const [focused,setFocused]=useState(autoFocus);
   const [matches,setMatches]=useState<CustomerMatch[]>([]);
   const [state,setState]=useState<"loading"|"ready"|"error">("loading");
   const term=query.trim();
@@ -37,7 +37,7 @@ export function CustomerSearch({t}:{t:(label:string)=>string}) {
     if(event.key==="Escape"){event.currentTarget.querySelector("input")?.focus();setFocused(false);}
   }}>
     <form action="/customers" method="get" className="j-top-search" role="search">
-      <input name="q" value={query} placeholder={t("Search Customer")} aria-label={t("Search Customer")}
+      <input name="q" autoFocus={autoFocus} value={query} placeholder={t("Search Customer")} aria-label={t("Search Customer")}
         autoComplete="off" role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={open?listId:undefined}
         onFocus={()=>setFocused(true)} onChange={event=>{
           setQuery(event.currentTarget.value);setFocused(true);
@@ -49,9 +49,9 @@ export function CustomerSearch({t}:{t:(label:string)=>string}) {
     {open && <div className="j-search-results" id={listId} role="listbox" aria-label={t("Search Customer")}>
       {state==="loading"?<div className="j-search-state">{t("Searching customers…")}</div>:
         state==="error"?<div className="j-search-state">{t("Search unavailable. Press Enter to open the customer list.")}</div>:
-        matches.length?<>{matches.map(customer=><Link className="j-search-result" role="option" key={customer.id} to={"/customers/"+customer.id}>
+        matches.length?<>{matches.map(customer=><Link onClick={onSelect} className="j-search-result" role="option" key={customer.id} to={"/customers/"+customer.id}>
           <strong>{customer.name}</strong><small>{[customer.client_code||customer.customer_code,customer.phone,customer.username].filter(Boolean).join(" · ")}</small>
-        </Link>)}<Link className="j-search-all" to={"/customers?q="+encodeURIComponent(term)}>{t("See all matching customers")}</Link></>:
+        </Link>)}<Link onClick={onSelect} className="j-search-all" to={"/customers?q="+encodeURIComponent(term)}>{t("See all matching customers")}</Link></>:
         <div className="j-search-state">{t("No matching customers")}</div>}
     </div>}
   </div>;

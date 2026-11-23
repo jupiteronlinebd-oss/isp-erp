@@ -99,11 +99,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       // its company-wide quantity to scoped readers until ownership is available.
       readInventory&&scopeAdmin?db.prepare("SELECT COUNT(*) AS total FROM inventory_items WHERE quantity <= min_quantity").first().catch(()=>null):Promise.resolve(null),
       readPayroll?db.prepare(`SELECT COALESCE(SUM(pay.net_salary),0) AS total FROM payroll pay JOIN staff s ON s.id=pay.staff_id WHERE pay.status='pending' AND ${staffScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
-      readBilling?db.prepare(`SELECT COALESCE(SUM(p.amount),0) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
+      readBilling?db.prepare(`SELECT COALESCE(SUM(p.amount+p.advance_amount),0) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
       readBilling?db.prepare(`SELECT COUNT(DISTINCT p.customer_id) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE strftime('%Y-%m',p.payment_date,'+6 hours')=strftime('%Y-%m','now','+6 hours') AND lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
       readBilling?db.prepare(`SELECT COUNT(*) AS total FROM customers c WHERE c.status='active' AND c.expire_date IS NOT NULL AND c.archived_at IS NULL AND date(c.expire_date)<date('now','+6 hours') AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
       readBilling?db.prepare(`SELECT COALESCE(SUM(c.monthly_bill),0) AS total FROM customers c WHERE c.status='active' AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
-      readBilling?db.prepare(`SELECT COALESCE(SUM(p.amount),0) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE strftime('%Y-%m',p.payment_date,'+6 hours')=strftime('%Y-%m','now','+6 hours') AND lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
+      readBilling?db.prepare(`SELECT COALESCE(SUM(p.amount+p.advance_amount),0) AS total FROM payments p LEFT JOIN customers c ON c.id=p.customer_id WHERE strftime('%Y-%m',p.payment_date,'+6 hours')=strftime('%Y-%m','now','+6 hours') AND lower(p.payment_status)='completed' AND ${customerScope}`).bind(...scopeArgs).first().catch(()=>null):Promise.resolve(null),
       readSupport?db.prepare(`SELECT COALESCE(z.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' WHERE lower(t.status) IN ('open','pending','in_progress') AND ${customerScope} GROUP BY z.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
       readSupport?db.prepare(`SELECT COALESCE(sz.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN config_options bx ON bx.id=c.box_id AND bx.category='box' LEFT JOIN config_options sz ON sz.id=bx.parent_id AND sz.category='sub-zone' WHERE lower(t.status) IN ('open','pending','in_progress') AND ${customerScope} GROUP BY sz.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
       readSupport?db.prepare(`SELECT COALESCE(s.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN staff s ON s.id=t.assigned_to WHERE lower(t.status) IN ('resolved','closed') AND ${customerScope} GROUP BY s.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
@@ -146,7 +146,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       AND lower(i.status) IN ('paid','partial','unpaid','overdue')
   ), balances AS (
     SELECT i.id, i.month, i.amount, i.box_id,
-      COALESCE(SUM(p.amount),0) AS collected,
+      COALESCE(SUM(p.amount+p.advance_amount),0) AS collected,
       CASE WHEN lower(i.status)='paid' THEN 0 ELSE
         MAX(0,i.amount-COALESCE(SUM(p.amount+COALESCE(p.discount_amount,0)),0)) END AS due
     FROM scoped i LEFT JOIN payments p ON p.invoice_id=i.id AND lower(p.payment_status)='completed'
@@ -184,7 +184,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       FROM pop_funding f JOIN pops p ON p.id=f.pop_id
       WHERE f.entry_type='expense' AND substr(f.entry_date,1,7)=strftime('%Y-%m','now','+6 hours')
       AND ${popScope}`).bind(...scopeArgs).first<{total:number}>().catch(()=>null) : null,
-    readBilling?db.prepare(`SELECT p.id,p.amount,p.payment_date,p.payment_method,
+    readBilling?db.prepare(`SELECT p.id,(p.amount+p.advance_amount) AS amount,p.payment_date,p.payment_method,
       COALESCE(sr.name,se.name) AS collector_name,c.name AS customer_name
       FROM payments p LEFT JOIN invoices i ON i.id=p.invoice_id
       LEFT JOIN customers c ON c.id=p.customer_id
@@ -194,7 +194,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       ORDER BY p.payment_date DESC LIMIT 5`).bind(...scopeArgs).all().then(r=>r.results)
       // Some existing production databases may not yet have entry_by;
       // retain the previous read-only query instead of hiding collections.
-      .catch(()=>db.prepare(`SELECT p.id,p.amount,p.payment_date,c.name AS customer_name
+      .catch(()=>db.prepare(`SELECT p.id,(p.amount+p.advance_amount) AS amount,p.payment_date,c.name AS customer_name
         FROM payments p LEFT JOIN invoices i ON i.id=p.invoice_id
         LEFT JOIN customers c ON c.id=p.customer_id
         WHERE lower(p.payment_status)='completed' AND ${customerScope}
@@ -222,10 +222,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   // Only completed recorded payments count as collections. Unrecognized methods
   // stay in Other; they must never be silently presented as digital receipts.
   const todayCollection=readBilling?await db.prepare(`SELECT
-    COALESCE(SUM(p.amount),0) AS total,
-    COALESCE(SUM(CASE WHEN lower(trim(coalesce(p.payment_method,'')))='cash' THEN p.amount ELSE 0 END),0) AS cash,
-    COALESCE(SUM(CASE WHEN lower(trim(coalesce(p.payment_method,''))) IN ('bank','bank_transfer','bkash','nagad','rocket','sslcommerz','manual_send_money') THEN p.amount ELSE 0 END),0) AS digital,
-    COALESCE(SUM(CASE WHEN lower(trim(coalesce(p.payment_method,''))) NOT IN ('cash','bank','bank_transfer','bkash','nagad','rocket','sslcommerz','manual_send_money') THEN p.amount ELSE 0 END),0) AS other
+    COALESCE(SUM(p.amount+p.advance_amount),0) AS total,
+    COALESCE(SUM(CASE WHEN lower(trim(coalesce(p.payment_method,'')))='cash' THEN p.amount+p.advance_amount ELSE 0 END),0) AS cash,
+    COALESCE(SUM(CASE WHEN lower(trim(coalesce(p.payment_method,''))) IN ('bank','bank_transfer','bkash','nagad','rocket','sslcommerz','manual_send_money') THEN p.amount+p.advance_amount ELSE 0 END),0) AS digital,
+    COALESCE(SUM(CASE WHEN lower(trim(coalesce(p.payment_method,''))) NOT IN ('cash','bank','bank_transfer','bkash','nagad','rocket','sslcommerz','manual_send_money') THEN p.amount+p.advance_amount ELSE 0 END),0) AS other
     FROM payments p LEFT JOIN customers c ON c.id=p.customer_id
     WHERE lower(p.payment_status)='completed' AND date(p.payment_date,'+6 hours')=? AND ${customerScope}
   `).bind(todayDhaka,...scopeArgs).first<{total:number;cash:number;digital:number;other:number}>().catch(()=>null):null;
@@ -274,6 +274,8 @@ const dashboardBn: Record<string,string> = {
   "Cash": "নগদ",
   "Digital": "ডিজিটাল",
   "Other": "অন্যান্য",
+  "Unverified": "যাচাই হয়নি",
+  "unpaid client": "জন গ্রাহকের বকেয়া",
   "unpaid clients": "জন গ্রাহকের বকেয়া",
   "Collect due →": "বকেয়া আদায় →",
   "Expiring in 3 Days": "৩ দিনের মধ্যে মেয়াদ শেষ",
@@ -989,7 +991,6 @@ export default function DashboardPage() {
     <header className="jbd-command-bar" aria-label={tr("Quick actions")}>
       <div className="jbd-role-identity">
         <h1 aria-label={roleDashboard}><DashboardIcon name="modules"/>{shell?.roleLabel && <b className="jbd-role-badge">{shell.roleLabel}</b>}{tr("Dashboard")}</h1>
-        {dashboardData.staffDisplayName && <span>{dashboardData.staffDisplayName}</span>}
       </div>
       {menuAccess.customers && <CustomerSearch t={tr}/>}
       <div className="jbd-command-actions">
@@ -1009,7 +1010,7 @@ export default function DashboardPage() {
       </section>}
     </CardRow>
     <CardRow className="jbd-executive-grid" label="Executive KPI overview">
-      {showCustomers&&<Link to="/customers?status=active" className="jbd-executive-card jbd-exec-purple" {...cardLayout.cardProps("clients")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="clients"/></span><span className="jbd-exec-label">{tr("Total Active Clients")}</span><strong>{countLabel(stats.activeCustomers)}</strong><small className="jbd-presence">{presence.available?<><span><i/>{countLabel(presence.online)} {tr("Online")}</span><span><i/>{countLabel(presence.offline)} {tr("Offline")}</span></>:tr("PPPoE presence not verified")}</small></Link>}
+      {showCustomers&&<Link to="/customers?status=active" className="jbd-executive-card jbd-exec-purple" {...cardLayout.cardProps("clients")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="clients"/></span><span className="jbd-exec-label">{tr("Total Active Clients")}</span><strong>{countLabel(stats.activeCustomers)}</strong><small className="jbd-presence">{presence.available?<><span><i/>{countLabel(presence.online)} {tr("Online")}</span><span><i/>{countLabel(presence.offline)} {tr("Offline")}</span>{presence.unknown>0&&<span>{countLabel(presence.unknown)} {tr("Unverified")}</span>}</>:tr("PPPoE presence not verified")}</small></Link>}
       {showBilling&&<Link to="/billing/collections" className="jbd-executive-card jbd-exec-green" {...cardLayout.cardProps("today")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="coins"/></span><span className="jbd-exec-label">{tr("Today's Collection")}</span><strong>{money(todayCollection?.total)}</strong><small className="jbd-methods">{todayCollection?<><span>{tr("Cash")} <b>{money(todayCollection.cash)}</b></span><span>{tr("Digital")} <b>{money(todayCollection.digital)}</b></span>{Number(todayCollection.other)!==0 && <span>{tr("Other")} <b>{money(todayCollection.other)}</b></span>}</>:tr("Collection data unavailable")}</small></Link>}
       {showBilling && <Link to="/billing/collections" className="jbd-executive-card jbd-exec-blue" {...cardLayout.cardProps("month")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="chart"/></span>
         <span className="jbd-exec-label">{tr("Monthly Collected")}</span><strong>{money(receipts)}</strong>
@@ -1017,7 +1018,7 @@ export default function DashboardPage() {
         <small>{tr("Monthly subscription target")} {money(target)}</small>
         {targetPercent !== null && <progress aria-label={tr("Monthly collection target")} value={Math.min(targetPercent,100)} max={100}/>}
       </Link>}
-      {showBilling&&<Link to="/billing/list?payment_status=due" className="jbd-executive-card jbd-exec-red" {...cardLayout.cardProps("due")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="alert"/></span><span className="jbd-exec-label">{tr("Total Outstanding Amount")}</span><strong>{money(finance.due)}</strong><small>{unpaidClientCount} {tr("unpaid clients")} <b className="jbd-collect-link">{tr("Collect due →")}</b></small></Link>}
+      {showBilling&&<Link to="/billing/list?payment_status=due" className="jbd-executive-card jbd-exec-red" {...cardLayout.cardProps("due")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="alert"/></span><span className="jbd-exec-label">{tr("Total Outstanding Amount")}</span><strong>{money(finance.due)}</strong><small>{unpaidClientCount} {tr(Number(unpaidClientCount)===1?"unpaid client":"unpaid clients")} <b className="jbd-collect-link">{tr("Collect due →")}</b></small></Link>}
     </CardRow>
     <CardRow className="jbd-command-mini" label="Quick operational indicators">
       {showCustomers && <section className="jbd-mini-card jbd-client-status" {...cardLayout.cardProps("status")} aria-label={tr("Client status")}>

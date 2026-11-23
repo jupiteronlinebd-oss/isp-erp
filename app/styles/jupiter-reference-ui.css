@@ -822,3 +822,9 @@
   .j-shell .j-topbar>.j-top-actions{grid-column:2;grid-row:1;min-width:0;width:100%;flex-wrap:wrap;justify-content:flex-end}
   .j-shell .j-topbar>.j-top-search-wrap{grid-column:1/-1;grid-row:2;width:100%!important;max-width:none;min-width:0!important}
 }
+
+@media(min-width:1101px){
+  .j-shell:has(.jbd-dashboard) .j-content,.j-shell .j-content>.jbd-dashboard{max-width:none!important;width:100%;box-sizing:border-box}
+  .j-shell:has(.jbd-dashboard)>.j-sidebar{width:154px!important;flex-basis:154px}
+  .j-shell:has(.jbd-dashboard) .j-dashboard-nav-label{overflow-wrap:normal;word-break:normal}
+}

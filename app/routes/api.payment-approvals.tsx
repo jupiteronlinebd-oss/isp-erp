@@ -7,7 +7,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   const session=await getStaffSession(env,request);
   if(!session || !hasPermission(session,"payments.approve")) return Response.json({success:false,error:"Payment approval permission required"},{status:403});
   const {results}=await env.DB.prepare(
-    "SELECT p.id,p.invoice_id,p.customer_id,p.amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.entry_by,p.received_by,"+
+    "SELECT p.id,p.invoice_id,p.customer_id,(p.amount+p.advance_amount) AS amount,p.advance_amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.entry_by,p.received_by,"+
     "c.name AS customer_name,i.invoice_number FROM payments p "+
     "LEFT JOIN customers c ON c.id=p.customer_id LEFT JOIN invoices i ON i.id=p.invoice_id "+
     "WHERE p.payment_status='pending' ORDER BY p.payment_date ASC,p.id ASC LIMIT 100"
@@ -40,7 +40,7 @@ export async function action({context,request}:ActionFunctionArgs) {
     const decision=input.decision==="approve"?"completed":input.decision==="reject"?"rejected":null;
     if(!decision)return Response.json({success:false,error:"Valid decision is required"},{status:400});
     const placeholders=ids.map(()=>"?").join(",");
-    const rows=await env.DB.prepare("SELECT id,invoice_id,customer_id,entry_by,received_by,amount,discount_amount,payment_method,payment_status FROM payments WHERE id IN ("+placeholders+")").bind(...ids).all<{id:number;invoice_id:number;customer_id:number;entry_by:number|null;received_by:number|null;amount:number;discount_amount:number;payment_method:string;payment_status:string}>();
+    const rows=await env.DB.prepare("SELECT id,invoice_id,customer_id,entry_by,received_by,(amount+advance_amount) AS amount,discount_amount,payment_method,payment_status FROM payments WHERE id IN ("+placeholders+")").bind(...ids).all<{id:number;invoice_id:number;customer_id:number;entry_by:number|null;received_by:number|null;amount:number;discount_amount:number;payment_method:string;payment_status:string}>();
     if(rows.results.length!==ids.length||rows.results.some(p=>p.payment_status!=="pending"))
       return Response.json({success:false,error:"One or more selected payments are no longer pending. Refresh and select again."},{status:409});
     // Fail the entire batch before any write if even one payment is outside scope.
@@ -80,7 +80,7 @@ export async function action({context,request}:ActionFunctionArgs) {
   const decision=input.decision==="approve"?"completed":input.decision==="reject"?"rejected":null;
   const reason=typeof input.reason==="string"?input.reason.trim().slice(0,500):"";
   if(!Number.isSafeInteger(paymentId)||paymentId<=0||!decision) return Response.json({success:false,error:"Valid payment_id and decision are required"},{status:400});
-  const payment=await env.DB.prepare("SELECT id,invoice_id,customer_id,entry_by,received_by,payment_status,amount,discount_amount,payment_method FROM payments WHERE id=?")
+  const payment=await env.DB.prepare("SELECT id,invoice_id,customer_id,entry_by,received_by,payment_status,(amount+advance_amount) AS amount,discount_amount,payment_method FROM payments WHERE id=?")
     .bind(paymentId).first<{id:number;invoice_id:number;customer_id:number;entry_by:number|null;received_by:number|null;payment_status:string;amount:number;discount_amount:number;payment_method:string}>();
   if(!payment) return Response.json({success:false,error:"Payment not found"},{status:404});
   if(!(await getPaymentSettlementScope(env.DB,payment.customer_id,session)).allowed)

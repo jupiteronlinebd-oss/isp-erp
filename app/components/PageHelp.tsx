@@ -61,7 +61,7 @@ function helpTargets(root:HTMLElement):HelpTarget[]{
     targets.push({scope,host:h||scope,type:"dialog",title:labelText(h)||scope.getAttribute("aria-label")||"Form"});
   }
   for(const scope of root.querySelectorAll<HTMLElement>("form,[data-help-section]")){
-    if(!visible(scope)||scope.closest("[data-page-help],[inert]"))continue;
+    if(!visible(scope)||scope.closest("[data-page-help],[inert],.j-top-search-wrap"))continue;
     if(scope.matches("form")&&(!scope.querySelector("input:not([type=hidden]),select,textarea")||scope.querySelector("[data-help-section]")))continue;
     if(scope.matches("form") && (scope.closest(modalSelector)?.querySelectorAll("form").length===1||(!root.matches(".j-content")&&root.querySelectorAll("form").length===1)))continue;
     const h=heading(scope), type=scope.matches("form")?"form":"section";

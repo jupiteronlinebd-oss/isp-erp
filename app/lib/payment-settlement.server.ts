@@ -39,7 +39,7 @@ export async function getPaymentSettlementScope(db:D1Database,customerId:number,
 }
 async function ensurePayment(db:D1Database,paymentId:number){
  const p=await db.prepare(
-  "SELECT p.id,p.invoice_id,p.customer_id,p.amount,p.discount_amount,p.payment_method,p.payment_status,"+
+  "SELECT p.id,p.invoice_id,p.customer_id,(p.amount+p.advance_amount) AS amount,p.advance_amount,p.discount_amount,p.payment_method,p.payment_status,"+
   "p.entry_by,p.received_by,p.reference,p.transaction_id,p.payer_phone "+
   "FROM payments p JOIN invoices i ON i.id=p.invoice_id JOIN customers c ON c.id=p.customer_id "+
   "WHERE p.id=? AND i.customer_id=p.customer_id AND i.archived_at IS NULL AND c.archived_at IS NULL"

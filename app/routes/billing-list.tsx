@@ -1,4 +1,4 @@
-import { bulkActions } from "../lib/list-layout";
+import { bulkActions, columnNames } from "../lib/list-layout";
 import { ListColumns, ListActions, ListCells } from "../components/ListColumns";
 import {mergeTable,tableSettings} from "../lib/ui-table.server";
 import { listForStaff,readListLayout } from "../lib/list-layout.server";
@@ -76,12 +76,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(i.amount-COALESCE((SELECT SUM(py.amount+py.discount_amount) FROM payments py WHERE py.invoice_id=i.id AND lower(py.payment_status)='completed'),0),0) ELSE 0 END) due,
       SUM(CASE WHEN i.status='paid' THEN i.amount ELSE 0 END) paid
       FROM invoices i WHERE i.archived_at IS NULL ${invoiceScope} GROUP BY i.customer_id) inv ON inv.customer_id=c.id
-    LEFT JOIN (SELECT customer_id,SUM(amount) received,MAX(payment_date) last_payment FROM payments WHERE payment_status='completed' ${paymentScope} GROUP BY customer_id) pay ON pay.customer_id=c.id
+    LEFT JOIN (SELECT customer_id,SUM(amount+advance_amount) received,SUM(advance_amount) advance,MAX(payment_date) last_payment FROM payments WHERE payment_status='completed' ${paymentScope} GROUP BY customer_id) pay ON pay.customer_id=c.id
     LEFT JOIN customer_connection_state ccs ON ccs.customer_id=c.id`;
   const count=await db.prepare(scopeCte + `SELECT COUNT(*) total ${joins} ${w}`).bind(...scopeArgs,...args).first<{total:number}>();
   const total=Number(count?.total||0), limit=showAll?Math.max(total,1):selectedLimit, pages=Math.max(1,Math.ceil(total/limit)), current=Math.min(page,pages);
   const orderBy=sortKey==="default"?"c.created_at DESC,c.id DESC":`${sortOptions[sortKey]} ${sortDirection},c.created_at DESC,c.id DESC`;
-   const rows=await db.prepare(scopeCte + `SELECT c.id,c.client_code,c.username,c.name,c.phone,c.mobile_number,c.address,c.status,c.billing_status,CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') THEN ccs.connection_status ELSE 'unknown' END connection_status,ccs.connection_status AS observed_connection_status,ccs.last_online_at,ccs.last_checked_at,ccs.offline_since,ccs.online_since,ccs.status_source,c.server_name,c.protocol_type,c.connection_type,c.client_type,c.client_profile,c.is_vip,c.assigned_to,c.expire_date,c.monthly_bill,p.name package_name,p.speed_mbps,b.name box_name,sz.name sub_zone_name,z.name zone_name,COALESCE(inv.due,0) due,COALESCE(pay.received,0) received,pay.last_payment,
+   const rows=await db.prepare(scopeCte + `SELECT c.id,c.client_code,c.username,c.name,c.phone,c.mobile_number,c.address,c.status,c.billing_status,CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') THEN ccs.connection_status ELSE 'unknown' END connection_status,ccs.connection_status AS observed_connection_status,ccs.last_online_at,ccs.last_checked_at,ccs.offline_since,ccs.online_since,ccs.status_source,c.server_name,c.protocol_type,c.connection_type,c.client_type,c.client_profile,c.is_vip,c.assigned_to,c.expire_date,c.monthly_bill,p.name package_name,p.speed_mbps,b.name box_name,sz.name sub_zone_name,z.name zone_name,COALESCE(pay.advance,0) advance,COALESCE(inv.due,0) due,COALESCE(pay.received,0) received,pay.last_payment,
       CASE WHEN inv.due>0 AND inv.partial_count>0 THEN 'partial' WHEN inv.due>0 THEN 'unpaid' WHEN inv.due=0 AND inv.paid_count>0 THEN 'paid' END AS list_payment_status
     ${joins} ${w} ORDER BY ${orderBy} LIMIT ? OFFSET ?`).bind(...scopeArgs,...args,limit,(current-1)*limit).all();
   const billingPeriod=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit"}).format(new Date());
@@ -89,9 +89,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     (SELECT COUNT(DISTINCT i.customer_id) FROM invoices i WHERE i.archived_at IS NULL AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=? AND i.status='paid'
       AND NOT EXISTS(SELECT 1 FROM invoices oi WHERE oi.customer_id=i.customer_id AND oi.archived_at IS NULL AND COALESCE(oi.billing_period,substr(oi.issue_date,1,7))=? AND oi.status IN ('unpaid','partial','overdue')) ${invoiceScope}) paid_clients,
     (SELECT COUNT(DISTINCT i.customer_id) FROM invoices i WHERE i.archived_at IS NULL AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=? AND i.status IN ('unpaid','partial','overdue') ${invoiceScope}) unpaid_clients,
-    (SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE lower(p.payment_status)='completed' AND substr(p.payment_date,1,7)=? ${paymentScope}) received,
+    (SELECT COALESCE(SUM(p.amount+p.advance_amount),0) FROM payments p WHERE lower(p.payment_status)='completed' AND substr(p.payment_date,1,7)=? ${paymentScope}) received,
     (SELECT COALESCE(SUM(MAX(i.amount-COALESCE((SELECT SUM(py.amount+py.discount_amount) FROM payments py WHERE py.invoice_id=i.id AND lower(py.payment_status)='completed'),0),0)),0) FROM invoices i WHERE i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') ${invoiceScope}) due,
     (SELECT COALESCE(SUM(i.amount),0) FROM invoices i WHERE i.archived_at IS NULL AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=? ${invoiceScope}) generated,
+    (SELECT COALESCE(SUM(advance_amount),0) FROM payments WHERE payment_status='completed' ${paymentScope}) advance,
     (SELECT COALESCE(SUM(c.monthly_bill),0) FROM customers c WHERE c.archived_at IS NULL AND c.status='active' ${customerScope}) monthly`).bind(...scopeArgs,billingPeriod,billingPeriod,billingPeriod,billingPeriod,billingPeriod).first();
   // Legacy geography/package tables have no independent customer ownership.
   // Follow the customer-list policy: scoped menus use visible customer references.
@@ -137,7 +138,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const integrationEnv=env as Env & {RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string};
   const smsConfigured=Boolean(smsConfig?.apiUrl);
   const emailConfigured=Boolean(integrationEnv.RESEND_API_KEY?.trim()&&integrationEnv.INVOICE_FROM_EMAIL?.trim());
-  return {listView:await listForStaff(db,session,"billing",rows.results,await mergeTable(db,"billing",await readListLayout(db,"billing"),uiTable)),rows:rows.results,summary,total,pages,page:current,limit,showAll,f,billingPeriod,sortKey,sortDirection:sortDirection.toLowerCase(),servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results,auditRows:auditRows.results,canBulk,canPay,canNotify,canSync,smsConfigured,emailConfigured};
+  const layout=await mergeTable(db,"billing",await readListLayout(db,"billing"),uiTable);
+  const listView=await listForStaff(db,session,"billing",rows.results,layout);
+  const advanceColumn=layout.items.find(item=>item.place==="column"&&columnNames.billing[Number(item.id.slice(1))]==="Advance");
+  if(advanceColumn&&[advanceColumn.permission,advanceColumn.resourcePermission].some(key=>key&&!hasPermission(session,key))&&summary)delete summary.advance;
+  return {listView,rows:rows.results,summary,total,pages,page:current,limit,showAll,f,billingPeriod,sortKey,sortDirection:sortDirection.toLowerCase(),servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results,auditRows:auditRows.results,canBulk,canPay,canNotify,canSync,smsConfigured,emailConfigured};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 const dateText=(v:unknown)=>v?String(v).slice(0,10):"—";
@@ -297,7 +302,7 @@ export default function BillingListPage(){
   <section className="bl-stats">
     <div className="bl-stat"><small>{t("Paid Clients")}</small><strong>{Number(s.paid_clients||0).toLocaleString("en-BD")}</strong><small>{d.billingPeriod}</small></div><div className="bl-stat"><small>{t("Unpaid Clients")}</small><strong>{Number(s.unpaid_clients||0).toLocaleString("en-BD")}</strong><small>{d.billingPeriod}</small></div>
     <div className="bl-stat"><small>{t("Received This Month")}</small><strong>{money(s.received)}</strong><small>{d.billingPeriod}</small></div><div className="bl-stat"><small>{t("Outstanding Due")}</small><strong>{money(s.due)}</strong></div>
-    <div className="bl-stat"><small>{t("Generated This Month")}</small><strong>{money(s.generated)}</strong><small>{d.billingPeriod}</small></div><div className="bl-stat"><small>{t("Advance Amount")}</small><strong>—</strong><small>{t("Advance ledger is not configured.")}</small></div><div className="bl-stat"><small>{t("Monthly Bill Total")}</small><strong>{money(s.monthly)}</strong></div>
+    <div className="bl-stat"><small>{t("Generated This Month")}</small><strong>{money(s.generated)}</strong><small>{d.billingPeriod}</small></div>{s.advance!=null&&<div className="bl-stat"><small>{t("Advance Amount")}</small><strong>{money(s.advance)}</strong></div>}<div className="bl-stat"><small>{t("Monthly Bill Total")}</small><strong>{money(s.monthly)}</strong></div>
   </section></details>
   <nav className="bl-quickbar" aria-label={t("Billing quick filters")}><div className="bl-quick-pills">
     <Link className={!params.has("payment_status")&&!params.has("billing_status")?"is-active":""} to={filterUrl({payment_status:"",billing_status:""})}>{t("All")} ({d.total.toLocaleString("en-BD")})</Link>
@@ -349,7 +354,7 @@ export default function BillingListPage(){
           <td>{r.mobile_number||r.phone||"—"}</td><td>{r.zone_name||"—"}<div className="bl-muted">{[r.sub_zone_name,r.box_name].filter(Boolean).join(" · ")||"—"}</div></td>
           <td>{r.client_type||"—"}{r.client_profile&&<div className="bl-muted">{t(r.client_profile)}</div>}</td><td>{r.connection_type||"—"}</td><td>{r.address||"—"}</td><td>{r.package_name||"—"}</td><td>{r.speed_mbps?r.speed_mbps+" Mbps":"—"}</td>
           <td>{dateText(r.expire_date)}</td><td>{money(r.monthly_bill)}</td><td>{money(r.received)}</td><td title={t("VAT is not tracked in this ledger")}>—</td>
-          <td><span className={"bl-pill "+(Number(r.due)>0?"bl-due":"bl-paid")}>{money(r.due)}</span></td><td title={t("Advance ledger is not configured")}>—</td><td>{dateText(r.last_payment)}</td><td>{r.server_name||"—"}</td>
+          <td><span className={"bl-pill "+(Number(r.due)>0?"bl-due":"bl-paid")}>{money(r.due)}</span></td><td>{money(r.advance)}</td><td>{dateText(r.last_payment)}</td><td>{r.server_name||"—"}</td>
           <td><CustomerConnectionControl customerId={Number(r.id)} observedStatus={r.connection_status} allowed={d.canBulk&&d.canSync} lazy compact/><ConnectionDuration status={r.observed_connection_status} since={r.observed_connection_status==="online"?r.online_since:r.offline_since}/></td>
 
           <td><div className="bl-row-actions"><span className={"bl-pill "+(r.billing_status==="paid"?"bl-paid":r.billing_status==="due"?"bl-due":"")}>{localizedKnownStatus(r.billing_status||"pending")}</span></div></td>

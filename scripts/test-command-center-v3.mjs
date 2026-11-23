@@ -70,7 +70,7 @@ assert.match(topLayout,/defaultTopMenu:TopMenuId\[\] = \["routers","newClient","
 assert.ok(dashboard.includes("filter(id=>menuAccess[id])"),"Filter configured shortcuts by the user's permissions");
 assert.match(dashboard, /const activeSupportTickets = \(tickets as any\[\]\)\.filter\(\(ticket:any\)=>\["open","pending","in_progress"\]\.includes\(String\(ticket\.status\|\|""\)\.trim\(\)\.toLowerCase\(\)\)\)/, "Active Support Tickets excludes resolved and closed tickets");
 assert.match(dashboard, /Active Support Tickets"\)\}<\/h2>[\s\S]*?activeSupportTickets\.map/, "Active Support Tickets renders only the filtered active list");
-assert.match(dashboard, /SELECT p\.id,p\.amount,p\.payment_date,p\.payment_method/, "Recent collections include recorded payment method");
+assert.match(dashboard, /SELECT p\.id,\(p\.amount\+p\.advance_amount\) AS amount,p\.payment_date,p\.payment_method/, "Recent collections include recorded payment method");
 assert.ok(dashboard.includes("COALESCE(sr.name,se.name) AS collector_name"), "Collector only comes from recorded staff");
 assert.ok(dashboard.includes("Some existing production databases may not yet have entry_by"), "Legacy D1 query fallback remains available");
 assert.ok(dashboard.includes('<th scope="col">{tr("Method")}</th><th scope="col">{tr("Collected by")}</th>'), "Collections table exposes method and collector with scoped column headers");
@@ -185,6 +185,7 @@ try {
       (3,1,50,'paid','2026-06',NULL,NULL,NULL),
       (4,1,999,'unpaid','2026-12',NULL,NULL,'archived');
     INSERT INTO payments VALUES (1,30,10,'completed'),(1,70,0,'pending');
+    ALTER TABLE payments ADD COLUMN advance_amount REAL NOT NULL DEFAULT 0;
   `);
   assert.deepEqual(historyDb.prepare(balances+" SELECT month,collected,due FROM balances ORDER BY month").all()
     .map(row=>[row.month,row.collected,row.due]), [["2026-07",30,60],["2026-12",0,200]]);
@@ -229,7 +230,7 @@ assert.ok(dashboard.includes('to="/network/packet-loss"'), "Keep access to the f
 assert.ok(dashboard.includes("<StaffAttendancePunch compact/>") && dashboard.includes("canPunchAttendance && <section"), "Dashboard reuses the verified HRM punch controls only for permitted users");
 assert.match(dashboard, /className="jbd-reference-tables"[\s\S]*?Active Support Tickets[\s\S]*?className="jbd-added-cards"[\s\S]*?className="jbd-add-footer"/, "The default layout puts optional cards and the add control below the two tables");
 assert.ok(!dashboard.includes("<h1>JupiterBD Command Center</h1>") && dashboard.includes('id="dashboard-attendance-heading"'), "Attendance replaces the dashboard title");
-const recentRead = dashboard.slice(dashboard.indexOf("SELECT p.id,p.amount,p.payment_date,p.payment_method"),
+const recentRead = dashboard.slice(dashboard.indexOf("SELECT p.id,(p.amount+p.advance_amount) AS amount,p.payment_date,p.payment_method"),
   dashboard.indexOf("// Expiry in the coming three Dhaka calendar days"));
 assert.ok(recentRead.includes("ORDER BY p.payment_date DESC LIMIT 5\`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null)):Promise.resolve(null)"),
   "Both recent-collection queries must be unavailable on failure, including legacy fallback");
