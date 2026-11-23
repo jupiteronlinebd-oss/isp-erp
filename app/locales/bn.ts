@@ -4166,4 +4166,9 @@ export const bn = {
   "Client Registration": "ক্লায়েন্ট নিবন্ধন",
   "View details": "বিস্তারিত দেখুন",
   "Search selected clients": "নির্বাচিত গ্রাহকদের মধ্যে খুঁজুন",
+  "records · recovery history is retained": "টি রেকর্ড · সংযোগ ফেরানোর ইতিহাস সংরক্ষিত আছে",
+  "ID / PPPoE": "আইডি / PPPoE",
+  "Zone / Sub Zone": "জোন / সাব-জোন",
+  "Mark this customer recovered and return it to Active status?": "এই গ্রাহকের সংযোগ পুনরুদ্ধার করে আবার সক্রিয় করবেন?",
+  "Recovery": "পুনরুদ্ধার",
 } as const;

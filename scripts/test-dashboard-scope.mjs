@@ -25,6 +25,7 @@ async function load(file){
   return module;
 }
 for(const [file,names] of [
+  ['app/lib/language-preference.ts',['requestLanguage']],
   ['app/lib/dashboard-layout.ts',['defaultDashboardLayout','readDashboardLayout','isDashboardLayout','layoutKey']],
   ['app/lib/software-subscription.ts',['readSoftwareSubscription','subscriptionKey','validSubscription']],
   ['app/lib/db.ts',['getDashboardStats','getTickets']],

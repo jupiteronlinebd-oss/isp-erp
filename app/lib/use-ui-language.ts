@@ -1,12 +1,10 @@
+import {requestLanguage} from "./language-preference";
 import { useContext, useSyncExternalStore } from "react";
 import { translateText, type UiLanguage } from "../locales";
 import { UiLanguageContext } from "./ui-language-context";
 
 const storageKey="jupiter-ui-language";
 const notification="jupiter-language-change";
-export function requestLanguage(cookie:string|null):UiLanguage {
-  return /(?:^|;\s*)jupiter-ui-language=en(?:;|$)/.test(cookie||"")?"en":"bn";
-}
 function currentLanguage():UiLanguage {
   try{const saved=localStorage.getItem(storageKey);if(saved==="bn"||saved==="en")return saved;}catch{}
   return requestLanguage(document.cookie);

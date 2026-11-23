@@ -3967,4 +3967,9 @@ export const en = {
   "Client Registration": "Client Registration",
   "View details": "View details",
   "Search selected clients": "Search selected clients",
+  "records · recovery history is retained": "records · recovery history is retained",
+  "ID / PPPoE": "ID / PPPoE",
+  "Zone / Sub Zone": "Zone / Sub Zone",
+  "Mark this customer recovered and return it to Active status?": "Mark this customer recovered and return it to Active status?",
+  "Recovery": "Recovery",
 } as const;

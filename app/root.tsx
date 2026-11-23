@@ -1,4 +1,5 @@
-import {requestLanguage,useUiLanguage} from "./lib/use-ui-language";
+import {useUiLanguage} from "./lib/use-ui-language";
+import {requestLanguage} from "./lib/language-preference";
 import {published,staffProjection} from "./lib/ui-settings.server";
 import {imageUrl,routeKey} from "./lib/ui-catalog";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
