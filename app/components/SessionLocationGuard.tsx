@@ -9,6 +9,7 @@ export default function SessionLocationGuard(){
  const [unavailable,setUnavailable]=useState(false);
  useEffect(()=>{
   let mounted=true,inFlight=false,probing=false,required:boolean|null=null,expired=false;
+  let gpsAttempt=0,gpsStartedAt=0;
   type Status={success?:boolean;required?:boolean;should_logout?:boolean};
   const notice=(value:boolean)=>{if(mounted&&!expired)setUnavailable(value);};
   const observe=(response:Response,data:Status,locationVerified=false)=>{
@@ -43,49 +44,61 @@ export default function SessionLocationGuard(){
   const tick=async()=>{
    if(!mounted||expired||document.visibilityState==="hidden")return;
    if(required===null){void probe(true);return;}
-   if(required===false||inFlight)return;
+   if(required===false)return;
+   // Embedded browsers can leave a permission request or GPS callback pending
+   // indefinitely despite getCurrentPosition's timeout. Retry after two normal
+   // polling intervals, but invalidate the previous attempt before doing so.
+   if(inFlight){
+    if(Date.now()-gpsStartedAt<40_000)return;
+    gpsAttempt++;
+    inFlight=false;
+    notice(true);
+    void probe();
+   }
    if(!navigator.geolocation){notice(true);void probe();return;}
    inFlight=true;
+   gpsStartedAt=Date.now();
+   const attempt=++gpsAttempt;
+   const current=()=>mounted&&!expired&&gpsAttempt===attempt;
+   const release=()=>{if(gpsAttempt===attempt)inFlight=false;};
    if(navigator.permissions?.query){
     try{
      const permission=await navigator.permissions.query({name:"geolocation"});
-     if(!mounted||expired||document.visibilityState==="hidden"){inFlight=false;return;}
-     if(permission.state==="denied"){inFlight=false;notice(true);void probe();return;}
+     if(!current()||document.visibilityState==="hidden"){release();return;}
+     if(permission.state==="denied"){release();notice(true);void probe();return;}
     }catch{
-     // Some browsers reject Permissions API queries even when geolocation works.
-     // The normal GPS callback remains authoritative; never infer revocation.
+     // A rejected Permissions API request is not session revocation.
     }
    }
-   if(!mounted||expired||document.visibilityState==="hidden"){inFlight=false;return;}
+   if(!current()||document.visibilityState==="hidden"){release();return;}
    try{
-   navigator.geolocation.getCurrentPosition(async position=>{
-    if(!mounted||expired){inFlight=false;return;}
-    try{
-     const response=await fetch("/api/session-location",{
-      method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({
-       latitude:position.coords.latitude,
-       longitude:position.coords.longitude,
-       accuracy:position.coords.accuracy,
-       captured_at:position.timestamp
-      })
-     });
-     const data=await response.json() as Status;
-     if(mounted&&!expired)observe(response,data,true);
-    }catch{notice(true);}
-    finally{inFlight=false;}
-   },()=>{
-    inFlight=false;
-    notice(true);
-    // Ask the server about validity instead of inferring expiry from a missing fix.
-    void probe();
-   },{enableHighAccuracy:true,maximumAge:20_000,timeout:8000});
+    navigator.geolocation.getCurrentPosition(async position=>{
+     if(!current())return;
+     try{
+      const response=await fetch("/api/session-location",{
+       method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},
+       body:JSON.stringify({
+        latitude:position.coords.latitude,
+        longitude:position.coords.longitude,
+        accuracy:position.coords.accuracy,
+        captured_at:position.timestamp
+       })
+      });
+      const data=await response.json() as Status;
+      if(current())observe(response,data,true);
+     }catch{if(current())notice(true);}
+     finally{release();}
+    },()=>{
+     if(!current())return;
+     release();
+     notice(true);
+     // Check session validity, never infer logout from an unavailable GPS fix.
+     void probe();
+    },{enableHighAccuracy:true,maximumAge:20_000,timeout:8000});
    }catch{
-    // Some embedded browsers throw synchronously before invoking either GPS callback.
-    // Do not leave inFlight stuck, and do not mistake a browser API failure for logout.
-    inFlight=false;
+    if(!current())return;
+    release();
     notice(true);
-    // Defer the status probe until any outer in-progress probe has released its lock.
     void Promise.resolve().then(()=>probe());
    }
   };
@@ -93,6 +106,9 @@ export default function SessionLocationGuard(){
   const retry=window.setInterval(tick,20_000);
   const onVisible=()=>{
    if(document.visibilityState==="visible"){
+    // Discard callbacks started in a previous foreground session.
+    gpsAttempt++;
+    inFlight=false;
     required=null;
     void probe(true);
    }
