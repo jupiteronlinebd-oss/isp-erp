@@ -203,6 +203,18 @@ principal=actor(100,[]);await assert.rejects(call(),e=>e.status===403);assert.eq
 assert.equal((await apiCall()).status,403);assert.equal(queries,before,'Forbidden API cannot query D1');
 principal=actor(100);failedQuery='AS cash';assert.equal((await call()).todayCollection,null,'D1 failure is unavailable, never a fabricated zero');
 failedQuery='SELECT COUNT(*) AS total FROM customers c';assert.equal((await call()).stats.customers,null,'Failed aggregate is unavailable');
+// An optional authorized billing count read must not silently become zero.
+// Other independently verified financial data and role/scope stay available.
+failedQuery='SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i JOIN customers c';
+const missingUnpaid=await call();
+assert.equal(missingUnpaid.unpaidClientCount,null,'Failed debtor count must be unavailable, not zero');
+assert.equal(missingUnpaid.todayCollection.total,400,'Debtor count outage does not discard verified collection');
+assert.equal(missingUnpaid.dashboardRole,'manager','Optional D1 count outage preserves role');
+failedQuery='COUNT(DISTINCT i.customer_id) AS billingClients';
+const missingBilling=await call();
+assert.deepEqual(plain(missingBilling.billingCounts),{billingClients:null,paidClients:null,partialClients:null},
+  'Failed billing status counts must not fabricate zeros');
+assert.equal(missingBilling.stats.customers,2,'Independent scoped customer total remains verified');
 failedQuery='';
 // The shared root loader owns only optional chrome badges/appearance: a
 // degraded read must not turn every permitted menu/card into a route 500, or
