@@ -116,13 +116,18 @@ try:
         ':if (([:typeof $a]!="num") || ([:typeof $z]!="num")) do={ :error "Missing graph block" }; '
         f'/system script add name=r5-fixture source=({quoted} . [:pick $src $a $z]) }}'
     )
-    command("/system script run r5-fixture")
+    print("Fixture source:", command(':put [:pick [/system script get r5-fixture source] 0 300]'), flush=True)
+    print("Fixture tail:", command('{ :local s [/system script get r5-fixture source]; :put [:pick $s ([:len $s]-250) [:len $s]] }'), flush=True)
+    def sample():
+        print("Guest CPU and condition:", command('{ :local cpu [/system resource get cpu-load]; :put ([:typeof $cpu] . "/" . $cpu . "/" . ($cpu < 70)) }'), flush=True)
+        print("Sampler result:", command("/system script run r5-fixture"), flush=True)
+    sample()
     assert not events, "A single counter reading cannot measure throughput"
     print("Interface counters:", command(':put [/interface print stats as-value proplist=name,rx-byte,tx-byte where type="ether"]'), flush=True)
     print("First snapshot:", command('{ :global josR5PortBase; :global josR5PortTime; :put ([:typeof [/system resource get uptime]] . "/" . [:typeof $josR5PortTime] . "/" . [:len $josR5PortBase]) }'), flush=True)
     time.sleep(31)
     require_output(':put ([/tool fetch url=http://10.0.2.100/fixture.txt as-value output=user]->"status")', "finished")
-    command("/system script run r5-fixture")
+    sample()
     print("Guest warnings:", command('/log print without-paging where topics~"warning"'), flush=True)
     print("Observed traffic samples:", events, flush=True)
     assert {event["interface_name"] for event in events} == {"aggregate", "ether1"}, events
