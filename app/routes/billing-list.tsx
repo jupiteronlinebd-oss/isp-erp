@@ -16,7 +16,10 @@ const PAGE_SIZES = [10, 25, 50, 100, 250, 500, 1000];
 const textParam = (v: string | null) => (v || "").trim().slice(0, 80);
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env & AuthEnv;
-  const session = await getStaffSession(env, request);
+  // A transient failure in this second session read is not revocation.
+  // Preserve real 401/403 decisions while making infrastructure failure retryable.
+  const session = await getStaffSession(env, request, false, {throwOnError:true})
+    .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503}); });
   if (!session) throw new Response("Unauthorized", { status: 401 });
   if (!hasPermission(session, "billing.view")) throw new Response("Billing view permission required", { status: 403 });
   const db = env.DB;
