@@ -29,8 +29,8 @@ function load(file) {
   } }, { filename: file });
   return exports;
 }
-const { GroupedListCells } = load('app/components/ListColumns.tsx');
-const { listItem } = load('app/lib/list-layout.ts');
+const { GroupedListCells, ListColumns, ListActions } = load('app/components/ListColumns.tsx');
+const { listItem, initialItems } = load('app/lib/list-layout.ts');
 const h = React.createElement;
 let controlMounts = 0;
 function Control() { controlMounts++; return h('button', { type: 'button', role: 'switch', 'aria-checked': false }, 'OFF'); }
@@ -68,6 +68,8 @@ assert.match(html, /--list-text:#123456/);
 assert.match(html, /--list-background:#fedcba/);
 assert.match(html, /data-roster-label="ON \/ OFF"/);
 assert.match(html, /data-roster-group="custom"/);
+assert.match(html, /data-roster-list="clients" data-roster-fields="c0 c2" data-roster-order="custom"/);
+assert.doesNotMatch(html, /data-roster-fields="[^"]*(?:c1 |c3 |c7 )/);
 const hidden = render({ ...view, items: view.items.filter(item => item.id !== customId && item.id !== 'c23') });
 assert.doesNotMatch(hidden, /Floor 3|data-roster-group="custom"|role="switch"|ON \/ OFF/);
 language = 'bn';
@@ -79,4 +81,27 @@ const heading = renderToStaticMarkup(h('table', null, h('thead', null, h('tr', n
 assert.match(heading, /scope="col"/);
 assert.match(heading, /href="\/customers\?sort=code"/);
 assert.doesNotMatch(heading, /Private denied group/);
-console.log('PASS actual grouped roster: denied values excluded, permitted custom fields, labels and color hooks retained, sortable headers, one control and one responsive row body.');
+assert.match(heading, /data-roster-fields="c0 c2"/);
+assert.match(heading, /data-list-col="c0"/,'sort actions retain source field visibility');
+const nested = [...cells];
+nested[2] = h('td', {key:2}, h('span', {'data-list-col':'c23'}, 'Source-dependent badge'));
+const nestedHtml = renderToStaticMarkup(h('table',null,h('tbody',null,h('tr',null,h(GroupedListCells,{list:'clients',view,row,groups},nested)))));
+assert.match(nestedHtml, /data-roster-fields="c0 c2"/,'nested source markers do not count as group members');
+const defaultHidden = {...view,items:view.items.map(item=>({...item,showByDefault:item.id==='c23'}))};
+const visibility = renderToStaticMarkup(h(ListColumns,{list:'clients',view:defaultHidden}));
+assert.match(visibility,/data-roster-list="clients"/);
+assert.match(visibility,/data-roster-fields~="c23"/);
+assert.doesNotMatch(visibility,/data-roster-fields~="c0"/,'default-hidden fields cannot keep an empty group visible');
+const commands={refresh:h('button'),excel:h('button'),csv:h('button')};
+const defaultView={revision:0,canManage:true,items:initialItems('clients')};
+const toolbar=renderToStaticMarkup(h(ListActions,{list:'clients',view:defaultView,commands,mode:'page',compact:true}));
+assert.match(toolbar,/>Add Client<\/a>/);
+assert.match(toolbar,/data-menu-key="clients-import"[^>]*>Import<\/a>/);
+assert.equal((toolbar.match(/data-menu-key="clients-excel"/g)||[]).length,1);
+assert.equal((toolbar.match(/data-menu-key="clients-csv"/g)||[]).length,1);
+assert.match(toolbar,/class="list-menu roster-page-more"[\s\S]*data-menu-key="clients-refresh"/,'refresh belongs to the default overflow menu');
+const customToolbar=renderToStaticMarkup(h(ListActions,{list:'clients',view:{...defaultView,revision:4,items:defaultView.items.map(item=>item.id==='new'?{...item,label:'My custom add',text:'#123456',background:'#fedcba'}:item)},commands,mode:'page',compact:true}));
+assert.match(customToolbar,/>My custom add<\/a>/);
+assert.match(customToolbar,/color:#123456;background:#fedcba/);
+assert.doesNotMatch(customToolbar,/roster-page-export|roster-page-more/,'saved placement is not replaced by the reference toolbar');
+console.log('PASS actual grouped roster: permission/visibility metadata, custom fields/order/colors, source-aware sorting, one control tree, default compact toolbar and saved toolbar preservation.');

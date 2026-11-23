@@ -191,7 +191,7 @@ def verify_single_onoff_control():
     assert 'aria-checked={displayed===null?"mixed":displayed==="on"}' in component, "Unknown configured state must be accessible and indeterminate"
     pages = {
         "customers._index.tsx": "observedStatus={customer.connection_status}",
-        "billing-list.tsx": "observedStatus={r.connection_status}",
+        "billing-list.tsx": "observedStatus={observedPresence(r)}",
         "customers.$customerId.tsx": "observedStatus={c.connection_status}",
         "customers.$customerId.edit.tsx": "observedStatus={c.connection_status}",
     }

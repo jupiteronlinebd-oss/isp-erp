@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import vm from "node:vm";
+import ts from "typescript";
 
 const read = (path) => readFileSync(path, "utf8");
 const shell = read("app/root.tsx");
@@ -59,5 +62,42 @@ assert.ok(theme.includes(".jbd-dashboard:not([data-theme=\"dark\"])"), "Dashboar
 assert.ok(theme.includes("@media(max-width:750px)"), "Client forms and dashboard must remain responsive");
 assert.ok(theme.includes(".j-shell:not([data-theme=\"dark\"]) .j-sidebar"), "Branding must preserve dark theme overrides");
 console.log("PASS: reference logo, live V3 dashboard, preserved create/edit forms, KYC, map, tabs and responsive UI");
+
+// Exercise actual published rules with both table density choices. Repeated
+// data-list-col markers on grouped fields/avatar/traffic must not gain padding.
+const publishedExports = {};
+const require = createRequire(import.meta.url);
+vm.runInNewContext(ts.transpileModule(read("app/components/PublishedUi.tsx"), {
+  fileName: "PublishedUi.tsx",
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+}).outputText, {
+  exports: publishedExports,
+  require(name) {
+    if (name === "react/jsx-runtime") return require(name);
+    if (name === "react-router") return {};
+    if (name.endsWith("/ui-catalog")) return { routeKey: path => path.replace(/^\//, "").replace(/[^a-zA-Z0-9_.:-]/g, "-") };
+    throw new Error("Unexpected published-rules dependency: " + name);
+  },
+});
+function publishedDensity(path, clientDensity, billingDensity) {
+  return publishedExports.PublishedRules({path, ui: {
+    tables: [{key: "clients", density: clientDensity}, {key: "billing", density: billingDensity}],
+    widgets: [], helpLocations: [], appearanceOverrides: [],
+  }}).props.children;
+}
+for (const [clientDensity, billingDensity] of [["compact", "comfortable"], ["comfortable", "compact"]]) {
+  for (const [path, density] of [["/customers", clientDensity], ["/billing/list", billingDensity]]) {
+    const css = publishedDensity(path, clientDensity, billingDensity);
+    const rule = css.match(/^([^{}]+)\{padding-block:(\d+)px!important\}$/);
+    assert.ok(rule, "The selected route receives exactly one density rule");
+    assert.equal(Number(rule[2]), density === "compact" ? 3 : 9, "Saved compact/comfortable density is preserved");
+    const selectors = rule[1].split(",").map(selector => selector.trim());
+    assert.ok(selectors.every(selector => /(?:^|\s)(th|td)\[data-(list-col|roster-group)\]$/.test(selector)), "Density targets cells only, never inner div/span/i visibility markers");
+    assert.ok(selectors.includes("th[data-list-col]") && selectors.includes("td[data-list-col]"), "Original list cells retain density");
+    assert.ok(selectors.some(selector => /^\.client-roster-table\s+td\[data-roster-group\]$/.test(selector)), "Grouped body cells receive density once");
+  }
+}
+assert.equal(publishedDensity("/reports", "compact", "comfortable"), "", "An unrelated route does not inherit list density");
+console.log("PASS: actual published density rules preserve compact/comfortable cell padding without padding grouped field or visibility wrappers");
 
 
