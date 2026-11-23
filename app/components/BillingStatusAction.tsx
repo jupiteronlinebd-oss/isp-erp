@@ -4,7 +4,6 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { ListActionDisclosure, restoreDisclosureFocus } from "./ListColumns";
 import { useBillReceiveAppearance } from "./bill-receive-appearance";
 import { ReferencedMonthsField } from "./ReferencedMonthsField";
-import { PaymentMethodBadge } from "./BrandIcon";
 import "../styles/billing-status-action.css";
 import { publishCustomerUpdate } from "../lib/customer-updates";
 
@@ -271,8 +270,8 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
         <div className="quick-collect-footer"><a href={"/billing/collections?period=custom&q=" + encodeURIComponent(String(submission.receipt_id))}>{bn ? "আদায়ের তথ্য দেখুন" : "View Payment Entry"}</a>
           <button type="button" onClick={props.onClose}>{t("Done")}</button></div>
       </section> : <>
-        {(!ready||!data?.canCreate||!invoices.length)&&<label className="quick-collect-month">{copy("billingMonth",bn?"বিলের মাস":"Bill Month")}
-          <input type="month" value={billMonth} disabled={saving || uncertain} onChange={event => chooseMonth(event.target.value)} />
+        {(!ready||!data?.canCreate||!invoices.length)&&<label className="quick-collect-month">{bn?"ইনভয়েসের মাস":"Invoice Month"}
+          <input type="month" data-collection-invoice-month="" value={billMonth} disabled={saving || uncertain} onChange={event => chooseMonth(event.target.value)} />
         </label>}
         {!ready && <p role="status">{bn ? "ইনভয়েসের তথ্য আসছে…" : "Loading invoice details…"}</p>}
         {ready && (!props.allowed || !data?.canCreate) && <p role="alert">{bn ? "বিল আদায়ের অনুমতি প্রয়োজন।" : "Payment collection permission required."}</p>}
@@ -309,21 +308,27 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
                   <option value={currentStaffId}>{data.entryByName || (bn?"বর্তমান ব্যবহারকারী":"Signed-in staff")}</option>
                   {scopedReceivers.map(member=><option key={member.id} value={member.id}>{member.name}</option>)}
                 </select>:<input aria-label={copy("receivedBy",t("Received By"))} readOnly value={data.entryByName || (bn?"বর্তমান ব্যবহারকারী":"Signed-in staff")} />)}
-                {fact(copy("method",t("Payment Method")),<div className="quick-collect-method">
-                  <select data-collection-method="" aria-label={copy("method",t("Payment Method"))} value={method} onChange={event=>setMethod(event.target.value)}>{[["cash","Cash"],["bkash","bKash"],["nagad","Nagad"],["rocket","Rocket"],["bank","Bank"],["bank_transfer","Bank Transfer"],["manual_send_money","Manual Send Money"],["other","Other"]].map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select>
-                  <button type="button" className="quick-collect-cash" data-collection-cash="" aria-label={t("Cash")} aria-pressed={method==="cash"} onClick={()=>setMethod("cash")}>{method==="cash"?<PaymentMethodBadge method={method}/>:t("Cash")}</button>
-                  {method!=="cash"&&<span className="quick-collect-method-badge"><PaymentMethodBadge method={method}/></span>}
-                </div>)}
               </div>
+              <label className="quick-collect-method">
+                <span>{copy("method",t("Payment Method"))}</span>
+                <select data-collection-method="" value={method} onChange={event=>setMethod(event.target.value)}>{[
+                  ["cash",bn?"ক্যাশ (Cash)":"Cash"],["bkash","bKash"],["nagad",bn?"নগদ (Nagad)":"Nagad"],
+                  ["rocket","Rocket"],["bank",t("Bank")],["bank_transfer",t("Bank Transfer")],
+                  ["manual_send_money",t("Manual Send Money")],["other",t("Other")],
+                ].map(([value,label])=><option key={value} value={value}>{label}</option>)}</select>
+              </label>
+              {selected&&<ReferencedMonthsField key={invoiceId} label={copy("billingMonth",bn?"বিলের মাস (শুধু উল্লেখের জন্য)":"Bill Month (reference only)")}
+                initialYear={Number(selected.billing_period?.slice(0,4))||Number(today.slice(0,4))||new Date().getFullYear()} months={referencedMonths} onChange={setReferencedMonths} bn={bn} available={data.referencedMonthsAvailable===true} />}
               <div className="quick-collect-month-print">
-                <label className="quick-collect-month">{copy("billingMonth",bn?"বিলের মাস":"Bill Month")}
-                  <input type="month" aria-label={copy("monthSelect",bn?"বিলের মাস নির্বাচন":"Select bill month")} value={billMonth} onChange={event=>chooseMonth(event.target.value)} />
-                </label>
+                {selected&&<details className="quick-collect-invoice-period"><summary>{bn?"অন্য মাসের ইনভয়েস খুঁজুন":"Find another invoice month"}</summary>
+                  <label className="quick-collect-month">{bn?"ইনভয়েসের মাস":"Invoice Month"}
+                    <input type="month" data-collection-invoice-month="" value={billMonth} onChange={event=>chooseMonth(event.target.value)} />
+                  </label>
+                </details>}
                 {selected&&data.canPrintInvoice?<a data-collection-print-invoice="" href={`/billing/invoices/print?invoice_id=${selected.id}&customer_id=${props.customerId}`} target="_blank" rel="noopener noreferrer">{bn?"ইনভয়েস প্রিন্ট / PDF":"Print Invoice / Save as PDF"}</a>
                  : <small>{bn?"ইনভয়েস প্রিন্ট অনুপলব্ধ":"Invoice printing unavailable"}</small>}
               </div>
             </div>
-            {(data.referencedMonthsAvailable||referencedMonths.length>0)&&selected&&<ReferencedMonthsField key={invoiceId} months={referencedMonths} onChange={setReferencedMonths} bn={bn} available={data.referencedMonthsAvailable===true} />}
             <div className="quick-collect-amount-table">
               <table><thead><tr><th scope="col">{bn?"বিবরণ":"Details"}</th><th scope="col">{bn?"পরিমাণ ও তথ্য":"Amount / Info"}</th></tr></thead>
                 <tbody>

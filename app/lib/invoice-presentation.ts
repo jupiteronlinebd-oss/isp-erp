@@ -1,14 +1,19 @@
 import type {UiConfig, UiDocument} from "./ui-types";
+import {defaultInvoicePaperMode,isInvoicePaperMode,type InvoicePaperMode} from "./invoice-paper";
 export const invoiceBrandKey = "billing.invoice_brand.v1";
 export const invoiceBrandPermission = "settings.invoice_brand.manage";
-export const invoiceDefaults = { showLogo: true, showAddress: false, address: "", revision: "", logoAsset:"", customPresentation:false };
+export const invoiceDefaults = { paperMode:defaultInvoicePaperMode as InvoicePaperMode, showLogo: true, showAddress: false, address: "", revision: "", logoAsset:"", customPresentation:false };
 export type InvoiceBrand = typeof invoiceDefaults;
-export async function readInvoiceBrand(db: D1Database): Promise<InvoiceBrand> {
+export async function readInvoiceBrandSnapshot(db: D1Database): Promise<{settings:InvoiceBrand;raw:string|null}> {
   const row = await db.prepare("SELECT value FROM settings WHERE key=?").bind(invoiceBrandKey).first<{value:string}>();
-  if (!row) return invoiceDefaults;
+  if (!row) return {settings:{...invoiceDefaults},raw:null};
   const value = JSON.parse(row.value) as InvoiceBrand;
-  return { showLogo:value.showLogo === true, showAddress:value.showAddress === true,
-    address:String(value.address || ""), revision:String(value.revision || ""), logoAsset:/^a[a-f0-9-]{36}$/.test(String(value.logoAsset))?value.logoAsset:"", customPresentation:value.customPresentation===true };
+  return {raw:row.value,settings:{ showLogo:value.showLogo === true, showAddress:value.showAddress === true,
+    address:String(value.address || ""), revision:String(value.revision || ""), logoAsset:/^a[a-f0-9-]{36}$/.test(String(value.logoAsset))?value.logoAsset:"", customPresentation:value.customPresentation===true,
+    paperMode:isInvoicePaperMode(value.paperMode)?value.paperMode:defaultInvoicePaperMode }};
+}
+export async function readInvoiceBrand(db: D1Database): Promise<InvoiceBrand> {
+  return (await readInvoiceBrandSnapshot(db)).settings;
 }
 export async function printedBrand(db:D1Database,kind:"invoice"|"receipt"="invoice") {
   let row:{config_json:string}|null=null;
@@ -16,13 +21,14 @@ export async function printedBrand(db:D1Database,kind:"invoice"|"receipt"="invoi
   catch(error){if(!String(error).includes("no such table"))throw error;}
   const local=await readInvoiceBrand(db);
   const dedicated=kind==="invoice";
+  const paper=dedicated?{invoicePaperMode:local.paperMode}:{};
   const invoiceLogo=dedicated&&local.logoAsset?"/ui-assets/"+local.logoAsset:"";
   if(row){const config=JSON.parse(row.config_json) as UiConfig,brand=config.branding,document=config.documents.find(d=>d.kind===kind)!;
     const own=dedicated&&local.customPresentation;
-    return {showLogo:(own?local.showLogo:document.showLogo)&&(!!invoiceLogo||brand.logoMode!=="hidden"),logo:invoiceLogo||(brand.logoMode==="uploaded"?"/ui-assets/"+brand.logoAsset:"/jupiter-logo.svg"),
+    return {...paper,showLogo:(own?local.showLogo:document.showLogo)&&(!!invoiceLogo||brand.logoMode!=="hidden"),logo:invoiceLogo||(brand.logoMode==="uploaded"?"/ui-assets/"+brand.logoAsset:"/jupiter-logo.svg"),
       companyName:brand.companyName,address:own?(local.showAddress?local.address:""):(document.showAddress?brand.address:""),document};}
   const brand=local;
-  return {showLogo:brand.showLogo,address:brand.showAddress?brand.address:"",companyName:"Jupiter Online Services",logo:invoiceLogo||"/jupiter-logo.svg",document:null as UiDocument|null};
+  return {...paper,showLogo:brand.showLogo,address:brand.showAddress?brand.address:"",companyName:"Jupiter Online Services",logo:invoiceLogo||"/jupiter-logo.svg",document:null as UiDocument|null};
 }
 
 export type PrintedBrand = Awaited<ReturnType<typeof printedBrand>>;

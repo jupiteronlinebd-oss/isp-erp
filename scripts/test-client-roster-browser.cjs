@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
+const { execFileSync } = require('node:child_process');
 const { chromium } = require('playwright');
 const { buildPreview } = require('./client-roster-preview.cjs');
 const repo = path.resolve(__dirname, '..');
@@ -259,7 +260,7 @@ async function checkSavedCollection(page,name,label){
   let dialog=page.locator('dialog.quick-collect-dialog');await dialog.locator('[data-collection-invoice]').waitFor({state:'attached'});
   assert.equal(await dialog.locator('[data-collection-invoice]').inputValue(),'101','A paid customer keeps an exact existing invoice for advance allocation');
   assert.equal(await dialog.locator('[data-collection-print-invoice]').getAttribute('href'),'/billing/invoices/print?invoice_id=101&customer_id=1');
-  assert.equal(await dialog.locator('input[type="month"]').inputValue(),'2026-11','Paid starts with the true invoice month');
+  assert.equal(await dialog.locator('[data-collection-invoice-month]').inputValue(),'2026-11','Paid starts with the true invoice month');
   assert.equal(await dialog.locator('[data-collection-amount]').inputValue(),'','A paid invoice does not prefill a fabricated amount');
   await dialog.locator('[data-collection-amount]').fill('125');
   assert.equal(await dialog.locator('[data-allocation="applied"]').innerText(),'৳0');
@@ -284,10 +285,10 @@ async function checkSavedCollection(page,name,label){
   assert.equal(await dialog.locator('input[aria-label="Discount"]').count(),0,'Advance-only cannot apply discount');
   assert.match(await dialog.innerText(),/VAT is not tracked/);
   assert.equal(await advanced.isVisible(),true);
-  const cash=dialog.locator('[data-collection-cash]');
-  await cash.click();
-  assert.equal(await cash.getAttribute('aria-pressed'),'true');
-  assert.equal(await dialog.locator('[data-collection-method]').inputValue(),'cash');
+  const method=dialog.locator('[data-collection-method]');
+  assert.equal(await method.inputValue(),'cash');
+  assert.equal(await method.locator('option').first().getAttribute('value'),'cash');
+  assert.ok((await method.boundingBox()).height>=44);
   await page.screenshot({path:path.join(output,label+'-paid-advance.png'),fullPage:false});
   await dialog.locator('.quick-collect-close').click();await page.keyboard.press('Escape');
   const noInvoice=rows.nth(3).locator('.billing-status-button.no-invoice');
@@ -303,10 +304,10 @@ async function checkSavedCollection(page,name,label){
     await page.locator('table.client-roster-table tbody>tr').nth(3).locator('.billing-status-button.no-invoice').click();
     dialog=page.locator('dialog.quick-collect-dialog');
     await dialog.getByText('No eligible invoice for the selected month. Choose another month.',{exact:true}).waitFor();
-    assert.equal(await dialog.locator('input[type="month"]').inputValue(),'2026-11');
+    assert.equal(await dialog.locator('[data-collection-invoice-month]').inputValue(),'2026-11');
     assert.equal(await dialog.locator('form').count(),0,'No invoice from another month leaks into the selected month');
     const requestsBefore=await page.evaluate(()=>window.__fixtureRequests.length);
-    await dialog.locator('input[type="month"]').fill('2026-10');
+    await dialog.locator('[data-collection-invoice-month]').fill('2026-10');
     await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='204');
     assert.deepEqual(await page.evaluate(start=>window.__fixtureRequests.slice(start).filter(request=>request.url!=='/api/session-heartbeat').map(({url,method})=>({url,method})),requestsBefore),[
       {url:'/billing/collections?customer_id=4&billing_period=2026-10&collection_request=1',method:'LOADER'}
@@ -529,7 +530,7 @@ async function main() {
           assert.match(await dialog.locator('[data-collection-client-code]').innerText(),/^JBD-1002$/);
           const note=dialog.locator('.quick-collect-note textarea');
           assert.equal(await note.isVisible(),true,'Remarks is visible without expanding Collection details');
-          assert.equal(await dialog.locator('[data-collection-cash]').getAttribute('aria-pressed'),'true','Cash starts visibly selected');
+          assert.equal(await dialog.locator('[data-collection-method]').inputValue(),'cash','Cash starts visibly selected');
           assert.equal(await dialog.locator('input[aria-label="Discount"]').isVisible(),true,'Authorized discount is visible');
           assert.equal(await note.getAttribute('required'),null,'Remarks remains optional');
           await note.focus();await page.keyboard.type('Fixture keyboard note');
@@ -636,7 +637,7 @@ async function main() {
         const modal=page.locator('dialog[open].quick-collect-dialog');
         await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='101');
         assert.equal(await modal.locator('select[data-collection-invoice]').count(),0);
-        assert.equal(await modal.locator('[data-collection-cash]').getAttribute('aria-pressed'),'true');
+        assert.equal(await modal.locator('[data-collection-method]').inputValue(),'cash');
         assert.equal(await modal.locator('.quick-collect-extra').isVisible(),true);
         await modal.locator('[data-collection-amount]').fill('125');
         assert.equal(await modal.locator('[data-allocation="advance"]').innerText(),'৳125');
@@ -654,17 +655,82 @@ async function main() {
       }catch(error){failures.push(label+': '+error.message+' '+fixtureErrors.join('; '));console.error('FAIL '+failures.at(-1));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:false}).catch(()=>{});}
       finally{await page.close();}
     }
+    for(const theme of ['light','dark']){
+      const label='bill-receive-method-month-bn-'+theme,page=await browser.newPage({viewport:{width:390,height:900}});
+      try {
+        await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+        await page.goto(origin+'/?page=billing&theme='+theme+'&language=bn&references=enabled');
+        await page.locator('table.client-roster-table tbody>tr').nth(1).locator('.billing-status-button').click();
+        const dialog=page.locator('dialog[open].quick-collect-dialog');
+        const method=dialog.locator('[data-collection-method]');
+        const invoice=dialog.locator('[data-collection-invoice]'), cash=dialog.locator('[data-collection-amount]');
+        await method.waitFor();
+        assert.deepEqual(await method.locator('option').evaluateAll(elements=>elements.filter(x=>['cash','nagad'].includes(x.value)).map(x=>[x.value,x.text])),[['cash','ক্যাশ (Cash)'],['nagad','নগদ (Nagad)']]);
+        assert.equal(await method.inputValue(),'cash');
+        assert.ok((await method.boundingBox()).height>=44);
+        await page.screenshot({path:path.join(output,label+'-method.png'),fullPage:false});
+        await method.selectOption('nagad');
+        await page.screenshot({path:path.join(output,label+'-nagad.png'),fullPage:false});
+        assert.equal(await dialog.locator('[data-collection-reference]').count(),1);
+        await method.selectOption('cash');
+        assert.equal(await dialog.locator('[data-collection-reference]').count(),0);
+        const invoiceBefore=await invoice.inputValue(), cashBefore=await cash.inputValue();
+        const requestsBefore=await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.method==='LOADER').length);
+        assert.equal(await dialog.locator('[data-collection-invoice-month]').isVisible(),false);
+        await dialog.locator('.quick-collect-reference-picker summary').click();
+        await dialog.locator('[data-collection-reference-month="2026-08"]').check();
+        await dialog.locator('[data-collection-reference-month="2026-11"]').check();
+        assert.equal(await dialog.locator('.quick-collect-month-references ul li').count(),2);
+        assert.equal(await invoice.inputValue(),invoiceBefore);
+        assert.equal(await cash.inputValue(),cashBefore);
+        assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.method==='LOADER').length),requestsBefore);
+        await page.screenshot({path:path.join(output,label+'-checkbox-list.png'),fullPage:false});
+        await dialog.locator('.quick-collect-reference-picker summary').click();
+        await page.screenshot({path:path.join(output,label+'-chips.png'),fullPage:false});
+        await dialog.locator('.quick-collect-month-references ul li button').first().click();
+        assert.equal(await dialog.locator('.quick-collect-month-references ul li').count(),1);
+        assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
+      }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
+    {
+      const label='invoice-paper-owner-settings',page=await browser.newPage({viewport:{width:1024,height:768}});
+      try{
+        execFileSync(process.execPath,[path.join(repo,'scripts/test-invoice-paper-settings.cjs')],{
+          cwd:repo,env:{...process.env,INVOICE_PRINT_FIXTURE_DIR:output},stdio:'inherit'
+        });
+        await page.route('**/*',route=>route.abort());
+        await page.setContent(fs.readFileSync(path.join(output,'settings.html'),'utf8'));
+        const paper=page.locator('select[name="paperMode"]');
+        assert.deepEqual(await paper.locator('option').evaluateAll(options=>options.map(option=>option.value)),['auto','a4']);
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+      }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
     for(const [id,state] of [[101,'Paid'],[102,'Due']]){
-      const page=await browser.newPage({viewport:{width:920,height:960}}),label='invoice-print-'+state.toLowerCase();
+      const label='invoice-print-'+state.toLowerCase(),page=await browser.newPage({viewport:{width:1280,height:960}});
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
         await page.goto(origin+'/?page=print&invoice_id='+id);
-        const sheet=page.locator('.jos-invoice');
+        const sheet=page.locator('.jos-invoice'), paper=page.locator('.invoice-print-head select');
         await sheet.waitFor();
         assert.equal(await sheet.count(),1);
         assert.equal(await sheet.locator('.ji-number h2').innerText(),'JBD-2026-'+(id-100));
         assert.equal(await sheet.locator('.ji-status').innerText(),state);
-        await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+        assert.equal(await paper.inputValue(),'auto');
+        await page.locator('.invoice-print-head').screenshot({path:path.join(output,label+'-controls.png')});
+        for(const [mode,width,height] of [['auto',612,792],['a4',595,842]]){
+          await paper.selectOption(mode);
+          const pdf=await page.pdf({format:'Letter',preferCSSPageSize:true,printBackground:true,path:path.join(output,label+'-'+mode+'.pdf')});
+          const box=/\/MediaBox\s*\[0 0 ([0-9.]+) ([0-9.]+)\]/.exec(pdf.toString('latin1'));
+          assert.ok(box&&Math.abs(Number(box[1])-width)<3&&Math.abs(Number(box[2])-height)<3,mode+' actual PDF size: '+JSON.stringify(box?.slice(1)));
+          await page.emulateMedia({media:'print'});
+          assert.equal(await page.locator('.j-topbar').isVisible(),false);
+          assert.equal(await page.locator('.j-sidebar').isVisible(),false);
+          assert.equal(await paper.isVisible(),false);
+          await sheet.screenshot({path:path.join(output,label+'-'+mode+'-paper.png')});
+          await page.emulateMedia({media:'screen'});
+        }
       }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
       finally{await page.close();}
     }

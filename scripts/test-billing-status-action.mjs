@@ -15,10 +15,17 @@ const brandCompiled = ts.transpileModule(fs.readFileSync("app/components/BrandIc
   fileName: "BrandIcon.tsx", compilerOptions: {module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}, reportDiagnostics:true,
 });
 assert.equal(brandCompiled.diagnostics?.length || 0, 0);
+const compileFixture = (source) => ts.transpileModule(fs.readFileSync(source, "utf8"), {
+  fileName: source, compilerOptions: {module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}, reportDiagnostics:true,
+});
+const referencedMonthsCompiled=compileFixture("app/components/ReferencedMonthsField.tsx");
+const referencedMonthsLogic=compileFixture("app/lib/payment-referenced-months.ts");
+assert.equal(referencedMonthsCompiled.diagnostics?.length || 0, 0);
+
 const defaults = { customerId: 7, customerCode: "C-007", customerName: "Fixture client", phone: "01000000000", due: 600,
   received: 100, period: "2026-11", status: "partial", allowed: true, canViewPayments: true };
 function fixture({ status = 201, body = { success: true, receipt_id: "test-payment", applied: 450, advance: 0, due: 0 }, reject = false, canCreate = true, canDiscount = true,
-  collectionData = {}, deferMonths = false,
+  collectionData = {}, deferMonths = false, language = "en",
   receiptData = { customer_id: 7, billing_period: null, receipt_payment_id: 31 } } = {}) {
   let owner, current;
   const calls = [], loads = [], posts = [], published = [];
@@ -62,6 +69,14 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
     if(name.endsWith(".css"))return {};
     throw new Error("Unexpected brand import "+name);
   }});
+  const monthsLogic={}, monthsExports={};
+  vm.runInNewContext(referencedMonthsLogic.outputText,{exports:monthsLogic,Intl,Date});
+  vm.runInNewContext(referencedMonthsCompiled.outputText,{exports:monthsExports,require(name){
+    if(name==="react")return react;
+    if(name==="react/jsx-runtime")return {jsx,jsxs:jsx};
+    if(name==="../lib/payment-referenced-months")return monthsLogic;
+    throw new Error("Unexpected month field import "+name);
+  }});
   vm.runInNewContext(compiled.outputText, {
     exports, URL, document: { activeElement: { focus() {} } }, Intl, Date, Number,
     fetch(url, options) { calls.push({ url, options }); return new Promise((resolve, rejectPromise) => posts.push(() => reject ? rejectPromise(new Error("uncertain response")) : resolve(Response.json(body, { status })))); },
@@ -72,14 +87,14 @@ function fixture({ status = 201, body = { success: true, receipt_id: "test-payme
       if (name === "./ListColumns") return { ListActionDisclosure: disclosure, restoreDisclosureFocus() {} };
       if (name === "../lib/customer-updates") return { publishCustomerUpdate(customerId,change) { published.push({customerId,change}); } };
       if (name === "./BrandIcon") return brandExports;
-      if (name === "./ReferencedMonthsField") return {ReferencedMonthsField:()=>null};
+      if (name === "./ReferencedMonthsField") return monthsExports;
       if (name === "./bill-receive-appearance") return {useBillReceiveAppearance:()=>({text:()=>undefined,style:{}})};
-      if (name === "../lib/use-ui-language") return { useUiLanguage: () => ({ t: value => value, language: "en" }) };
+      if (name === "../lib/use-ui-language") return { useUiLanguage: () => ({ t: value => language==="bn"&&["Cash","Nagad"].includes(value)?"নগদ":value, language }) };
       if (name.endsWith(".css")) return {};
       throw new Error("Unexpected import " + name);
     },
   });
-  Object.assign(exports,brandExports);
+  Object.assign(exports,brandExports,monthsExports);
   function render() {
     current = owner; owner.cursor = 0; owner.effects = []; owner.dirty = false;
     owner.tree = (typeof owner.component === "function" ? owner.component : exports[owner.component])(owner.props);
@@ -105,7 +120,7 @@ function text(tree) { if (Array.isArray(tree)) return tree.map(text).join(" "); 
 const invoiceSelect = fixture => find(fixture.tree, node => node.props?.["data-collection-invoice"] !== undefined);
 const cashInput = fixture => find(fixture.tree, node => node.type === "input" && node.props["data-collection-amount"] !== undefined);
 const setCash = (fixture, amount) => cashInput(fixture).props.onChange({target:{value:String(amount)}});
-const chooseMonth = (fixture,month)=>find(fixture.tree,n=>n.type==="input"&&n.props.type==="month").props.onChange({target:{value:month}});
+const chooseMonth = (fixture,month)=>find(fixture.tree,n=>n.props?.["data-collection-invoice-month"]!==undefined).props.onChange({target:{value:month}});
 const setNote=(f,value)=>find(f.tree,n=>n.type==="textarea").props.onChange({target:{value}});
 const chooseInvoice = (fixture, id) => invoiceSelect(fixture).props.onChange({target:{value:String(id)}});
 const allocation = (fixture, kind) => text(find(fixture.tree, node => node.props?.["data-allocation"] === kind));
@@ -131,28 +146,31 @@ assert.equal(nodes(f.tree).some(node => node.type === "option" && node.props.val
 assert.equal(nodes(f.tree).some(node => node.type === "option" && node.props.value === 14),false,"another month’s Paid invoice is not silently surfaced");
 assert.equal(nodes(f.tree).some(node => node.type === "option" && [12,15].includes(node.props.value)), false, "foreign and cancelled invoices are excluded");
 const methodSelect=find(f.tree,node=>node.type==="select"&&node.props["data-collection-method"]!==undefined);
-assert.equal(methodSelect.props["aria-label"],"Payment Method");
+assert.equal(text(find(f.tree,n=>n.props?.className==="quick-collect-method")).startsWith("Payment Method"),true);
 assert.equal(methodSelect.props.value,"cash");
-const cashShortcut=()=>find(f.tree,n=>n.props?.["data-collection-cash"]!==undefined);
-assert.equal(cashShortcut().props["aria-pressed"],true);
-assert.equal(cashShortcut().props.type,"button");
-assert.equal(find(f.tree,node=>typeof node.type==="function"&&node.type.name==="PaymentMethodBadge")?.props.method,"cash");
-methodSelect.props.onChange({target:{value:"bkash"}});await f.flush();
-assert.equal(find(f.tree,node=>typeof node.type==="function"&&node.type.name==="PaymentMethodBadge")?.props.method,"bkash","selected method and real logo stay in sync");
-assert.equal(cashShortcut().props["aria-pressed"],false);
+const methods=nodes(methodSelect).filter(node=>node.type==="option");
+assert.deepEqual(methods.map(n=>n.props.value),["cash","bkash","nagad","rocket","bank","bank_transfer","manual_send_money","other"]);
+const switchMethod=(context,value)=>find(context.tree,n=>n.props?.["data-collection-method"]!==undefined).props.onChange({target:{value}});
+switchMethod(f,"bkash");await f.flush();
 const external=()=>find(f.tree,n=>n.props?.["data-collection-reference"]!==undefined);
 external().props.onChange({target:{value:"NONCASH-REF"}});await f.flush();
-
-cashShortcut().props.onClick();await f.flush();assert.equal(external(),undefined,"Cash has no reference field");
-find(f.tree,n=>n.props?.["data-collection-method"]!==undefined).props.onChange({target:{value:"bkash"}});await f.flush();
+switchMethod(f,"cash");await f.flush();assert.equal(external(),undefined,"Cash has no reference field");
+switchMethod(f,"bkash");await f.flush();
 assert.equal(external().props.value,"NONCASH-REF","Switching back restores intentionally typed reconciliation reference");
-cashShortcut().props.onClick();await f.flush();assert.equal(cashShortcut().props["aria-pressed"],true);
-assert.equal(find(f.tree,n=>n.props?.["data-collection-method"]!==undefined).props.value,"cash");
+switchMethod(f,"cash");await f.flush();assert.equal(external(),undefined);
+const bangla=fixture({language:"bn"}).mount();await bangla.flush();
+const bnMethod=find(bangla.tree,n=>n.props?.["data-collection-method"]!==undefined);
+const bnOptions=nodes(bnMethod).filter(n=>n.type==="option");
+assert.equal(bnMethod.props.value,"cash");
+assert.deepEqual(bnOptions.filter(n=>["cash","nagad"].includes(n.props.value)).map(n=>[n.props.value,text(n)]),[["cash","ক্যাশ (Cash)"],["nagad","নগদ (Nagad)"]]);
+assert.equal(new Set(bnOptions.map(text)).size,bnOptions.length,"Bangla methods display each canonical method distinctly");
+switchMethod(bangla,"nagad");setNote(bangla,"মাসিক জমা");await bangla.flush();
+const bSubmit=bangla.submit();assert.equal(JSON.parse(bangla.calls[0].options.body).payment_method,"nagad");bangla.respond();await bSubmit;
 assert.equal(find(f.tree,n=>n.props?.className==="quick-collect-extra quick-collect-customer").type,"div","Collection details do not require opening a disclosure");
 for (const checkbox of nodes(f.tree).filter(node => node.type === "input" && node.props.type === "checkbox")) { assert.equal(checkbox.props.disabled, true); assert.equal(checkbox.props.checked, false); }
 const codeLabel=find(f.tree,n=>n.props?.["data-collection-client-code"]!==undefined);
 assert.equal(text(codeLabel),"C-007");
-assert.match(text(f.tree),/Received Date.*User Name.*Client Code.*C-007.*Mobile No.*Package.*Receive From.*Monthly Bill.*Due Amount.*Received By.*Payment Method.*Bill Month/);
+assert.match(text(f.tree),/Received Date.*User Name.*Client Code.*C-007.*Mobile No.*Package.*Receive From.*Monthly Bill.*Due Amount.*Received By.*Payment Method/);
 assert.match(text(f.tree),/Payable Amount.*Discount.*Received Amount.*VAT Amount.*Total Received Amount.*Balance Due.*Remarks/);
 assert.equal(find(f.tree,n=>n.props?.["data-collection-print-invoice"]!==undefined)?.props.href,"/billing/invoices/print?invoice_id=13&customer_id=7");
 const noPrint=fixture({collectionData:{canPrintInvoice:false}}).mount();await noPrint.flush();
@@ -162,12 +180,42 @@ const note=find(f.tree,n=>n.type==="textarea");
 assert.ok(note&&note.props.required,"Paying only remaining balance of a previously partial invoice requires a note");
 assert.equal(nodes(find(f.tree,n=>n.props?.className==="quick-collect-extra quick-collect-customer")).includes(note),false,"Remarks is not inside collapsed details");
 note.props.onChange({target:{value:"Fixture note"}});await f.flush();
+let chipValues=[];
+const chips=fixture().mount("ReferencedMonthsField",{label:"Bill Month (reference only)",initialYear:2026,months:[],bn:false,available:true,onChange:months=>{chipValues=Array.from(months);}});
+const checkbox=(month)=>find(chips.tree,n=>n.props?.["data-collection-reference-month"]===month);
+assert.equal(nodes(chips.tree).filter(n=>n.props?.["data-collection-reference-month"]).length,12);
+checkbox("2026-08").props.onChange({target:{checked:true}});
+chips.update({months:chipValues});
+checkbox("2026-11").props.onChange({target:{checked:true}});
+chips.update({months:chipValues});
+assert.deepEqual(chipValues,["2026-08","2026-11"]);
+assert.equal(checkbox("2026-08").props.checked,true);
+find(chips.tree,n=>n.props?.["aria-label"]==="Remove month August 2026").props.onClick();
+assert.deepEqual(chipValues,["2026-11"]);
+chips.update({months:Array.from({length:12},(_,i)=>"2025-"+String(i+1).padStart(2,"0"))});
+assert.equal(checkbox("2026-11").props.disabled,true);
+chips.update({months:[],available:false});
+assert.equal(checkbox("2026-11"),undefined);
+assert.equal(find(chips.tree,n=>n.props?.["data-collection-reference-month-disabled"]!==undefined).props.disabled,true);
+assert.match(text(chips.tree),/Saving reference months is not enabled yet/);
+const off=fixture({collectionData:{referencedMonthsAvailable:false}}).mount();await off.flush();
+const offField=find(off.tree,n=>typeof n.type==="function"&&n.props?.months!==undefined);
+assert.equal(offField.props.available,false);
+assert.equal(offField.props.label,"Bill Month (reference only)");
+setNote(off,"Normal collection without optional tags");await off.flush();
+const offSubmit=off.submit();
+assert.equal(Object.hasOwn(JSON.parse(off.calls[0].options.body),"referenced_months"),false);
+off.respond();await offSubmit;
+
 const monthField=find(f.tree,n=>typeof n.type==="function"&&n.props?.months!==undefined);
-monthField.props.onChange(["2026-10","2026-11"]);await f.flush();
+const beforeTags={loads:f.loads.length,invoice:invoiceSelect(f).props.value,amount:cashInput(f).props.value,applied:allocation(f,"applied"),advance:allocation(f,"advance")};
+monthField.props.onChange(["2026-08","2026-10"]);await f.flush();
+assert.deepEqual({loads:f.loads.length,invoice:invoiceSelect(f).props.value,amount:cashInput(f).props.value,applied:allocation(f,"applied"),advance:allocation(f,"advance")},beforeTags);
+assert.equal(find(f.tree,n=>n.props?.["data-collection-print-invoice"]!==undefined).props.href,"/billing/invoices/print?invoice_id=13&customer_id=7");
 f.refreshCapability(false);await f.flush();
 const retainedField=find(f.tree,n=>typeof n.type==="function"&&n.props?.months!==undefined);
 assert.equal(retainedField.props.available,false);
-assert.deepEqual(retainedField.props.months,["2026-10","2026-11"],"Revalidation may not discard selected tags");
+assert.deepEqual(retainedField.props.months,["2026-08","2026-10"],"Revalidation may not discard selected tags");
 assert.equal(find(f.tree,n=>n.type==="button"&&n.props.type==="submit").props.disabled,true);
 await f.submit();assert.equal(f.calls.length,0,"A stale capability cannot silently downgrade a tagged submit");
 f.refreshCapability(true);await f.flush();
@@ -180,7 +228,7 @@ assert.equal(payload.invoice_id, 13);
 assert.equal(payload.linked_customer_id, 7);
 assert.equal(payload.customer_code, "C-007");
 assert.equal(payload.notes,"Fixture note");
-assert.deepEqual(payload.referenced_months,["2026-10","2026-11"]);
+assert.deepEqual(payload.referenced_months,["2026-08","2026-10"]);
 assert.equal(payload.collection_entry_context,"web_row_receive_bill");
 assert.equal(payload.amount, 450);
 assert.equal(payload.expected_remaining_paisa,45000,"Confirmation uses remaining balance including pending");

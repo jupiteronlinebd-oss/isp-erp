@@ -79,11 +79,9 @@
 .quick-collect-history a{margin-right:8px;color:var(--receive-link);text-underline-offset:2px}
 .quick-collect-extra{padding:5px 8px 6px;border:1px solid var(--receive-card-line);border-radius:8px}
 .quick-collect-extra>strong{display:block;margin-bottom:4px;color:var(--receive-heading)}
-.quick-collect-method{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:0 5px;min-width:0}
-.quick-collect-method-badge{grid-column:1/-1;margin:-4px 0 4px}
-.quick-collect-content .quick-collect-cash{min-height:38px;margin-bottom:7px;padding:4px 6px;white-space:nowrap;color:var(--receive-heading);background:var(--receive-paper);border-color:var(--receive-line)}
-.quick-collect-content .quick-collect-cash[aria-pressed=true]{background:var(--receive-wash);border-color:var(--receive-cyan)}
-@media(max-width:520px){.quick-collect-content .quick-collect-cash{min-height:44px}}
+.quick-collect-method{display:grid;gap:4px;min-width:0}
+.quick-collect-content .quick-collect-method select{min-height:46px;font-size:16px;inline-size:100%;padding:8px 10px}
+.quick-collect-invoice-period summary{cursor:pointer;color:var(--receive-link);min-height:36px;line-height:36px}
 .quick-collect-history summary{color:var(--receive-heading)}
 .quick-collect-options,.quick-collect-approval{margin:5px 0;color:var(--receive-muted);font-size:11px}
 .quick-collect-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:8px;flex-wrap:wrap}
@@ -124,7 +122,6 @@
 .quick-collect-fact>span{font-size:10px;font-weight:700;color:var(--receive-muted);text-transform:uppercase}
 .quick-collect-fact>div{overflow-wrap:anywhere;min-width:0;font-size:12px}
 .quick-collect-fact :is(input,select),.quick-collect-month-print input{min-height:34px;padding:4px}
-.quick-collect-fact .quick-collect-cash{min-height:34px;margin:0}
 .quick-collect-month-print{display:flex;align-items:center;flex-wrap:wrap;column-gap:10px}
 .quick-collect-month-print a{font-weight:700;font-size:12px;color:var(--receive-link);padding:7px 0}
 .quick-collect-amount-table{margin-bottom:6px}
@@ -137,10 +134,14 @@
 .quick-collect-unavailable{display:flex;gap:6px 12px;flex-wrap:wrap}
 @media(max-width:520px){
   .quick-collect-fact{display:grid;grid-template-columns:minmax(0,1fr);gap:1px;padding-bottom:2px}
-  .quick-collect-fact .quick-collect-cash{min-height:40px}
 }
 
-.quick-collect-month-references{margin:7px 0;padding:6px 8px;border:1px solid var(--receive-card-line);border-radius:8px}
+.quick-collect-month-references{display:grid;gap:4px;margin:7px 0;padding:6px 8px;border:1px solid var(--receive-card-line);border-radius:8px}
 .quick-collect-month-references ul{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:5px}
 .quick-collect-month-references li{display:flex;align-items:center;gap:4px;background:var(--receive-wash);padding:3px 7px;border-radius:999px}
 .quick-collect-content .quick-collect-month-references li button{min-height:26px;padding:1px 5px;border-radius:999px}
+
+.quick-collect-reference-picker summary{cursor:pointer;min-height:44px;line-height:44px;font-weight:700;color:var(--receive-link)}
+.quick-collect-month-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 6px;max-height:176px;overflow:auto}
+.quick-collect-content .quick-collect-month-list label{display:flex;align-items:center;gap:6px;min-height:44px;margin:0}
+.quick-collect-content .quick-collect-month-list input[type=checkbox]{width:18px;min-height:18px;accent-color:var(--receive-purple)}
