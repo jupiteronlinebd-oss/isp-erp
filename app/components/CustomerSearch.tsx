@@ -42,6 +42,7 @@ export function CustomerSearch({t,initialQuery="",autoFocus=false,onSelect}:{t:(
         onFocus={()=>setFocused(true)} onChange={event=>{
           setQuery(event.currentTarget.value);setFocused(true);
         }}/>
+      {query && <button type="button" aria-label={t("Clear search")} onClick={event=>{setQuery("");setMatches([]);setFocused(true);event.currentTarget.form?.querySelector("input")?.focus();}}>×</button>}
       <button type="submit" aria-label={t("Search Customer")}>
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
       </button>
