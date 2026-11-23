@@ -48,6 +48,7 @@ for (const [error, title, detail, signIn] of [
   [responseError(401), 'Sign in required', 'Please sign in to continue.', true],
   [responseError(403), 'Access denied (403)', 'Contact your administrator if you need access.', false],
   [responseError(404), 'Page not found (404)', 'The requested page was not found.', false],
+  [responseError(503), 'Service temporarily unavailable (503)', 'temporary outage does not mean your session expired', false],
   [responseError(500), 'Unexpected Server Error', 'Please try again or contact support.', false],
   [new Error(secret), 'Unexpected Server Error', 'Please try again or contact support.', false],
   [{ status: 401, message: secret }, 'Unexpected Server Error', 'Please try again or contact support.', false],
@@ -58,11 +59,13 @@ for (const [error, title, detail, signIn] of [
   assert.ok(html.includes(detail));
   assert.ok(html.includes('role="alert"'));
   assert.ok(html.includes('href="/"'), 'Every error keeps a safe dashboard destination');
-  assert.equal(html.includes('href="/login"'), signIn, 'Only an actual401 offers sign in');
+  assert.equal(html.includes('href="/login"'), signIn, 'Only an actual 401 offers sign in');
+  assert.equal(html.includes('Retry this page</button>'), error.status === 503,
+    'Only a retryable 503 offers manual recovery; no implicit sign out or reload');
   assert.ok(!html.includes(secret), 'Internal error/status text must not appear in the page');
   assert.equal(apiCalls, 0);
 }
-console.log('PASS actual shared ErrorBoundary:401 sign-in,403 access denied,404 not found,500/unknown safe fallback; no internal detail, automatic redirects or server calls.');
+console.log('PASS actual shared ErrorBoundary:401 sign-in,403 access denied,404 not found,503 manual retry,500/unknown safe fallback; no internal detail, automatic redirects or server calls.');
 
 
 // Exercise the actual root loader as well: a missing/malformed optional UI
