@@ -187,9 +187,9 @@
 .ipam-form label{display:grid;gap:5px;font-size:.78rem;color:var(--ip-muted);font-weight:600}
 .ipam-form label :is(input,select,textarea){width:100%;font-weight:400}
 .ipam-form-actions{align-self:end}.ipam-wide{grid-column:1/-1}
-.ipam-page .ipam-primary{justify-self:start;background:var(--ip-action);color:var(--ip-on-action);border-color:var(--ip-action)}
-.ipam-page .ipam-primary:enabled:hover,.ipam-page .ipam-page-nav button[aria-pressed=true]:enabled:hover{background:var(--ip-action);color:var(--ip-on-action);filter:brightness(.95)}
-.ipam-page .ipam-danger{color:var(--ip-ink);text-decoration:underline;text-underline-offset:3px}
+.ipam-page button.ipam-primary{justify-self:start;background:var(--ip-action);color:var(--ip-on-action);border-color:var(--ip-action)}
+.ipam-page button.ipam-primary:enabled:hover,.ipam-page .ipam-page-nav button[aria-pressed=true]:enabled:hover{background:var(--ip-action);color:var(--ip-on-action);filter:brightness(.95)}
+.ipam-page button.ipam-danger{color:var(--ip-ink);text-decoration:underline;text-underline-offset:3px}
 @media(max-width:900px){
   .ipam-page .ipam-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
 }
@@ -219,3 +219,21 @@
   .ipam-address-table td[data-mobile-label]::before{content:attr(data-mobile-label);display:block;margin-bottom:3px;font-weight:650;font-size:.71rem;color:var(--ip-muted)}
   .ipam-address-table td .ipam-status{white-space:normal;text-align:start}
 }
+
+.ipam-manage-tools,.ipam-address-editor footer,.ipam-address-editor header{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ipam-manage-tools{padding:12px 16px 0}
+.ipam-page button.ipam-row-action{display:block;min-height:30px;margin-top:5px;padding:3px 9px;color:var(--ip-action)}
+.ipam-display-name{display:block;font-weight:600;overflow-wrap:anywhere}
+.ipam-page .ipam-reservation{color:var(--ip-action);font-weight:650}
+.ipam-address-editor{margin:12px 16px;padding:14px;background:var(--ip-quiet);color:var(--ip-ink);border:1px solid var(--ip-line);border-radius:10px}
+.ipam-address-editor header{justify-content:space-between}
+.ipam-address-editor header span,.ipam-address-editor p{color:var(--ip-muted);font-size:.84rem}
+.ipam-editor-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:12px;margin:12px 0}
+.ipam-editor-fields label{display:grid;gap:5px;font-weight:600;font-size:.86rem}
+.ipam-editor-fields :is(input,select){width:100%;min-width:0}
+.ipam-address-editor footer{justify-content:flex-end;margin-top:12px}
+.ipam-page button.ipam-danger{color:var(--erp-danger,#a33135);margin-inline-end:auto}
+.ipam-page button.ipam-primary{background:var(--ip-action);color:var(--ip-on-action);border-color:var(--ip-action)}
+.ipam-page button.ipam-primary:enabled:hover{background:var(--ip-action);color:var(--ip-on-action);filter:brightness(.94)}
+.ipam-consent{padding:8px 0;display:flex;gap:8px;align-items:flex-start;font-size:.88rem}
+.ipam-page .ipam-action-notice{margin:10px 16px;padding:8px 10px;border-inline-start:3px solid var(--ip-action);background:var(--ip-tint)}

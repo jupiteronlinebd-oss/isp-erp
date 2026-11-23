@@ -1,3 +1,4 @@
+import {claimAddressBinding,acknowledgeAddressBinding} from "../../app/lib/ipam-router-binding.server";
 import {parseCollection,inventoryCollectionSql} from "../../app/lib/mikrotik-collection.server";
 import { modesFor } from "../../app/lib/mikrotik-cascade.server";
 import { recordBridgeObservations } from "../../app/lib/onu-bridge.server";
@@ -568,9 +569,13 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       console.warn("Optional custom ping targets unavailable: D1 migration required", { routerId: identity.routerId });
     }
   }
+  let ipamBinding=null;
+  if(deliver&&!commands.length&&body?.ipam_binding_version===1){
+    try{ipamBinding=await claimAddressBinding(env.DB,identity.routerId);}catch(error){console.error("Optional IPAM command unavailable",error);}
+  }
   const telemetryTargets = [...builtinPingTargets, ...(customPingTargets.results || [])].slice(0, 18);
   return Response.json({ success: true, router_id: identity.routerId, server_date: dhakaDateString(),
-    server_timestamp: new Date().toISOString(), commands,
+    server_timestamp: new Date().toISOString(), commands, ipam_binding:ipamBinding,
     accounting_endpoint: accountingEnabled ? new URL("/api/mikrotik/agent/accounting", request.url).toString() : null,
     accounting_due: accountingDue ? "true" : "false", accounting_interval_seconds: intervalSeconds,
     accounting_sessions_enabled: Number(accountingRow?.session_enabled) === 1,
@@ -813,6 +818,10 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
     return Response.json({ success: false, error }, { status: 400 });
   }
   const rawResults = Array.isArray(body) ? body : body?.results ?? body?.result ?? body?.command_results;
+  if(body?.ipam_binding){
+    const accepted=await acknowledgeAddressBinding(env.DB,identity.routerId,body.ipam_binding);
+    return Response.json({success:accepted},{status:accepted?200:409,headers:{"Cache-Control":"no-store"}});
+  }
   const results = Array.isArray(rawResults)
     ? rawResults
     : rawResults && typeof rawResults === "object"

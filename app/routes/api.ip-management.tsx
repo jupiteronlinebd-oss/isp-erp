@@ -1,3 +1,4 @@
+import {manageIpamAddress} from "../lib/ipam-address.server";
 import {configureIpam,inventoryScope,listIpamSources,readIpam,scopeArgs,unrestricted} from "../lib/ipam.server";
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin } from "../lib/auth.server";
@@ -39,12 +40,13 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if (!hasPermission(session, "network.view")) return json({ success: false, error: "Forbidden" }, 403);
   const params=new URL(request.url).searchParams;
   const view=params.get("view");
-  if(view==="sources")return json({success:true,sources:await listIpamSources(env.DB,session),canManage:hasPermission(session,"network.manage")});
+  if(view==="sources")return json({success:true,sources:await listIpamSources(env.DB,session),canConfigureRouter:hasPermission(session,"network.mikrotik.manage"),canManage:hasPermission(session,"network.manage")});
   if(view==="map"||view==="summary"){
     const id=Number(params.get("router_id"));
     if(!Number.isSafeInteger(id)||id<=0)return json({error:"Select a registered router."},400);
     try{return await readIpam(env.DB,session,id,params);}
-    catch(error){if(/no such (table|column).*ipam/i.test(String(error)))return json({error:"IPAM schema pending."},503);throw error;}
+    catch(error){if(/no such table: (?:main\.)?ipam_managed_addresses/i.test(String(error)))return readIpam(env.DB,session,id,params,false);
+      if(/no such (table|column).*ipam/i.test(String(error)))return json({error:"IPAM schema pending."},503);throw error;}
   }
   const { results } = await env.DB.prepare(
     "SELECT n.*, (SELECT COUNT(*) FROM ip_address_allocations a WHERE a.network_id=n.id AND a.status IN ('allocated','reserved')) AS allocated_count FROM ip_networks n WHERE "+inventoryScope("n.router_id")+" ORDER BY n.created_at DESC, n.id DESC LIMIT 500"
@@ -71,6 +73,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
   let input: Record<string, unknown>;
   try { const body = await request.json(); if (!body || typeof body !== "object" || Array.isArray(body)) return json({ success: false, error: "Invalid body" }, 400); input = body as Record<string, unknown>; }
   catch { return json({ success: false, error: "Malformed JSON" }, 400); }
+  if(input.operation==="ipam_address"){
+    try{return await manageIpamAddress(env,session,input,hasPermission(session,"network.mikrotik.manage"));}
+    catch(error){
+      if(/no such table: (?:main\.)?ipam_managed_addresses/i.test(String(error)))return json({error:"Address management schema pending."},503);
+      throw error;
+    }
+  }
   if(input.operation==="ipam_source"){
     const id=input.router_id;
     if(typeof id!=="number"||!Number.isSafeInteger(id)||id<=0||typeof input.enabled!=="boolean"||typeof input.expected!=="boolean")return json({error:"Invalid source selection."},400);

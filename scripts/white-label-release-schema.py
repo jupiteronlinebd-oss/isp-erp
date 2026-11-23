@@ -19,7 +19,7 @@ if args.mode.endswith("-advance"):
     args.mode=args.mode.removesuffix("-advance")
 ipam = args.mode.endswith("-ipam")
 if ipam:
-    files=[root / "migrations/0159_ipam_observations.sql"]
+    files=[root / "migrations/0159_ipam_observations.sql",root / "migrations/0160_ipam_managed_addresses.sql"]
     args.mode=args.mode.removesuffix("-ipam")
 mikrotik = args.mode.endswith("-mikrotik")
 if mikrotik:
