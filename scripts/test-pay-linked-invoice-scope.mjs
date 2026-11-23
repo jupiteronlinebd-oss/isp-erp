@@ -1,11 +1,11 @@
 // Regression guard for PR #470: a Pay-linked customer must see their own
 // outstanding invoices even when the general collection list is truncated.
-// This is static verification; it does not touch production data.
+// Static wiring and fixture SQLite only; this never touches production data.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import vm from "node:vm";
-import ts from "typescript";
+import { stripTypeScriptTypes } from "node:module";
 const s = readFileSync("app/routes/daily-collection.tsx", "utf8");
 assert.match(s, /const initialCustomerId=Number\(url\.searchParams\.get\("customer_id"\)\)/);
 assert.match(s, /Number\.isSafeInteger\(initialCustomerId\)&&initialCustomerId>0/);
@@ -43,18 +43,13 @@ function statement(sql,bindings=[]){
 }
 
 const staff={role:"admin",staffId:1,name:"Cashier", permissions:["payments.view"]};
-const transpile=source=>ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
-const scopeExports={};
-vm.runInNewContext(transpile(readFileSync("app/lib/customer-branch-scope.server.ts","utf8")),{exports:scopeExports});
-const routeExports={};
-vm.runInNewContext(transpile(s),{exports:routeExports,Request,Response,URL,Intl,Date,console,
-  require(id){
-    if(id.endsWith("auth.server"))return {getStaffSession:async()=>staff,hasPermission:(session,permission)=>session.permissions.includes(permission)};
-    if(id.endsWith("customer-branch-scope.server"))return scopeExports;
-    if(["../styles/bill-receive.css","../components/BillReceiveButton","../lib/use-ui-language","react-router","react","react/jsx-runtime"].includes(id))return {};
-    throw Error("Unexpected loader dependency "+id);
-  }});
-const ledger=query=>routeExports.loader({request:new Request('https://erp.test/billing/collections?'+query),context:{cloudflare:{env:{DB:{prepare:statement}}}}});
+const scopeSource=readFileSync("app/lib/customer-branch-scope.server.ts","utf8").replace("export const ","const ");
+const routeSlice=s.match(/^const PAGE_SIZES = [^]*?(?=^const money=)/m)?.[0];
+assert.ok(routeSlice,"Extract the actual Daily Collection loader without its TSX view");
+const code=stripTypeScriptTypes(scopeSource+"\n"+routeSlice.replace("export async function loader","async function loader"));
+const loader=vm.runInNewContext(code+"\nloader;",{Request,Response,URL,Intl,Date,console,
+  getStaffSession:async()=>staff,hasPermission:(session,permission)=>session.permissions.includes(permission)});
+const ledger=query=>loader({request:new Request('https://erp.test/billing/collections?'+query),context:{cloudflare:{env:{DB:{prepare:statement}}}}});
 
 // Run real scoped SQL against a historical paid invoice, a newer paid
 // invoice, and an out-of-POP customer in the same invoice month.
