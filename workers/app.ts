@@ -1320,6 +1320,9 @@ export default {
       });
       return securityHeaders(new Response(request.method === "HEAD" ? null : object.body, { headers }));
     }
+    if(page==="/client/login"&&(request.method==="GET"||request.method==="HEAD")){
+      return signInRedirect(request,"/login",page!==path);
+    }
     // Both heartbeat actions authenticate and renew only the caller’s own session.
     const publicPaths = new Set(["/api/session-heartbeat","/api/client/session-heartbeat","/api/portal/login","/login", "/api/login", "/api/mobile/unified-login", "/api/bootstrap-admin", "/client/login", "/client/register", "/forgot-password", "/api/client/login", "/api/password-reset/request", "/api/password-reset/complete", "/api/nms/ingest", "/api/nms/agent-config"]);
     const isPublicInvoice = path.startsWith("/invoice/view/");
@@ -1355,7 +1358,7 @@ export default {
       const client = await getClientSession(env as AuthEnv, request);
       if (!client) {
         if (path.startsWith("/api/")) return securityHeaders(Response.json({ success: false, error: "Client authentication required" }, { status: 401 }));
-        return signInRedirect(request, "/client/login", page !== path);
+        return signInRedirect(request, "/login", page !== path);
       }
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
