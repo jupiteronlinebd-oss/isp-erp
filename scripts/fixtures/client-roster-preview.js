@@ -40,11 +40,12 @@ if(savedState){
  if(!localStorage.getItem(seedKey)){localStorage.setItem(key,JSON.stringify(savedState.legacyHidden));localStorage.setItem(seedKey,'1');}
  window.__fixtureSavedState={...savedState,legacyKey:key};
 }
-function entryData(id){
+function entryData(id,params){
+ const entry_period=params.get("billing_period"),entry_request=params.get("collection_request");
  const row=rows.find(x=>x.id===id),authorized=!readOnlyMonitoring&&savedState?.canReadFinance!==false;
  const invoices=!row||row.period_payment_status==='no-invoice'?[]:[{id:100+id,customer_id:id,invoice_number:'JBD-2026-'+id,amount:row.period_amount,received:row.period_received,status:row.period_payment_status,billing_period:'2026-11'}];
  if(row&&search.get('entry')==='other-month'&&row.period_payment_status==='no-invoice')invoices.push({id:200+id,customer_id:id,invoice_number:'JBD-OCT-'+id,amount:400,received:0,status:'unpaid',billing_period:'2026-10'});
- return{initialCustomer:row,canCreate:authorized,canCreateInvoice:authorized,canDiscount:authorized,canBackdate:false,staffId:19,staff:[],invoices};
+ return{initialCustomer:row,entry_period,entry_request,canCreate:authorized,canCreateInvoice:authorized,canAssignReceiver:authorized,entryByName:"Fixture Cashier",canDiscount:authorized,canBackdate:false,staffId:19,staff:[{id:19,name:"Fixture Cashier"},{id:20,name:"Scoped Colleague"}],invoices:invoices.filter(invoice=>!entry_period||invoice.billing_period===entry_period)};
 }
 window.__fixtureRequests=[];
 const fixtureConnectionState=new Map();
@@ -81,7 +82,7 @@ const Router={
  useLoaderData:()=>React.useContext(DataContext),useRouteLoaderData:()=>rootData,useLocation:()=>routeLocation,useSearchParams:()=>[new URLSearchParams(),()=>{}],useNavigate:()=>()=>{},useNavigation:()=>({state:'idle'}),useRevalidator:()=>revalidator,useRouteError:()=>null,isRouteErrorResponse:()=>false,
  Outlet:()=>React.createElement(DataContext.Provider,{value:routeData},React.createElement(Route)),
  Meta:()=>React.createElement('title',null,'JupiterBD — local UI fixture'),Links:()=>React.createElement('style',{'data-fixture-styles':true},styleText),Scripts:()=>null,ScrollRestoration:()=>null,
- useFetcher:()=>{const [data,setData]=React.useState();const load=React.useCallback(async(url)=>{window.__fixtureRequests.push({url,method:'LOADER'});const params=new URL(url,'https://fixture.invalid').searchParams,id=Number(params.get('customer_id'));setData(params.get('view')==='approved-receipt'?{customer_id:id,billing_period:params.get('billing_period'),receipt_payment_id:id}:entryData(id));},[]);return{data,state:'idle',load}}
+ useFetcher:()=>{const [data,setData]=React.useState();const load=React.useCallback(async(url)=>{window.__fixtureRequests.push({url,method:'LOADER'});const params=new URL(url,'https://fixture.invalid').searchParams,id=Number(params.get('customer_id'));setData(params.get('view')==='approved-receipt'?{customer_id:id,billing_period:params.get('billing_period'),receipt_payment_id:id}:entryData(id,params));},[]);return{data,state:'idle',load}}
 };
 const initialItems=__r('app/lib/list-layout.ts').initialItems;
 const options={staff:[],boxes:[],zones:[{id:1,name:'Sadhona'}],subZones:[],packages:[],servers:[],protocols:[],profiles:[],clientTypes:[],connectionTypes:[],billingStatuses:[]};

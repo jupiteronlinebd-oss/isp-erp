@@ -167,19 +167,58 @@ async function checkDirectConnectionToggle(page,label){
   assert.equal(await row.locator('.connection-sync-toast').count(),0,'Queue acceptance never claims MikroTik Sync Completed');
   await page.screenshot({path:path.join(output,label+'-connection-pending.png'),fullPage:false});page.off('dialog',listener);
 }
+async function assertReceiveBrand(dialog,label){
+  const palette=await dialog.evaluate(element=>{
+    const style=node=>getComputedStyle(node);
+    const theme=element.closest('.j-shell').dataset.theme;
+    const title=element.querySelector('h2');
+    const primary=element.querySelector('.quick-collect-sticky button[type="submit"]');
+    const panel=element.querySelector('.quick-collect-customer');
+    const entry=element.querySelector('input[type=month]');
+    return {theme,heading:style(title).color,background:style(element).backgroundColor,body:style(element).color,
+      accent:style(panel).borderInlineStartColor,cta:style(primary).backgroundColor,ctaInk:style(primary).color,
+      ctaHovered:primary.matches(':hover'),entryLine:style(entry).borderTopColor,entryBg:style(entry).backgroundColor};
+  });
+  const expected=palette.theme==='dark'
+    ? {heading:'rgb(241, 169, 242)',background:'rgb(25, 23, 41)',accent:'rgb(83, 204, 248)',hover:'rgb(152, 47, 153)'}
+    : {heading:'rgb(140, 37, 142)',background:'rgb(255, 255, 255)',accent:'rgb(0, 152, 210)',hover:'rgb(112, 32, 113)'};
+  for(const key of ['heading','background','accent'])assert.equal(palette[key],expected[key],label+' '+key+' matches logo palette');
+  assert.equal(palette.cta,palette.ctaHovered?expected.hover:'rgb(140, 37, 142)');
+  const lum=color=>color.match(/\d+/g).map(x=>Number(x)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((v,x,i)=>v+x*[.2126,.7152,.0722][i],0);
+  const contrast=(a,b)=>{const levels=[lum(a),lum(b)].sort((x,y)=>y-x);return(levels[0]+.05)/(levels[1]+.05);};
+  for(const [fg,bg] of [[palette.heading,palette.background],[palette.body,palette.background],[palette.ctaInk,palette.cta]])assert.ok(contrast(fg,bg)>=4.5,label+' text meets 4.5:1 contrast');
+  assert.ok(contrast(palette.entryLine,palette.entryBg)>=3,label+' input outline meets 3:1 contrast');
+}
 async function checkSavedCollection(page,name,label){
   const rows=page.locator('table.client-roster-table tbody>tr'),paid=rows.first().locator('.billing-status-menu');
   await paid.locator('summary').click();await paid.locator('[data-menu-key="collect-payment-advance"]').click();
   let dialog=page.locator('dialog.quick-collect-dialog');await dialog.locator('[data-collection-invoice]').waitFor();
   assert.equal(await dialog.locator('[data-collection-invoice]').inputValue(),'101','A paid customer keeps an exact existing invoice for advance allocation');
+  assert.equal(await dialog.locator('input[type="month"]').inputValue(),'2026-11','Paid starts with the true invoice month');
   assert.equal(await dialog.locator('[data-collection-amount]').inputValue(),'','A paid invoice does not prefill a fabricated amount');
   await dialog.locator('[data-collection-amount]').fill('125');
   assert.equal(await dialog.locator('[data-allocation="applied"]').innerText(),'৳0');
   assert.equal(await dialog.locator('[data-allocation="advance"]').innerText(),'৳125');
+  await assertReceiveBrand(dialog,label);
+  const note=dialog.locator('.quick-collect-note textarea');
+  assert.equal(await note.getAttribute('required'),'','Paid Advance requires a reason');
+  await dialog.locator('button[type="submit"]').click();
+  assert.ok(await note.evaluate(element=>element===document.activeElement&&!element.validity.valid),'Blank Advance reason is blocked and focused');
+  await note.fill('Advance requested by fixture customer');
   for(const method of ['cash','bkash','nagad']){
     await dialog.locator('[data-collection-method]').selectOption(method);
     assert.equal(await dialog.locator(`svg[data-brand="${method}"]`).count(),1,'The chosen payment method uses its real local symbol');
   }
+  const advanced=dialog.locator('.quick-collect-extra');
+  await advanced.locator('summary').click();
+  assert.match(await advanced.innerText(),/Received By/);
+  const receiver=advanced.locator('select');
+  assert.equal(await receiver.inputValue(),'19','Received By defaults to the authenticated staff');
+  await receiver.selectOption('20');
+  assert.equal(await receiver.inputValue(),'20','Already scoped staff can be selected');
+  assert.equal(await advanced.locator('input[type="number"]').count(),0,'Advance-only cannot apply discount');
+  assert.match(await advanced.innerText(),/VAT is not tracked/);
+  await advanced.locator('summary').click();
   await page.screenshot({path:path.join(output,label+'-paid-advance.png'),fullPage:false});
   await dialog.locator('.quick-collect-close').click();await page.keyboard.press('Escape');
   const noInvoice=rows.nth(3).locator('.billing-status-button.no-invoice');
@@ -193,10 +232,16 @@ async function checkSavedCollection(page,name,label){
   if(name==='billing'){
     const url=new URL(page.url());url.searchParams.set('entry','other-month');await page.goto(url.href);
     await page.locator('table.client-roster-table tbody>tr').nth(3).locator('.billing-status-button.no-invoice').click();
-    dialog=page.locator('dialog.quick-collect-dialog');await dialog.locator('[data-collection-invoice]').waitFor();
-    assert.equal(await dialog.locator('[data-collection-invoice]').inputValue(),'','A missing selected month does not silently choose another month');
-    assert.equal(await dialog.locator('button[type="submit"]').isDisabled(),true);
-    await dialog.locator('[data-collection-invoice]').selectOption('204');
+    dialog=page.locator('dialog.quick-collect-dialog');
+    await dialog.getByText('No eligible invoice for the selected month. Choose another month.',{exact:true}).waitFor();
+    assert.equal(await dialog.locator('input[type="month"]').inputValue(),'2026-11');
+    assert.equal(await dialog.locator('form').count(),0,'No invoice from another month leaks into the selected month');
+    const requestsBefore=await page.evaluate(()=>window.__fixtureRequests.length);
+    await dialog.locator('input[type="month"]').fill('2026-10');
+    await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='204');
+    assert.deepEqual(await page.evaluate(start=>window.__fixtureRequests.slice(start).filter(request=>request.url!=='/api/session-heartbeat').map(({url,method})=>({url,method})),requestsBefore),[
+      {url:'/billing/collections?customer_id=4&billing_period=2026-10&collection_request=1',method:'LOADER'}
+    ]);
     assert.equal(await dialog.locator('[data-collection-amount]').inputValue(),'400.00');
     assert.equal(await dialog.locator('[data-allocation="due"]').innerText(),'৳0');
     assert.match(await dialog.innerText(),/JBD-OCT-4/);await dialog.locator('.quick-collect-close').click();
@@ -276,12 +321,22 @@ async function main() {
           await network.getByRole('button', { name: 'Close', exact: true }).click();
         }
         if(width===1440&&theme==='light')await checkDirectConnectionToggle(page,label);
-        if (width === 390) {
+        if (width === 390 || width === 360) {
           await page.locator('.billing-status-button.unpaid').first().click();
           const dialog = page.locator('dialog.quick-collect-dialog'); await dialog.waitFor({ state: 'visible' });
           await dialog.locator('form').waitFor();
-          assert.equal(await dialog.locator('input[type="checkbox"]:disabled').count(), 2, 'Unsupported receipt/restore options cannot pretend to execute');
+          assert.match(await dialog.locator('.quick-collect-options').innerText(), /unavailable in this form/);
           assert.equal(await dialog.locator('input[type="checkbox"]:checked').count(), 0);
+          assert.match(await dialog.locator('[data-collection-client-code]').innerText(),/^Client Code:\s*JBD-1002$/);
+          const note=dialog.locator('.quick-collect-note textarea');
+          assert.equal(await note.isVisible(),true,'Remarks is visible without expanding Collection details');
+          assert.equal(await note.getAttribute('required'),null,'Remarks remains optional');
+          await note.focus();await page.keyboard.type('Fixture keyboard note');
+          assert.equal(await note.inputValue(),'Fixture keyboard note');
+          await page.keyboard.press('Tab');
+          assert.ok(await dialog.evaluate(element=>element.contains(document.activeElement)),'Keyboard focus stays in the modal after Remarks');
+          const action=await dialog.locator('button[type="submit"]').boundingBox();
+          assert.ok(action&&action.height>=43&&action.y>=0&&action.y+action.height<=page.viewportSize().height,'Sticky submission remains reachable at '+width+'px');
           await page.screenshot({ path: path.join(output, label + '-quick-collect.png'), fullPage: false });
           await dialog.locator('button[type="submit"]').click();
           await dialog.getByRole('status').waitFor();
@@ -289,6 +344,7 @@ async function main() {
           assert.equal(await dialog.locator('form').count(), 0);
           const postCount = await page.evaluate(() => window.__fixtureRequests.filter(request => request.url === '/api/payments' && request.method === 'POST').length);
           assert.equal(postCount, 1);
+          assert.equal(await page.evaluate(()=>window.__fixtureRequests.find(request=>request.url==='/api/payments'&&request.method==='POST')?.body?.notes),'Fixture keyboard note');
           await page.screenshot({ path: path.join(output, label + '-pending.png'), fullPage: false });
         }
         assert.deepEqual(errors, [], 'Application interactions must not throw');
