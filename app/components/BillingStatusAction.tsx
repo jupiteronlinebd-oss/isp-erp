@@ -105,6 +105,11 @@ type CollectionEntryData = {
   invoices?: Invoice[];
   canCreate?: boolean;
   canCreateInvoice?: boolean;
+  canAssignReceiver?: boolean;
+  entryByName?: string;
+  staff?: {id:number;name:string}[];
+  entry_period?: string | null;
+  entry_request?: string | null;
   canDiscount?: boolean;
   canBackdate?: boolean;
   staffId?: number;
@@ -117,7 +122,10 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
   const bn = language === "bn";
   const fetcher = useFetcher<CollectionEntryData>();
   const dialog = useRef<HTMLDialogElement>(null);
-  const initialized = useRef(false);
+  const noteInput = useRef<HTMLTextAreaElement>(null);
+  const initialized = useRef<string | null>(null);
+  const nextRequest = useRef(0);
+  const [monthRequest, setMonthRequest] = useState({period: props.period || null, token: null as string | null});
   const posting = useRef(false);
   const mounted = useRef(true);
   const [invoiceId, setInvoiceId] = useState("");
@@ -126,17 +134,27 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
   const [method, setMethod] = useState("cash");
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
+  const [assignedReceiver, setAssignedReceiver] = useState("");
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka" }).format(new Date());
   const [paymentDate, setPaymentDate] = useState(today);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [uncertain, setUncertain] = useState(false);
   const [submission, setSubmission] = useState<Submission | null>(null);
+  const [showReceipt, setShowReceipt] = useState(false);
   const data = fetcher.data;
   const matchedCustomer = Number(data?.initialCustomer?.id) === props.customerId ? data?.initialCustomer : undefined;
-  const ready = fetcher.state === "idle" && Boolean(matchedCustomer);
-  const invoices = ready ? (data?.invoices || []).filter(invoice => Number(invoice.customer_id) === props.customerId && invoice.status !== "cancelled") : [];
-  const preferredInvoices = props.period ? invoices.filter(invoice => invoice.billing_period === props.period) : invoices;
+  const ready = fetcher.state === "idle" && Boolean(matchedCustomer) &&
+    data?.entry_period === monthRequest.period && data?.entry_request === monthRequest.token;
+  const candidateInvoices = ready ? (data?.invoices || []).filter(invoice => Number(invoice.customer_id) === props.customerId && invoice.status !== "cancelled" &&
+    typeof invoice.billing_period === "string" && /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(invoice.billing_period) && (!monthRequest.period || invoice.billing_period === monthRequest.period)) : [];
+  const preferredInvoice = candidateInvoices.find(item => invoiceBalance(item) > 0) || candidateInvoices[0];
+  const billMonth = monthRequest.period || preferredInvoice?.billing_period || "";
+  const invoices = candidateInvoices.filter(invoice => invoice.billing_period === billMonth);
+  const loadMonthUrl = (period: string | null) => collectionUrl(props.customerId) + (period ? "&billing_period=" + encodeURIComponent(period) : "");
+  const currentStaffId = data?.staffId ? String(data.staffId) : "";
+  const scopedReceivers = (data?.staff || []).filter(member => Number.isSafeInteger(member.id) && member.id > 0 && String(member.id) !== currentStaffId);
+  const receiver = data?.canAssignReceiver && scopedReceivers.some(member => String(member.id) === assignedReceiver) ? assignedReceiver : currentStaffId;
   const selected = invoices.find(invoice => String(invoice.id) === invoiceId);
   const invoiceDue = selected ? invoiceBalance(selected) : 0;
   const requestedCash = Number(amount), requestedDiscount = data?.canDiscount ? Number(discount || 0) : 0;
@@ -144,27 +162,36 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
   const showAllocation = Boolean(selected) && Number.isFinite(requestedCash) && requestedCash > 0 && requestedCash <= 100000000 &&
     Number.isFinite(requestedDiscount) && requestedDiscount >= 0 && requestedDiscount <= invoiceDue &&
     Math.abs(requestedCash * 100 - cashCents) < 0.00001 && Math.abs(requestedDiscount * 100 - discountCents) < 0.00001;
+  const issuedCents = Math.round(Number(selected?.amount || 0) * 100);
+  const remarkRequired = showAllocation && (cashCents !== issuedCents || discountCents > 0);
+  const remarkHint = `quick-collect-remark-hint-${props.customerId}`;
   const appliedCents = showAllocation ? Math.min(cashCents, Math.max(0, dueCents - discountCents)) : 0;
 
   useEffect(() => {
     mounted.current = true;
     const previous = document.activeElement as HTMLElement | null;
     dialog.current?.showModal();
-    void fetcher.load(collectionUrl(props.customerId));
+    void fetcher.load(loadMonthUrl(props.period || null));
     return () => { mounted.current = false; previous?.focus(); };
-  }, [props.customerId]);
+  }, [props.customerId, props.period]);
   useEffect(() => {
-    if (!ready || initialized.current) return;
-    initialized.current = true;
-    // A missing selected month requires an explicit choice of another invoice.
-    // A paid invoice is a real advance anchor, never a newly generated bill.
-    const invoice = preferredInvoices.find(item => invoiceBalance(item) > 0) || preferredInvoices[0];
+    if (!ready) return;
+    const key = monthRequest.token || "initial";
+    if (initialized.current === key) return;
+    initialized.current = key;
+    const invoice = invoices.find(item => invoiceBalance(item) > 0) || invoices[0];
     if (invoice) { setInvoiceId(String(invoice.id)); setAmount(invoiceBalance(invoice) > 0 ? invoiceBalance(invoice).toFixed(2) : ""); }
-  }, [ready, data]);
+  }, [ready, data, monthRequest.token]);
+  const chooseMonth = (period: string) => {
+    if (posting.current || uncertain || submission || !/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(period) || period === billMonth) return;
+    const token = String(++nextRequest.current);
+    setMonthRequest({period,token}); setInvoiceId(""); setAmount(""); setDiscount(""); setShowReceipt(false); setError("");
+    void fetcher.load(loadMonthUrl(period) + "&collection_request=" + token);
+  };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (posting.current || uncertain || submission || !props.allowed || !data?.canCreate || !matchedCustomer || !selected) return;
+    if (posting.current || uncertain || submission || !props.allowed || !data?.canCreate || !ready || !matchedCustomer || !selected) return;
     const cash = Number(amount), reduction = data.canDiscount ? Number(discount || 0) : 0;
     if (!Number.isFinite(cash) || cash <= 0 || cash > 100000000 || !Number.isFinite(reduction) || reduction < 0 || reduction > invoiceDue) {
       setError(bn ? "আদায় ও ছাড়ের পরিমাণ যাচাই করুন।" : "Check the payment amount and discount."); return;
@@ -175,6 +202,11 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
     if (reference.trim() && !/^[A-Za-z0-9._/-]{3,100}$/.test(reference.trim())) {
       setError(bn ? "রেফারেন্সে ৩–১০০টি ইংরেজি অক্ষর, সংখ্যা অথবা . _ / - ব্যবহার করুন।" : "Reference must contain 3–100 letters, numbers or . _ / -."); return;
     }
+    if (remarkRequired && !notes.trim()) {
+      setError(bn ? "বিলের মূল পরিমাণের চেয়ে কম/বেশি আদায় বা ছাড়ের জন্য মন্তব্য দিন।" : "Enter a remark for a different amount or a discount.");
+      noteInput.current?.focus();
+      return;
+    }
     posting.current = true;
     setSaving(true); setError("");
     try {
@@ -182,8 +214,8 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
         method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ linked_customer_id: props.customerId, invoice_id: Number(selected.id),
           customer_code: matchedCustomer.client_code, payer_name: matchedCustomer.name, payer_phone: matchedCustomer.phone || props.phone || "",
-          amount: cash, discount_amount: reduction, payment_method: method, reference: reference.trim(), notes: notes.trim(),
-          payment_date: paymentDate, received_by: data.staffId || null })
+          collection_entry_context: "web_row_receive_bill", expected_remaining_paisa: dueCents, amount: cash, discount_amount: reduction, payment_method: method, reference: reference.trim(), notes: notes.trim(),
+          payment_date: paymentDate, received_by: receiver ? Number(receiver) : null })
       });
       const result = await response.json() as Submission & { success?: boolean; error?: string; unmatched?: boolean };
       if (!mounted.current) return;
@@ -209,10 +241,19 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
     onCancel={event => { if (posting.current) event.preventDefault(); else props.onClose(); }}
     onClose={() => { if (!posting.current) props.onClose(); }}>
     <div className="quick-collect-content" data-menu-key="quick-collect">
-      <header><div><small>{props.period || t("Billing")}</small><h2 id={`quick-collect-title-${props.customerId}`}>{bn ? "দ্রুত বিল আদায়" : "Quick Collect"}</h2></div>
+      <header><div><small>{t("Billing")}</small><h2 id={`quick-collect-title-${props.customerId}`}>{t("Receive Bill")}</h2></div>
         <button type="button" className="quick-collect-close" disabled={saving} aria-label={t("Close")} onClick={props.onClose}>×</button></header>
-      <section className="quick-collect-customer"><div><strong>{props.customerName}</strong><small>{props.customerCode}{props.phone ? " · " + props.phone : ""}</small></div>
-        {props.due !== undefined && <div><small>{props.period ? (bn ? "নির্বাচিত মাসের বকেয়া" : "Selected month due") : (bn ? "মোট বকেয়া" : "Total due")}</small><strong>{money(Math.max(0, props.due))}</strong></div>}</section>
+      <section className="quick-collect-customer"><div><strong>{props.customerName}</strong><small>
+        <span data-collection-client-code="">{bn ? "ক্লায়েন্ট কোড" : "Client Code"}: {props.customerCode || "—"}</span>
+        {props.phone && <span>{" · " + props.phone}</span>}</small></div>
+        {billMonth && ready && <div><small>{bn ? "নির্বাচিত মাসের বকেয়া" : "Selected month due"}</small><strong>{money(invoices.reduce((sum,invoice)=>sum+invoiceBalance(invoice),0))}</strong></div>}</section>
+      {!submission && matchedCustomer && ready && props.canViewPayments && props.status === "paid" && billMonth && <details className="quick-collect-history">
+        <summary>{bn ? "রসিদ ও আদায়ের ইতিহাস" : "Receipt and payment history"}</summary>
+        <a href={"/billing/collections?period=custom&q=" + encodeURIComponent(matchedCustomer.client_code)}>{bn ? "আদায়ের ইতিহাস" : "Payment History"}</a>
+        {props.period === billMonth && Number.isSafeInteger(props.receiptPaymentId) && Number(props.receiptPaymentId) > 0
+          ? <a href={`/billing/payment-receipt?payment_id=${props.receiptPaymentId}`} target="_blank" rel="noopener noreferrer">{bn ? "রসিদ দেখুন / প্রিন্ট" : "View / Print Receipt"}</a>
+          : showReceipt ? <ApprovedReceiptLink key={billMonth} customerId={props.customerId} period={billMonth} /> : <button type="button" onClick={() => setShowReceipt(true)}>{bn ? "অনুমোদিত রসিদ খুঁজুন" : "Find approved receipt"}</button>}
+      </details>}
       {submission ? <section className="quick-collect-result" role="status">
         <h3>{bn ? "আদায় জমা হয়েছে" : "Payment submitted"}</h3>
         <p>{bn ? "অনুমোদনের জন্য জমা হয়েছে। বর্তমান অবস্থা আদায়ের ইতিহাসে দেখুন।" : "Submitted for approval. Check payment history for current status."}</p>
@@ -222,16 +263,16 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
         <div className="quick-collect-footer"><a href={"/billing/collections?period=custom&q=" + encodeURIComponent(String(submission.receipt_id))}>{bn ? "আদায়ের তথ্য দেখুন" : "View Payment Entry"}</a>
           <button type="button" onClick={props.onClose}>{t("Done")}</button></div>
       </section> : <>
+        <label className="quick-collect-month">{bn ? "বিলের মাস" : "Bill Month"}
+          <input type="month" value={billMonth} disabled={saving || uncertain} onChange={event => chooseMonth(event.target.value)} />
+        </label>
         {!ready && <p role="status">{bn ? "ইনভয়েসের তথ্য আসছে…" : "Loading invoice details…"}</p>}
         {ready && (!props.allowed || !data?.canCreate) && <p role="alert">{bn ? "বিল আদায়ের অনুমতি প্রয়োজন।" : "Payment collection permission required."}</p>}
         {ready && invoices.length === 0 && <section className="quick-collect-empty" role="status">
-          <p>{bn ? "এই গ্রাহকের আদায়ের জন্য কোনো ইনভয়েস নেই। আদায় জমা দেওয়ার আগে একটি বিল তৈরি করুন।" : "No existing invoice is available for this customer. Create a bill before submitting a collection."}</p>
-          {data?.canCreateInvoice ? <a data-menu-key="create-customer-bill" href={"/billing?customer_id=" + encodeURIComponent(String(props.customerId))}>{bn ? "বিল তৈরি করুন" : "Create Bill"}</a>
-            : <small>{bn ? "বিল তৈরি করতে ইনভয়েস তৈরির অনুমতি প্রয়োজন।" : "Invoice creation permission is required to create a bill."}</small>}
+          <p>{billMonth ? (bn ? "এই মাসে আদায়যোগ্য ইনভয়েস নেই। অন্য মাস বেছে নিন।" : "No eligible invoice for the selected month. Choose another month.") : (bn ? "এই গ্রাহকের আদায়ের জন্য কোনো ইনভয়েস নেই। আদায় জমা দেওয়ার আগে একটি বিল তৈরি করুন।" : "No existing invoice is available for this customer. Create a bill before submitting a collection.")}</p>
+          {(props.status === "no-invoice" || !billMonth) && (data?.canCreateInvoice ? <a data-menu-key="create-customer-bill" href={"/billing?customer_id=" + encodeURIComponent(String(props.customerId))}>{bn ? "বিল তৈরি করুন" : "Create Bill"}</a>
+            : <small>{bn ? "বিল তৈরি করতে ইনভয়েস তৈরির অনুমতি প্রয়োজন।" : "Invoice creation permission is required to create a bill."}</small>)}
         </section>}
-        {ready && props.period && invoices.length > 0 && preferredInvoices.length === 0 && <p className="quick-collect-invoice-note" role="status">
-          {bn ? "নির্বাচিত মাসের ইনভয়েস পাওয়া যায়নি। অন্য বিল বা অগ্রিম আদায়ের জন্য নিচে নিজে একটি ইনভয়েস বেছে নিন।" : "No invoice is available for the selected month. Choose an existing invoice below to collect another bill or an advance."}
-        </p>}
         {ready && props.allowed && data?.canCreate && invoices.length > 0 && <form onSubmit={submit}>
           <fieldset disabled={saving || uncertain}>
             <label>{t("Invoice")}<select data-collection-invoice="" required value={invoiceId} onChange={event => {
@@ -249,7 +290,7 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
               <label>{t("Payment Method")}<select data-collection-method="" aria-label={t("Payment Method")} value={method} onChange={event => setMethod(event.target.value)}>{[["cash", "Cash"], ["bkash", "bKash"], ["nagad", "Nagad"], ["rocket", "Rocket"], ["bank", "Bank"], ["bank_transfer", "Bank Transfer"], ["manual_send_money", "Manual Send Money"], ["other", "Other"]].map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select><PaymentMethodBadge method={method} /></label>
               <label>{bn ? "ট্রানজেকশন / রেফারেন্স" : "Transaction / Reference"}<input value={reference} onChange={event => setReference(event.target.value)} maxLength={100} minLength={3} /></label>
               <label>{t("Payment Date")}<input type="date" required value={paymentDate} max={today} min={data.canBackdate ? undefined : today} onChange={event => setPaymentDate(event.target.value)} /></label>
-              {data.canDiscount && <label>{bn ? "ছাড় (৳)" : "Discount (৳)"}<input type="number" min="0" max={invoiceDue} step="0.01" value={discount} onChange={event => setDiscount(event.target.value)} /></label>}
+
             </div>
             {showAllocation && <section className="quick-collect-allocation" aria-live="polite" data-collection-allocation="">
               <strong>{bn ? "প্রস্তাবিত আদায়ের হিসাব" : "Proposed allocation"}</strong>
@@ -258,17 +299,29 @@ export function QuickCollectDialog(props: BillingStatusActionProps & { onClose: 
                 <div><dt>{t("Advance")}</dt><dd data-allocation="advance">{money((cashCents - appliedCents) / 100)}</dd></div></dl>
               <small>{bn ? "অনুমোদনের অপেক্ষায় থাকা আদায়ও বকেয়ার হিসাবে ধরা হয়েছে। অগ্রিম আলাদা হিসেবে জমা হবে; নতুন মাসের বিল তৈরি হবে না।" : "The available balance includes pending payments. Advance is recorded separately; no new invoice is created."}</small>
             </section>}
-            <label>{t("Note / Remarks")}<textarea rows={2} maxLength={500} value={notes} onChange={event => setNotes(event.target.value)} /></label>
-            <div className="quick-collect-options">
-              <label><input type="checkbox" disabled checked={false} readOnly />{bn ? "স্বয়ংক্রিয় MikroTik আনব্লক" : "Auto-Unblock MikroTik PPPoE"}</label>
-              <small>{bn ? "এই আদায় পদ্ধতিতে স্বয়ংক্রিয় আনব্লক চালু নেই।" : "Automatic service restoration is unavailable for this payment flow."}</small>
-              <label><input type="checkbox" disabled checked={false} readOnly />{bn ? "SMS রসিদ পাঠান" : "Send SMS Receipt"}</label>
-              <small>{bn ? "এই আদায় পদ্ধতিতে SMS রসিদ পাঠানো চালু নেই।" : "SMS receipts are unavailable for this payment flow."}</small>
-            </div>
+            <label className="quick-collect-note"><span>{t("Note / Remarks")}{remarkRequired && <small className="quick-collect-note-required"> · {bn ? "আবশ্যক" : "Required"}</small>}</span>
+              <textarea ref={noteInput} rows={2} maxLength={500} value={notes} required={remarkRequired}
+                aria-describedby={remarkRequired ? remarkHint : undefined} onChange={event => setNotes(event.target.value)} />
+              {remarkRequired && <small id={remarkHint}>{bn ? "বিলের মূল পরিমাণ থেকে পার্থক্য বা ছাড়ের কারণ লিখুন।" : "Explain the difference from the issued bill or the reason for the discount."}</small>}
+            </label>
+            <details className="quick-collect-extra">
+              <summary>{bn ? "আদায়ের বিস্তারিত" : "Collection details"}</summary>
+              <div className="quick-collect-grid">
+                <label>{bn ? "যিনি টাকা নিয়েছেন" : "Received By"}{data.canAssignReceiver
+                  ? <select value={receiver} onChange={event => setAssignedReceiver(event.target.value)}>
+                      <option value={currentStaffId}>{data.entryByName || (bn ? "বর্তমান ব্যবহারকারী" : "Signed-in staff")}</option>
+                      {scopedReceivers.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}
+                    </select>
+                  : <input readOnly value={data.entryByName || (bn ? "বর্তমান ব্যবহারকারী" : "Signed-in staff")} />}</label>
+                {data.canDiscount && invoiceDue > 0 && <label>{bn ? "ছাড় (৳)" : "Discount (৳)"}<input type="number" min="0" max={invoiceDue} step="0.01" value={discount} onChange={event => setDiscount(event.target.value)} /></label>}
+              </div>
+              <small>{bn ? "এই আদায় লেজারে VAT হিসাব রাখা হয় না।" : "VAT is not tracked in this collection ledger."}</small>
+            </details>
+            <p className="quick-collect-options">{bn ? "স্বয়ংক্রিয় MikroTik আনব্লক ও SMS রসিদ এই ফর্মে চালু নেই।" : "Auto-unblock MikroTik PPPoE and SMS receipts are unavailable in this form."}</p>
             <p className="quick-collect-approval">{bn ? "বিল ও অগ্রিম আদায় স্বতন্ত্র অনুমোদনের জন্য জমা হবে।" : "Collections and advances are submitted for independent approval."}</p>
-            <footer className="quick-collect-footer"><button type="button" className="quick-collect-secondary" onClick={props.onClose}>{t("Cancel")}</button>
-              <button type="submit" disabled={!selected || !amount || saving || uncertain}>{saving ? t("Saving…") : (bn ? "আদায় জমা দিন" : "Submit Collection")}</button></footer>
           </fieldset>
+          <footer className="quick-collect-footer quick-collect-sticky"><button type="button" className="quick-collect-secondary" disabled={saving} onClick={props.onClose}>{t("Cancel")}</button>
+            <button type="submit" disabled={!selected || !amount || saving || uncertain}>{saving ? t("Saving…") : (bn ? "আদায় জমা দিন" : "Submit Collection")}</button></footer>
         </form>}
         {error && <p className="quick-collect-error" role="alert">{error}</p>}
         {uncertain && <a href={collectionUrl(props.customerId)}>{bn ? "সম্পূর্ণ আদায় পেজ খুলুন" : "Open full collection page"}</a>}
