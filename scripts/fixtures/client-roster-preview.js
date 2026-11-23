@@ -1,5 +1,5 @@
 // Synthetic visual-test data and router/network boundaries; no production access.
-const search=new URLSearchParams(location.search),requestedPage=window.__previewPage||search.get('page'),page=['billing','monitoring'].includes(requestedPage)?requestedPage:'customers',mode=search.get('theme')==='dark'?'dark':'light';
+const search=new URLSearchParams(location.search),requestedPage=window.__previewPage||search.get('page'),page=['billing','monitoring','daily'].includes(requestedPage)?requestedPage:'customers',mode=search.get('theme')==='dark'?'dark':'light';
 const readOnlyMonitoring=page==='monitoring'&&search.get('permissions')==='read-only';
 const hiddenBillingMonitoring=page==='monitoring'&&search.get('permissions')==='billing-hidden';
 const savedState=__savedRosterStates[page==='customers'?'clients':page]?.[search.get('layout')]?.[search.get('permissions')==='fields-denied'?'denied':'authorized'];

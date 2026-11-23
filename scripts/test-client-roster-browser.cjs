@@ -248,7 +248,7 @@ async function checkSavedCollection(page,name,label){
     ]);
     assert.equal(await dialog.locator('[data-collection-amount]').inputValue(),'400.00');
     assert.equal(await dialog.locator('[data-allocation="due"]').innerText(),'৳0');
-    assert.match(await dialog.innerText(),/JBD-OCT-4/);await dialog.locator('.quick-collect-close').click();
+    assert.equal(await dialog.locator('select[data-collection-invoice]').count(),0);await dialog.locator('.quick-collect-close').click();
   }
 }
 async function paletteMetrics(page) {
@@ -427,6 +427,7 @@ async function main() {
     }
     for(const width of [390,1440]){
       const page=await browser.newPage({viewport:{width,height:900}}),label='daily-'+width;
+      const fixtureErrors=[];page.on('pageerror',error=>fixtureErrors.push(error.message));
       page.setDefaultTimeout(10_000);
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
@@ -455,7 +456,7 @@ async function main() {
         await modal.locator('.quick-collect-close').click();
         assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
         console.log('PASS '+label+' exact same-page shared receive modal from ledger row and standalone picker');
-      }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
+      }catch(error){failures.push(label+': '+error.message+' '+fixtureErrors.join('; '));console.error('FAIL '+failures.at(-1));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:false}).catch(()=>{});}
       finally{await page.close();}
     }
     for(const published of ['default','custom']){
