@@ -1,4 +1,13 @@
-export type NavItem = { to: string; label: string; icon?: string; end?: boolean; children?: NavItem[] };
+export type NavItem = { to: string; label: string; icon?: string; catalogIndex?:number; end?: boolean; children?: NavItem[] };
+
+export const mikrotikDestinations = [
+  {to:"/modules/mikrotik", label:"Router Agent Create / Manage"},
+  {to:"/modules/mikrotik/telemetry/setup", label:"Router Telemetry Setup", anchor:"#mikrotik-agent-setup"},
+  {to:"/modules/mikrotik/telemetry/live", label:"Live Telemetry & Ping", anchor:"#mikrotik-operations"},
+  {to:"/network/packet-loss", label:"Packet Loss History"}
+] as const;
+
+export const mikrotikMenuItems=mikrotikDestinations.filter(link=>link.to!=="/modules/mikrotik/telemetry/setup");
 
 export const navGroups: { title: string; items: NavItem[] }[] = [
   { title: "MAIN MENU", items: [
@@ -34,19 +43,10 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/modules/affiliation", label: "Affiliation" }
     ] },
     { to: "/network", label: "Network", icon: "⌘", children: [
-      { to: "/network", label: "Network Diagram" },
-      { to: "/network/traffic-analytics", label: "Network Traffic Analytics", children: [
-        { to: "/network/traffic-graphs", label: "Traffic Graph" },
-      ] },
-      { to: "/network/ip-management", label: "IP Management" },
-      { to: "/network/online-clients", label: "Online Clients Monitoring" },
-      { to: "/modules/mikrotik", label: "MikroTik Server", children: [
-        { to: "/modules/mikrotik", label: "Router Agent Create / Manage" },
-        { to: "/modules/mikrotik/telemetry/setup#mikrotik-agent-setup", label: "Router Telemetry Setup" },
-        { to: "/modules/mikrotik/telemetry/live#mikrotik-operations", label: "Live Telemetry & Ping" },
-        { to: "/network/packet-loss", label: "Packet Loss History" }
-      ] },
-      { to: "/modules/olts", label: "OLT Management", children: [
+      { to: "/network", catalogIndex:0, label: "Network Diagram" },
+      { to: "/network/ip-management", catalogIndex:2, label: "IP Management" },
+      { to: "/modules/mikrotik", catalogIndex:4, label: "MikroTik", children: mikrotikMenuItems },
+      { to: "/modules/olts", catalogIndex:5, label: "OLT Management", children: [
         { to: "/network/nms", label: "Enterprise NMS & FTTH" },
         { to: "/network/olt-dashboard", label: "OLT Dashboard" },
         { to: "/network/olt-snmp-monitoring", label: "OLT Optical Monitoring" },
@@ -55,10 +55,14 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
         { to: "/network#olt-topology-details", label: "PON / Splitter / ONU Topology" },
         { to: "/modules/network", label: "Shared OLT / Switch Device Tools" }
       ] },
-      { to: "/modules/switches", label: "Switch Management", children: [
+      { to: "/modules/switches", catalogIndex:6, label: "Switch Management", children: [
         { to: "/modules/switches", label: "Switch Inventory" },
         { to: "/modules/network", label: "Shared OLT / Switch Device Tools" }
-      ] }
+      ] },
+      { to: "/network/traffic-analytics", catalogIndex:1, label: "Network Traffic Analytics", children: [
+        { to: "/network/traffic-graphs", label: "Traffic Graph" },
+      ] },
+      { to: "/network/online-clients", catalogIndex:3, label: "Online Clients Monitoring" }
     ] },
     { to: "/branches", label: "Branch Management", icon: "▥", children: [
       {to:"/pop/list",label:"Branch"},

@@ -1,3 +1,7 @@
+import {claimAddressBinding,acknowledgeAddressBinding} from "../../app/lib/ipam-router-binding.server";
+import {parseCollection,inventoryCollectionSql} from "../../app/lib/mikrotik-collection.server";
+import { modesFor } from "../../app/lib/mikrotik-cascade.server";
+import { recordBridgeObservations } from "../../app/lib/onu-bridge.server";
 import { customerGraceSql } from "../../app/lib/customer-grace";
 import { decryptPppoeSecret } from "../../app/lib/pppoe-secret.server";
 import { recordRouterOltNeighbors } from "../../app/lib/olt-router-discovery.server";
@@ -11,6 +15,7 @@ type AgentIdentity = {
   tokenIsActive: number;
   profilesSyncedAt: string | null;
   pendingTokenHash?: string | null;
+  collectionRaw?: string | null;
 };
 
 function toHex(bytes: Uint8Array): string {
@@ -29,6 +34,10 @@ function isGlobalIpv6Address(value: unknown): boolean {
   if (halves.length === 1 ? groups.length !== 8 : groups.length >= 8) return false;
   const first = Number.parseInt(groups[0], 16);
   return first >= 0x2000 && first <= 0x3fff;
+}
+
+async function outboundEnabled(db:D1Database,routerId:number){
+  return (await modesFor(db,routerId)).some(m=>m.mode_key==="outbound_agent" && m.enabled===1);
 }
 
 export function createMikrotikAgentToken(): string {
@@ -134,7 +143,7 @@ export async function authenticateMikrotikAgentRequest(request: Request, env: an
   let stagedTokenAvailable = true;
   let row: any;
   try {
-    row = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,
+    row = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,${inventoryCollectionSql} AS collectionRaw,
       r.connection_mode AS connectionMode,t.is_active AS tokenIsActive,t.profiles_synced_at AS profilesSyncedAt,
       t.token_hash AS currentTokenHash,t.pending_token_hash AS pendingTokenHash
       FROM mikrotik_router_agent_tokens t JOIN erp_mikrotik_routers r ON r.id=t.router_id WHERE t.token_hash=?`)
@@ -144,21 +153,21 @@ export async function authenticateMikrotikAgentRequest(request: Request, env: an
     stagedTokenAvailable = false;
     // Only a matching active legacy token is accepted. Pending/staged keys are
     // never accepted until the corresponding schema migration is installed.
-    row = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,
+    row = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,${inventoryCollectionSql} AS collectionRaw,
       r.connection_mode AS connectionMode,t.is_active AS tokenIsActive,t.profiles_synced_at AS profilesSyncedAt,
       t.token_hash AS currentTokenHash,NULL AS pendingTokenHash
       FROM mikrotik_router_agent_tokens t JOIN erp_mikrotik_routers r ON r.id=t.router_id WHERE t.token_hash=?`)
       .bind(hash).first<any>();
   }
   const pending = row ? String(row.pendingTokenHash || "") === hash : false;
-  if (!row || (String(row.currentTokenHash) !== hash && !pending) || Number(row.isActive) !== 1 || Number(row.tokenIsActive) !== 1 || row.connectionMode !== "router_agent") {
+  if (!row || (String(row.currentTokenHash) !== hash && !pending) || Number(row.isActive) !== 1 || Number(row.tokenIsActive) !== 1 || (row.connectionMode !== "router_agent" && !(await outboundEnabled(env.DB,row.routerId)))) {
     if (!stagedTokenAvailable) return null;
-    const pendingRow = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,
+    const pendingRow = await env.DB.prepare(`SELECT r.id AS routerId,r.name,r.is_active AS isActive,${inventoryCollectionSql} AS collectionRaw,
       r.connection_mode AS connectionMode,t.is_active AS tokenIsActive,t.profiles_synced_at AS profilesSyncedAt,
       t.token_hash AS currentTokenHash,t.pending_token_hash AS pendingTokenHash
       FROM mikrotik_router_agent_tokens t JOIN erp_mikrotik_routers r ON r.id=t.router_id WHERE t.pending_token_hash=?`)
       .bind(hash).first<any>();
-    if (!pendingRow || Number(pendingRow.isActive) !== 1 || Number(pendingRow.tokenIsActive) !== 1 || pendingRow.connectionMode !== "router_agent") return null;
+    if (!pendingRow || Number(pendingRow.isActive) !== 1 || Number(pendingRow.tokenIsActive) !== 1 || (pendingRow.connectionMode !== "router_agent" && !(await outboundEnabled(env.DB,pendingRow.routerId)))) return null;
     return { ...pendingRow, routerId: Number(pendingRow.routerId), matchedPendingToken: true } as AgentIdentity;
   }
   return { ...row, routerId: Number(row.routerId) };
@@ -171,16 +180,23 @@ export async function handleMikrotikAgentDiscovery(request:Request,env:any):Prom
    return Response.json({success:false,error:"JSON required"},{status:415});
  const identity=await authenticateMikrotikAgentRequest(request,env);
  if(!identity)return Response.json({success:false,error:"Invalid or inactive Router Agent token"},{status:401});
+ if(!parseCollection(identity.collectionRaw).discovery)return Response.json({success:true,paused:true,accepted:0});
  if(Number(request.headers.get("Content-Length")||0)>64000)
    return Response.json({success:false,error:"Discovery batch too large"},{status:413});
  const raw=await request.text();
  if(raw.length>64000)return Response.json({success:false,error:"Discovery batch too large"},{status:413});
  let body:unknown;
  try{body=JSON.parse(raw);}catch{return Response.json({success:false,error:"Invalid JSON"},{status:400});}
- if(!body||typeof body!=="object"||Array.isArray(body)||!Array.isArray((body as any).records)||(body as any).records.length>128)
-   return Response.json({success:false,error:"Expected <=128 candidate records"},{status:400});
+ if(!body||typeof body!=="object"||Array.isArray(body)||!Array.isArray((body as any).records)||(body as any).records.length>128||((body as any).pppoe_bridge!==undefined&&(!Array.isArray((body as any).pppoe_bridge)||(body as any).pppoe_bridge.length>40)))
+   return Response.json({success:false,error:"Expected <=128 candidates and <=40 PPPoE bridge observations"},{status:400});
  const result=await recordNetworkDiscovery(env.DB,identity.routerId,(body as any).records);
- return Response.json({success:true,...result},{headers:{"Cache-Control":"no-store"}});
+ if(Array.isArray((body as any).pppoe_bridge)){
+   const neighbors=(body as any).records.filter((row:any)=>row?.source==="lldp_mndp");
+   await recordRouterOltNeighbors(env.DB,identity.routerId,neighbors);
+ }
+ const accepted=await recordBridgeObservations(env.DB,identity.routerId,(body as any).pppoe_bridge||[]);
+ return Response.json({success:true,...result,accepted_pppoe_bridge:accepted},{headers:{"Cache-Control":"no-store"}});
+
 }
 
 export async function handleMikrotikAgentPoll(request: Request, env: any): Promise<Response> {
@@ -224,10 +240,12 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     console.warn("Router Agent optional online_since_at missing; heartbeat persisted without uptime metadata", { routerId: identity.routerId });
   }
 
+
   // Read-only RouterOS neighbor discovery. Optional to preserve legacy agent
   // behavior: absence of a new migration or invalid neighbor inventory never
   // prevents PPPoE reconciliation or command acknowledgements.
-  if(Array.isArray(body?.olt_neighbors)){
+  const collection=parseCollection(identity.collectionRaw);
+  if(collection.discovery&&Array.isArray(body?.olt_neighbors)){
     try{await recordRouterOltNeighbors(env.DB,identity.routerId,body.olt_neighbors);}
     catch(error){console.warn("Optional OLT router discovery skipped",error instanceof Error?error.message:"Unavailable");}
   }
@@ -354,7 +372,9 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
 
   // Keep acknowledgements unambiguous: the RouterOS agent must confirm each
   // requested secret change before the next queued command is sent.
-  const pending = await env.DB.prepare(`SELECT id,customer_id,force_password FROM mikrotik_agent_commands
+  const savedModes=await modesFor(env.DB,identity.routerId);
+  const deliver=!savedModes.length || savedModes.some(m=>m.mode_key==="outbound_agent" && m.enabled===1);
+  const pending = !deliver?{results:[]}:await env.DB.prepare(`SELECT id,customer_id,force_password FROM mikrotik_agent_commands
     WHERE router_id=? AND (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))
     ORDER BY id LIMIT 1`).bind(identity.routerId).all<any>();
   const commands: any[] = [];
@@ -527,7 +547,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   }
   const lastPingRaw = String(pingState?.ping_last_requested_at || "");
   const lastPingMs = lastPingRaw ? Date.parse(lastPingRaw.replace(" ", "T") + "Z") : 0;
-  const pingDue = Boolean(pingPacingAvailable && (!Number.isFinite(lastPingMs) || !lastPingMs || Date.now() - lastPingMs >= 30_000));
+  const pingDue = Boolean(collection.ping && pingPacingAvailable && (!Number.isFinite(lastPingMs) || !lastPingMs || Date.now() - lastPingMs >= 30_000));
   if (pingDue) await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET ping_last_requested_at=datetime('now') WHERE router_id=?")
     .bind(identity.routerId).run();
   const builtinPingTargets = [
@@ -539,7 +559,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     { target_key: "cloudflare", name: "Cloudflare", address: "cloudflare.com" },
   ];
   let customPingTargets: { results?: any[] } = { results: [] };
-  if (telemetryRouter) {
+  if (telemetryRouter && collection.ping) {
     try {
       customPingTargets = await env.DB.prepare(`SELECT target_key,name,address FROM network_ping_targets
         WHERE is_enabled=1 ORDER BY id ASC LIMIT 12`).all<any>();
@@ -549,16 +569,20 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       console.warn("Optional custom ping targets unavailable: D1 migration required", { routerId: identity.routerId });
     }
   }
+  let ipamBinding=null;
+  if(deliver&&!commands.length&&body?.ipam_binding_version===1){
+    try{ipamBinding=await claimAddressBinding(env.DB,identity.routerId);}catch(error){console.error("Optional IPAM command unavailable",error);}
+  }
   const telemetryTargets = [...builtinPingTargets, ...(customPingTargets.results || [])].slice(0, 18);
   return Response.json({ success: true, router_id: identity.routerId, server_date: dhakaDateString(),
-    server_timestamp: new Date().toISOString(), commands,
+    server_timestamp: new Date().toISOString(), commands, ipam_binding:ipamBinding,
     accounting_endpoint: accountingEnabled ? new URL("/api/mikrotik/agent/accounting", request.url).toString() : null,
     accounting_due: accountingDue ? "true" : "false", accounting_interval_seconds: intervalSeconds,
     accounting_sessions_enabled: Number(accountingRow?.session_enabled) === 1,
     accounting_usage_enabled: Number(accountingRow?.usage_enabled) === 1,
     telemetry_endpoint: telemetryRouter ? new URL(`/api/network-ingest/${telemetryRouter.id}`, request.url).toString() : null,
     telemetry_enabled: telemetryRouter ? "true" : "false", ping_due: pingDue ? "true" : "false",
-    telemetry_targets: telemetryTargets
+    collection, telemetry_targets: collection.ping ? telemetryTargets : []
   }, { headers: { "Cache-Control": "no-store" } });
 }
 
@@ -580,6 +604,7 @@ export async function handleMikrotikAgentPing(request: Request, env: any): Promi
     return Response.json({ success: false, error: "JSON request body required." }, { status: 415, headers });
   const identity = await authenticateMikrotikAgentRequest(request, env);
   if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: routerAgentUnauthorizedHeaders });
+  if(!parseCollection(identity.collectionRaw).ping)return Response.json({success:true,paused:true,accepted:0},{headers});
   let raw = "", body: any;
   try {
     raw = await request.text();
@@ -716,9 +741,15 @@ export async function handleMikrotikAgentAccounting(request: Request, env: any):
     const ipv6Address = isGlobalIpv6Address(ipv6AddressRaw) ? ipv6AddressRaw.toLowerCase() : null;
     const callerId = String(row?.caller_id || "").trim().slice(0, 64) || null;
     // RouterOS PPP usernames are case-insensitive in the active-session feed.
-    // Normalize the ERP lookup the same way while still requiring one unique
-    // PPPoE customer, so counters can never be attached to an ambiguous client.
-    const customerRows = await env.DB.prepare("SELECT id,client_code FROM customers WHERE lower(trim(username))=lower(trim(?)) AND lower(COALESCE(protocol_type,''))='pppoe' AND archived_at IS NULL ORDER BY id LIMIT 2").bind(username).all<any>();
+    // Use the same effective router mapping as the authenticated active-session
+    // poll. A username may be reused on another router; it is never a global
+    // customer identity. Ambiguous matches on this router still fail closed.
+    const customerRows = await env.DB.prepare(`SELECT c.id,c.client_code
+      FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+      WHERE lower(trim(c.username))=lower(trim(?))
+        AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=?
+        AND lower(COALESCE(c.protocol_type,''))='pppoe' AND c.archived_at IS NULL
+      ORDER BY c.id LIMIT 2`).bind(username, identity.routerId).all<any>();
     if (customerRows.results?.length !== 1) { unmatchedCustomerCount++; continue; }
     const customer = customerRows.results[0];
     const previous = Number(settings.usage_enabled) === 1
@@ -738,22 +769,34 @@ export async function handleMikrotikAgentAccounting(request: Request, env: any):
     console.warn("MikroTik PPPoE accounting duplicate", { routerId: networkRouterId, eventIdLength: eventId.length });
     return Response.json({ success: true, duplicate: true, accepted: 0 }, { headers });
   }
+  // IPv6 metadata is optional on existing accounting installations. Discover
+  // these two columns once, without changing schema or hiding real D1 errors.
+  const sessionColumnNames = Number(settings.session_enabled) === 1 && normalized.length
+    ? new Set((await env.DB.prepare("PRAGMA table_info(network_pppoe_sessions)").all<{ name: string }>()).results.map(column => column.name))
+    : new Set<string>();
+  const ipv6Columns = (["ipv6_prefix", "ipv6_address"] as const).filter(column => sessionColumnNames.has(column));
+  const ipv6ColumnSql = ipv6Columns.map(column => "," + column).join("");
+  const ipv6ValueSql = ipv6Columns.map(() => ",?").join("");
+  const ipv6UpdateSql = ipv6Columns.map(column => column === "ipv6_prefix"
+    ? "ipv6_prefix=COALESCE(excluded.ipv6_prefix,network_pppoe_sessions.ipv6_prefix),"
+    : "ipv6_address=excluded.ipv6_address,").join("\n");
   const statements: any[] = [];
   for (const row of normalized) {
     if (Number(settings.session_enabled) === 1) statements.push(env.DB.prepare(`INSERT INTO network_pppoe_sessions(
-      router_id,customer_id,pppoe_username,customer_code,session_id,caller_id,service_name,remote_ip,ipv6_prefix,ipv6_address,started_at,last_seen_at,
+      router_id,customer_id,pppoe_username,customer_code,session_id,caller_id,service_name,remote_ip${ipv6ColumnSql},started_at,last_seen_at,
       duration_seconds,upload_bytes,download_bytes,status,source_event_id,updated_at)
-      VALUES(?,?,?,?,?,?,'pppoe',?,?,?,?,?,?,?,?,'active',?,datetime('now'))
+      VALUES(?,?,?,?,?,?,'pppoe',?${ipv6ValueSql},?,?,?,?,?,'active',?,datetime('now'))
       ON CONFLICT(router_id,session_id) DO UPDATE SET customer_id=COALESCE(excluded.customer_id,network_pppoe_sessions.customer_id),
       customer_code=COALESCE(excluded.customer_code,network_pppoe_sessions.customer_code),caller_id=COALESCE(excluded.caller_id,network_pppoe_sessions.caller_id),
       remote_ip=COALESCE(excluded.remote_ip,network_pppoe_sessions.remote_ip),
-      ipv6_prefix=COALESCE(excluded.ipv6_prefix,network_pppoe_sessions.ipv6_prefix),
-      ipv6_address=excluded.ipv6_address,
+      ${ipv6UpdateSql}
       started_at=CASE WHEN excluded.duration_seconds>0 THEN excluded.started_at ELSE network_pppoe_sessions.started_at END,
       last_seen_at=excluded.last_seen_at,duration_seconds=MAX(network_pppoe_sessions.duration_seconds,excluded.duration_seconds),
       upload_bytes=MAX(network_pppoe_sessions.upload_bytes,excluded.upload_bytes),download_bytes=MAX(network_pppoe_sessions.download_bytes,excluded.download_bytes),
       ended_at=NULL,status='active',source_event_id=excluded.source_event_id,updated_at=datetime('now')`)
-      .bind(networkRouterId,row.customer?.id??null,row.username,row.customer?.client_code??null,row.sessionId,row.callerId,row.remoteIp,row.ipv6Prefix,row.ipv6Address,row.sessionStartedAt,timestamp,row.sessionUptimeSeconds??0,row.upload,row.download,eventId));
+      .bind(networkRouterId,row.customer?.id??null,row.username,row.customer?.client_code??null,row.sessionId,row.callerId,row.remoteIp,
+        ...ipv6Columns.map(column => column === "ipv6_prefix" ? row.ipv6Prefix : row.ipv6Address),
+        row.sessionStartedAt,timestamp,row.sessionUptimeSeconds??0,row.upload,row.download,eventId));
     if (Number(settings.usage_enabled) === 1) statements.push(env.DB.prepare(`INSERT OR IGNORE INTO network_pppoe_usage_samples(
       router_id,customer_id,pppoe_username,customer_code,session_id,remote_ip,upload_bytes_total,download_bytes_total,
       upload_bytes_delta,download_bytes_delta,sampled_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -787,6 +830,10 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
     return Response.json({ success: false, error }, { status: 400 });
   }
   const rawResults = Array.isArray(body) ? body : body?.results ?? body?.result ?? body?.command_results;
+  if(body?.ipam_binding){
+    const accepted=await acknowledgeAddressBinding(env.DB,identity.routerId,body.ipam_binding);
+    return Response.json({success:accepted},{status:accepted?200:409,headers:{"Cache-Control":"no-store"}});
+  }
   const results = Array.isArray(rawResults)
     ? rawResults
     : rawResults && typeof rawResults === "object"
@@ -934,6 +981,9 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
       await enqueueMikrotikAgentCommand(env.DB, identity.routerId, applied.customerId);
     }
   }
+  if(acknowledgedClients.length && await outboundEnabled(env.DB,identity.routerId)){
+    await env.DB.prepare("UPDATE mikrotik_router_connection_modes SET is_active_route=CASE WHEN mode_key='outbound_agent' AND enabled=1 THEN 1 ELSE 0 END WHERE router_id=?").bind(identity.routerId).run();
+  }
   if (accepted && !failed) await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_error=NULL WHERE router_id=?").bind(identity.routerId).run();
   return Response.json({ success: true, accepted, failed }, { headers: { "Cache-Control": "no-store" } });
 }
@@ -959,7 +1009,7 @@ export async function handleMikrotikAgentAdmin(request: Request, env: any, sessi
   const form = await request.formData(), routerId = Number(form.get("router_id") || 0), action = String(form.get("action") || "");
   if (!Number.isSafeInteger(routerId) || routerId < 1 || action !== "rotate") return Response.json({ success: false, error: "Only staged Router Agent token rotation is supported here." }, { status: 400 });
   const router = await env.DB.prepare("SELECT id,connection_mode,branch_id,pop_id,is_active FROM erp_mikrotik_routers WHERE id=?").bind(routerId).first<any>();
-  if (!router || router.connection_mode !== "router_agent" || Number(router.is_active) !== 1) return Response.json({ success: false, error: "Active Router Agent not found." }, { status: 404 });
+  if (!router || Number(router.is_active) !== 1 || (router.connection_mode !== "router_agent" && !await outboundEnabled(env.DB,routerId))) return Response.json({ success: false, error: "Active Router Agent not found." }, { status: 404 });
   if (!await scopeAllowed(env.DB, session, router.branch_id == null ? null : Number(router.branch_id), router.pop_id == null ? null : Number(router.pop_id))) return Response.json({ success: false, error: "Router is outside your assigned Branch/POP scope." }, { status: 403 });
   const token = await issueMikrotikAgentToken(env.DB, routerId);
   return Response.json({ success: true, router_id: routerId, token, message: "New RouterOS agent token created. Copy it now; it will not be shown again." }, { headers: { "Cache-Control": "no-store" } });

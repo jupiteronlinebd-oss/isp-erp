@@ -18,7 +18,7 @@ import { getDashboardStats } from "./lib/db";
 import { getStaffSession, hasPermission, type AuthEnv } from "./lib/auth.server";
 import { permittedStaffDocumentAction } from "./lib/hrm-staff-document-access.server";
 import { readSoftwareSubscription } from "./lib/software-subscription";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { translateText } from "./locales";
 import { UiLanguageContext } from "./lib/ui-language-context";
 import SessionLocationGuard from "./components/SessionLocationGuard";
@@ -59,7 +59,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   }
   const env = context.cloudflare.env as Env;
-  const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
+  // Fail closed on session-store/DB outages without falsely declaring logout.
+  // An actually missing or revoked session still returns null as before.
+  const session = await getStaffSession(env as AuthEnv, request, false, {throwOnError:true})
+    .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503}); });
   if (!session) return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const isAdmin=session.role==="admin"||session.role==="super_admin";
   const readBilling=isAdmin||hasPermission(session,"billing.view")||hasPermission(session,"payments.view");
@@ -107,7 +110,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
           :root{--navy:#12344a;--navy2:#1b526e;--blue:#079bd3;--muted:#68758a;--line:#dce6ed;--surface:#fff;--brand-accent:#8d278f;--jupiter-purple:#8d278f;--jupiter-purple-dark:#65216f;--jupiter-cyan:#079bd3;--jupiter-cyan-soft:#e8f8ff}
           /* Shared ERP theme: dashboard, sidebar, header, content and common controls. */
           .j-shell[data-theme="dark"]{background:#0b1426;color:#e2e8f0;--surface:#17243a;--line:#334155;--muted:#cbd5e1;color-scheme:dark}
-          .j-shell[data-theme="dark"] .j-sidebar{background:#101e32!important;color:#e2e8f0!important}
           .j-shell[data-theme="dark"] .j-nav a,
           .j-shell[data-theme="dark"] .j-nav summary{color:#e2e8f0}
           .j-shell[data-theme="dark"] .j-nav-label{color:#a9bdd4}
@@ -172,7 +174,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-live-dot{width:7px;height:7px;border-radius:50%;background:#20b879;box-shadow:0 0 0 3px #20b87922}
           .j-avatar{width:36px;height:36px;border-radius:12px;background:#eaf0ff;color:#275bd4;display:grid;place-items:center;font-weight:800}.j-mobile-logout{display:none}.j-mobile-logout button{width:100%;border:1px solid #d5dee8;background:#fff;color:#173047;border-radius:8px;padding:12px 14px;font-weight:700;text-align:left;cursor:pointer}
           .j-content{padding:20px 24px;max-width:1600px;margin:0 auto;background:#f3f7fa;min-height:calc(100vh - 62px)}
-          @media(max-width:1100px){.j-shell{display:block}.j-sidebar{position:fixed;z-index:1001;left:0;top:0;bottom:0;width:min(82vw,320px);height:100vh;height:100dvh;max-height:100vh;max-height:100dvh;min-height:0;display:flex!important;flex-direction:column!important;overflow:hidden;transform:translateX(-105%);transition:transform .24s ease;box-shadow:12px 0 35px #07142c35;padding-bottom:env(safe-area-inset-bottom)}.j-sidebar.j-sidebar-open{transform:translateX(0)}.j-brand{height:62px;min-height:62px;flex:0 0 62px}.j-nav{display:block;flex:1 1 auto;height:calc(100dvh - 62px - env(safe-area-inset-bottom));min-height:0;max-height:calc(100dvh - 62px - env(safe-area-inset-bottom));gap:0;padding:10px 12px 28px;overflow-y:scroll;overflow-x:hidden;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;scrollbar-width:thin}.j-nav-group{display:block;margin:0 0 10px}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:normal;padding:11px 13px;margin:3px 0}.j-nav summary{padding:11px 13px}.j-sidebar-backdrop{display:block;position:fixed;inset:0;z-index:1000;background:#08132680;opacity:0;visibility:hidden;transition:opacity .2s ease,visibility .2s ease}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-menu-toggle{display:inline-flex}.j-topbar{height:62px;padding:0 14px;justify-content:flex-start}.j-topbar>div:first-child{min-width:0;flex:1}.j-top-actions{gap:6px}.j-top-search-wrap{width:165px;flex-basis:165px;min-width:0}.j-top-link{display:none}.j-invoice-message,.j-next-bill{display:none}.j-top-alert{font-size:9px;padding:7px}.j-live{display:none}.j-logout{display:flex;flex:0 0 auto}.j-logout button{width:32px;height:32px;padding:0!important;min-width:32px;border:1px solid #7bd5dc!important;border-radius:10px!important;background:linear-gradient(135deg,#ffffff,#d9fbf7)!important;color:#123c56!important;font-size:19px!important;display:grid;place-items:center;box-shadow:0 2px 8px #061b2a30}.j-mobile-logout{display:block;flex:0 0 auto;padding:12px 12px calc(12px + env(safe-area-inset-bottom));border-top:1px solid #d6dce0;background:#f1f1f1}.j-content{padding:14px 12px}}@media(max-width:620px){.j-language-toggle{font-size:10px;padding:6px 7px}.j-top-search-wrap{width:125px;flex-basis:125px}.j-top-actions{gap:5px}.j-top-alert{display:none}.j-top-icon{width:25px;height:25px}}@media(min-width:761px){.j-menu-toggle{display:none!important}.j-sidebar{transform:none!important}.j-sidebar-backdrop{display:none!important}}@media(max-width:760px){.j-menu-toggle{display:inline-flex!important}}\n          /* Android browsers can expose a desktop-sized CSS viewport on narrow phones. */\n          @media(max-device-width:760px){.j-shell{display:block!important;width:100%;min-width:0;overflow-x:hidden}.j-sidebar{position:fixed!important;left:0;top:0;bottom:0;width:min(82vw,320px)!important;height:100dvh!important;min-height:0!important;transform:translateX(-105%)!important;z-index:1001}.j-sidebar.j-sidebar-open{transform:translateX(0)!important}.j-menu-toggle{display:inline-flex!important}.j-sidebar-backdrop{display:block!important}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-main{width:100%;min-width:0;margin:0}.j-topbar{width:100%;min-width:0;padding-left:10px;padding-right:10px}.j-top-search-wrap{width:min(34vw,165px);flex:0 1 min(34vw,165px)}.j-content{width:100%;max-width:100%;min-width:0;padding:12px 10px;overflow-x:hidden}}
+          @media(max-width:1100px){.j-shell{display:block}.j-sidebar{position:fixed;z-index:1001;left:0;top:0;bottom:0;width:min(82vw,320px);height:100vh;height:100dvh;max-height:100vh;max-height:100dvh;min-height:0;display:flex!important;flex-direction:column!important;overflow:hidden;transform:translateX(-105%);transition:transform .24s ease;box-shadow:12px 0 35px #07142c35;padding-bottom:env(safe-area-inset-bottom)}.j-sidebar.j-sidebar-open{transform:translateX(0)}.j-brand{height:62px;min-height:62px;flex:0 0 62px}.j-nav{display:block;flex:1 1 auto;height:calc(100dvh - 62px - env(safe-area-inset-bottom));min-height:0;max-height:calc(100dvh - 62px - env(safe-area-inset-bottom));gap:0;padding:10px 12px 28px;overflow-y:scroll;overflow-x:hidden;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;scrollbar-width:thin}.j-nav-group{display:block;margin:0 0 10px}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:normal;padding:11px 13px;margin:3px 0}.j-nav summary{padding:11px 13px}.j-sidebar-backdrop{display:block;position:fixed;inset:0;z-index:1000;background:#08132680;opacity:0;visibility:hidden;transition:opacity .2s ease,visibility .2s ease}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-menu-toggle{display:inline-flex}.j-topbar{height:62px;padding:0 14px;justify-content:flex-start}.j-topbar>div:first-child{min-width:0;flex:1}.j-top-actions{gap:6px}.j-top-search-wrap{width:165px;flex-basis:165px;min-width:0}.j-top-link{display:none}.j-invoice-message,.j-next-bill{display:none}.j-top-alert{font-size:9px;padding:7px}.j-live{display:none}.j-logout{display:flex;flex:0 0 auto}.j-top-actions > .j-logout button{width:32px;height:32px;padding:0!important;min-width:32px;border:1px solid #7bd5dc!important;border-radius:10px!important;background:linear-gradient(135deg,#ffffff,#d9fbf7)!important;color:#123c56!important;font-size:19px!important;display:grid;place-items:center;box-shadow:0 2px 8px #061b2a30}.j-mobile-logout{display:block;flex:0 0 auto;padding:12px 12px calc(12px + env(safe-area-inset-bottom));border-top:1px solid #d6dce0;background:#f1f1f1}.j-content{padding:14px 12px}}@media(max-width:620px){.j-language-toggle{font-size:10px;padding:6px 7px}.j-top-search-wrap{width:125px;flex-basis:125px}.j-top-actions{gap:5px}.j-top-alert{display:none}.j-top-icon{width:25px;height:25px}}@media(min-width:761px){.j-menu-toggle{display:none!important}.j-sidebar{transform:none!important}.j-sidebar-backdrop{display:none!important}}@media(max-width:760px){.j-menu-toggle{display:inline-flex!important}}\n          /* Android browsers can expose a desktop-sized CSS viewport on narrow phones. */\n          @media(max-device-width:760px){.j-shell{display:block!important;width:100%;min-width:0;overflow-x:hidden}.j-sidebar{position:fixed!important;left:0;top:0;bottom:0;width:min(82vw,320px)!important;height:100dvh!important;min-height:0!important;transform:translateX(-105%)!important;z-index:1001}.j-sidebar.j-sidebar-open{transform:translateX(0)!important}.j-menu-toggle{display:inline-flex!important}.j-sidebar-backdrop{display:block!important}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-main{width:100%;min-width:0;margin:0}.j-topbar{width:100%;min-width:0;padding-left:10px;padding-right:10px}.j-top-search-wrap{width:min(34vw,165px);flex:0 1 min(34vw,165px)}.j-content{width:100%;max-width:100%;min-width:0;padding:12px 10px;overflow-x:hidden}}
         .j-language-tabs{display:inline-flex;align-items:center;flex-shrink:0;border:1px solid #d6dded;border-radius:999px;overflow:hidden;background:#fff;margin-left:4px}.j-language-tabs button{border:0;background:transparent;color:#475569;padding:8px 10px;min-height:34px;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap}.j-language-tabs button.active{background:#6536bd;color:#fff}.j-language-tabs button:focus-visible{outline:2px solid #21b6e8;outline-offset:-2px}@media(max-width:620px){.j-language-tabs button{padding:7px 8px;font-size:10px}}`}</style>
       </head>
       <body><UiLanguageContext.Provider value={language}>{children}</UiLanguageContext.Provider><ScrollRestoration /><Scripts /></body>
@@ -259,7 +261,15 @@ export default function App() {
     void import("./lib/readable-ink").then(({watchReadableInk})=>{if(!disposed)stop=watchReadableInk(root);});
     return ()=>{disposed=true;stop?.();};
   },[erpTheme,location.pathname]);
-  if (["/login","/forgot-password","/client/login","/client/register"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view"))&&<PageGlobalSearch key={location.pathname} language={uiLanguage} t={t}/>}<PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><Outlet context={{ stats }} /></div>;
+  const canSearchCustomers = sessionRole === "admin" || sessionRole === "super_admin"
+    || sessionPermissions.includes("*") || sessionPermissions.includes("customers.view");
+  const pageTools = (
+    <Fragment key={location.pathname}>
+      {canSearchCustomers && <PageGlobalSearch language={uiLanguage} t={t}/>}
+      <PageHelp path={location.pathname} language={uiLanguage}/>
+    </Fragment>
+  );
+  if (["/login","/forgot-password","/client/login","/client/register"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></div>;
   return (
     <div className="j-shell" data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
@@ -343,7 +353,7 @@ export default function App() {
 
                       return false;
                     }).map((child) => child.children ? (
-                    <details key={child.to} className="j-nav-parent" open={location.pathname === child.to || Boolean(child.children?.some((nested) => {
+                    <details key={child.label} className="j-nav-parent" open={location.pathname === child.to || (child.to==="/modules/mikrotik" && location.pathname.startsWith("/modules/mikrotik/")) || Boolean(child.children?.some((nested) => {
                       const hashIndex = nested.to.indexOf("#");
                       const nestedPath = hashIndex >= 0 ? nested.to.slice(0, hashIndex) : nested.to;
                       const nestedHash = hashIndex >= 0 ? nested.to.slice(hashIndex) : "";
@@ -358,9 +368,9 @@ export default function App() {
                         if (nested.to === "/network/olt-dashboard" || nested.to === "/network/olt-router-discovery") return isAdmin || can("network.olt.view");
                         if (nested.to === "/modules/olts") return isAdmin || can("network.olt.view") || can("network.olt.manage");
                         return true;
-                      }).map((nested) => <NavLink key={nested.to} to={nested.to}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
+                      }).map((nested) => <NavLink key={nested.to} to={nested.to} end={child.to==="/modules/mikrotik"}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
                     </details>
-                  ) : <NavLink key={child.to} to={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
+                  ) : <NavLink key={child.label} to={child.to} end={child.to==="/network"}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
                 </details>
               ) : (
                 item.to === "/" ? (
@@ -431,7 +441,8 @@ export default function App() {
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
-        <main className="j-content" data-help-page="">{(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view"))&&<PageGlobalSearch key={location.pathname} language={uiLanguage} t={t}/>}<PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/><UiLanguageContext.Provider value={uiLanguage}><Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
+        <main className="j-content" data-help-page="">{pageTools}<UiLanguageContext.Provider value={uiLanguage}>
+          <Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
       </section>
     </div>
   );
@@ -443,10 +454,13 @@ export function ErrorBoundary() {
   const status = isRouteErrorResponse(error) ? error.status : 500;
   const title = status === 401 ? "Sign in required"
     : status === 403 ? "Access denied (403)"
-    : status === 404 ? "Page not found (404)" : "Unexpected Server Error";
+    : status === 404 ? "Page not found (404)"
+    : status === 503 ? "Service temporarily unavailable (503)" : "Unexpected Server Error";
   const message = status === 401 ? "Your session has expired or you are not signed in. Please sign in to continue."
     : status === 403 ? "Access to this page is restricted. Contact your administrator if you need access."
-    : status === 404 ? "The requested page was not found." : "Please try again or contact support.";
+    : status === 404 ? "The requested page was not found."
+    : status === 503 ? "The service could not verify this request right now. Retry this page; a temporary outage does not mean your session expired."
+    : "Please try again or contact support.";
   useEffect(() => {
     console.error("Route Error:", {
       status,
@@ -458,6 +472,7 @@ export function ErrorBoundary() {
       <h1>{title}</h1>
       <p>{message}</p>
       {status === 401 && <p style={{textAlign:"right"}}><a className="j-account-button" href="/login">Sign in →</a></p>}
+      {status === 503 && <p><button type="button" onClick={() => window.location.reload()}>Retry this page</button></p>}
       <a href="/">Return to Dashboard</a>
     </main>
   );

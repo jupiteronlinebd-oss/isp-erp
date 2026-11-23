@@ -1,57 +1,94 @@
+import IpamLiveMap from "../components/IpamLiveMap";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 type Network={id:number;name:string;network_cidr:string;network_type:string;gateway_ip:string|null;dns_servers:string|null;vlan_id:number|null;pool_start:string|null;pool_end:string|null;zone_name:string|null;sub_zone_name:string|null;box_name:string|null;description:string|null;status:string;source:string;allocated_count:number};
-const blank={name:"",network_cidr:"",network_type:"private",gateway_ip:"",dns_servers:"",vlan_id:"",pool_start:"",pool_end:"",zone_name:"",sub_zone_name:"",box_name:"",description:"",status:"planned"};
+const blank={router_id:"",name:"",network_cidr:"",network_type:"private",gateway_ip:"",dns_servers:"",vlan_id:"",pool_start:"",pool_end:"",zone_name:"",sub_zone_name:"",box_name:"",description:"",status:"planned"};
 const types=["private","public","pppoe","static","dhcp","management","transit"];
 function validCidr(v:string){const p=v.trim().split("/");if(p.length!==2)return false;const o=p[0].split(".");const b=Number(p[1]);return o.length===4&&o.every(x=>/^\d{1,3}$/.test(x)&&Number(x)<=255)&&Number.isInteger(b)&&b>=0&&b<=32;}
 export default function IpManagementPage(){
   const { t } = useUiLanguage();
+const [view,setView]=useState<"monitor"|"registry">("monitor");
 const [rows,setRows]=useState<Network[]>([]),[form,setForm]=useState(blank),[loading,setLoading]=useState(true),[saving,setSaving]=useState(false),[error,setError]=useState(""),[query,setQuery]=useState("");
+const [inventory,setInventory]=useState<{id:number;name:string}[]>([]),[allowUnassigned,setAllowUnassigned]=useState(false),[canManage,setCanManage]=useState(false);
 const [selectedNetwork,setSelectedNetwork]=useState(""),[allocations,setAllocations]=useState<any[]>([]),[allocIp,setAllocIp]=useState(""),[allocCustomer,setAllocCustomer]=useState(""),[allocType,setAllocType]=useState("reserved"),[allocLabel,setAllocLabel]=useState(""),[allocBusy,setAllocBusy]=useState(false);
-async function load(){setLoading(true);try{const r=await fetch("/api/ip-management",{cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Load failed");setRows(j.data||[]);setError("");}catch(e){setError(e instanceof Error?e.message:"Load failed");}finally{setLoading(false);}}
+async function load(){setLoading(true);try{const r=await fetch("/api/ip-management",{cache:"no-store"});const j=await r.json() as {success:boolean;error?:string;data:Network[];inventory:{id:number;name:string}[];allowUnassigned:boolean;canManage:boolean};if(!r.ok||!j.success)throw new Error(j.error||"Load failed");setRows(j.data||[]);setInventory(j.inventory);setAllowUnassigned(j.allowUnassigned);setCanManage(j.canManage);setError("");}catch(e){setRows([]);setInventory([]);setCanManage(false);setSelectedNetwork("");setError(e instanceof Error?e.message:"Load failed");}finally{setLoading(false);}}
 useEffect(()=>{void load();},[]);
-useEffect(()=>{if(!selectedNetwork){setAllocations([]);return;}fetch("/api/ip-management/allocations?network_id="+selectedNetwork,{cache:"no-store"}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Allocation load failed");setAllocations(j.data||[]);}).catch(e=>setError(e instanceof Error?e.message:"Allocation load failed"));},[selectedNetwork]);
+useEffect(()=>{
+  setAllocations([]);
+  if(!selectedNetwork)return;
+  const controller=new AbortController();
+  fetch("/api/ip-management/allocations?network_id="+selectedNetwork,{cache:"no-store",signal:controller.signal})
+    .then(async r=>{const j=await r.json() as {success?:boolean;error?:string;data:unknown[]};if(!r.ok||!j.success)throw new Error(j.error||"Allocation load failed");if(!controller.signal.aborted)setAllocations(j.data||[]);})
+    .catch(e=>{if(!controller.signal.aborted)setError(e instanceof Error?e.message:"Allocation load failed");});
+  return ()=>controller.abort();
+},[selectedNetwork]);
 async function addAllocation(e:React.FormEvent){e.preventDefault();if(!selectedNetwork)return;setAllocBusy(true);setError("");try{const r=await fetch("/api/ip-management/allocations",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({network_id:Number(selectedNetwork),ip_address:allocIp,customer_id:allocCustomer||null,allocation_type:allocType,label:allocLabel})});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Allocation failed");setAllocIp("");setAllocCustomer("");setAllocLabel("");const refresh=await fetch("/api/ip-management/allocations?network_id="+selectedNetwork,{cache:"no-store"});const data=await refresh.json();if(data.success)setAllocations(data.data||[]);}catch(e){setError(e instanceof Error?e.message:"Allocation failed");}finally{setAllocBusy(false);}}
 async function releaseAllocation(id:number){if(!confirm("এই IP allocation release করবেন?"))return;try{const r=await fetch("/api/ip-management/allocations?id="+id,{method:"DELETE"});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Release failed");setAllocations(old=>old.map(a=>a.id===id?{...a,status:"released"}:a));}catch(e){setError(e instanceof Error?e.message:"Release failed");}}
 const filtered=useMemo(()=>rows.filter(x=>(x.name+" "+x.network_cidr+" "+x.network_type).toLowerCase().includes(query.toLowerCase())),[rows,query]);
 async function save(e:React.FormEvent){e.preventDefault();setError("");if(!validCidr(form.network_cidr)){setError("সঠিক IPv4 CIDR দিন, যেমন 10.10.0.0/24");return;}setSaving(true);try{const r=await fetch("/api/ip-management",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setForm(blank);await load();}catch(e){setError(e instanceof Error?e.message:"Save failed");}finally{setSaving(false);}}
 async function remove(id:number){if(!confirm("এই IP network এবং allocation record মুছে ফেলবেন?"))return;try{const r=await fetch("/api/ip-management?id="+id,{method:"DELETE"});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Delete failed");await load();}catch(e){setError(e instanceof Error?e.message:"Delete failed");}}
-const field:React.CSSProperties={width:"100%",padding:10,border:"1px solid #d9e1ec",borderRadius:8};const panel:React.CSSProperties={background:"#fff",border:"1px solid #e5eaf2",borderRadius:12,padding:15};
-return <main style={{color:"#17233d"}}><style>{".ipgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.ipgrid label{display:block;font-size:12px;margin-bottom:5px;color:#53627a}.iptable{width:100%;border-collapse:collapse;font-size:13px}.iptable td,.iptable th{padding:10px;border-bottom:1px solid #edf0f5;text-align:left}@media(max-width:700px){.ipgrid{grid-template-columns:repeat(2,minmax(0,1fr))}.ipwrap{overflow-x:auto}.iptable{min-width:680px}}@media(max-width:460px){.ipgrid{grid-template-columns:1fr}}"} </style>
-<div style={{marginBottom:15}}><div style={{fontSize:12,color:"#718096"}}><Link to="/network">{t("Network")}</Link> / IP Management</div><h1 style={{fontSize:25,margin:"5px 0"}}>{t("IP Management")}</h1><p style={{color:"#718096",fontSize:13,margin:0}}>IPv4 subnet, IP pool, gateway, VLAN ও location registry</p></div>
-<section style={{...panel,marginBottom:14}}><h2 style={{fontSize:17,margin:"0 0 5px"}}>{t("Add IP Network / Subnet")}</h2><p style={{fontSize:12,color:"#718096"}}>এখন ম্যানুয়াল রেকর্ড। MikroTik sync ডিভাইস যুক্ত হলে চালু হবে।</p><form onSubmit={save}><div className="ipgrid">
-<div><label>{t("Network Name")}</label><input required style={field} value={form.name} placeholder="PPPoE Pool / Office LAN" onChange={e=>setForm(s=>({...s,name:e.target.value}))}/></div>
-<div><label>{t("Network CIDR")}</label><input required style={field} value={form.network_cidr} placeholder="10.10.0.0/24" onChange={e=>setForm(s=>({...s,network_cidr:e.target.value}))}/></div>
-<div><label>{t("Network Type")}</label><select style={field} value={form.network_type} onChange={e=>setForm(s=>({...s,network_type:e.target.value}))}>{types.map(t=><option key={t}>{t}</option>)}</select></div>
-<div><label>{t("Gateway IP")}</label><input style={field} value={form.gateway_ip} onChange={e=>setForm(s=>({...s,gateway_ip:e.target.value}))}/></div>
-<div><label>{t("DNS Servers")}</label><input style={field} value={form.dns_servers} placeholder="1.1.1.1, 8.8.8.8" onChange={e=>setForm(s=>({...s,dns_servers:e.target.value}))}/></div>
-<div><label>{t("VLAN ID")}</label><input style={field} type="number" min="1" max="4094" value={form.vlan_id} onChange={e=>setForm(s=>({...s,vlan_id:e.target.value}))}/></div>
-<div><label>{t("Pool Start IP")}</label><input style={field} value={form.pool_start} onChange={e=>setForm(s=>({...s,pool_start:e.target.value}))}/></div>
-<div><label>{t("Pool End IP")}</label><input style={field} value={form.pool_end} onChange={e=>setForm(s=>({...s,pool_end:e.target.value}))}/></div>
-<div><label>{t("Status")}</label><select style={field} value={form.status} onChange={e=>setForm(s=>({...s,status:e.target.value}))}><option value="planned">{t("Planned")}</option><option value="active">{t("Active (manual)")}</option><option value="inactive">{t("Inactive")}</option></select></div>
-<div><label>{t("Zone")}</label><input style={field} value={form.zone_name} onChange={e=>setForm(s=>({...s,zone_name:e.target.value}))}/></div>
-<div><label>{t("Sub Zone")}</label><input style={field} value={form.sub_zone_name} onChange={e=>setForm(s=>({...s,sub_zone_name:e.target.value}))}/></div>
-<div><label>Box</label><input style={field} value={form.box_name} onChange={e=>setForm(s=>({...s,box_name:e.target.value}))}/></div></div>
-<div style={{marginTop:10}}><label style={{fontSize:12}}>{t("Description")}</label><textarea style={{...field,minHeight:60}} value={form.description} onChange={e=>setForm(s=>({...s,description:e.target.value}))}/></div>
-<button disabled={saving} style={{marginTop:12,padding:"10px 16px",background:"#941b81",color:"#fff",border:0,borderRadius:8,fontWeight:700}}>{saving?"Saving...":"Save IP Network"}</button></form></section>
-{error?<p role="alert" style={{color:"#b91c1c"}}>{error}</p>:null}
-<section style={panel}><div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap"}}><h2 style={{fontSize:17,margin:0}}>{t("Saved Networks")}</h2><input style={{...field,maxWidth:250}} placeholder="Search network / CIDR" value={query} onChange={e=>setQuery(e.target.value)}/></div>
-{loading?<p>{t("Loading...")}</p>:!filtered.length?<p style={{color:"#718096",fontSize:13}}>এখনো কোনো IP network যোগ করা হয়নি।</p>:<div className="ipwrap"><table className="iptable"><thead><tr><th>{t("Name / CIDR")}</th><th>{t("Type")}</th><th>{t("Gateway / Pool")}</th><th>{t("Location")}</th><th>{t("Status")}</th><th>{t("Allocation")}</th><th></th></tr></thead><tbody>{filtered.map(n=><tr key={n.id}><td><b>{n.name}</b><div style={{fontFamily:"monospace"}}>{n.network_cidr}</div><small>{n.vlan_id?"VLAN "+n.vlan_id:""}</small></td><td>{n.network_type.toUpperCase()}</td><td>{n.gateway_ip||"—"}<div style={{fontSize:11,color:"#718096"}}>{n.pool_start||"—"} – {n.pool_end||"—"}</div></td><td>{[n.zone_name,n.sub_zone_name,n.box_name].filter(Boolean).join(" / ")||"—"}</td><td>{n.status.toUpperCase()}<div style={{fontSize:10,color:"#718096"}}>{t("Manual record")}</div></td><td>{n.allocated_count}</td><td><button onClick={()=>remove(n.id)} style={{color:"#b91c1c",background:"#fff",border:"1px solid #fecaca",borderRadius:7,padding:6}}>{t("Delete")}</button></td></tr>)}</tbody></table></div>}</section>
-<section style={{...panel,marginTop:14}}>
-<h2 style={{fontSize:17,margin:"0 0 10px"}}>{t("IP Allocation / Customer Mapping")}</h2>
-<p style={{fontSize:12,color:"#718096"}}>শুধু Active subnet-এ IP reserve/allocate করা যাবে। এটি registry record; MikroTik-এ স্বয়ংক্রিয় assignment নয়।</p>
-<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(190px,1fr))",gap:9}}>
-<div><label style={{fontSize:12}}>Active Network</label><select style={field} value={selectedNetwork} onChange={e=>setSelectedNetwork(e.target.value)}><option value="">{t("Select subnet")}</option>{rows.filter(n=>n.status==="active").map(n=><option key={n.id} value={n.id}>{n.name} · {n.network_cidr}</option>)}</select></div>
-</div>
-{selectedNetwork?<><form onSubmit={addAllocation} className="ipgrid" style={{marginTop:10}}>
-<div><label>{t("IP Address")}</label><input required style={field} value={allocIp} onChange={e=>setAllocIp(e.target.value)} placeholder="10.10.0.25"/></div>
-<div><label>{t("Customer ID (optional)")}</label><input style={field} type="number" min="1" value={allocCustomer} onChange={e=>setAllocCustomer(e.target.value)} placeholder="Customer ID"/></div>
-<div><label>{t("Allocation Type")}</label><select style={field} value={allocType} onChange={e=>setAllocType(e.target.value)}>{["reserved","static","dhcp_lease","pppoe","management","gateway"].map(t=><option key={t} value={t}>{t}</option>)}</select></div>
-<div><label>{t("Label / Note")}</label><input style={field} value={allocLabel} onChange={e=>setAllocLabel(e.target.value)} placeholder="Customer / device note"/></div>
-<div style={{alignSelf:"end"}}><button disabled={allocBusy} style={{padding:"10px 14px",background:"#941b81",color:"#fff",border:0,borderRadius:8,fontWeight:700}}>{allocBusy?"Saving...":"Allocate IP"}</button></div>
-</form>
-<div className="ipwrap" style={{marginTop:12}}><table className="iptable"><thead><tr><th>{t("IP Address")}</th><th>{t("Customer")}</th><th>{t("Type")}</th><th>{t("Status")}</th><th>{t("Action")}</th></tr></thead><tbody>{allocations.map(a=><tr key={a.id}><td style={{fontFamily:"monospace"}}>{a.ip_address}</td><td>{a.customer_name||a.customer_id||a.label||"—"}</td><td>{a.allocation_type}</td><td>{a.status}</td><td>{a.status!=="released"?<button onClick={()=>releaseAllocation(a.id)} style={{padding:6,border:"1px solid #fecaca",borderRadius:7,color:"#b91c1c",background:"#fff"}}>{t("Release")}</button>:"—"}</td></tr>)}{!allocations.length?<tr><td colSpan={5}>{t("No allocation records yet.")}</td></tr>:null}</tbody></table></div></>:<p style={{fontSize:12,color:"#718096"}}>Allocation দেখতে বা যোগ করতে একটি Active subnet নির্বাচন করুন।</p>}
-</section>
-<p style={{fontSize:11,color:"#8792a6",marginTop:12}}>এটি এখন IP plan/registry। নিজে থেকে IP assign, DHCP/PPPoE চালু বা router configuration পরিবর্তন করে না।</p></main>;
+function textField(key:keyof typeof blank,label:string,options:React.InputHTMLAttributes<HTMLInputElement>={}){
+  return <label htmlFor={"ip-network-"+key}>{t(label)}<input {...options} name={key} id={"ip-network-"+key} value={form[key]} onChange={e=>setForm(s=>({...s,[key]:e.target.value}))}/></label>;
+}
+return <main className="ipam-page">
+  <div className="ipam-page-head">
+    <div><Link className="ipam-back" to="/network">‹ {t("Network")}</Link><h1>{t("IP Management")}</h1></div>
+    <div className="ipam-page-nav" role="group" aria-label={t("IP Management")}>
+      <button type="button" name="ipam-monitor-tab" aria-pressed={view==="monitor"} aria-controls="ipam-monitor" onClick={()=>setView("monitor")}>{t("Address monitoring")}</button>
+      <button type="button" name="ipam-registry-tab" aria-pressed={view==="registry"} aria-controls="ipam-registry" onClick={()=>setView("registry")}>{t("Subnet registry")}</button>
+    </div>
+  </div>
+  <div id="ipam-monitor" hidden={view!=="monitor"}><IpamLiveMap active={view==="monitor"}/></div>
+  <div id="ipam-registry" className="ipam-registry" hidden={view!=="registry"}>
+    {error&&<p role="alert" className="ipam-alert">{error}</p>}
+    <section className="ipam-panel" data-menu-key="ipam-networks">
+      <div className="ipam-panel-head"><h2>{t("Saved Networks")}</h2>
+        <input name="ipam-network-search" type="search" aria-label={t("Search network / CIDR")} placeholder={t("Search network / CIDR")} value={query} onChange={e=>setQuery(e.target.value)}/></div>
+      {loading?<p className="ipam-empty-compact">{t("Loading...")}</p>:!filtered.length?<p className="ipam-empty-compact">{t(query?"No matching networks":"No saved networks yet.")}</p>:
+        <div className="ipam-table-wrap" role="region" tabIndex={0} aria-label={t("Saved Networks")}><table className="ipam-table"><thead><tr>
+        {["Name / CIDR","Type","Gateway / Pool","Location","Status","Allocation","Action"].map(key=><th scope="col" key={key}>{t(key)}</th>)}</tr></thead>
+        <tbody>{filtered.map(n=><tr key={n.id}><td><strong>{n.name}</strong><small className="ipam-mono">{n.network_cidr}</small>{n.vlan_id&&<small>VLAN {n.vlan_id}</small>}</td>
+          <td>{n.network_type.toUpperCase()}</td><td>{n.gateway_ip||"—"}<small>{n.pool_start||"—"} – {n.pool_end||"—"}</small></td>
+          <td>{[n.zone_name,n.sub_zone_name,n.box_name].filter(Boolean).join(" / ")||"—"}</td><td>{t(n.status)}<small>{t("Manual record")}</small></td><td>{n.allocated_count}</td>
+          <td>{canManage&&<button className="ipam-danger" type="button" onClick={()=>remove(n.id)}>{t("Delete")}</button>}</td></tr>)}</tbody></table></div>}
+    </section>
+    {canManage&&<details className="ipam-panel ipam-create" data-menu-key="ipam-add-network"><summary>{t("Add IP Network / Subnet")}</summary>
+      <form className="ipam-form" onSubmit={save}>
+        <fieldset><legend>{t("Network details")}</legend><div className="ipam-fields">
+          <label htmlFor="ip-network-router">{t("Inventory router")}<select id="ip-network-router" name="router_id" value={form.router_id} required={!allowUnassigned} onChange={e=>setForm(s=>({...s,router_id:e.target.value}))}>
+            <option value="">{t(allowUnassigned?"Main / Unassigned":"Select router")}</option>{inventory.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
+          {textField("name","Network Name",{required:true,placeholder:"PPPoE Pool / Office LAN"})}
+          {textField("network_cidr","Network CIDR",{required:true,placeholder:"10.10.0.0/24"})}
+          <label>{t("Network Type")}<select name="network_type" value={form.network_type} onChange={e=>setForm(s=>({...s,network_type:e.target.value}))}>{types.map(type=><option key={type} value={type}>{t(type)}</option>)}</select></label>
+          <label>{t("Status")}<select name="status" value={form.status} onChange={e=>setForm(s=>({...s,status:e.target.value}))}><option value="planned">{t("Planned")}</option><option value="active">{t("Active (manual)")}</option><option value="inactive">{t("Inactive")}</option></select></label>
+        </div></fieldset>
+        <fieldset><legend>{t("Address range and VLAN")}</legend><div className="ipam-fields">
+          {textField("gateway_ip","Gateway IP")}{textField("dns_servers","DNS Servers",{placeholder:"1.1.1.1, 8.8.8.8"})}{textField("vlan_id","VLAN ID",{type:"number",min:1,max:4094})}
+          {textField("pool_start","Pool Start IP")}{textField("pool_end","Pool End IP")}
+        </div></fieldset>
+        <fieldset><legend>{t("Location")}</legend><div className="ipam-fields">
+          {textField("zone_name","Zone")}{textField("sub_zone_name","Sub Zone")}{textField("box_name","Box")}
+          <label className="ipam-wide">{t("Description")}<textarea name="description" rows={2} value={form.description} onChange={e=>setForm(s=>({...s,description:e.target.value}))}/></label>
+        </div></fieldset>
+        <button name="ipam-save-network" className="ipam-primary" disabled={saving}>{t(saving?"Saving...":"Save IP Network")}</button>
+      </form></details>}
+    <section className="ipam-panel" data-menu-key="ipam-allocations"><div className="ipam-panel-head"><h2>{t("IP Allocation / Customer Mapping")}</h2></div>
+      <div className="ipam-form"><label>{t("Active Network")}<select name="ipam-active-network" value={selectedNetwork} onChange={e=>setSelectedNetwork(e.target.value)}>
+        <option value="">{t("Select subnet")}</option>{rows.filter(n=>n.status==="active").map(n=><option key={n.id} value={n.id}>{n.name} · {n.network_cidr}</option>)}</select></label>
+        {selectedNetwork&&canManage&&<form className="ipam-fields" onSubmit={addAllocation}>
+          <label>{t("IP Address")}<input name="ip_address" required value={allocIp} onChange={e=>setAllocIp(e.target.value)} placeholder="10.10.0.25"/></label>
+          <label>{t("Customer ID (optional)")}<input name="customer_id" type="number" min="1" value={allocCustomer} onChange={e=>setAllocCustomer(e.target.value)}/></label>
+          <label>{t("Allocation Type")}<select name="allocation_type" value={allocType} onChange={e=>setAllocType(e.target.value)}>{["reserved","static","dhcp_lease","pppoe","management","gateway"].map(type=><option key={type} value={type}>{t(type)}</option>)}</select></label>
+          <label>{t("Label / Note")}<input name="label" value={allocLabel} onChange={e=>setAllocLabel(e.target.value)}/></label>
+          <div className="ipam-form-actions"><button name="ipam-allocate" className="ipam-primary" disabled={allocBusy}>{t(allocBusy?"Saving...":"Allocate IP")}</button></div>
+        </form>}
+      </div>
+      {selectedNetwork?<div className="ipam-table-wrap" role="region" tabIndex={0} aria-label={t("IP Allocation / Customer Mapping")}><table className="ipam-table"><thead><tr>{["IP Address","Customer","Type","Status","Action"].map(k=><th scope="col" key={k}>{t(k)}</th>)}</tr></thead>
+        <tbody>{allocations.map(a=><tr key={a.id}><td className="ipam-address">{a.ip_address}</td><td>{a.customer_name||a.customer_id||a.label||"—"}</td><td>{t(a.allocation_type)}</td><td>{t(a.status)}</td>
+          <td>{canManage&&a.status!=="released"?<button className="ipam-danger" onClick={()=>releaseAllocation(a.id)}>{t("Release")}</button>:"—"}</td></tr>)}{!allocations.length&&<tr><td colSpan={5}>{t("No allocation records yet.")}</td></tr>}</tbody></table></div>:
+      <p className="ipam-registry-note">{t("Select an active subnet to view its allocations.")}</p>}
+    </section>
+  </div>
+</main>;
 }

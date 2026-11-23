@@ -68,7 +68,7 @@ for (const [field,allowed] of [
   ["openTickets","readSupport"],["devices","readNetwork"],["onlineDevices","readNetwork"],
   ["staff","readPayroll"]
 ]) {
-  assert.ok(scopedBlock.includes(field+":"+allowed+"?stats."+field+":0"), "Missing RBAC-redaction for "+field);
+  assert.ok(scopedBlock.includes(field+":"+allowed+"?stats?."+field+"??null:0"), "Missing RBAC-redaction or unknown-value handling for "+field);
 }
 
 const dashboardApi = readFileSync(new URL("../app/routes/api.dashboard.tsx", import.meta.url), "utf8");

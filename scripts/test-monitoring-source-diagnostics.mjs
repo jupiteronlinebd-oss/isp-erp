@@ -26,10 +26,12 @@ runInNewContext(moduleJs, { exports, require: loadTelemetry, URL, Error }, { tim
 
 const generated = exports.buildMikrotikRouterAgentInstaller(
   "josmt_" + "a".repeat(64), "https://erp.jupiterbd.net");
-const allFallbacks = generated.split(/\r?\n/).filter(line => line.includes(":set pollBody"));
-assert.equal(allFallbacks.length, 6, "the same three fallbacks occur in existing-script upgrade and new-install source");
-const fallback = allFallbacks.slice(0, 3);
-assert.deepEqual(allFallbacks.slice(3), fallback, "upgrades and fresh installs must contain identical safe fallbacks");
+assert.equal((generated.match(/source=\$newSource/g)||[]).length,2,"install and upgrade use the same program");
+const declaration=generated.split(":local newSource (")[1].split(");\n  :local checkedProgram")[0];
+const program=declaration.split(" . "+String.fromCharCode(92,10)+"    ")
+  .map(line=>JSON.parse(line.replaceAll(String.fromCharCode(92)+"$","$"))).join("");
+const fallback=program.split(/\r?\n/).filter(line=>line.includes(":set pollBody"));
+assert.equal(fallback.length,3,"the shared program retains all three snapshot fallbacks");
 assert.ok(fallback[0].includes('"profiles"') === false, "RouterOS should have escaped JSON keys, not nested bare quotes");
 assert.ok(fallback[0].includes('profiles') && fallback[0].includes('active_sessions'),
   "first fallback must drop OLT neighbor metadata while retaining active PPPoE snapshot");
@@ -71,15 +73,21 @@ const monitorExports={};
 const monitorCode=ts.transpileModule(adminHelper+"\n"+worker.slice(monitorStart,monitorEnd)+"\nexports.handle=handleNetworkMonitoring;",{
   compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
 }).outputText;
-let allFailed=false;
+const collectionExports={};
+const collectionSource=readFileSync(new URL("../app/lib/mikrotik-collection.server.ts",import.meta.url),"utf8");
+runInNewContext(ts.transpileModule(collectionSource,{
+  compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
+}).outputText,{exports:collectionExports});
+let allFailed=false, collection=null, probes=0;
 const devices=[1,2,3].map(id=>({id,name:"Fixture switch "+id,ip_address:"192.0.2."+id,type:"switch",device_type:"switch",branch_id:1,pop_id:1}));
 const monitorDb={prepare(sql){return {async all(){return {results:sql.includes("FROM erp_mikrotik_routers")
-  ?[{id:1,name:"Fixture router",host:"192.0.2.100",port:8729,username:"fixture",password_ciphertext:"fixture",timeout_seconds:5,branch_id:1,pop_id:1}]:devices};}};}};
+  ?[{collection,id:1,name:"Fixture router",host:"192.0.2.100",port:8729,username:"fixture",password_ciphertext:"fixture",timeout_seconds:5,branch_id:1,pop_id:1}]:devices};}};}};
 runInNewContext(monitorCode,{
-  exports:monitorExports,Response,Date,
+  exports:monitorExports,Response,Date,...collectionExports,
   hasPermission:()=>true,networkBranchPopAllowed:async()=>true,decryptRouterPassword:async()=>"fixture-only",
   routerDefaultGateways:async()=>[],
   routerPing:async(_host,_port,_user,_password,_timeout,target)=>{
+    probes++;
     if(allFailed||target.endsWith(".3"))throw new Error("Fixture transport failure, not an ICMP reply");
     const online=target.endsWith(".1");
     return {online,latency_ms:online?1:null,packet_loss:online?0:100,sent:4,received:online?4:0,raw:"fixture"};
@@ -100,6 +108,11 @@ const unavailable=await (await monitorExports.handle(...monitorArgs)).json();
 assert.equal(unavailable.mode,"unavailable","No measured target must not display a LIVE badge");
 assert.ok(unavailable.targets.every(target=>target.online===null));
 
+collection=JSON.stringify(collectionExports.collectionPreset(false));
+const before=probes;
+assert.equal((await (await monitorExports.handle(...monitorArgs)).json()).mode,"paused");
+assert.equal(probes,before,"Disabled router must not receive probes");
+
 // Empty successful API responses also lack measurement evidence. Evaluate the
 // real ping parser with a local socket double; no router or network is contacted.
 const pingStart=worker.indexOf("async function routerPing(");
@@ -117,7 +130,7 @@ await assert.rejects(pingExports.ping("192.0.2.100",8729,"fixture","fixture",5,"
 pingRows=[{sent:"4",received:"0","packet-loss":"100"}];
 const offline=await pingExports.ping("192.0.2.100",8729,"fixture","fixture",5,"192.0.2.1");
 assert.equal(offline.online,false);assert.equal(offline.packet_loss,100);assert.equal(offline.sent,4);
-const networkPage=readFileSync(new URL("../app/routes/network.tsx",import.meta.url),"utf8");
+const networkPage=readFileSync(new URL("../app/components/NetworkWorkspace.tsx",import.meta.url),"utf8");
 assert.ok(!networkPage.includes('p.online?'),"UI must distinguish false from an unavailable/null measurement");
 assert.ok(networkPage.includes('p.online===false?t("OFFLINE"):t("UNKNOWN")'));
 assert.ok(networkPage.includes('t("● PROBES UNAVAILABLE")'));

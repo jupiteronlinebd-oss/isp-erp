@@ -38,17 +38,6 @@
 }
 .j-shell:not([data-theme="dark"]) .j-nav a,.j-shell:not([data-theme="dark"]) .j-nav summary{color:#e4eeff!important}
 .j-shell:not([data-theme="dark"]) .j-nav-label{color:#8daacc!important}
-/* The screenshot's light workspace toolbar, without changing existing controls. */
-.j-shell:not([data-theme="dark"]) .j-topbar{
-  background:#fff!important;color:#213752!important;
-  border-bottom:1px solid #dce5f1!important;box-shadow:0 1px 3px #102c4a08!important;
-}
-.j-shell:not([data-theme="dark"]) .j-topbar .j-top-title,.j-shell:not([data-theme="dark"]) .j-topbar .j-top-sub{
-  color:#243754!important;
-}
-.j-shell:not([data-theme="dark"]) .j-top-icon,.j-shell:not([data-theme="dark"]) .j-top-link{
-  color:#173254!important;background:#eef4ff!important;
-}
 .j-shell:not([data-theme="dark"]) .j-language-toggle{background:#f1f5fd!important;border-color:#d5e0f0!important;color:#1c3f69!important}
 .j-shell:not([data-theme="dark"]) .j-top-search{border:1px solid #d7e2ee!important;border-radius:9px!important;box-shadow:0 1px 4px #0b3d7810}
 .j-shell:not([data-theme="dark"]) .j-top-search input{background:#fff!important;color:#1c3150!important}
@@ -243,14 +232,6 @@
   color:#99d8ff!important;font-size:9px!important;
   font-weight:650!important;white-space:nowrap!important;
 }
-.j-shell:not([data-theme="dark"]) .j-topbar{
-  background:#fff!important;color:#1d3555!important;
-  border-bottom:1px solid #dce5f1!important;
-}
-.j-shell:not([data-theme="dark"]) .j-topbar .j-top-actions,
-.j-shell:not([data-theme="dark"]) .j-topbar .j-top-actions a{
-  color:#153253!important;
-}
 .j-shell:not([data-theme="dark"]) .j-top-search-wrap{
   width:min(420px,35vw)!important;flex:0 1 420px!important;
 }
@@ -343,10 +324,6 @@
 .j-shell .jbd-dashboard:not([data-theme="dark"]) { background:radial-gradient(ellipse at 83% 7%,#dceafa,transparent 60%),linear-gradient(135deg,#f3f4fb,#e7f1fc)!important }
 .jbd-dashboard[data-theme="dark"] .jbd-client-status-grid b,.jbd-dashboard[data-theme="dark"] .jbd-receipt-amount,.j-shell .jbd-dashboard[data-theme="dark"] .jbd-exec-red>strong { color:#eef7ff }
 @media(min-width:1101px){
-  .j-shell:has(.jbd-dashboard)>.j-sidebar { width:132px!important; flex:0 0 132px; background:radial-gradient(ellipse at 0 94%,#223d93,transparent 38%),linear-gradient(160deg,#142951,#111d46)!important }
-  .j-shell:has(.jbd-dashboard) .j-sidebar .j-brand { height:46px!important; min-height:46px!important; flex-basis:46px!important; padding-inline:5px!important }
-  .j-shell:has(.jbd-dashboard) .j-brand-identity .j-brand-name { font-size:13px!important }
-  .j-shell:has(.jbd-dashboard) .j-brand-identity .j-brand-sub { font-size:8px!important }
   .j-shell:has(.jbd-dashboard) .j-main { position:relative }
   .j-shell:has(.jbd-dashboard) .j-main>.j-topbar { position:absolute; z-index:50; inset:0 0 auto auto; width:auto; height:46px!important; min-height:46px!important; gap:3px; padding:0 6px!important; box-sizing:border-box; border:0!important; box-shadow:none!important; background:transparent!important }
   .j-topbar[data-dashboard="true"] :is(.j-top-search-wrap,.j-top-link,.j-monitor-menu,.j-next-bill,.j-top-icon) { display:none!important }
@@ -423,8 +400,6 @@
 .j-shell .jbd-dashboard :is(.jbd-executive-grid,.jbd-command-mini,.jbd-reference-row,.jbd-reference-tables):not(:has(>[data-dash-card]:not([hidden]))),.j-shell .jbd-dashboard .jbd-ops-row:not(:has([data-dash-card]:not([hidden]))) { display:none }
 @media(min-width:1101px) {
   .j-shell .j-content .jbd-dashboard .jbd-command-bar { padding-right:224px!important }
-  .j-shell:has(.jbd-dashboard) .j-brand-identity .j-brand-name { font-size:12px!important }
-  .j-shell:has(.jbd-dashboard) .j-brand-identity .j-brand-sub { font-size:7px!important }
 }
 .jbd-settings-switch { display:flex; gap:4px; margin:4px 0 8px; padding:3px; border-radius:7px; background:#e0e9f6 }
 .jbd-settings-switch button { flex:1; border:0; padding:6px; background:transparent; color:#345377; cursor:pointer; font-weight:650; font-size:12px; border-radius:5px }
@@ -825,6 +800,5 @@
 
 @media(min-width:1101px){
   .j-shell:has(.jbd-dashboard) .j-content,.j-shell .j-content>.jbd-dashboard{max-width:none!important;width:100%;box-sizing:border-box}
-  .j-shell:has(.jbd-dashboard)>.j-sidebar{width:154px!important;flex-basis:154px}
   .j-shell:has(.jbd-dashboard) .j-dashboard-nav-label{overflow-wrap:normal;word-break:normal}
 }

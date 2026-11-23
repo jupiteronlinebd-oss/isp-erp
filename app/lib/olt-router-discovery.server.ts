@@ -29,10 +29,7 @@ function mac(value:unknown):string {
  return /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(t)?t:"";
 }
 function inSameScope(router:Router,device:Device):boolean {
- // Never infer mapping across branches or explicitly distinct POPs.
- if(router.branch_id===null||device.branch_id===null)return router.branch_id===device.branch_id;
- return router.branch_id===device.branch_id &&
-   (router.pop_id===null||device.pop_id===null||router.pop_id===device.pop_id);
+ return router.branch_id!==null && router.branch_id===device.branch_id && router.pop_id===device.pop_id;
 }
 export async function recordRouterOltNeighbors(db:D1Database,routerId:number,raw:unknown):Promise<void>{
  if(!Array.isArray(raw)||raw.length>128)return;
@@ -47,8 +44,8 @@ export async function recordRouterOltNeighbors(db:D1Database,routerId:number,raw
  const router=await db.prepare("SELECT id,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1")
    .bind(routerId).first<Router>();
  if(!router)return;
- const inventory=await db.prepare("SELECT id,management_host,ip_address,branch_id,pop_id FROM network_devices WHERE device_type='olt' OR (device_type IS NULL AND lower(type)='olt') LIMIT 1500").all<Device>();
- const permitted=(inventory.results||[]).filter(d=>inSameScope(router,d));
+ const inventory=await db.prepare("SELECT id,management_host,ip_address,branch_id,pop_id FROM network_devices WHERE (device_type='olt' OR (device_type IS NULL AND lower(type)='olt')) AND lower(coalesce(status,''))!='archived' AND branch_id=? AND pop_id IS ? LIMIT 1501").bind(router.branch_id,router.pop_id).all<Device>();
+ const permitted=inventory.results.length<=1500?inventory.results.filter(d=>inSameScope(router,d)):[];
  const seen=new Set<string>();
  const rows:any[]=[];
  for(const item of raw as Neighbor[]){

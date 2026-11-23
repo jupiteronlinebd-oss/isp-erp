@@ -88,10 +88,16 @@ jobs:
         run: python scripts/test-mikrotik-service-state-schema.py
       - name: Router Agent schema
         run: node scripts/test-router-agent-schema-compat.mjs
+      - name: PPPoE accounting router and customer isolation
+        run: node scripts/test-pppoe-accounting-customer-scope.mjs
+      - name: Live client IP freshness and Branch POP isolation
+        run: node scripts/test-online-clients-monitoring.mjs
       - name: Existing Router Agent safe upgrade guards
         run: node scripts/test-router-agent-upgrade.mjs
       - name: Monitoring freshness
         run: node scripts/test-customer-monitoring-freshness.mjs
+      - name: Traffic graph time gaps and offline history
+        run: node scripts/test-traffic-graph-gaps.cjs
       - name: Packet loss custom target IPv6 and WAN metadata
         run: node --experimental-strip-types scripts/test-packet-loss-custom-targets.mjs
       - name: Command Center routes and preservation
@@ -136,7 +142,10 @@ jobs:
       - name: Jupiter reference logo and client form UI preservation
         run: node scripts/test-jupiter-reference-ui.mjs
       - name: OLT and Switch inventory server rendering
-        run: node scripts/test-network-inventory-ssr.cjs
+        run: |
+          node scripts/test-network-inventory-ssr.cjs
+          node scripts/test-network-location.cjs
+          node scripts/test-ipam-router-map.cjs
       - name: Route error status and recovery links
         run: node scripts/test-route-error-boundary.cjs
       - name: New Client protocol and package bill preview

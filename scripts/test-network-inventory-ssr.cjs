@@ -20,15 +20,18 @@ function loadLocalTypescript(filename) {
   const values = {};
   localModules.set(absolute, values);
   const javascript = ts.transpileModule(fs.readFileSync(absolute, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    fileName: absolute,
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
   vm.runInNewContext(javascript, {
-    exports: values,
+    exports: values, Response, structuredClone,
     require(specifier) {
-      if (specifier === 'react') return React;
+      if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
+      if (specifier === 'react-router') return {Link:require('react-router').Link,NavLink:require('react-router').NavLink,useLoaderData:()=>routeData};
       if (!specifier.startsWith('.')) throw new Error('Unexpected language import: ' + specifier);
       const base = path.resolve(path.dirname(absolute), specifier);
-      const target = [base + '.ts', path.join(base, 'index.ts')].find(file => fs.existsSync(file));
+      if (base.endsWith('.json')) return {default:JSON.parse(fs.readFileSync(base,'utf8'))};
+      const target = [base + '.ts', base + '.tsx', path.join(base, 'index.ts')].find(file => fs.existsSync(file));
       assert.ok(target, 'Local language module must exist');
       return loadLocalTypescript(target);
     },
@@ -55,7 +58,7 @@ assert.doesNotMatch(source, /useEffect\(\(\)=>\{setRows\(devices\);\},\[devices\
 
 assert.match(source, /const savedRouters=routerAccessDenied\?\[\]:routerRows\.source===routers\?routerRows\.rows:routers;/,
   'A new MikroTik loader snapshot must synchronously supersede cached API inventory');
-assert.match(source, /setRouterRows\(\{source:routers,rows:Array\.isArray\(payload\.data\)\?payload\.data:\[\]\}\)/,
+assert.match(source, /setRouterRows\(\{source:routers,rows:Array\.isArray\(payload\.data\)\?payload\.data:\[\],standalone:payload\.standaloneTelemetry\?\?null\}\)/,
   'Router refresh must be scoped to the loader snapshot that initiated it');
 assert.match(source, /\},\[routers\]\);\s*const buildStagedAgentInstaller=/,
   'Periodic router refresh must attach to the current loader snapshot');
@@ -70,7 +73,7 @@ assert.doesNotMatch(source, /\{agentTokenResult\?<div role="group"/,
 // cached rows and staged installer before the next loader revalidation.
 assert.match(source, /const canManage=serverCanManage&&!routerAccessDenied;/,
   'Router writes must be disabled after a denied list request');
-assert.match(source, /if\(response\.status===401\|\|response\.status===403\)\{[\s\S]*?setRouterAccessDenied\(true\);setRouterRows\(\{source:routers,rows:\[\]\}\);setAgentTokenResult\(null\);/,
+assert.match(source, /if\(response\.status===401\|\|response\.status===403\)\{[\s\S]*?setRouterAccessDenied\(true\);setRouterRows\(\{source:routers,rows:\[\],standalone:\[\]\}\);setAgentTokenResult\(null\);/,
   'Denied router list reads must hide both cached rows and a staged agent token');
 assert.match(source, /const rows=readAccessDenied\?\[\]:inventoryRows\.source===devices\?inventoryRows\.rows:devices;/,
   'Denied device list reads must hide cached device rows');
@@ -94,6 +97,10 @@ vm.runInNewContext(output, {
       useUiLanguage: () => useRealLanguage ? loadLocalTypescript('app/lib/use-ui-language.ts').useUiLanguage()
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
     };
+    if (specifier === '../components/RouterCollectionSettings') return loadLocalTypescript('app/components/RouterCollectionSettings.tsx');
+    if (specifier === '../components/NetworkLocationFields') return loadLocalTypescript('app/components/NetworkLocationFields.tsx');
+    if (specifier === '../lib/mikrotik-telemetry-registrations.server') return loadLocalTypescript('app/lib/mikrotik-telemetry-registrations.server.ts');
+    if (specifier === '../components/RouterFailoverSettings') return {RouterFailoverSettings:()=>null};
     if (specifier === '../components/MikrotikPppoeAgentSetup') return { default: () => null };
     if (specifier === '../lib/mikrotik-router-agent-installer') return { buildMikrotikRouterAgentInstaller: unexpected };
     if (specifier === '../lib/auth.server') return {
@@ -158,6 +165,61 @@ for (const moduleName of ['olts', 'switches']) {
 }
 console.log('PASS actual network inventory SSR: 16 OLT/Switch, English/Bangla, empty/populated and read-only/manage scenarios plus two real-language-hook renders; no browser globals, HTTP, D1 or device calls.');
 
+// Render the actual Traffic Graph child as well. Its parent having a language
+// hook cannot provide a lexical `t` binding to this separate component. Export
+// it only in the isolated test module; production routes/exports stay unchanged.
+const graphOutput = ts.transpileModule(
+  fs.readFileSync(path.resolve('app/routes/network-traffic-graphs.tsx'), 'utf8') + '\nexport { Graph as TrafficGraphForTest };', {
+    fileName: 'network-traffic-graphs.tsx',
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+const graphExports = {};
+vm.runInNewContext(graphOutput, {
+  exports: graphExports,
+  require(specifier) {
+    if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
+    if (specifier === '../lib/use-ui-language') return loadLocalTypescript('app/lib/use-ui-language.ts');
+    if (specifier === '../lib/traffic-graph') return loadLocalTypescript('app/lib/traffic-graph.ts');
+    if (specifier === 'react-router') return { redirect: unexpected, useLoaderData: unexpected };
+    if (specifier === '../lib/auth.server') return {
+      getStaffSession: async () => loaderSession,
+      hasPermission: (session, permission) => session.permissions.includes('*') || session.permissions.includes(permission),
+    };
+    throw new Error('Unexpected traffic graph import: ' + specifier);
+  },
+  console, URL, Date, Response, fetch: unexpected,
+}, { filename: 'network-traffic-graphs.ssr.cjs' });
+const { UiLanguageContext } = loadLocalTypescript('app/lib/ui-language-context.ts');
+const graphPoints = [
+  { id: 1, rx_bps: 1_000_000, tx_bps: 2_000_000, source_timestamp: '2026-11-23T12:00:00Z' },
+  { id: 2, rx_bps: 2_000_000, tx_bps: 3_000_000, source_timestamp: '2026-11-23T12:00:30Z' },
+];
+const trafficFailures = [];
+for (const graphLanguage of ['en', 'bn']) {
+  for (const populated of [false, true]) {
+    try {
+      const html = renderToStaticMarkup(React.createElement(UiLanguageContext.Provider, { value: graphLanguage },
+        React.createElement(graphExports.TrafficGraphForTest, { points: populated ? graphPoints : [], unit: 'Auto', mode: 'raw' })));
+      if (populated) {
+        const title = graphLanguage === 'bn' ? 'রেকর্ড করা RX ও TX গ্রাফ' : 'Recorded RX and TX graph';
+        assert.ok(html.includes(`aria-label="${title}"`), 'Graph accessible label must use its real language context');
+        assert.ok(html.includes(graphLanguage === 'bn' ? '● গ্রহণ (RX)' : '● RX'));
+        assert.ok(html.includes(graphLanguage === 'bn' ? '● প্রেরণ (TX)' : '● TX'));
+        assert.equal((html.match(/<path /g) || []).length, 2, 'Measured RX and TX must still render both series');
+        assert.ok(html.includes('2 actual samples · 2 points'));
+        assert.ok(html.includes('Observed Peak RX 2.00 Mbps') && html.includes('Observed Peak TX 3.00 Mbps'));
+      } else {
+        assert.ok(html.includes(graphLanguage === 'bn'
+          ? 'এই ইন্টারফেসের RX/TX ট্রাফিকের মাপা তথ্য এখনো নেই। কোনো ডেমো মান দেখানো হচ্ছে না।'
+          : 'No measured RX/TX traffic for this interface yet. No demo values are plotted.'));
+        assert.ok(!html.includes('<svg'), 'Empty traffic must not produce a fabricated series');
+      }
+    } catch (error) { trafficFailures.push(`${graphLanguage}/${populated ? 'populated' : 'empty'}: ${error.message}`); }
+  }
+}
+assert.equal(trafficFailures.length, 0, trafficFailures.join('\n'));
+console.log('PASS actual Traffic Graph SSR: empty and measured RX/TX in English/Bangla using the real language hook; no browser, HTTP, D1 or router calls.');
+
  
 // Exercise the actual route loader with a simulated read-only D1 boundary.
 // An inventory/scope database failure must not become the generic 500 error
@@ -173,6 +235,11 @@ async function verifyNetworkInventoryLoaderFailures() {
   }));
   const db = failures => ({
     prepare(sql) {
+      if (sql.includes('FROM network_ingest_routers r')) {
+        assert.equal(loaderSession.role, 'admin', 'Standalone registration lookup is administrator-only');
+        assert.ok(sql.includes('WHERE r.mikrotik_router_id IS NULL'));
+        return {all: async () => ({results:[{id:4,name:'JOS_GW',is_active:1,mikrotik_router_id:null,telemetry_online:0,last_seen_at:null}]})};
+      }
       const table = sql.includes('FROM branches b') ? 'branches'
         : sql.includes('FROM pops p') ? 'pops'
         : sql.includes('FROM network_devices d') ? 'devices'
@@ -198,6 +265,59 @@ async function verifyNetworkInventoryLoaderFailures() {
     params: { module },
   });
   loaderSession = { staffId: 7, role: 'admin', permissions: ['*'] };
+  routeParams = {module:'mikrotik'};
+  useRealLanguage=false; language='en';
+  routeData = await load('mikrotik');
+  const existingInventory={id:4,name:'Existing physical router',host:'router.invalid',port:0,username:'router-agent',
+    branch_id:1,pop_id:10,is_active:1,telemetry_router_id:2,telemetry_online:0};
+  routeData.routers=[existingInventory];
+  const initialHtml = renderToStaticMarkup(React.createElement(exported.default));
+  assert.equal((initialHtml.match(/JOS_GW/g)||[]).length,1);
+  assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('Waiting for first heartbeat'));
+  const standaloneAction = html => html.match(/<tr[^>]*data-registration-type="standalone-https"[^>]*>([\s\S]*?)<\/tr>/)?.[1] ?? '';
+  assert.match(standaloneAction(initialHtml), /<button[^>]*>Edit<\/button>/);
+  assert.match(standaloneAction(initialHtml), /Collection settings/);
+  assert.match(initialHtml, /name="collection_on"[^>]*><option value="off" selected="">(?:All off|সব বন্ধ)<\/option><option value="on">(?:All on|সব চালু)<\/option>/);
+  routeData = {...routeData,canEditTelemetry:false};
+  assert.doesNotMatch(standaloneAction(renderToStaticMarkup(React.createElement(exported.default))), /<button/);
+
+  const agentSetup=loadLocalTypescript('app/components/MikrotikPppoeAgentSetup.tsx').default;
+  const panel=loadLocalTypescript('app/components/RouterCollectionSettings.tsx').RouterCollectionSettings;
+  for(const telemetryId of [null,1]){
+    const extra={routers:[],canManage:true,branches:[],pops:[],requestedRegistration:null,onRegistrationChanged:unexpected};
+    const html=renderToStaticMarkup(React.createElement(require('react-router').MemoryRouter,null,
+      telemetryId&&React.createElement(panel,{id:2,kind:'inventory',name:'Router',canManage:true,telemetryId}),
+      React.createElement(agentSetup,{...extra,setupVisibleInSettings:!!telemetryId})));
+    const links=Array.from(html.matchAll(/href="([^"]*\/modules\/mikrotik\/telemetry\/setup[^"]*)"/g),m=>m[1]);
+    assert.deepEqual(links,[telemetryId?'/modules/mikrotik/telemetry/setup?router_id=1#mikrotik-agent-setup':'/modules/mikrotik/telemetry/setup#mikrotik-agent-setup']);
+  }
+  const {navGroups,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
+  const network=navGroups[0].items.find(item=>item.to==='/network');
+  assert.equal(network.label,'Network');
+  assert.deepEqual(Array.from(network.children,item=>item.label),['Network Diagram','IP Management','MikroTik','OLT Management','Switch Management','Network Traffic Analytics','Online Clients Monitoring']);
+  assert.deepEqual(Array.from(network.children,item=>item.catalogIndex),[0,2,4,5,6,1,3]);
+  assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');
+  assert.ok(!network.children.some(item=>item.to==='/network/accounting'),'Do not inject customer Usage & Sessions into the global Network menu');
+  const router=network.children.find(item=>item.label==='MikroTik');
+  assert.deepEqual(Array.from(router.children,item=>item.to),['/modules/mikrotik','/modules/mikrotik/telemetry/live','/network/packet-loss']);
+  assert.equal(mikrotikDestinations.length,4);
+  assert.ok(!JSON.stringify(network).includes('/modules/mikrotik/telemetry/setup'));
+  const shell=fs.readFileSync('app/root.tsx','utf8');
+  assert.ok(!shell.includes('mikrotik-workspace-tabs'));
+  assert.ok(shell.includes('<details className="j-monitor-menu"'),'The original header shortcut remains available');
+  assert.match(shell,/data-menu-key=\{item\.label\}/,'The original Network appearance identity remains stable');
+  assert.ok(shell.includes('<StaffAccountMenu')&&shell.includes('className="j-language-tabs"')&&shell.includes('aria-label="Open tickets"')&&shell.includes('aria-label="Unpaid invoices"'));
+  assert.ok(fs.readFileSync('app/routes/_index.tsx','utf8').includes('<Link to="/network"><span>⌁</span><span>{tr("Network")}</span></Link>'),'The existing dashboard shortcut remains Network');
+  const telemetry=loadLocalTypescript('app/routes/modules-mikrotik-telemetry.tsx');
+  for(const section of ['setup','live']){
+    routeData=telemetry.loader({params:{section}});
+    const html=renderToStaticMarkup(React.createElement(telemetry.default));
+    assert.equal(html.includes('id="mikrotik-agent-setup"'),section==='setup');
+    assert.equal(html.includes('id="mikrotik-operations"'),section==='live');
+    assert.ok(!html.includes('id="olt-topology-details"'));
+    assert.ok(!html.includes('Registered OLT Topology'));
+  }
+  assert.throws(()=>telemetry.loader({params:{section:'unknown'}}),error=>error.status===404);
   const normal = await load('olts');
   assert.equal(normal.loadError, false);
   assert.equal(normal.devices.length, 1);
@@ -261,6 +381,119 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.doesNotMatch(html, /Save Device/);
   assert.doesNotMatch(html, /Delete \(Archive\)/);
 }
-verifyNetworkInventoryLoaderFailures().then(() => {
+async function verifyGlobalNetworkNavigation() {
+  const catalog=loadLocalTypescript('app/lib/ui-catalog.ts');
+  const {defaultMenu,defaultUi,routeKey,label,capability}=catalog;
+  const flatten=items=>Array.from(items).flatMap(item=>[item,...flatten(item.children)]);
+  const builtIn=defaultMenu().find(item=>item.routeKey==='network');
+  assert.equal(builtIn.key,'nav0.4');
+  assert.equal(defaultMenu().find(item=>item.routeKey==='branches').key,'nav0.5','Other main-menu identities must not move');
+  const stableRoutes={
+    'nav0.4.0':'/network','nav0.4.1':'/network/traffic-analytics','nav0.4.2':'/network/ip-management',
+    'nav0.4.3':'/network/online-clients','nav0.4.4':'/modules/mikrotik','nav0.4.5':'/modules/olts','nav0.4.6':'/modules/switches',
+    'nav0.4.4.0':'/modules/mikrotik','nav0.4.4.1':'/modules/mikrotik/telemetry/live','nav0.4.4.2':'/network/packet-loss',
+    'nav0.4.1.0':'/network/traffic-graphs','nav0.4.5.0':'/network/nms','nav0.4.5.1':'/network/olt-dashboard',
+    'nav0.4.5.2':'/network/olt-snmp-monitoring','nav0.4.5.3':'/network/olt-router-discovery',
+    'nav0.4.5.4':'/modules/olts','nav0.4.5.5':'/network#olt-topology-details','nav0.4.5.6':'/modules/network',
+    'nav0.4.6.0':'/modules/switches','nav0.4.6.1':'/modules/network',
+  };
+  for(const [key,to] of Object.entries(stableRoutes))assert.equal(flatten([builtIn]).find(item=>item.key===key)?.routeKey,routeKey(to),key+' retains its destination');
+  assert.ok(catalog.destinations[routeKey('/modules/mikrotik/telemetry/setup#mikrotik-agent-setup')],'Existing setup bookmarks remain in the catalog');
+
+  const settings={};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/ui-settings.server.ts','utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+  }).outputText,{
+    exports:settings,
+    require(specifier){
+      if(specifier==='./ui-catalog')return catalog;
+      if(specifier==='./ui-navigation')return loadLocalTypescript('app/lib/ui-navigation.ts');
+      if(specifier==='./auth.server')return {hasPermission:(session,permission)=>session.permissions.includes('*')||session.permissions.includes(permission)};
+      if(specifier==='./ui-contract')return {validateUi:unexpected};
+      throw new Error('Unexpected UI projection import: '+specifier);
+    },
+  });
+  // Use the real Worker permission resolver, including graph-category delegation.
+  const workerSource=fs.readFileSync('workers/app.ts','utf8');
+  const permissionStart=workerSource.indexOf('function requiredPermission(');
+  const permissionEnd=workerSource.indexOf('\ntype InvoiceNoticeRow',permissionStart);
+  assert.ok(permissionStart>=0&&permissionEnd>permissionStart);
+  const workerPermissions={};
+  vm.runInNewContext(ts.transpileModule(workerSource.slice(permissionStart,permissionEnd)+'\nexport {requiredPermission};',{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+  }).outputText,{exports:workerPermissions});
+  const configFor=items=>({...defaultUi(),navigation:{...defaultUi().navigation,items}});
+  const staff=permissions=>({staffId:19,role:'staff',permissions});
+  const project=async(config,actor={staffId:1,role:'admin',permissions:['*']},managed=[])=>{
+    const before=JSON.stringify(config);
+    const db={prepare(sql){assert.match(sql,/^SELECT p\.permission_key FROM erp_ui_capabilities /);return {all:async()=>({results:managed.map(permission_key=>({permission_key}))})};}};
+    const result=await settings.staffProjection(db,actor,{revision:1,config},workerPermissions.requiredPermission);
+    assert.equal(JSON.stringify(config),before,'Projection must never mutate the saved layout');
+    return result.navigation.items;
+  };
+  const legacyLabels=['Network Diagram','Network Traffic Analytics','IP Management','Online Clients Monitoring','MikroTik','OLT Management','Switch Management'];
+  const legacy=(order=[0,2,4,5,6,1,3])=>({
+    ...structuredClone(builtIn),label:label('Network'),children:order.map(index=>({
+      ...structuredClone(builtIn.children.find(item=>item.key==='nav0.4.'+index)),label:label(legacyLabels[index]),
+    })),
+  });
+  const childKeys=group=>Array.from(group.children,item=>item.key);
+  const graphKey='nav0.4.1.0';
+  const hasRoute=(items,route)=>flatten(items).some(item=>item.routeKey===routeKey(route));
+  const item=(key,to,visible=true)=>({key,routeKey:routeKey(to),visible,label:label('Saved shortcut'),icon:'link',children:[]});
+  for(const order of [[0,2,4,5,6,1,3],[0,1,2,3,4,5,6]]){
+    const original=legacy(order),[shown]=await project(configFor([original]));
+    assert.equal(shown.label.en,'Network');
+    assert.equal(shown.label.bn,label('Network').bn);
+    assert.deepEqual(childKeys(shown),childKeys(original),'Saved Network layouts keep their own ordering');
+    for(const saved of original.children)assert.equal(JSON.stringify(shown.children.find(child=>child.key===saved.key).label),JSON.stringify(saved.label));
+    assert.ok(!hasRoute([shown],'/network/accounting'),'Published layouts do not gain a Usage & Sessions link');
+  }
+  const withExtra=legacy();
+  withExtra.children.splice(2,0,item('saved-extra','/my-profile'));
+  const [withExtraShown]=await project(configFor([withExtra]));
+  assert.equal(withExtraShown.children[2].key,'saved-extra','Custom children stay in their saved position');
+  for(const customize of [
+    group=>{group.label=label('Our operations');},
+    group=>{group.children.reverse();},
+    group=>{group.children[0].label=label('Our topology');},
+  ]){
+    const original=legacy();customize(original);
+    const [shown]=await project(configFor([original]));
+    assert.deepEqual(childKeys(shown),childKeys(original),'Customized ordering must be preserved');
+    assert.equal(JSON.stringify(shown.label),JSON.stringify(original.label));
+  }
+  const unfamiliar=legacy();unfamiliar.key='saved-network';
+  const [unfamiliarShown]=await project(configFor([unfamiliar]));
+  assert.equal(unfamiliarShown.label.en,'Network');
+  assert.deepEqual(childKeys(unfamiliarShown),childKeys(unfamiliar),'Unrecognized published groups must not be rewritten');
+
+  assert.equal((await project(configFor([legacy()]),staff(['network.view']),[capability('menu','nav0.4')])).length,0);
+  const hiddenGroup=legacy();hiddenGroup.visible=false;
+  assert.equal((await project(configFor([hiddenGroup]))).length,0);
+
+  for(const permissions of [[],['network.view'],['network.olt.manage'],['customers.view'],['network.mikrotik.view'],['network.olt.view'],['network.switch.view'],['*']]){
+    loaderSession=staff(permissions);
+    let routeAllowed=false;
+    try{await graphExports.loader({context:{cloudflare:{env:{}}},request:new Request('https://erp.test/network/traffic-graphs')});routeAllowed=true;}
+    catch(error){assert.equal(error.status,403);}
+    const menu=await project(configFor(defaultMenu()),loaderSession);
+    assert.equal(hasRoute(menu,'/network/traffic-graphs'),routeAllowed,'Published graph visibility must match the actual loader: '+permissions.join(','));
+  }
+  const hiddenGraph=structuredClone(builtIn);
+  flatten([hiddenGraph]).find(node=>node.key===graphKey).visible=false;
+  assert.ok(!hasRoute(await project(configFor([hiddenGraph]),staff(['network.olt.view'])),'/network/traffic-graphs'));
+  assert.ok(!hasRoute(await project(configFor([builtIn]),staff(['network.olt.view']),[capability('menu',graphKey)]),'/network/traffic-graphs'));
+  const PublishedMenu=loadLocalTypescript('app/components/PublishedUi.tsx').PublishedMenu;
+  const html=renderToStaticMarkup(React.createElement(require('react-router').MemoryRouter,null,
+    React.createElement(PublishedMenu,{items:await project(configFor([legacy()])),lang:'en'})));
+  assert.ok(html.includes('data-menu-key="nav0.4"')&&html.includes('Network'));
+  assert.ok(!html.includes('href="/network/accounting"'));
+  assert.ok(!html.includes('href="/modules/mikrotik/telemetry/setup"'));
+  console.log('PASS global Network navigation: original menu and identities, unchanged saved ordering and labels, hidden entries, graph permissions, immutable published config and actual published-menu SSR.');
+}
+
+verifyNetworkInventoryLoaderFailures().then(async () => {
   console.log('PASS OLT/Switch loader: normal, missing devices, synchronous prepare failure, Branch/POP failures, MikroTik read-only fallback, RBAC, 401 and unavailable SSR.');
+  await verifyGlobalNetworkNavigation();
 }).catch(error => { console.error(error); process.exitCode = 1; });

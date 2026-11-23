@@ -11,8 +11,9 @@ export function themeVariables(theme:UiTheme,mode:"light"|"dark"){
 export function PublishedMenu({items,lang}:{items:UiNavItem[];lang:Lang}){
  return <>{items.filter(n=>n.visible).map(n=>{
  const route=n.routeKey&&destinations[n.routeKey]?.path,name=n.label[lang]||n.label.en;
+ if(route && route.split("#")[0]==="/modules/mikrotik/telemetry/setup")return null;
  const text=<><span className="j-nav-icon" aria-hidden="true">{iconText[n.icon]||"◦"}</span>{name}</>;
- return n.children.length?<details key={n.key} className="j-nav-parent"><summary data-menu-key={n.key}>{text}</summary><div className="j-subnav">{route&&<NavLink end to={route}>{name}</NavLink>}<PublishedMenu items={n.children} lang={lang}/></div></details>:route?<NavLink key={n.key} end data-menu-key={n.key} to={route}>{text}</NavLink>:null;
+ return n.children.length?<details key={n.key} className="j-nav-parent"><summary data-menu-key={n.key}>{text}</summary><div className="j-subnav">{route&&!n.children.some(child=>child.visible&&child.routeKey===n.routeKey)&&<NavLink end to={route}>{name}</NavLink>}<PublishedMenu items={n.children} lang={lang}/></div></details>:route?<NavLink key={n.key} end data-menu-key={n.key} to={route}>{text}</NavLink>:null;
  })}</>;
 }
 export function PageWidgets({ui,path,lang}:{ui:StaffUi;path:string;lang:Lang}){
@@ -27,7 +28,8 @@ export function PublishedRules({ui,path}:{ui:StaffUi;path:string}){
  if(table)rules.push("[data-list-col]{padding-block:"+(table.density==="compact"?3:9)+"px!important}");
  for(const w of ui.widgets){if(w.visible&&w.renderer!=="shortcut"&&w.page===routeKey(path))rules.push(':is(.jbd-hero-grid,.jbd-mini-grid,.jbd-chart-grid,.jbd-ops-grid,.jbd-table-grid,div):has(>[data-dash-card="'+esc(w.key)+'"]){grid-template-columns:repeat(12,minmax(0,1fr))!important}');}
  for(const h of ui.helpLocations)if(!h.visible&&h.page===routeKey(path))rules.push('[data-help-location="'+esc(h.location)+'"]{display:none!important}');
- for(const o of ui.appearanceOverrides)if(o.page===routeKey(path))rules.push('.j-shell[data-theme="'+o.mode+'"] [data-erp-style="'+esc(o.target)+'"]{'+[o.text&&"color:"+o.text,o.background&&"background:"+o.background,o.border&&"border-color:"+o.border].filter(Boolean).map(x=>x+"!important").join(";")+'}');
+ // Explicit item colours outrank shared chrome defaults; legacy per-item overrides retain their two-ID priority.
+ for(const o of ui.appearanceOverrides)if(o.page===routeKey(path))rules.push('.j-shell[data-theme="'+o.mode+'"]:not(#erp-theme-priority) [data-erp-style="'+esc(o.target)+'"]{'+[o.text&&"color:"+o.text,o.background&&"background:"+o.background,o.border&&"border-color:"+o.border].filter(Boolean).map(x=>x+"!important").join(";")+'}');
  for(const [i,w] of ui.widgets.entries()){if(w.page!==routeKey(path)||w.renderer==="shortcut")continue;
  const sel='[data-dash-card="'+esc(w.key)+'"]';if(!w.visible){rules.push(sel+"{display:none!important}");continue;}
  const style=paintStyle(w.style);

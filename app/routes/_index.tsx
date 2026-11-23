@@ -1,3 +1,4 @@
+import workspaceStyles from "../styles/operations-workspace.css?inline";
 import {useUiLanguage} from "../lib/use-ui-language";
 import { CustomerSearch } from "../components/CustomerSearch";
 import StaffAttendancePunch from "../components/StaffAttendancePunch";
@@ -23,7 +24,10 @@ type ZoneCollection = {id:number; name:string; billed:number; collected:number};
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
   const db = env.DB;
-  const session = await getStaffSession(env as AuthEnv, request).catch(() => null);
+  // Fail closed on session-store/DB outages without falsely declaring logout.
+  // An actually missing or revoked session still returns null as before.
+  const session = await getStaffSession(env as AuthEnv, request, false, {throwOnError:true})
+    .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503}); });
   if (!session) throw new Response("Authentication required", {status:401});
   if (!hasPermission(session,"dashboard.view")) throw new Response("Dashboard view permission required", {status:403});
   const permissions=session.permissions;
@@ -49,8 +53,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer
       ON viewer.branch_id=member.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
     WHERE member.staff_id=s.id AND viewer.staff_id=?)`;
+  // Optional dashboard reads may be unavailable on a partially upgraded D1 schema.
+  // Keep the authenticated page usable without inventing financial/customer zeros.
   const [stats, tickets, unpaid, unpaidClientCount, monthly, finance, billingCounts, statuses, network, operations, presence] = await Promise.all([
-    getDashboardStats(db,session,{customers:readCustomers,invoices:readBilling,payments:readBilling,support:readSupport,network:readNetwork,staff:readPayroll}),
+    getDashboardStats(db,session,{customers:readCustomers,invoices:readBilling,payments:readBilling,support:readSupport,network:readNetwork,staff:readPayroll}).catch(() => null),
     readSupport?getTickets(db,session).catch(() => []):Promise.resolve([]),
     readBilling?db.prepare(`SELECT c.id,c.name,c.phone,COALESCE(SUM(i.amount),0) AS bill,COALESCE(SUM(MAX(0,i.amount-COALESCE(p.received,0))),0) AS due
       FROM invoices i JOIN customers c ON c.id=i.customer_id
@@ -58,7 +64,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL
       AND ${customerScope}
       GROUP BY c.id,c.name,c.phone ORDER BY due DESC LIMIT 20`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
-    readBilling?db.prepare(`SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().then(r=>Number(r?.total||0)).catch(()=>0):Promise.resolve(0),
+    readBilling?db.prepare(`SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.status IN ('unpaid','partial','overdue') AND i.archived_at IS NULL AND c.archived_at IS NULL AND ${customerScope}`).bind(...scopeArgs).first().then(r=>r==null?null:Number(r.total??0)).catch(()=>null):Promise.resolve(0),
     readCustomers?db.prepare(`SELECT strftime('%Y-%m',created_at,'+6 hours') AS month,COUNT(*) AS total
       FROM customers c WHERE c.archived_at IS NULL AND ${customerScope} AND strftime('%Y-%m',created_at,'+6 hours') >= strftime('%Y-%m','now','+6 hours','start of month','-11 months')
       GROUP BY strftime('%Y-%m',created_at,'+6 hours') ORDER BY month`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>null):Promise.resolve(null),
@@ -110,22 +116,22 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       readSupport?db.prepare(`SELECT COALESCE(s.name,'Unassigned') AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN staff s ON s.id=t.assigned_to WHERE lower(t.status) IN ('resolved','closed') AND ${customerScope} GROUP BY s.name ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([]),
       readSupport?db.prepare(`SELECT t.subject AS name,COUNT(*) AS total FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id WHERE t.created_at >= date('now','start of month') AND ${customerScope} GROUP BY t.subject ORDER BY total DESC LIMIT 8`).bind(...scopeArgs).all().then(r=>r.results).catch(()=>[]):Promise.resolve([])
     ]),
-    readCustomers?getCustomerPresenceCounts(db,session):Promise.resolve({total:0,online:0,offline:0,unknown:0,available:false})
+    readCustomers?getCustomerPresenceCounts(db,session).catch(() => ({total:0,online:0,offline:0,unknown:0,available:false})):Promise.resolve({total:0,online:0,offline:0,unknown:0,available:false})
   ]);
   // Scope the serialized loader payload by the staff member's read permissions.
   // A hidden card must never be the only protection for sensitive dashboard data.
   // Enumerate every returned field. Spreading all stats would serialize
   // hidden billing, support or staff totals for a dashboard-only user.
   const scopedStats={
-    customers:readCustomers?stats.customers:0,
-    activeCustomers:readCustomers?stats.activeCustomers:0,
-    invoices:readBilling?stats.invoices:0,
-    unpaidInvoices:readBilling?stats.unpaidInvoices:0,
-    payments:readBilling?stats.payments:0,
-    openTickets:readSupport?stats.openTickets:0,
-    devices:readNetwork?stats.devices:0,
-    onlineDevices:readNetwork?stats.onlineDevices:0,
-    staff:readPayroll?stats.staff:0
+    customers:readCustomers?stats?.customers??null:0,
+    activeCustomers:readCustomers?stats?.activeCustomers??null:0,
+    invoices:readBilling?stats?.invoices??null:0,
+    unpaidInvoices:readBilling?stats?.unpaidInvoices??null:0,
+    payments:readBilling?stats?.payments??null:0,
+    openTickets:readSupport?stats?.openTickets??null:0,
+    devices:readNetwork?stats?.devices??null:0,
+    onlineDevices:readNetwork?stats?.onlineDevices??null:0,
+    staff:readPayroll?stats?.staff??null:0
   };
   const scopedOperations=operations.map((value:any,index:number)=>{
     if([0,1,2].includes(index))return readPop?value:{total:0};
@@ -246,7 +252,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     monthly:readCustomers?(monthly??[]):[],
     monthlyAvailable:readCustomers&&monthly!==null,
     finance:readBilling?finance||{collected:null,due:null,billed:null}:{collected:0,due:0,billed:0},
-    billingCounts:readBilling?billingCounts||{billingClients:0,paidClients:0,partialClients:0}:{billingClients:0,paidClients:0,partialClients:0},
+    billingCounts:readBilling?billingCounts||{billingClients:null,paidClients:null,partialClients:null}:{billingClients:0,paidClients:0,partialClients:0},
     statuses:readCustomers?(statuses??[]):[],
     statusesAvailable:readCustomers&&statuses!==null,
     presence:readCustomers?presence:{total:0,online:0,offline:0,unknown:0,available:false},
@@ -265,7 +271,7 @@ const money=(v:unknown)=>v==null?"Unavailable":"৳ "+Number(v).toLocaleString("
 const shortTaka = (value:number) => new Intl.NumberFormat("en-IN", {
   notation:"compact", maximumFractionDigits:1
 }).format(value);
-const countLabel=(v:unknown)=>v==null?"Unavailable":Number(v).toLocaleString("en-BD");
+
 const dashboardBn: Record<string,string> = {
   "Total Active Clients": "মোট সক্রিয় গ্রাহক",
   "Today's Collection": "আজকের আদায়",
@@ -411,6 +417,7 @@ export default function DashboardPage() {
     const refresh=async()=>{try{const response=await fetch("/api/network-ingest/status",{headers:{Accept:"application/json"},cache:"no-store"});const payload=await response.json();if(!payload||typeof payload!=="object"||!("success" in payload)||!response.ok||!payload.success)throw new Error(payload && typeof payload==="object" && "error" in payload && typeof payload.error==="string"?payload.error:"Telemetry unavailable");if(active){setLiveTelemetry(payload);setTelemetryError("");}}catch(error){if(active)setTelemetryError(error instanceof Error?error.message:"Telemetry unavailable");}};
     void refresh();const timer=window.setInterval(refresh,30000);return()=>{active=false;window.clearInterval(timer);};
   }, []);
+  const countLabel=(v:unknown)=>v==null?translateText("Unavailable",lang):Number(v).toLocaleString(lang==="bn"?"bn-BD":"en-BD");
   const tr=(value:string)=>lang==="bn"?(dashboardBn[value]||translateText(value,lang)):translateText(value,lang);
   const {stats,tickets,unpaidClientCount,monthly,finance,billingCounts,statuses,statusesAvailable,network,operations,optical,popExpenses,readPopExpenses,cardPermissions,canPunchAttendance,presence,expiringClients,billingHistory,zoneSummary,recentCollections,monthlyAvailable,todayCollection}=dashboardData ?? ({} as NonNullable<typeof dashboardData>);
   const customerStatusCount=(status:string)=>Number(statuses.find((item:any)=>String(item.status||"").toLowerCase()===status)?.total||0);
@@ -427,10 +434,10 @@ export default function DashboardPage() {
     ["Renewed Clients",countLabel(operations[6]?.total),"Clients who paid this month","teal","↻","/billing/collections"],
     ["Deactivated Clients",customerStatusCount("deactivated"),"Deactivated status clients","purple","◉","/customers?status=deactivated"],
     ["Left Clients",customerStatusCount("left"),"Clients marked as left","dark","↩","/customers?status=left"],
-    ["Billing Clients",Number(billingCounts.billingClients||0),"Clients with invoices","blue","▤","/billing/list"],
-    ["Paid Clients",Number(billingCounts.paidClients||0),"Clients with paid invoices","teal","✓","/billing/list?payment_status=paid"],
-    ["Partially Paid",Number(billingCounts.partialClients||0),"Clients with partial payment","purple","◒","/billing/list?payment_status=partial"],
-    ["Unpaid Clients",unpaidClientCount,"Clients with an outstanding balance","dark","৳","/billing/list?payment_status=due"],
+    ["Billing Clients",countLabel(billingCounts.billingClients),"Clients with invoices","blue","▤","/billing/list"],
+    ["Paid Clients",countLabel(billingCounts.paidClients),"Clients with paid invoices","teal","✓","/billing/list?payment_status=paid"],
+    ["Partially Paid",countLabel(billingCounts.partialClients),"Clients with partial payment","purple","◒","/billing/list?payment_status=partial"],
+    ["Unpaid Clients",countLabel(unpaidClientCount),"Clients with an outstanding balance","dark","৳","/billing/list?payment_status=due"],
     ["Online Devices",countLabel(stats.onlineDevices),"Online registered network devices","blue","▥","/network"],
     ["Blocked Clients",customerStatusCount("blocked"),"Clients marked as blocked","teal","⊘","/customers?status=blocked"],
     ["Bill Date Expire",countLabel(operations[7]?.total),"Active clients past expiry date","purple","◷","/customers?status=active&expire_to="+dashboardExpiredThrough],
@@ -537,7 +544,7 @@ export default function DashboardPage() {
   const primaryCards = [
     ...visibleCards,
     ...(showBilling && (isSuperUser || allowedCards.has(dashboardKey("Overdue Clients")))
-      ? [["Overdue Clients", unpaidClientCount, "Clients with an outstanding balance", "amber", "৳", "/billing/list?payment_status=due"]]
+      ? [["Overdue Clients", countLabel(unpaidClientCount), "Clients with an outstanding balance", "amber", "৳", "/billing/list?payment_status=due"]]
       : []),
     ...(showBilling && (isSuperUser || allowedCards.has(dashboardKey("Expiring Clients")))
       ? [["Expiring Clients", expiringClients===null?"Unavailable":expiringClients, "Expiry today through next 3 days", "amber", "◷", "/billing/daily-operations"]]
@@ -632,7 +639,7 @@ export default function DashboardPage() {
   const targetPercent = receipts != null && Number(target) > 0
     ? Math.round(100 * Number(receipts) / Number(target)) : null;
   const weakCount = optical && optical.sampled > 0 ? optical.weak : null;
-  return <div data-theme={dashboardTheme} data-accent={dashboardAccent} className="jbd-dashboard">
+  return <div data-theme={dashboardTheme} data-accent={dashboardAccent} className="jbd-dashboard jbd-overview">
     <style>{`
       .jbd-dashboard{--navy:#082d63;--blue:#0877d5;--purple:#7842bd;--cyan:#00aeef;--ink:#142b49;--muted:#64748b;--line:#dce5ef;background:#eef4fb;color:var(--ink);padding:10px 8px 24px;font-family:inherit}
       .jbd-hero{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;min-height:112px;margin:0 0 12px;padding:18px 22px;border-radius:16px;color:white;background:linear-gradient(110deg,#64105f 0%,#7e176f 56%,#079ed0 100%);box-shadow:0 7px 18px #0b37651c}
@@ -943,15 +950,7 @@ export default function DashboardPage() {
       .jbd-manage-cards { margin-top:auto; padding:4px 8px; border:0; border-radius:8px; background:#e9f2fd; color:#174d86; cursor:pointer }
       .jbd-reference-chart:only-child { grid-column:1/-1 }
       @media(min-width:1101px) {
-        .j-shell:has(.jbd-dashboard) .j-sidebar { width:151px }
-        .j-shell:has(.jbd-dashboard) .j-nav { padding:6px }
-        .j-shell:has(.jbd-dashboard) .j-nav a,.j-shell:has(.jbd-dashboard) .j-nav summary { font-size:12px; padding:7px 5px; line-height:1.3 }
-        .j-shell:has(.jbd-dashboard) .j-brand { height:45px!important; min-height:45px!important; flex-basis:45px!important; gap:5px!important }
-        .j-shell:has(.jbd-dashboard) .j-brand-mark { transform:scale(.78); margin:-5px }
-        .j-shell:has(.jbd-dashboard) .j-brand-name { font-size:12px!important }
         .j-shell:has(.jbd-dashboard) .j-content { padding:0 }
-        .j-shell:has(.jbd-dashboard) .j-topbar { height:43px; min-height:43px; background:linear-gradient(105deg,#182350,#1c3461)!important }
-        .j-shell:has(.jbd-dashboard) .j-top-search input { padding:4px 9px }
         .jbd-dashboard { padding:5px 10px 24px }
         .jbd-dashboard .jbd-command-bar { padding:5px 10px; margin-bottom:2px; gap:6px }
         .jbd-dashboard .jbd-command-brand { gap:9px }
@@ -990,6 +989,7 @@ export default function DashboardPage() {
         .jbd-dashboard .jbd-panel-head { margin-bottom:5px }
       }
     `}</style>
+    <style>{workspaceStyles}</style>
     <header className="jbd-command-bar" aria-label={tr("Quick actions")}>
       <div className="jbd-role-identity">
         <h1 aria-label={roleDashboard}><DashboardIcon name="modules"/>{shell?.roleLabel && <b className="jbd-role-badge">{shell.roleLabel}</b>}{tr("Dashboard")}</h1>
@@ -1020,7 +1020,7 @@ export default function DashboardPage() {
         <small>{tr("Monthly subscription target")} {money(target)}</small>
         {targetPercent !== null && <progress aria-label={tr("Monthly collection target")} value={Math.min(targetPercent,100)} max={100}/>}
       </Link>}
-      {showBilling&&<Link to="/billing/list?payment_status=due" className="jbd-executive-card jbd-exec-red" {...cardLayout.cardProps("due")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="alert"/></span><span className="jbd-exec-label">{tr("Total Outstanding Amount")}</span><strong>{money(finance.due)}</strong><small>{unpaidClientCount} {tr(Number(unpaidClientCount)===1?"unpaid client":"unpaid clients")} <b className="jbd-collect-link">{tr("Collect due →")}</b></small></Link>}
+      {showBilling&&<Link to="/billing/list?payment_status=due" className="jbd-executive-card jbd-exec-red" {...cardLayout.cardProps("due")}><span className="jbd-exec-icon" aria-hidden="true"><DashboardIcon name="alert"/></span><span className="jbd-exec-label">{tr("Total Outstanding Amount")}</span><strong>{money(finance.due)}</strong><small>{countLabel(unpaidClientCount)} {unpaidClientCount==null?null:tr(Number(unpaidClientCount)===1?"unpaid client":"unpaid clients")} <b className="jbd-collect-link">{tr("Collect due →")}</b></small></Link>}
     </CardRow>
     <CardRow className="jbd-command-mini" label="Quick operational indicators">
       {showCustomers && <section className="jbd-mini-card jbd-client-status" {...cardLayout.cardProps("status")} aria-label={tr("Client status")}>
@@ -1056,8 +1056,8 @@ export default function DashboardPage() {
         </>}
       </section>}
       {showNetwork && <section className="jbd-panel jbd-reference-chart" {...cardLayout.cardProps("latency")}>
-        <div className="jbd-panel-head"><h2>{tr("Network latency")}</h2></div>
-        {latestPings.map(({key,label,sample}) => <div className="jbd-latency-row" key={key}><span>{label}</span>
+        <div className="jbd-panel-head"><h2><i className="jbd-section-icon"><DashboardIcon name="network"/></i>{tr("Network latency")}</h2></div>
+        {latestPings.map(({key,label,sample}) => <div className="jbd-latency-row" key={key}><span>{label}</span><i aria-hidden="true" className="jbd-latency-rule"/>
           <strong>{sample && telemetryIsAvailable && !pingIsStale(sample) && sample.latency_ms!=null && Number(sample.packet_loss)<100 ? pingLatencyLabel(sample.latency_ms) : "—"}</strong></div>)}
         <Link to="/network/packet-loss">{tr("View details")} →</Link>
       </section>}
@@ -1098,7 +1098,6 @@ export default function DashboardPage() {
       </article>)}
     </CardRow>
     </DashboardCardRows>
-    {extraChoices.length>0 && <footer className="jbd-add-footer"><button type="button" popoverTarget="dashboard-card-settings" onClick={()=>setSettingsTab("extras")}>＋ {tr("Add cards")}</button></footer>}
     <div id="dashboard-card-settings" className="jbd-card-settings" popover="auto" role="dialog" aria-label="Dashboard card settings">
       <div className="jbd-panel-head"><h2>{tr("Dashboard settings")}</h2><button type="button" popoverTarget="dashboard-card-settings" popoverTargetAction="hide" aria-label="Close dashboard card settings">×</button></div>
     <CardChoices cards={[...dashboardChoices,...extraChoices]} layout={cardLayout} tr={tr} tab={settingsTab} onTab={setSettingsTab} canSetOrder={canSetOrder}/>

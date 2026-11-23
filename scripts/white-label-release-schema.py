@@ -1,4 +1,4 @@
-"""Check or apply only the additive 0145–0153 release against the configured ERP DB."""
+"""Check or apply the selected allow-listed schema against the configured ERP DB."""
 import argparse
 import json
 import os
@@ -11,12 +11,25 @@ import tempfile
 root = Path(__file__).resolve().parent.parent
 files = [next((root / "migrations").glob(f"{i:04d}_*.sql")) for i in range(145, 154)]
 parser = argparse.ArgumentParser()
-parser.add_argument("mode", choices=["check", "apply","check-advance","apply-advance"])
+parser.add_argument("mode", choices=["check", "apply","check-advance","apply-advance","check-mikrotik","apply-mikrotik","check-ipam","apply-ipam"])
 parser.add_argument("--local-fixture", type=Path)
 args = parser.parse_args()
 if args.mode.endswith("-advance"):
     files=[root / "migrations/0154_payment_advances.sql"]
     args.mode=args.mode.removesuffix("-advance")
+ipam = args.mode.endswith("-ipam")
+if ipam:
+    files=[root / "migrations/0159_ipam_observations.sql",root / "migrations/0160_ipam_managed_addresses.sql"]
+    args.mode=args.mode.removesuffix("-ipam")
+mikrotik = args.mode.endswith("-mikrotik")
+if mikrotik:
+    files = [root / "migrations" / name for name in (
+        "0155_network_device_pon_port_count.sql",
+        "0156_mikrotik_pppoe_bridge_observations.sql",
+        "0157_mikrotik_connection_mode_health.sql",
+        "0158_nms_onu_router_port_evidence.sql",
+    )]
+    args.mode = args.mode.removesuffix("-mikrotik")
 fixture = sqlite3.connect(args.local_fixture) if args.local_fixture else None
 if fixture:
     fixture.row_factory = sqlite3.Row
@@ -57,6 +70,13 @@ def statements(file):
 def plan():
     metadata = {r["name"]: r for r in query("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL")}
     required = {"customers","invoices","payments","staff","permissions","roles","config_options","customer_network_devices","pop_funding","customer_requests","packages","erp_audit_logs"}
+    if mikrotik:
+        required = {"network_devices", "erp_mikrotik_routers", "customers", "packages", "nms_olt_onus",
+                    "nms_onu_pppoe_mappings", "network_device_router_links", "network_ingest_routers",
+                    "network_ingest_device_map", "network_pppoe_sessions", "mikrotik_router_agent_tokens",
+                    "mikrotik_agent_commands", "staff_branch_scopes", "customer_connection_control"}
+    if ipam:
+        required={"network_ingest_routers","network_ingest_events","ip_networks","ip_address_allocations","settings"}
     if not required.issubset(metadata):
         raise RuntimeError("ERP prerequisite tables missing: "+str(sorted(required-set(metadata))))
     commands, creates, cols = [], {}, {}
@@ -91,10 +111,16 @@ def plan():
                 commands.append(sql.replace("INSERT INTO customer_entry_layout(", "INSERT OR IGNORE INTO customer_entry_layout("))
             else:
                 raise RuntimeError("Unexpected release operation in "+file.name)
+    if (mikrotik or ipam) and "d1_migrations" in metadata:
+        applied = {row["name"] for row in query("SELECT name FROM d1_migrations")}
+        commands.extend("INSERT OR IGNORE INTO d1_migrations(name) VALUES ('" + file.name + "');"
+                        for file in files if file.name not in applied)
     return commands
 
 commands = plan()
 print(f"Validated the ERP schema. {len(commands)} additive or idempotent statements.")
+if mikrotik:
+    print("Migration files:", ", ".join(file.name for file in files))
 if args.mode=="apply" and commands:
     script="\n".join(commands)
     if fixture:
@@ -107,7 +133,7 @@ if args.mode=="apply" and commands:
         finally:
             os.unlink(f.name)
     remaining=plan()
-    if any(not s.startswith("INSERT OR IGNORE") for s in remaining):
+    if ((mikrotik or ipam) and remaining) or any(not s.startswith("INSERT OR IGNORE") for s in remaining):
         raise RuntimeError("Release schema verification failed")
     print("All release tables, columns, indices and triggers verified.")
 

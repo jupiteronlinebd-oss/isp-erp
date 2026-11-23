@@ -13,7 +13,7 @@ const between = (start, end) => {
   return source.slice(i, j);
 };
 
-assert.ok(source.includes("agent_version") && source.includes("1.21"), "Current Router Agent version must be declared");
+assert.ok(source.includes("agent_version") && source.includes("1.22"), "Current Router Agent version must be declared");
 const upgrade = between("'  :if ([:len $scriptIds]=1) do={',", "'  } else={',");
 for (const marker of [
   "Existing Router Agent script endpoint did not match",
@@ -22,11 +22,11 @@ for (const marker of [
   "Existing Router Agent token format did not match",
   "Router Agent upgrade failed; previous script restored",
   "Agent source verification failed; original script restored",
-  "Router Agent updated to 1.21",
+  "Router Agent updated to 1.22",
 ]) assert.ok(upgrade.includes(marker), `Missing safe upgrade guard: ${marker}`);
-assert.ok(upgrade.includes("sourceBlock"), "Existing script must receive full current source, not token-only replacement");
+assert.ok(upgrade.includes("source=$newSource") && source.includes("installerSource(source)"), "Existing script must receive full current source, not token-only replacement");
 assert.ok(upgrade.includes("/system script set $scriptId source=$oldSource"), "Rollback must restore original source");
-for (const marker of ["olt_neighbors", "accounting_due", "/ack", "1.21"]) {
+for (const marker of ["/poll", "accounting_due", "/ack", "1.22"]) {
   assert.ok(upgrade.includes(marker), `Upgrade verification must check ${marker}`);
 }
 assert.ok(source.includes("Existing Router Agent scheduler was left unchanged."), "Preserve existing scheduler");

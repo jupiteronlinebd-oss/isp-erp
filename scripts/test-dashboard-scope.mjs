@@ -203,6 +203,18 @@ principal=actor(100,[]);await assert.rejects(call(),e=>e.status===403);assert.eq
 assert.equal((await apiCall()).status,403);assert.equal(queries,before,'Forbidden API cannot query D1');
 principal=actor(100);failedQuery='AS cash';assert.equal((await call()).todayCollection,null,'D1 failure is unavailable, never a fabricated zero');
 failedQuery='SELECT COUNT(*) AS total FROM customers c';assert.equal((await call()).stats.customers,null,'Failed aggregate is unavailable');
+// An optional authorized billing count read must not silently become zero.
+// Other independently verified financial data and role/scope stay available.
+failedQuery='SELECT COUNT(DISTINCT i.customer_id) AS total FROM invoices i JOIN customers c';
+const missingUnpaid=await call();
+assert.equal(missingUnpaid.unpaidClientCount,null,'Failed debtor count must be unavailable, not zero');
+assert.equal(missingUnpaid.todayCollection.total,400,'Debtor count outage does not discard verified collection');
+assert.equal(missingUnpaid.dashboardRole,'manager','Optional D1 count outage preserves role');
+failedQuery='COUNT(DISTINCT i.customer_id) AS billingClients';
+const missingBilling=await call();
+assert.deepEqual(plain(missingBilling.billingCounts),{billingClients:null,paidClients:null,partialClients:null},
+  'Failed billing status counts must not fabricate zeros');
+assert.equal(missingBilling.stats.customers,2,'Independent scoped customer total remains verified');
 failedQuery='';
 // The shared root loader owns only optional chrome badges/appearance: a
 // degraded read must not turn every permitted menu/card into a route 500, or
@@ -216,6 +228,27 @@ try {
     'Root badge failure is unavailable, never a 500 or fabricated 0');
   assert.equal(degraded.sessionRole,'manager','Degraded chrome must retain authenticated role');
 } finally { context.getDashboardStats=originalBadgeStats; }
+// Dashboard module totals are optional display data, not a reason to abort an
+// otherwise authenticated page. Missing values stay null, not fabricated zero.
+principal=actor(100,['dashboard.view','customers.view','billing.view','network.view','support.view']);
+context.getDashboardStats=async()=>{throw Error('Fixture optional dashboard aggregate unavailable');};
+try {
+  const degraded=await call();
+  assert.equal(degraded.stats.customers,null,'Unavailable customer count stays unknown');
+  assert.equal(degraded.stats.unpaidInvoices,null,'Unavailable billing count stays unknown');
+  assert.equal(degraded.stats.openTickets,null,'Unavailable ticket count stays unknown');
+  assert.equal(degraded.stats.onlineDevices,null,'Unavailable network count stays unknown');
+  assert.equal(degraded.dashboardRole,'manager','Dashboard failure must not revoke authenticated role');
+  assert.equal(degraded.todayCollection?.total,400,'Independent scoped collection still displays verified values');
+  assert.ok(degraded.cardPermissions.includes('dashboard.view'),'Existing RBAC payload is preserved');
+} finally { context.getDashboardStats=originalBadgeStats; }
+const originalPresence=context.getCustomerPresenceCounts;
+context.getCustomerPresenceCounts=async()=>{throw Error('Fixture PPPoE presence source unavailable');};
+try {
+  const degraded=await call();
+  assert.equal(degraded.presence.available,false,'Failed presence read must be marked unverified');
+  assert.equal(degraded.stats.customers,2,'Other scoped aggregates remain usable');
+} finally { context.getCustomerPresenceCounts=originalPresence; }
 failedQuery='SELECT value FROM settings WHERE key=?';
 const missingAppearance=await layoutCall();
 assert.equal(missingAppearance.appearance,null,'Appearance lookup failure must not break authorized page layout');

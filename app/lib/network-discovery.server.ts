@@ -1,7 +1,7 @@
 /**
  * Authenticated Router Agent discovery ingestion. Passive RouterOS neighbor/ARP
  * evidence only: never assume an ARP entry is an OLT, and never change RouterOS.
- * Candidate approval and router assignment are separate administrative actions.
+ * Inventory matches use the authenticated router location and advertised identity.
  */
 type RecordIn={source?:unknown;address?:unknown;mac?:unknown;identity?:unknown;platform?:unknown;interface?:unknown};
 type RouterScope={branch_id:number|null;pop_id:number|null};
@@ -20,9 +20,6 @@ function inventoryHost(value:string|null):string|null{
  const m=t.match(/^(\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?$/);
  return m?validIp(m[1]):null;
 }
-function inScope(r:RouterScope,d:Device){
- return r.branch_id===d.branch_id&&(r.pop_id===null||d.pop_id===null||r.pop_id===d.pop_id);
-}
 const oltHint=/(?:\bolt\b|gpon|epon|xpon|c-data|v-sol|vsol|bdcom|ecom|richerlink|zte\s+gpon|huawei\s+ma\d)/i;
 const switchHint=/(?:\bswitch\b|sw-?core|sw-?access|catalyst|crs\d|css\d)/i;
 export async function recordNetworkDiscovery(db:D1Database,routerId:number,raw:unknown){
@@ -37,11 +34,12 @@ export async function recordNetworkDiscovery(db:D1Database,routerId:number,raw:u
    if(Number.isFinite(ms)&&Date.now()-ms<4*60*1000)return {accepted:0,throttled:true};
  }
  const found=await db.prepare(
-   "SELECT id,lower(coalesce(device_type,type)) AS device_type,ip_address,management_host,mac_address,branch_id,pop_id FROM network_devices WHERE lower(coalesce(device_type,type)) IN ('olt','switch') AND lower(coalesce(status,''))!='archived' LIMIT 2000"
- ).all<Device>();
- const inventory=(found.results||[]).filter(d=>inScope(router,d));
+   "SELECT id,lower(coalesce(device_type,type)) AS device_type,ip_address,management_host,mac_address,branch_id,pop_id FROM network_devices WHERE lower(coalesce(device_type,type)) IN ('olt','switch') AND lower(coalesce(status,''))!='archived' AND branch_id=? AND pop_id IS ? LIMIT 2001"
+ ).bind(router.branch_id,router.pop_id).all<Device>();
+ const inventory=found.results.length<=2000?found.results:[];
  const seen=new Set<string>();let accepted=0;
  const statements:D1PreparedStatement[]=[];
+ const reported=new Map<string,string[]>();
  for(const rawRow of raw as RecordIn[]){
    if(!rawRow||typeof rawRow!=="object"||Array.isArray(rawRow))continue;
    const source=rawRow.source==="arp"?"arp":rawRow.source==="lldp_mndp"?"lldp_mndp":null;
@@ -68,8 +66,31 @@ export async function recordNetworkDiscovery(db:D1Database,routerId:number,raw:u
      "mac_address=excluded.mac_address,local_interface=excluded.local_interface,oui=excluded.oui,device_id=excluded.device_id,evidence=excluded.evidence,"+
      "last_seen_at=datetime('now'),seen_count=network_discovery_candidates.seen_count+1"
    ).bind(routerId,key,source,hint,identity||null,platform||null,address,mac,iface||null,mac?mac.slice(0,8):null,unique?.id??null,evidence));
+   if(source==="lldp_mndp"&&address&&mac){
+     const peers=reported.get(address)||[];
+     peers.push(key);
+     reported.set(address,peers);
+   }
    accepted++;
  }
+ // Only persist a router association when both the device and its location
+ // are unambiguous. An operator-removed association stays removed on retries.
+ const keys=[...reported.values()].filter(peers=>peers.length===1).flat();
+ if(keys.length)statements.push(db.prepare(`INSERT INTO network_device_router_links(device_id,router_id)
+   SELECT DISTINCT d.id,r.id FROM network_discovery_candidates c
+   JOIN network_devices d ON d.id=c.device_id JOIN erp_mikrotik_routers r ON r.id=c.router_id
+   WHERE r.id=? AND r.is_active=1 AND r.branch_id=d.branch_id AND r.pop_id IS d.pop_id
+   AND c.neighbor_key IN (SELECT value FROM json_each(?)) AND c.source='lldp_mndp' AND c.ignored_at IS NULL
+   AND lower(coalesce(d.status,''))<>'archived' AND (c.management_ip=d.ip_address OR c.management_ip=d.management_host)
+   AND ((c.mac_address=upper(replace(trim(d.mac_address),'-',':'))) OR
+       (nullif(trim(d.mac_address),'') IS NULL AND lower(trim(d.name))=lower(c.identity)))
+   AND NOT EXISTS(SELECT 1 FROM network_devices other WHERE other.id<>d.id AND other.branch_id=d.branch_id AND other.pop_id IS d.pop_id
+       AND lower(coalesce(other.status,''))<>'archived' AND (other.ip_address=c.management_ip OR other.management_host=c.management_ip
+       OR upper(replace(trim(other.mac_address),'-',':'))=c.mac_address))
+   AND NOT EXISTS(SELECT 1 FROM erp_mikrotik_routers other WHERE other.id<>r.id AND other.is_active=1
+       AND other.branch_id=r.branch_id AND other.pop_id IS r.pop_id)
+   AND NOT EXISTS(SELECT 1 FROM network_device_router_links l WHERE l.device_id=d.id AND l.removed_at IS NULL)
+   ON CONFLICT(device_id,router_id) DO NOTHING`).bind(routerId,JSON.stringify(keys)));
  statements.push(db.prepare(
    "INSERT INTO network_discovery_receipts(router_id,last_received_at,last_record_count) VALUES(?,datetime('now'),?) "+
    "ON CONFLICT(router_id) DO UPDATE SET last_received_at=datetime('now'),last_record_count=excluded.last_record_count"

@@ -55,6 +55,8 @@ export default [
   route("network/online-clients", "routes/network-online-clients.tsx"),
   route("network/olt-snmp-monitoring", "routes/network-olt-snmp-monitoring.tsx"),
   route("api/olt/collector", "routes/api.olt-collector.tsx"),
+  route("api/universal-olt", "routes/api.universal-olt.tsx"),
+  route("api/mikrotik/connection-modes", "routes/api.mikrotik.connection-modes.tsx"),
   route("network/olt-router-discovery", "routes/network-olt-router-discovery.tsx"),
   route("network/switch/:switchId", "routes/network-switch-details.tsx"),
   route("api/switch/collector", "routes/api.switch-collector.tsx"),
@@ -110,6 +112,7 @@ export default [
   route("modules/hrm-attendance-devices", "routes/hrm-attendance-devices.tsx"),
   route("modules/hrm-locations", "routes/hrm-attendance-locations.tsx"),
   route("modules/hrm-staff", "routes/hrm-staff.tsx"),
+  route("api/mikrotik/collection","routes/api.mikrotik.collection.ts"),
   route("modules/mikrotik/telemetry/:section", "routes/modules-mikrotik-telemetry.tsx"),
   route("modules/:module", "routes/module-placeholder.tsx"),
   route("internet-expired", "routes/expiry-information.tsx"),
@@ -226,6 +229,6 @@ export default [
   route("api/tickets", "routes/api.tickets.tsx"),
   route("api/zones", "routes/api.zones.tsx"),
   route("*", "routes/$.tsx"),
-] satisfies RouteConfig[];
+] satisfies RouteConfig;
 
 

@@ -54,3 +54,55 @@ export async function runFiveYearRetentionCleanup(db: RetentionDb) {
   }
   return { retention_days: RETENTION_DAYS, retention_years: 5, deleted };
 }
+
+// Only the new IPAM observations and mapping/configuration audit use the 90-day policy.
+export async function compactIpamReceipts(db:D1Database){
+  // Read oldest first. Grouped JSON has at most 256 number/timestamp pairs in a /24.
+  const window="SELECT id FROM network_ingest_events WHERE ipam_hosts IS NOT NULL AND received_at<datetime('now','-16 minutes') ORDER BY received_at,id LIMIT 128";
+  const frozen=await db.prepare(window).all<{id:number}>();
+  if(!frozen.results.length)return 0;
+  const ids=JSON.stringify(frozen.results.map(r=>r.id));
+  // Deterministic per-IP maxima tolerate concurrent jobs and delayed heartbeats.
+  const group=db.prepare(`WITH latest AS (
+    SELECT e.router_id,json_extract(e.ipam_hosts,'$[0]')/86400000 day,h.value/256 block,h.value n,max(json_extract(e.ipam_hosts,'$[0]')) at
+    FROM network_ingest_events e,json_each(e.ipam_hosts,'$[1]') h WHERE e.id IN (SELECT value FROM json_each(?))
+      AND json_extract(e.ipam_hosts,'$[0]')>=unixepoch('now','-90 days')*1000 GROUP BY 1,2,3,4)
+    INSERT INTO ipam_daily_presence AS old(router_id,day,block,hosts,last_seen)
+    SELECT router_id,day,block,json_group_object(n,at),max(at) FROM latest GROUP BY 1,2,3
+    ON CONFLICT(router_id,block,day) DO UPDATE SET last_seen=max(old.last_seen,excluded.last_seen),
+      hosts=(SELECT json_group_object(k,stamp) FROM (SELECT key k,max(value) stamp FROM (
+        SELECT key,value FROM json_each(old.hosts) UNION ALL SELECT key,value FROM json_each(excluded.hosts)) GROUP BY key))`).bind(ids);
+  await db.batch([group,db.prepare("UPDATE network_ingest_events SET ipam_hosts=NULL WHERE ipam_hosts IS NOT NULL AND id IN (SELECT value FROM json_each(?))").bind(ids)]);
+  return frozen.results.length;
+}
+export async function runIpamRetention(db:D1Database) {
+  const cutoff="unixepoch('now','-90 days')*1000";
+  // If compaction is behind, preserve the evidence and resume on the next scheduled pass.
+  await compactIpamReceipts(db);
+  if(await db.prepare("SELECT 1 FROM network_ingest_events WHERE ipam_hosts IS NOT NULL AND received_at<datetime('now','-20 minutes') LIMIT 1").first())return;
+  const expired=`SELECT rowid,router_id,ip_number FROM ipam_observations WHERE observed_at<${cutoff} ORDER BY observed_at LIMIT ${CHUNK_SIZE}`;
+  for(let step=0;step<MAX_CHUNKS_PER_TABLE;step++){
+    // At most 90 small day records per candidate plus the uncompressed tail for its router.
+    const picked=await db.prepare(`WITH expired AS MATERIALIZED (${expired}),
+     tail AS MATERIALIZED (SELECT e.router_id,h.value n,max(json_extract(e.ipam_hosts,'$[0]')) stamp
+      FROM (SELECT DISTINCT router_id FROM expired) r JOIN network_ingest_events e ON e.router_id=r.router_id
+      AND e.ipam_hosts IS NOT NULL AND e.received_at>=datetime('now','-20 minutes'),json_each(e.ipam_hosts,'$[1]') h GROUP BY 1,2)
+     SELECT x.rowid id,max(coalesce(t.stamp,0),coalesce((SELECT max(json_extract(d.hosts,'$."'||x.ip_number||'"'))
+       FROM ipam_daily_presence d WHERE d.router_id=x.router_id AND d.block=x.ip_number/256 AND d.day>=${cutoff}/86400000),0)) stamp
+     FROM expired x LEFT JOIN tail t ON t.router_id=x.router_id AND t.n=x.ip_number`).all<{id:number;stamp:number}>();
+    if(!picked.results.length)break;
+    // A new arrival after this read renews expired observations in the ingest UPSERT.
+    const ids=JSON.stringify(picked.results);
+    await db.batch([db.prepare(`UPDATE ipam_observations AS o SET observed_at=json_extract(p.value,'$.stamp')
+       FROM json_each(?) p WHERE o.rowid=json_extract(p.value,'$.id') AND o.observed_at<${cutoff} AND json_extract(p.value,'$.stamp')>=${cutoff}`).bind(ids),
+      db.prepare(`DELETE FROM ipam_observations WHERE observed_at<${cutoff} AND rowid IN
+       (SELECT json_extract(value,'$.id') FROM json_each(?) WHERE json_extract(value,'$.stamp')<${cutoff})`).bind(ids)]);
+    if(picked.results.length<CHUNK_SIZE)break;
+  }
+  for(const [table,stamp] of [["ipam_audit","created_at"],["ipam_daily_presence","last_seen"]]){
+    for(let step=0;step<MAX_CHUNKS_PER_TABLE;step++){
+      const result=await db.prepare(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${stamp}<${cutoff} ORDER BY ${stamp} LIMIT ${CHUNK_SIZE})`).run();
+      if(Number(result.meta.changes)<CHUNK_SIZE)break;
+    }
+  }
+}

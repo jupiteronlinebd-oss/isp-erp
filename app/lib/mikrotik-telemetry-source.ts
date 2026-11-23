@@ -38,6 +38,30 @@ const lines = [
   `:local token "${token}"`,
   dateBlock,
   ':local eventBase ($isoDate . "-" . $t)',
+  ':local hb ("{\\"event_id\\":\\"hb-" . $eventBase . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")',
+  ...(ingestRosVersion === "7" ? [
+    ':global josIpamPending',
+    ':if ([:typeof $josIpamPending]="str" && [:len $josIpamPending]>0) do={ :set hb ([:pick $hb 0 ([:len $hb]-1)] . ",\\"ipam\\":" . $josIpamPending . "}") }'
+  ] : []),
+  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$hb check-certificate=yes output=none',
+  ...(ingestRosVersion === "7" ? [':set josIpamPending ""'] : []),
+  ...(ingestRosVersion === "7" ? [
+    ':local targetConfig [:toarray ""]',
+    ':local collectDiscovery false',
+    ':local collectPing false',
+    ':local collectGraph false',
+    ':local collectMonitoring false',
+    ':do {',
+    ':local targetResponse [/tool fetch url=($endpoint . "/ping-targets") mode=https http-method=get http-header-field=("Authorization: Bearer " . $token) check-certificate=yes output=user as-value]',
+    ':set targetConfig [:deserialize from=json value=($targetResponse->"data") options=json.no-string-conversion]',
+    ':local policy ($targetConfig->"collection")',
+    ':set collectDiscovery (($policy->"discovery") = true)',
+    ':set collectPing (($policy->"ping") = true)',
+    ':set collectGraph (($policy->"graph") = true)',
+    ':set collectMonitoring (($policy->"monitoring") = true)',
+    '} on-error={ :log warning "ERP collection settings unavailable" }'
+  ] : [':local collectPing true', ':local collectMonitoring true']),
+  ':if ($collectMonitoring) do={',
   ':local identity [:pick [/system identity get name] 0 64]',
   ':local board "unknown"',
   ':do { :set board [/system routerboard get model] } on-error={}',
@@ -48,12 +72,12 @@ const lines = [
   ':local total [/system resource get total-memory]',
   ':local meta ("{\\"event_id\\":\\"meta-" . $eventBase . "\\",\\"event_type\\":\\"router_snapshot\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"identity\\":\\"" . $identity . "\\",\\"board_name\\":\\"" . $board . "\\",\\"routeros_version\\":\\"" . $version . "\\",\\"uptime\\":\\"" . $uptime . "\\",\\"cpu_load\\":" . $cpu . ",\\"free_memory\\":" . $free . ",\\"total_memory\\":" . $total . "}")',
   '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$meta check-certificate=yes output=none',
-  ':local hb ("{\\"event_id\\":\\"hb-" . $eventBase . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")',
-  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$hb check-certificate=yes output=none'
+  '}'
 ];
 // Resolve the active default route once so every ping sample carries the actual egress metadata.
 // Prefer the route's configured preferred source; otherwise use an address assigned to its WAN interface.
 lines.push(
+  ':if ($collectPing || $collectMonitoring) do={',
   ':local gateway ""',
   ':local routeId ""',
   ':local immediate ""',
@@ -128,6 +152,7 @@ const pingTargets = [
   { key: "imo", address: "imo.im", resolve: true },
   { key: "cloudflare", address: "cloudflare.com", resolve: true }
 ];
+lines.push(':if ($collectPing) do={');
 pingTargets.forEach((target, index) => {
   const n = index + 1;
   lines.push(
@@ -151,6 +176,8 @@ pingTargets.forEach((target, index) => {
   );
 });
 lines.push(
+  '}',
+  ':if ($collectMonitoring) do={',
   ':local wanState "down"',
   ':local wanIds [/interface find name=$wanIf]',
   ':if ([:len $wanIds] > 0) do={ :if ([/interface get [:pick $wanIds 0] running] = true) do={ :set wanState "up" } }',
@@ -158,6 +185,8 @@ lines.push(
   ':local wanEvent ("{\\"event_id\\":\\"wan-" . $eventBase . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $wanIf . "\\",\\"link_type\\":\\"wan\\",\\"status\\":\\"" . $wanState . "\\"}")',
   '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$wanEvent check-certificate=yes output=none',
   '}',
+  '}',
+  ':if ($collectPing) do={',
   ':local gwResult [:toarray ""]',
   ':local gwProbeOk true',
   ':if ($gateway != "") do={ :do { :if ($sourceIp != "") do={ :set gwResult [/ping address=$gateway count=3 as-value src-address=$sourceIp] } else={ :set gwResult [/ping address=$gateway count=3 as-value] } } on-error={ :set sourceIp ""; :do { :set gwResult [/ping address=$gateway count=3 as-value] } on-error={ :set gwProbeOk false; :log warning "JupiterBD: gateway ping failed" } } } else={ :set gwProbeOk false }',
@@ -175,44 +204,16 @@ lines.push(
   ':if ($gwProbeOk) do={',
   ':local gwPing ("{\\\"event_id\\\":\\\"pg-gateway-" . $eventBase . "\\\",\\\"event_type\\\":\\\"ping_sample\\\",\\\"timestamp\\\":\\\"" . $stamp . "\\\",\\\"target_key\\\":\\\"gateway\\\",\\\"target_address\\\":\\\"" . $gateway . "\\\",\\\"source_ip\\\":\\\"" . $sourceIp . "\\\",\\\"destination_ip\\\":\\\"" . $gateway . "\\\",\\\"wan_interface\\\":\\\"" . $wanIf . "\\\",\\\"gateway_ip\\\":\\\"" . $gateway . "\\\",\\\"status\\\":\\\"" . $gwPingState . "\\\",\\\"latency_ms\\\":" . $gwLatency . ",\\\"packet_loss\\\":" . $gwLoss . "}")',
   '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$gwPing check-certificate=yes output=none',
+  ':if ($collectMonitoring) do={',
   ':local gwEvent ("{\\"event_id\\":\\"gw-" . $eventBase . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"default-gateway\\",\\"link_type\\":\\"gateway\\",\\"status\\":\\"" . $gwState . "\\"}")',
   '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$gwEvent check-certificate=yes output=none',
   '}'
 );
-lines.push(
-  ':local ifIndex 0',
-  ':foreach iface in=[/interface find] do={',
-  ':set ifIndex ($ifIndex + 1)',
-  ':if ($ifIndex <= 50) do={',
-  ':local ifName [/interface get $iface name]',
-  ':local ifRunning [/interface get $iface running]',
-  ':local ifState "down"',
-  ':if ($ifRunning = true) do={ :set ifState "up" }',
-  ':local ifPayload ("{\\"event_id\\":\\"if-" . $eventBase . "-" . $ifIndex . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $ifName . "\\",\\"link_type\\":\\"interface\\",\\"status\\":\\"" . $ifState . "\\"}")',
-  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$ifPayload check-certificate=yes output=none',
-  '}',
-  '}'
-);
-// RouterOS v7 aggregate traffic command is not supported on RouterOS v6.
-if (ingestRosVersion === "7") {
-// RouterOS v7: send router-wide aggregate RX/TX with the same authenticated telemetry token.
-// This supplements heartbeat and is intentionally not presented as per-subscriber usage.
-lines.push(
-  ':global jupiterTrafficRx 0',
-  ':global jupiterTrafficTx 0',
-  '/interface monitor-traffic aggregate once do={ :global jupiterTrafficRx; :global jupiterTrafficTx; :set jupiterTrafficRx $"received-bits-per-second"; :set jupiterTrafficTx $"sent-bits-per-second" }',
-  ':local trafficRx [:tonum $jupiterTrafficRx]',
-  ':local trafficTx [:tonum $jupiterTrafficTx]',
-  ':local trafficEvent ("{\\"event_id\\":\\"traffic-" . $eventBase . "\\",\\"event_type\\":\\"traffic_sample\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"aggregate\\",\\"rx_bps\\":" . $trafficRx . ",\\"tx_bps\\":" . $trafficTx . "}")',
-  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$trafficEvent check-certificate=yes output=none'
-);
-}
+lines.push('}'); // End the gateway block; custom pings use the same route metadata.
 // Dynamic custom targets are polled only by the updated RouterOS v7 script.
-// Appended after built-in pings and traffic: errors must not interrupt telemetry.
+// Reuse the policy response so a single authenticated read serves all collectors.
 if (ingestRosVersion === "7") {
   lines.push(String.raw`:do {
- :local targetResponse [/tool fetch url=($endpoint . "/ping-targets") mode=https http-method=get http-header-field=("Authorization: Bearer " . $token) check-certificate=yes output=user as-value]
- :local targetConfig [:deserialize from=json value=($targetResponse->"data") options=json.no-string-conversion]
  :local customCount 0
  :foreach site in=($targetConfig->"targets") do={
   :if ($customCount < 12) do={
@@ -253,5 +254,145 @@ if (ingestRosVersion === "7") {
 } on-error={}`);
 }
 
+lines.push('}', '}'); // Ping collection and route metadata.
+lines.push(
+  ':if ($collectMonitoring) do={',
+  ':local ifIndex 0',
+  ':foreach iface in=[/interface find] do={',
+  ':set ifIndex ($ifIndex + 1)',
+  ':if ($ifIndex <= 50) do={',
+  ':local ifName [/interface get $iface name]',
+  ':local ifRunning [/interface get $iface running]',
+  ':local ifState "down"',
+  ':if ($ifRunning = true) do={ :set ifState "up" }',
+  ':local ifPayload ("{\\"event_id\\":\\"if-" . $eventBase . "-" . $ifIndex . "\\",\\"event_type\\":\\"link_status\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"" . $ifName . "\\",\\"link_type\\":\\"interface\\",\\"status\\":\\"" . $ifState . "\\"}")',
+  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$ifPayload check-certificate=yes output=none',
+  '}',
+  '}'
+);
+lines.push('}');
+
+// RouterOS v7 aggregate traffic command is not supported on RouterOS v6.
+if (ingestRosVersion === "7") {
+// RouterOS v7: send router-wide aggregate RX/TX with the same authenticated telemetry token.
+// This supplements heartbeat and is intentionally not presented as per-subscriber usage.
+lines.push(
+  ':if ($collectGraph) do={',
+  ':global jupiterTrafficRx 0',
+  ':global jupiterTrafficTx 0',
+  '/interface monitor-traffic aggregate once do={ :global jupiterTrafficRx; :global jupiterTrafficTx; :set jupiterTrafficRx $"received-bits-per-second"; :set jupiterTrafficTx $"sent-bits-per-second" }',
+  ':local trafficRx [:tonum $jupiterTrafficRx]',
+  ':local trafficTx [:tonum $jupiterTrafficTx]',
+  ':local trafficEvent ("{\\"event_id\\":\\"traffic-" . $eventBase . "\\",\\"event_type\\":\\"traffic_sample\\",\\"timestamp\\":\\"" . $stamp . "\\",\\"interface_name\\":\\"aggregate\\",\\"rx_bps\\":" . $trafficRx . ",\\"tx_bps\\":" . $trafficTx . "}")',
+  '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$trafficEvent check-certificate=yes output=none'
+);
+lines.push('}');
+}
+  if(ingestRosVersion==="7" && /\/api\/network-ingest\/\d+$/.test(endpoint)){
+    // Build one bounded sample for the NEXT normal heartbeat. Never probe a subscriber.
+    lines.push(String.raw`:if ($collectDiscovery && (($targetConfig->"ipam") = true) && ([/system resource get cpu-load] < 70)) do={
+ :onerror ipamError in={
+  :global josIpamNext
+  :local now [/system resource get uptime]
+  :if (([:typeof $josIpamNext] != "time") || ($now >= $josIpamNext)) do={
+   :set josIpamNext ($now + 1m)
+   :global josIpamIds
+   :global josIpamOffsets
+   :if ([:typeof $josIpamIds] != "array") do={ :set josIpamIds [:toarray ""]; :set josIpamOffsets [:toarray ""] }
+   :local selected [:toarray ""]
+   :local pattern ""
+   :foreach src in={"arp";"dhcp";"ppp"} do={
+    :local ids ($josIpamIds->$src)
+    :local offset ($josIpamOffsets->$src)
+    :if (([:typeof $offset] != "num") || ($offset >= [:len $ids])) do={
+     :if ($src="arp") do={ :set ids [/ip arp find where !invalid] }
+     :if ($src="dhcp") do={ :set ids [/ip dhcp-server lease find where status="bound"] }
+     :if ($src="ppp") do={ :set ids [/ppp active find where service="pppoe"] }
+     :set ($josIpamIds->$src) $ids
+     :set offset 0
+    }
+    :foreach rid in=[:pick $ids $offset ($offset+4)] do={
+     :do {
+      :local addr ""
+      :if ($src="arp") do={ :set addr [/ip arp get $rid address] }
+      :if ($src="dhcp") do={ :set addr [/ip dhcp-server lease get $rid active-address] }
+      :if ($src="ppp") do={ :set addr [/ppp active get $rid address] }
+      :local ip [:tostr $addr]
+      :if (([:typeof [:toip $ip]]="ip") && ($ip!="0.0.0.0") && (($selected->$ip)!=true)) do={
+       :set ($selected->$ip) true
+       :local exact ""
+       :for pos from=0 to=([:len $ip]-1) do={ :local ch [:pick $ip $pos ($pos+1)]; :if ($ch=".") do={ :set ch "[.]" }; :set exact ($exact . $ch) }
+       :if ([:len $pattern]>0) do={ :set pattern ($pattern . "|") }
+       :set pattern ($pattern . $exact)
+      }
+     } on-error={}
+    }
+    :set ($josIpamOffsets->$src) ($offset+4)
+   }
+   :if ([:len $pattern]>0) do={
+    :local hosts ("^(" . $pattern . ")\$")
+    :local targets ("^(" . $pattern . ")(/32)?\$")
+    :local peers [:toarray ""]
+    :local leases [:toarray ""]
+    :local sessions [:toarray ""]
+    :local queues [:toarray ""]
+    :local rules [:toarray ""]
+    :local nets [:toarray ""]
+    :foreach a in=[/ip arp print as-value proplist=address,mac-address,interface,status where address~$hosts && !invalid] do={
+     :local port [:tostr ($a->"interface")]
+     :local vid 0
+     :do { :set vid [/interface vlan get [find where name=$port] vlan-id] } on-error={}
+     :set peers ($peers,{ip=[:tostr ($a->"address")];mac=[:tostr ($a->"mac-address")];iface=$port;vlan=$vid;state=[:tostr ($a->"status")]})
+    }
+    :foreach d in=[/ip dhcp-server lease print as-value proplist=active-address,active-mac-address,host-name,status where status="bound" && active-address~$hosts] do={
+     :set leases ($leases,{ip=[:tostr ($d->"active-address")];mac=[:tostr ($d->"active-mac-address")];host=[:tostr ($d->"host-name")];status="bound"})
+    }
+    :foreach p in=[/ppp active print as-value proplist=name,address,caller-id where service="pppoe" && address~$hosts] do={
+     :set sessions ($sessions,{ip=[:tostr ($p->"address")];user=[:tostr ($p->"name")];mac=[:tostr ($p->"caller-id")]})
+    }
+    :foreach net in=[/ip address print as-value proplist=address where !dynamic && !disabled && !invalid] do={
+     :if ([:len $nets]<32) do={ :set nets ($nets,{cidr=[:tostr ($net->"address")]}) }
+    }
+    :foreach net in=[/ip dhcp-server network print as-value proplist=address] do={
+     :if ([:len $nets]<64) do={ :set nets ($nets,{cidr=[:tostr ($net->"address")]}) }
+    }
+    :if ($collectGraph) do={ :do {
+     :foreach q in=[/queue simple print as-value proplist=.id,target,dst,packet-marks where !disabled && !invalid && target~$targets] do={
+      :local target [:tostr ($q->"target")]
+      :local dst [:tostr ($q->"dst")]
+      :if (($target~$targets) && (($dst="") || ($dst="0.0.0.0/0"))) do={
+       :local end [:find $target "/"]; :if ([:typeof $end]!="num") do={ :set end [:len $target] }
+       :local qid ($q->".id")
+       :set queues ($queues,{ip=[:pick $target 0 $end];mark=[:tostr ($q->"packet-marks")];rate=[:tostr [/queue simple get $qid rate]];bytes=[:tostr [/queue simple get $qid bytes]]})
+      }
+     }
+     :foreach rule in=[/ip firewall mangle print as-value proplist=.id,src-address,dst-address,new-packet-mark where !disabled && action="mark-packet" && (src-address~$targets || dst-address~$targets)] do={
+      :local src [:tostr ($rule->"src-address")]; :local dst [:tostr ($rule->"dst-address")]
+      :local host ""; :local dir ""
+      :if (($src~$targets) && (($dst="") || ($dst="0.0.0.0/0"))) do={ :set host $src; :set dir "src" }
+      :if (($dst~$targets) && (($src="") || ($src="0.0.0.0/0"))) do={ :set host $dst; :set dir "dst" }
+      :if ($host!="") do={
+       :local end [:find $host "/"]; :if ([:typeof $end]!="num") do={ :set end [:len $host] }
+       :set rules ($rules,{ip=[:pick $host 0 $end];dir=$dir;mark=[:tostr ($rule->"new-packet-mark")];bytes=[:tostr [/ip firewall mangle get ($rule->".id") bytes]]})
+      }
+     }
+    } on-error={ :set queues [:toarray ""]; :set rules [:toarray ""] } }
+    :local packet {timestamp=$stamp;arp=$peers;ppp=$sessions;dhcp=$leases;queues=$queues;mangle=$rules;networks=$nets}
+    :local encoded [:serialize to=json value=$packet options=json.no-string-conversion]
+    :if ([:len $encoded]>7800) do={
+     :set ($packet->"networks") [:toarray ""]
+     :set encoded [:serialize to=json value=$packet options=json.no-string-conversion]
+    }
+    :if ([:len $encoded]>7800) do={
+     :set ($packet->"mangle") [:toarray ""]
+     :set ($packet->"queues") [:toarray ""]
+     :set encoded [:serialize to=json value=$packet options=json.no-string-conversion]
+    }
+    :if ([:len $encoded]<=7800) do={ :set josIpamPending $encoded }
+   }
+  }
+ } do={ :log warning "ERP IPAM sample skipped" }
+}`);
+  }
   return lines.join("\n");
 }

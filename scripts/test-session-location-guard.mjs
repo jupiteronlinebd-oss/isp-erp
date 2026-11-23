@@ -11,11 +11,11 @@ assert.equal(compiled.diagnostics?.length||0,0);
 const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();await new Promise(resolve=>setImmediate(resolve));};
 function monitor({gps='error',permission='unsupported',required=true,getStatus=200,getBody,postStatus=200,postBody,offline=false,getMode='normal',language='en',initialWarning=false}={}){
  let now=1_800_000_000_000,gpsMode=gps,networkOffline=offline,statusMode=getMode;
- const calls=[],gpsCalls=[],redirects=[],warnings=[],effects=[],timers=new Map(),listeners=new Map(),pendingGets=[];
+ const calls=[],gpsCalls=[],redirects=[],warnings=[],effects=[],timers=new Map(),timeouts=new Map(),listeners=new Map(),pendingGets=[];
  let timerId=0;
  class Clock extends Date{static now(){return now;}}
  const document={visibilityState:'visible',addEventListener:(event,fn)=>listeners.set(event,fn),removeEventListener:event=>listeners.delete(event)};
- const window={location:{assign:url=>redirects.push(url)},setInterval:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId;},clearInterval:id=>timers.delete(id)};
+ const window={location:{assign:url=>redirects.push(url)},setInterval:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId;},clearInterval:id=>timers.delete(id),setTimeout:(fn,ms)=>{const id=++timerId;timeouts.set(id,{fn,due:now+ms});return id;},clearTimeout:id=>timeouts.delete(id)};
  const navigator={};
  if(gps!=='unsupported')navigator.geolocation={getCurrentPosition(ok,error,options){
   gpsCalls.push({ok,error,options});
@@ -23,7 +23,7 @@ function monitor({gps='error',permission='unsupported',required=true,getStatus=2
   if(gpsMode==='success')void Promise.resolve().then(()=>ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:now}));
   if(gpsMode==='error')void Promise.resolve().then(()=>error({code:1}));
  }};
- if(permission!=='unsupported')navigator.permissions={query:async()=>{if(permission==='error')throw Error('Permissions API unavailable');return{state:permission};}};
+ if(permission!=='unsupported')navigator.permissions={query:async()=>{if(permission==='error')throw Error('Permissions API unavailable');if(permission==='hold')return new Promise(()=>{});return{state:permission};}};
  const exports={};
  const jsx=(type,props)=>({type,props});
  const imports={react:{useEffect:fn=>effects.push(fn),useState:()=>[initialWarning,value=>warnings.push(value)]},'../lib/use-ui-language':{useUiLanguage:()=>({language})},'react/jsx-runtime':{jsx,jsxs:jsx}};
@@ -38,9 +38,9 @@ function monitor({gps='error',permission='unsupported',required=true,getStatus=2
  });
  const rendered=exports.default();assert.equal(effects.length,1);
  const cleanup=effects[0]();
- return{calls,gpsCalls,redirects,warnings,timers,listeners,rendered,cleanup,pendingGets,
+ return{calls,gpsCalls,redirects,warnings,timers,timeouts,listeners,rendered,cleanup,pendingGets,
   setGps:mode=>{gpsMode=mode;},setOffline:value=>{networkOffline=value;},setGetMode:mode=>{statusMode=mode;},
-  async advance(ms){now+=ms;for(const {fn}of [...timers.values()])fn();await flush();},
+  async advance(ms){now+=ms;for(const [id,{fn,due}] of [...timeouts])if(due<=now){timeouts.delete(id);fn();}for(const {fn}of [...timers.values()])fn();await flush();},
   async visibility(value){document.visibilityState=value;listeners.get('visibilitychange')?.();await flush();}
  };
 }
@@ -69,6 +69,27 @@ for(const permission of ['granted','prompt','error']){
  assert.equal(m.redirects.length,0,'Permission API results alone never expire sessions');
  m.cleanup();
 }
+// Permissions API can stall forever in embedded Android WebViews. Its optional
+// preflight has a bounded fallback that still asks the real GPS provider and
+// waits for server acknowledgement, without triggering a logout.
+m=monitor({gps:'success',permission:'hold'});await flush();
+assert.equal(m.gpsCalls.length,0,'Do not request GPS before permission preflight settles or times out');
+assert.equal(m.timeouts.size,1,'Only one permission watchdog is armed');
+await m.advance(2_000);
+assert.equal(m.gpsCalls.length,0,'Wait for the bounded preflight period');
+await m.advance(1_000);
+assert.equal(m.gpsCalls.length,1,'Hung optional permission check must not freeze GPS indefinitely');
+assert.equal(m.calls.filter(c=>c.options.method==='POST').length,1,'Fallback GPS still verifies via existing authenticated endpoint');
+assert.equal(m.redirects.length,0,'Hung permission preflight must not log out valid staff');
+assert.equal(m.timeouts.size,0,'Permission timeout must be cleared after fallback');
+m.cleanup();
+m=monitor({gps:'success',permission:'hold'});await flush();
+assert.equal(m.timeouts.size,1);
+m.cleanup();
+assert.equal(m.timeouts.size,0,'Unmount clears even a pending permission watchdog');
+await m.advance(5_000);
+assert.equal(m.gpsCalls.length,0,'Unmounted permission preflight cannot request GPS');
+
 // A synchronous browser geolocation exception must never pin inFlight forever.
 m=monitor({gps:'throw'});await flush();
 assert.equal(m.gpsCalls.length,1,'One initial geolocation invocation');
@@ -129,6 +150,24 @@ await flush();
 assert.equal(m.redirects.length,0,'Pre-background GET cannot revoke a foreground session');
 m.cleanup();
 
+// A still-pending GPS success that fires while the tab is hidden must not
+// submit a location checkpoint; a fresh foreground fix may do so. This avoids
+// treating a late hidden-tab callback as the current visible location.
+m=monitor({gps:'hold'});await flush();
+const hiddenGps=m.gpsCalls[0];
+await m.visibility('hidden');
+const postedBeforeHide=m.calls.filter(c=>c.options.method==='POST').length;
+await hiddenGps.ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:1_800_000_000_000});
+await flush();
+assert.equal(m.calls.filter(c=>c.options.method==='POST').length,postedBeforeHide,'Hidden-tab GPS callback cannot submit a stale checkpoint');
+assert.equal(m.redirects.length,0,'Hidden-tab GPS callback cannot end the browser session');
+await m.visibility('visible');
+assert.equal(m.gpsCalls.length,2,'Returning to the foreground requests a fresh GPS sample');
+await m.gpsCalls[1].ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:1_800_000_000_000});
+await flush();
+assert.equal(m.calls.filter(c=>c.options.method==='POST').length,postedBeforeHide+1,'Foreground location may be verified');
+m.cleanup();
+
 // Returning from the background invalidates old pending browser callbacks.
 m=monitor({gps:'hold'});await flush();
 const backgroundAttempt=m.gpsCalls[0];
@@ -175,4 +214,4 @@ for(const language of ['en','bn']){
  m=monitor({required:false,initialWarning:true,language});assert.equal(m.rendered.props.role,'status');
  assert.match(m.rendered.props.children,language==='bn'?/লোকেশন/:/Location verification/);m.cleanup();
 }
-console.log('PASS actual location guard: permission prompt/denied/rejected/synchronous-throw handling, stalled GPS watchdog, stale foreground callback rejection, bounded retries, offline/background recovery, explicit revocation only, cleanup and bilingual status.');
+console.log('PASS actual location guard: permission prompt/denied/rejected/stalled-preflight/synchronous-throw handling, stalled GPS watchdog, stale foreground callback rejection, bounded retries, offline/background recovery, explicit revocation only, cleanup and bilingual status.');

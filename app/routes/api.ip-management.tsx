@@ -1,3 +1,5 @@
+import {manageIpamAddress} from "../lib/ipam-address.server";
+import {configureIpam,inventoryScope,listIpamSources,readIpam,scopeArgs,unrestricted} from "../lib/ipam.server";
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin } from "../lib/auth.server";
 
@@ -36,10 +38,21 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const session = await getStaffSession(env, request);
   if (!session) return json({ success: false, error: "Unauthorized" }, 401);
   if (!hasPermission(session, "network.view")) return json({ success: false, error: "Forbidden" }, 403);
+  const params=new URL(request.url).searchParams;
+  const view=params.get("view");
+  if(view==="sources")return json({success:true,sources:await listIpamSources(env.DB,session),canConfigureRouter:hasPermission(session,"network.mikrotik.manage"),canManage:hasPermission(session,"network.manage")});
+  if(view==="map"||view==="summary"){
+    const id=Number(params.get("router_id"));
+    if(!Number.isSafeInteger(id)||id<=0)return json({error:"Select a registered router."},400);
+    try{return await readIpam(env.DB,session,id,params);}
+    catch(error){if(/no such table: (?:main\.)?ipam_managed_addresses/i.test(String(error)))return readIpam(env.DB,session,id,params,false);
+      if(/no such (table|column).*ipam/i.test(String(error)))return json({error:"IPAM schema pending."},503);throw error;}
+  }
   const { results } = await env.DB.prepare(
-    "SELECT n.*, (SELECT COUNT(*) FROM ip_address_allocations a WHERE a.network_id=n.id AND a.status IN ('allocated','reserved')) AS allocated_count FROM ip_networks n ORDER BY n.created_at DESC, n.id DESC LIMIT 500"
-  ).all();
-  return json({ success: true, data: results });
+    "SELECT n.*, (SELECT COUNT(*) FROM ip_address_allocations a WHERE a.network_id=n.id AND a.status IN ('allocated','reserved')) AS allocated_count FROM ip_networks n WHERE "+inventoryScope("n.router_id")+" ORDER BY n.created_at DESC, n.id DESC LIMIT 500"
+  ).bind(...scopeArgs(session)).all();
+  const inventory=await env.DB.prepare("SELECT r.id,r.name FROM erp_mikrotik_routers r WHERE r.is_active=1 AND "+inventoryScope("r.id")+" ORDER BY r.name").bind(...scopeArgs(session)).all();
+  return json({ success: true, data: results,inventory:inventory.results,canManage:hasPermission(session,"network.manage"),allowUnassigned:unrestricted(session) });
 }
 export async function action({ context, request }: ActionFunctionArgs) {
   const env = context.cloudflare.env as Env;
@@ -50,9 +63,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (request.method === "DELETE") {
     const id = Number(new URL(request.url).searchParams.get("id"));
     if (!Number.isSafeInteger(id) || id <= 0) return json({ success: false, error: "Invalid network ID" }, 400);
-    const existing = await env.DB.prepare("SELECT id FROM ip_networks WHERE id=?").bind(id).first();
+    const existing = await env.DB.prepare("SELECT id FROM ip_networks n WHERE id=? AND "+inventoryScope("n.router_id")).bind(id,...scopeArgs(session)).first();
     if (!existing) return json({ success: false, error: "IP network not found" }, 404);
-    await env.DB.prepare("DELETE FROM ip_networks WHERE id=?").bind(id).run();
+    await env.DB.prepare("DELETE FROM ip_networks WHERE id=? AND "+inventoryScope("ip_networks.router_id")).bind(id,...scopeArgs(session)).run();
     return json({ success: true });
   }
   if (request.method !== "POST") return json({ success: false, error: "Method not allowed" }, 405);
@@ -60,6 +73,23 @@ export async function action({ context, request }: ActionFunctionArgs) {
   let input: Record<string, unknown>;
   try { const body = await request.json(); if (!body || typeof body !== "object" || Array.isArray(body)) return json({ success: false, error: "Invalid body" }, 400); input = body as Record<string, unknown>; }
   catch { return json({ success: false, error: "Malformed JSON" }, 400); }
+  if(input.operation==="ipam_address"){
+    try{return await manageIpamAddress(env,session,input,hasPermission(session,"network.mikrotik.manage"));}
+    catch(error){
+      if(/no such table: (?:main\.)?ipam_managed_addresses/i.test(String(error)))return json({error:"Address management schema pending."},503);
+      throw error;
+    }
+  }
+  if(input.operation==="ipam_source"){
+    const id=input.router_id;
+    if(typeof id!=="number"||!Number.isSafeInteger(id)||id<=0||typeof input.enabled!=="boolean"||typeof input.expected!=="boolean")return json({error:"Invalid source selection."},400);
+    return configureIpam(env.DB,session,id,input.enabled,input.expected);
+  }
+  const routerId=input.router_id==null||input.router_id===""?null:Number(input.router_id);
+  if(routerId===null && !unrestricted(session))return json({error:"Select a router in your Branch/POP."},400);
+  if(routerId!==null && (!Number.isSafeInteger(routerId)||routerId<=0||!await env.DB.prepare(
+    "SELECT id FROM erp_mikrotik_routers r WHERE id=? AND is_active=1 AND "+inventoryScope("r.id")
+  ).bind(routerId,...scopeArgs(session)).first()))return json({error:"Router unavailable in your Branch/POP."},403);
   const name = clean(input.name, 120), cidr = clean(input.network_cidr, 43);
   const networkType = clean(input.network_type, 20) || "private";
   const status = clean(input.status, 20) || "planned";
@@ -87,12 +117,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
     for (const existing of existingNetworks.results || []) {
       const other = cidrRange(existing.network_cidr);
       if (other && range.start <= other.end && other.start <= range.end) {
-        return json({ success: false, error: "IP subnet conflict: this range overlaps an existing network (" + existing.network_cidr + ")" }, 409);
+        return json({ success: false, error: "This IP range overlaps a registered network." }, 409);
       }
     }
     const result = await env.DB.prepare(
-      "INSERT INTO ip_networks (name,network_cidr,ip_version,network_type,gateway_ip,dns_servers,vlan_id,pool_start,pool_end,zone_name,sub_zone_name,box_name,description,status,source) VALUES (?,?,4,?,?,?,?,?,?,?,?,?,?,?,'manual')"
-    ).bind(name,cidr,networkType,gateway,clean(input.dns_servers,160),vlanRaw,poolStart,poolEnd,clean(input.zone_name,100),clean(input.sub_zone_name,100),clean(input.box_name,100),clean(input.description,1000),status).run();
+      "INSERT INTO ip_networks (name,network_cidr,ip_version,network_type,gateway_ip,dns_servers,vlan_id,pool_start,pool_end,zone_name,sub_zone_name,box_name,description,status,source,router_id) SELECT ?,?,4,?,?,?,?,?,?,?,?,?,?,?,'manual',? WHERE "+inventoryScope("?")
+    ).bind(name,cidr,networkType,gateway,clean(input.dns_servers,160),vlanRaw,poolStart,poolEnd,clean(input.zone_name,100),clean(input.sub_zone_name,100),clean(input.box_name,100),clean(input.description,1000),status,routerId,unrestricted(session)?1:0,routerId,session.staffId).run();
+    if(!result.meta.changes)return json({error:"Router scope changed. Reload and try again."},409);
     return json({ success: true, id: result.meta?.last_row_id || null }, 201);
   } catch (error) {
     const message = error instanceof Error ? error.message : "";

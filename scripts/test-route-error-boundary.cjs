@@ -48,6 +48,7 @@ for (const [error, title, detail, signIn] of [
   [responseError(401), 'Sign in required', 'Please sign in to continue.', true],
   [responseError(403), 'Access denied (403)', 'Contact your administrator if you need access.', false],
   [responseError(404), 'Page not found (404)', 'The requested page was not found.', false],
+  [responseError(503), 'Service temporarily unavailable (503)', 'temporary outage does not mean your session expired', false],
   [responseError(500), 'Unexpected Server Error', 'Please try again or contact support.', false],
   [new Error(secret), 'Unexpected Server Error', 'Please try again or contact support.', false],
   [{ status: 401, message: secret }, 'Unexpected Server Error', 'Please try again or contact support.', false],
@@ -58,11 +59,13 @@ for (const [error, title, detail, signIn] of [
   assert.ok(html.includes(detail));
   assert.ok(html.includes('role="alert"'));
   assert.ok(html.includes('href="/"'), 'Every error keeps a safe dashboard destination');
-  assert.equal(html.includes('href="/login"'), signIn, 'Only an actual401 offers sign in');
+  assert.equal(html.includes('href="/login"'), signIn, 'Only an actual 401 offers sign in');
+  assert.equal(html.includes('Retry this page</button>'), error.status === 503,
+    'Only a retryable 503 offers manual recovery; no implicit sign out or reload');
   assert.ok(!html.includes(secret), 'Internal error/status text must not appear in the page');
   assert.equal(apiCalls, 0);
 }
-console.log('PASS actual shared ErrorBoundary:401 sign-in,403 access denied,404 not found,500/unknown safe fallback; no internal detail, automatic redirects or server calls.');
+console.log('PASS actual shared ErrorBoundary:401 sign-in,403 access denied,404 not found,503 manual retry,500/unknown safe fallback; no internal detail, automatic redirects or server calls.');
 
 
 // Exercise the actual root loader as well: a missing/malformed optional UI
@@ -78,7 +81,7 @@ void (async () => {
     navigation: { items: [] }, actions: [], widgets: [], tables: []
   } };
   const scopedUi = { revision: 4, navigation: { items: [] }, actions: [] };
-  let sessionChecks = 0, projectionChecks = 0;
+  let sessionChecks = 0, projectionChecks = 0, authFault = 'none';
   const rootExports = {};
   vm.runInNewContext(output, {
     exports: rootExports,
@@ -117,7 +120,12 @@ void (async () => {
         },
       };
       if (name === './lib/auth.server') return {
-        getStaffSession: async () => { sessionChecks++; return staff; },
+        getStaffSession: async (_env, _request, _touch, options) => {
+          sessionChecks++;
+          assert.equal(options?.throwOnError, true, 'Auth lookup must distinguish store failure from missing session');
+          if (authFault === 'store') throw new Error('Transient staff session store outage');
+          return authFault === 'expired' ? null : staff;
+        },
         hasPermission: () => false,
       };
       if (name === './lib/hrm-staff-document-access.server') return { permittedStaffDocumentAction: () => false };
@@ -182,6 +190,22 @@ void (async () => {
   assert.equal(healthy.sessionRole, 'staff');
   assert.equal(projectionChecks, 2);
   assert.equal(sessionChecks, 7);
+  // A staff D1/KV outage must not silently downgrade an authenticated ERP
+  // navigation to anonymous or a 401 sign-in message. Invalid sessions remain
+  // anonymous, and public login never depends on the staff session store.
+  authFault = 'store';
+  await assert.rejects(load('/dashboard'), error =>
+    error instanceof Response && error.status === 503 && error.status !== 401,
+    'Transient authenticated session read failure is retryable, not logout');
+  const callsBeforePublic = sessionChecks;
+  const loginDuringOutage = await load('/login');
+  assert.equal(loginDuringOutage.sessionRole, null);
+  assert.equal(sessionChecks, callsBeforePublic, 'Public login cannot depend on staff DB availability');
+  authFault = 'expired';
+  const revoked = await load('/dashboard');
+  assert.equal(revoked.sessionRole, null, 'Actual absent/revoked session remains anonymous');
+  assert.deepEqual(Array.from(revoked.sessionPermissions), [], 'A missing session never grants permissions');
+  assert.equal(sessionChecks, 9);
   assert.equal(apiCalls, 0, 'Optional UI tests must never access a real service');
   console.log('PASS actual root loader: public/staff navigation survives optional publication or scoped UI projection failures without broadening permissions.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
