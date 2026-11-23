@@ -158,6 +158,57 @@ for (const moduleName of ['olts', 'switches']) {
 }
 console.log('PASS actual network inventory SSR: 16 OLT/Switch, English/Bangla, empty/populated and read-only/manage scenarios plus two real-language-hook renders; no browser globals, HTTP, D1 or device calls.');
 
+// Render the actual Traffic Graph child as well. Its parent having a language
+// hook cannot provide a lexical `t` binding to this separate component. Export
+// it only in the isolated test module; production routes/exports stay unchanged.
+const graphOutput = ts.transpileModule(
+  fs.readFileSync(path.resolve('app/routes/network-traffic-graphs.tsx'), 'utf8') + '\nexport { Graph as TrafficGraphForTest };', {
+    fileName: 'network-traffic-graphs.tsx',
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+const graphExports = {};
+vm.runInNewContext(graphOutput, {
+  exports: graphExports,
+  require(specifier) {
+    if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
+    if (specifier === '../lib/use-ui-language') return loadLocalTypescript('app/lib/use-ui-language.ts');
+    if (specifier === 'react-router') return { redirect: unexpected, useLoaderData: unexpected };
+    if (specifier === '../lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected };
+    throw new Error('Unexpected traffic graph import: ' + specifier);
+  },
+  console, URL, Date, Response, fetch: unexpected,
+}, { filename: 'network-traffic-graphs.ssr.cjs' });
+const { UiLanguageContext } = loadLocalTypescript('app/lib/ui-language-context.ts');
+const graphPoints = [
+  { id: 1, rx_bps: 1_000_000, tx_bps: 2_000_000, source_timestamp: '2026-11-23T12:00:00Z' },
+  { id: 2, rx_bps: 2_000_000, tx_bps: 3_000_000, source_timestamp: '2026-11-23T12:00:30Z' },
+];
+const trafficFailures = [];
+for (const graphLanguage of ['en', 'bn']) {
+  for (const populated of [false, true]) {
+    try {
+      const html = renderToStaticMarkup(React.createElement(UiLanguageContext.Provider, { value: graphLanguage },
+        React.createElement(graphExports.TrafficGraphForTest, { points: populated ? graphPoints : [], unit: 'Auto', mode: 'raw' })));
+      if (populated) {
+        const title = graphLanguage === 'bn' ? 'রেকর্ড করা RX ও TX গ্রাফ' : 'Recorded RX and TX graph';
+        assert.ok(html.includes(`aria-label="${title}"`), 'Graph accessible label must use its real language context');
+        assert.ok(html.includes(graphLanguage === 'bn' ? '● গ্রহণ (RX)' : '● RX'));
+        assert.ok(html.includes(graphLanguage === 'bn' ? '● প্রেরণ (TX)' : '● TX'));
+        assert.equal((html.match(/<path /g) || []).length, 2, 'Measured RX and TX must still render both series');
+        assert.ok(html.includes('2 actual samples · 2 points'));
+        assert.ok(html.includes('Observed Peak RX 2.00 Mbps') && html.includes('Observed Peak TX 3.00 Mbps'));
+      } else {
+        assert.ok(html.includes(graphLanguage === 'bn'
+          ? 'এই ইন্টারফেসের RX/TX ট্রাফিকের মাপা তথ্য এখনো নেই। কোনো ডেমো মান দেখানো হচ্ছে না।'
+          : 'No measured RX/TX traffic for this interface yet. No demo values are plotted.'));
+        assert.ok(!html.includes('<svg'), 'Empty traffic must not produce a fabricated series');
+      }
+    } catch (error) { trafficFailures.push(`${graphLanguage}/${populated ? 'populated' : 'empty'}: ${error.message}`); }
+  }
+}
+assert.equal(trafficFailures.length, 0, trafficFailures.join('\n'));
+console.log('PASS actual Traffic Graph SSR: empty and measured RX/TX in English/Bangla using the real language hook; no browser, HTTP, D1 or router calls.');
+
  
 // Exercise the actual route loader with a simulated read-only D1 boundary.
 // An inventory/scope database failure must not become the generic 500 error
