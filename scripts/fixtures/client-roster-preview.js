@@ -1,6 +1,7 @@
 // Synthetic visual-test data and router/network boundaries; no production access.
 const search=new URLSearchParams(location.search),requestedPage=window.__previewPage||search.get('page'),page=['billing','monitoring','scheduler','daily','print'].includes(requestedPage)?requestedPage:'customers',mode=search.get('theme')==='dark'?'dark':'light';
 const videoScenario=search.get('scenario')==='video',language=videoScenario||search.get('language')==='bn'?'bn':'en';
+const billingParityScenario=page==='billing'&&search.get('layout')==='billing-stamped',expandedRosterScenario=videoScenario||billingParityScenario;
 const readOnlyMonitoring=page==='monitoring'&&search.get('permissions')==='read-only';
 const hiddenBillingMonitoring=page==='monitoring'&&search.get('permissions')==='billing-hidden';
 const savedState=__savedRosterStates[page==='billing'?'billing':'clients']?.[videoScenario?'video':search.get('layout')]?.[search.get('permissions')==='fields-denied'?'denied':'authorized'];
@@ -22,7 +23,7 @@ if(search.has('published')||savedState){
  // Match the real root loader's public brand projection, including the theme
  // consumed by the shell's appearance effect dependencies.
  rootData.brand={...config.branding,address:'',helpline:'',publicTheme:config.theme};
- if(savedState){rootData.ui.tables=[savedState.table];rootData.ui.navigation.behavior=videoScenario?'collapsible':'fixed';}
+ if(savedState){rootData.ui.tables=[savedState.table];rootData.ui.navigation.behavior=expandedRosterScenario?'collapsible':'fixed';}
 }
 function createRosterRows(){
 const names=['Rafiqul Islam','Abdullah Al Mamun','Fatema Akter','Tanvir Hasan','Mizanur Rahman'];
@@ -68,7 +69,7 @@ if(savedState){
 function entryData(id,params){
  const entry_period=params.get("billing_period"),entry_request=params.get("collection_request");
  const row=rows.find(x=>x.id===id),authorized=!readOnlyMonitoring&&savedState?.canReadFinance!==false;
- const invoices=videoScenario&&row?.list_payment_status==='paid'?[{id:100+id,customer_id:id,invoice_number:'DEMO-OCT-'+id,amount:row.received,received:row.received,status:'paid',billing_period:'2026-10'}]:!row||row.period_payment_status==='no-invoice'?[]:[{id:100+id,customer_id:id,invoice_number:'JBD-2026-'+id,amount:row.period_amount,received:row.period_received,status:row.period_payment_status,billing_period:'2026-11'}];
+ const invoices=expandedRosterScenario&&row?.list_payment_status==='paid'?[{id:100+id,customer_id:id,invoice_number:'DEMO-OCT-'+id,amount:row.received,received:row.received,status:'paid',billing_period:'2026-10'}]:!row||row.period_payment_status==='no-invoice'?[]:[{id:100+id,customer_id:id,invoice_number:'JBD-2026-'+id,amount:row.period_amount,received:row.period_received,status:row.period_payment_status,billing_period:'2026-11'}];
  if(row&&search.get('entry')==='other-month'&&row.period_payment_status==='no-invoice')invoices.push({id:200+id,customer_id:id,invoice_number:'JBD-OCT-'+id,amount:400,received:0,status:'unpaid',billing_period:'2026-10'});
  return{initialCustomer:row,entry_period,entry_request,canCreate:authorized,canCreateInvoice:authorized,canPrintInvoice:authorized,referencedMonthsAvailable:authorized&&search.get("references")==="enabled",canAssignReceiver:authorized,entryByName:"Fixture Cashier",canDiscount:authorized,canBackdate:false,staffId:19,staff:[{id:19,name:"Fixture Cashier"},{id:20,name:"Scoped Colleague"}],invoices:invoices.filter(invoice=>!entry_period||invoice.billing_period===entry_period)};
 }
@@ -159,13 +160,13 @@ window.fetch=async(url,options={})=>{
 
  if(u.pathname==='/api/customer-connection-control'){
   const id=Number(method==='POST'?body?.customer_id:u.searchParams.get('customer_id'));
-  const current=fixtureConnectionState.get(id)||(videoScenario?{desired_state:'on',sync_state:id===10?'synced':'pending',version:7}:{desired_state:id===2?'off':'on',sync_state:id===3?'pending':'synced',version:7});
+  const current=fixtureConnectionState.get(id)||(billingParityScenario?{desired_state:[4,6].includes(id)?'off':'on',sync_state:'pending',version:7}:videoScenario?{desired_state:'on',sync_state:id===10?'synced':'pending',version:7}:{desired_state:id===2?'off':'on',sync_state:id===3?'pending':'synced',version:7});
   if(method==='POST'){
    if(body?.expected_version!==current.version)return Response.json({success:false,error:'Concurrent request; refresh and retry'},{status:409});
    const next={desired_state:body.desired_state,sync_state:'pending',version:current.version+1};fixtureConnectionState.set(id,next);
    return Response.json({success:true,...next});
   }
-  return Response.json({success:true,router_mapped:true,pppoe_unique:!videoScenario||![11,12].includes(id),data:current,agent:{router_name:videoScenario?'DEMO-R5':'JOS-R5',connection_mode:'router_agent',agent_online:1,agent_version:'v1.21',last_seen_at:new Date().toISOString(),agent_error:null,command_status:current.sync_state==='pending'?'pending':'completed',command_error:null}});
+  return Response.json({success:true,router_mapped:true,pppoe_unique:!expandedRosterScenario||![11,12].includes(id),data:current,agent:{router_name:expandedRosterScenario?'DEMO-R5':'JOS-R5',connection_mode:'router_agent',agent_online:1,agent_version:'v1.21',last_seen_at:new Date().toISOString(),agent_error:null,command_status:current.sync_state==='pending'?'pending':'completed',command_error:null}});
  }
  if(u.pathname==='/api/nms'){
   const id=Number(u.searchParams.get('customer_id')),r=rows.find(x=>x.id===id);
@@ -229,6 +230,11 @@ if(savedState){
 if(videoScenario){
  Object.assign(clients,{total:13,pageSize:100,limit:'100',stats:{active:13,due:1,newThisMonth:1,presence:{available:true,total:13,online:3,offline:8,unknown:2}}});
  Object.assign(billing,{total:13,limit:100,periodSummary:{total_clients:13,total_bills:1,billed_clients:1,paid_clients:0,unpaid_clients:1,partial_clients:0,due_clients:1,collected:0,due:2500}});
+}
+if(billingParityScenario){
+ const permitted=permission=>savedState.actor.permissions.includes('*')||savedState.actor.permissions.includes(permission);
+ Object.assign(billing,{total:13,limit:100,canSync:permitted('network.mikrotik.manage'),canNotify:permitted('billing.create_invoice'),canGenerate:savedState.actor.role==='super_admin'&&permitted('billing.create_invoice'),
+  periodSummary:savedState.canReadFinance?{total_clients:13,total_bills:1,billed_clients:1,paid_clients:0,unpaid_clients:1,partial_clients:0,due_clients:1,collected:0,due:2500}:{}});
 }
 
 // Render the real monitoring route with the same three financial states and

@@ -12,10 +12,14 @@ export async function mergeTable(db:D1Database,list:ListName,layout:ListLayout,t
  const originals=new Map(layout.items.filter(v=>v.place==="column").map(v=>[v.id,{...v,resourcePermission:restricted.has(list+"."+v.id)?"ui.resource.column."+list+"."+v.id+".view":v.resourcePermission||""}]));
  // A staff member's explicit V4 list edit supersedes the older published
  // presentation. Resource grants still come from the current capability map.
- if(layout.rosterVersion===4&&layout.rosterOrder==="custom")return {...layout,items:layout.items.map(item=>item.place==="column"?originals.get(item.id)!:item)};
+ // Explicit repaired/saved Billing presentation supersedes the old publication.
+ // Initial/pre-V4 layouts still inherit its labels, then retain the original
+ // required-field upgrade. This transient distinction is never persisted.
+ const inheritedBilling=list==="billing"&&layout.billingPublicationInherited===true;
+ if(layout.rosterVersion===4&&(layout.rosterOrder==="custom"||(list==="billing"&&layout.billingRosterVersion===1&&!inheritedBilling)))return {...layout,items:layout.items.map(item=>item.place==="column"?originals.get(item.id)!:item)};
  const columns:ListItem[]=[];
  for(const col of table.columns){const item=originals.get(col.key);if(!item)continue;originals.delete(col.key);columns.push({...item,label:col.label.en,labelBn:col.label.bn,showByDefault:col.visible,enabled:item.enabled&&col.visible,resourcePermission:restricted.has(list+"."+col.key)?"ui.resource.column."+list+"."+col.key+".view":""});}
- return normalizeRosterLayout(list,{...layout,items:[...columns,...originals.values(),...layout.items.filter(i=>i.place!=="column")]});
+ return normalizeRosterLayout(list,{...layout,...(inheritedBilling?{billingRosterVersion:undefined}:{}),items:[...columns,...originals.values(),...layout.items.filter(i=>i.place!=="column")]});
 }
 
 /** Capture policy data before authorizing a write; compare stamp after permission
