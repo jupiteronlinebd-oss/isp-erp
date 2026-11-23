@@ -4,7 +4,7 @@ const ISO_MONTH = /^(?:20\d{2}|2100)-(?:0[1-9]|1[0-2])$/;
 export function normalizeReferencedMonths(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length > MAX_REFERENCED_MONTHS ||
       !value.every(month => typeof month === "string" && ISO_MONTH.test(month))) return null;
-  return [...new Set<string>(value)].sort();
+  return Array.from(new Set<string>(value)).sort();
 }
 
 export function readReferencedMonths(raw: unknown): string[] {
