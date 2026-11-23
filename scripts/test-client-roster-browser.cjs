@@ -305,12 +305,31 @@ async function checkSavedCollection(page,name,label){
     await dialog.getByText('No eligible invoice for the selected month. Choose another month.',{exact:true}).waitFor();
     assert.equal(await dialog.locator('input[type="month"]').inputValue(),'2026-11');
     assert.equal(await dialog.locator('form').count(),0,'No invoice from another month leaks into the selected month');
-    const requestsBefore=await page.evaluate(()=>window.__fixtureRequests.length);
+    const requestsBefore=await page.evaluate(()=>window.__fixtureRequests.length),collectionPageUrl=page.url();
     await dialog.locator('input[type="month"]').fill('2026-10');
     await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='204');
-    assert.deepEqual(await page.evaluate(start=>window.__fixtureRequests.slice(start).filter(request=>request.url!=='/api/session-heartbeat').map(({url,method})=>({url,method})),requestsBefore),[
+    const requestReview=await page.evaluate(start=>{
+      const boundary=new Set(['/billing/collections','/api/payments','/api/pay','/api/invoices','/billing/invoices/print']);
+      const scopedIds=new Set((window.__fixtureSavedState?.rows||[]).map(row=>Number(row.id)));
+      const interval=window.__fixtureRequests.slice(start);
+      return {
+        collection:interval.filter(request=>boundary.has(new URL(request.url,location.origin).pathname)).map(({url,method})=>({url,method})),
+        unexpected:interval.filter(request=>{
+          const target=new URL(request.url,location.origin);
+          if(boundary.has(target.pathname))return false;
+          if(request.method==='POST'&&['/api/session-heartbeat','/api/hrm/erp-page-view'].includes(target.pathname))return false;
+          // Scrolling to this customer can hydrate another visible row's
+          // authorized switch. It must remain a scoped, read-only request.
+          if(request.method==='GET'&&target.pathname==='/api/customer-connection-control'&&window.__fixtureSavedState?.canReadNetwork&&scopedIds.has(Number(target.searchParams.get('customer_id'))))return false;
+          return true;
+        }).map(({url,method})=>({url,method}))
+      };
+    },requestsBefore);
+    assert.deepEqual(requestReview.collection,[
       {url:'/billing/collections?customer_id=4&billing_period=2026-10&collection_request=1',method:'LOADER'}
-    ]);
+    ],'Changing the month reads exactly the selected customer and period without submitting a payment');
+    assert.deepEqual(requestReview.unexpected,[],'Month selection triggers no unexpected write or unscoped/denied read');
+    assert.equal(page.url(),collectionPageUrl,'Changing the collection month stays on the current roster page');
     assert.equal(await dialog.locator('[data-collection-amount]').inputValue(),'400.00');
     assert.equal(await dialog.locator('[data-allocation="due"]').innerText(),'৳0');
     assert.equal(await dialog.locator('select[data-collection-invoice]').count(),0);await dialog.locator('.quick-collect-close').click();
@@ -353,16 +372,30 @@ async function checkBillingSettingsWorkflow(page,label){
   await assertMenuBounds(page,dialog,'Expiry/Grace/VIP editor');
   if(label.endsWith('dark'))assert.notEqual(await dialog.evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(255, 255, 255)');
   await page.screenshot({path:path.join(output,label+'-settings.png'),fullPage:false});
+  const successfulPostsBefore=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).length);
   let before=await updateCounts(page);await dialog.locator('[data-menu-key="save-billing-settings"]').click();
-  await dialog.getByText('Customer billing settings saved.',{exact:true}).waitFor();await assertSingleUpdate(page,before,'billing-settings');
+  await dialog.waitFor({state:'hidden'});await assertSingleUpdate(page,before,'billing-settings');
+  assert.equal(await page.locator('dialog[open].cbs-dialog').count(),0,'A verified expiry/grace/VIP save closes its form automatically');
+  assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).length),successfulPostsBefore+1,'Successful settings save performs exactly one POST');
+  assert.equal(await menu.evaluate(element=>{
+    const target=element.open?element.querySelector('[data-roster-action="extend-date"]'):element.querySelector('summary');
+    return target===document.activeElement&&target.getBoundingClientRect().width>0&&target.getBoundingClientRect().height>0;
+  }),true,'Automatic close restores focus to the visible expiry trigger or closed Action summary');
   const saved=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).at(-1));
   assert.deepEqual(saved.body,{customer_id:1,version:'1'.padStart(64,'0'),changes:{expiry:'2026-12-05',graceUntil:'2026-12-07',isVip:true,remarks:'Fixture requested extension and VIP protection.'}});
-  assert.equal(await dialog.locator('[data-menu-key="save-billing-settings"]').isDisabled(),true,'Unchanged settings cannot be posted twice');
+  if(await menu.getAttribute('open')===null)await menu.locator('summary').click();
+  await menu.locator('[data-roster-action="extend-date"]').click();await dialog.locator('[data-billing-setting="expiry"]').waitFor();
+  assert.equal(await dialog.locator('[data-billing-setting="expiry"]').inputValue(),'2026-12-05');
+  assert.equal(await dialog.locator('[data-billing-setting="grace"]').inputValue(),'2026-12-07');
+  assert.equal(await dialog.locator('[data-billing-setting="vip"]').isChecked(),true);
+  assert.equal(await dialog.locator('[data-billing-setting="remarks"]').inputValue(),'Fixture requested extension and VIP protection.');
+  assert.equal(await dialog.locator('[data-menu-key="save-billing-settings"]').isDisabled(),true,'Reopening persisted, unchanged settings cannot post them twice');
   for(const outcome of ['conflict','unknown','missing']){
     await dialog.locator('[data-billing-setting="remarks"]').fill('Fixture '+outcome+' outcome');
     await page.evaluate(value=>window.__fixtureSettingsOutcome=value,outcome);before=await updateCounts(page);
     const count=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).length);
     await dialog.locator('[data-menu-key="save-billing-settings"]').click();await dialog.locator('[data-menu-key="reload-billing-settings"]').waitFor();
+    assert.equal(await dialog.isVisible(),true,'A '+outcome+' outcome keeps the settings form open for review');
     await assertMenuBounds(page,dialog,'Billing settings validation error');
     assert.equal(await dialog.locator('[data-menu-key="save-billing-settings"]').isDisabled(),true,'A '+outcome+' outcome requires an explicit reload');
     await settleUpdates(page);

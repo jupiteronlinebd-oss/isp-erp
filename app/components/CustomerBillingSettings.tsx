@@ -67,7 +67,7 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
   if(data.success!==true){setError(data.error);setNeedsReload(true);return;}
   if(data.customer_id!==props.customerId||!data.version){setError("Save could not be verified for this customer. Reload before trying again.");setNeedsReload(true);return;}
   initialized.current=data.version;setRecord(data);setValues({...data.values});setError("");setNotice(bn?"মেয়াদ, গ্রেস ও VIP সেটিংস সংরক্ষিত হয়েছে।":"Customer billing settings saved.");
-  publishCustomerUpdate(props.customerId,"billing-settings");props.onSaved?.(data);
+  publishCustomerUpdate(props.customerId,"billing-settings");props.onSaved?.(data);props.onClose();
  },[write.data,write.state,completedRequest,props.customerId]);
  const change=(field:CustomerBillingField,value:string|boolean)=>{setValues(previous=>({...previous,[field]:value}));setNotice("");};
  const changes:CustomerBillingValues={};
