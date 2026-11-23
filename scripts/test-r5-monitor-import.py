@@ -116,9 +116,20 @@ try:
         ':if (([:typeof $a]!="num") || ([:typeof $z]!="num")) do={ :error "Missing graph block" }; '
         f'/system script add name=r5-fixture source=({quoted} . [:pick $src $a $z]) }}'
     )
-    print("Fixture source:", command(':put [:pick [/system script get r5-fixture source] 0 300]'), flush=True)
-    print("Fixture tail:", command('{ :local s [/system script get r5-fixture source]; :put [:pick $s ([:len $s]-250) [:len $s]] }'), flush=True)
+    def wait_for_cpu():
+        # A booting CHR may still be indexing packages while the first import finishes.
+        # Keep the actual sampler's <70% guard active.
+        for attempt in range(30):
+            output = command(':put ("load=" . [/system resource get cpu-load])')
+            load = re.search(r'load=(\d+)', output)
+            if load and int(load[1]) < 45:
+                return
+            time.sleep(2)
+        raise AssertionError("CHR did not settle below the sampling CPU limit")
+
+
     def sample():
+        wait_for_cpu()
         print("Guest CPU and condition:", command('{ :local cpu [/system resource get cpu-load]; :put ([:typeof $cpu] . "/" . $cpu . "/" . ($cpu < 70)) }'), flush=True)
         print("Sampler result:", command("/system script run r5-fixture"), flush=True)
     sample()
