@@ -721,7 +721,11 @@ export async function handleMikrotikAgentAccounting(request: Request, env: any):
   for (const row of records) {
     const username = String(row?.pppoe_username || "").trim().slice(0, 128);
     const sessionId = String(row?.session_id || "").trim().slice(0, 128);
-    const upload = Number(row?.upload_bytes_total), download = Number(row?.download_bytes_total);
+    // Missing RouterOS counters can serialize as null. Number(null), false and
+    // an empty string all become zero; none is a measured zero-byte counter.
+    const counterValue = (value: unknown) => typeof value === "number" ||
+      (typeof value === "string" && /^\d+$/.test(value)) ? Number(value) : NaN;
+    const upload = counterValue(row?.upload_bytes_total), download = counterValue(row?.download_bytes_total);
     const rawSessionUptimeSeconds = Number(row?.session_uptime_seconds);
     const sessionUptimeSeconds = parseRouterOsUptimeSeconds(row?.session_uptime) ??
       (Number.isSafeInteger(rawSessionUptimeSeconds) && rawSessionUptimeSeconds >= 0 && rawSessionUptimeSeconds <= 315576000

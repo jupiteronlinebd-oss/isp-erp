@@ -308,6 +308,52 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
   outline:2px solid var(--jos-chrome-focus,var(--jos-cyan)); outline-offset:2px;
 }
 .j-shell[data-theme] .j-topbar .j-language-tabs button:focus-visible { outline-offset:-3px; }
+.j-header-preferences,.j-preferences-panel { display:flex; align-items:center; gap:6px; flex:none; }
+.j-preferences-trigger,.j-preferences-heading { display:none; }
+@media(max-width:680px) {
+  /* Keep one compact action row. Display settings remain reachable in a
+     disclosure, with the appearance editor outside the hidden controls. */
+  .j-shell[data-theme] .j-main > .j-topbar[data-dashboard] {
+    position:relative; padding:9px 10px; gap:8px;
+    grid-template-columns:44px minmax(0,1fr); min-height:64px;
+  }
+  .j-shell[data-theme] .j-topbar > .j-top-actions { flex-wrap:nowrap; gap:7px; }
+  .j-shell[data-theme] .j-topbar :is(.j-menu-toggle,.j-top-icon,.j-preferences-trigger) {
+    display:inline-flex; align-items:center; justify-content:center;
+    flex:0 0 44px; width:44px; height:44px; min-height:44px;
+  }
+  .j-shell[data-theme] .j-topbar .j-account-button { min-height:44px; height:44px; }
+  .j-shell[data-theme] .j-topbar .j-top-icon small { right:-2px; top:-3px; min-width:16px; height:16px; line-height:14px; font-size:10px; }
+  .j-shell[data-theme] .j-topbar .j-preferences-trigger {
+    padding:0; cursor:pointer; border:1px solid var(--jos-chrome-line,var(--jos-line)); border-radius:9px;
+    background:var(--jos-chrome-surface,var(--jos-paper)); color:var(--jos-chrome-ink,var(--jos-ink));
+  }
+  .j-shell[data-theme] .j-topbar .j-preferences-trigger[aria-expanded="true"] {
+    background:var(--jos-chrome-hover,var(--jos-wash)); border-color:var(--jos-chrome-focus,var(--jos-cyan));
+  }
+  .j-header-preferences { position:static; }
+  .j-preferences-panel { display:contents; }
+  .j-header-preferences:not([data-open="true"]) .j-preferences-panel > :is(.j-preferences-heading,.erp-theme-tools,.j-language-tabs,.j-next-bill[data-menu-key]) { display:none!important; }
+  .j-header-preferences[data-open="true"] .j-preferences-panel {
+    position:absolute; z-index:1200; inset-inline-end:10px; top:calc(100% + 7px);
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;
+    width:min(280px,calc(100vw - 24px)); box-sizing:border-box; padding:12px;
+    border:1px solid var(--jos-chrome-line,var(--jos-line)); border-radius:12px;
+    background:var(--jos-chrome-surface,var(--jos-paper)); color:var(--jos-chrome-ink,var(--jos-ink));
+    box-shadow:0 12px 32px #13263d30;
+  }
+  .j-preferences-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-basis:100%; font-size:14px; }
+  .j-preferences-heading button { display:grid; place-items:center; width:44px; height:44px; border:1px solid var(--jos-chrome-line,var(--jos-line)); border-radius:8px; background:transparent; color:inherit; font-family:inherit; font-size:24px; line-height:1; cursor:pointer; }
+  .j-shell[data-theme] .j-topbar .j-preferences-panel .erp-theme-tools button { width:44px; height:44px; }
+  .j-shell[data-theme] .j-topbar .j-preferences-panel .j-language-tabs button { min-height:44px; padding:8px 12px; }
+  .j-shell[data-theme] .j-topbar .j-preferences-panel .j-next-bill[data-menu-key] { flex-basis:100%; min-height:36px; justify-content:center; }
+  .j-shell[data-theme] .j-topbar .j-top-search { min-height:42px; }
+}
+@media(max-width:380px) {
+  .j-shell[data-theme] .j-topbar > .j-top-actions { gap:5px; }
+  .j-shell[data-theme] .j-topbar .j-account-button { padding-inline:8px!important; }
+  .j-shell[data-theme] .j-topbar .j-account-button .j-staff-photo { display:none; }
+}
 .j-shell[data-theme] .jbd-dashboard .jbd-bottom-nav {
   background:var(--jos-chrome-surface,var(--jos-paper)); border-color:var(--jos-chrome-line,var(--jos-line));
 }

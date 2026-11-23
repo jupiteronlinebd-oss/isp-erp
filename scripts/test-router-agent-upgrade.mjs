@@ -31,4 +31,13 @@ for (const marker of ["/poll", "accounting_due", "/ack", "1.22"]) {
 }
 assert.ok(source.includes("Existing Router Agent scheduler was left unchanged."), "Preserve existing scheduler");
 assert.ok(source.includes("Telemetry scheduler exists without its script; no changes made"), "Preserve telemetry safeguards");
+// Optional IPv6 metadata cannot be a precondition for IPv4 accounting. Keep
+// this guard separate from the outer block that reports a whole-batch failure.
+assert.ok(source.includes(':local ipv6UsedRows [:toarray ""]'));
+assert.match(source, /:onerror ipv6PoolReadError in=\{ :set ipv6UsedRows \[\/ipv6 pool used print as-value proplist=info,prefix\] \} do=\{ :log warning "JOS ERP IPv6 pool read unavailable; accounting continues" \}/);
+assert.ok(source.includes(':if ([:typeof $separator]="num") do={'), "Absent counter delimiter must not be treated as a numeric position");
+assert.ok(source.includes('([:typeof $download]="num") && ([:typeof $upload]="num") && ($download>=0) && ($upload>=0)'),
+  "Null or malformed RouterOS counters must not enter an accounting payload");
+assert.ok(source.includes('} else={ :set skippedStats ($skippedStats+1) }') && source.includes(':if ($skippedStats=0) do={'),
+  "Missing counters must keep a snapshot incomplete so unmeasured sessions are not closed");
 console.log("Router Agent existing-script upgrade regression guards passed");
