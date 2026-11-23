@@ -1405,10 +1405,18 @@ export default {
       const sessionLocationRequest = path === "/api/session-location";
       let session: StaffSession | null;
       try {
-        session = await getStaffSession(env as AuthEnv, request, false, { throwOnError: sessionLocationRequest });
-      } catch (error) {
-        if (!sessionLocationRequest) throw error;
-        return securityHeaders(Response.json({ success: false, error: "Session location verification temporarily unavailable; retry shortly", retryable: true }, { status: 503 }));
+        // All protected navigation must distinguish a transient DB/KV outage
+        // from a missing/revoked session. Otherwise a menu/card click can
+        // silently convert a valid login into a redirect to /login.
+        session = await getStaffSession(env as AuthEnv, request, false, { throwOnError: true });
+      } catch {
+        const message = "Session verification temporarily unavailable; retry shortly";
+        // Preserve the existing 401/403 behavior for genuinely invalid sessions
+        // and permissions; never expose internal DB/KV errors or clear cookies.
+        const retry = path.startsWith("/api/")
+          ? Response.json({ success: false, error: message, retryable: true }, { status: 503 })
+          : new Response(message, { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+        return securityHeaders(retry);
       }
       if (!session) {
         if (path.startsWith("/api/")) return securityHeaders(Response.json({ success: false, error: "Authentication required", ...(sessionLocationRequest ? { should_logout: true } : {}) }, { status: 401 }));
