@@ -180,7 +180,7 @@ export default function OnlineClientMonitoring(){
   </nav>
   {(!availability.sessions||!availability.usage)&&<p className="ocm-notice" role="status">{tr("Some accounting data is unavailable. Client monitoring will retry automatically.")}</p>}
   <section className="ocm-panel" data-erp-style="item:client-monitoring-filters" aria-label={tr("Filters")}>
-   <Form method="get" className="ocm-filter-form" data-global-search-ignore="">
+   <Form method="get" className="ocm-filter-form">
     <div className="ocm-quick-filters">
      <label className="ocm-field ocm-search-field">{tr("CLIENT / PPPoE")}<input className="ocm-input" name="q" key={"q:"+f.q} maxLength={80} defaultValue={f.q} placeholder={tr("Code / PPPoE / name / phone")}/></label>
      <label className="ocm-field">{tr("Status")}{select("status",[{value:"online",label:"Connected"},{value:"offline",label:"Offline"},{value:"unknown",label:"Unknown"}],"All Statuses",true)}</label>

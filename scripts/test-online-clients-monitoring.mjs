@@ -257,7 +257,6 @@ assert.match(pageHtml,/<details class="ocm-source"[^>]*><summary>/,'Technical da
 assert.ok(pageHtml.indexOf('name="q"')<pageHtml.indexOf('class="ocm-advanced"'),'Search comes before advanced filters');
 assert.ok(pageHtml.indexOf('name="status"')<pageHtml.indexOf('class="ocm-advanced"'),'Status stays in the primary filter row');
 assert.ok(!pageHtml.includes('min-width:1450px'),'Old oversized roster table removed');
-assert.match(pageHtml,/<form[^>]*data-global-search-ignore=""/,'Generic global-search launcher must not displace local filter controls');
 assert.ok(!pageHtml.includes('portal.jupiterbd.net'),'No unrelated implementation details in the workflow');
 
 // Selected secondary filters remain visible, individually removable and retained

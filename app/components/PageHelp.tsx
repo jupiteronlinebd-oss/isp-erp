@@ -62,6 +62,10 @@ function helpTargets(root:HTMLElement):HelpTarget[]{
   }
   for(const scope of root.querySelectorAll<HTMLElement>("form,[data-help-section]")){
     if(!visible(scope)||scope.closest("[data-page-help],[inert],.j-top-search-wrap"))continue;
+    // Search, filter and page-size forms are covered by the page guide. Adding
+    // another toolbar child shifts their controls, especially on narrow screens.
+    // An explicitly marked help section can still opt into its own guide.
+    if(scope.matches("form") && (scope.getAttribute("method")||"get").toLowerCase()==="get" && !scope.hasAttribute("data-help-section"))continue;
     if(scope.matches("form")&&(!scope.querySelector("input:not([type=hidden]),select,textarea")||scope.querySelector("[data-help-section]")))continue;
     if(scope.matches("form") && (scope.closest(modalSelector)?.querySelectorAll("form").length===1||(!root.matches(".j-content")&&root.querySelectorAll("form").length===1)))continue;
     const h=heading(scope), type=scope.matches("form")?"form":"section";
