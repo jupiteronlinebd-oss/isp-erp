@@ -3595,7 +3595,6 @@ export const en = {
   "GPS timed out. Enable location and save again.": "GPS timed out. Enable location and save again.",
   "Phone GPS location could not be found. Turn on location and try again.": "Phone GPS location could not be found. Turn on location and try again.",
   "Alternatively, place the pin on the map and save it.": "Alternatively, place the pin on the map and save it.",
-  "◎ Allow Browser Location / Use GPS": "◎ Allow Browser Location / Use GPS",
   "Allow use of current location": "Allow use of current location",
   "Browser location permission is needed to show your phone's current location on the map. The browser will ask you to Allow or Block next.": "Browser location permission is needed to show your phone's current location on the map. The browser will ask you to Allow or Block next.",
   "GPS requires a secure HTTPS website.": "GPS requires a secure HTTPS website.",
@@ -3972,4 +3971,8 @@ export const en = {
   "Zone / Sub Zone": "Zone / Sub Zone",
   "Mark this customer recovered and return it to Active status?": "Mark this customer recovered and return it to Active status?",
   "Recovery": "Recovery",
+  "Unable to sign in with these credentials. Contact support if needed.": "Unable to sign in with these credentials. Contact support if needed.",
+  "Please try signing in again.": "Please try signing in again.",
+  "Too many login attempts. Try again in 15 minutes.": "Too many login attempts. Try again in 15 minutes.",
+  "Login ID and password are required": "Login ID and password are required",
 } as const;

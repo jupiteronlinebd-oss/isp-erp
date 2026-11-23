@@ -16,6 +16,16 @@ validate = Validator(schemas[0], registry=registry)
 doc = json.loads((root / "jupiter-defaults.json").read_text(encoding="utf-8"))
 validate.validate(doc)
 Validator(schemas[1], registry=registry).validate({"schemaVersion": 1, "revision": 1, "sha256": "a" * 64, "config": doc})
+legacy=deepcopy(doc)
+legacy["branding"]={k:v for k,v in legacy["branding"].items() if not k.startswith("login")}
+validate.validate(legacy)
+for field,value in [("loginLogoMode","uploaded"),("loginLogoAsset","another-logo"),("loginTitle",{"en":"  ","bn":"বাংলা"})]:
+    altered=deepcopy(doc)
+    altered["branding"][field]=value
+    assert not validate.is_valid(altered), field
+altered=deepcopy(doc)
+altered["branding"]["loginDesign"]["submitButton"]["buttonWidth"]=180
+assert not validate.is_valid(altered)
 bad = deepcopy(doc)
 bad["branding"]["logoMode"] = "uploaded"
 assert not validate.is_valid(bad)

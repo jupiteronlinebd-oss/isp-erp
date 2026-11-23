@@ -8,15 +8,18 @@ type AuthValue = { identity: MobileIdentity | null; loading: boolean; error: str
 const AuthContext = createContext<AuthValue | null>(null);
 const asJson = async (response: Response) => response.json().catch(() => ({})) as Promise<any>;
 async function locationPayload() {
-  const permission = await Location.requestForegroundPermissionsAsync();
+  const existing = await Location.getForegroundPermissionsAsync();
+  const permission = existing.granted || !existing.canAskAgain ? existing : await Location.requestForegroundPermissionsAsync();
   if (!permission.granted) throw new Error('Location permission is required to sign in to JupiterBD ERP.');
   const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
   return { latitude: position.coords.latitude, longitude: position.coords.longitude, accuracy: position.coords.accuracy };
 }
+class ExpiredSession extends Error {}
 async function loadIdentity(kind: ActorKind): Promise<MobileIdentity> {
   const response = await apiRequest(kind === 'staff' ? '/api/mobile/session' : '/api/client/me');
   const body = await asJson(response);
-  if (!response.ok || !body.success) throw new Error(body.error || 'Session expired. Please sign in again.');
+  if (response.status===401) throw new ExpiredSession(body.error||'Session expired. Please sign in again.');
+  if (!response.ok || !body.success) throw new Error(body.error||'Could not verify this session. Please retry.');
   if (kind === 'staff') return { kind, name: body.user.name, role: body.user.role, staffId: body.user.staffId, permissions: body.permissions || [] };
   return { kind, name: body.customer.name, role: 'client', customerCode: body.customer.customerCode, permissions: ['client.portal.self'] };
 }
@@ -30,14 +33,18 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       if (kind) setIdentity(await loadIdentity(kind));
       else if (Platform.OS === 'web') {
         try { setIdentity(await loadIdentity('staff')); }
-        catch { setIdentity(await loadIdentity('client')); }
+        catch(error) { if(!(error instanceof ExpiredSession))throw error;setIdentity(await loadIdentity('client')); }
       }
-    } catch { await clearMobileSession(); setIdentity(null); }
+    } catch (error) {
+      if(error instanceof ExpiredSession){await clearMobileSession();setIdentity(null);}
+      else setError('Could not verify this session. Please retry.');
+    }
     finally { setLoading(false); }
   }, []);
   useEffect(() => { const timer=setTimeout(()=>void restore(),0); return ()=>clearTimeout(timer); }, [restore]);
   useEffect(() => {
-    if (identity?.kind !== 'staff' || Platform.OS === 'web') return;
+    if (!identity) return;
+    const kind=identity.kind;
     let cancelled = false;
     let checkpointInFlight = false;
     const endSession = async (message: string) => {
@@ -50,12 +57,13 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     const rejectExpiredSession = async (response: Response) => {
       if (response.status !== 401 && response.status !== 403) return false;
       const body = await asJson(response);
+      if(body.should_logout!==true)return false;
       await endSession(typeof body.error === 'string' ? body.error : 'Staff session expired. Please sign in again.');
       return true;
     };
     const checkpoint = async () => {
       // Foreground only: no background location collection or geofence bypass.
-      if (cancelled || checkpointInFlight || AppState.currentState !== 'active') return;
+      if (kind!=='staff'||Platform.OS==='web'||cancelled || checkpointInFlight || AppState.currentState !== 'active') return;
       checkpointInFlight = true;
       try {
         const status = await apiRequest('/api/session-location');
@@ -65,11 +73,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
         if (cancelled || body.success !== true || body.required !== true) return;
         const permission = await Location.getForegroundPermissionsAsync();
         if (cancelled) return;
-        if (!permission.granted) {
-          try { await apiRequest('/api/logout', { method: 'POST' }); } catch { /* best effort server revocation */ }
-          await endSession('Location permission is required for this staff session.');
-          return;
-        }
+        if (!permission.granted) return;
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
         if (cancelled || AppState.currentState !== 'active') return;
         // Preserve the GPS fix timestamp; stale cached fixes must not become fresh proof.
@@ -95,13 +99,15 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     const heartbeat = async () => {
       if (cancelled || AppState.currentState !== 'active') return;
       try {
-        const response = await apiRequest('/api/session-heartbeat', { method: 'POST' });
+        const path=kind==='client'?'/api/client/session-heartbeat':'/api/session-heartbeat';
+        const response = await apiRequest(path, { method: 'POST' });
         if (!cancelled) await rejectExpiredSession(response);
       } catch { /* Transient connectivity loss does not erase the local session. */ }
     };
+    void heartbeat();
     const heartbeatTimer = setInterval(() => { void heartbeat(); }, 4 * 60 * 1000);
     const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') void checkpoint();
+      if (state === 'active') {void heartbeat();void checkpoint();}
     });
     return () => { cancelled = true; clearInterval(timer); clearInterval(heartbeatTimer); subscription.remove(); };
   }, [identity?.kind, identity?.staffId]);

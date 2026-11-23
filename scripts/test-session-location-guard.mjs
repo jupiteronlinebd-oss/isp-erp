@@ -9,7 +9,7 @@ const source=fs.readFileSync('app/components/SessionLocationGuard.tsx','utf8');
 const compiled=ts.transpileModule(source,{fileName:'SessionLocationGuard.tsx',compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true});
 assert.equal(compiled.diagnostics?.length||0,0);
 const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();await new Promise(resolve=>setImmediate(resolve));};
-function monitor({gps='error',required=true,getStatus=200,getBody,postStatus=200,postBody,offline=false,language='en',initialWarning=false}={}){
+function monitor({gps='error',permission='unsupported',required=true,getStatus=200,getBody,postStatus=200,postBody,offline=false,language='en',initialWarning=false}={}){
  let now=1_800_000_000_000,gpsMode=gps,networkOffline=offline;
  const calls=[],gpsCalls=[],redirects=[],warnings=[],effects=[],timers=new Map(),listeners=new Map();
  let timerId=0;
@@ -22,6 +22,7 @@ function monitor({gps='error',required=true,getStatus=200,getBody,postStatus=200
   if(gpsMode==='success')void Promise.resolve().then(()=>ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:now}));
   if(gpsMode==='error')void Promise.resolve().then(()=>error({code:1}));
  }};
+ if(permission!=='unsupported')navigator.permissions={query:async()=>{if(permission==='error')throw Error('Permissions API unavailable');return{state:permission};}};
  const exports={};
  const jsx=(type,props)=>({type,props});
  const imports={react:{useEffect:fn=>effects.push(fn),useState:()=>[initialWarning,value=>warnings.push(value)]},'../lib/use-ui-language':{useUiLanguage:()=>({language})},'react/jsx-runtime':{jsx,jsxs:jsx}};
@@ -57,6 +58,21 @@ assert.ok(m.calls.some(c=>c.options.method==='POST'&&JSON.parse(c.options.body).
 const before=m.calls.length;m.cleanup();await m.advance(100_000);
 assert.equal(m.calls.length,before);assert.equal(m.timers.size,0);assert.equal(m.listeners.size,0);
 
+// A rejected Permissions API query (for example in Safari) does not mean GPS
+// is unavailable. Prompt must also allow the browser to request consent.
+for(const permission of ['granted','prompt','error']){
+ m=monitor({gps:'success',permission});await flush();
+ assert.equal(m.gpsCalls.length,1,permission+' must allow a normal location fix');
+ assert.ok(m.calls.some(c=>c.options.method==='POST'),permission+' must reach server verification');
+ assert.equal(m.redirects.length,0,'Permission API results alone never expire sessions');
+ m.cleanup();
+}
+m=monitor({gps:'success',permission:'denied'});await flush();
+assert.equal(m.gpsCalls.length,0,'Known permission denial must not issue repeated GPS prompts');
+assert.equal(m.redirects.length,0,'Permission denial alone must not revoke session');
+assert.equal(m.warnings.at(-1),true,'Permission denial should show a retryable warning');
+m.cleanup();
+
 for(const config of [{gps:'unsupported'},{offline:true},{getStatus:503,getBody:{success:false,retryable:true}},{getStatus:403,getBody:{success:false,error:'Invalid origin'}},{getStatus:401,getBody:{success:false}}]){
  m=monitor(config);await flush();await m.advance(120_000);
  assert.equal(m.redirects.length,0,'Only explicit server revocation may navigate to sign-in');
@@ -82,4 +98,4 @@ for(const language of ['en','bn']){
  m=monitor({required:false,initialWarning:true,language});assert.equal(m.rendered.props.role,'status');
  assert.match(m.rendered.props.children,language==='bn'?/লোকেশন/:/Location verification/);m.cleanup();
 }
-console.log('PASS actual location guard: bounded GPS retries, offline/background recovery, server-confirmed revocation only, no logout writes, cleanup and bilingual status.');
+console.log('PASS actual location guard: permission prompt/denied/rejected handling, bounded GPS retries, offline/background recovery, explicit revocation only, cleanup and bilingual status.');

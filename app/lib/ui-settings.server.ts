@@ -82,7 +82,7 @@ export async function persist(env:UiEnv,request:Request){
  validateUi(config);
  const json=JSON.stringify(config);
  if(new TextEncoder().encode(json).length>800000)throw new Response("Settings too large",{status:413});
- const assets=[["logo",config.branding.logoAsset],["favicon",config.branding.faviconAsset],["banner",config.branding.bannerAsset],...config.documents.map(d=>["signature",d.signatureAsset])].filter(([,id])=>id);
+ const assets=[["logo",config.branding.logoAsset],["logo",config.branding.loginLogoAsset??null],["favicon",config.branding.faviconAsset],["banner",config.branding.bannerAsset],...config.documents.map(d=>["signature",d.signatureAsset])].filter(([,id])=>id);
  if(assets.length){const matches=await db.batch(assets.map(([purpose,id])=>db.prepare("SELECT 1 FROM erp_ui_assets WHERE asset_id=? AND purpose=?").bind(id,purpose)));if(matches.some(r=>!r.results.length))throw Error("Asset missing or wrong image purpose");}
  if(op==="draft"){
  const result=await db.prepare(`INSERT INTO erp_ui_drafts(actor_id,base_revision,config_json,version) SELECT ?,?,?,1 WHERE ?=0 OR EXISTS(SELECT 1 FROM erp_ui_drafts WHERE actor_id=? AND version=?)
@@ -97,7 +97,9 @@ export async function persist(env:UiEnv,request:Request){
  for(const form of config.forms)for(const section of form.sections)for(const f of section.fields)if(f.source==="custom"){
  statements.push(db.prepare("INSERT INTO erp_ui_field_keys(entity,field_key,value_type) VALUES(?,?,?) ON CONFLICT(entity,field_key) DO UPDATE SET value_type=excluded.value_type WHERE value_type<>excluded.value_type").bind(form.entity,f.key,f.type));}
  statements.push(db.prepare("INSERT INTO erp_ui_revisions(parent_id,request_id,operation,actor_id,config_json) VALUES(?,?,?,?,?) RETURNING id").bind(base,id,op,staff.staffId,json));
- const at=statements.length-1;statements.push(db.prepare("DELETE FROM erp_ui_drafts WHERE actor_id=? AND version=?").bind(staff.staffId,version));
+ const at=statements.length-1;
+ if(config.branding.loginLogoAsset)statements.push(db.prepare("INSERT OR IGNORE INTO erp_ui_asset_refs(revision_id,asset_id) SELECT id,? FROM erp_ui_revisions WHERE request_id=?").bind(config.branding.loginLogoAsset,id));
+ statements.push(db.prepare("DELETE FROM erp_ui_drafts WHERE actor_id=? AND version=?").bind(staff.staffId,version));
  const result=await db.batch(statements);
  return {revision:Number((result[at].results[0] as {id:number}).id),version:0};
 }
