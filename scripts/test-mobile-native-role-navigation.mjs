@@ -197,14 +197,15 @@ assert.match(operationsSource, /canManageSupport \? ticket =>/);
 const clientSource = read('apps/mobile/src/app/client.tsx');
 assert.match(clientSource, /const requestSequence=useRef\(0\)/);
 assert.match(clientSource, /const requestId=\+\+requestSequence\.current/);
+const currentGuard = String.raw`if \(active\.current && requestId===requestSequence\.current\)`;
 for (const setter of ['setData', 'setError', 'setLoading']) {
-  assert.match(clientSource, new RegExp('if\\(requestId===requestSequence\\.current\\)' + setter + '\\('));
+  assert.match(clientSource, new RegExp(currentGuard + '[\\s\\S]{0,570}' + setter + '\\('));
 }
-assert.match(clientSource, /clearTimeout\(timer\);requestSequence\.current\+\+/);
+assert.match(clientSource, /active\.current=false;requestSequence\.current\+\+;clearTimeout\(timer\)/);
 assert.match(clientSource, /const submittingTicket=useRef\(false\)/);
-assert.match(clientSource, /if\(submittingTicket\.current\)return/);
+assert.match(clientSource, /if \(!active\.current \|\| submittingTicket\.current\) return/);
 assert.match(clientSource, /submittingTicket\.current=true;setSending\(true\)/);
-assert.match(clientSource, /finally\{submittingTicket\.current=false;setSending\(false\);\}/);
+assert.match(clientSource, /finally \{ submittingTicket\.current=false;if\(active\.current\)setSending\(false\); \}/);
 console.log('Native customer refresh ordering, unmount cancellation and ticket double-tap lock passed');
 console.log('Native Support create/status validation, review gate, role policy, double-tap lock and expired/uncertain handling passed');
 console.log('Native modules, role navigation, read adapter authorization and credential allowlists passed');
