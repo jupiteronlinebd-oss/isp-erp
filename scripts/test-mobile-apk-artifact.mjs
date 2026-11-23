@@ -57,6 +57,17 @@ test('APK metadata parsers reject malformed manifests and absent SHA-256 certifi
   }
   assert.deepEqual(parseCertificateDigests(signature + signature), [certificate]);
   assert.deepEqual(parseCertificateDigests(signature.toUpperCase()), [certificate]);
+  // Newer apksigner can label signers with the Android API range when
+  // validating APK signing-key rotation. The real signer must be accepted.
+  const sdkRangeSigner = `Signer (minSdkVersion=24, maxSdkVersion=32) certificate SHA-256 digest: ${certificate}\n`;
+  assert.deepEqual(parseCertificateDigests(sdkRangeSigner), [certificate]);
+  assert.deepEqual(parseCertificateDigests(`Signer (minSdkVersion=33) certificate SHA-256 digest: ${certificate}\n`), [certificate]);
+  assert.deepEqual(parseCertificateDigests(signature + sdkRangeSigner), [certificate]);
+  // A source-stamp certificate or public-key digest cannot substitute for
+  // a signer certificate, including when their fingerprints look plausible.
+  assert.throws(() => parseCertificateDigests(`Source Stamp Signer certificate SHA-256 digest: ${certificate}\n`), /SHA-256 fingerprints/);
+  assert.throws(() => parseCertificateDigests(`Signer #1 public key SHA-256 digest: ${certificate}\n`), /SHA-256 fingerprints/);
+  assert.throws(() => parseCertificateDigests(`Signer (unexpected=24) certificate SHA-256 digest: ${certificate}\n`), /SHA-256 fingerprints/);
   for (const output of ['', 'DOES NOT VERIFY', `Signer #1 certificate SHA-1 digest: ${'a'.repeat(40)}`, signature.replace(certificate, certificate.slice(1))]) {
     assert.throws(() => parseCertificateDigests(output), /SHA-256 fingerprints/);
   }
