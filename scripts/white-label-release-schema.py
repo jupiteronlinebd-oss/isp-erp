@@ -11,12 +11,16 @@ import tempfile
 root = Path(__file__).resolve().parent.parent
 files = [next((root / "migrations").glob(f"{i:04d}_*.sql")) for i in range(145, 154)]
 parser = argparse.ArgumentParser()
-parser.add_argument("mode", choices=["check", "apply","check-advance","apply-advance","check-mikrotik","apply-mikrotik"])
+parser.add_argument("mode", choices=["check", "apply","check-advance","apply-advance","check-mikrotik","apply-mikrotik","check-ipam","apply-ipam"])
 parser.add_argument("--local-fixture", type=Path)
 args = parser.parse_args()
 if args.mode.endswith("-advance"):
     files=[root / "migrations/0154_payment_advances.sql"]
     args.mode=args.mode.removesuffix("-advance")
+ipam = args.mode.endswith("-ipam")
+if ipam:
+    files=[root / "migrations/0159_ipam_observations.sql"]
+    args.mode=args.mode.removesuffix("-ipam")
 mikrotik = args.mode.endswith("-mikrotik")
 if mikrotik:
     files = [root / "migrations" / name for name in (
@@ -71,6 +75,8 @@ def plan():
                     "nms_onu_pppoe_mappings", "network_device_router_links", "network_ingest_routers",
                     "network_ingest_device_map", "network_pppoe_sessions", "mikrotik_router_agent_tokens",
                     "mikrotik_agent_commands", "staff_branch_scopes", "customer_connection_control"}
+    if ipam:
+        required={"network_ingest_routers","network_ingest_events","ip_networks","ip_address_allocations","settings"}
     if not required.issubset(metadata):
         raise RuntimeError("ERP prerequisite tables missing: "+str(sorted(required-set(metadata))))
     commands, creates, cols = [], {}, {}
@@ -105,7 +111,7 @@ def plan():
                 commands.append(sql.replace("INSERT INTO customer_entry_layout(", "INSERT OR IGNORE INTO customer_entry_layout("))
             else:
                 raise RuntimeError("Unexpected release operation in "+file.name)
-    if mikrotik and "d1_migrations" in metadata:
+    if (mikrotik or ipam) and "d1_migrations" in metadata:
         applied = {row["name"] for row in query("SELECT name FROM d1_migrations")}
         commands.extend("INSERT OR IGNORE INTO d1_migrations(name) VALUES ('" + file.name + "');"
                         for file in files if file.name not in applied)
@@ -127,7 +133,7 @@ if args.mode=="apply" and commands:
         finally:
             os.unlink(f.name)
     remaining=plan()
-    if (mikrotik and remaining) or any(not s.startswith("INSERT OR IGNORE") for s in remaining):
+    if ((mikrotik or ipam) and remaining) or any(not s.startswith("INSERT OR IGNORE") for s in remaining):
         raise RuntimeError("Release schema verification failed")
     print("All release tables, columns, indices and triggers verified.")
 

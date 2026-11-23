@@ -1,3 +1,4 @@
+import {ipType,ipv4,type IpObservation} from "./ipam";
 import {entryValueTable} from "./customer-entry-storage";
 import { CustomerFieldError } from "./customer-field-error";
 import { encryptPppoeSecret } from "./pppoe-secret.server";
@@ -478,3 +479,36 @@ export async function getTickets(db: D1Database, session?: StaffSession | null, 
 }
 
 
+
+// Tables and indexes are installed by the additive 0159_ipam_observations migration.
+export async function saveIpamObservations(db:D1Database,routerId:number,permitKey:string,at:number,rows:IpObservation[],eventId:string,heartbeatAt:string){
+  const payload=rows.map(r=>({...r,number:ipv4(r.ip)!,type:ipType(ipv4(r.ip)!)}));
+  const identity=["subnet","reach","macs","interfaces","vlans","users","dhcp","sources","conflict"];
+  const rates=["rx_bps","tx_bps"], counters=["iig_bytes","bdix_bytes","ggc_bytes","fna_bytes","cdn_bytes"];
+  const columns=["ip_address","ip_type",...identity,...rates,...counters];
+  const paths=["ip","type",...identity,"rx","tx","bytes.IIG","bytes.BDIX","bytes.GGC","bytes.FNA","bytes.CDN"];
+  const changed=[
+    ...identity.map(k=>`old.${k} IS NOT excluded.${k}`),
+    ...[...rates,...counters].map(k=>`(old.${k} IS NULL) <> (excluded.${k} IS NULL)`),
+    ...rates.map(k=>`((old.${k}=0)<>(excluded.${k}=0) OR abs(old.${k}-excluded.${k})>=max(64000,old.${k}*0.1))`),
+    ...counters.map(k=>`(excluded.${k}<old.${k} OR excluded.${k}-old.${k}>=1048576)`)
+  ].join(" OR ");
+  // Receipts share the heartbeat's existing INSERT. A repeated idle observation only confirms presence.
+  const write=db.prepare(`WITH recent AS MATERIALIZED (
+    SELECT ip.value AS n,max(json_extract(e.ipam_hosts,'$[0]')) AS stamp FROM network_ingest_events e,
+    json_each(e.ipam_hosts,'$[1]') ip WHERE e.router_id=? AND e.received_at>=datetime('now','-6 minutes')
+    AND e.ipam_hosts IS NOT NULL GROUP BY ip.value)
+    INSERT INTO ipam_observations AS old(router_id,ip_number,observed_at,${columns.join(",")})
+    SELECT ?,json_extract(j.value,'$.number'),?,${paths.map(path=>"json_extract(j.value,'$."+path+"')").join(",")}
+    FROM json_each(?) j LEFT JOIN recent ON recent.n=json_extract(j.value,'$.number')
+    WHERE (recent.stamp IS NULL OR recent.stamp<?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value='1')
+    AND NOT EXISTS(SELECT 1 FROM network_ingest_events WHERE router_id=? AND event_id=?)
+    ON CONFLICT(router_id,ip_number) DO UPDATE SET observed_at=excluded.observed_at,${columns.map(col=>col+"=excluded."+col).join(",")}
+    WHERE excluded.observed_at>old.observed_at AND (old.observed_at<unixepoch(\'now\',\'-90 days\')*1000 OR ${changed})`)
+    .bind(routerId,routerId,at,JSON.stringify(payload),at,permitKey,routerId,eventId);
+  const receipt=db.prepare(`INSERT OR IGNORE INTO network_ingest_events(router_id,event_id,event_type,source_timestamp,ipam_hosts)
+    VALUES(?,?,'heartbeat',?,CASE WHEN EXISTS(SELECT 1 FROM settings WHERE key=? AND value='1') THEN ? END)`)
+    .bind(routerId,eventId,heartbeatAt,permitKey,JSON.stringify([at,payload.map(r=>r.number)]));
+  const [delta,heartbeat]=await db.batch([write,receipt]);
+  return {changed:delta.meta.changes,meta:heartbeat.meta};
+}

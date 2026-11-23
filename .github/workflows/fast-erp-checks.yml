@@ -145,6 +145,7 @@ jobs:
         run: |
           node scripts/test-network-inventory-ssr.cjs
           node scripts/test-network-location.cjs
+          node scripts/test-ipam-router-map.cjs
       - name: Route error status and recovery links
         run: node scripts/test-route-error-boundary.cjs
       - name: New Client protocol and package bill preview

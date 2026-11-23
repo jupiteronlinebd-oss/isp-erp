@@ -59,6 +59,7 @@ const [data, setData] = useState<Payload | null>(null);
   const [ingestRouter, setIngestRouter] = useState("");
   const [ingestDevices, setIngestDevices] = useState<number[]>([]);
   const [ingestToken, setIngestToken] = useState("");
+  const [existingSenderToken,setExistingSenderToken]=useState("");
   const [showIngestToken, setShowIngestToken] = useState(false);
   const [ingestBusy, setIngestBusy] = useState(false);
   const [ingestError,setIngestError]=useState("");
@@ -89,7 +90,7 @@ const [data, setData] = useState<Payload | null>(null);
 
   const issueIngestToken = async () => {
     if (!ingestRouter) { setIngestMessage(t("Select a MikroTik router first.")); return; }
-    setIngestBusy(true); setIngestToken(""); setIngestMessage("");
+    setIngestBusy(true); setExistingSenderToken(""); setIngestToken(""); setIngestMessage("");
     try {
       const r = await fetch("/api/network-ingest/credentials", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ router_id: Number(ingestRouter), device_ids: ingestDevices }) });
       const j = await r.json();
@@ -106,6 +107,7 @@ const [data, setData] = useState<Payload | null>(null);
   // Select the sole registered router automatically; preserve explicit selections otherwise.
   const selectIngestRouter = (id: string) => {
     setIngestRouter(id);
+    setExistingSenderToken("");
     setIngestToken("");
     setShowIngestToken(false);
     setIngestDevices((ingestData?.mappings||[]).filter((m:any)=>String(m.router_id)===id).map((m:any)=>Number(m.device_id)));
@@ -113,8 +115,10 @@ const [data, setData] = useState<Payload | null>(null);
   useEffect(() => {
     if (view !== "setup") return;
     const activeRouters=(ingestData?.routers||[]).filter((r:any)=>Number(r.is_active)===1);
-    if(!ingestRouter&&activeRouters.length===1) {
-      const id=String(activeRouters[0].id);
+    const wanted=new URLSearchParams(window.location.search).get("router_id");
+    const initial=wanted?activeRouters.find((r:any)=>String(r.id)===wanted):activeRouters.length===1?activeRouters[0]:null;
+    if(!ingestRouter&&initial) {
+      const id=String(initial.id);
       setIngestRouter(id);
       setIngestDevices((ingestData?.mappings||[]).filter((m:any)=>String(m.router_id)===id).map((m:any)=>Number(m.device_id)));
     }
@@ -193,7 +197,8 @@ const [data, setData] = useState<Payload | null>(null);
   }, [view]);
 
   const [ingestRosVersion, setIngestRosVersion] = useState<"7"|"6">("7");
-  const currentRouterToken = ingestToken || "REUSE_EXISTING_LEGACY_TELEMETRY_TOKEN_FROM_ROUTER_SCRIPT";
+  const readySenderToken=ingestToken||(/^[0-9a-f]{64}$/i.test(existingSenderToken)?existingSenderToken:"");
+  const currentRouterToken = readySenderToken || "REUSE_EXISTING_LEGACY_TELEMETRY_TOKEN_FROM_ROUTER_SCRIPT";
   const ingestScript = ingestRouter
     ? buildMikrotikTelemetrySource(window.location.origin + "/api/network-ingest/" + ingestRouter, currentRouterToken, ingestRosVersion)
     : "";
@@ -267,7 +272,7 @@ const [data, setData] = useState<Payload | null>(null);
       <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>{t("CGNAT/Private IP support: The router sends heartbeat and device status to Cloudflare over HTTPS. No inbound UDP or public router port is required.")}</p>
       <p><a href="/modules/mikrotik#https-router-setup">{t("Add or edit a MikroTik router")}</a></p>
       <label style={{fontSize:12,fontWeight:650}}>{t("MikroTik Router")}
-        <select value={ingestRouter} onChange={e=>selectIngestRouter(e.target.value)} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
+        <select disabled={ingestBusy} value={ingestRouter} onChange={e=>selectIngestRouter(e.target.value)} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
           <option value="">{t("Select router")}</option>
           {(ingestData?.routers||[]).filter((r:any)=>r.is_active).map((r:any)=><option key={r.id} value={r.id}>{r.name} · HTTPS</option>)}
         </select>
@@ -286,7 +291,7 @@ const [data, setData] = useState<Payload | null>(null);
               <span style={{fontSize:10,fontWeight:700,color:fresh?"#15966b":"#b7791f"}}>{fresh?t("HEARTBEAT OK"):r.last_seen_at?t("STALE"):t("WAITING")}</span>
             </div>
             <div style={{fontSize:11,color:"#78869d",marginTop:5}}>{r.last_seen_at ? <>{t("Last heartbeat")}: {new Date(seen).toLocaleString()}</> : t("No heartbeat has been received yet")}</div>
-             <button type="button" disabled={ingestRouter===String(r.id)} onClick={()=>selectIngestRouter(String(r.id))} style={{fontSize:11,marginTop:8,border:"1px solid #cbd5e1",borderRadius:6,padding:"6px 9px",background:"#fff",fontWeight:700,color:"#155e75",opacity:ingestRouter===String(r.id)?0.7:1}}>{ingestRouter===String(r.id)?t("Selected — Script below"):t("Select Router · View Script (No Token Rotation)")}</button>
+             <button type="button" disabled={ingestBusy||ingestRouter===String(r.id)} onClick={()=>selectIngestRouter(String(r.id))} style={{fontSize:11,marginTop:8,border:"1px solid #cbd5e1",borderRadius:6,padding:"6px 9px",background:"#fff",fontWeight:700,color:"#155e75",opacity:ingestRouter===String(r.id)?0.7:1}}>{ingestRouter===String(r.id)?t("Selected — Script below"):t("Select Router · View Script (No Token Rotation)")}</button>
           </div>;
         })}
       </div> : null}
@@ -319,8 +324,12 @@ const [data, setData] = useState<Payload | null>(null);
         </div>
         <p style={{fontSize:11,color:"#64748b"}}>{t("This script reports router identity/model, RouterOS version, uptime, CPU/RAM, ICMP probes to Google/Facebook/YouTube/WhatsApp/IMO/Cloudflare, and interface UP/DOWN status. It also reports gateway, source, and destination IPs. Deploying ERP does not change scripts already running on the router. Keep the router clock synchronized to Bangladesh time (+06:00) with NTP. Share scripts containing a token only with trusted RouterOS administrators.")}</p>
         {!ingestToken?<div role="note" style={{padding:10,background:"#fff7ed",border:"1px solid #fed7aa",borderRadius:8,fontSize:12,color:"#7c2d12",marginBottom:9}}><strong>{t("Use the combined installer when Router Agent is active.")}</strong> {t("MikroTik Servers → Install 2 Scripts / Stage Key installs jos-erp-router-agent and the read-only telemetry script together. This Network Map token/script flow is only for legacy standalone telemetry; never paste the josmt_ Router Agent key here.")}</div>:null}
-        <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:320,overflowY:"auto",padding:10,background:"#0f172a",color:"#e2e8f0",borderRadius:8,fontSize:11}}>{ingestScript}</pre>
-        <button onClick={()=>navigator.clipboard.writeText(ingestScript)} style={{padding:"8px 12px",border:"1px solid #cbd5e1",borderRadius:7,background:"#fff",fontWeight:650}}>{ingestToken?"Copy RouterOS Script":"Copy Script Template (Token Placeholder)"}</button>
+        {!ingestToken&&<label style={{display:"grid",gap:4,marginBottom:8}}>{t("Existing HTTPS sender token (local script only)")}
+          <input name="local-sender-credential" type="password" autoComplete="off" spellCheck={false} maxLength={64} value={existingSenderToken}
+            onChange={e=>setExistingSenderToken(e.target.value.trim())}/></label>}
+        {existingSenderToken&&!readySenderToken&&<p role="alert">{t("Enter the 64 hexadecimal characters from this router’s HTTPS sender.")}</p>}
+        <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:320,overflowY:"auto",padding:10,background:"#0f172a",color:"#e2e8f0",borderRadius:8,fontSize:11}}>{readySenderToken&&!showIngestToken?ingestScript.replace(readySenderToken,"••••••••"):ingestScript}</pre>
+        <button disabled={!!existingSenderToken&&!readySenderToken} onClick={()=>navigator.clipboard.writeText(ingestScript)} style={{padding:"8px 12px",border:"1px solid #cbd5e1",borderRadius:7,background:"#fff",fontWeight:650}}>{readySenderToken?"Copy RouterOS Script":"Copy Script Template (Token Placeholder)"}</button>
         <p style={{fontSize:11,color:"#9a6700",marginBottom:0}}>{t("Keep the existing 30-second scheduler unchanged; do not create a second scheduler. RouterOS does not install new code automatically. Back up the existing script, preserve its token and endpoint, then update and test it manually. After running it, verify the new gateway, source, and destination IPs in Packet Loss History → Live Evidence. Do not disable certificate validation. Ping results show ICMP reachability and do not guarantee that an application or service is fully available.")}</p>
       </div> : null}
     </section>}

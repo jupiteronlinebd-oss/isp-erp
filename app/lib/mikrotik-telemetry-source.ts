@@ -39,7 +39,12 @@ const lines = [
   dateBlock,
   ':local eventBase ($isoDate . "-" . $t)',
   ':local hb ("{\\"event_id\\":\\"hb-" . $eventBase . "\\",\\"event_type\\":\\"heartbeat\\",\\"timestamp\\":\\"" . $stamp . "\\"}")',
+  ...(ingestRosVersion === "7" ? [
+    ':global josIpamPending',
+    ':if ([:typeof $josIpamPending]="str" && [:len $josIpamPending]>0) do={ :set hb ([:pick $hb 0 ([:len $hb]-1)] . ",\\"ipam\\":" . $josIpamPending . "}") }'
+  ] : []),
   '/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$hb check-certificate=yes output=none',
+  ...(ingestRosVersion === "7" ? [':set josIpamPending ""'] : []),
   ...(ingestRosVersion === "7" ? [
     ':local targetConfig [:toarray ""]',
     ':local collectDiscovery false',
@@ -283,5 +288,111 @@ lines.push(
 );
 lines.push('}');
 }
+  if(ingestRosVersion==="7" && /\/api\/network-ingest\/\d+$/.test(endpoint)){
+    // Build one bounded sample for the NEXT normal heartbeat. Never probe a subscriber.
+    lines.push(String.raw`:if ($collectDiscovery && (($targetConfig->"ipam") = true) && ([/system resource get cpu-load] < 70)) do={
+ :onerror ipamError in={
+  :global josIpamNext
+  :local now [/system resource get uptime]
+  :if (([:typeof $josIpamNext] != "time") || ($now >= $josIpamNext)) do={
+   :set josIpamNext ($now + 1m)
+   :global josIpamIds
+   :global josIpamOffsets
+   :if ([:typeof $josIpamIds] != "array") do={ :set josIpamIds [:toarray ""]; :set josIpamOffsets [:toarray ""] }
+   :local selected [:toarray ""]
+   :local pattern ""
+   :foreach src in={"arp";"dhcp";"ppp"} do={
+    :local ids ($josIpamIds->$src)
+    :local offset ($josIpamOffsets->$src)
+    :if (([:typeof $offset] != "num") || ($offset >= [:len $ids])) do={
+     :if ($src="arp") do={ :set ids [/ip arp find where !invalid] }
+     :if ($src="dhcp") do={ :set ids [/ip dhcp-server lease find where status="bound"] }
+     :if ($src="ppp") do={ :set ids [/ppp active find where service="pppoe"] }
+     :set ($josIpamIds->$src) $ids
+     :set offset 0
+    }
+    :foreach rid in=[:pick $ids $offset ($offset+4)] do={
+     :do {
+      :local addr ""
+      :if ($src="arp") do={ :set addr [/ip arp get $rid address] }
+      :if ($src="dhcp") do={ :set addr [/ip dhcp-server lease get $rid active-address] }
+      :if ($src="ppp") do={ :set addr [/ppp active get $rid address] }
+      :local ip [:tostr $addr]
+      :if (([:typeof [:toip $ip]]="ip") && ($ip!="0.0.0.0") && (($selected->$ip)!=true)) do={
+       :set ($selected->$ip) true
+       :local exact ""
+       :for pos from=0 to=([:len $ip]-1) do={ :local ch [:pick $ip $pos ($pos+1)]; :if ($ch=".") do={ :set ch "[.]" }; :set exact ($exact . $ch) }
+       :if ([:len $pattern]>0) do={ :set pattern ($pattern . "|") }
+       :set pattern ($pattern . $exact)
+      }
+     } on-error={}
+    }
+    :set ($josIpamOffsets->$src) ($offset+4)
+   }
+   :if ([:len $pattern]>0) do={
+    :local hosts ("^(" . $pattern . ")\$")
+    :local targets ("^(" . $pattern . ")(/32)?\$")
+    :local peers [:toarray ""]
+    :local leases [:toarray ""]
+    :local sessions [:toarray ""]
+    :local queues [:toarray ""]
+    :local rules [:toarray ""]
+    :local nets [:toarray ""]
+    :foreach a in=[/ip arp print as-value proplist=address,mac-address,interface,status where address~$hosts && !invalid] do={
+     :local port [:tostr ($a->"interface")]
+     :local vid 0
+     :do { :set vid [/interface vlan get [find where name=$port] vlan-id] } on-error={}
+     :set peers ($peers,{ip=[:tostr ($a->"address")];mac=[:tostr ($a->"mac-address")];iface=$port;vlan=$vid;state=[:tostr ($a->"status")]})
+    }
+    :foreach d in=[/ip dhcp-server lease print as-value proplist=active-address,active-mac-address,host-name,status where status="bound" && active-address~$hosts] do={
+     :set leases ($leases,{ip=[:tostr ($d->"active-address")];mac=[:tostr ($d->"active-mac-address")];host=[:tostr ($d->"host-name")];status="bound"})
+    }
+    :foreach p in=[/ppp active print as-value proplist=name,address,caller-id where service="pppoe" && address~$hosts] do={
+     :set sessions ($sessions,{ip=[:tostr ($p->"address")];user=[:tostr ($p->"name")];mac=[:tostr ($p->"caller-id")]})
+    }
+    :foreach net in=[/ip address print as-value proplist=address where !dynamic && !disabled && !invalid] do={
+     :if ([:len $nets]<32) do={ :set nets ($nets,{cidr=[:tostr ($net->"address")]}) }
+    }
+    :foreach net in=[/ip dhcp-server network print as-value proplist=address] do={
+     :if ([:len $nets]<64) do={ :set nets ($nets,{cidr=[:tostr ($net->"address")]}) }
+    }
+    :if ($collectGraph) do={ :do {
+     :foreach q in=[/queue simple print as-value proplist=.id,target,dst,packet-marks where !disabled && !invalid && target~$targets] do={
+      :local target [:tostr ($q->"target")]
+      :local dst [:tostr ($q->"dst")]
+      :if (($target~$targets) && (($dst="") || ($dst="0.0.0.0/0"))) do={
+       :local end [:find $target "/"]; :if ([:typeof $end]!="num") do={ :set end [:len $target] }
+       :local qid ($q->".id")
+       :set queues ($queues,{ip=[:pick $target 0 $end];mark=[:tostr ($q->"packet-marks")];rate=[:tostr [/queue simple get $qid rate]];bytes=[:tostr [/queue simple get $qid bytes]]})
+      }
+     }
+     :foreach rule in=[/ip firewall mangle print as-value proplist=.id,src-address,dst-address,new-packet-mark where !disabled && action="mark-packet" && (src-address~$targets || dst-address~$targets)] do={
+      :local src [:tostr ($rule->"src-address")]; :local dst [:tostr ($rule->"dst-address")]
+      :local host ""; :local dir ""
+      :if (($src~$targets) && (($dst="") || ($dst="0.0.0.0/0"))) do={ :set host $src; :set dir "src" }
+      :if (($dst~$targets) && (($src="") || ($src="0.0.0.0/0"))) do={ :set host $dst; :set dir "dst" }
+      :if ($host!="") do={
+       :local end [:find $host "/"]; :if ([:typeof $end]!="num") do={ :set end [:len $host] }
+       :set rules ($rules,{ip=[:pick $host 0 $end];dir=$dir;mark=[:tostr ($rule->"new-packet-mark")];bytes=[:tostr [/ip firewall mangle get ($rule->".id") bytes]]})
+      }
+     }
+    } on-error={ :set queues [:toarray ""]; :set rules [:toarray ""] } }
+    :local packet {timestamp=$stamp;arp=$peers;ppp=$sessions;dhcp=$leases;queues=$queues;mangle=$rules;networks=$nets}
+    :local encoded [:serialize to=json value=$packet options=json.no-string-conversion]
+    :if ([:len $encoded]>7800) do={
+     :set ($packet->"networks") [:toarray ""]
+     :set encoded [:serialize to=json value=$packet options=json.no-string-conversion]
+    }
+    :if ([:len $encoded]>7800) do={
+     :set ($packet->"mangle") [:toarray ""]
+     :set ($packet->"queues") [:toarray ""]
+     :set encoded [:serialize to=json value=$packet options=json.no-string-conversion]
+    }
+    :if ([:len $encoded]<=7800) do={ :set josIpamPending $encoded }
+   }
+  }
+ } do={ :log warning "ERP IPAM sample skipped" }
+}`);
+  }
   return lines.join("\n");
 }
