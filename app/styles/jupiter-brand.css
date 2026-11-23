@@ -579,3 +579,64 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 .appearance-help-locations{margin:12px 0;max-height:240px;overflow:auto}.appearance-help-locations summary{cursor:pointer;font-weight:700}.appearance-help-locations label{display:flex!important;align-items:center;gap:8px;padding:3px 0;overflow-wrap:anywhere}.appearance-help-locations input{width:auto}
 
 .rq-page{max-width:100%;padding:clamp(8px,2vw,24px);color:var(--jos-text,inherit)}.rq-page header{display:flex;justify-content:space-between;align-items:center;gap:12px}.rq-page h1{font-size:clamp(20px,3vw,26px)}.rq-page h2{font-size:17px}.rq-page section,.rq-page>details{margin:12px 0;border:1px solid #879fb955;border-radius:10px;padding:14px;background:var(--jos-surface,Canvas)}.rq-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:10px;align-items:end}.rq-fields label{display:grid;gap:4px;font-size:13px;font-weight:650}.rq-fields :is(input,select,textarea){min-width:0;width:100%;padding:7px;border:1px solid #8198ad;border-radius:5px;box-sizing:border-box;background:Canvas;color:CanvasText}.rq-fields [role=alert]{color:#ad3047}.rq-page button{border:0;border-radius:5px;background:#165b78;color:white;padding:8px 12px;font-weight:700}.rq-page details summary{cursor:pointer}.rq-scroll{overflow:auto;max-width:100%}.rq-page table{width:100%;border-collapse:collapse;font-size:12px}.rq-page :is(td,th){white-space:nowrap;padding:7px 9px;text-align:left;border-bottom:1px solid #99b1c544}.rq-page th{color:#214361;background:#e4eef5}.rq-page nav{padding-top:10px}.rq-page .rq-fields button{justify-self:start}
+
+/* V4 list presentation: reuse JupiterBD light/dark/custom brand tokens. */
+.j-shell .j-content :is(.customer-table-wrap,.bl-wrap) {
+  border:1px solid var(--jos-line);border-radius:14px;background:var(--jos-paper);
+  overflow-x:auto;max-width:100%;box-shadow:0 4px 16px #172c4510;
+}
+.j-shell .j-content :is(.customer-table,.bl-table) {
+  border-collapse:separate;border-spacing:0;font-size:12px;color:var(--jos-ink);
+}
+.j-shell .j-content :is(.customer-table,.bl-table) thead th {
+  background:var(--jos-wash);color:var(--jos-ink);font-size:12px;font-weight:800;
+  padding:13px 12px;border-bottom:1px solid var(--jos-line);white-space:nowrap;
+}
+.j-shell .j-content :is(.customer-table,.bl-table) tbody td {
+  background:var(--jos-paper);padding:12px 11px;border-bottom:1px solid var(--jos-line);
+  vertical-align:middle;line-height:1.5;
+}
+.j-shell .j-content :is(.customer-table,.bl-table) tbody tr:hover td {
+  background:var(--jos-wash);
+}
+.j-shell .j-content :is(.customer-table,.bl-table) tbody tr:last-child td {border-bottom:0;}
+.j-shell .j-content :is(.customer-table,.bl-table) :is(a,button):focus-visible {
+  outline:3px solid var(--jos-action);outline-offset:2px;
+}
+.j-shell .j-content :is(.client-list-toolbar,.bl-toolbar) {
+  border-radius:12px;padding:9px 11px;background:var(--jos-paper);
+  border:1px solid var(--jos-line);
+}
+.j-shell .j-content :is(.client-list-toolbar,.bl-toolbar) .list-search input[type=search] {
+  background:var(--jos-paper);color:var(--jos-ink);
+}
+.j-shell .j-content :is(.client-list-toolbar,.bl-toolbar) .list-search button {
+  border-radius:9px;
+}
+.j-shell .j-content :is(.customer-card,.bl-card,.ocm-panel) {
+  border-color:var(--jos-line);
+}
+@media(max-width:760px) {
+  .j-shell .j-content :is(.client-list-toolbar,.bl-toolbar) {padding:10px;gap:8px;}
+  .j-shell .j-content :is(.customer-table,.bl-table) tbody td {padding:9px;}
+}
+
+/* Online-client list V4 follows the same live ERP appearance mode. */
+.j-shell .j-content .ocm-page {
+  --ocm-paper:var(--jos-paper);--ocm-line:var(--jos-line);
+  --ocm-ink:var(--jos-ink);--ocm-muted:var(--jos-muted);
+  color:var(--jos-ink);
+}
+.j-shell .j-content .ocm-page :is(.ocm-panel,.ocm-stat,.ocm-client-card) {
+  background:var(--jos-paper);border-color:var(--jos-line);color:var(--jos-ink);
+  border-radius:14px;
+}
+.j-shell .j-content .ocm-page :is(.ocm-search-field input,.ocm-field select,.ocm-field input) {
+  background:var(--jos-paper);color:var(--jos-ink);border-color:var(--jos-line);
+}
+.j-shell .j-content .ocm-page :is(.ocm-result-heading,.ocm-filter-form) {
+  background:var(--jos-paper);color:var(--jos-ink);
+}
+.j-shell .j-content .ocm-page :is(.ocm-table-wrap th,.ocm-table th) {
+  background:var(--jos-wash);color:var(--jos-ink);
+}

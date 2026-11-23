@@ -167,10 +167,10 @@ export function CustomerConnectionControl({customerId,lazy=false,allowed=true,ob
    aria-checked={displayed===null?"mixed":displayed==="on"} disabled={!switchable}
    title={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"} · ${t("Actual connection")}: ${t(actualStatus)}`}
    onClick={()=>void requestState(displayed==="on"?"off":"on")}
-   style={{minWidth:68,height:30,border:0,borderRadius:18,padding:"4px 12px",
-    background:"#334155",
-    color:"#fff",fontSize:13,fontWeight:800,cursor:switchable?"pointer":"default"}}>
-   {!loaded?"…":`${t("PPPoE")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}`}
+   style={{display:"inline-flex",alignItems:"center",gap:2,minWidth:88,height:32,border:"1px solid var(--jos-line, #cbd5e1)",borderRadius:18,padding:3,
+    background:"var(--jos-paper, #fff)",color:"var(--jos-ink, #334155)",fontSize:12,fontWeight:800,cursor:switchable?"pointer":"not-allowed",opacity:switchable?1:.72}}>
+   <span style={{flex:1,textAlign:"center",padding:"5px 8px",borderRadius:14,background:displayed==="on"?"#15803d":"transparent",color:displayed==="on"?"white":"var(--jos-muted, #64748b)"}}>ON</span>
+   <span style={{flex:1,textAlign:"center",padding:"5px 8px",borderRadius:14,background:displayed==="off"?"#dc2626":"transparent",color:displayed==="off"?"white":"var(--jos-muted, #64748b)"}}>OFF</span>
   </button>
   <small role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} style={{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{t("Actual connection")}: {t(actualStatus)}</small>
   {busy&&<small aria-live="polite" style={{fontSize:11,color:"#92400e"}}>Saving…</small>}
