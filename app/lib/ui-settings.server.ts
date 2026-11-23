@@ -34,15 +34,58 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
  const entries=revision?(await db.prepare("SELECT p.permission_key FROM erp_ui_capabilities c JOIN permissions p ON p.id=c.permission_id").all<{permission_key:string}>()).results:[];
  const managed=new Set(entries.map(r=>r.permission_key));
  const allowed=(kind:string,key:string)=>!managed.has(capability(kind,key))||hasPermission(staff,capability(kind,key));
- const mayVisit=(key:string|null)=>{if(!key)return false;const path=destinations[key]?.path;if(!path)return false;if(staff.role==="admin"||staff.role==="super_admin")return true;const p=permissionFor?.(path,"GET");return p?hasPermission(staff,p):path==="/my-profile"||path==="/customers/requests"&&hasPermission(staff,"customers.view");};
+ const mayVisit=(key:string|null)=>{
+   if(!key)return false;
+   const path=destinations[key]?.path;
+   if(!path)return false;
+   if(staff.role==="admin"||staff.role==="super_admin")return true;
+   // This page's loader authorizes any permitted graph category; the Worker
+   // intentionally has no single permission for it.
+   if(path==="/network/traffic-graphs")return ["mikrotik","olt","switch"].some(type=>hasPermission(staff,"network."+type+".view"));
+   const p=permissionFor?.(path,"GET");
+   return p?hasPermission(staff,p):path==="/my-profile"||path==="/customers/requests"&&hasPermission(staff,"customers.view");
+ };
  const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>n.visible&&allowed("menu",n.key)).flatMap(n=>{const children=menu(n.children),routeKey=mayVisit(n.routeKey)?n.routeKey:null;return routeKey||children.length?[{...n,routeKey,children}]:[];});
  // Older published layouts stored the MikroTik manager as a leaf. Keep published labels,
  // explicit hidden links and capability checks when exposing its former workspace tabs.
  const configuredPaths=new Set<string>();
+ const configuredKeys=new Set<string>();
  function collectPaths(items:UiNavItem[]){
-   for(const n of items){if(n.routeKey){const path=destinations[n.routeKey]?.path;if(path)configuredPaths.add(path.split("#")[0]);}collectPaths(n.children);}
+   for(const n of items){configuredKeys.add(n.key);if(n.routeKey){const path=destinations[n.routeKey]?.path;if(path)configuredPaths.add(path.split("#")[0]);}collectPaths(n.children);}
  }
  collectPaths(config.navigation.items);
+ const monitoring=defaultMenu().find(n=>n.key==="nav0.4")!;
+ const legacyLabels=["Network Diagram","Network Traffic Analytics","IP Management","Online Clients Monitoring","MikroTik","OLT Management","Switch Management"];
+ const legacyGroupLabel=label("Network");
+ function monitoringMenu(items:UiNavItem[]):UiNavItem[]{
+   return items.map(n=>{
+     let children=monitoringMenu(n.children);
+     if(n.key!==monitoring.key||n.routeKey!==monitoring.routeKey)return {...n,children};
+     const unchangedLabel=n.label.en===legacyGroupLabel.en&&n.label.bn===legacyGroupLabel.bn;
+     const known=children.filter(child=>/^nav0\.4\.[0-6]$/.test(child.key));
+     const order=known.map(child=>child.key.slice(-1)).join(",");
+     const unchangedChildren=known.every(child=>{
+       const originalLabel=label(legacyLabels[Number(child.key.slice(-1))]);
+       const destination=monitoring.children.find(item=>item.key===child.key)?.routeKey;
+       return child.routeKey===destination&&child.label.en===originalLabel.en&&child.label.bn===originalLabel.bn;
+     });
+     // Only reorder the two known built-in layouts. Custom labels, order and
+     // unknown children keep their saved placement; no stored config is changed.
+     const reorder=unchangedLabel&&unchangedChildren&&(order==="0,1,2,3,4,5,6"||order==="0,2,4,5,6,1,3");
+     if(reorder){
+       const ordered=monitoring.children.flatMap(item=>known.filter(child=>child.key===item.key));
+       let index=0;
+       children=children.map(child=>known.includes(child)?ordered[index++]:child);
+     }
+     const usage=monitoring.children.find(child=>child.routeKey===pathKey("/network/accounting"))!;
+     if(!configuredPaths.has("/network/accounting")&&!configuredKeys.has(usage.key)){
+       children=[...children];
+       const position=reorder?children.findIndex(child=>child.key==="nav0.4.3")+1:children.length;
+       children.splice(position,0,usage);
+     }
+     return {...n,label:unchangedLabel?monitoring.label:n.label,children};
+   });
+ }
  let expanded=false;
  function legacyRouterMenu(items:UiNavItem[]):UiNavItem[]{
    return items.map(n=>{
@@ -54,7 +97,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
      expanded=true;return children.length?{...n,children}:n;
    });
  }
- const navigation={...config.navigation,items:menu(legacyRouterMenu(config.navigation.items))};
+ const navigation={...config.navigation,items:menu(legacyRouterMenu(monitoringMenu(config.navigation.items)))};
  return {revision,customNav:config.navigation.items.length>0,branding:config.branding,theme:config.theme,navigation,actions:config.actions.filter(a=>a.visible&&allowed("action",a.key)&&mayVisit(a.commandKey)),
  widgets:config.widgets.map(w=>({...w,visible:w.visible&&allowed("widget",w.key)&&(w.renderer!=="shortcut"||mayVisit(w.sourceKey))})),tables:config.tables.map(t=>({...t,columns:t.columns.filter(c=>allowed("column",t.key+"."+c.key))})),
  helpLocations:config.helpLocations,appearanceOverrides:config.appearanceOverrides};

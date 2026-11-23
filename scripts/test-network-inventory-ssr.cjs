@@ -24,12 +24,13 @@ function loadLocalTypescript(filename) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
   vm.runInNewContext(javascript, {
-    exports: values, Response,
+    exports: values, Response, structuredClone,
     require(specifier) {
       if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
-      if (specifier === 'react-router') return {Link:require('react-router').Link,useLoaderData:()=>routeData};
+      if (specifier === 'react-router') return {Link:require('react-router').Link,NavLink:require('react-router').NavLink,useLoaderData:()=>routeData};
       if (!specifier.startsWith('.')) throw new Error('Unexpected language import: ' + specifier);
       const base = path.resolve(path.dirname(absolute), specifier);
+      if (base.endsWith('.json')) return {default:JSON.parse(fs.readFileSync(base,'utf8'))};
       const target = [base + '.ts', base + '.tsx', path.join(base, 'index.ts')].find(file => fs.existsSync(file));
       assert.ok(target, 'Local language module must exist');
       return loadLocalTypescript(target);
@@ -180,7 +181,10 @@ vm.runInNewContext(graphOutput, {
     if (specifier === '../lib/use-ui-language') return loadLocalTypescript('app/lib/use-ui-language.ts');
     if (specifier === '../lib/traffic-graph') return loadLocalTypescript('app/lib/traffic-graph.ts');
     if (specifier === 'react-router') return { redirect: unexpected, useLoaderData: unexpected };
-    if (specifier === '../lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected };
+    if (specifier === '../lib/auth.server') return {
+      getStaffSession: async () => loaderSession,
+      hasPermission: (session, permission) => session.permissions.includes('*') || session.permissions.includes(permission),
+    };
     throw new Error('Unexpected traffic graph import: ' + specifier);
   },
   console, URL, Date, Response, fetch: unexpected,
@@ -288,13 +292,20 @@ async function verifyNetworkInventoryLoaderFailures() {
     assert.deepEqual(links,[telemetryId?'/modules/mikrotik/telemetry/setup?router_id=1#mikrotik-agent-setup':'/modules/mikrotik/telemetry/setup#mikrotik-agent-setup']);
   }
   const {navGroups,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
-  const network=navGroups[0].items.find(item=>item.label==='Network');
-  assert.deepEqual(Array.from(network.children.slice(0,5),item=>item.label),['Network Diagram','IP Management','MikroTik','OLT Management','Switch Management']);
+  const network=navGroups[0].items.find(item=>item.to==='/network');
+  assert.equal(network.label,'Monitoring');
+  assert.deepEqual(Array.from(network.children,item=>item.label),['Online Clients','Usage & Sessions','MikroTik','Traffic Graphs','OLT / ONU Monitoring','Switches','Network Diagram','IP Management']);
+  assert.deepEqual(Array.from(network.children,item=>item.catalogIndex),[3,7,4,1,5,6,0,2]);
   const router=network.children.find(item=>item.label==='MikroTik');
   assert.deepEqual(Array.from(router.children,item=>item.to),['/modules/mikrotik','/modules/mikrotik/telemetry/live','/network/packet-loss']);
   assert.equal(mikrotikDestinations.length,4);
   assert.ok(!JSON.stringify(network).includes('/modules/mikrotik/telemetry/setup'));
-  assert.ok(!fs.readFileSync('app/root.tsx','utf8').includes('mikrotik-workspace-tabs'));
+  const shell=fs.readFileSync('app/root.tsx','utf8');
+  assert.ok(!shell.includes('mikrotik-workspace-tabs'));
+  assert.ok(!shell.includes('<details className="j-monitor-menu"'),'Only the main Monitoring menu remains');
+  assert.match(shell,/data-menu-key=\{item\.to==="\/network"\?"Network":item\.label\}/,'Saved default-menu appearance identity remains stable');
+  assert.doesNotMatch(shell,/item\.label\s*[!=]==\s*"Network"/,'Menu behavior must use the route identity, not its display name');
+  assert.ok(shell.includes('<StaffAccountMenu')&&shell.includes('className="j-language-tabs"')&&shell.includes('aria-label="Open tickets"')&&shell.includes('aria-label="Unpaid invoices"'));
   const telemetry=loadLocalTypescript('app/routes/modules-mikrotik-telemetry.tsx');
   for(const section of ['setup','live']){
     routeData=telemetry.loader({params:{section}});
@@ -368,6 +379,130 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.doesNotMatch(html, /Save Device/);
   assert.doesNotMatch(html, /Delete \(Archive\)/);
 }
-verifyNetworkInventoryLoaderFailures().then(() => {
+async function verifyMonitoringNavigation() {
+  const catalog=loadLocalTypescript('app/lib/ui-catalog.ts');
+  const {defaultMenu,defaultUi,routeKey,label,capability}=catalog;
+  const flatten=items=>Array.from(items).flatMap(item=>[item,...flatten(item.children)]);
+  const builtIn=defaultMenu().find(item=>item.routeKey==='network');
+  assert.equal(builtIn.key,'nav0.4');
+  assert.equal(defaultMenu().find(item=>item.routeKey==='branches').key,'nav0.5','Other main-menu identities must not move');
+  const stableRoutes={
+    'nav0.4.0':'/network','nav0.4.1':'/network/traffic-analytics','nav0.4.2':'/network/ip-management',
+    'nav0.4.3':'/network/online-clients','nav0.4.4':'/modules/mikrotik','nav0.4.5':'/modules/olts','nav0.4.6':'/modules/switches',
+    'nav0.4.4.0':'/modules/mikrotik','nav0.4.4.1':'/modules/mikrotik/telemetry/live','nav0.4.4.2':'/network/packet-loss',
+    'nav0.4.1.0':'/network/traffic-graphs','nav0.4.5.0':'/network/nms','nav0.4.5.1':'/network/olt-dashboard',
+    'nav0.4.5.2':'/network/olt-snmp-monitoring','nav0.4.5.3':'/network/olt-router-discovery',
+    'nav0.4.5.4':'/modules/olts','nav0.4.5.5':'/network#olt-topology-details','nav0.4.5.6':'/modules/network',
+    'nav0.4.6.0':'/modules/switches','nav0.4.6.1':'/modules/network',
+  };
+  for(const [key,to] of Object.entries(stableRoutes))assert.equal(flatten([builtIn]).find(item=>item.key===key)?.routeKey,routeKey(to),key+' retains its destination');
+  assert.ok(catalog.destinations[routeKey('/modules/mikrotik/telemetry/setup#mikrotik-agent-setup')],'Existing setup bookmarks remain in the catalog');
+
+  const settings={};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/ui-settings.server.ts','utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+  }).outputText,{
+    exports:settings,
+    require(specifier){
+      if(specifier==='./ui-catalog')return catalog;
+      if(specifier==='./ui-navigation')return loadLocalTypescript('app/lib/ui-navigation.ts');
+      if(specifier==='./auth.server')return {hasPermission:(session,permission)=>session.permissions.includes('*')||session.permissions.includes(permission)};
+      if(specifier==='./ui-contract')return {validateUi:unexpected};
+      throw new Error('Unexpected UI projection import: '+specifier);
+    },
+  });
+  // Use the real Worker permission resolver, including graph-category delegation.
+  const workerSource=fs.readFileSync('workers/app.ts','utf8');
+  const permissionStart=workerSource.indexOf('function requiredPermission(');
+  const permissionEnd=workerSource.indexOf('\ntype InvoiceNoticeRow',permissionStart);
+  assert.ok(permissionStart>=0&&permissionEnd>permissionStart);
+  const workerPermissions={};
+  vm.runInNewContext(ts.transpileModule(workerSource.slice(permissionStart,permissionEnd)+'\nexport {requiredPermission};',{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+  }).outputText,{exports:workerPermissions});
+  const configFor=items=>({...defaultUi(),navigation:{...defaultUi().navigation,items}});
+  const staff=permissions=>({staffId:19,role:'staff',permissions});
+  const project=async(config,actor={staffId:1,role:'admin',permissions:['*']},managed=[])=>{
+    const before=JSON.stringify(config);
+    const db={prepare(sql){assert.match(sql,/^SELECT p\.permission_key FROM erp_ui_capabilities /);return {all:async()=>({results:managed.map(permission_key=>({permission_key}))})};}};
+    const result=await settings.staffProjection(db,actor,{revision:1,config},workerPermissions.requiredPermission);
+    assert.equal(JSON.stringify(config),before,'Projection must never mutate the saved layout');
+    return result.navigation.items;
+  };
+  const legacyLabels=['Network Diagram','Network Traffic Analytics','IP Management','Online Clients Monitoring','MikroTik','OLT Management','Switch Management'];
+  const legacy=(order=[0,2,4,5,6,1,3])=>({
+    ...structuredClone(builtIn),label:label('Network'),children:order.map(index=>({
+      ...structuredClone(builtIn.children.find(item=>item.key==='nav0.4.'+index)),label:label(legacyLabels[index]),
+    })),
+  });
+  const childKeys=group=>Array.from(group.children,item=>item.key);
+  const usageKey='nav0.4.7',usageRoute=routeKey('/network/accounting'),graphKey='nav0.4.1.0';
+  const hasRoute=(items,route)=>flatten(items).some(item=>item.routeKey===routeKey(route));
+  const item=(key,to,visible=true)=>({key,routeKey:routeKey(to),visible,label:label('Saved shortcut'),icon:'link',children:[]});
+  for(const order of [[0,2,4,5,6,1,3],[0,1,2,3,4,5,6]]){
+    const original=legacy(order),[shown]=await project(configFor([original]));
+    assert.equal(shown.label.en,'Monitoring');
+    assert.equal(shown.label.bn,'মনিটরিং');
+    assert.deepEqual(childKeys(shown),[3,7,4,1,5,6,0,2].map(index=>'nav0.4.'+index));
+    for(const saved of original.children)assert.equal(JSON.stringify(shown.children.find(child=>child.key===saved.key).label),JSON.stringify(saved.label));
+  }
+  const withExtra=legacy();
+  withExtra.children.splice(2,0,item('saved-extra','/my-profile'));
+  const [withExtraShown]=await project(configFor([withExtra]));
+  assert.equal(withExtraShown.children[3].key,'saved-extra','Unknown custom children stay between the same layout slots after the new usage entry');
+  for(const customize of [
+    group=>{group.label=label('Our operations');},
+    group=>{group.children.reverse();},
+    group=>{group.children[0].label=label('Our topology');},
+  ]){
+    const original=legacy();customize(original);
+    const [shown]=await project(configFor([original]));
+    assert.deepEqual(childKeys(shown),[...childKeys(original),usageKey],'Customized ordering must be preserved');
+    if(original.label.en!=='Network')assert.equal(JSON.stringify(shown.label),JSON.stringify(original.label));
+  }
+  const unfamiliar=legacy();unfamiliar.key='saved-network';
+  const [unfamiliarShown]=await project(configFor([unfamiliar]));
+  assert.equal(unfamiliarShown.label.en,'Network');
+  assert.deepEqual(childKeys(unfamiliarShown),childKeys(unfamiliar),'Unrecognized published groups must not be rewritten');
+
+  const usageCapability=capability('menu',usageKey);
+  assert.ok(!hasRoute(await project(configFor([legacy()]),staff(['network.view'])),'/network/accounting'));
+  assert.ok(hasRoute(await project(configFor([legacy()]),staff(['btrc.accounting.view'])),'/network/accounting'));
+  assert.ok(!hasRoute(await project(configFor([legacy()]),staff(['btrc.accounting.view']),[usageCapability]),'/network/accounting'));
+  assert.ok(hasRoute(await project(configFor([legacy()]),staff(['btrc.accounting.view',usageCapability]),[usageCapability]),'/network/accounting'));
+  assert.equal((await project(configFor([legacy()]),staff(['btrc.accounting.view']),[capability('menu','nav0.4')])).length,0);
+  for(const hidden of [
+    item('hidden-usage','/network/accounting',false),
+    {...item('hidden-section','/my-profile',false),children:[item('saved-usage','/network/accounting')]},
+  ])assert.ok(!hasRoute(await project(configFor([legacy(),hidden])),'/network/accounting'),'A hidden accounting destination must never be resurrected');
+  const existingUsage=item('custom-usage','/network/accounting');
+  const existingShown=flatten(await project(configFor([legacy(),existingUsage]))).filter(node=>node.routeKey===usageRoute);
+  assert.equal(existingShown.length,1);assert.equal(existingShown[0].key,'custom-usage');
+  assert.ok(!hasRoute(await project(configFor([legacy(),item(usageKey,'/my-profile',false)])),'/network/accounting'),'A custom key collision must not be reused for a different destination');
+  const hiddenGroup=legacy();hiddenGroup.visible=false;
+  assert.equal((await project(configFor([hiddenGroup]))).length,0);
+
+  for(const permissions of [[],['network.view'],['network.olt.manage'],['customers.view'],['network.mikrotik.view'],['network.olt.view'],['network.switch.view'],['*']]){
+    loaderSession=staff(permissions);
+    let routeAllowed=false;
+    try{await graphExports.loader({context:{cloudflare:{env:{}}},request:new Request('https://erp.test/network/traffic-graphs')});routeAllowed=true;}
+    catch(error){assert.equal(error.status,403);}
+    const menu=await project(configFor(defaultMenu()),loaderSession);
+    assert.equal(hasRoute(menu,'/network/traffic-graphs'),routeAllowed,'Published graph visibility must match the actual loader: '+permissions.join(','));
+  }
+  const hiddenGraph=structuredClone(builtIn);
+  flatten([hiddenGraph]).find(node=>node.key===graphKey).visible=false;
+  assert.ok(!hasRoute(await project(configFor([hiddenGraph]),staff(['network.olt.view'])),'/network/traffic-graphs'));
+  assert.ok(!hasRoute(await project(configFor([builtIn]),staff(['network.olt.view']),[capability('menu',graphKey)]),'/network/traffic-graphs'));
+  const PublishedMenu=loadLocalTypescript('app/components/PublishedUi.tsx').PublishedMenu;
+  const html=renderToStaticMarkup(React.createElement(require('react-router').MemoryRouter,null,
+    React.createElement(PublishedMenu,{items:await project(configFor([legacy()])),lang:'en'})));
+  assert.ok(html.includes('data-menu-key="nav0.4"')&&html.includes('href="/network/accounting"'));
+  assert.ok(!html.includes('href="/modules/mikrotik/telemetry/setup"'));
+  console.log('PASS Monitoring navigation: stable saved identities, default/legacy ordering, custom names and hidden entries, accounting and graph permissions, immutable published config and actual published-menu SSR.');
+}
+
+verifyNetworkInventoryLoaderFailures().then(async () => {
   console.log('PASS OLT/Switch loader: normal, missing devices, synchronous prepare failure, Branch/POP failures, MikroTik read-only fallback, RBAC, 401 and unavailable SSR.');
+  await verifyMonitoringNavigation();
 }).catch(error => { console.error(error); process.exitCode = 1; });
