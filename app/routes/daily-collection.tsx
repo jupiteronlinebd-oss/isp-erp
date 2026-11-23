@@ -91,14 +91,18 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const {results:staff}=await (adminScope?staffStatement:staffStatement.bind(...scopeArgs)).all();
  // Pay-linked customers must not be restricted by the general 500-invoice list.
  if(initialCustomer){
+   const entryPeriod=receiptPeriod;
+   if(entryPeriod!==null&&!/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(entryPeriod))throw new Response("Valid billing month required",{status:400});
    const {results:customerInvoices}=await db.prepare(`
      SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
      COALESCE((SELECT SUM(p.amount+p.discount_amount) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status) IN ('completed','pending')),0) AS received,
      c.monthly_bill,pkg.name AS package_name,COALESCE(i.billing_period,substr(i.issue_date,1,7)) AS billing_period
      FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN packages pkg ON pkg.id=i.package_id
-     WHERE i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND (i.status IN ('unpaid','partial','overdue') OR i.id=(SELECT MAX(last.id) FROM invoices last WHERE last.customer_id=c.id AND last.archived_at IS NULL AND last.status='paid')) ${adminScope?"":" AND "+staffCustomerScopeSql}
+     WHERE i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND (i.status IN ('unpaid','partial','overdue') OR ${entryPeriod?
+       "i.status='paid'" : "i.id=(SELECT MAX(last.id) FROM invoices last WHERE last.customer_id=c.id AND last.archived_at IS NULL AND last.status='paid')"})
+       ${entryPeriod?" AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=?":""} ${adminScope?"":" AND "+staffCustomerScopeSql}
      ORDER BY i.due_date ASC,i.id DESC
-   `).bind(initialCustomerId,...scopeArgs).all();
+   `).bind(initialCustomerId,...(entryPeriod?[entryPeriod]:[]),...scopeArgs).all();
    return {initialCustomer,invoices:customerInvoices,staff,staffId:session.staffId,entryByName:session.name,
      canCreate,canAssignReceiver,canBackdate,canDiscount,canEditRemarks};
  }

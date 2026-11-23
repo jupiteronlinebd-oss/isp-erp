@@ -14,7 +14,7 @@ db.exec(`
   CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);
   CREATE TABLE finance_accounts(id INTEGER PRIMARY KEY,account_name,status);
   CREATE TABLE finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by);
-  CREATE TABLE payment_reference_registry(normalized_reference UNIQUE,source_type,source_id);
+  CREATE TABLE payment_reference_registry(id INTEGER PRIMARY KEY,normalized_reference UNIQUE,source_type,source_id);
   INSERT INTO customers VALUES(1,'TEST',NULL);
   INSERT INTO invoices VALUES(1,1,525,'unpaid',NULL,NULL);
   INSERT INTO finance_accounts VALUES(1,'cash','active');
@@ -62,5 +62,14 @@ assert.equal(cash(),612.50);
 assert.equal((await pay(10,{discount_amount:1})).status,409);
 assert.equal((await pay(1.999)).status,400);
 assert.equal((await pay(10,{linked_customer_id:2})).status,409);
+const beforeRejected = db.prepare("SELECT COUNT(*) AS count FROM payments").get().count;
+assert.equal((await pay(15,{expected_remaining_paisa:50,reference:"stale-advance"})).status,409);
+assert.equal(db.prepare("SELECT COUNT(*) AS count FROM payments").get().count,beforeRejected);
+assert.equal(db.prepare("SELECT COUNT(*) AS count FROM payment_reference_registry").get().count,0);
+assert.equal(cash(),612.50);
+assert.deepEqual(split(await pay(15,{expected_remaining_paisa:0,reference:"valid-advance"})),[0,15,0]);
+assert.equal((await pay(15,{expected_remaining_paisa:0,reference:"valid-advance"})).status,409);
+assert.equal(db.prepare("SELECT COUNT(*) AS count FROM payments").get().count,beforeRejected+1);
+assert.equal(cash(),612.50,"matching guarded advance remains pending");
 console.log("PASS partial, surplus, advance on fully paid bill, approval, rejection, replay and cash ledger reconciliation.");
 

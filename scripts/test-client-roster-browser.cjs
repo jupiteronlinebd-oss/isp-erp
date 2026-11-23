@@ -92,13 +92,19 @@ async function checkMenus(page, name, label) {
       await page.keyboard.press('Escape');
       assert.equal(await menu.getAttribute('open'),null,'Escape closes the native Action disclosure');
     }
-    const paid=row.locator('.billing-status-menu');
-    await paid.locator('summary').click();
-    await paid.locator('a[href*="payment-receipt"]').waitFor();
-    await assertMenuBounds(page,paid.locator(':scope > .roster-menu-panel'),'Paid receipt menu');
-    if(index===4)await page.screenshot({path:path.join(output,label+'-paid-menu.png'),fullPage:false});
+    await row.locator('button[data-menu-key="billing-status-paid"]').click();
+    const collect=page.locator('dialog[open].quick-collect-dialog');
+    const cust=await row.innerText();
+    await collect.getByRole('heading',{name:'Receive Bill',exact:true}).waitFor();
+    assert.ok(cust.includes(await collect.locator('.quick-collect-customer strong').innerText()),'Paid opens the selected customer form');
+    await collect.getByRole('combobox',{name:'Invoice',exact:true}).waitFor();
+    await collect.getByText('This collection will be submitted as an advance for approval.',{exact:true}).waitFor();
+    await collect.getByText('Receipt and payment history',{exact:true}).click();
+    if(name!=='billing')await collect.getByRole('button',{name:'Find approved receipt'}).click();
+    await collect.locator('a[href*="payment-receipt"]').waitFor();
+    if(index===4)await page.screenshot({path:path.join(output,label+'-paid-collect.png'),fullPage:false});
     await page.keyboard.press('Escape');
-    assert.equal(await paid.getAttribute('open'),null,'Escape closes Paid and restores its trigger focus');
+    await collect.waitFor({state:'hidden'});
   }
   if(name!=='billing')assert.ok(await page.evaluate(()=>window.__fixtureRequests.some(request=>request.url.includes('view=approved-receipt'))),'An aggregate payment status resolves its approved receipt when opened');
 }

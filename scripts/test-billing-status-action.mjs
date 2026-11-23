@@ -74,7 +74,7 @@ function text(tree) { if (Array.isArray(tree)) return tree.map(text).join(" "); 
 
 const f = fixture().mount();
 await f.flush();
-assert.deepEqual(f.loads, ["/billing/collections?customer_id=7"]);
+assert.deepEqual(f.loads, ["/billing/collections?customer_id=7&billing_period=2026-11"]);
 assert.equal(find(f.tree, node => node.type === "select" && node.props.required)?.props.value, "13", "selected month/customer invoice only");
 assert.equal(find(f.tree, node => node.type === "input" && node.props.type === "number")?.props.value, "450.00", "prefill excludes approved and already pending payments");
 assert.deepEqual(nodes(f.tree).filter(node => node.type === "option").map(node => node.props.value).filter(value => ["11", "12", 11, 12].includes(value)), []);
@@ -88,6 +88,7 @@ assert.equal(payload.invoice_id, 13);
 assert.equal(payload.linked_customer_id, 7);
 assert.equal(payload.customer_code, "C-007");
 assert.equal(payload.amount, 450);
+assert.equal(payload.expected_remaining_paisa, 45000);
 assert.equal(payload.received_by, 19);
 assert.equal(payload.auto_unblock, undefined);
 assert.equal(payload.send_sms, undefined);
@@ -116,12 +117,12 @@ assert.match(text(denied.tree), /Payment collection permission required/);
 const disabled = fixture().mount("BillingStatusAction", { allowed: false });
 assert.equal(find(disabled.tree, node => node.type === "button")?.props.disabled, true);
 assert.equal(disabled.loads.length, 0, "collapsed rows perform no payment read");
-const paid = fixture().mount("BillingStatusAction", { status: "paid", receiptPaymentId: 31, canEditPayment: false });
+const paid = fixture().mount("BillingStatusAction", { status: "paid", receiptPaymentId: 31, canEditPayment: false, allowed: false });
 assert.match(text(paid.tree), /✓ Paid/);
 assert.equal(find(paid.tree,node=>node.type==="summary")?.props["data-menu-key"],"billing-status-paid","appearance control identity must not depend on the customer's name");
 assert.equal(find(paid.tree, node => node.type === "a" && node.props.href === "/billing/payment-receipt?payment_id=31") !== undefined, true);
 assert.equal(nodes(paid.tree).some(node => node.type === "a" && /Refund|Edit/.test(text(node))), false);
-const privatePaid = fixture().mount("BillingStatusAction", { status: "paid", receiptPaymentId: 31, canViewPayments: false });
+const privatePaid = fixture().mount("BillingStatusAction", { status: "paid", receiptPaymentId: 31, canViewPayments: false, allowed: false });
 assert.equal(nodes(privatePaid.tree).filter(node => node.type === "a").length, 0);
 const wrongMonth = fixture().mount("QuickCollectDialog", { period: "2026-12" }); await wrongMonth.flush();
 assert.equal(find(wrongMonth.tree, node => node.type === "form"), undefined);
@@ -139,6 +140,49 @@ for (const [status, action] of [["unpaid", "Pay Now"], ["partial", "Pay Remainin
   assert.equal(button.props.style["--billing-status-custom-background"], "#abcdef");
   assert.equal(button.props.style["--billing-status-custom-color"], "#123456");
 }
+
+// All three entry surfaces share the row component. Billing is month-scoped;
+// Clients and Online Monitoring deliberately use all customer invoices.
+for (const source of ["clients", "billing", "monitoring"]) {
+  for (const status of ["paid", "unpaid", "partial", "overdue"]) {
+    const period = source === "billing" ? "2026-11" : undefined;
+    const state = fixture().mount("BillingStatusAction", {status, period});
+    const button = find(state.tree, n => n.type === "button" && Boolean(n.props.onClick));
+    assert.ok(button, source + ":" + status);
+    assert.notEqual(button.type, "a");
+    button.props.onClick(); await state.flush();
+    const dialog = find(state.tree, n => typeof n.type === "function" && n.type.name === "QuickCollectDialog");
+    assert.ok(dialog, source + ":" + status + " opens form");
+    state.data.invoices.push(
+      { id: 14, customer_id: 7, invoice_number: "PAID", amount: 250, received: 250, status: "paid", billing_period: "2026-11" },
+      { id: 15, customer_id: 7, invoice_number: "OVERDUE", amount: 250, received: 0, status: "overdue", billing_period: "2026-11" },
+      { id: 16, customer_id: 8, invoice_number: "OTHER PAID", amount: 25, received: 25, status: "paid", billing_period: "2026-11" },
+      { id: 17, customer_id: 7, invoice_number: "FALSE PAID", amount: 250, received: 200, status: "paid", billing_period: "2026-11" });
+    state.mount(dialog.type, dialog.props);await state.flush();
+    assert.match(text(state.tree), /Receive Bill.*Fixture client/);
+    assert.equal(state.loads.at(-1), "/billing/collections?customer_id=7" + (period ? "&billing_period=2026-11" : ""));
+    const invoice = find(state.tree, n => n.type === "select" && n.props.required);
+    assert.equal(invoice?.props.value, String(status === "paid" ? 14 : status === "overdue" ? 15 : period ? 13 : 11));
+    assert.equal(nodes(invoice).some(n => [12,16,17].includes(n.props.value)), false);
+    if(status === "paid"){
+      const amount = find(state.tree,n=>n.type==="input"&&n.props.type==="number");
+      assert.equal(amount.props.value,"");
+      amount.props.onChange({target:{value:"23.50"}});await state.flush();
+      const sent=state.submit();
+      assert.equal(JSON.parse(state.calls[0].options.body).invoice_id,14);
+      assert.equal(JSON.parse(state.calls[0].options.body).amount,23.5);
+      assert.equal(JSON.parse(state.calls[0].options.body).discount_amount,0);
+      assert.equal(JSON.parse(state.calls[0].options.body).expected_remaining_paisa,0);
+      state.respond();await sent;await state.flush();
+    }
+  }
+}
+const noInvoiceForm = fixture().mount("QuickCollectDialog",{status:"paid"}); await noInvoiceForm.flush();
+assert.equal(find(noInvoiceForm.tree, n=>n.type==="form"),undefined);
+assert.match(text(noInvoiceForm.tree),/No eligible paid invoice/);
+const noInvoiceRow = fixture().mount("BillingStatusAction",{status:"no-invoice"}); await noInvoiceRow.flush();
+assert.equal(find(noInvoiceRow.tree, n=>n.type==="button")?.props.disabled,true);
+assert.equal(noInvoiceRow.loads.length,0);
 
 // A confirmed local submission must not leave a stale approval claim after the
 // server's amounts change while the status remains partially paid.
@@ -158,7 +202,7 @@ f.update({ due:300, received:300, status:"partial" });await f.flush();
 assert.doesNotMatch(text(f.tree), /Approval pending/);
 assert.match(text(f.tree), /Check payment history for current status/, "an open submission dialog does not claim approval or continued pending after a ledger update");
 
-const latest = fixture().mount("BillingStatusAction", { status:"paid", period:undefined });
+const latest = fixture().mount("BillingStatusAction", { status:"paid", period:undefined, allowed:false });
 assert.equal(latest.loads.length,0,"paid rows do not read receipt data until their menu opens");
 find(latest.tree,node=>node.type==="details").props.onToggle({currentTarget:{open:true}});await latest.flush();
 const latestChild=find(latest.tree,node=>typeof node.type==="function"&&node.type.name==="ApprovedReceiptLink");assert.ok(latestChild);
@@ -166,13 +210,13 @@ latest.mount(latestChild.type,latestChild.props);await latest.flush();
 assert.deepEqual(latest.loads,["/billing/collections?customer_id=7&view=approved-receipt"]);
 assert.match(text(latest.tree),/Latest Approved Receipt/);
 assert.equal(find(latest.tree,node=>node.type==="a")?.props.href,"/billing/payment-receipt?payment_id=31");
-const noReceipt = fixture({receiptData:{customer_id:7,billing_period:null,receipt_payment_id:null}}).mount("BillingStatusAction",{status:"paid",period:undefined});
+const noReceipt = fixture({receiptData:{customer_id:7,billing_period:null,receipt_payment_id:null}}).mount("BillingStatusAction",{status:"paid",period:undefined,allowed:false});
 find(noReceipt.tree,node=>node.type==="details").props.onToggle({currentTarget:{open:true}});await noReceipt.flush();
 assert.match(text(noReceipt.tree),/Payment History/);
 const missingChild=find(noReceipt.tree,node=>typeof node.type==="function"&&node.type.name==="ApprovedReceiptLink");
 noReceipt.mount(missingChild.type,missingChild.props);await noReceipt.flush();
 assert.match(text(noReceipt.tree),/Approved receipt unavailable/);assert.equal(find(noReceipt.tree,node=>node.type==="a"),undefined);
-find(privatePaid.tree,node=>node.type==="details").props.onToggle({currentTarget:{open:true}});await privatePaid.flush();
+assert.equal(find(privatePaid.tree,node=>node.type==="button")?.props.disabled,true);await privatePaid.flush();
 assert.equal(find(privatePaid.tree,node=>typeof node.type==="function"&&node.type.name==="ApprovedReceiptLink"),undefined,"no view permission means no lazy receipt read");
 assert.equal(privatePaid.loads.length,0);
 
@@ -246,5 +290,14 @@ assert.equal(linked.invoices.find(invoice=>invoice.id===71).billing_period,"2026
 assert.equal(linked.invoices.find(invoice=>invoice.id===72).billing_period,"2026-10");
 assert.equal(linked.invoices.find(invoice=>invoice.id===73).billing_period,null,"unknown issue month stays unknown");
 assert.ok(linked.invoices.every(invoice=>invoice.customer_id===7));
+// The latest paid invoice may belong to another month; this must not prevent
+// collecting an advance against an older eligible invoice in Billing List.
+sqlite.exec(`INSERT INTO invoices VALUES (75,'OLD-PAID',7,1,100,'paid',NULL,'2026-10-01',NULL,NULL),
+ (76,'NEW-PAID',7,1,100,'paid',NULL,'2026-11-01','2026-11',NULL);`);
+const olderPeriod=await request("customer_id=7&billing_period=2026-10");
+assert.deepEqual(Array.from(olderPeriod.invoices.map(x=>x.id)).sort((a,b)=>a-b),[72,75]);
+assert.equal((await request("customer_id=7")).invoices.some(x=>x.id===75),false);
+await assert.rejects(request("customer_id=8&billing_period=2026-10"),error=>error.status===404);
+await assert.rejects(request("customer_id=7&billing_period=bad"),error=>error.status===400);
 sqlite.close();
 console.log("PASS Billing status action: month/all-invoice collection, pending balance, permissions, one submit, stale approval notice reset, hover/focus actions, custom colors, lazy approved receipt scope and nullable legacy invoice month");
