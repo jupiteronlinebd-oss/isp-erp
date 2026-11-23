@@ -74,6 +74,12 @@ jobs:
       - name: Verify PPPoE online duration transitions and legacy schema
         run: node scripts/test-pppoe-agent-online-duration.mjs
 
+      - name: Verify PPPoE accounting router and customer isolation
+        run: node scripts/test-pppoe-accounting-customer-scope.mjs
+
+      - name: Verify live client IP freshness and Branch POP isolation
+        run: node scripts/test-online-clients-monitoring.mjs
+
       - name: Verify safe Router Agent snapshot and Monitoring source diagnostics
         run: node scripts/test-monitoring-source-diagnostics.mjs
 

@@ -88,6 +88,10 @@ jobs:
         run: python scripts/test-mikrotik-service-state-schema.py
       - name: Router Agent schema
         run: node scripts/test-router-agent-schema-compat.mjs
+      - name: PPPoE accounting router and customer isolation
+        run: node scripts/test-pppoe-accounting-customer-scope.mjs
+      - name: Live client IP freshness and Branch POP isolation
+        run: node scripts/test-online-clients-monitoring.mjs
       - name: Existing Router Agent safe upgrade guards
         run: node scripts/test-router-agent-upgrade.mjs
       - name: Monitoring freshness

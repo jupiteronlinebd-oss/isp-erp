@@ -716,9 +716,15 @@ export async function handleMikrotikAgentAccounting(request: Request, env: any):
     const ipv6Address = isGlobalIpv6Address(ipv6AddressRaw) ? ipv6AddressRaw.toLowerCase() : null;
     const callerId = String(row?.caller_id || "").trim().slice(0, 64) || null;
     // RouterOS PPP usernames are case-insensitive in the active-session feed.
-    // Normalize the ERP lookup the same way while still requiring one unique
-    // PPPoE customer, so counters can never be attached to an ambiguous client.
-    const customerRows = await env.DB.prepare("SELECT id,client_code FROM customers WHERE lower(trim(username))=lower(trim(?)) AND lower(COALESCE(protocol_type,''))='pppoe' AND archived_at IS NULL ORDER BY id LIMIT 2").bind(username).all<any>();
+    // Use the same effective router mapping as the authenticated active-session
+    // poll. A username may be reused on another router; it is never a global
+    // customer identity. Ambiguous matches on this router still fail closed.
+    const customerRows = await env.DB.prepare(`SELECT c.id,c.client_code
+      FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+      WHERE lower(trim(c.username))=lower(trim(?))
+        AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=?
+        AND lower(COALESCE(c.protocol_type,''))='pppoe' AND c.archived_at IS NULL
+      ORDER BY c.id LIMIT 2`).bind(username, identity.routerId).all<any>();
     if (customerRows.results?.length !== 1) { unmatchedCustomerCount++; continue; }
     const customer = customerRows.results[0];
     const previous = Number(settings.usage_enabled) === 1
