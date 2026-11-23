@@ -27,6 +27,18 @@ async function metrics(page) {
     const table = document.querySelector('table.client-roster-table');
     const rows = [...table.querySelectorAll('tbody > tr')];
     const mobileGroups = [...table.querySelectorAll('tbody [data-roster-group]')].filter(visible);
+    const controls = [...table.querySelectorAll('button[role="switch"],.billing-status-button')].filter(visible);
+    const controlBounds = controls.map(element => {
+      const box = element.getBoundingClientRect(), cell = element.closest('td').getBoundingClientRect();
+      return { kind: element.getAttribute('role') === 'switch' ? 'connection' : 'billing', label: element.textContent.trim(),
+        left: Math.round(box.left), right: Math.round(box.right), width: Math.round(box.width),
+        cellLeft: Math.round(cell.left), cellRight: Math.round(cell.right),
+        overflow: box.left < cell.left - 1 || box.right > cell.right + 1 || box.left < -1 || box.right > innerWidth + 1 || element.scrollWidth > element.clientWidth + 1 };
+    });
+    const wrappedSwitchLabels = [...table.querySelectorAll('button[role="switch"] > span')].filter(visible).filter(element => {
+      const range = document.createRange(); range.selectNodeContents(element);
+      return range.getClientRects().length > 1;
+    }).map(element => element.textContent);
     return {
       viewport: innerWidth, documentWidth: document.documentElement.scrollWidth, bodyWidth: document.body.scrollWidth,
       searches: [...document.querySelectorAll('input[type="search"],input[name="q"]')].filter(visible).length,
@@ -35,6 +47,7 @@ async function metrics(page) {
       rowHeights: rows.map(row => Math.round(row.getBoundingClientRect().height)),
       rowWidths: rows.map(row => Math.round(row.getBoundingClientRect().width)),
       groupOverflows: mobileGroups.filter(element => element.getBoundingClientRect().right > innerWidth + 1).map(element => element.dataset.rosterGroup),
+      controlBounds, controlOverflows: controlBounds.filter(control => control.overflow), wrappedSwitchLabels,
       duplicateMobileLists: document.querySelectorAll('.customer-mobile-list,.bl-mobile-list').length,
       theme: document.querySelector('.j-shell')?.dataset.theme,
     };
@@ -75,6 +88,8 @@ async function main() {
         assert.equal(measured.duplicateMobileLists, 0, 'No second hidden mobile control tree');
         assert.ok(measured.documentWidth <= width + 1, `Page overflows: ${measured.documentWidth}px at ${width}px`);
         assert.ok(measured.bodyWidth <= width + 1, `Body overflows: ${measured.bodyWidth}px at ${width}px`);
+        assert.deepEqual(measured.controlOverflows, [], 'Connection and payment buttons fit their own cells without clipped labels');
+        assert.deepEqual(measured.wrappedSwitchLabels, [], 'ON and OFF labels remain on one line');
         if (width < 500) assert.deepEqual(measured.groupOverflows, [], 'Card fields and controls remain inside mobile viewport');
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 155, 'Collapsed rows must not be inflated by full router diagnostics');
         if (name === 'billing' && width === 1440 && theme === 'light') {
@@ -102,6 +117,7 @@ async function main() {
           assert.equal(postCount, 1);
           await page.screenshot({ path: path.join(output, label + '-pending.png'), fullPage: false });
         }
+        assert.deepEqual(errors, [], 'Application interactions must not throw');
         console.log('PASS ' + label + ' ' + JSON.stringify(measured));
       } catch (error) {
         failures.push(label + ': ' + error.message);

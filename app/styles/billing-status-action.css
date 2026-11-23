@@ -5,6 +5,9 @@
 .billing-status-button.unpaid{background:linear-gradient(#f65d65,#d52235)!important;border-color:#c12739!important}
 .billing-status-button.partial{background:linear-gradient(#f2b640,#c9850b)!important;border-color:#b77a0c!important}
 .billing-status-button.no-invoice{background:var(--jos-wash,#edf2f7)!important;color:var(--jos-muted,#64748b)!important}
+.j-shell[data-theme] .j-content .billing-status-button{color:#fff!important;border-bottom-width:3px!important}
+.j-shell[data-theme] .j-content .billing-status-button.partial{color:#342108!important}
+.j-shell[data-theme] .j-content .billing-status-button.no-invoice{color:var(--jos-muted,#64748b)!important}
 .billing-status-button:not(:disabled):hover{filter:brightness(1.07);transform:translateY(-1px)}
 .billing-status-button:focus-visible,.billing-status-options a:focus-visible{outline:3px solid var(--jos-cyan,#0098d2);outline-offset:3px}
 .billing-status-button:disabled{cursor:not-allowed;opacity:.75}

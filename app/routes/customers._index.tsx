@@ -456,6 +456,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
           <Link to={filterUrl({connection_status:"offline",payment_status:""})} aria-current={filters.connectionStatus==="offline"?"page":undefined}>{t("Offline")}</Link>
           {filterPayments&&<Link to={filterUrl({payment_status:"unpaid",connection_status:""})} aria-current={filters.paymentStatus==="unpaid"?"page":undefined}>{t("Due")}</Link>}
         </div>
+        <ListColumns list="clients" view={listView}/>
       </nav>
       <div className="customer-card">
         <Form id="client-list-filters" method="get" action="/customers" style={{display:"grid",gap:12}}>
@@ -526,19 +527,6 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
       {bulkMessage&&<p role="status" className="customer-muted">{bulkMessage}</p>}
 
       <div className="customer-card">
-        <div className="customer-header">
-          <div>
-            <strong>{status ? `${localizedKnownStatus(status)} ${t("Clients")}` : t("Customer List")}</strong>
-            <div className="customer-muted">
-              {t("{count} customers found").replace("{count}",String(total))}
-            </div>
-          </div>
-          <div className="customer-muted">
-            {t("Page {page} of {totalPages}").replace("{page}",String(page)).replace("{totalPages}",String(totalPages))}
-          </div>
-        </div>
-
-        <div className="client-list-toolbar"><ListColumns list="clients" view={listView}/><span className="customer-muted">{t("Select a column heading to sort")}</span></div>
         <div className="customer-table-wrap client-roster-wrap" role="region" aria-label={t("Customer List")}>
           <table id="customer-list-table" className="customer-table client-roster-table">
             <thead>

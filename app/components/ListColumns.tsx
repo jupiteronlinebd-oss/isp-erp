@@ -77,9 +77,13 @@ export function ListColumns({list,view}:{list:ListName;view:ListView}) {
   useEffect(()=>{try{const value:unknown=JSON.parse(localStorage.getItem(key)||"null");setHidden(Array.isArray(value)?value.filter(v=>typeof v==="string"):base);}catch{setHidden(base);}},[key]);
   function update(next:string[]){setHidden(next);try{localStorage.setItem(key,JSON.stringify(next));}catch{}}
   const fields=view.items.filter(i=>i.place==="column");
+  const hiddenFields=fields.filter(i=>hidden.includes(i.id));
+  const hiddenSelector=hiddenFields.map(i=>`[data-list-col="${i.id}"]`).join(",");
   return <details className="list-menu list-columns"><summary data-menu-key={list+"-columns"}>{t("Column Visibility")}</summary>
     <div className="list-column-options">{fields.map(i=><label key={i.id}><input type="checkbox" checked={!hidden.includes(i.id)} onChange={e=>update(e.target.checked?hidden.filter(k=>k!==i.id):[...hidden,i.id])}/>{t(i.label)}</label>)}<button type="button" onClick={()=>update(base)}>{t("Reset")}</button></div>
-    <style>{fields.filter(i=>hidden.includes(i.id)).map(i=>`[data-list-col="${i.id}"]{display:none!important}`).join("\n")}</style>
+    <style>{hiddenFields.map(i=>`[data-list-col="${i.id}"]{display:none!important}`).join("\n")}
+      {hiddenSelector&&`.client-roster-table .roster-extra:not(:has(.roster-field:not(:is(${hiddenSelector})))){display:none}`}
+    </style>
   </details>;
 }
 

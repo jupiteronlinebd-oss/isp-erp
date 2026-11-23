@@ -252,7 +252,7 @@ for (const role of ['admin', 'super_admin']) {
 // this list's GET form and retain active filters, without carrying an old page.
 principal=actor(100);
 const params=new URLSearchParams({q:'Client 1',limit:'25',server:'server-1',payment_status:'due',sort:'username',dir:'desc',page:'3'});
-const pageData=await call('?'+params);
+let pageData=await call('?'+params);
 const require=createRequire(import.meta.url),pageExports={};
 vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
   exports:pageExports,URLSearchParams,Date,Intl,console,
@@ -263,7 +263,7 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('/list-layout'))return {bulkActions:{},columnNames:{billing:[]}};
     if(name.endsWith('/ListColumns'))return {ListColumns:()=>null,ListActions:()=>null,ListCells:({children})=>children,GroupedListCells:({children})=>children};
     if(name.endsWith('/connection-duration'))return {ConnectionDuration:()=>null};
-    if(name.endsWith('/ClientNetworkDetails'))return {ClientNetworkDetails:()=>null,ClientTrafficSparkline:()=>null};
+    if(name.endsWith('/ClientNetworkDetails'))return {ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
     if(name.endsWith('/customer-connection-control'))return {CustomerConnectionControl:()=>null,CustomerConnectionBulkControl:()=>null};
     if(name.startsWith('../lib/')||name.endsWith('.css'))return {};
@@ -289,6 +289,36 @@ submitted.set('q','client1');
 const searched=await call('?'+submitted);
 assert.deepEqual(sortedIds(searched.rows),[1]);assert.equal(searched.page,1);assert.equal(searched.limit,25);
 console.log('PASS actual Billing List GET search: one local submit, query/filter/page-size retention, page reset, scoped loader round trip.');
+
+// Presence is an observed network state, separate from the account's active
+// billing setting. Stale/future samples and denied source fields fail closed.
+const originalPageData=pageData;
+const presenceFields=[{id:'c17',place:'column',label:'Server'},{id:'c18',place:'column',label:'M.Status / Last Seen'}];
+const presenceHtml=(row={},items=presenceFields,allowed=true)=>{
+  pageData={...originalPageData,canNetworkDetails:allowed,listView:{...originalPageData.listView,items},rows:[{...originalPageData.rows[0],connection_status:'online',last_checked_at:new Date().toISOString(),billing_status:'active',expire_date:'2099-01-01',...row}]};
+  return renderToStaticMarkup(React.createElement(pageExports.default));
+};
+const onlineHtml=presenceHtml();
+assert.match(onlineHtml,/<span class="roster-presence-dot online" data-list-col="c18"/);
+assert.match(onlineHtml,/<small class="bl-observed-status is-online" data-list-col="c18">Online<\/small>/);
+assert.equal((onlineHtml.match(/data-network-mode="optical"/g)||[]).length,1,'Optical detail trigger is rendered once');
+assert.match(onlineHtml,/<span class="bl-expiry is-future">2099-01-01/);
+const offlineHtml=presenceHtml({connection_status:'offline',expire_date:'2000-01-01'});
+assert.match(offlineHtml,/<span class="roster-presence-dot offline"/);
+assert.match(offlineHtml,/<small class="bl-observed-status is-offline" data-list-col="c18">Offline<\/small>/);
+assert.match(offlineHtml,/<span class="bl-expiry is-expired">2000-01-01 · Expired/);
+for(const last_checked_at of ['',new Date(Date.now()-360_000).toISOString(),new Date(Date.now()+60_000).toISOString()]){
+  const unknownHtml=presenceHtml({last_checked_at});
+  assert.match(unknownHtml,/<small class="bl-observed-status is-unknown" data-list-col="c18">Unknown<\/small>/);
+  assert.doesNotMatch(unknownHtml,/<span class="roster-presence-dot online"/);
+}
+const redactedPresenceHtml=presenceHtml({},presenceFields.filter(field=>field.id!=='c18'));
+assert.doesNotMatch(redactedPresenceHtml,/<(?:span|small) class="(?:roster-presence-dot|bl-observed-status)/,'Denied M.Status prevents duplicated state disclosure');
+assert.doesNotMatch(redactedPresenceHtml,/data-network-mode=/,'Denied M.Status also prevents moved network triggers');
+assert.doesNotMatch(presenceHtml({},presenceFields.filter(field=>field.id!=='c17')),/data-network-mode=/,'Denied Server prevents moved network triggers');
+assert.doesNotMatch(presenceHtml({},presenceFields,false),/data-network-mode=/,'NMS permission remains required for optical and traffic details');
+pageData=originalPageData;
+console.log('PASS Billing presence/expiry rendering: fresh observed state, stale/future unknown, denied-field guards, single optical trigger, and semantic expiry pills.');
 
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);
