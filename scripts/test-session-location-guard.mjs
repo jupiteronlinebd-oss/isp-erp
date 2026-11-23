@@ -9,9 +9,9 @@ const source=fs.readFileSync('app/components/SessionLocationGuard.tsx','utf8');
 const compiled=ts.transpileModule(source,{fileName:'SessionLocationGuard.tsx',compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true});
 assert.equal(compiled.diagnostics?.length||0,0);
 const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();await new Promise(resolve=>setImmediate(resolve));};
-function monitor({gps='error',permission='unsupported',required=true,getStatus=200,getBody,postStatus=200,postBody,offline=false,language='en',initialWarning=false}={}){
- let now=1_800_000_000_000,gpsMode=gps,networkOffline=offline;
- const calls=[],gpsCalls=[],redirects=[],warnings=[],effects=[],timers=new Map(),listeners=new Map();
+function monitor({gps='error',permission='unsupported',required=true,getStatus=200,getBody,postStatus=200,postBody,offline=false,getMode='normal',language='en',initialWarning=false}={}){
+ let now=1_800_000_000_000,gpsMode=gps,networkOffline=offline,statusMode=getMode;
+ const calls=[],gpsCalls=[],redirects=[],warnings=[],effects=[],timers=new Map(),listeners=new Map(),pendingGets=[];
  let timerId=0;
  class Clock extends Date{static now(){return now;}}
  const document={visibilityState:'visible',addEventListener:(event,fn)=>listeners.set(event,fn),removeEventListener:event=>listeners.delete(event)};
@@ -32,13 +32,14 @@ function monitor({gps='error',permission='unsupported',required=true,getStatus=2
    calls.push({url,options});assert.ok(calls.length<60,'GPS denial must not cause a tight status/GPS retry loop');
    if(networkOffline)throw Error('fixture offline');
    const post=options.method==='POST';
+   if(!post&&statusMode==='hold')return new Promise(resolve=>pendingGets.push(resolve));
    return Response.json(post?(postBody??{success:true,required}):(getBody??{success:true,required}),{status:post?postStatus:getStatus});
   }
  });
  const rendered=exports.default();assert.equal(effects.length,1);
  const cleanup=effects[0]();
- return{calls,gpsCalls,redirects,warnings,timers,listeners,rendered,cleanup,
-  setGps:mode=>{gpsMode=mode;},setOffline:value=>{networkOffline=value;},
+ return{calls,gpsCalls,redirects,warnings,timers,listeners,rendered,cleanup,pendingGets,
+  setGps:mode=>{gpsMode=mode;},setOffline:value=>{networkOffline=value;},setGetMode:mode=>{statusMode=mode;},
   async advance(ms){now+=ms;for(const {fn}of [...timers.values()])fn();await flush();},
   async visibility(value){document.visibilityState=value;listeners.get('visibilitychange')?.();await flush();}
  };
@@ -97,6 +98,35 @@ await flush();
 assert.equal(m.calls.filter(c=>c.options.method==='POST').length,previousPosts+1,'Latest GPS attempt may verify location');
 assert.equal(m.warnings.at(-1),false,'Latest server-verified recovery clears warning');
 assert.equal(m.redirects.length,0);
+m.cleanup();
+
+// A stalled initial session-status GET must not stop verification forever.
+// A superseded 401 with should_logout=true must never revoke a new probe.
+m=monitor({gps:'hold',getMode:'hold'});await flush();
+assert.equal(m.pendingGets.length,1,'Initial status probe is deliberately held');
+await m.advance(20_000);
+assert.equal(m.calls.length,1,'Only one status probe during the normal timeout');
+m.setGetMode('normal');
+await m.advance(20_000);
+assert.equal(m.calls.length,2,'Stalled status probe retries after 40 seconds');
+assert.equal(m.gpsCalls.length,1,'Fresh response restarts GPS verification');
+m.pendingGets[0](Response.json({success:false,should_logout:true},{status:401}));
+await flush();
+assert.equal(m.redirects.length,0,'Superseded status response cannot log out a valid session');
+m.cleanup();
+
+// Foreground restoration must start a new GET immediately even when a
+// previous hidden-tab status request is unresolved.
+m=monitor({gps:'hold',getMode:'hold'});await flush();
+assert.equal(m.pendingGets.length,1);
+m.setGetMode('normal');
+await m.visibility('hidden');
+await m.visibility('visible');
+assert.equal(m.calls.length,2,'Foreground resumes with a fresh status request');
+assert.equal(m.gpsCalls.length,1,'Fresh foreground policy resumes GPS');
+m.pendingGets[0](Response.json({success:false,should_logout:true},{status:401}));
+await flush();
+assert.equal(m.redirects.length,0,'Pre-background GET cannot revoke a foreground session');
 m.cleanup();
 
 // Returning from the background invalidates old pending browser callbacks.
