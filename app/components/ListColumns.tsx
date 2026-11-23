@@ -32,6 +32,7 @@ export function ListCells({list,view,row,children}:{list:ListName;view:ListView;
 // custom fields, labels and appearance overrides keep their existing contract.
 export function GroupedListCells({list,view,row,children,groups}:{list:ListName;view:ListView;row?:any;children:ReactNode;groups:ListGroup[]}) {
   const {t,language}=useUiLanguage(), cells=Children.toArray(children);
+  const referenceOrder=view.rosterOrder==="reference"||(!view.rosterOrder&&view.revision===0);
   const fields=view.items.filter(i=>i.place==="column");
   const fieldLabel=(item:ListItem)=>language==="bn"&&item.labelBn||t(item.label);
   const renderField=(item:ListItem,label=false)=>{
@@ -47,18 +48,18 @@ export function GroupedListCells({list,view,row,children,groups}:{list:ListName;
   };
   const custom=fields.filter(item=>item.id.startsWith("custom_"));
   const allGroups=[...groups,...(custom.length?[{id:"custom",label:t("More details"),columns:[],secondary:[]}]:[])];
-  if(view.revision>0)allGroups.sort((a,b)=>{
+  if(!referenceOrder)allGroups.sort((a,b)=>{
     const position=(group:ListGroup)=>fields.findIndex(item=>group.id==="custom"?item.id.startsWith("custom_"):[...group.columns,...group.secondary||[]].includes(Number(item.id.slice(1))));
     const first=position(a),second=position(b);return (first<0?Infinity:first)-(second<0?Infinity:second);
   });
   return <>{allGroups.map(group=>{
-    const ordered=(indices:number[])=>view.revision>0?fields.filter(item=>indices.includes(Number(item.id.slice(1)))):indices.map(index=>fields.find(item=>item.id==="c"+index)).filter((item):item is ListItem=>Boolean(item));
+    const ordered=(indices:number[])=>!referenceOrder?fields.filter(item=>indices.includes(Number(item.id.slice(1)))):indices.map(index=>fields.find(item=>item.id==="c"+index)).filter((item):item is ListItem=>Boolean(item));
     const primary=group.id==="custom"?custom:ordered(group.columns);
     const secondary=ordered(group.secondary||[]);
     if(!primary.length&&!secondary.length)return null;
     // Include only this group's permitted source fields, not nested copies used
     // by presence/optical badges. Headers and rows share the same visibility map.
-    const groupAttrs={"data-roster-list":list,"data-roster-fields":[...primary,...secondary].map(item=>item.id).join(" "),"data-roster-order":view.revision>0?"custom":"default"};
+    const groupAttrs={"data-roster-list":list,"data-roster-fields":[...primary,...secondary].map(item=>item.id).join(" "),"data-roster-order":referenceOrder?"default":"custom"};
     if(!row){
       const links=[...primary,...secondary].map(item=>({item,node:cells[Number(item.id.slice(1))]})).filter(({node})=>isValidElement(node)&&isValidElement((node as ReactElement<any>).props.children)&&(node as ReactElement<any>).props.children.props?.to);
       return <th {...groupAttrs} key={group.id} className="roster-group" data-roster-group={group.id} scope="col">
@@ -75,7 +76,7 @@ export function GroupedListCells({list,view,row,children,groups}:{list:ListName;
 
 export function ListColumns({list,view}:{list:ListName;view:ListView}) {
   const {t}=useUiLanguage();
-  const key="jupiter-list-columns:"+list+":"+view.revision;
+  const key="jupiter-list-columns:v4:"+list+":"+view.revision;
   const base=view.items.filter(i=>i.place==="column"&&i.showByDefault===false).map(i=>i.id);
   const [hidden,setHidden]=useState(base);
   useEffect(()=>{try{const value:unknown=JSON.parse(localStorage.getItem(key)||"null");setHidden(Array.isArray(value)?value.filter(v=>typeof v==="string"):base);}catch{setHidden(base);}},[key]);
@@ -87,6 +88,7 @@ export function ListColumns({list,view}:{list:ListName;view:ListView}) {
   const groupScope=`.client-roster-table [data-roster-list="${list}"][data-roster-fields]`;
   const visibilityCss=[
     hiddenFields.map(i=>`[data-list-col="${i.id}"]{display:none!important}`).join("\n"),
+    hiddenFields.map(i=>`.client-remote-username[data-remote-columns~="${i.id}"]>.client-remote-fallback{display:inline!important}`).join("\n"),
     hiddenSelector?`.client-roster-table .roster-extra:not(:has(.roster-field:not(:is(${hiddenSelector})))){display:none}`:"",
     `${groupScope}${visibleGroups?`:not(:is(${visibleGroups}))`:""}{display:none!important}`,
   ].filter(Boolean).join("\n");
@@ -150,16 +152,29 @@ function actionFace(item:ListItem, label:string) {
     <span className={item.display==="icon"?"list-action-caption":undefined}>{label}</span></>;
 }
 
-function ClientProfileAction({href,label,face,style}:{href:string;label:string;face:ReactNode;style:CSSProperties}){
+function rowActionFace(item:ListItem,label:string){
+  if(item.image||(item.symbol&&item.symbol!=="◆"))return actionFace(item,label);
+  const paths:Record<string,ReactNode>={
+    profile:<><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></>,
+    "extend-date":<><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18m-9 3v4m-2-2h4"/></>,
+    history:<><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6m-6 4h6"/></>,
+    edit:<><path d="m15 4 5 5M4 20l1-6L16 3a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L10 19l-6 1Z"/></>,
+  };
+  const path=paths[item.id];
+  return path?<span className="roster-action-face"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{path}</svg><span>{label}</span></span>:label;
+}
+
+function ClientProfileAction({href,label,face,style,menuKey}:{href:string;label:string;face:ReactNode;style:CSSProperties;menuKey:string}){
   const {t}=useUiLanguage();const [open,setOpen]=useState(false);const dialog=useRef<HTMLDialogElement>(null);
   useEffect(()=>{if(!open)return;const previous=document.activeElement as HTMLElement|null;dialog.current?.showModal();return()=>previous?.focus();},[open]);
-  return <><button type="button" style={style} onClick={()=>setOpen(true)}>{face}</button>{open&&<dialog ref={dialog} className="client-profile-drawer" aria-label={label} onCancel={()=>setOpen(false)} onClose={()=>setOpen(false)}>
+  return <><button type="button" data-menu-key={menuKey} style={style} onClick={()=>setOpen(true)}>{face}</button>{open&&<dialog ref={dialog} className="client-profile-drawer" aria-label={label} onCancel={()=>setOpen(false)} onClose={()=>setOpen(false)}>
     <header><strong>{label}</strong><a href={href} target="_blank" rel="noreferrer">{t("Open full page")} ↗</a><button type="button" aria-label={t("Close")} onClick={()=>setOpen(false)}>×</button></header>
     <iframe src={href} title={label}/>
   </dialog>}</>;
 }
 export function ListActions({list,view,commands,selected=0,row,mode,compact=false,exclude=[]}:{list:ListName;view:ListView;commands:ListCommands;selected?:number;row?:any;mode:"page"|"row";compact?:boolean;exclude?:string[]}) {
   const {t,language}=useUiLanguage();
+  const referenceRow=view.rosterOrder==="reference"||view.revision===0;
   function render(i:ListItem):ReactNode {
     if(i.id==="receive" && row){
       const paid=row.list_payment_status==="paid";
@@ -168,8 +183,11 @@ export function ListActions({list,view,commands,selected=0,row,mode,compact=fals
     }
     if(i.href){
       const href=i.href.replaceAll("{id}",encodeURIComponent(String(row?.id||""))).replaceAll("{code}",encodeURIComponent(row?.client_code||row?.username||""));
-      if(mode==="row"&&i.id==="profile")return <ClientProfileAction key={i.id} href={href} label={t(i.label)} face={actionFace(i,t(i.label))} style={paint(i)}/>;
-      return <Link key={i.id} data-menu-key={list+"-"+i.id} style={paint(i)} title={i.display==="icon"?t(i.label):undefined} to={href}>{actionFace(i,t(i.label))}</Link>;
+      const defaultLabels:Record<string,string>={"Extend Date":"Extend Expire Date","Received Bill History":"Money Receipt","Edit":"Edit Client"};
+      const label=t(mode==="row"&&referenceRow?defaultLabels[i.label]||i.label:i.label);
+      const face=mode==="row"&&referenceRow?rowActionFace(i,label):actionFace(i,label);
+      if(mode==="row"&&i.id==="profile")return <ClientProfileAction key={i.id} menuKey={list+"-"+i.id} href={href} label={label} face={face} style={paint(i)}/>;
+      return <Link key={i.id} data-menu-key={list+"-"+i.id} style={paint(i)} title={i.display==="icon"?label:undefined} to={href}>{face}</Link>;
     }
     const control=commands[i.id];
     if(!control)return null;
@@ -186,8 +204,18 @@ export function ListActions({list,view,commands,selected=0,row,mode,compact=fals
   const menu=(items:ReactNode[],label:string,perRow=false)=>items.length>0&&(perRow
     ?<ListActionDisclosure summary={label} summaryProps={{"data-menu-key":list+"-row-actions"} as ComponentPropsWithoutRef<"summary">}>{items}</ListActionDisclosure>
     :<details className="list-menu"><summary data-menu-key={list+"-tools"}>{label}</summary><nav className="list-menu-items">{items}</nav></details>);
-  if(mode==="row")return <div className="list-row-tools">{at("row-button")}{menu(at("row"),t("Action"),true)}</div>;
-  const referenceToolbar=compact&&list==="clients"&&view.revision===0;
+  if(mode==="row"){
+    if(referenceRow){
+      const order=["profile","extend-date","history","edit"];
+      const items=view.items.filter(item=>["row","row-button"].includes(item.place)&&!exclude.includes(item.id)).sort((a,b)=>{
+        const priority=(id:string)=>{const index=order.indexOf(id);return index<0?order.length:index;};
+        return priority(a.id)-priority(b.id);
+      }).map(render).filter(Boolean);
+      return <div className="list-row-tools">{menu(items,t("Action"),true)}</div>;
+    }
+    return <div className="list-row-tools">{at("row-button")}{menu(at("row"),t("Action"),true)}</div>;
+  }
+  const referenceToolbar=compact&&list==="clients";
   const available=(id:string)=>view.items.find(item=>item.id===id&&!exclude.includes(id));
   const create=available("new"),importAction=available("import");
   const exports=[available("excel"),available("csv")].filter((item):item is ListItem=>Boolean(item)).map(render).filter(Boolean);

@@ -57,6 +57,9 @@
 .j-shell .j-content :is(.list-row-actions,.billing-status-menu,.roster-page-export,.roster-page-more)>.roster-menu-panel{position:fixed!important;z-index:1250;inset:auto!important;left:var(--roster-menu-left,12px)!important;top:var(--roster-menu-top,12px)!important;box-sizing:border-box;width:240px!important;min-width:0!important;max-width:calc(100vw - 24px)!important;max-height:var(--roster-menu-height,min(440px,70dvh));overflow:auto;overscroll-behavior:contain;margin:0!important;padding:6px;display:grid;gap:2px;background:var(--jos-paper,#fff);color:var(--jos-ink,#142440);border:1px solid var(--jos-line,#dce5f1);border-radius:10px;box-shadow:0 10px 32px #102c5630}
 .j-shell .j-content .roster-menu-panel>:is(a,button),.j-shell .j-content .roster-menu-panel>span>button{display:block;width:100%;min-height:32px;padding:7px 9px!important;text-align:start;justify-content:flex-start!important;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px!important;line-height:1.3;text-decoration:none;cursor:pointer}
 .j-shell .j-content .roster-menu-panel>:is(a,button):hover{background:var(--jos-wash,#edf4ff)}
+.roster-action-face{display:inline-flex;align-items:center;gap:9px}.roster-action-face>svg{flex:none}
+.client-remote-ip-link{color:var(--jos-action,#1266ed);text-decoration:none;font-weight:600}.client-remote-ip-link:hover{text-decoration:underline}
+.client-remote-fallback{display:none}
 .roster-page-more>summary{font-size:20px!important;line-height:1!important;min-width:36px;justify-content:center;list-style:none}
 .roster-page-export>summary{list-style:none}.roster-page-export>summary:after{content:'⌄';margin-left:5px}
 .j-shell .j-content .client-roster-table [data-roster-group="control"] .connection-control{min-width:0;max-width:100%!important}
