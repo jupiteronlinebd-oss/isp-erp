@@ -44,14 +44,15 @@ const compiled=ts.transpileModule(code+"\nexport {monitoringDate as monitoringDa
  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true,
 });
 assert.equal(compiled.diagnostics?.length||0,0);
-function profileFixture({tab="monitoring",visible=true}={}){
+function profileFixture({tab="monitoring",visible=true,from="",to=""}={}){
  const timers=new Map(),listeners=new Set(),hooks=[],effects=[],calls=[];
  let nextTimer=0,cursor=0,hold=false,fail=false;
+ let search=new URLSearchParams({tab});if(from)search.set("from",from);if(to)search.set("to",to);
  const document={visibilityState:visible?"visible":"hidden",addEventListener(name,fn){assert.equal(name,"visibilitychange");listeners.add(fn);},removeEventListener(name,fn){assert.equal(name,"visibilitychange");listeners.delete(fn);}};
  const window={setInterval(fn,ms){timers.set(++nextTimer,{fn,ms});return nextTimer;},clearInterval(id){timers.delete(id);}};
  const navigation={state:"idle"};
  const revalidator={state:"idle",revalidate(){const call={};calls.push(call);return hold?new Promise(resolve=>{call.resolve=resolve;}):fail?Promise.reject(Error("Loader unavailable")):Promise.resolve();}};
- const data={customer:{id:7,name:"Sample Client",connection_status:"unknown"},extraRows:[],invoices:[],payments:[],tickets:[],usage:[],liveTrafficSamples:[],sessions:[],audit:[],messages:[],devices:[],deviceHistory:[],monitoringSources:{},routerAgentState:null,lastPppoeCommand:null,rangeValid:true};
+ const data={customer:{id:7,name:"Sample Client",connection_status:"unknown"},extraRows:[],invoices:[],payments:[],tickets:[],usage:[],liveTrafficSamples:[],sessions:[],audit:[],messages:[],devices:[],deviceHistory:[],monitoringSources:{},routerAgentState:null,lastPppoeCommand:null,from,to,rangeValid:true};
  const unused=new Proxy({},{get(){return()=>{throw Error("Profile rendering must not invoke server or child-control handlers");};}});
  const values={};
  runInNewContext(compiled.outputText,{
@@ -59,17 +60,19 @@ function profileFixture({tab="monitoring",visible=true}={}){
   require(name){
    if(name==="react")return {useEffect(effect,deps){const index=cursor++,previous=hooks[index];if(!previous||deps.some((value,i)=>!Object.is(value,previous.deps[i]))){const slot=hooks[index]=previous||{};slot.deps=deps;effects.push(()=>{slot.cleanup?.();slot.cleanup=effect();});}}};
    if(name==="react/jsx-runtime")return jsxRuntime;
-   if(name==="react-router")return {Link:props=>React.createElement("a",{href:props.to},props.children),useLoaderData:()=>data,useRevalidator:()=>revalidator,useNavigation:()=>navigation,useSearchParams:()=>[new URLSearchParams({tab}),()=>{}]};
+   if(name==="react-router")return {Link:props=>React.createElement("a",{href:props.to},props.children),useLoaderData:()=>data,useRevalidator:()=>revalidator,useNavigation:()=>navigation,useSearchParams:()=>[new URLSearchParams(search),next=>{search=new URLSearchParams(next);fixture.render();}]};
    if(name==="../lib/use-ui-language")return {useUiLanguage:()=>({t:value=>value})};
    if(name==="../lib/traffic-graph")return traffic;
    if(name.endsWith(".css"))return {};
+   if(name.startsWith("../components/"))return new Proxy({},{get(){return()=>null;}});
    assert.ok(name.startsWith("../lib/")||name.startsWith("../components/"),"Unexpected profile import: "+name);
    return unused;
   },
  },{timeout:2000});
- const fixture={values,timers,listeners,calls,revalidator,navigation,data,
-  render(){cursor=0;values.default();for(const effect of effects.splice(0))effect();},
-  tab(value){tab=value;fixture.render();},
+ const fixture={values,timers,listeners,calls,revalidator,navigation,data,tree:null,
+  render(){cursor=0;fixture.tree=values.default();for(const effect of effects.splice(0))effect();},
+  tab(value){search.set("tab",value);fixture.render();},
+  params(){return new URLSearchParams(search);},
   visible(value){document.visibilityState=value?"visible":"hidden";for(const fn of [...listeners])fn();},
   tick(){for(const {fn}of [...timers.values()])fn();},
   hold(value){hold=value;},fail(value){fail=value;},
@@ -101,7 +104,8 @@ const oldTick=[...f.timers.values()][0].fn;
 f.data.customer.id=8;f.render();oldTick();await f.flush();
 assert.equal(f.calls.length,failed+1,"A queued callback from a departed customer stays stopped");
 f.tab("usage");f.tick();await f.flush();assert.equal(f.calls.length,failed+2,"Usage & Sessions also refreshes");
-for(const tab of ["service","personal","invoices","devices"]){f.tab(tab);assert.equal(f.timers.size,0);assert.equal(f.listeners.size,0);}
+f.tab("devices");f.tick();await f.flush();assert.equal(f.calls.length,failed+3,"Connected Devices shares the one Monitoring poll");assert.equal(f.timers.size,1);
+for(const tab of ["service","personal","invoices"]){f.tab(tab);assert.equal(f.timers.size,0);assert.equal(f.listeners.size,0);}
 f.tab("monitoring");const departedTick=[...f.timers.values()][0].fn;const beforeUnmount=f.calls.length;
 f.unmount();assert.equal(f.timers.size,0);assert.equal(f.listeners.size,0);departedTick();await f.flush();assert.equal(f.calls.length,beforeUnmount);
 f=profileFixture({visible:false});assert.equal(f.timers.size,0);f.tick();assert.equal(f.calls.length,0);f.visible(true);await f.flush();assert.equal(f.calls.length,1);f.unmount();
@@ -126,3 +130,53 @@ const populated=table({headers:["Date","Download"],rows:[{id:1,cells:["2026-11-2
 assert.ok(populated.includes("<table")&&populated.includes("overflow-x:auto")&&populated.includes("min-width:600px"),"Recorded rows retain their full scrollable table");
 assert.ok(populated.includes("2026-11-23")&&populated.includes("2 MB")&&!populated.includes('role="status"'));
 console.log("PASS monitoring presentation: Dhaka UTC/offset agreement, midnight and calendar-date preservation, wrapping empty states and scrollable populated tables.");
+
+const elements=(tree,predicate)=>{
+ if(Array.isArray(tree))return tree.flatMap(child=>elements(child,predicate));
+ if(!React.isValidElement(tree))return [];
+ return [...(predicate(tree)?[tree]:[]),...elements(tree.props.children,predicate)];
+};
+const navLinks=(fixture,className)=>{
+ const nav=elements(fixture.tree,node=>node.type==="nav"&&node.props.className===className);
+ assert.equal(nav.length,1);return elements(nav[0],node=>node.type==="a");
+};
+for(const tab of ["monitoring","usage","devices"]){
+ const view=profileFixture({tab,from:"2026-11-01",to:"2026-11-23"});
+ const main=navLinks(view,"cp-tabs");
+ assert.deepEqual(main.slice(0,3).map(link=>link.props.children),["Service Information","Monitoring","Network & Product Information"],"Monitoring is a single main tab immediately beside Service");
+ assert.ok(!main.some(link=>["Usage & Sessions","Connected Devices"].includes(link.props.children)),"Child views must not remain top-level profile entries");
+ assert.deepEqual(main.filter(link=>link.props["aria-current"]==="page").map(link=>link.props.children),["Monitoring"],"The Monitoring parent stays active for every legacy child URL");
+ const children=navLinks(view,"cp-monitoring-nav");
+ assert.deepEqual(children.map(link=>link.props.children),["Overview / Live Traffic","Usage & Sessions","Connected Devices"]);
+ assert.equal(children.filter(link=>link.props["aria-current"]==="page").length,1);
+ for(const child of children){
+  const target=new URL(child.props.href,"https://example.test/customers/7");
+  assert.equal(target.searchParams.get("from"),"2026-11-01");assert.equal(target.searchParams.get("to"),"2026-11-23");
+  assert.equal(child.props["data-erp-style"],"item:"+child.props["data-menu-key"],"Appearance keys are stable across labels/languages");
+ }
+ const html=renderToStaticMarkup(view.tree);
+ assert.equal((html.match(/>Network Monitoring<\/h2>/g)||[]).length,1,"Every child shares one Monitoring header");
+ assert.equal((html.match(/>Refresh Monitoring<\/button>/g)||[]).length,1,"Every child shares one refresh action");
+ if(tab==="monitoring"){
+  assert.ok(html.includes("PPPoE Traffic Graph")&&html.includes("Monitoring Data Sources")&&html.includes("Monitoring Summary"));
+  assert.ok(!html.includes('<h2 class="cp-bar">Session History')&&!html.includes('<h2 class="cp-bar">Connected Devices'),"Overview keeps summaries without duplicate detail tables");
+ }else if(tab==="usage"){
+  assert.ok(html.includes('<h2 class="cp-bar">Daily Data Usage')&&html.includes('<h2 class="cp-bar">Session History'));
+  assert.ok(html.includes("No usage telemetry recorded for this customer.")&&html.includes("No MikroTik/RADIUS session history available."));
+  assert.ok(!html.includes("PPPoE Traffic Graph"),"Traffic has its own Overview view and is not duplicated in usage history");
+ }else{
+  assert.ok(html.includes('<h2 class="cp-bar">Connected Devices')&&html.includes('<h2 class="cp-bar">Device Change History'));
+  view.data.devices=[{id:1,hostname:"Test CPE",mac_address:"02:00:00:00:00:01",model:"Recorded model",serial_number:"Recorded serial",status:"online",last_seen_at:stamp(6*60_000)}];
+  view.data.deviceHistory=[{id:1,event_type:"Recorded replacement",created_at:"2026-11-23 15:58:06"}];view.render();
+  const recorded=renderToStaticMarkup(view.tree);
+  assert.ok(recorded.includes("Recorded model")&&recorded.includes("Recorded serial")&&recorded.includes("Recorded replacement"),"Full device details and history survive consolidation");
+  assert.ok(recorded.includes("Stale / unverified"),"Moving the device table cannot promote stale stored online data to a live claim");
+ }
+ if(tab!=="devices")assert.ok(elements(view.tree,node=>node.type==="input"&&node.props.name==="tab").some(input=>input.props.value===tab),"Date filtering retains its selected internal view");
+ let prevented=false;
+ children.find(link=>new URL(link.props.href,"https://example.test").searchParams.get("tab")==="usage").props.onClick({preventDefault(){prevented=true;}});
+ assert.ok(prevented);assert.equal(view.params().get("tab"),"usage");assert.equal(view.params().get("from"),"2026-11-01");assert.equal(view.params().get("to"),"2026-11-23");
+ assert.equal(view.timers.size,1,"Internal navigation replaces the timer instead of adding another");
+ view.unmount();
+}
+console.log("PASS customer Monitoring navigation: one parent, three legacy child views, preserved date filters, single refresh lifecycle, nonduplicated details and complete device history.");
