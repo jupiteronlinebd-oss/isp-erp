@@ -1,6 +1,7 @@
 import {useUiLanguage} from "./lib/use-ui-language";
 import {requestLanguage} from "./lib/language-preference";
 import {published,staffProjection} from "./lib/ui-settings.server";
+import {validateUi} from "./lib/ui-contract";
 import {imageUrl,routeKey,loginIdentity} from "./lib/ui-catalog";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
@@ -39,20 +40,20 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   // Published UI customization is presentation-only; its unavailable revision or
   // D1 read failure must not crash every ERP route or change staff authentication.
   const snapshot=await published(runtime.DB,runtime.CACHE).catch(() => null);
-  // KV caches and older UI revisions may contain an incomplete JSON payload.
-  // Treat a malformed *presentation* snapshot as absent rather than crashing
-  // every route before the independent staff authentication/RBAC check.
-  const uiSnapshot = snapshot?.revision
-    && typeof snapshot.config?.branding?.companyName === "string"
-    && typeof snapshot.config.branding.tagline?.en === "string"
-    && typeof snapshot.config.branding.tagline?.bn === "string"
-    && typeof snapshot.config.theme?.activePreset === "string"
-    && Array.isArray(snapshot.config.theme.presets)
-    && Array.isArray(snapshot.config.navigation?.items)
-    && Array.isArray(snapshot.config.actions)
-    && Array.isArray(snapshot.config.widgets)
-    && Array.isArray(snapshot.config.tables)
-    ? snapshot : null;
+  // Published revisions and KV JSON can be stale or malformed despite a
+  // successful read. The shared menu/theme renderers dereference deeply nested
+  // values (preset palettes, typography, navigation children, widget styles).
+  // Validate against the existing publication contract rather than assuming
+  // a few top-level arrays make the snapshot safe to render.
+  let uiSnapshot: typeof snapshot = null;
+  if (snapshot?.revision) {
+    try {
+      validateUi(snapshot.config);
+      uiSnapshot = snapshot;
+    } catch {
+      // Presentation-only failure: retain default menu and auth/RBAC checks.
+    }
+  }
   const brand=uiSnapshot?{...uiSnapshot.config.branding,address:"",helpline:"",publicTheme:uiSnapshot.config.theme}:null;
   if (["/login","/forgot-password","/client/register","/client/login"].includes(pathname) || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
     return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
