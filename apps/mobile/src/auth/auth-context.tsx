@@ -199,37 +199,52 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     return () => { cancelled = true; clearInterval(timer); clearInterval(heartbeatTimer); subscription.remove(); };
   }, [identity]);
   const login = useCallback(async ({ identifier, password }: LoginInput) => {
+    // Invalidate any older sign-in, restore or logout before asynchronous GPS
+    // and server work. The last initiated auth transition wins.
+    const revision = ++sessionRevision.current;
     setError('');
-    const location = await locationPayload();
-    sessionRevision.current++;
-    setRetryOnForeground(false);
-    // A new sign-in attempt must not inherit an earlier pending actor/token.
-    // Keep transient restore failures recoverable until the user signs in again.
-    setIdentity(null);
-    await clearMobileSession();
-    const response = await apiRequest('/api/mobile/unified-login', {
-      method: 'POST',
-      body: JSON.stringify({ identifier: identifier.trim(), password, ...location }),
-    });
-    const body = await asJson(response);
-    if (!response.ok || body?.success !== true) throw new Error(body?.error || 'Sign in failed.');
-    if (body.kind !== 'staff' && body.kind !== 'client') throw new Error('ERP returned an invalid account type.');
-    const kind: ActorKind = body.kind;
-    await saveMobileSession(kind, body.mobileToken);
     try {
-      const verifiedIdentity = await loadIdentity(kind);
-      setIdentity(verifiedIdentity);
-    } catch (error) {
-      // A successful login response grants no access until verification. Retain
-      // its token on transient failure for same-actor restore, not after revocation.
-      if (error instanceof SessionVerificationError && error.revoked) {
-        await clearMobileSession();
-      } else {
-        // The login token is stored but still unverified. A later foreground
-        // event may retry the same actor without exposing protected screens.
-        setRetryOnForeground(Platform.OS !== 'web');
-      }
+      const location = await locationPayload();
+      if (revision !== sessionRevision.current) return;
+      setRetryOnForeground(false);
       setIdentity(null);
+      // Retire any previous actor before submitting new credentials.
+      await clearMobileSession();
+      if (revision !== sessionRevision.current) return;
+      const response = await apiRequest('/api/mobile/unified-login', {
+        method: 'POST',
+        body: JSON.stringify({ identifier: identifier.trim(), password, ...location }),
+      });
+      if (revision !== sessionRevision.current) return;
+      const body = await asJson(response);
+      if (revision !== sessionRevision.current) return;
+      if (!response.ok || body?.success !== true) throw new Error(body?.error || 'Sign in failed.');
+      if (body.kind !== 'staff' && body.kind !== 'client') throw new Error('ERP returned an invalid account type.');
+      const kind: ActorKind = body.kind;
+      // A newer login may begin while SecureStore completes this queued write.
+      await saveMobileSession(kind, body.mobileToken);
+      if (revision !== sessionRevision.current) return;
+      try {
+        const verifiedIdentity = await loadIdentity(kind);
+        if (revision !== sessionRevision.current) return;
+        setIdentity(verifiedIdentity);
+      } catch (error) {
+        if (revision !== sessionRevision.current) return;
+        // Do not grant access until the identity endpoint verifies this token.
+        if (error instanceof SessionVerificationError && error.revoked) {
+          await clearMobileSession();
+          if (revision !== sessionRevision.current) return;
+        } else {
+          setRetryOnForeground(Platform.OS !== 'web');
+        }
+        setIdentity(null);
+        throw error;
+      }
+    } catch (error) {
+      // Neither an obsolete failed request nor its UI error may overwrite a
+      // newer, successfully verified staff or customer session.
+      if (revision !== sessionRevision.current) return;
+      setError(error instanceof Error ? error.message : 'Sign in failed.');
       throw error;
     }
   }, []);
@@ -249,7 +264,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     if (revision === sessionRevision.current) setIdentity(null);
     if (revoke) await revoke;
   }, [identity]);
-  const value = useMemo(() => ({ identity, loading, error, login: async (input: LoginInput) => { try { await login(input); } catch (e) { const message = e instanceof Error ? e.message : 'Sign in failed.'; setError(message); throw e; } }, logout }), [identity, loading, error, login, logout]);
+  const value = useMemo(() => ({ identity, loading, error, login, logout }), [identity, loading, error, login, logout]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 export function useAuth() { const value = useContext(AuthContext); if (!value) throw new Error('AuthProvider missing'); return value; }
