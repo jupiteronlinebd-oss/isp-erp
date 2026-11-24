@@ -101,6 +101,45 @@ def login(identifier):
         raise AssertionError('Synthetic login action was not safely identified') from None
     tap(node)
     (out/'ui-smoke.txt').open('a').write('Synthetic login action tapped\n')
+def await_identity(names, step):
+    # A fix injected before the button tap can predate the actual native GPS
+    # request. Supply fresh fixes only to the disposable emulator while the
+    # real app obtains location and performs the real synthetic HTTPS login.
+    # Never substitute a location payload or bypass the authentication gate.
+    if adb('emu','avd','name').splitlines()[0].strip()!=b'jupiter-qa':
+        raise AssertionError('Refusing synthetic GPS outside QA AVD')
+    phases=set()
+    deadline=time.monotonic()+60
+    while time.monotonic()<deadline:
+        result=adb('emu','geo','fix','90.1','23.5')
+        if b'OK' not in result.splitlines():
+            raise AssertionError('Synthetic emulator GPS injection not acknowledged')
+        try:
+            tree=ui()
+        except (subprocess.SubprocessError, ET.ParseError):
+            time.sleep(1)
+            continue
+        nodes=[n for n in tree.iter('node') if n.get('package')==APP]
+        if any(any(v in names for v in label(n)) for n in nodes):
+            (out/'ui-smoke.txt').open('a').write(step+' passed\n')
+            return
+        # Record only fixed stage names, never UI text, credentials or tokens.
+        if any(any(v in {'Signing in…','লগ ইন হচ্ছে…'} for v in label(n)) for n in nodes):
+            phases.add('signing-in')
+        if any(any(v in {'Log in','লগ ইন'} for v in label(n)) for n in nodes):
+            phases.add('login-visible')
+        if any(any(v in {'Network request failed','Unable to connect.'} for v in label(n)) for n in nodes):
+            phases.add('transport-error')
+        if any(any(v in {'Location permission is required to sign in to JupiterBD ERP.'} for v in label(n)) for n in nodes):
+            phases.add('location-permission-error')
+        if any(any(v in {'Synthetic login rejected','Fixture origin required','Fixture host required','Wrong fixture account'} for v in label(n)) for n in nodes):
+            phases.add('fixture-rejected')
+        if any(any(v in {'Identity is required','Password is required','লগইন আইডি বা ক্লায়েন্ট কোড লিখুন','পাসওয়ার্ড লিখুন'} for v in label(n)) for n in nodes):
+            phases.add('input-required')
+        time.sleep(1)
+    (out/'ui-smoke.txt').open('a').write(step+' not verified; phases='+(','.join(sorted(phases)) or 'none-observed')+'\n')
+    raise AssertionError('Expected synthetic identity was not visible')
+
 def launch_fresh_login():
     adb('shell','am','force-stop',APP)
     response=adb('shell','am','start','-n',APP+'/.MainActivity')
@@ -190,7 +229,7 @@ compact_pass=compact_login_preview()
 if not (normal_pass and compact_pass):
     raise AssertionError('Native login preview captured; initial viewport bounds were not fully verified')
 login('qa-staff@example.invalid')
-visible({'Synthetic Staff'},'Synthetic staff identity')
+await_identity({'Synthetic Staff'},'Synthetic staff identity')
 screenshot('02-staff-dashboard')
 tree=await_tree(lambda t:find(t,{'Menu','মেনু'}) is not None)
 tap(find(tree,{'Menu','মেনু'}))
@@ -209,6 +248,6 @@ if re.search(rb'(^Error|^Exception|unable to resolve)',launch,re.I|re.M):
     raise AssertionError('Synthetic customer activity launch rejected')
 visible({'Password recovery','পাসওয়ার্ড পুনরুদ্ধার'},'Customer cold-launch login')
 login('QA-CUSTOMER')
-visible({'Synthetic Client'},'Synthetic customer portal')
+await_identity({'Synthetic Client'},'Synthetic customer portal')
 visible({'View your invoices','আপনার বিল দেখুন'},'Customer-only bills control',action=True)
 screenshot('04-customer-portal')
