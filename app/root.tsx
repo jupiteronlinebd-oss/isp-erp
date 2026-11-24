@@ -344,8 +344,8 @@ export default function App() {
                     )}
                   </div>
                 </details>
-              ) : item.label === "Network" && networkHome ? (
-                <NavLink key={item.to} to={networkWorkspaceActive?location.pathname:networkHome} end><span className="j-nav-icon" aria-hidden="true">{item.icon}</span>{uiLanguage==="bn"?"নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"}</NavLink>
+              ) : item.label === "Network" ? (
+                networkHome?<NavLink key={item.to} to={networkWorkspaceActive?location.pathname:networkHome} end><span className="j-nav-icon" aria-hidden="true">{item.icon}</span>{uiLanguage==="bn"?"নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"}</NavLink>:null
               ) : item.children ? (
                 <details
                   key={item.to}

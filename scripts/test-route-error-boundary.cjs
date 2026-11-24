@@ -255,7 +255,7 @@ void (async () => {
       if (name.endsWith('.css')) return {};
       if ([
         './lib/use-ui-language', './lib/ui-catalog', './components/PublishedUi',
-        './lib/ui-navigation', './components/ErpAppearance', './components/StaffAccountMenu',
+        './lib/ui-navigation', './components/NetworkManagementNav', './components/ErpAppearance', './components/StaffAccountMenu',
         './components/PageHelp', './components/CustomerSearch',
         './lib/software-subscription', './locales', './lib/ui-language-context',
         './components/SessionLocationGuard', './components/StaffErpPageAudit',

@@ -20,7 +20,7 @@ const destinations: Section[] = [
   ]},
   { id:"topology",label:"Network Topology",bn:"নেটওয়ার্ক টপোলজি",icon:"dashboard",links:[
     {to:"/network/olt-router-discovery#router-topology",label:"Router Topology",permissions:["network.olt.view","network.switch.view"]},
-    {to:"/network",label:"Network Diagram"},
+    {to:"/network",label:"Network Diagram",permissions:["network.view"]},
     {to:"/network/nms",label:"Enterprise NMS & FTTH",permissions:["network.nms.view"]}
   ]},
   { id:"clients",label:"Clients & ONU",bn:"ক্লায়েন্ট ও ONU",icon:"users",links:[
@@ -28,13 +28,13 @@ const destinations: Section[] = [
     {to:"/network#olt-topology-details",label:"PON / Splitter / ONU Topology",permissions:["network.olt.view"]}
   ]},
   { id:"traffic",label:"Traffic & Ping",bn:"ট্রাফিক ও পিং",icon:"chart",links:[
-    {to:"/network/traffic-analytics",label:"Network Traffic Analytics"},
+    {to:"/network/traffic-analytics",label:"Network Traffic Analytics",permissions:["network.view"]},
     {to:"/network/traffic-graphs",label:"Traffic Graph",permissions:["network.mikrotik.view","network.olt.view","network.switch.view"]},
-    {to:"/network/packet-loss",label:"Packet Loss History"},
-    {to:"/network/packet-loss/targets",label:"Ping Targets"}
+    {to:"/network/packet-loss",label:"Packet Loss History",permissions:["network.view","network.mikrotik.view","network.mikrotik.manage"]},
+    {to:"/network/packet-loss/targets",label:"Ping Targets",permissions:["network.view","network.mikrotik.view","network.mikrotik.manage"]}
   ]},
   { id:"settings",label:"IP Management",bn:"আইপি ম্যানেজমেন্ট",icon:"settings",links:[
-    {to:"/network/ip-management",label:"IP Management"}
+    {to:"/network/ip-management",label:"IP Management",permissions:["network.view"]}
   ]}
 ];
 

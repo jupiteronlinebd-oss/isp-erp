@@ -57,3 +57,6 @@
 .rtp :is(button,a,input,select):focus-visible{outline:2px solid var(--rtp-blue);outline-offset:2px}
 @media(max-width:1100px){.rtp-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.rtp-map{grid-column:1/-1;grid-row:2}.rtp-filter{grid-row:1}.rtp-filter label:not(.rtp-checkbox){margin-bottom:7px}}
 @media(max-width:600px){.rtp-grid{padding:6px;gap:6px}.rtp-filter{padding:8px}.rtp-header{padding:10px}.rtp-router-select{width:100%}.rtp-header h2{font-size:16px}.rtp-canvas{padding:12px 10px}.rtp-filter small{font-size:9px}}
+
+/* Neutral common logical rails, not measured port-to-port physical links. */
+.rtp-side:has(.rtp-node){position:relative}.rtp-left:has(.rtp-node):after,.rtp-right:has(.rtp-node):before{content:"";position:absolute;top:48px;bottom:20px;border-left:1px dashed var(--rtp-assigned);pointer-events:none}.rtp-left:has(.rtp-node):after{right:-10px}.rtp-right:has(.rtp-node):before{left:-10px}.rtp-core{position:relative}.rtp-canvas:has(.rtp-left .rtp-node) .rtp-core:before,.rtp-canvas:has(.rtp-right .rtp-node) .rtp-core:after{content:"";position:absolute;top:50%;width:10px;border-top:1px dashed var(--rtp-assigned)}.rtp-core:before{right:100%}.rtp-core:after{left:100%}
