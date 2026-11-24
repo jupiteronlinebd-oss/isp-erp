@@ -12,6 +12,8 @@ from contextlib import nullcontext
 from unittest.mock import patch
 import errno
 import ipaddress
+import http.client
+from urllib.parse import urlsplit, urlencode
 import io
 import json
 import os
@@ -376,12 +378,12 @@ def measured_ping(rows):
             "max_rtt_us": max(times) if times else None}
 
 def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
-          tls_context=ssl.create_default_context):
+          tls_context=ssl.create_default_context, credential=None, test_only=False):
     # Revalidate the selected path before reading or transmitting credentials.
     transport, port, _ = connection_plan({**r, "alternate_management_hosts": []}, ip)
     if measure:
         measurement_config(r)
-    user, password = os.environ.get(r["username_env"]), os.environ.get(r["password_env"])
+    user, password = credential if credential is not None else (os.environ.get(r["username_env"]), os.environ.get(r["password_env"]))
     if not user or not password or len(user) > 256 or len(password) > 1024:
         raise ValueError("credentials unavailable")
     context = None
@@ -409,6 +411,15 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
                 raise ValueError("unexpected login response")
             result["api_authenticated"] = True
             result["api_ssl_authenticated"] = transport == "api-ssl"
+            if test_only:
+                conn.sendall(sentence(IDENTITY))
+                identity = reader.response()
+                if len(identity) != 1 or identity[0].get("serial-number") != expected_serial(r):
+                    raise ValueError("RouterBOARD identity mismatch")
+                conn.sendall(sentence(RESOURCE))
+                health_metrics(reader.response())
+                result["identity_resource_verified"] = True
+                return result
             # New transport modes never interpret measurements for an unpinned router.
             if not measure and (transport == "api" or r.get("access_mode") == "dst_nat"):
                 conn.sendall(sentence(IDENTITY))
@@ -464,6 +475,213 @@ def probe_paths(r, primary, ca, ping, measure=False, run=probe):
             if index == len(paths) - 1:
                 raise
     raise ValueError("no verified configured path")
+
+def sync_endpoint(value):
+    if not isinstance(value, str) or not value.startswith("https://") or any(c.isspace() for c in value):
+        raise ValueError("explicit ERP HTTPS endpoint required")
+    u = urlsplit(value)
+    if not u.hostname or u.username is not None or u.password is not None or u.query or u.fragment or u.path != "/api/nms/agent-config":
+        raise ValueError("invalid ERP configuration endpoint")
+    return u
+
+def strict_json(raw):
+    def unique(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError("duplicate response field")
+            out[k] = v
+        return out
+    def reject(_):
+        raise ValueError("nonfinite JSON")
+    result = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=unique, parse_constant=reject)
+    if not isinstance(result, dict):
+        raise ValueError("response object required")
+    return result
+
+def sync_request(endpoint, router_id, token, body=None, connect=http.client.HTTPSConnection):
+    u = sync_endpoint(endpoint)
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
+        raise ValueError("protected Oracle configuration key required")
+    path = u.path + "?" + urlencode({"collector": "oracle-router", "router_id": router_id})
+    conn = connect(u.hostname, port=u.port or 443, timeout=12)
+    try:
+        data = json.dumps(body, separators=(",", ":")).encode() if body is not None else None
+        conn.request("POST" if data is not None else "GET", path, body=data,
+                     headers={"Authorization": "Bearer " + token, "Accept": "application/json", "Content-Type": "application/json"})
+        response = conn.getresponse()
+        # No redirects or alternate origin, even when a response suggests one.
+        if response.status != 200:
+            raise ValueError("Oracle configuration/ACK unavailable")
+        raw = response.read(16385)
+        if len(raw) > 16384:
+            raise ValueError("response limit")
+        result = strict_json(raw)
+        if result.get("success") is not True or type(result.get("router_id")) is not int or result["router_id"] != router_id:
+            raise ValueError("Oracle receipt mismatch")
+        return result
+    finally:
+        conn.close()
+
+def enrollment(config):
+    if config.get("enabled") is not True or config.get("mode") != "read-only" or config.get("oracle_sync") != "test":
+        raise ValueError("explicit enabled read-only Oracle test enrollment required")
+    sync_endpoint(config.get("endpoint"))
+    interval = config.get("poll_interval_seconds", 60)
+    if type(interval) is not int or not 30 <= interval <= 3600:
+        raise ValueError("invalid sync interval")
+    entries = config.get("routers")
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 20:
+        raise ValueError("bounded enrollment required")
+    selected, ids, tids = [], set(), set()
+    for local in entries:
+        if not isinstance(local, dict):
+            raise ValueError("invalid enrollment")
+        if local.get("enabled") is not True:
+            continue
+        inv, tid = local.get("erp_inventory_router_id"), local.get("telemetry_router_id")
+        if any(type(x) is not int or x < 1 for x in (inv, tid)) or inv in ids or tid in tids or local.get("allow_pppoe_changes") is not False:
+            raise ValueError("unique router mapping and no PPPoE writes required")
+        ids.add(inv)
+        tids.add(tid)
+        expected_serial(local)
+        transport = local.get("allowed_transport")
+        if transport not in ("api", "api-ssl") or type(local.get("allow_public_dst_nat")) is not bool:
+            raise ValueError("explicit transport/public policy required")
+        if transport == "api" and local["allow_public_dst_nat"]:
+            raise ValueError("public plaintext API forbidden")
+        networks = local.get("private_networks")
+        if not isinstance(networks, list) or len(networks) > 32:
+            raise ValueError("bounded private CIDR policy required")
+        for value in networks:
+            n = ipaddress.ip_network(value, strict=True)
+            if not any(n.version == allowed.version and n.subnet_of(allowed) for allowed in NETWORKS):
+                raise ValueError("private CIDR outside approved address classes")
+        if transport == "api-ssl" and (not isinstance(local.get("ca_certificate_path"), str) or not Path(local["ca_certificate_path"]).is_absolute()):
+            raise ValueError("local trusted CA required")
+        selected.append(local)
+    if not selected:
+        raise ValueError("no enabled enrollment")
+    return selected, interval
+
+def candidate_for_local(local, grant):
+    if (grant.get("router_id") != local["erp_inventory_router_id"] or grant.get("telemetry_router_id") != local["telemetry_router_id"]
+            or grant.get("expected_routerboard_serial") != expected_serial(local)
+            or grant.get("transport") != local["allowed_transport"]):
+        raise ValueError("local identity or transport mismatch")
+    ip = ipaddress.ip_address(grant.get("host"))
+    if ip.version != 4:
+        raise ValueError("IPv4 required")
+    mode = grant.get("access_mode")
+    if mode == "dst_nat":
+        if local["allow_public_dst_nat"] is not True:
+            raise ValueError("local public-path permission missing")
+    elif mode == "private":
+        if not any(ip in ipaddress.ip_network(n) for n in local["private_networks"]):
+            raise ValueError("outside locally verified private CIDRs")
+    else:
+        raise ValueError("invalid path")
+    r = {**local, "transport": grant["transport"], "management_host": str(ip), "port": grant["port"], "access_mode": mode,
+         "private_route_confirmed": mode == "private", "source_restriction_confirmed": mode == "dst_nat", "alternate_management_hosts": []}
+    connection_plan(r, str(ip))
+    c = grant.get("credential")
+    if not isinstance(c, dict) or any(not isinstance(c.get(k), str) or not 1 <= len(c[k]) <= limit or any(ord(ch)<32 or ord(ch)==127 for ch in c[k]) for k,limit in (("username",128),("password",256))):
+        raise ValueError("invalid read-only credential")
+    return r, str(ip), local.get("ca_certificate_path") if r["transport"] == "api-ssl" else None, (c["username"],c["password"])
+
+def sync_test_once(endpoint, local, token, request=sync_request, run=probe):
+    inv = local["erp_inventory_router_id"]
+    grant = request(endpoint, inv, token)
+    revision = grant.get("revision")
+    if (grant.get("router_id") != inv or grant.get("telemetry_router_id") != local["telemetry_router_id"]
+            or not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)
+            or grant.get("result") not in ("pending","passed","failed")
+            or grant.get("collection_active") is not False or grant.get("erp_ingest_verified") is not False):
+        raise ValueError("invalid Oracle candidate receipt")
+    if grant["result"] != "pending":
+        return {"router_id":inv,"result":grant["result"],"reason":grant.get("reason")}
+    reason = "local_policy_rejected"
+    try:
+        r, ip, ca, credential = candidate_for_local(local, grant)
+    except (ValueError, TypeError, KeyError):
+        pass
+    else:
+        try:
+            result = run(r, ip, ca, False, credential=credential, test_only=True)
+            reason = "verified" if result.get("identity_resource_verified") is True else "api_identity_or_resource_failed"
+        except ConnectUnavailable:
+            reason = "tcp_unreachable"
+        except ssl.SSLError:
+            reason = "tls_verification_failed"
+        except (OSError, ValueError, EOFError, TypeError, KeyError):
+            reason = "api_identity_or_resource_failed"
+    outcome = "passed" if reason == "verified" else "failed"
+    ack = request(endpoint, inv, token, {"revision":revision,"result":outcome,"reason":reason})
+    if (ack.get("router_id") != inv or ack.get("telemetry_router_id") != local["telemetry_router_id"]
+            or ack.get("revision") != revision or ack.get("result") != outcome or ack.get("reason") != reason
+            or ack.get("collection_active") is not False or ack.get("erp_ingest_verified") is not False):
+        raise ValueError("Oracle test ACK mismatch")
+    return {"router_id":inv,"result":outcome,"reason":reason}
+
+def sync_self_test():
+    endpoint="https://erp.example.net:8443/api/nms/agent-config"
+    local={"enabled":True,"erp_inventory_router_id":7,"telemetry_router_id":8,"expected_routerboard_serial":"TEST-SERIAL",
+           "allowed_transport":"api-ssl","allow_public_dst_nat":True,"private_networks":["10.1.0.0/24"],
+           "allow_pppoe_changes":False,"ca_certificate_path":"/fixture/ca.pem","tls_server_name":"router.example.net"}
+    config={"enabled":True,"mode":"read-only","oracle_sync":"test","endpoint":endpoint,"routers":[local]}
+    assert enrollment(config)[0] == [local]
+    for invalid in ({**config,"enabled":False},{**config,"endpoint":"http://erp.example.net/api/nms/agent-config"},
+                    {**config,"endpoint":endpoint+"?x=1"},{**config,"routers":[{**local,"private_networks":["0.0.0.0/0"]}]}):
+        try:
+            enrollment(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsafe enrollment accepted")
+    token="a"*64
+    grant={"success":True,"router_id":7,"telemetry_router_id":8,"revision":"b"*64,"result":"pending",
+           "collection_active":False,"erp_ingest_verified":False,"host":"8.8.8.8","port":2208,"access_mode":"dst_nat",
+           "transport":"api-ssl","expected_routerboard_serial":"TEST-SERIAL","credential":{"username":"fixture-user","password":"fixture-password"}}
+    calls=[]
+    def request(url, inv, key, body=None):
+        assert (url,inv,key)==(endpoint,7,token)
+        calls.append(body)
+        return grant if body is None else {**grant,**body}
+    def run(r, ip, ca, ping, *, credential, test_only):
+        assert ip==grant["host"] and r["port"]==grant["port"] and ca=="/fixture/ca.pem"
+        assert not ping and test_only and credential==("fixture-user","fixture-password")
+        return {"identity_resource_verified":True}
+    assert sync_test_once(endpoint,local,token,request,run)["result"]=="passed"
+    assert calls[-1]=={"revision":"b"*64,"result":"passed","reason":"verified"}
+    # A changed public IP/port comes from the ERP, not the enrollment file.
+    grant.update(host="1.1.1.1",port=3329,revision="c"*64)
+    assert sync_test_once(endpoint,local,token,request,run)["result"]=="passed"
+    assert calls[-1]["revision"]=="c"*64
+    def forbidden(*args,**kwargs):
+        raise AssertionError("unexpected device connection")
+    for wrong in ({**local,"allow_public_dst_nat":False},{**local,"allowed_transport":"api"},{**local,"expected_routerboard_serial":"OTHER"}):
+        assert sync_test_once(endpoint,wrong,token,request,forbidden)["reason"]=="local_policy_rejected"
+    grant.update(host="10.2.0.1",access_mode="private")
+    assert sync_test_once(endpoint,local,token,request,forbidden)["reason"]=="local_policy_rejected"
+    grant.update(host="10.1.0.2")
+    assert sync_test_once(endpoint,local,token,request,run)["result"]=="passed"
+    grant.update(result="passed",reason="verified")
+    assert sync_test_once(endpoint,local,token,request,forbidden)["result"]=="passed" and calls[-1] is None
+    class Reply:
+        status=200
+        def read(self,n):
+            assert n==16385
+            return json.dumps(grant).encode()
+    class Connection:
+        def __init__(self,host,port,timeout):
+            assert (host,port,timeout)==("erp.example.net",8443,12)
+        def request(self,method,path,body,headers):
+            assert method=="GET" and path=="/api/nms/agent-config?collector=oracle-router&router_id=7"
+            assert headers["Authorization"]=="Bearer "+token and body is None
+        def getresponse(self):return Reply()
+        def close(self):pass
+    assert sync_request(endpoint,7,token,connect=Connection)["result"]=="passed"
+    print("Oracle router dynamic IP/port, local enrollment and exact ACK synthetic checks passed")
 
 def self_test():
     for n in (0, 1, 127, 128, 16383, 16384, 65536):
@@ -736,10 +954,43 @@ def main():
     p.add_argument("--measure", action="store_true", help="explicitly measure aggregate PPPoE/health and one identity-pinned interface")
     p.add_argument("--ping", action="store_true", help="explicitly request three router-originated pings to 1.1.1.1")
     p.add_argument("--self-test", action="store_true")
+    p.add_argument("--sync-test", action="store_true", help="read-only ERP candidate test using one-time local enrollment")
+    p.add_argument("--watch", action="store_true", help="poll approved ERP test candidates at configured interval")
     args = p.parse_args()
-    if args.self_test and not (args.config or args.probe or args.ping or args.measure):
+    if args.self_test and not (args.config or args.probe or args.ping or args.measure or args.sync_test or args.watch):
         self_test()
+        sync_self_test()
         return
+    if args.sync_test:
+        if not args.config or args.probe or args.measure or args.ping or args.self_test:
+            p.error("choose --config with --sync-test [--watch]")
+        try:
+            path=Path(args.config)
+            if not path.is_file() or path.stat().st_mode & 0o077:
+                raise ValueError("private enrollment required")
+            config=json.loads(path.read_text())
+            selected, interval=enrollment(config)
+            token=os.environ.get("JUPITER_ORACLE_CONFIG_TOKEN","")
+            if not re.fullmatch(r"[0-9a-f]{64}",token):
+                raise ValueError("protected Oracle key required")
+        except (OSError, ValueError, TypeError, KeyError):
+            print("Invalid or disabled Oracle router test enrollment",file=sys.stderr)
+            sys.exit(2)
+        while True:
+            failed=False
+            for local in selected:
+                try:
+                    print(json.dumps(sync_test_once(config["endpoint"],local,token)),flush=True)
+                except (OSError,ValueError,TypeError,KeyError,http.client.HTTPException):
+                    print(json.dumps({"router_id":local["erp_inventory_router_id"],"result":"sync_unavailable"}),flush=True)
+                    failed=True
+            if not args.watch:
+                if failed:
+                    sys.exit(2)
+                return
+            time.sleep(interval)
+    if args.watch:
+        p.error("--watch requires --sync-test")
     if not args.config or not args.probe or args.self_test:
         p.error("choose --self-test or --config with --probe")
     try:

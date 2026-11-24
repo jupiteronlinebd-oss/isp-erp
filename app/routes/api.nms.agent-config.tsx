@@ -1,9 +1,10 @@
 import type { LoaderFunctionArgs,ActionFunctionArgs } from "react-router";
 import { digestHex, type AuthEnv } from "../lib/auth.server";
-import { decryptNmsSnmpCredential,oracleSyncMachine } from "../lib/nms-snmp-secret.server";
+import { decryptNmsSnmpCredential,oracleSyncMachine,oracleRouterMachine } from "../lib/nms-snmp-secret.server";
 const json=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 export async function loader({request,context}:LoaderFunctionArgs){
  if(request.method!=="GET")return json({success:false,error:"Method not allowed"},405);
+ if(new URL(request.url).searchParams.get("collector")==="oracle-router")return oracleRouterMachine(request,context.cloudflare.env as AuthEnv&{NID_ENCRYPTION_KEY?:string});
  if(new URL(request.url).searchParams.get("collector")==="oracle")return oracleSyncMachine(request,context.cloudflare.env as AuthEnv&{NID_ENCRYPTION_KEY?:string});
  const env=context.cloudflare.env as AuthEnv & {NID_ENCRYPTION_KEY?:string};const auth=request.headers.get("Authorization")||"",token=auth.startsWith("Bearer ")?auth.slice(7).trim():"";
  if(!/^[0-9a-f]{64}$/i.test(token))return json({success:false,error:"Bearer token required"},401);
@@ -15,6 +16,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
 }
 
 export async function action({request,context}:ActionFunctionArgs){
+ if(request.method==="POST"&&new URL(request.url).searchParams.get("collector")==="oracle-router")return oracleRouterMachine(request,context.cloudflare.env as AuthEnv&{NID_ENCRYPTION_KEY?:string});
  if(request.method!=="POST"||new URL(request.url).searchParams.get("collector")!=="oracle")return json({success:false,error:"Method not allowed"},405);
  return oracleSyncMachine(request,context.cloudflare.env as AuthEnv&{NID_ENCRYPTION_KEY?:string});
 }
