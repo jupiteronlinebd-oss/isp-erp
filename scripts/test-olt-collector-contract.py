@@ -55,7 +55,7 @@ for(const bad of [{...ack,accepted:0},{...ack,device_id:8},{...ack,timestamp:'wr
 // fail closed even when the last value would otherwise match a valid ACK.
 for(const raw of [
  JSON.stringify(ack).replace('"success":true','"success":false,"success":true'),
- JSON.stringify(ack).replace('"device_id":7','"device_id":8,"device_\u0069d":7'.replace('\\u0069','\\u0069')),
+ JSON.stringify(ack).replace('"device_id":7','"device_id":8,"device_\\u0069d":7'),
  JSON.stringify(ack).replace(/}$/,' ,"extra":{"a":1,"a":2}}'),
  JSON.stringify(ack).replace(/}$/,' ,"extra":1e999}'),
  'null','[]','{'
