@@ -545,7 +545,17 @@ console.log('PASS customer network summary: dual permission checks, customer/OLT
 sqlite.exec("ALTER TABLE nms_onu_pppoe_mappings ADD COLUMN router_bridge_interface TEXT; ALTER TABLE nms_onu_pppoe_mappings ADD COLUMN router_vlan_id INTEGER; UPDATE nms_onu_pppoe_mappings SET router_bridge_interface='bridge-olt',router_vlan_id=100");
 principal=actor(100,'staff',['customers.view','network.nms.view','network.olt.view']);
 queries=[];
-let compact=await call('?view=network');
+// The fixture above inserted 105 more scoped customers; the target ONU's
+// customer is no longer on page one. Exercise the full page separately,
+// then explicitly search the known fixture identity to verify its mapping.
+const fullCompact=await call('?view=network');
+assert.equal(fullCompact.clients.length,100);
+assert.equal(fullCompact.compactOpticalAvailable,true);
+assert.ok(queries.every(query=>query.args.length<=100));
+assert.equal(queries.filter(q=>q.sql.includes('SELECT m.customer_id,d.name AS olt_name')).length,2,'Full page optical reads are bounded by D1 limits');
+queries=[];
+let compact=await call('?view=network&q=shared');
+assert.ok(compact.clients.some(c=>c.id===1),'Target scoped customer must be on the selected page');
 assert.equal(compact.networkView,true);
 assert.equal(compact.canReadCompactOptical,true);
 assert.equal(compact.compactOpticalAvailable,true);
@@ -562,22 +572,22 @@ assert.match(compactHtml,/name="view" value="network"/);
 assert.ok(!compactHtml.includes('role="switch"'),'Read-only compact view does not mount device controls');
 assert.ok(!compactHtml.includes('Foreign OLT'));
 sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-301));
-routeData=await call('?view=network');
+routeData=await call('?view=network&q=shared');
 assert.doesNotMatch(renderPage(),/-18\.4 dBm/,'Stale optical reading is not rendered as current');
 sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-5));
 sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=20");
-compact=await call('?view=network');
+compact=await call('?view=network&q=shared');
 assert.ok(compact.clients.every(c=>!c.compactOptical),'Foreign device invalidates the compact mapping');
 sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=10");
 principal=actor(100,'staff',['customers.view','network.olt.view']);
-queries=[];compact=await call('?view=network');
+queries=[];compact=await call('?view=network&q=shared');
 assert.equal(compact.canReadCompactOptical,false);
 assert.ok(compact.clients.every(c=>!c.compactOptical));
 assert.ok(queries.every(q=>!q.sql.includes('SELECT m.customer_id,d.name AS olt_name')));
 principal=actor(100,'staff',['customers.view','network.nms.view','network.olt.view']);
 queries=[];await call();
 assert.ok(queries.every(q=>!q.sql.includes('SELECT m.customer_id,d.name AS olt_name')),'Standard view does not add an optical query');
-failedQuery='nms_onu_pppoe_mappings';compact=await call('?view=network');failedQuery='';
+failedQuery='nms_onu_pppoe_mappings';compact=await call('?view=network&q=shared');failedQuery='';
 assert.equal(compact.compactOpticalAvailable,false);
 assert.ok(compact.clients.every(c=>!c.compactOptical),'Optical read fails closed');
 const {buildRouterTopology}=load('app/components/RouterTopologyPanel.tsx');
