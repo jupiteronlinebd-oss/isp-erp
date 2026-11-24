@@ -160,12 +160,16 @@ def compact_login_preview():
     original=display_defaults()
     try:
         adb('shell','am','force-stop',APP)
-        adb('shell','wm','size','360x640')
-        adb('shell','wm','density','160')
-        if b'Override size: 360x640' not in adb('shell','wm','size') or b'Override density: 160' not in adb('shell','wm','density'):
+        # 2x raw raster at the same 360x640dp, never post-resize a 1x PNG.
+        width,height,density=720,1280,320
+        adb('shell','wm','size',f'{width}x{height}')
+        adb('shell','wm','density',str(density))
+        sizes=adb('shell','wm','size').splitlines()
+        densities=adb('shell','wm','density').splitlines()
+        if f'Override size: {width}x{height}'.encode() not in sizes or f'Override density: {density}'.encode() not in densities:
             raise AssertionError('QA compact display override verification failed')
         launch_fresh_login()
-        compact_pass=capture_login_viewport('01b-login-360x640dp',(360,640),160,'Compact')
+        compact_pass=capture_login_viewport('01b-login-360x640dp-2x',(width,height),density,'Compact')
     finally:
         # Nested finally ensures both independent resets are attempted on failure.
         try: adb('shell','am','force-stop',APP)
