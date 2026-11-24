@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
+import './test-mobile-auth-runtime.mjs';
+import './test-mobile-storage-serial.mjs';
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const read = path => readFileSync(path, 'utf8');
@@ -27,6 +29,63 @@ assert.match(source, /'BTRC Reports':'বিটিআরসি রিপোর�
 assert.match(source, /'Open module →':'মডিউল খুলুন →'/);
 assert.match(source, /onPress=\{openPasswordRecovery\}/);
 const modules = loadTs('apps/mobile/src/lib/staff-modules.ts');
+const sessionPolicy = loadTs('apps/mobile/src/auth/staff-session-policy.ts');
+for (const [status, body, expected] of [
+  [401, null, true],
+  [401, { error: 'Session expired' }, true],
+  [403, { should_logout: true }, true],
+  [403, { should_logout: false }, false],
+  [403, { should_logout: 'true' }, false],
+  [403, { error: 'Permission denied' }, false],
+  [403, null, false],
+  [400, { should_logout: true }, false],
+  [500, { should_logout: true }, false],
+  [503, { retryable: true }, false],
+  [429, { error: 'Rate limited' }, false],
+  [403, [], false],
+  [200, { should_logout: true }, false],
+]) assert.equal(sessionPolicy.shouldEndStaffSession(status, body), expected, 'Unexpected staff session revocation decision for HTTP ' + status);
+assert.match(read('apps/mobile/src/auth/auth-context.tsx'), /if \(!shouldEndStaffSession\(response\.status, body\)\) return false;/);
+assert.match(read('apps/mobile/src/auth/auth-context.tsx'), /typeof body\?\.error === 'string'/, 'A JSON null body must not prevent 401 session revocation');
+
+const nativeAuth = read('apps/mobile/src/auth/auth-context.tsx');
+assert.match(nativeAuth, /class SessionVerificationError extends Error/,
+  'Restored identity failures must retain an explicit server revocation decision');
+assert.match(nativeAuth, /shouldEndStaffSession\(response\.status, body\)/,
+  'Identity restore must use the same strict 401/explicit 403 revocation policy');
+assert.match(nativeAuth, /if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);/,
+  'Temporary server/network failures must not erase the secure stored token');
+assert.match(nativeAuth, /body\?\.success !== true/,
+  'A failed or missing identity payload must never grant native access');
+assert.match(nativeAuth, /setIdentity\(null\);[\s\S]*?finally \{[\s\S]*?setLoading\(false\);/,
+  'Unverified restored sessions must remain signed out until server acceptance');
+
+
+// Post-login revalidation must never expose an unverified staff/customer identity.
+// An explicitly revoked session clears secure storage; a transient outage must
+// leave the identity null and must not silently redirect into another role.
+const loginFlow = nativeAuth.split('const login = useCallback(')[1]?.split('const logout = useCallback(')[0];
+assert.ok(loginFlow, 'Native login flow must remain present');
+assert.match(loginFlow, /await saveMobileSession\(kind, body\.mobileToken\);/);
+assert.match(loginFlow, /const revision = \+\+sessionRevision\.current;[\s\S]*?const response = await apiRequest\('\/api\/mobile\/unified-login'/,
+  'A new sign-in must invalidate previous asynchronous auth transitions before sending credentials');
+assert.match(loginFlow, /const verifiedIdentity = await loadIdentity\(kind\);\s*if \(revision !== sessionRevision\.current\) return;\s*setIdentity\(verifiedIdentity\);/,
+  'Only successfully revalidated identities may enter an authenticated native route');
+assert.match(loginFlow, /catch \(error\) \{\s*if \(revision !== sessionRevision\.current\) return;[\s\S]*?if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);\s*if \(revision !== sessionRevision\.current\) return;\s*\}[\s\S]*?setIdentity\(null\);\s*throw error;/,
+  'Failed post-login verification must keep identity null and clear stored credentials on revocation');
+const restoreFlow = nativeAuth.split('const restore = useCallback(')[1]?.split('useEffect(() => { const timer')[0];
+assert.ok(restoreFlow, 'Native session restoration flow must remain present');
+assert.match(restoreFlow, /if \(kind\) \{\s*const verified = await loadIdentity\(kind\);[\s\S]*?setIdentity\(verified\);/,
+  'A known saved staff actor must never be silently switched to a customer actor');
+assert.match(restoreFlow, /setIdentity\(null\);[\s\S]*?finally \{[\s\S]*?setLoading\(false\);/,
+  'Unverified restored sessions must remain inaccessible');
+assert.match(restoreFlow, /if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);/,
+  'Server-confirmed revocations must clear stored credentials during restore');
+assert.match(restoreFlow, /revision !== sessionRevision\.current/,
+  'A previous restore must not clobber a new login or its saved token');
+assert.match(nativeAuth, /if \(Platform\.OS === 'web' \|\| !retryOnForeground \|\| identity\) return;/,
+  'Only unverified saved native sessions may retry on foreground');
+
 const staff = (permissions, role = 'staff') => ({ kind: 'staff', role, permissions, staffId: 10, name: 'Fixture' });
 const customer = { kind: 'client', role: 'client', permissions: ['*'], name: 'Fixture' };
 const admin = staff(['*'], 'admin');
@@ -94,6 +153,7 @@ const operations = loadTs('apps/mobile/src/app/operations.tsx', {
   'react-native-safe-area-context': {}, '@/auth/auth-context': {},
   '@/lib/api': { apiRequest: () => { throw new Error('Unexpected live request'); } },
   '@/lib/staff-modules': modules,
+  '@/components/mobile-shell': {}, '@/components/app-icon': {}, '@/lib/mobile-language': {},
 });
 const createInput = { kind: 'create', customerId: 7, subject: ' Test issue ', description: ' Test details ', priority: 'high' };
 const writes = [];
@@ -144,5 +204,131 @@ assert.match(clientSource, /if\(submittingTicket\.current\)return/);
 assert.match(clientSource, /submittingTicket\.current=true;setSending\(true\)/);
 assert.match(clientSource, /finally\{submittingTicket\.current=false;setSending\(false\);\}/);
 console.log('Native customer refresh ordering, unmount cancellation and ticket double-tap lock passed');
+
+// Render the route wrapper with controlled identities. The inner component
+// must not mount (and thus cannot read customer data) for unauthorized actors.
+// React's keyed reconciliation remounts all inner state when the code changes.
+let routeIdentity = null;
+const customerElement = (type, props, key) => ({ type, props, key });
+const customerRoute = loadTs('apps/mobile/src/app/client.tsx', {
+  'react': {},
+  'react/jsx-runtime': { jsx: customerElement, jsxs: customerElement },
+  'react-native': { SafeAreaView: 'SafeAreaView', View: 'View', Text: 'Text', Pressable: 'Pressable', StyleSheet: { create: styles => styles } },
+  'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+  'expo-router': { router: { replace() {} } },
+  '@/auth/auth-context': { useAuth: () => ({ identity: routeIdentity, logout: async () => {} }) },
+  '@/lib/api': { apiRequest: () => { throw new Error('Route wrapper must not request customer data'); } },
+  '@/components/brand': {},
+  '@/components/app-icon': {},
+  '@/lib/mobile-language': { useMobileLanguage: () => ({ language: 'en' }) },
+}).default;
+for (const unauthorized of [null, staff(['*']), { kind: 'client', name: 'Missing code' }]) {
+  routeIdentity = unauthorized;
+  assert.equal(customerRoute().type, 'SafeAreaView', 'Unverified customer must not mount dashboard');
+}
+routeIdentity = { kind: 'client', name: 'Customer A', customerCode: 'A' };
+const firstCustomer = customerRoute();
+assert.equal(typeof firstCustomer.type, 'function');
+assert.equal(firstCustomer.key, 'A');
+assert.equal(firstCustomer.props.identity, routeIdentity);
+routeIdentity = { kind: 'client', name: 'Customer B', customerCode: 'B' };
+const nextCustomer = customerRoute();
+assert.equal(nextCustomer.type, firstCustomer.type);
+assert.equal(nextCustomer.key, 'B');
+assert.notEqual(nextCustomer.key, firstCustomer.key, 'Account switch must remount private dashboard state');
+routeIdentity = null;
+assert.equal(customerRoute().type, 'SafeAreaView', 'Logout must unmount private dashboard state');
+assert.match(clientSource, /if\(!active\.current\)return;const requestId/);
+assert.match(clientSource, /active\.current=false;clearTimeout\(timer\);requestSequence\.current\+\+/);
+assert.match(clientSource, /await asJson\(r\);if\(!active\.current\)return;if\(!r\.ok/);
+assert.match(clientSource, /if\(\(r\.status===401\|\|r\.status===403\)&&requestId===requestSequence\.current\)setData\(null\)/);
+console.log('Customer account route isolation and authorization-loss guards passed');
+
 console.log('Native Support create/status validation, review gate, role policy, double-tap lock and expired/uncertain handling passed');
 console.log('Native modules, role navigation, read adapter authorization and credential allowlists passed');
+
+// The home dashboard reads only permitted APIs and distinguishes unavailable data
+// from real zeroes. Fixtures exercise the API shapes without live ERP requests.
+const dashboardApi = loadTs('apps/mobile/src/lib/staff-dashboard.ts', { './staff-modules': modules });
+const plainDashboard = value => JSON.parse(JSON.stringify(value));
+const dashboardPaths = identity => plainDashboard(dashboardApi.dashboardReads(identity)).map(read => read.path);
+for (const identity of [null, customer, staff([]), staff(['support.view', 'network.view'])]) {
+  assert.deepEqual(dashboardPaths(identity), [], 'Unrelated permissions and customer sessions must not read staff dashboards');
+  let reads = 0;
+  const snapshot = await dashboardApi.loadStaffDashboard(identity, async () => { reads++; throw new Error('Unexpected request'); });
+  assert.equal(reads, 0);
+  for (const key of ['counts', 'collections', 'invoices', 'tickets']) assert.equal(snapshot[key], null);
+  assert.equal(snapshot.errors.length, 0);
+}
+for (const [permission, path] of [
+  ['dashboard.view', '/api/dashboard'],
+  ['payments.view', '/api/payments?page=1'],
+  ['billing.view', '/api/invoices'],
+  ['customers.view', '/api/tickets'],
+]) assert.deepEqual(dashboardPaths(staff([permission])), [path], `${permission} must not imply access to another module`);
+const allDashboardPaths = ['/api/dashboard', '/api/payments?page=1', '/api/invoices', '/api/tickets'];
+assert.deepEqual(dashboardPaths(admin), allDashboardPaths);
+assert.deepEqual(dashboardPaths(staff(['*'], 'super_admin')), allDashboardPaths);
+
+for (const value of [null, undefined, '', '   ', false, true, [], [7], {}, 'unknown', -1, '-2', NaN, Infinity]) {
+  assert.equal(dashboardApi.dashboardNumber(value), null, 'Absent, malformed or negative readings must not become measured zeroes');
+}
+assert.equal(dashboardApi.dashboardNumber(0), 0);
+assert.equal(dashboardApi.dashboardNumber('0'), 0);
+assert.equal(dashboardApi.dashboardNumber('1250.50'), 1250.5);
+
+const dashboardFixtures = {
+  '/api/dashboard': { success: true, data: { customers: 72, activeCustomers: 41, invoices: 5000, unpaidInvoices: null } },
+  // This existing endpoint intentionally has no `success` field; summary is
+  // today's completed collection, while payments is merely the returned page.
+  '/api/payments?page=1': { payments: [{ amount: 99 }], summary: { transactions: 2, collected: 1250.5 }, total: 45 },
+  '/api/invoices': { success: true, data: [
+    { id: 1, status: 'paid' }, { id: 2, status: 'PAID' }, { id: 3, status: 'unpaid' },
+    { id: 4, status: 'partial' }, { id: 5, status: 'overdue' }, { id: 6, status: 'cancelled' },
+    { id: 7, status: 'new-status' }, { id: 8 },
+  ] },
+  '/api/tickets': { success: true, data: [{ id: 2, status: 'in_progress' }, { id: 3, status: 'closed' }] },
+};
+const dashboardCalls = [];
+const beforeDashboardLoad = Date.now();
+const loadedDashboard = await dashboardApi.loadStaffDashboard(admin, async path => {
+  dashboardCalls.push(path);
+  assert.ok(Object.hasOwn(dashboardFixtures, path), `Unexpected dashboard path: ${path}`);
+  return Response.json(dashboardFixtures[path]);
+});
+assert.deepEqual(dashboardCalls.sort(), [...allDashboardPaths].sort());
+assert.equal(loadedDashboard.counts.activeCustomers, 41, 'Use the real API activeCustomers key');
+assert.equal(dashboardApi.dashboardNumber(loadedDashboard.counts.unpaidInvoices), null);
+assert.equal(loadedDashboard.collections.collected, 1250.5, 'Collection amount comes from summary, never a sum of the first page');
+assert.equal(loadedDashboard.collections.transactions, 2);
+assert.equal(loadedDashboard.tickets.length, 2);
+assert.equal(loadedDashboard.errors.length, 0);
+assert.ok(loadedDashboard.refreshedAt >= beforeDashboardLoad && loadedDashboard.refreshedAt <= Date.now());
+const invoiceSubset = dashboardApi.invoiceStatusCounts(loadedDashboard.invoices);
+assert.deepEqual(plainDashboard(invoiceSubset), { paid: 2, unpaid: 1, partial: 1, overdue: 1, cancelled: 1, unknown: 2 });
+assert.equal(Object.values(invoiceSubset).reduce((total, count) => total + count, 0), loadedDashboard.invoices.length, 'Invoice chart describes only loaded records, not the global invoice count');
+assert.notEqual(loadedDashboard.invoices.length, loadedDashboard.counts.invoices);
+assert.equal(dashboardApi.invoiceStatusCounts(null), null);
+assert.equal(Object.values(dashboardApi.invoiceStatusCounts([])).reduce((total, count) => total + count, 0), 0);
+
+const failedDashboard = await dashboardApi.loadStaffDashboard(admin, async path => {
+  if (path === '/api/dashboard') throw new Error('Network unavailable');
+  if (path === '/api/payments?page=1') return Response.json({ summary: { collected: 0 } }, { status: 503 });
+  if (path === '/api/invoices') return Response.json({ success: false, data: [] });
+  return new Response('not JSON', { status: 200 });
+});
+for (const key of ['counts', 'collections', 'invoices', 'tickets']) assert.equal(failedDashboard[key], null, 'Failed reads must remain unavailable');
+assert.deepEqual(Array.from(failedDashboard.errors).sort(), ['collections', 'counts', 'invoices', 'tickets']);
+for (const body of [null, [], 'wrong body', { success: true, data: {} }]) {
+  const malformedDashboard = await dashboardApi.loadStaffDashboard(staff(['billing.view']), async () => Response.json(body));
+  assert.equal(malformedDashboard.invoices, null);
+  assert.deepEqual(Array.from(malformedDashboard.errors), ['invoices']);
+}
+const partialDashboard = await dashboardApi.loadStaffDashboard(staff(['dashboard.view', 'billing.view']), async path =>
+  path === '/api/dashboard'
+    ? Response.json({ success: false }, { status: 403 })
+    : Response.json({ success: true, data: [] }));
+assert.equal(partialDashboard.counts, null);
+assert.deepEqual(plainDashboard(partialDashboard.invoices), [], 'One failed module must not discard an independently successful empty result');
+assert.deepEqual(Array.from(partialDashboard.errors), ['counts']);
+console.log('Staff dashboard permission boundaries, unavailable readings, API shapes, invoice subsets and isolated failures passed');

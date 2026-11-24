@@ -18,10 +18,8 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#123b54",
-        "foregroundImage": "./assets/images/icon.png",
-        "backgroundImage": "./assets/images/android-icon-background.png",
-        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+        "backgroundColor": "#ffffff",
+        "foregroundImage": "./assets/images/android-icon-foreground.png"
       },
       "predictiveBackGestureEnabled": false,
       "package": "bd.jupiter.erp.mobile",
@@ -39,8 +37,8 @@
       "favicon": "./assets/images/favicon.png",
       "name": "JupiterBD ERP Mobile",
       "shortName": "JupiterBD",
-      "themeColor": "#123b54",
-      "backgroundColor": "#f2f6fa",
+      "themeColor": "#496f9d",
+      "backgroundColor": "#ffffff",
       "display": "standalone",
       "startUrl": "./",
       "orientation": "portrait"
@@ -50,9 +48,14 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#208AEF",
+          "backgroundColor": "#F5F2FF",
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 76
+          "imageWidth": 220,
+          "resizeMode": "contain",
+          "dark": {
+            "backgroundColor": "#F5F2FF",
+            "image": "./assets/images/splash-icon.png"
+          }
         }
       ],
       "expo-secure-store",

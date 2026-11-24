@@ -1,0 +1,136 @@
+name: Build JupiterBD Android APK on Ubuntu (manual candidate)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: 'Full SHA of the reviewed main or integrated candidate commit'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: jupiterbd-mobile-eas-production
+  cancel-in-progress: false
+jobs:
+  android-local-apk:
+    if: github.repository == 'jupiteronlinebd-oss/isp-erp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: apps/mobile
+    env:
+      CI: '1'
+    steps:
+      - name: Reject unapproved ref or unexpected SHA before any credential access
+        working-directory: .
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/heads/test/mobile-integrated-711-713-20261123) ;;
+            *) echo 'Ref is not an approved Android build branch'; exit 1 ;;
+          esac
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install mobile dependencies
+        run: npm ci --include=dev --no-audit --no-fund
+      - name: Lint and typecheck
+        run: |
+          npm run lint
+          npm run typecheck
+      - name: Native authentication and permission regression gate
+        working-directory: .
+        env:
+          NODE_PATH: ${{ github.workspace }}/apps/mobile/node_modules
+        run: node scripts/test-mobile-native-role-navigation.mjs
+      - name: Confirm exact checkout, production APK profile and inspection tools
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          node -e 'const a=require("./app.json").expo; const e=require("./eas.json"); if(a.owner!=="jupiterbd" || a.extra?.eas?.projectId!=="2a22ea50-2904-4f62-8171-57a399d4d454" || a.android?.package!=="bd.jupiter.erp.mobile" || e.cli?.appVersionSource!=="remote" || e.build?.production?.android?.buildType!=="apk" || e.build?.production?.autoIncrement!==true || e.build?.production?.credentialsSource==="local") process.exit(1)'
+          node ../../scripts/verify-mobile-apk.mjs --check-tools
+      - name: Build signed APK on the ephemeral Ubuntu runner
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$EXPO_TOKEN"
+          mkdir -p "$RUNNER_TEMP/jupiterbd-mobile-candidate"
+          export EXPO_PUBLIC_SOURCE_SHA="$GITHUB_SHA"
+          # EAS fetches its existing managed signing credentials. No rotation, export,
+          # submission, caching of signing files or production publication.
+          npx --yes eas-cli@27.10.0 build --platform android --profile production --local --non-interactive --freeze-credentials --output "$RUNNER_TEMP/jupiterbd-mobile-candidate/JupiterBD-ERP-Android.apk"
+      - name: Verify embedded source SHA in the actual APK
+        run: |
+          python3 - <<'PY'
+          import json, os, zipfile
+          from pathlib import Path
+          apk = Path(os.environ["RUNNER_TEMP"]) / "jupiterbd-mobile-candidate/JupiterBD-ERP-Android.apk"
+          expected = os.environ["GITHUB_SHA"]
+          assert apk.is_file() and 1024 < apk.stat().st_size <= 512 * 1024 * 1024, "Invalid APK size"
+          with zipfile.ZipFile(apk) as z:
+              configs = [i for i in z.infolist() if i.file_size <= 2 * 1024 * 1024 and i.filename.startswith(("assets/", "res/raw/")) and ("config" in i.filename.lower() or "manifest" in i.filename.lower())]
+              matched = False
+              for i in configs:
+                  try:
+                      data = json.loads(z.read(i))
+                  except (ValueError, UnicodeError):
+                      continue
+                  if not isinstance(data, dict):
+                      continue
+                  extra = data.get("extra")
+                  if not isinstance(extra, dict):
+                      continue
+                  expo_client = extra.get("expoClient")
+                  nested = expo_client.get("extra") if isinstance(expo_client, dict) else None
+                  if extra.get("sourceSha") == expected or (isinstance(nested, dict) and nested.get("sourceSha") == expected):
+                      matched = True
+                      break
+              assert matched, "Exact source SHA was not found in embedded Expo config; refusing artifact"
+          print("Embedded Expo source SHA verified")
+          PY
+      - name: Verify APK signature continuity, package, version and SHA-256
+        run: |
+          node --input-type=module <<'JS'
+          import { createHash } from 'node:crypto';
+          import { execFileSync } from 'node:child_process';
+          import { createReadStream, readFileSync, writeFileSync, statSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { findBuildTools, parseBadging, inspectApk } from '../../scripts/verify-mobile-apk.mjs';
+          const dir = join(process.env.RUNNER_TEMP, 'jupiterbd-mobile-candidate');
+          const apk = join(dir, 'JupiterBD-ERP-Android.apk');
+          const tools = await findBuildTools();
+          const metadata = parseBadging(execFileSync(tools.aapt, ['dump','badging',apk], {encoding:'utf8',timeout:120000,maxBuffer:8*1024*1024}));
+          const app = JSON.parse(readFileSync('app.json','utf8')).expo;
+          if (Number(metadata.versionCode) <= 18) throw Error('APK versionCode must exceed last verified version 18');
+          const inspected = inspectApk(apk, tools, {appBuildVersion:metadata.versionCode,appVersion:app.version});
+          const pinned = 'f73260cc3780a78ea7450f043ad31f5071c353096bf09152cfadf7e47d22c75f';
+          if (inspected.signingCertificateSha256.length !== 1 || inspected.signingCertificateSha256[0] !== pinned) throw Error('Existing verified APK signer continuity failed');
+          const hash = createHash('sha256');
+          for await (const chunk of createReadStream(apk)) hash.update(chunk);
+          const manifest = {sourceSha:process.env.GITHUB_SHA, buildType:'github-runner-local-eas', workflowRunId:process.env.GITHUB_RUN_ID, apkFile:'JupiterBD-ERP-Android.apk', version:inspected.versionName, ...inspected, embeddedSourceVerified:true, signerContinuityVerified:true, sizeBytes:statSync(apk).size, sha256:hash.digest('hex'), verifiedAt:new Date().toISOString()};
+          writeFileSync(join(dir,'android-release.json'), JSON.stringify(manifest,null,2)+'\n');
+          console.log('Verified signed local Android candidate',manifest.sourceSha,manifest.versionCode,manifest.sha256);
+          JS
+      - name: Preserve only verified APK and manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: jupiterbd-android-local-candidate-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/jupiterbd-mobile-candidate/JupiterBD-ERP-Android.apk
+            ${{ runner.temp }}/jupiterbd-mobile-candidate/android-release.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
