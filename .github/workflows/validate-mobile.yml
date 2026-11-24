@@ -31,36 +31,29 @@ jobs:
           require 'open3'
           workflow = YAML.safe_load(File.read('.github/workflows/build-mobile-apk-local.yml'))
           triggers = workflow.fetch('on') { workflow.fetch(true) }
-          # The integrated candidate initially has an automatic trial workflow.
-          # Only the guarded manual replacement is subject to this release gate.
-          if triggers.key?('workflow_dispatch') && !triggers.key?('push')
-            abort 'Unexpected release triggers' unless triggers.keys == ['workflow_dispatch']
-            abort 'Release token permissions changed' unless workflow['permissions'] == {'contents' => 'read'}
-            job = workflow.fetch('jobs').fetch('android-local-apk')
-            first = job.fetch('steps').first
-            abort 'Release guard must precede checkout and credentials' unless first['name'] == 'Reject unapproved ref or unexpected SHA before any credential access' && first['uses'].nil?
-            abort 'Unexpected release guard environment' unless first.fetch('env').keys == ['EXPECTED_SHA']
-            sha = 'a' * 40
-            cases = [
-              ['refs/heads/main', sha, sha, true],
-              ['refs/heads/test/mobile-integrated-711-713-20261123', sha, sha, true],
-              ['refs/heads/untrusted', sha, sha, false],
-              ['refs/tags/main', sha, sha, false],
-              ['refs/pull/806/merge', sha, sha, false],
-              ['refs/heads/main', sha, 'b' * 40, false],
-              ['refs/heads/main', sha, sha[0, 7], false],
-              ['refs/heads/main', sha, '', false],
-              ['refs/heads/main', sha, 'A' * 40, false]
-            ]
-            cases.each do |ref, actual, expected, accept|
-              _, status = Open3.capture2e({'GITHUB_REF' => ref, 'GITHUB_SHA' => actual, 'EXPECTED_SHA' => expected}, '/bin/bash', '-c', first.fetch('run'), unsetenv_others: true)
-              abort "Release guard mismatch for #{ref}: expected acceptance #{accept}" unless status.success? == accept
-            end
-            puts "Manual release guard: #{cases.size} cases passed without credentials"
-          else
-            abort 'Manual release workflow is required for this stacked PR' if ENV['GITHUB_BASE_REF'] == 'test/mobile-integrated-711-713-20261123'
-            puts 'Legacy candidate workflow: manual-release checks not applicable'
+          abort 'Unexpected release triggers' unless triggers.keys == ['workflow_dispatch']
+          abort 'Release token permissions changed' unless workflow['permissions'] == {'contents' => 'read'}
+          job = workflow.fetch('jobs').fetch('android-local-apk')
+          first = job.fetch('steps').first
+          abort 'Release guard must precede checkout and credentials' unless first['name'] == 'Reject unapproved ref or unexpected SHA before any credential access' && first['uses'].nil?
+          abort 'Unexpected release guard environment' unless first.fetch('env').keys == ['EXPECTED_SHA']
+          sha = 'a' * 40
+          cases = [
+            ['refs/heads/main', sha, sha, true],
+            ['refs/heads/test/mobile-integrated-711-713-20261123', sha, sha, true],
+            ['refs/heads/untrusted', sha, sha, false],
+            ['refs/tags/main', sha, sha, false],
+            ['refs/pull/806/merge', sha, sha, false],
+            ['refs/heads/main', sha, 'b' * 40, false],
+            ['refs/heads/main', sha, sha[0, 7], false],
+            ['refs/heads/main', sha, '', false],
+            ['refs/heads/main', sha, 'A' * 40, false]
+          ]
+          cases.each do |ref, actual, expected, accept|
+            _, status = Open3.capture2e({'GITHUB_REF' => ref, 'GITHUB_SHA' => actual, 'EXPECTED_SHA' => expected}, '/bin/bash', '-c', first.fetch('run'), unsetenv_others: true)
+            abort "Release guard mismatch for #{ref}: expected acceptance #{accept}" unless status.success? == accept
           end
+          puts "Manual release guard: #{cases.size} cases passed without credentials"
           RUBY
       - uses: actions/setup-node@v4
         with:
