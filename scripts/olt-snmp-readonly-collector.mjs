@@ -6,7 +6,7 @@
  * Only subtree/GET-BULK operations are used. There are NO SNMP SET calls.
  */
 import { readFile } from "node:fs/promises";
-import { deliverSnmpBatch, collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig } from "./snmp-collector-delivery.mjs";
+import { deliverSnmpBatch, collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,assertUniqueSnmpItemKeys } from "./snmp-collector-delivery.mjs";
 
 const configPath = process.argv[2] || process.env.OLT_COLLECTOR_CONFIG;
 if (!configPath) throw new Error("Usage: node olt-snmp-readonly-collector.mjs ./collector.json");
@@ -64,19 +64,12 @@ function validOid(oid) {
 }
 async function walk(session, oid) {
   if (!validOid(oid)) throw new Error("Invalid or unverified vendor OID: " + String(oid));
-  return new Promise((resolve, reject) => {
-    const values = [];
-    let tooMany = false;
-    session.subtree(oid, 10, varbinds => {
-      for (const vb of varbinds) {
-        if (snmp.isVarbindError(vb)) continue;
-        if (!vb.oid.startsWith(oid + ".")) continue;
-        if (values.length >= 15000) { tooMany = true; return true; }
-        values.push({ suffix: vb.oid.slice(oid.length + 1), value: vb.value });
-      }
-      return false;
-    }, error => error ? reject(error) : tooMany ? reject(new Error("SNMP table limit exceeded")) : resolve(values));
+  const rows=await walkSnmpColumn(session,oid,{
+    repetitions:10,maxRows:15000,
+    parseIndex:suffix=>/^\d+(?:\.\d+)*$/.test(suffix)?suffix:null,
+    isVarbindError:vb=>snmp.isVarbindError(vb)
   });
+  return Array.from(rows,([suffix,value])=>({suffix,value}));
 }
 async function sampleTable(session, type, fields) {
   if (!Array.isArray(fields) || !fields.length) return [];
@@ -148,6 +141,8 @@ async function poll(olt,credential=null) {
       console.warn("OLT " + olt.device_id + ": no measured PON/ONU values; not changing ERP status");
       return;
     }
+    // Reject colliding normalized keys across the entire poll, before splitting.
+    assertUniqueSnmpItemKeys(rows);
     await submit(olt, rows, new Date().toISOString());
     console.log(new Date().toISOString(), "OLT", olt.device_id, "PON", pon.length, "ONU", onu.length,
       "path", measured.mode, measured.index);
