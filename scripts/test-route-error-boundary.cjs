@@ -464,3 +464,57 @@ void (async () => {
   }
   console.log('PASS monthly DIS and upstream report loaders: temporary session outage, expiry and permission checks remain distinct.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+
+// Security & Login Activity is a read-only API: no data is queried when the
+// session store is unavailable, expired, or the existing permission is denied.
+void (async () => {
+  let fault = 'store', reads = 0;
+  const session = {role:'staff',permissions:[]};
+  const exported = {};
+  const js = ts.transpileModule(fs.readFileSync('app/routes/api.security-activity.tsx','utf8'), {
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+  }).outputText;
+  vm.runInNewContext(js,{
+    exports:exported, Response,
+    require(name) {
+      if (!name.endsWith('/auth.server')) throw new Error('Unexpected import: '+name);
+      return {
+        async getStaffSession(_env,_request,touch,options) {
+          assert.equal(touch,false);
+          assert.equal(options?.throwOnError,true);
+          if(fault==='store') throw new Error('Private auth dependency failure');
+          if(fault==='expired') return null;
+          return session;
+        },
+        hasPermission:(s,p)=>s.permissions.includes(p),
+      };
+    },
+  });
+  const env={DB:{prepare(sql){
+    assert.match(sql,/^SELECT /);
+    reads++;
+    return {all:async()=>({results:[]})};
+  }}};
+  const load=()=>exported.loader({request:new Request('https://erp.jupiterbd.net/api/security-activity'),context:{cloudflare:{env}}});
+  for(const [state,status] of [['store',503],['expired',401],['healthy',403]]) {
+    fault=state;
+    const response=await load();
+    assert.equal(response.status,status);
+    assert.equal(response.headers.get('Cache-Control'),'no-store');
+    const body=await response.json();
+    assert.equal(body.success,false);
+    assert.equal(body.retryable===true,status===503);
+    assert.ok(!JSON.stringify(body).includes('Private auth dependency failure'));
+  }
+  assert.equal(reads,0);
+  for(const [role,permissions] of [['staff',['security.activity.view']],['admin',[]],['super_admin',[]]]) {
+    session.role=role;session.permissions=permissions;
+    const response=await load();
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('Cache-Control'),'no-store');
+    assert.deepEqual(await response.json(),{success:true,events:[]});
+  }
+  assert.equal(reads,3);
+  console.log('PASS Security Activity API: temporary auth outage is retryable; expired, forbidden and authorized reads remain distinct.');
+})().catch(error=>{console.error(error);process.exitCode=1;});
