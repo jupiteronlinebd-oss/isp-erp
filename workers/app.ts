@@ -1179,6 +1179,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/reports/btrc-dis") return "btrc.dis.view";
   if (path === "/reports/btrc-traffic-graph") return "btrc.traffic_graph.view";
   if (path === "/network/accounting" || path === "/api/network-accounting") return "btrc.accounting.view";
+  if (path === "/reports/btrc-ip-log" || path === "/reports/btrc-ip-log.data" || path === "/reports/btrc-ip-log.csv") return "btrc.accounting.view";
   if (path === "/btrc/settings" || path === "/api/btrc-accounting-settings") return "btrc.accounting.manage";
   const staffPage=path.replace(/\.data$/,"");
   if(staffPage==="/customers/scheduler")return method==="GET"||method==="HEAD"?"customers.view":"customers.update";
