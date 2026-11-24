@@ -1,5 +1,9 @@
 import datetime as dt
 import importlib.util
+import http.client
+import io
+import urllib.error
+from unittest.mock import patch
 from pathlib import Path
 import tempfile
 import unittest
@@ -69,5 +73,64 @@ class TestForwarder(unittest.TestCase):
             self.assertEqual(f.drain(db,1,token,send=recovered,pause=lambda _:None,retry_attempts=2),1)
             self.assertEqual(calls,[payload,payload])
             self.assertEqual(db.execute("SELECT state,payload FROM spool").fetchone(),("acked",""))
+            db.close()
+    def test_http_ack_parsing_and_lost_response_retention(self):
+        stamp=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
+        row={"private_ip":"10.0.0.1","private_port":12345,"public_ip":"203.0.113.1",
+             "public_port":60000,"protocol":"tcp","mapping_started_at":stamp}
+        batch={"source_id":"http-ack","event_type":"nat_mapping_batch","timestamp":stamp,"records":[row]}
+        token="a"*64
+        valid=b'{"success":true,"accepted":1,"event_type":"nat_mapping_batch"}'
+        duplicate=b'{"success":true,"duplicate":true,"accepted":0}'
+        class Reply:
+            status=200
+            def __init__(self,body):self.body=body
+            def __enter__(self):return self
+            def __exit__(self,*_):pass
+            def read(self,size):
+                if isinstance(self.body,Exception):raise self.body
+                return self.body[:size]
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"spool.db"
+            db=f.open_spool(path,1,"fixture")
+            self.assertTrue(f.enqueue(db,batch,"fixture"))
+            original=db.execute("SELECT payload FROM spool").fetchone()[0]
+            for bad in (b'not json',b'\xff',b'x'*16385,
+                        b'{"success":false,"success":true,"accepted":1,"event_type":"nat_mapping_batch"}',
+                        b'{"success":true,"accepted":1,"event_type":"nat_mapping_batch","extra":NaN}',
+                        b'['*2000+b']'*2000,
+                        http.client.IncompleteRead(b'{"success":true',50)):
+                with patch.object(f.urllib.request,"build_opener") as builder:
+                    opener=builder.return_value
+                    opener.open.return_value=Reply(bad)
+                    self.assertEqual(f.drain(db,1,token,retry_attempts=3,pause=lambda _:None),0)
+                    self.assertEqual(opener.open.call_count,1)
+                    self.assertEqual(db.execute("SELECT state,payload,last_status FROM spool").fetchone(),
+                                     ("pending",original,"http_200"))
+            # A true transport outage remains retryable, unlike invalid 2xx.
+            with patch.object(f.urllib.request,"build_opener") as builder:
+                opener=builder.return_value
+                opener.open.side_effect=OSError("fixture offline")
+                self.assertEqual(f.drain(db,1,token,retry_attempts=3,pause=lambda _:None),0)
+                self.assertEqual(opener.open.call_count,3)
+            for status in (302,401,409,503):
+                with patch.object(f.urllib.request,"build_opener") as builder:
+                    builder.return_value.open.side_effect=urllib.error.HTTPError("https://example.invalid",status,"fixture",{},io.BytesIO(b"private"))
+                    self.assertEqual(f.post(1,token,original),(status,{}))
+            db.close()
+            # Restart after a possible commit with lost ACK; identical duplicate
+            # ACK may retire the original queue entry, never a mutated payload.
+            db=f.open_spool(path,1,"fixture")
+            with patch.object(f.urllib.request,"build_opener") as builder:
+                opener=builder.return_value
+                opener.open.return_value=Reply(duplicate)
+                self.assertEqual(f.drain(db,1,token,pause=lambda _:None),1)
+                req=opener.open.call_args.args[0]
+                self.assertEqual(req.data,original.encode())
+                self.assertEqual(db.execute("SELECT state,payload FROM spool").fetchone(),("acked",""))
+            self.assertTrue(f.enqueue(db,{**batch,"source_id":"fresh-ack"},"fixture"))
+            with patch.object(f.urllib.request,"build_opener") as builder:
+                builder.return_value.open.return_value=Reply(valid)
+                self.assertEqual(f.drain(db,1,token,pause=lambda _:None),1)
             db.close()
 if __name__=="__main__":unittest.main()
