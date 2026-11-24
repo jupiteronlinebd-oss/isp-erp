@@ -44,6 +44,35 @@ export function resolveSnmpPaths(device,version){
     throw Error("Primary SNMP path must match host and port");
   return paths;
 }
+// Switch v3 is explicit and identity-pinned; legacy v2c remains compatible.
+// Public paths additionally need a locally confirmed source restriction.
+export function switchSnmpVersion(device){
+  const version=device.snmp_version===undefined?"v2c":device.snmp_version;
+  if(!["v2c","v3"].includes(version))throw Error("Unsupported Switch SNMP version");
+  if(version==="v3"){
+    if(!Array.isArray(device.access_paths))throw Error("Switch SNMPv3 requires explicit identity-pinned paths");
+    const paths=resolveSnmpPaths(device,version);
+    if(paths.some(p=>p.mode==="dst_nat")&&device.source_restriction_confirmed!==true)
+      throw Error("Public Switch SNMPv3 requires confirmed source restriction");
+  }
+  return version;
+}
+export function openSwitchSnmpSession(snmp,device,path,credential=null,env=process.env){
+  const version=switchSnmpVersion(device);
+  if(!resolveSnmpPaths(device,version).some(p=>p.mode===path.mode&&p.host===path.host&&p.port===path.port))
+    throw Error("Switch SNMP path mismatch");
+  const options={port:path.port,timeout:3500,retries:1,transport:"udp4"};
+  const fromEnv=name=>{
+    if(typeof name!=="string"||!/^[A-Z][A-Z0-9_]*$/.test(name)||!env[name])
+      throw Error("Missing protected Switch SNMP environment secret");
+    return env[name];
+  };
+  if(version==="v2c")return snmp.createSession(path.host,credential?.community??fromEnv(String(device.community_env||"SWITCH_SNMP_COMMUNITY")),{...options,version:snmp.Version2c});
+  const valid=(v,min,max)=>typeof v==="string"&&v.length>=min&&v.length<=max&&!/[\u0000-\u001f\u007f]/.test(v);
+  const name=device.user,authKey=credential?.auth_password??fromEnv(device.auth_key_env),privKey=credential?.privacy_password??fromEnv(device.priv_key_env);
+  if(!valid(name,1,64)||!valid(authKey,8,128)||!valid(privKey,8,128))throw Error("Invalid Switch SNMPv3 authPriv credential");
+  return snmp.createV3Session(path.host,{name,level:snmp.SecurityLevel.authPriv,authProtocol:snmp.AuthProtocols.sha,authKey,privProtocol:snmp.PrivProtocols.aes,privKey},options);
+}
 async function verifyIdentity(session,device,isVarbindError){
   const rows=await new Promise((resolve,reject)=>session.get([SYS_NAME,SYS_OBJECT],
     (error,values)=>error?reject(error):resolve(values)));
@@ -273,12 +302,19 @@ export async function pullOracleSnmpConfig(local,kind,token,{fetcher=fetch,colle
  const pinnedEndpoint=oracleCollectorEndpoint(collectorEndpoint,kind);
  const url=oracleUrl(local.device_id,pinnedEndpoint),headers=oracleHeaders(token);
  const c=await oracleJson(await fetcher(url,{headers,redirect:"error",signal:AbortSignal.timeout(15000)}));
- if(c?.success!==true||c.device_id!==local.device_id||c.kind!==kind||c.expected_sys_name!==local.expected_sys_name||c.expected_sys_object_id!==local.expected_sys_object_id||!(/^[a-f0-9]{64}$/.test(c.revision||""))||typeof c.approved!=="boolean"||!["v2c","v3"].includes(c.version)||(kind==="switch"&&c.version!=="v2c"))throw Error("Oracle configuration identity or version mismatch");
+ if(c?.success!==true||c.device_id!==local.device_id||c.kind!==kind||c.expected_sys_name!==local.expected_sys_name||c.expected_sys_object_id!==local.expected_sys_object_id||!(/^[a-f0-9]{64}$/.test(c.revision||""))||typeof c.approved!=="boolean"||!["v2c","v3"].includes(c.version)||(kind==="switch"&&(local.snmp_version??"v2c")!==c.version))throw Error("Oracle configuration identity or version mismatch");
  const secret=c.credential;
  const valid=(v,min,max)=>typeof v==="string"&&v.length>=min&&v.length<=max&&!/[\u0000-\u001f\u007f]/.test(v);
  if(c.version==="v2c"?!valid(secret?.community,1,128)||["public","private"].includes(secret.community.toLowerCase()):!valid(secret?.security_name,1,64)||!valid(secret?.auth_password,8,128)||!valid(secret?.privacy_password,8,128))throw Error("Invalid Oracle credential");
  const device={...local,host:c.host,port:c.port,snmp_version:c.version,user:secret.security_name,access_paths:[{mode:c.path_mode,host:c.host,port:c.port}]};
  resolveSnmpPaths(device,c.version);
+ if(kind==="switch"){
+   switchSnmpVersion(device);
+   // A public path's source restriction applies only to the locally verified
+   // endpoint. An ERP IP/port change requires a fresh local review as well.
+   if(c.path_mode==="dst_nat"&&(local.host!==c.host||Number(local.port??161)!==c.port))
+     throw Error("Public Switch SNMP endpoint changed; verify source restriction again");
+ }
  return {device,credential:secret,revision:c.revision,approved:c.approved,allowCollect:c.approved&&local.oracle_sync==="collect",collectorEndpoint:pinnedEndpoint};
 }
 export async function ackOracleSnmpConfig(id,revision,result,token,{fetcher=fetch,collectorEndpoint}={}){

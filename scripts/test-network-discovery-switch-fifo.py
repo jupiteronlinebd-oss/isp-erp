@@ -44,7 +44,8 @@ collector=(root/"scripts"/"switch-snmp-readonly-collector.mjs").read_text("utf8"
 # Counter64 decoding now lives in the shared SNMP helper. Verify the
 # actual implementation and the collector wiring, not a removed duplicate.
 delivery=(root/"scripts"/"snmp-collector-delivery.mjs").read_text("utf8")
-assert "readBigUInt64BE()" in delivery and "snmp.Version2c" in collector
+assert "readBigUInt64BE()" in delivery and "snmp.Version2c" in delivery
+assert "openSwitchSnmpSession" in collector and "snmp.createV3Session" in delivery
 assert "parseSnmpCounter64" in delivery and "const counter64=parseSnmpCounter64;" in collector
 for source in (collector,delivery):
     assert "session.set(" not in source.lower() and "snmp.set(" not in source.lower()

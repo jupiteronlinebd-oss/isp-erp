@@ -221,7 +221,26 @@ const db={prepare:sql=>statement(sql),batch:async xs=>{const r=[];for(const x of
  assert.equal((await admin("oracle_sync_approve")).status,409);
  rows.get(7).host="10.44.0.3";assert.equal((await machine(7)).status,409);
  assert.equal((await authorize()).status,200);rows.get(7).pop_id=2;assert.equal((await machine(7)).status,409);
+ // Both versions remain supported; public v2c and weak v3 are denied.
+ const v3={security_name:"fixture-v3",security_level:"authPriv",auth_protocol:"SHA1",privacy_protocol:"AES",auth_password:"fixture-auth-password",privacy_password:"fixture-priv-password"};
+ const v3Cipher=await encryptNmsSnmpCredential(v3,env.NID_ENCRYPTION_KEY);
+ rows.set(7,{...rows.get(7),host:"8.8.8.8",port:1161,version:"v2c",mode:"direct_snmp",ciphertext});
+ assert.equal((await authorize()).status,409);
+ rows.set(7,{...rows.get(7),version:"v3",ciphertext:v3Cipher});
+ assert.equal((await authorize()).status,200);
+ const publicConfig=await (await machine(7)).json();
+ assert.equal(publicConfig.version,"v3");assert.equal(publicConfig.port,1161);assert.equal(publicConfig.path_mode,"dst_nat");assert.equal(publicConfig.approved,false);
+ assert.equal(publicConfig.credential.security_name,"fixture-v3");
+ assert.equal((await admin("oracle_sync_approve")).status,409);
+ assert.equal((await machine(7,{revision:publicConfig.revision,result:"passed"})).status,200);
+ assert.equal((await admin("oracle_sync_approve")).status,200);
+ rows.get(7).port=2161;assert.equal((await machine(7)).status,409);
+ rows.set(7,{...rows.get(7),host:"10.44.0.2",mode:"wireguard_snmp"});
+ assert.equal((await authorize()).status,200);assert.equal((await (await machine(7)).json()).path_mode,"private");
+ rows.get(7).ciphertext=await encryptNmsSnmpCredential({...v3,security_level:"authNoPriv"},env.NID_ENCRYPTION_KEY);
+ assert.equal((await authorize()).status,409);
  assert.ok(!JSON.stringify([...kv]).includes("fixture-credential"));
+ assert.ok(!JSON.stringify([...kv]).includes("fixture-auth-password"));
  console.log("Oracle machine/admin behavioral tests: scope, revoke, reauthorization replay, settings changes and approval gate passed");
 })().catch(e=>{console.error(e);process.exitCode=1});
 """],check=True)
