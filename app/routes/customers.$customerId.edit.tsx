@@ -479,45 +479,137 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
 const field: React.CSSProperties = { display:"grid",gap:6,fontSize:12,color:"#475569" };
 const control: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"border-box",padding:"11px 13px",border:"1px solid #d8dce1",borderRadius:7,background:"#fff",fontSize:12,color:"#17233b",minHeight:38,outlineColor:"#2563eb" };
-function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
+function CustomerMapPicker({label,initialLatitude,initialLongitude}:{label:string;initialLatitude:unknown;initialLongitude:unknown}) {
   const { t } = useUiLanguage();
-  const translateRef = useRef(t);
-  translateRef.current = t;
   const mapElement = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<any>(null);
+  const markerRef = useRef<any>(null);
+  const gpsMarkerRef = useRef<any>(null);
+  const [latitude, setLatitude] = useState(String(initialLatitude??""));
+  const [longitude, setLongitude] = useState(String(initialLongitude??""));
+  const [status, setStatus] = useState("সেভ করা গ্রাহকের অবস্থান দেখানো হচ্ছে; পরিবর্তনের জন্য ম্যাপে ট্যাপ করুন।");
+  const [gpsPromptOpen, setGpsPromptOpen] = useState(false);
   useEffect(() => {
     let cancelled = false;
     const w = window as any;
     const loadMap = async () => {
-      if (initialLatitude == null || initialLongitude == null || initialLatitude === "" || initialLongitude === "") return;
       if (!document.getElementById("leaflet-css")) {
         const link = document.createElement("link"); link.id = "leaflet-css"; link.rel = "stylesheet";
         link.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"; document.head.appendChild(link);
       }
-      const ensureScript = () => new Promise<void>((resolve,reject) => {
+      const ensureScript = () => new Promise<void>((resolve, reject) => {
         if (w.L) return resolve();
         const existing = document.getElementById("leaflet-js") as HTMLScriptElement | null;
-        if (existing) { existing.addEventListener("load",()=>resolve(),{once:true}); existing.addEventListener("error",()=>reject(),{once:true}); return; }
-        const script=document.createElement("script"); script.id="leaflet-js"; script.src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
-        script.onload=()=>resolve(); script.onerror=()=>reject(); document.body.appendChild(script);
+        if (existing) { existing.addEventListener("load", () => resolve(), { once:true }); existing.addEventListener("error", () => reject(), { once:true }); return; }
+        const script = document.createElement("script"); script.id = "leaflet-js"; script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+        script.onload = () => resolve(); script.onerror = () => reject(); document.body.appendChild(script);
       });
       try {
         await ensureScript();
-        if (cancelled || !mapElement.current) return;
-        const lat=Number(initialLatitude),lng=Number(initialLongitude);
-        const map=w.L.map(mapElement.current,{dragging:false,touchZoom:false,doubleClickZoom:false,scrollWheelZoom:false,boxZoom:false,keyboard:false,zoomControl:false,attributionControl:true}).setView([lat,lng],16);
-        w.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"&copy; OpenStreetMap contributors"}).addTo(map);
-        w.L.marker([lat,lng]).addTo(map);
-      } catch { if (mapElement.current) mapElement.current.textContent=translateRef.current("Saved customer location map could not be loaded."); }
+        if (cancelled || !mapElement.current || mapRef.current) return;
+        const map = w.L.map(mapElement.current).setView([23.8103, 90.4125], 12);
+        mapRef.current = map;
+        w.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom:19, attribution:"&copy; OpenStreetMap contributors" }).addTo(map);
+        const placePin = (lat:number, lng:number) => {
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+          if (!markerRef.current) markerRef.current = w.L.marker([lat,lng], {draggable:true}).addTo(map);
+          else markerRef.current.setLatLng([lat,lng]);
+          markerRef.current.off("dragend");
+          markerRef.current.on("dragend", () => { const p=markerRef.current.getLatLng(); setLatitude(p.lat.toFixed(6)); setLongitude(p.lng.toFixed(6)); setStatus("অবস্থান নির্বাচন করা হয়েছে"); });
+          setLatitude(lat.toFixed(6)); setLongitude(lng.toFixed(6)); setStatus("অবস্থান নির্বাচন করা হয়েছে");
+        };
+        map.on("click", (e:any) => placePin(e.latlng.lat,e.latlng.lng));
+        (map as any).__placePin = placePin;
+        if(initialLatitude!==null&&initialLatitude!==undefined&&initialLatitude!==""&&initialLongitude!==null&&initialLongitude!==undefined&&initialLongitude!==""){
+          const lat=Number(initialLatitude),lng=Number(initialLongitude);
+          if(Number.isFinite(lat)&&Number.isFinite(lng)&&Math.abs(lat)<=90&&Math.abs(lng)<=180){
+            map.setView([lat,lng],16);
+            markerRef.current=w.L.marker([lat,lng],{draggable:true}).addTo(map);
+            markerRef.current.on("dragend",()=>{const p=markerRef.current.getLatLng();placePin(p.lat,p.lng);});
+          }
+        }
+        setTimeout(() => map.invalidateSize(), 100);
+
+      } catch { if (!cancelled) setStatus("ম্যাপ লোড হয়নি। ইন্টারনেট সংযোগ পরীক্ষা করুন।"); }
     };
-    void loadMap();
-    return () => { cancelled=true; };
-  },[initialLatitude,initialLongitude]);
+    loadMap();
+    return () => { cancelled = true; if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; markerRef.current = null; } };
+  }, []);
+  const requestGps = () => {
+    if (!window.isSecureContext) {
+      setStatus("GPS ব্যবহারের জন্য HTTPS প্রয়োজন। নিরাপদ https:// ঠিকানা দিয়ে পেজটি খুলুন।");
+      return;
+    }
+    if (!navigator.geolocation) {
+      setStatus("এই ব্রাউজারে Location/GPS সুবিধা নেই। Chrome-এর Location permission ও ফোনের Location চালু করুন।");
+      return;
+    }
+    setStatus("ব্রাউজারের Location permission চাইছি… Allow চাপুন।");
+    navigator.geolocation.getCurrentPosition(pos => {
+      const lat=pos.coords.latitude, lng=pos.coords.longitude;
+      const map=mapRef.current;
+      if (map) {
+        map.setView([lat,lng],18);
+        map.invalidateSize();
+        const w = window as any;
+        if (!gpsMarkerRef.current) {
+          gpsMarkerRef.current = w.L.circleMarker([lat,lng], {radius:9,color:"#ffffff",weight:3,fillColor:"#941b81",fillOpacity:1}).addTo(map);
+          gpsMarkerRef.current.bindTooltip("আপনার বর্তমান অবস্থান");
+        } else gpsMarkerRef.current.setLatLng([lat,lng]);
+        if ((map as any).__placePin) (map as any).__placePin(lat,lng);
+        setStatus("GPS অবস্থান পাওয়া গেছে; গ্রাহকের Pin স্বয়ংক্রিয়ভাবে বসানো হয়েছে।");
+      } else setStatus("GPS পাওয়া গেছে, কিন্তু ম্যাপ প্রস্তুত নয়। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।");
+    }, error => {
+      if (error.code === 1) {
+        setStatus("অনুমতি দেওয়া হয়নি। Chrome-এ এই সাইটের address bar-এর সাইট তথ্য → Permissions → Location → Allow করুন। Android Settings → Apps → Chrome → Permissions → Location-ও Allow দিন; এরপর পেজ Reload করে GPS চাপুন।");
+      } else if (error.code === 2) {
+        setStatus("ফোনের অবস্থান পাওয়া যাচ্ছে না। ফোনের Location চালু করুন, Precise location নির্বাচন করুন এবং বাইরে/জানালার কাছে গিয়ে আবার চেষ্টা করুন। চাইলে ম্যাপে হাতে Pin বসাতে পারবেন।");
+      } else if (error.code === 3) {
+        setStatus("GPS পেতে ৩০ সেকেন্ডেও সাড়া মেলেনি। ফোনের Location ও Precise location চালু রেখে আবার চেষ্টা করুন; অথবা ম্যাপে হাতে Pin বসান।");
+      } else {
+        setStatus("অবস্থান পাওয়া যায়নি। Chrome-এর Site settings এবং Android-এর App location permission পরীক্ষা করে আবার চেষ্টা করুন।");
+      }
+    }, {enableHighAccuracy:true,timeout:20000,maximumAge:0});
+  };
+  function syncCoordinates() {
+    if(!latitude || !longitude) return;
+    const lat=Number(latitude),lng=Number(longitude);
+    if(Number.isFinite(lat) && Math.abs(lat)<=90 && Number.isFinite(lng) && Math.abs(lng)<=180) {
+      mapRef.current?.setView([lat,lng],17);
+      mapRef.current?.__placePin?.(lat,lng);
+    }
+  }
+  const useMyLocation = () => setGpsPromptOpen(true);
   return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
-    <strong style={{fontSize:12,color:"#334155"}}>{t("Saved Customer Location Map")}</strong>
-    <div ref={mapElement} style={{height:280,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",background:"#e2e8f0",display:"grid",placeItems:"center"}}>{initialLatitude == null || initialLongitude == null ? t("No saved customer location.") : t("Saved customer location loading…")}</div>
-    <small style={{fontSize:12,color:"#64748b"}}>{t("The map shows the saved location. Edit Latitude and Longitude below and save to store the new location in audit history.")}</small>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+      <strong style={{fontSize:12,color:"#334155"}}>{label}</strong>
+      <button type="button" onClick={useMyLocation} aria-label="Use GPS location" title="Use GPS location" style={{border:"1px solid #2563eb",borderRadius:10,width:40,height:40,display:"grid",placeItems:"center",padding:0,background:"#eff6ff",color:"#1d4ed8",fontSize:22,cursor:"pointer"}}>📍</button>
+    </div>
+    <div ref={mapElement} style={{height:200,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
+    {gpsPromptOpen && <div role="presentation" onClick={() => setGpsPromptOpen(false)} style={{position:"fixed",inset:0,zIndex:2000,background:"rgba(15,23,42,.62)",display:"flex",alignItems:"center",justifyContent:"center",padding:18}}>
+      <section role="dialog" aria-modal="true" aria-labelledby="gps-permission-title" onClick={e => e.stopPropagation()} style={{width:"100%",maxWidth:420,background:"#fff",borderRadius:16,padding:20,boxShadow:"0 20px 60px rgba(0,0,0,.25)",color:"#243448"}}>
+        <div style={{fontSize:28,textAlign:"center",marginBottom:8}}>📍</div>
+        <h3 id="gps-permission-title" style={{fontSize:21,fontWeight:800,textAlign:"center",margin:"0 0 12px"}}>বর্তমান অবস্থান ব্যবহারের অনুমতি</h3>
+        <p style={{fontSize:15,fontWeight:600,lineHeight:1.75,color:"#334155",margin:"0 0 14px"}}>আপনার ফোনের বর্তমান অবস্থান ম্যাপে দেখাতে Browser Location permission প্রয়োজন। পরের ধাপে ব্রাউজার নিজে Allow/Block চাইবে।</p>
+        <div style={{background:"#f1f5f9",borderRadius:10,padding:16,fontSize:15,fontWeight:700,lineHeight:1.9,color:"#1e293b",marginBottom:18}}>
+          <div>🔒 GPS ব্যবহারের জন্য ওয়েবসাইটটি <strong>HTTPS</strong> হতে হবে।</div>
+          <div>📡 ফোনের <strong>Location/GPS চালু</strong> থাকতে হবে।</div>
+          <div>🌐 Browser এবং Android Chrome-এর <strong>Location permission Allow</strong> করতে হবে।</div>
+        </div>
+        <div style={{display:"flex",gap:9}}>
+          <button type="button" onClick={() => setGpsPromptOpen(false)} style={{flex:1,padding:"14px 10px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#334155",fontSize:14,fontWeight:700,minHeight:50}}>এখন নয়</button>
+          <button type="button" onClick={() => { setGpsPromptOpen(false); requestGps(); }} style={{flex:1,padding:"14px 10px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontSize:16,fontWeight:800,minHeight:50,boxShadow:"0 2px 5px rgba(33,70,94,.25)"}}>{t("Allow & Continue")}</button>
+        </div>
+      </section>
+    </div>}
+    <div style={{fontSize:14,fontWeight:700,lineHeight:1.6,color:"#334155"}}>{status}{latitude && longitude ? " · "+latitude+", "+longitude : ""}</div>
+    <div className="client-map-coordinates">
+      <label className="client-form-field"><span className="jos-field-caption">{t("Map Latitude")}</span><input type="number" step="any" min="-90" max="90" name="latitude" value={latitude} required={!!longitude} style={control} onChange={e=>setLatitude(e.target.value)} onBlur={syncCoordinates}/></label>
+      <label className="client-form-field"><span className="jos-field-caption">{t("Map Longitude")}</span><input type="number" step="any" min="-180" max="180" name="longitude" value={longitude} required={!!latitude} style={control} onChange={e=>setLongitude(e.target.value)} onBlur={syncCoordinates}/></label>
+    </div>
   </div>;
 }
+
 function PppoeSecretField(){ return <label style={field}>PPPoE Secret / Password<input name="pppoe_secret" type="text" autoComplete="new-password" maxLength={256} placeholder="Enter new password; leave blank to keep current secret" style={control}/><small style={{color:"#64748b"}}>Password is visible while entering. Leave blank to retain the saved password.</small></label>; }
 function Input({label,name,value,type="text",required=false,placeholder="",multiline=false,step}:any) {
   return <label className={type==="file"?"client-form-field client-file-field":"client-form-field"}><span className="jos-field-caption">{required?String(label).replace(/\s*\*$/,""):label}{required&&<em className="client-required" aria-hidden="true"> *</em>}</span>{multiline
@@ -535,17 +627,27 @@ function Section({title,children,tone,id}:any) {
 function SelectField({label,name,value,children}:any) {
   return <label className="client-form-field"><span className="jos-field-caption">{label}</span><select name={name} defaultValue={value??""} style={control}>{children}</select></label>;
 }
-function CustomerAgeField({initialValue="",label="Date of Birth"}:{initialValue?:string|null;label?:string}) {
+function CustomerAgeField({required=false,label,initialValue=""}:{required?:boolean;label:string;initialValue?:string|null}) {
   const [dob,setDob]=useState(String(initialValue??"").slice(0,10));
+  const dobRef=useRef<HTMLInputElement>(null);
+  useEffect(()=>{
+    const el=dobRef.current;
+    if(!el)return;
+    const sync=()=>setDob(el.value);
+    el.addEventListener("input",sync);
+    el.addEventListener("change",sync);
+    sync();
+    return ()=>{el.removeEventListener("input",sync);el.removeEventListener("change",sync);};
+  },[]);
   const age=(()=>{
     if(!/^\d{4}-\d{2}-\d{2}$/.test(dob))return null;
     const date=new Date(dob+"T00:00:00"),today=new Date();
-    if(Number.isNaN(date.getTime())||date>today)return null;
+    if(Number.isNaN(date.getTime())||date>today||date.getFullYear()!==Number(dob.slice(0,4))||date.getMonth()+1!==Number(dob.slice(5,7))||date.getDate()!==Number(dob.slice(8,10)))return null;
     let years=today.getFullYear()-date.getFullYear();
     if(today.getMonth()<date.getMonth()||(today.getMonth()===date.getMonth()&&today.getDate()<date.getDate()))years--;
     return years>=0&&years<=130?years:null;
   })();
-  return <label style={{display:"grid",gap:6,minWidth:0,fontSize:12}}>{label}<input type="date" name="date_of_birth" value={dob} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}</label>;
+  return <label className="client-form-field"><span className="jos-field-caption">{label}{required && <em className="client-required"> *</em>}</span><input required={required} ref={dobRef} type="date" name="date_of_birth" value={dob} max={(()=>{const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;})()} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}<CustomerFieldMessage name="date_of_birth"/></label>;
 }
 function EmployeeChoice({name,label,staff,selectLabel,required,initial=[]}:{initial?:string[];required:boolean;name:string;label:string;staff:string[];selectLabel:string}) {
   const [selected,setSelected]=useState<string[]>(initial);
@@ -591,7 +693,7 @@ export default function EditCustomerPage() {
     father_name:fieldNode("father_name"),
     mother_name:fieldNode("mother_name"),
     gender:select("gender",["male","female","other"]),
-    date_of_birth:<CustomerAgeField initialValue={c.date_of_birth} label={label("date_of_birth")}/>,
+    date_of_birth:<CustomerAgeField initialValue={c.date_of_birth} label={label("date_of_birth")} required={required("date_of_birth")}/>,
     occupation:fieldNode("occupation"),
     nid_number:<Input label={label("nid_number")} name="nid_number" placeholder={t("Leave blank to keep existing NID")}/>,
     registration_form_no:fieldNode("registration_form_no"),
@@ -612,7 +714,7 @@ export default function EditCustomerPage() {
     facebook_url:fieldNode("facebook_url"),
     linkedin_url:fieldNode("linkedin_url"),
     twitter_url:fieldNode("twitter_url"),
-    location:<div className="full" style={{gridColumn:"1/-1"}}><strong>{label("location")}</strong><CustomerMapPicker initialLatitude={c.latitude} initialLongitude={c.longitude}/><div className="client-map-coordinates"><Input label={t("Map Latitude")} name="latitude" value={c.latitude} type="number" step="any"/><Input label={t("Map Longitude")} name="longitude" value={c.longitude} type="number" step="any"/></div></div>,
+    location:<CustomerMapPicker label={label("location")} initialLatitude={c.latitude} initialLongitude={c.longitude}/>,
     package_server:<label className="client-form-field"><span className="jos-field-caption">{label("package_server")}</span><input readOnly style={control} value={selectedPackage?.server_name||c.server_name||""}/></label>,
     protocol_type:<label className="client-form-field"><span className="jos-field-caption">{label("protocol_type")}</span><select name="protocol_type" value={protocol} onChange={e=>setProtocol(e.currentTarget.value)} style={control}><option value="">{t("Select Protocol")}</option>{[...new Set(["pppoe","ipoe","static-ip","hotspot","dhcp",...(protocol?[protocol]:[])])].map(v=><option key={v} value={v}>{({pppoe:"PPPoE",ipoe:"IPoE","static-ip":"Static IP",hotspot:"Hotspot",dhcp:"DHCP"} as Record<string,string>)[v]||v}</option>)}</select></label>,
     zone:<label className="client-form-field"><span className="jos-field-caption">{label("zone")}</span><select name="zone" value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");setBoxId("");}} style={control}><option value="">{t("Select Zone")}</option>{(zones as any[]).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>,
