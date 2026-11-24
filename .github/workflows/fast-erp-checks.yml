@@ -135,6 +135,11 @@ jobs:
           python scripts/test-oracle-log-readonly-adapter.py
       - name: Oracle MikroTik API-SSL offline readiness and measurement contract
         run: python scripts/test-oracle-mikrotik-api-config.py
+      - name: Oracle global host bootstrap, discovery and approved bundle contracts
+        run: |
+          python scripts/test-oracle-host.py
+          node scripts/test-oracle-host-installer.mjs
+          node scripts/test-oracle-setup-ui.cjs
       - name: Switch SNMP FIFO preservation and shared collector compatibility
         run: python scripts/test-network-discovery-switch-fifo.py
       - name: OLT and Switch shared delivery, counters and ACK contract

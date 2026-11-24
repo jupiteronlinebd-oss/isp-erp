@@ -53,14 +53,26 @@ subprocess.run([sys.executable, str(Path(__file__).parent / 'mikrotik/oracle-api
 # Oracle draft is never submitted to the existing direct Test & Save endpoint.
 page = Path("app/routes/module-placeholder.tsx").read_text(encoding="utf-8")
 assert 'data-section-key="mikrotik-registration-transport"' in page
-assert all(x in page for x in ("API · Private / Oracle", "API-SSL · TLS", "HTTPS Agent · CGNAT"))
+assert all(x in page for x in ('value:"api",name:"API"', "API-SSL · TLS", "HTTPS Agent · CGNAT"))
 assert 'onSubmit={saveRouter}' in page and '<MikrotikPppoeAgentSetup routers={savedRouters}' in page
 assert 'onSubmit={prepareOracleConfig}' in page and 'enabled:false,mode:"read-only"' in page
 assert 'source_restriction_confirmed:false' in page and 'private_route_confirmed:false' in page
 assert 'erp_ingest_verified' not in page  # do not fake an ingest receipt
-print("Three transport choices preserve existing registration and export only a disabled Oracle draft")
+print("Three transport choices preserve existing registration and keep legacy Oracle exports disabled")
 
 assert 'operation:"oracle_router_stage"' in page and 'operation:"oracle_router_status"' in page
-assert 'Download one-time Oracle enrollment' in page and 'Test & Save via Oracle' in page
+assert 'Download legacy manual enrollment (disabled)' in page and 'Test & Save via Oracle' in page
 assert 'allow_public_dst_nat:false,private_networks:[]' in page
-print("Oracle test stage and one-time enrollment are separate from direct API and live collection")
+oracle_form = page.split('data-section-key="mikrotik-oracle-probe-draft"', 1)[1].split("</form>", 1)[0]
+serial_input = oracle_form.split('name="serial"', 1)[1].split("/>", 1)[0]
+assert " required" not in serial_input and "RouterBOARD serial (optional)" in oracle_form
+assert 'oracleStatus.state==="passed"&&oracleStatus.serial_verification==="not_checked"' in oracle_form and "Serial not checked" in oracle_form
+setup_panel = Path("app/components/OracleSetupCard.tsx").read_text(encoding="utf-8")
+assert 'id="mikrotik-oracle-setup"' in setup_panel and "<OracleSetupCard/>" in page
+assert 'operation: "oracle_sync_status"' in setup_panel and 'operation: "oracle_sync_installer"' in setup_panel
+assert "oracle_sync_replace_key" not in setup_panel and "device_id" not in setup_panel and "router_id" not in setup_panel
+assert "Run once on Oracle Ubuntu" in setup_panel and "Advanced setup" in oracle_form
+assert "await buildOracleHostInstaller" in setup_panel and "Oracle config sync connected" in setup_panel
+assert 'tls_server_name:oracleTransport==="api-ssl"?' in page
+print("Central Oracle setup, optional serial and advanced enrollment remain separate from direct API and live collection")
+
