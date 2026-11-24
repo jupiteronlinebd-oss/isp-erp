@@ -1,4 +1,6 @@
 export const bn = {
+  "Conflicting router ports": "রাউটার পোর্টের তথ্যে অমিল",
+  "Switch port status": "সুইচ পোর্টের অবস্থা",
   "Router summary": "রাউটার সারাংশ",
   "Telemetry & link history": "টেলিমেট্রি ও লিংক ইতিহাস",
   "Port status & traffic": "পোর্ট অবস্থা ও ট্রাফিক",
