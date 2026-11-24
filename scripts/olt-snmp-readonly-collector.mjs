@@ -154,7 +154,7 @@ do {
     try {
       if(olt.oracle_sync!==undefined){
         const key=process.env.JUPITER_ORACLE_CONFIG_TOKEN||"";
-        const sync=await pullOracleSnmpConfig(olt,"olt",key);
+        const sync=await pullOracleSnmpConfig(olt,"olt",key,{collectorEndpoint:config.endpoint});
         const ready=await verifyOracleSnmpConfig(sync,path=>sessionFor({...sync.device,host:path.host,port:path.port},sync.credential),vb=>snmp.isVarbindError(vb),key);
         if(ready&&running)await poll(sync.device,sync.credential);
       }else await poll(olt);

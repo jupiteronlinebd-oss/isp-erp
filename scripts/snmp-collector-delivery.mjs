@@ -238,22 +238,32 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
 // Opt-in Oracle configuration pull. The local device list/MIB and identity pin
 // remain the operator's trust boundary. Never fall back to legacy credentials
 // after denied or changed permission. Credentials live only in memory.
-const oracleConfigEndpoint="https://erp.jupiterbd.net/api/nms/agent-config";
+// Configuration and measurement traffic must use the same locally trusted
+// ERP installation. Never accept the destination from a remote grant.
+function oracleCollectorEndpoint(endpoint,kind){
+ if(typeof endpoint!=="string"&&!(endpoint instanceof URL))throw Error("Explicit collector HTTPS endpoint required");
+ if(typeof endpoint==="string"&&(!endpoint.startsWith("https://")||/[\\\s?#]/.test(endpoint)))throw Error("Invalid collector endpoint");
+ const url=new URL(endpoint);
+ const allowed=kind===undefined?["/api/olt/collector","/api/switch/collector"]:[`/api/${kind}/collector`];
+ if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash||!allowed.includes(url.pathname))throw Error("Invalid collector endpoint");
+ return url.href;
+}
 async function oracleJson(response){
  if(!response.ok){try{await response.body?.cancel()}catch{}throw Error("Oracle configuration request rejected ("+response.status+")")}
  return boundedResponseJson(response,16384);
 }
-function oracleUrl(id){
+function oracleUrl(id,collectorEndpoint){
  if(!Number.isSafeInteger(id)||id<1)throw Error("Invalid Oracle device ID");
- const u=new URL(oracleConfigEndpoint);u.searchParams.set("collector","oracle");u.searchParams.set("device_id",String(id));return u;
+ const u=new URL("/api/nms/agent-config",oracleCollectorEndpoint(collectorEndpoint));u.searchParams.set("collector","oracle");u.searchParams.set("device_id",String(id));return u;
 }
 function oracleHeaders(token){
  if(typeof token!=="string"||!/^[a-f0-9]{64}$/.test(token))throw Error("Oracle configuration key required");
  return {Authorization:"Bearer "+token,Accept:"application/json","Content-Type":"application/json"};
 }
-export async function pullOracleSnmpConfig(local,kind,token,{fetcher=fetch}={}){
+export async function pullOracleSnmpConfig(local,kind,token,{fetcher=fetch,collectorEndpoint}={}){
  if(!["test","collect"].includes(local.oracle_sync)||!["olt","switch"].includes(kind)||typeof local.expected_sys_name!=="string"||typeof local.expected_sys_object_id!=="string")throw Error("Explicit local Oracle opt-in and identity pin required");
- const url=oracleUrl(local.device_id),headers=oracleHeaders(token);
+ const pinnedEndpoint=oracleCollectorEndpoint(collectorEndpoint,kind);
+ const url=oracleUrl(local.device_id,pinnedEndpoint),headers=oracleHeaders(token);
  const c=await oracleJson(await fetcher(url,{headers,redirect:"error",signal:AbortSignal.timeout(15000)}));
  if(c?.success!==true||c.device_id!==local.device_id||c.kind!==kind||c.expected_sys_name!==local.expected_sys_name||c.expected_sys_object_id!==local.expected_sys_object_id||!(/^[a-f0-9]{64}$/.test(c.revision||""))||typeof c.approved!=="boolean"||!["v2c","v3"].includes(c.version)||(kind==="switch"&&c.version!=="v2c"))throw Error("Oracle configuration identity or version mismatch");
  const secret=c.credential;
@@ -261,18 +271,20 @@ export async function pullOracleSnmpConfig(local,kind,token,{fetcher=fetch}={}){
  if(c.version==="v2c"?!valid(secret?.community,1,128)||["public","private"].includes(secret.community.toLowerCase()):!valid(secret?.security_name,1,64)||!valid(secret?.auth_password,8,128)||!valid(secret?.privacy_password,8,128))throw Error("Invalid Oracle credential");
  const device={...local,host:c.host,port:c.port,snmp_version:c.version,user:secret.security_name,access_paths:[{mode:c.path_mode,host:c.host,port:c.port}]};
  resolveSnmpPaths(device,c.version);
- return {device,credential:secret,revision:c.revision,approved:c.approved,allowCollect:c.approved&&local.oracle_sync==="collect"};
+ return {device,credential:secret,revision:c.revision,approved:c.approved,allowCollect:c.approved&&local.oracle_sync==="collect",collectorEndpoint:pinnedEndpoint};
 }
-export async function ackOracleSnmpConfig(id,revision,result,token,{fetcher=fetch}={}){
+export async function ackOracleSnmpConfig(id,revision,result,token,{fetcher=fetch,collectorEndpoint}={}){
  if(!/^[a-f0-9]{64}$/.test(revision)||!["passed","failed"].includes(result))throw Error("Invalid Oracle test ACK");
- const ack=await oracleJson(await fetcher(oracleUrl(id),{method:"POST",headers:oracleHeaders(token),redirect:"error",signal:AbortSignal.timeout(15000),body:JSON.stringify({revision,result})}));
+ const ack=await oracleJson(await fetcher(oracleUrl(id,collectorEndpoint),{method:"POST",headers:oracleHeaders(token),redirect:"error",signal:AbortSignal.timeout(15000),body:JSON.stringify({revision,result})}));
  if(ack?.success!==true||ack.device_id!==id||ack.revision!==revision||ack.result!==result||typeof ack.approved!=="boolean")throw Error("Oracle test ACK mismatch");
  return ack;
 }
 // Reuse existing identity guard. No metric or inventory writes during test.
 export async function verifyOracleSnmpConfig(sync,openSession,isVarbindError,token,options={}){
+ const pinnedEndpoint=oracleCollectorEndpoint(sync.collectorEndpoint);
+ const ackOptions={...options,collectorEndpoint:pinnedEndpoint};
  try{await collectSnmpPaths(sync.device,sync.device.snmp_version,openSession,async()=>true,isVarbindError)}
- catch{await ackOracleSnmpConfig(sync.device.device_id,sync.revision,"failed",token,options);return false}
- const ack=await ackOracleSnmpConfig(sync.device.device_id,sync.revision,"passed",token,options);
+ catch{await ackOracleSnmpConfig(sync.device.device_id,sync.revision,"failed",token,ackOptions);return false}
+ const ack=await ackOracleSnmpConfig(sync.device.device_id,sync.revision,"passed",token,ackOptions);
  return sync.allowCollect&&ack.approved;
 }

@@ -7,6 +7,7 @@ import ipaddress
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 def fail(msg):
     raise SystemExit("CONFIG ERROR: " + msg)
@@ -16,8 +17,18 @@ try:
     config = json.loads(path.read_text(encoding="utf-8"))
 except (OSError, ValueError) as exc:
     fail(str(exc))
-if config.get("endpoint") != "https://erp.jupiterbd.net/api/olt/collector":
-    fail("expected HTTPS ERP OLT collector endpoint")
+endpoint = config.get("endpoint")
+try:
+    if not isinstance(endpoint, str) or not endpoint.startswith("https://") or re.search(r"[\s\\?#]", endpoint):
+        raise ValueError
+    url = urlsplit(endpoint)
+    if (url.scheme != "https" or not url.hostname or url.username is not None
+            or url.password is not None or url.path != "/api/olt/collector"
+            or url.query or url.fragment or "%" in url.netloc
+            or (url.port is not None and not 1 <= url.port <= 65535)):
+        raise ValueError
+except ValueError:
+    fail("expected explicit HTTPS ERP OLT collector endpoint")
 interval = config.get("interval_seconds", 60)
 if type(interval) is not int or not 30 <= interval <= 3600:
     fail("interval_seconds must be 30–3600")
