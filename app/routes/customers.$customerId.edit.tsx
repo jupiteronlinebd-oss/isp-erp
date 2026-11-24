@@ -34,7 +34,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   }
   const [customer, packages, boxes, zones, subZones, staff, configRows] = await Promise.all([
     db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>(),
-    db.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY price").all(),
+    db.prepare("SELECT p.id,p.name,p.speed_mbps,p.price,p.mikrotik_profile_name AS profile_name,r.name AS server_name FROM packages p LEFT JOIN erp_mikrotik_routers r ON r.id=p.mikrotik_router_id AND r.is_active=1 WHERE p.is_active=1 ORDER BY p.price").all(),
     db.prepare("SELECT b.id,b.name,b.parent_id AS sub_zone_id,sz.parent_id AS zone_id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY b.name").all(),
     db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
     db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
@@ -154,7 +154,10 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const visible=(key:string)=>!parityLayout || parityLayout.fields.some(f=>f.id===key&&!f.hidden);
   // Hidden or edit-only fields that were not submitted retain their current value.
   const input: Record<string,string> = {};
-  for (const key of editable) input[key] = String(form.get(key) ?? (parity?current[key]??"":"")).trim();
+  for (const key of editable) {
+    const hidden=parityLayout?.fields.some(f=>f.id===key&&f.hidden);
+    input[key] = String((hidden?current[key]:form.get(key)) ?? (parity?current[key]??"":"")).trim();
+  }
   if(!form.has("billing_start_month")) input.billing_start_month=String(current.billing_start_month ?? "");
   const connectedNames = parity&&!visible("connected_by")?selectedStaffNames(current.connected_by):[...new Set(form.getAll("connected_by").map((value) => String(value).trim()).filter(Boolean))];
   const assignedNames = parity&&!visible("assigned_to")?selectedStaffNames(current.assigned_to):[...new Set(form.getAll("assigned_to").map((value) => String(value).trim()).filter(Boolean))];
@@ -164,9 +167,9 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   input.assigned_to = unchangedEmployees("assigned_to",assignedNames)?String(current.assigned_to??""):assignedNames.join("; ");
   if (!input.billing_day && !parity) input.billing_day = String(current.billing_day ?? String(input.expire_date || "").slice(8,10));
   if (input.connected_by.length > 150 || input.assigned_to.length > 150) return { error: "The combined employee assignments are too long. Select fewer staff members." };
-  if (form.get("same_as_present") === "1") input.permanent_address = input.present_address;
-  const rawLatitude = String(form.get("latitude") ?? "").trim();
-  const rawLongitude = String(form.get("longitude") ?? "").trim();
+  if (form.get("same_as_present") === "1" && visible("permanent_address")) input.permanent_address = input.present_address;
+  const rawLatitude = visible("location")?String(form.get("latitude") ?? "").trim():"";
+  const rawLongitude = visible("location")?String(form.get("longitude") ?? "").trim():"";
   const latitude = rawLatitude ? Number(rawLatitude) : (current.latitude ?? null);
   const longitude = rawLongitude ? Number(rawLongitude) : (current.longitude ?? null);
   if ((rawLatitude && !rawLongitude) || (!rawLatitude && rawLongitude)) return { error: "Enter both map coordinates, or leave both unchanged." };
@@ -214,7 +217,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const pppoeMatchesCode = input.username ? await db.prepare("SELECT id FROM customers WHERE lower(trim(client_code))=lower(trim(?)) AND id<>? LIMIT 1").bind(input.username,id).first() : null;
   if (pppoeMatchesCode) return { error: "This PPPoE Username is already used as another customer's Customer Code." };
 
-  const nidNumber = String(form.get("nid_number") ?? "").trim();
+  const nidNumber = visible("nid_number")?String(form.get("nid_number") ?? "").trim():"";
   if (nidNumber.length > 40) return { error: "NID number must be 40 characters or fewer." };
   let encryptedNid: string | null = null;
   if (nidNumber) {
@@ -222,7 +225,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     catch (error) { return { error: error instanceof Error ? error.message : "Could not encrypt NID." }; }
   }
 
-  const secret = String(form.get("pppoe_secret") ?? "").trim();
+  const secret = visible("pppoe_secret")?String(form.get("pppoe_secret") ?? "").trim():"";
   if (secret.length > 256) return { error: "PPPoE Secret must be 256 characters or fewer." };
   let encryptedSecret: string | null = null;
   if (secret) {
@@ -247,7 +250,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     if(deviceRouter&&effectiveRouter&&Number(deviceRouter)!==Number(effectiveRouter))
       return {error:"Selected router conflicts with this client's connected-device router. Fix the device mapping first; no router command was sent."};
   }
-  const submittedMonthlyBill = String(form.get("monthly_bill") ?? (parity?current.monthly_bill??0:"")).trim();
+  const submittedMonthlyBill = String((parity&&!visible("monthly_bill_override")?current.monthly_bill:form.get("monthly_bill")) ?? (parity?current.monthly_bill??0:"")).trim();
   const manualMonthlyBill = submittedMonthlyBill !== "" ? Number(submittedMonthlyBill) : Number.NaN;
   if (!Number.isFinite(manualMonthlyBill) || manualMonthlyBill < 0 || manualMonthlyBill > 10000000) return { error: "Monthly Bill must be a valid amount between 0 and 10,000,000." };
   let monthlyBill = Number(current.monthly_bill || 0);
@@ -285,6 +288,13 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     }
   }
 
+  if(parityLayout){
+    const protectedFields:Record<string,string>={customer_photo:"customer_photo",registration_form_photo:"registration_form_photo",nid_photo:"nid_photo",nid_back_photo:"nid_back_photo",kyc_document_image:"ekyc"};
+    for(const [name,key] of Object.entries(protectedFields)){
+      const value=form.get(name);
+      if(!visible(key)&&value instanceof File&&value.size>0)return {error:"A hidden document field cannot be updated."};
+    }
+  }
   const bucket = env.CUSTOMER_DOCUMENTS;
   const kycFile=form.get("kyc_document_image");
   const hasKycImage=kycFile instanceof File&&kycFile.size>0;
@@ -559,7 +569,7 @@ export default function EditCustomerPage() {
   const [boxId,setBoxId]=useState(String(c.box_id??""));
   const [selectedPackageId,setSelectedPackageId]=useState(String(c.package_id??""));
   const [monthlyBill,setMonthlyBill]=useState(String(c.monthly_bill??0));
-  const [protocol,setProtocol]=useState(String(c.protocol_type??"").toLowerCase());
+  const [protocol,setProtocol]=useState(String(c.protocol_type??""));
   const [presentAddress,setPresentAddress]=useState(String(c.present_address??""));
   const [permanentAddress,setPermanentAddress]=useState(String(c.permanent_address??""));
   const [sameAddress,setSameAddress]=useState(false);
@@ -671,12 +681,12 @@ export default function EditCustomerPage() {
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <input type="hidden" name="intent" value="entry-parity"/>
       <input type="hidden" name="entry_revision" value={layout.revision}/>
-      <input type="hidden" name="client_profile" value={c.client_profile||"Home"}/>
+      <input type="hidden" name="client_profile" value={c.client_profile??""}/>
       <input type="hidden" name="server_name" value={c.server_name??""}/>
       {layout.sections.map(({id:section,label:title})=><Section key={section} title={t(title)} tone={section}>{renderFields(section)}</Section>)}
       <details className="client-consent-details"><summary>{t("Existing client controls")}</summary><Section title={t("Existing client controls")} tone="service">
         <Link to={"/customers/"+c.id}>{t("Back to Profile")}</Link>
-        <SelectField label={t("Customer Status")} name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
+        <SelectField label={t("Customer Status")} name="status" value={c.status}>{!["active","inactive","left","blocked"].includes(String(c.status??""))&&<option value={String(c.status??"")}>{t("Current status")}</option>}<option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
         <Input label={t("Address (legacy)")} name="address" value={c.address} multiline/>
         {canInternet&&<label style={field}>{t("MikroTik Router for PPPoE ON/OFF")}
           <input aria-label={t("Search routers")} type="search" value={routerSearch} onChange={e=>setRouterSearch(e.target.value)} placeholder={t("Search routers")} style={control}/><select name="mikrotik_router_id" defaultValue={c.mikrotik_router_id??""} style={control}>
