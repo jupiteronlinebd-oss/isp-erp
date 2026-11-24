@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,52 @@ FILENAME = re.compile(r"[a-z][a-z0-9-]{0,63}\.py\Z")
 ROOT_UID = 0
 VISIBLE_STATE = Path("/var/lib/jupiterbd-oracle-host")
 PRIVATE_STATE = Path("/var/lib/private/jupiterbd-oracle-host")
+
+
+# systemd v255 LoadCredential may keep root ownership and grant the service
+# UID ACL_READ; the POSIX ACL mask then appears as group-read in st_mode.
+# Launcher and independently executed bundle controller both enforce this
+# boundary. Never accept arbitrary group-readable local policy files.
+def private_credential_mode(path, info, fd):
+    mode = stat.S_IMODE(info.st_mode)
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 16384:
+        return False
+    if mode in (0o400, 0o600):
+        return True
+    directory = Path("/run/credentials/jupiterbd-oracle-host.service")
+    uid = os.geteuid()
+    if (mode != 0o440 or info.st_uid != 0 or uid == 0
+            or path != directory / "host.json"
+            or os.environ.get("CREDENTIALS_DIRECTORY") != str(directory)):
+        return False
+    # Linux POSIX ACL xattr: version 2, little-endian tag/permissions/id.
+    # Only root and this exact named service UID can read; group object
+    # and other must have no access, and no extra named entries are allowed.
+    try:
+        raw = os.getxattr(fd, "system.posix_acl_access")
+    except OSError:
+        return False
+    undefined = 0xffffffff
+    expected = struct.pack("<I" + "HHI" * 5, 2,
+                           1, 4, undefined, 2, 4, uid,
+                           4, 0, undefined, 16, 4, undefined,
+                           32, 0, undefined)
+    return raw == expected
+
+
+def read_host_policy(path):
+    # Open once, refuse symlinks/special files, and validate/read the same fd.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not private_credential_mode(path, os.fstat(fd), fd):
+            raise ValueError("private host policy required")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(16385)
+        if not 0 < len(raw) <= 16384:
+            raise ValueError("private host policy required")
+        return raw
+    finally:
+        os.close(fd)
 
 
 def strict_json(raw):
@@ -316,11 +363,9 @@ def main():
     stage = "credential_file"
     try:
         config_path, state, bootstrap = Path(args.config), Path(args.state), Path(args.bootstrap)
-        info = config_path.stat()
-        if not config_path.is_file() or info.st_mode & 0o077 or info.st_size > 16384:
-            raise ValueError("private host policy required")
+        raw = read_host_policy(config_path)
         stage = "host_policy"
-        config = strict_json(config_path.read_bytes())
+        config = strict_json(raw)
         endpoint(config.get("endpoint"))
         interval = config.get("poll_interval_seconds", 60)
         if type(interval) is not int or not 30 <= interval <= 3600:

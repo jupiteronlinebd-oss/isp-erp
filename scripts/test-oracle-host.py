@@ -8,6 +8,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
+import struct
+from types import SimpleNamespace
 import subprocess
 import tempfile
 import unittest
@@ -201,6 +204,60 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(credential.stat().st_mode & 0o077, 0)
         controller = load("oracle-host-controller")
         self.assertEqual(controller.policy(json.loads(credential.read_text()), load("oracle-api-ssl-probe")), policy())
+
+    def test_systemd_credential_acl_is_exact_and_local_group_read_is_rejected(self):
+        controller = load("oracle-host-controller")
+        directory = Path("/run/credentials/jupiterbd-oracle-host.service")
+        source = directory / "host.json"
+        uid = 61123
+        undefined = 0xffffffff
+        entries = [(1, 4, undefined), (2, 4, uid), (4, 0, undefined),
+                   (16, 4, undefined), (32, 0, undefined)]
+
+        def acl(items):
+            return struct.pack("<I" + "HHI" * len(items), 2, *(v for e in items for v in e))
+
+        for module in (self.launcher, controller):
+            with self.subTest(module=module.__name__):
+                info = SimpleNamespace(st_mode=stat.S_IFREG | 0o440, st_size=300, st_uid=0)
+                with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": str(directory)}), \
+                     patch.object(module.os, "geteuid", return_value=uid), \
+                     patch.object(module.os, "getxattr", return_value=acl(entries)) as xattr:
+                    self.assertTrue(module.private_credential_mode(source, info, 123))
+                    xattr.assert_called_with(123, "system.posix_acl_access")
+                    self.assertFalse(module.private_credential_mode(Path("/tmp/host.json"), info, 123))
+                    for bad in ([(1, 4, undefined), (2, 4, uid + 1), *entries[2:]],
+                                [*entries[:2], (4, 4, undefined), *entries[3:]],
+                                [*entries[:4], (32, 4, undefined)],
+                                [*entries[:3], (8, 4, 123), *entries[3:]],
+                                [*entries[:3], (16, 6, undefined), entries[4]]):
+                        xattr.return_value = acl(bad)
+                        self.assertFalse(module.private_credential_mode(source, info, 123))
+                    xattr.return_value = acl(entries)
+                    with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": "/tmp"}):
+                        self.assertFalse(module.private_credential_mode(source, info, 123))
+                    xattr.side_effect = OSError("ACL unavailable")
+                    self.assertFalse(module.private_credential_mode(source, info, 123))
+                    info.st_uid = uid
+                    self.assertFalse(module.private_credential_mode(source, info, 123))
+                    info.st_mode = stat.S_IFREG | 0o444
+                    self.assertFalse(module.private_credential_mode(source, info, 123))
+                local = Path(self.temp.name) / "local-host.json"
+                local.write_bytes(b"{}")
+                for mode in (0o400, 0o600):
+                    local.chmod(mode)
+                    self.assertEqual(module.read_host_policy(local), b"{}")
+                local.chmod(0o440)
+                with self.assertRaises(ValueError):
+                    module.read_host_policy(local)
+                local.chmod(0o400)
+                link = local.with_suffix(".link")
+                link.symlink_to(local)
+                try:
+                    with self.assertRaises(OSError):
+                        module.read_host_policy(link)
+                finally:
+                    link.unlink()
 
     def test_managed_state_link_supports_atomic_adoption_and_rollback(self):
         parent = Path(self.temp.name) / "var/lib"
