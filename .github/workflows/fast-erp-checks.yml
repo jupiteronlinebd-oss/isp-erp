@@ -133,6 +133,10 @@ jobs:
           python scripts/test-oracle-log-readonly-adapter.py
       - name: Oracle MikroTik API-SSL offline readiness and measurement contract
         run: python scripts/test-oracle-mikrotik-api-config.py
+      - name: Switch SNMP FIFO preservation and shared collector compatibility
+        run: python scripts/test-network-discovery-switch-fifo.py
+      - name: OLT and Switch shared delivery, counters and ACK contract
+        run: python scripts/test-olt-collector-contract.py
       - name: Live client IP freshness and Branch POP isolation
         run: node scripts/test-online-clients-monitoring.mjs
       - name: Existing Router Agent safe upgrade guards
