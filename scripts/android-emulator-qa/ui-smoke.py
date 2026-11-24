@@ -1,5 +1,6 @@
 """UIAutomator evidence contains only disposable test data."""
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -9,10 +10,12 @@ from xml.etree import ElementTree as ET
 out=Path(sys.argv[1])
 def adb(*args):
     return subprocess.check_output(['adb','-s','emulator-5554',*args],timeout=8)
-def screenshot(name):
+def screenshot(name, dimensions=None):
     frame=adb('exec-out','screencap','-p')
-    if not frame.startswith(b'\x89PNG\r\n\x1a\n') or len(frame)<24:
+    if not frame.startswith(b'\x89PNG\r\n\x1a\n') or len(frame)<24 or frame[12:16]!=b'IHDR':
         raise AssertionError('Synthetic screen capture was not a PNG')
+    if dimensions is not None and struct.unpack('>II',frame[16:24])!=dimensions:
+        raise AssertionError('Synthetic screen did not match compact display')
     (out/f'{name}.png').write_bytes(frame)
 def ui():
     adb('shell','uiautomator','dump','/sdcard/jupiter-qa.xml')
@@ -33,6 +36,42 @@ def find(tree,names,*,action=False):
     return next((node for node in tree.iter('node')
                  if any(x in names for x in label(node))
                  and (not action or (node.get('clickable')=='true' and node.get('enabled')=='true'))),None)
+APP='bd.jupiter.erp.qaoffline'
+ACTION_CLASS={'android.widget.Button','android.view.View','android.view.ViewGroup',
+              'android.widget.FrameLayout','android.widget.LinearLayout','android.widget.TextView'}
+def rect(node):
+    m=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds',''))
+    if not m: return None
+    a,b,c,d=map(int,m.groups())
+    return (a,b,c,d) if c>a and d>b else None
+def find_login_action(tree,names):
+    parents={child:parent for parent in tree.iter('node') for child in parent if child.tag=='node'}
+    candidates=set()
+    label_seen=False
+    for entry in tree.iter('node'):
+        if entry.get('package')!=APP or not any(value in names for value in label(entry)):
+            continue
+        label_seen=True
+        box=rect(entry)
+        if box is None: continue
+        x,y,a,b=box
+        node=entry
+        for _ in range(4):
+            if node is None or node.get('package')!=APP or node.get('enabled')!='true': break
+            if node.get('clickable')=='true':
+                area=rect(node)
+                if area is not None and node.get('class') in ACTION_CLASS and not any(
+                    child.get('class')=='android.widget.EditText' for child in node.iter('node')
+                ):
+                    l,t,r,bt=area
+                    if l<=x<a<=r and t<=y<b<=bt and bt-t<=6*(b-y):
+                        candidates.add(node)
+                # Never jump across a different clickable container.
+                break
+            node=parents.get(node)
+    if len(candidates)==1: return next(iter(candidates)), 'found'
+    if len(candidates)>1: return None, 'ambiguous'
+    return None, 'label-without-safe-action' if label_seen else 'label-not-exposed'
 def tap(node):
     x,y,a,b=map(int,re.findall(r'\d+',node.attrib['bounds']))
     adb('shell','input','tap',str((x+a)//2),str((y+b)//2))
@@ -50,10 +89,102 @@ def login(identifier):
     adb('shell','input','keyevent','4')
     adb('emu','geo','fix','90.1','23.5')
     actions={'Log in','লগ ইন'}
-    tree=await_tree(lambda t:find(t,actions,action=True) is not None)
-    tap(find(tree,actions,action=True))
+    node=None
+    last='no-ui-tree'
+    def login_action_ready(tree):
+        nonlocal node,last
+        node,last=find_login_action(tree,actions)
+        return node is not None
+    try:
+        await_tree(login_action_ready)
+    except AssertionError:
+        (out/'ui-smoke.txt').open('a').write('login-action: '+last+'\n')
+        raise AssertionError('Synthetic login action was not safely identified') from None
+    tap(node)
+def launch_fresh_login():
+    adb('shell','am','force-stop',APP)
+    response=adb('shell','am','start','-n',APP+'/.MainActivity')
+    if ('cmp='+APP+'/.MainActivity').encode() not in response or re.search(rb'(^Error|^Exception|Permission Denial)',response,re.M):
+        raise AssertionError('Synthetic relaunch request was rejected')
+    visible({'Password recovery','পাসওয়ার্ড পুনরুদ্ধার'},'Cold-launch login')
+def display_defaults():
+    size=adb('shell','wm','size')
+    density=adb('shell','wm','density')
+    if b'Override' in size or b'Override' in density or not re.search(rb'^Physical size: [0-9]+x[0-9]+',size,re.M) or not re.search(rb'^Physical density: [0-9]+',density,re.M):
+        raise AssertionError('Expected unmodified synthetic emulator display')
+    return size,density
+def capture_login_viewport(name, size, density, label_name):
+    bottom_inset=(24*density+159)//160
+    minimum_action=(44*density+159)//160
+    width,height=size
+    def fits(node):
+        area=rect(node)
+        if area is None: return False
+        l,t,r,b=area
+        return 0<l<r<width and 0<t<b<=height-bottom_inset
+    def empty_login(tree):
+        entries=[node for node in tree.iter('node') if node.get('package')==APP]
+        form=[node for node in entries if node.get('class')=='android.widget.EditText']
+        hints={'','User ID','ইউজার আইডি','Password','পাসওয়ার্ড'}
+        return (len(form)==2 and all(node.get('text','') in hints for node in form)
+            and any(rect(node) is not None and any(v in {'Password recovery','পাসওয়ার্ড পুনরুদ্ধার'}
+                    for v in label(node)) for node in entries))
+    await_tree(empty_login,seconds=35)
+    screenshot(name,dimensions=size)
+    (out/'ui-smoke.txt').open('a').write(f'{label_name} empty signed-out full frame captured\n')
+    def ready(tree):
+        action,_=find_login_action(tree,{'Log in','লগ ইন'})
+        field_names=({'User ID','ইউজার আইডি'},{'Password','পাসওয়ার্ড'})
+        entries=[node for node in tree.iter('node') if node.get('package')==APP]
+        return (action is not None and fits(action) and rect(action)[3]-rect(action)[1]>=minimum_action
+            and all(any(node.get('class')=='android.widget.EditText' and fits(node)
+                        and any(v in names for v in label(node)) for node in entries)
+                    for names in field_names)
+            and any(fits(node) and any(v in {'Password recovery','পাসওয়ার্ড পুনরুদ্ধার'} for v in label(node))
+                    for node in entries))
+    try:
+        tree=await_tree(ready,seconds=35)
+    except AssertionError:
+        (out/'ui-smoke.txt').open('a').write(f'{label_name} login viewport bounds not proven\n')
+        return False
+    action,_=find_login_action(tree,{'Log in','লগ ইন'})
+    footer=next((node for node in tree.iter('node') if node.get('package')==APP and any(
+        v in {'One secure login for staff and customers','স্টাফ ও গ্রাহকের জন্য একটি নিরাপদ লগইন'} for v in label(node))),None)
+    action_box=','.join(map(str,rect(action)))
+    footer_box=','.join(map(str,rect(footer))) if footer is not None and fits(footer) else 'outside-initial-viewport'
+    (out/'ui-smoke.txt').open('a').write(f'{label_name} unscrolled essential login controls fit; action={action_box}; footer={footer_box}\n')
+    return True
+def compact_login_preview():
+    if adb('emu','avd','name').splitlines()[0].strip()!=b'jupiter-qa':
+        raise AssertionError('Refusing compact display override outside QA AVD')
+    original=display_defaults()
+    try:
+        adb('shell','am','force-stop',APP)
+        adb('shell','wm','size','360x640')
+        adb('shell','wm','density','160')
+        if b'Override size: 360x640' not in adb('shell','wm','size') or b'Override density: 160' not in adb('shell','wm','density'):
+            raise AssertionError('QA compact display override verification failed')
+        launch_fresh_login()
+        compact_pass=capture_login_viewport('01b-login-360x640dp',(360,640),160,'Compact')
+    finally:
+        # Nested finally ensures both independent resets are attempted on failure.
+        try: adb('shell','am','force-stop',APP)
+        finally:
+            try: adb('shell','wm','density','reset')
+            finally: adb('shell','wm','size','reset')
+        if display_defaults()!=original:
+            raise AssertionError('QA display restoration verification failed')
+    launch_fresh_login()
+    return compact_pass
 visible({'Password recovery','পাসওয়ার্ড পুনরুদ্ধার'},'Cold-launch login')
-screenshot('01-login-empty')
+physical_size,physical_density=display_defaults()
+m=re.search(rb'^Physical size: ([0-9]+)x([0-9]+)',physical_size,re.M)
+normal_size=tuple(map(int,m.groups()))
+normal_density=int(re.search(rb'^Physical density: ([0-9]+)',physical_density,re.M).group(1))
+normal_pass=capture_login_viewport('01-login-empty',normal_size,normal_density,'Normal')
+compact_pass=compact_login_preview()
+if not (normal_pass and compact_pass):
+    raise AssertionError('Native login preview captured; initial viewport bounds were not fully verified')
 login('qa-staff@example.invalid')
 visible({'Synthetic Staff'},'Synthetic staff identity')
 screenshot('02-staff-dashboard')
