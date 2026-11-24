@@ -83,7 +83,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const observations=obsR.results||[],assigned=assignedR.results||[],candidates=candidatesR.results||[],inferred=inferredR.results||[];
 
  // Both OLT and Switch inventory are shown without touching existing OLT observations.
- const [candidateRowsResult,registeredResult,linksResult]=await Promise.all([
+ const [candidateRowsResult,registeredResult,linksResult,matchedNeighborsResult]=await Promise.all([
    db.prepare(
      "SELECT c.id,c.router_id,r.name AS router_name,c.source,c.device_type_hint,c.identity,c.platform,c.management_ip,c.mac_address,c.local_interface,c.evidence,c.last_seen_at,c.seen_count "+
      "FROM network_discovery_candidates c JOIN erp_mikrotik_routers r ON r.id=c.router_id "+
@@ -102,22 +102,42 @@ export async function loader({context,request}:LoaderFunctionArgs){
      "SELECT m.device_id,m.router_id,r.name AS router_name FROM network_device_router_links m "+
      "JOIN erp_mikrotik_routers r ON r.id=m.router_id JOIN network_devices d ON d.id=m.device_id AND d.branch_id IS r.branch_id AND d.pop_id IS r.pop_id WHERE m.removed_at IS NULL AND "+
      "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))"
-   ).bind(admin?1:0,session.staffId).all<DeviceLink>().catch(()=>({results:[] as DeviceLink[]}))
+   ).bind(admin?1:0,session.staffId).all<DeviceLink>().catch(()=>({results:[] as DeviceLink[]})),
+   // Only registered, scoped, unignored LLDP/MNDP inventory matches are
+   // topology observations. ARP alone never establishes a physical link.
+   db.prepare(`SELECT c.device_id,c.router_id,r.name AS router_name,c.management_ip,
+      c.identity AS advertised_identity,c.platform AS advertised_platform,c.mac_address,c.local_interface,
+      'lldp_mndp' AS match_basis,c.last_seen_at,c.seen_count
+      FROM network_discovery_candidates c
+      JOIN erp_mikrotik_routers r ON r.id=c.router_id AND r.is_active=1
+      JOIN network_devices d ON d.id=c.device_id AND d.branch_id=r.branch_id AND d.pop_id IS r.pop_id
+      WHERE c.source='lldp_mndp' AND c.evidence='inventory_match' AND c.ignored_at IS NULL
+        AND lower(coalesce(d.status,''))!='archived'
+        AND ((lower(coalesce(d.device_type,d.type))='olt' AND ?=1) OR
+             (lower(coalesce(d.device_type,d.type))='switch' AND ?=1))
+        AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))
+        AND ((nullif(trim(c.mac_address),'') IS NOT NULL AND upper(replace(trim(d.mac_address),'-',':'))=upper(replace(trim(c.mac_address),'-',':')))
+          OR (nullif(trim(d.mac_address),'') IS NULL AND nullif(trim(c.management_ip),'') IS NOT NULL
+              AND (c.management_ip=d.ip_address OR c.management_ip=d.management_host)
+              AND nullif(trim(c.identity),'') IS NOT NULL AND lower(trim(c.identity))=lower(trim(d.name))))
+      ORDER BY c.last_seen_at DESC LIMIT 3000`).bind(canViewOlt?1:0,canViewSwitch?1:0,admin?1:0,session.staffId).all<Observation>().catch(()=>({results:[] as Observation[]}))
  ]);
  const newCandidates=candidateRowsResult.results||[];
  const registered=(registeredResult.results||[]).filter(d=>d.device_type==="olt"?canViewOlt:canViewSwitch);
  const visibleDevices=new Set(registered.map(d=>d.id));
  const deviceLinks=(linksResult.results||[]).filter(link=>visibleDevices.has(link.device_id));
+ const visibleRouters=new Set(routers.map(r=>r.id));
+ const topologyObservations=[...observations,...(matchedNeighborsResult.results||[])].filter(o=>o.device_id!==null&&visibleDevices.has(o.device_id)&&visibleRouters.has(o.router_id));
  const canManageOlt=admin||hasPermission(session,"network.olt.manage");
  const canManageSwitch=admin||hasPermission(session,"network.switch.manage");
  const canViewNms=admin||hasPermission(session,"network.nms.view");
- return {olts,routers,observations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,canViewNms};
+ return {olts,routers,observations,topologyObservations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,canViewNms};
 }
 const card:React.CSSProperties={padding:16,background:"#fff",border:"1px solid #dae4ed",borderRadius:12};
 const small:React.CSSProperties={fontSize:12,color:"#5e7386"};
 const tag=(good:boolean):React.CSSProperties=>({fontSize:11,fontWeight:700,padding:"4px 8px",borderRadius:7,background:good?"#dcfce7":"#eef2f7",color:good?"#166534":"#526478"});
 export default function OltRouterDiscovery(){
- const {olts,routers,observations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,canViewNms}=useLoaderData<typeof loader>();
+ const {olts,routers,observations,topologyObservations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,canViewNms}=useLoaderData<typeof loader>();
  const [selected,setSelected]=useState<Candidate|null>(null);
  const [editDevice,setEditDevice]=useState<DeviceRow|null>(null);
  const [pending,setPending]=useState(false);
@@ -193,7 +213,7 @@ export default function OltRouterDiscovery(){
   </header>
   <section style={{padding:13,background:"#e9f6fb",border:"1px solid #b9dae8",borderRadius:10,fontSize:12,color:"#24556c"}}>
    <UiText value={"RouterOS Neighbor Discovery (LLDP/MNDP)-এর প্রমাণ দিয়ে OLT–Router relationship চিহ্নিত করা হয়। এটি একাধিক uplink বা L3 hop-এর সম্পূর্ণ physical topology প্রমাণ করে না। পুরোনো Router Agent-এ neighbor collection না থাকলে সেটি আগে আপডেট করতে হবে। শুধু Router-এর HTTP/HTTPS heartbeat দিয়ে OLT খুঁজে পাওয়া যায় না।"} leadingSpace trailingSpace /></section>
-  <RouterTopologyPanel routers={routers} registered={registered} deviceLinks={deviceLinks} assigned={assigned} observations={observations} inferred={inferred} canViewNms={canViewNms}/>
+  <RouterTopologyPanel routers={routers} registered={registered} deviceLinks={deviceLinks} assigned={assigned} observations={topologyObservations} inferred={inferred} canViewNms={canViewNms}/>
   {(outdatedAgents.length>0||noIp.length>0||noMapping.length>0||sharedManagement.length>0||noDirectNeighbors.length>0||agentReadyWithoutDiscovery.length>0)&&<section style={{...card,borderLeft:"4px solid #c5791c",background:"#fffaf1"}}>
    <h2 style={{fontSize:17,margin:"0 0 7px"}}><UiText value={"Why are Router / OLT matches showing zero?"} /></h2>
    {outdatedAgents.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
