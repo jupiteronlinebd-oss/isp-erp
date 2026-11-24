@@ -116,17 +116,7 @@ jobs:
           test -s "$avd_home/jupiter-qa.ini"
           grep -Fx "path=$avd_home/jupiter-qa.avd" "$avd_home/jupiter-qa.ini"
           grep -Fx 'image.sysdir.1=system-images/android-35/google_apis/x86_64/' "$avd_home/jupiter-qa.avd/config.ini"
-      - name: Prove API 35 guest boots before launching any APK
-        timeout-minutes: 8
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          sudo ip netns exec jupiterqa runuser -u "$USER" -- env -i HOME="$HOME" \
-            PATH="$sdk/platform-tools:$sdk/emulator:/usr/bin:/bin" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" \
-            ANDROID_AVD_HOME="$RUNNER_TEMP/jupiter-qa/avd" \
-            bash "$GITHUB_WORKSPACE/scripts/android-emulator-qa/boot-preflight.sh" "$RUNNER_TEMP/jupiter-qa/evidence"
-      - name: Launch and verify app in loopback-only network namespace
+      - name: Validate one official API 35 guest, then launch and verify isolated app
         timeout-minutes: 10
         shell: bash
         run: |
