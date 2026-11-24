@@ -6,6 +6,7 @@ import sys
 import time
 from pathlib import Path
 from xml.etree import ElementTree as ET
+from ui_snapshot import fresh_ui_tree
 
 out=Path(sys.argv[1])
 def adb(*args):
@@ -18,9 +19,7 @@ def screenshot(name, dimensions=None):
         raise AssertionError('Synthetic screen did not match compact display')
     (out/f'{name}.png').write_bytes(frame)
 def ui():
-    adb('shell','uiautomator','dump','/sdcard/jupiter-qa.xml')
-    raw=adb('exec-out','cat','/sdcard/jupiter-qa.xml')
-    return ET.fromstring(raw)
+    return fresh_ui_tree(adb)
 def label(n):
     return [n.attrib.get('text',''),n.attrib.get('content-desc','')]
 def await_tree(pred, seconds=60):
@@ -101,6 +100,7 @@ def login(identifier):
         (out/'ui-smoke.txt').open('a').write('login-action: '+last+'\n')
         raise AssertionError('Synthetic login action was not safely identified') from None
     tap(node)
+    (out/'ui-smoke.txt').open('a').write('Synthetic login action tapped\n')
 def launch_fresh_login():
     adb('shell','am','force-stop',APP)
     response=adb('shell','am','start','-n',APP+'/.MainActivity')
@@ -130,8 +130,6 @@ def capture_login_viewport(name, size, density, label_name):
             and any(rect(node) is not None and any(v in {'Password recovery','পাসওয়ার্ড পুনরুদ্ধার'}
                     for v in label(node)) for node in entries))
     await_tree(empty_login,seconds=35)
-    screenshot(name,dimensions=size)
-    (out/'ui-smoke.txt').open('a').write(f'{label_name} empty signed-out full frame captured\n')
     def ready(tree):
         action,_=find_login_action(tree,{'Log in','লগ ইন'})
         field_names=({'User ID','ইউজার আইডি'},{'Password','পাসওয়ার্ড'})
@@ -143,10 +141,12 @@ def capture_login_viewport(name, size, density, label_name):
             and any(fits(node) and any(v in {'Password recovery','পাসওয়ার্ড পুনরুদ্ধার'} for v in label(node))
                     for node in entries))
     try:
-        tree=await_tree(ready,seconds=35)
+        tree=await_tree(lambda t: empty_login(t) and ready(t),seconds=35)
     except AssertionError:
         (out/'ui-smoke.txt').open('a').write(f'{label_name} login viewport bounds not proven\n')
         return False
+    screenshot(name,dimensions=size)
+    (out/'ui-smoke.txt').open('a').write(f'{label_name} empty signed-out full frame captured after fresh viewport verification\n')
     action,_=find_login_action(tree,{'Log in','লগ ইন'})
     footer=next((node for node in tree.iter('node') if node.get('package')==APP and any(
         v in {'One secure login for staff and customers','স্টাফ ও গ্রাহকের জন্য একটি নিরাপদ লগইন'} for v in label(node))),None)

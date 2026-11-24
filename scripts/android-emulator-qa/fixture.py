@@ -66,6 +66,15 @@ class Handler(BaseHTTPRequestHandler):
             status,result=dispatch(self.command,self.path,headers,body)
         except (ValueError,OverflowError):
             status,result=400,{'error':'Invalid fixture input'}
+        # Fixed synthetic route labels only; never log credentials, bodies,
+        # authorization, URLs or GPS values. Distinguish UI/GPS from HTTP failure.
+        stage = {
+            ('POST','/api/mobile/unified-login'): 'unified-login',
+            ('GET','/api/mobile/session'): 'staff-identity',
+            ('GET','/api/client/me'): 'customer-identity',
+        }.get((self.command,self.path))
+        if stage:
+            print(f'QA fixture stage={stage} status={status}', flush=True)
         encoded=json.dumps(result).encode()
         self.send_response(status)
         self.send_header('Content-Type','application/json')
