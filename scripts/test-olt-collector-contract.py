@@ -51,6 +51,21 @@ assert.deepEqual(delays,[1000]);
 for(const bad of [{...ack,accepted:0},{...ack,device_id:8},{...ack,timestamp:'wrong'},{success:false}]){
   let n=0;await assert.rejects(deliverSnmpBatch(url,token,batch,{fetcher:async()=>{n++;return response(bad)},pause:async()=>{}}));assert.equal(n,1);
 }
+// Contradictory keys, escaped equivalent keys and non-finite values must
+// fail closed even when the last value would otherwise match a valid ACK.
+for(const raw of [
+ JSON.stringify(ack).replace('"success":true','"success":false,"success":true'),
+ JSON.stringify(ack).replace('"device_id":7','"device_id":8,"device_\u0069d":7'.replace('\\u0069','\\u0069')),
+ JSON.stringify(ack).replace(/}$/,' ,"extra":{"a":1,"a":2}}'),
+ JSON.stringify(ack).replace(/}$/,' ,"extra":1e999}'),
+ 'null','[]','{'
+]){
+ let n=0;await assert.rejects(deliverSnmpBatch(url,token,batch,{fetcher:async()=>{n++;return new Response(raw)},pause:async()=>{}}));assert.equal(n,1);
+}
+// Repeated field names in separate nested objects and escaped quotes in string
+// values are legitimate and must not be mistaken for duplicate keys.
+const validExtra={...ack,extra:[{a:1},{a:2}],text:'{"a":1,"a":2}'};
+await deliverSnmpBatch(url,token,batch,{fetcher:async()=>response(validExtra)});
 for(const status of [401,403,422]) {
   let n=0;await assert.rejects(deliverSnmpBatch(url,token,batch,{fetcher:async()=>{n++;return response({},status)},pause:async()=>{}}));assert.equal(n,1);
 }
@@ -105,6 +120,13 @@ for(const bad of [{...candidate,device_id:8},{...candidate,expected_sys_name:"di
  await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{fetcher:async()=>response(bad)}));
 }
 await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{fetcher:async()=>response({},403)}));
+for(const raw of [
+ JSON.stringify(candidate).replace('"approved":true','"approved":false,"approved":true'),
+ JSON.stringify(candidate).replace('"community":"fixture-read-only"','"community":"other","community":"fixture-read-only"'),
+ JSON.stringify(candidate).replace(/}$/,' ,"extra":1e999}')
+]){
+ await assert.rejects(pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{fetcher:async()=>new Response(raw)}));
+}
 const active=await pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{fetcher:async()=>response(candidate)});
 assert.equal(active.allowCollect,true);
 const ackFetch=async(u,o)=>{const body=JSON.parse(o.body);assert.deepEqual(Object.keys(body).sort(),["result","revision"]);return response({success:true,device_id:7,revision,result:body.result,approved:body.result==="passed"})};
