@@ -126,7 +126,9 @@ jobs:
       - name: PPPoE accounting router and customer isolation
         run: node scripts/test-pppoe-accounting-customer-scope.mjs
       - name: Cloud IP log report scoped query and CSV
-        run: node --experimental-strip-types scripts/test-cloud-ip-log-report.mjs
+        run: |
+          node --experimental-strip-types scripts/test-cloud-ip-log-report.mjs
+          node --experimental-strip-types scripts/test-cloud-ip-log-export.mjs
       - name: Live client IP freshness and Branch POP isolation
         run: node scripts/test-online-clients-monitoring.mjs
       - name: Existing Router Agent safe upgrade guards
