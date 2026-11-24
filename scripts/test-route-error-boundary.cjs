@@ -580,3 +580,63 @@ void (async () => {
   assert.equal(reads,3);assert.equal(writes,1); // existing report-view audit only
   console.log('PASS geofence route: strict auth outage, origin, expiry, permission and validation; healthy report still audited.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+
+// The shared UI customizer guard must not confuse a session-store outage with
+// expiry, and must never grant permission or write configuration on failure.
+void (async () => {
+  let state='store', calls=0, dbCalls=0;
+  const session={staffId:7,role:'staff',permissions:[]};
+  const guard={};
+  const compile=file=>ts.transpileModule(fs.readFileSync(file,'utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+  }).outputText;
+  vm.runInNewContext(compile('app/lib/ui-settings.server.ts'),{
+    exports:guard,Response,
+    require(name){
+      if(name==='./auth.server')return {
+        async getStaffSession(_env,_request,touch,options){
+          calls++;
+          assert.equal(touch,false);
+          assert.equal(options?.throwOnError,true);
+          if(state==='store')throw Error('Private session-store failure');
+          return state==='expired'?null:session;
+        },
+        hasPermission:(s,p)=>s.permissions.includes(p),
+        isSameOrigin:r=>r.headers.get('Origin')==='https://erp.jupiterbd.net',
+      };
+      if(['./ui-navigation','./ui-catalog','./bill-receive-design','./ui-contract'].includes(name))return {};
+      throw Error('Unexpected import: '+name);
+    },
+  });
+  const api={};
+  vm.runInNewContext(compile('app/routes/api.ui-settings.ts'),{
+    exports:api,Response,
+    require(name){assert.equal(name,'../lib/ui-settings.server');return guard;},
+  });
+  const env={DB:{prepare(){dbCalls++;throw Error('Unexpected configuration read/write');}}};
+  const args=(method='GET',origin='https://erp.jupiterbd.net')=>({
+    request:new Request('https://erp.jupiterbd.net/api/ui-settings',{
+      method,headers:{Origin:origin,'Content-Type':'application/json'},
+      ...(method==='POST'?{body:'{}'}:{}),
+    }),context:{cloudflare:{env}},
+  });
+  for(const [fault,status] of [['store',503],['expired',401],['healthy',403]]){
+    state=fault;
+    await assert.rejects(api.loader(args()),asyncError=>asyncError instanceof Response&&asyncError.status===status);
+    const response=await api.action(args('POST'));
+    assert.equal(response.status,status);
+    if(status===503){
+      assert.equal(response.headers.get('Cache-Control'),'private, no-store');
+      assert.match(await response.text(),/temporarily unavailable; retry shortly/);
+    }
+  }
+  assert.equal(dbCalls,0);
+  session.permissions=['ui.customize','ui.settings.export'];
+  assert.equal(await guard.requireUi(env,args().request,'ui.settings.export'),session);
+  assert.equal(await guard.requireUi(env,args('POST').request,'ui.customize'),session);
+  assert.equal((await api.action(args('POST','https://other.example'))).status,403);
+  assert.equal(dbCalls,0);
+  assert.equal(calls,9);
+  console.log('PASS UI customizer session guard: retryable outage, expiry, RBAC and same-origin protection; no configuration access on denial.');
+})().catch(error=>{console.error(error);process.exitCode=1;});
