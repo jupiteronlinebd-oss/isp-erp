@@ -108,6 +108,8 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const savedRouters=routerAccessDenied?[]:routerRows.source===routers?routerRows.rows:routers;
   const [requestedRegistration,setRequestedRegistration]=useState<RegistrationRequest|null>(null);
   const [routerView,setRouterView]=useState<"active"|"archived"|"hidden">("active");
+  const [registrationTransport,setRegistrationTransport]=useState<"api-ssl"|"api"|"https-agent">("api-ssl");
+  const [sslRoute,setSslRoute]=useState<"direct"|"oracle">("direct");
   const [editRouterId,setEditRouterId]=useState<number|null>(null);
   const [editName,setEditName]=useState("");
   const [editTimeout,setEditTimeout]=useState("10");
@@ -267,6 +269,37 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const collectionButton=(kind:"inventory"|"telemetry",id:number)=><button type="button" aria-controls="router-collection-panel"
     aria-expanded={collectionTarget?.kind===kind&&collectionTarget.id===id}
     onClick={()=>setCollectionTarget(current=>current?.kind===kind&&current.id===id?null:{kind,id})}>{t("Collection settings")}</button>;
+  const oracleTransport=registrationTransport==="api"?"api":"api-ssl";
+  const oracleEligible=savedRouters.filter(r=>r.is_active===1&&Number.isSafeInteger(r.telemetry_router_id)&&Number(r.telemetry_router_id)>0);
+  const prepareOracleConfig=(event:React.FormEvent<HTMLFormElement>)=>{
+    event.preventDefault();
+    if(!canManage||routerLoadError||routerAccessDenied||registrationTransport==="https-agent"||
+      (registrationTransport==="api-ssl"&&sslRoute!=="oracle"))return;
+    const form=new FormData(event.currentTarget);
+    const selected=oracleEligible.find(r=>r.id===Number(form.get("router_id")));
+    if(!selected?.telemetry_router_id){setResult({error:"Select an existing active linked router."});return;}
+    const host=String(form.get("host")||"").trim(),port=Number(form.get("port"));
+    const serial=String(form.get("serial")||"").trim(),iface=String(form.get("interface")||"").trim();
+    const octets=host.split(".");
+    if(octets.length!==4||octets.some(x=>! /^(0|[1-9][0-9]{0,2})$/.test(x)||Number(x)>255)||
+       !Number.isInteger(port)||port<1||port>65535||!/^[A-Za-z0-9-]{3,64}$/.test(serial)||!iface||iface.length>128||/[\u0000-\u001f\u007f]/.test(iface)){
+      setResult({error:"Enter an IPv4 address, port, verified RouterBOARD serial and bandwidth interface."});return;
+    }
+    const [a,b]=octets.map(Number),privateIp=a===10||a===172&&b>=16&&b<=31||a===192&&b===168||a===100&&b>=64&&b<=127;
+    if((oracleTransport==="api")!==privateIp){setResult({error:"Plain API needs a protected private IP; Oracle DST-NAT API-SSL needs the forwarded public IP."});return;}
+    const tls=oracleTransport==="api-ssl",serverName=String(form.get("tls_server_name")||"").trim();
+    const config={enabled:false,mode:"read-only",transport:oracleTransport,tls_verify:tls,default_port:port,poll_interval_seconds:60,
+      routers:[{enabled:false,erp_inventory_router_id:selected.id,telemetry_router_id:selected.telemetry_router_id,management_host:host,port,
+        access_mode:tls?"dst_nat":"private",private_route_confirmed:false,source_restriction_confirmed:false,alternate_management_hosts:[],
+        username_env:"JUPITER_MIKROTIK_API_USER",password_env:"JUPITER_MIKROTIK_API_PASSWORD",
+        ...(tls?{ca_certificate_path:"/etc/jupiterbd/certs/router-ca.pem",...(serverName?{tls_server_name:serverName}:{})}:{}),
+        allow_pppoe_changes:false,read_router_health:true,read_pppoe_active:true,read_interface_traffic:true,
+        expected_routerboard_serial:serial,bandwidth_interface:iface}]};
+    const href=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)+"\n"],{type:"application/json"}));
+    const anchor=document.createElement("a");anchor.href=href;anchor.download="jupiterbd-oracle-router-"+selected.id+".json";anchor.click();
+    window.setTimeout(()=>URL.revokeObjectURL(href),1000);
+    setResult({success:true,message:"Disabled local configuration downloaded. No ERP record, connection, token or service was changed."});
+  };
   const input: React.CSSProperties = { width:"100%",height:42,border:"1px solid #d8e0e8",borderRadius:8,padding:"0 11px",fontSize:14 };
   const label: React.CSSProperties = { display:"grid",gap:6,fontSize:13,fontWeight:600,color:"#34465a" };
   const button: React.CSSProperties = { border:0,borderRadius:8,padding:"11px 16px",background:"#1e415c",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer" };
@@ -274,7 +307,13 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20}}>
       <div style={{fontSize:12,color:"#718096"}}>{t("MikroTik Server / RouterOS API")}</div>
       <h1 style={{fontSize:24,margin:"7px 0 6px",color:"#18364d"}}>{t("MikroTik Server")}</h1>
-      <p style={{fontSize:14,color:"#64748b",margin:"0 0 16px"}}>{t("RouterOS API v3 over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save.")}</p>
+      <p style={{fontSize:14,color:"#64748b",margin:"0 0 16px"}}>{t("Choose the router registration / monitoring transport. Existing router records, agents and customer connections remain independent.")}</p>
+      <div data-section-key="mikrotik-registration-transport" role="group" aria-label={t("Router connection type")} style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:14}}>
+        {([{value:"api",name:"API · Private / Oracle"},{value:"api-ssl",name:"API-SSL · TLS"},{value:"https-agent",name:"HTTPS Agent · CGNAT"}] as const).map(mode=><button type="button" key={mode.value} aria-pressed={registrationTransport===mode.value} disabled={pending} onClick={()=>{setRegistrationTransport(mode.value);setResult(undefined);}} style={{...button,padding:"8px 12px",background:registrationTransport===mode.value?"#1e415c":"#e5e7eb",color:registrationTransport===mode.value?"#fff":"#334155"}}>{t(mode.name)}</button>)}
+      </div>
+      {registrationTransport==="api-ssl"&&<label style={{...label,marginBottom:12}}>{t("API-SSL connection path")}<select style={input} value={sslRoute} disabled={pending} onChange={e=>{setSslRoute(e.target.value==="oracle"?"oracle":"direct");setResult(undefined);}}><option value="direct">{t("Direct ERP · trusted public endpoint")}</option><option value="oracle">{t("Oracle · public DST-NAT")}</option></select></label>}
+      {registrationTransport==="api-ssl"&&sslRoute==="direct"&&<>
+      <p style={{fontSize:13,color:"#64748b",margin:"0 0 10px"}}>{t("RouterOS API v3 over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save.")}</p>
       <h2 style={{fontSize:17,margin:"0 0 9px",color:"#18364d"}}>{t("Add / Register MikroTik Router (API-SSL)")}</h2>
       <div style={{background:"#f0f9ff",border:"1px solid #bae6fd",borderRadius:8,padding:"10px 12px",marginBottom:14,fontSize:13,color:"#164e63"}}>
         <strong>{t("Private IP / CGNAT MikroTik?")}</strong> {t("This API-SSL registration requires a public endpoint. For a private router, use")} <a href="#https-router-setup" style={{color:"#0369a1",fontWeight:700}}>{t("MikroTik Server → HTTPS / CGNAT Router Setup")}</a>. {t(". Previously registered HTTPS routers appear below. Never create a duplicate router or rotate its working telemetry token.")}
@@ -294,6 +333,22 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
           <span style={{fontSize:13,color:result?.success?"#087443":result?.error?"#a33b35":"#68778a"}}>{result?.success?result.message:result?.error||"Saving runs a read-only /system/resource/print check first."}</span>
         </div>
       </form>}
+      </>}
+      {registrationTransport==="https-agent"&&<div style={{background:"#f0f9ff",border:"1px solid #bae6fd",borderRadius:8,padding:12,fontSize:13}}>{t("Use the existing outbound HTTPS registration for private / CGNAT routers. Reuse a saved router and its existing token.")} <a href="#https-router-setup">{t("Open HTTPS / CGNAT Router Setup")}</a></div>}
+      {(registrationTransport==="api"||(registrationTransport==="api-ssl"&&sslRoute==="oracle"))&&<div style={{display:"grid",gap:10}}>
+        <h2 style={{fontSize:17,margin:0}}>{t(oracleTransport==="api"?"Private API · Oracle readiness":"API-SSL · Oracle DST-NAT readiness")}</h2>
+        <p style={{fontSize:13,margin:0,color:"#475569"}}>{t(oracleTransport==="api"?"Plain API does not require a certificate, but sends credentials without encryption. Use only an independently verified protected private route. Never expose plain API publicly.":"Use the external TCP port, trusted TLS certificate and source-restricted DST-NAT. Oracle will require certificate and RouterBOARD identity verification.")}</p>
+        <p role="status" style={{fontSize:13,margin:0,color:"#9a6700"}}>{t("Preparation only: the Oracle host probe is not an active ERP registration or automatic data sync. Download a disabled configuration for a linked router; actual testing and activation require separate approval.")}</p>
+        {canManage&&!routerLoadError&&!routerAccessDenied&&oracleEligible.length>0?<form key={oracleTransport} onSubmit={prepareOracleConfig} data-section-key="mikrotik-oracle-probe-draft" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
+          <label style={label}>{t("Existing linked router")}<select name="router_id" style={input} required defaultValue=""><option value="" disabled>{t("Select router")}</option>{oracleEligible.map(r=><option key={r.id} value={r.id}>{r.name} · #{r.id}</option>)}</select></label>
+          <label style={label}>{t(oracleTransport==="api"?"Protected private IPv4":"Public DST-NAT IPv4")}<input name="host" style={input} required maxLength={15}/></label>
+          <label style={label}>{t("External / API port")}<input name="port" style={input} type="number" min={1} max={65535} defaultValue={oracleTransport==="api"?8728:8729} required/></label>
+          <label style={label}>{t("Verified RouterBOARD serial")}<input name="serial" style={input} minLength={3} maxLength={64} required/></label>
+          <label style={label}>{t("Bandwidth interface name")}<input name="interface" style={input} maxLength={128} required/></label>
+          {oracleTransport==="api-ssl"&&<label style={label}>{t("Certificate DNS name (optional)")}<input name="tls_server_name" style={input} maxLength={253}/></label>}
+          <div style={{gridColumn:"1/-1",display:"flex",gap:12,flexWrap:"wrap",alignItems:"center"}}><button type="submit" style={button}>{t("Download disabled Oracle configuration")}</button><span role="status" style={{fontSize:13,color:result?.error?"#b42318":"#475569"}}>{result?.error||result?.message||""}</span></div>
+        </form>:<p style={{fontSize:13}}>{t("Select or link an existing router in HTTPS setup before preparing Oracle configuration.")} <a href="#https-router-setup">{t("Open existing setup")}</a></p>}
+      </div>}
       {!canManage&&<p style={{fontSize:13,color:"#64748b"}}>{t("You have read-only access to MikroTik routers in your assigned Branch/POP scope.")}</p>}
     </section>
     <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:20}}>

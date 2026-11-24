@@ -99,3 +99,37 @@ Use only after the same private-route, TLS and least-privilege prerequisites abo
 ## Optional private API-SSL path failover (one-shot readiness only)
 
 With explicit `--measure`, an enabled router may additionally list one independently verified private literal IP in `alternate_management_hosts`. The default disabled template leaves this empty. Both paths must refer to the same inventory/telemetry mapping and RouterBOARD serial, use port 8729, and have certificates trusted by the configured CA with matching IP SANs. No public endpoint, additional credentials or new collector is enabled. A recognized TCP connect refusal/timeout/unreachable error **before TLS and authentication** can try the alternate once. TLS, authentication, identity, metric and post-connect failures stop without fallback; the next authorized invocation starts with the primary again. On success with explicit alternate configuration the probe reports only the zero-based selected path index (not its IP). Offline fixtures cover alternate validation and fail-closed selection; this is not live failover, automatic service failover, an outage spool or an ERP ingestion contract. Verify each authorized route and device identity independently before enabling either path.
+
+
+## Three registration / monitoring transport choices
+
+The existing MikroTik Server page offers native **API**, **API-SSL**, and
+**HTTPS Agent** without replacing existing records or changing the separate
+PPPoE control/failover modes. Direct API-SSL and the existing HTTPS/CGNAT setup
+retain their original behavior. For Oracle-based reads, choose a linked router
+and download a **disabled** configuration (not a saved connection). The same
+existing one-shot probe supports the following operator-approved paths:
+
+| Transport | Address and port | Required safeguards |
+| --- | --- | --- |
+| API | Protected private literal IP, default TCP 8728 or verified custom port | Explicit `private_route_confirmed: true`, dedicated read-only account, verified RouterBOARD serial; no TLS certificate. Never send plain API over public DST-NAT. |
+| API-SSL | Private IP, or source-restricted public IPv4 DST-NAT, default TCP 8729 or verified custom port such as 2208 | `tls_verify: true`, approved CA file and IP SAN or independently verified optional `tls_server_name` matching a DNS SAN. Public path additionally requires `access_mode: "dst_nat"`, `source_restriction_confirmed: true` and an independently verified serial. |
+| HTTPS Agent | Existing outbound HTTPS registration | Keep the existing agent, scripts, scheduler and keys. |
+
+The confirmation fields are operator attestations, not proof of routing,
+firewall configuration or device access. Do not set them until the actual path
+and source restriction are verified. The public path is single-endpoint only;
+private alternate paths retain the existing identity-pinned failover gate.
+The default checked-in template remains disabled TLS and backward compatible.
+No certificate verification is bypassed, no automatic TLS-to-plain downgrade
+is allowed, and public plaintext API is rejected before credentials are read.
+
+On the authorized Oracle host, review the disabled JSON, set permissions 0600,
+provide credentials through the referenced protected environment variables
+(not in GitHub, command arguments or JSON), and set enabled flags only after
+explicit approval. Run the existing probe with `--config ... --probe --measure`
+for aggregate identity-pinned measurements (optional `--ping`). A passing
+probe proves only the specific read-only connection/measurement, not automatic
+ERP synchronization or a running service. This change does not install, start
+or configure anything on Oracle or RouterOS. Authenticated ingestion, fresh
+ACK, service approval and live tests remain separate prerequisites.
