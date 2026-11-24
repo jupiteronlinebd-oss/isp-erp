@@ -39,8 +39,8 @@ def inventory(query=run):
     names = set()
     availability = {}
     for kind, args in (
-        ("unit_files", ["systemctl", "list-unit-files", "--type=service", "--type=timer", "--no-legend", "--no-pager"]),
-        ("loaded_units", ["systemctl", "list-units", "--all", "--type=service", "--type=timer", "--plain", "--no-legend", "--no-pager"]),
+        ("unit_files", ["systemctl", "list-unit-files", "--type=service,timer", "--no-legend", "--no-pager"]),
+        ("loaded_units", ["systemctl", "list-units", "--all", "--type=service,timer", "--plain", "--no-legend", "--no-pager"]),
     ):
         output = query(args)
         availability[kind] = output is not None
