@@ -60,6 +60,11 @@ class AdapterTest(unittest.TestCase):
                 calls.append(args[2]);return 200,{"success":True,"accepted":1,"event_type":"nat_mapping_batch"}
             token="a"*64
             with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(spool_path,1,"source-a")) as spool:
+                with self.assertRaises(ValueError):
+                    a.sync_once(db,spool,"source-a","source-a",2,1)
+                with self.assertRaises(ValueError):
+                    a.sync_once(db,spool,"source-a","other",1,1)
+                self.assertIsNone(spool.execute("SELECT 1 FROM sqlite_master WHERE name='oracle_sync_checkpoint'").fetchone())
                 staged=a.sync_once(db,spool,"source-a","source-a",1,1,send=lambda *_:self.fail("Unexpected network"))
                 self.assertEqual((staged["staged"],staged["pending_batches"],staged["delivery_attempted"]),(1,1,False))
                 outage=a.sync_once(db,spool,"source-a","source-a",1,100,True,token,
@@ -89,6 +94,37 @@ class AdapterTest(unittest.TestCase):
             with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(spool_path,1,"source-a")) as spool:
                 with self.assertRaises(ValueError):
                     a.sync_once(db,spool,"source-a","source-a",1,100)
+    def test_blocked_row_retains_pending_and_rejects_bypass_or_replacement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"receiver.db"
+            queue=Path(tmp)/"sync.db"
+            now=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
+            record={"private_ip":"10.0.0.1","private_port":1,"public_ip":"203.0.113.1",
+                    "public_port":60000,"protocol":"tcp","mapping_started_at":now}
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE events(event_id TEXT PRIMARY KEY,source TEXT NOT NULL,payload TEXT NOT NULL,received_at TEXT NOT NULL)")
+                event={"event_id":"e1","source":"s","event_type":"nat_mapping_batch","timestamp":now,"records":[record]}
+                db.execute("INSERT INTO events VALUES(?,?,?,?)",("e1","s",json.dumps(event),now))
+                db.execute("INSERT INTO events VALUES(?,?,?,?)",("e2","s",json.dumps({"event_id":"e2","source":"s"}),now))
+                db.commit()
+            before=path.read_bytes()
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(queue,1,"s")) as spool:
+                out=a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=lambda *_:self.fail("Blocked row must not send"))
+                self.assertEqual((out["staged"],out["blocked_at"],out["pending_batches"],out["delivery_attempted"]),(1,2,1,False))
+            argv=["forwarder","--spool",str(queue),"--router-id","1","--source","s"]
+            for cmd in (["enqueue"],["drain","--enable-send"]):
+                with patch.object(a.forwarder.sys,"argv",argv+cmd):
+                    with self.assertRaises(ValueError):a.forwarder.main()
+            self.assertEqual(path.read_bytes(),before)
+            # Replacement with the same bytes but a different file identity
+            # must still require reconciliation.
+            replacement=Path(tmp)/"replacement.db"
+            replacement.write_bytes(before)
+            replacement.replace(path)
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(queue,1,"s")) as spool:
+                with self.assertRaises(ValueError):
+                    a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=lambda *_:self.fail("Replacement must not send"))
+                self.assertEqual(spool.execute("SELECT COUNT(*) FROM spool WHERE state='pending'").fetchone()[0],1)
     def test_checkpoint_refuses_unbound_existing_spool(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"receiver.db"

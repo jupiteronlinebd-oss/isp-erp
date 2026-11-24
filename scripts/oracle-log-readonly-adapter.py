@@ -77,7 +77,8 @@ def checkpointed_stage(db,spool,source,namespace,limit):
     # This metadata lives only in the separate private forwarder spool.
     # Never change the existing receiver DB, D1, or the saved raw events.
     db_path=db.execute("PRAGMA database_list").fetchone()[2]
-    source_key=hashlib.sha256(json.dumps([db_path,source],ensure_ascii=True).encode()).hexdigest()
+    identity=os.stat(db_path)
+    source_key=hashlib.sha256(json.dumps([db_path,identity.st_dev,identity.st_ino,source],ensure_ascii=True).encode()).hexdigest()
     with spool:
         spool.execute("BEGIN IMMEDIATE")
         spool.execute("""CREATE TABLE IF NOT EXISTS oracle_sync_checkpoint(
@@ -115,6 +116,9 @@ def checkpointed_stage(db,spool,source,namespace,limit):
                     "duplicate":0,"last_rowid":after,"blocked_at":None}
         result["capacity_limited"]=slots<limit
         last=result["last_rowid"]
+        current=os.stat(db_path)
+        if (current.st_dev,current.st_ino)!=(identity.st_dev,identity.st_ino):
+            raise ValueError("Receiver replaced during staging; reconcile before sync")
         if last>after:
             new_anchor=anchor_at(db,source,last)
             # Every eligible row was committed to the spool first. A crash
@@ -129,12 +133,18 @@ def checkpointed_stage(db,spool,source,namespace,limit):
 
 def sync_once(db,spool,source,namespace,router,limit,enable_send=False,token="",
               drain_limit=20,retry_attempts=3,send=forwarder.post,pause=forwarder.time.sleep):
+    if spool.execute("SELECT router_id,source FROM binding WHERE id=1").fetchone()!=(router,namespace):
+        raise ValueError("Spool router/source binding mismatch")
+    if not 1<=limit<=500 or not 1<=drain_limit<=100 or not 1<=retry_attempts<=5:
+        raise ValueError("Invalid sync bounds")
     if enable_send and not re.fullmatch(r"[a-fA-F0-9]{64}",token or ""):
         raise ValueError("Router token required in protected environment")
     result=checkpointed_stage(db,spool,source,namespace,limit)
-    result["delivery_attempted"]=bool(enable_send)
+    # An unsupported source row blocks delivery until reconciliation. Already
+    # staged records remain intact; a capacity-only limit can still drain.
+    result["delivery_attempted"]=bool(enable_send and result["blocked_at"] is None)
     result["acked_batches"]=0
-    if enable_send:
+    if result["delivery_attempted"]:
         result["acked_batches"]=forwarder.drain(spool,router,token,drain_limit,
                                                   send=send,pause=pause,retry_attempts=retry_attempts)
     result["pending_batches"]=spool.execute("SELECT COUNT(*) FROM spool WHERE state='pending'").fetchone()[0]

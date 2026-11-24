@@ -216,6 +216,8 @@ def main():
     if a.router_id<1 or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}",a.source):p.error("Invalid router or source")
     db=open_spool(a.spool,a.router_id,a.source)
     try:
+        if a.cmd in ("enqueue","drain") and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oracle_sync_checkpoint'").fetchone():
+            raise ValueError("Checkpoint-owned spool requires the receiver sync adapter")
         if a.cmd=="enqueue":
             # Only newline-delimited normalized batches; no raw source guess.
             count=0
