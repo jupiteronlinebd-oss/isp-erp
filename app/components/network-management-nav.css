@@ -24,3 +24,21 @@
 .j-shell[data-theme="dark"] .nm-primary a.nm-primary-active,.j-shell[data-theme="dark"] .nm-secondary a[aria-current="page"],.j-shell[data-theme="dark"] .nm-secondary a:hover{color:#8cdbf8;background:#1689d525;border-color:#1689d565}
 @media(max-width:700px){.nm-workspace{margin-bottom:12px;border-radius:10px}.nm-workspace-header{padding:13px 12px;gap:9px}.nm-workspace-mark{width:36px;height:36px;flex-basis:36px}.nm-workspace-mark svg{width:22px;height:22px}.nm-workspace-section{display:none}.nm-primary{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:6px}.nm-primary a{flex-direction:column;gap:4px;padding:8px 4px;min-height:54px;font-size:11px}.nm-secondary{padding:6px;gap:4px}.nm-secondary a{min-height:34px;font-size:11px;padding:5px 7px}.nm-workspace-copy p{font-size:11px}}
 @media(prefers-reduced-motion:reduce){.nm-primary a{transition:none}}
+
+/* Reference layout: low-profile chrome, tab underline, minimal empty space. */
+.nm-workspace{border-radius:9px;margin-bottom:12px;box-shadow:none}
+.nm-workspace-header{padding:12px 15px;background:var(--nm-paper);color:var(--nm-ink);gap:10px}
+.nm-workspace-header:after{display:none}
+.nm-workspace-mark{flex-basis:34px;width:34px;height:34px;border-radius:7px;background:#1689d512;border:1px solid #1689d52a;color:var(--nm-accent)}
+.nm-workspace-mark svg{width:22px;height:22px}
+.nm-workspace-eyebrow{color:var(--nm-muted);font-size:10px;font-weight:600;letter-spacing:0}
+.nm-workspace-copy strong{font-size:clamp(16px,2vw,22px);color:var(--nm-ink)}
+.nm-workspace-copy p{font-size:11px;color:var(--nm-muted);margin-top:2px}
+.nm-workspace-section{color:var(--nm-muted);background:var(--nm-paper);border:1px solid var(--nm-border)}
+.nm-primary{display:flex;overflow-x:auto;gap:3px;padding:0 9px;align-items:stretch;border-top:1px solid var(--nm-border);scrollbar-width:thin}
+.nm-primary a{flex:1 0 auto;min-height:40px;padding:9px 12px;border:0;border-bottom:2px solid transparent;border-radius:0;white-space:nowrap;flex-direction:row}
+.nm-primary a.nm-primary-active{border-color:var(--nm-accent);box-shadow:none}
+.nm-secondary{padding:6px 10px}
+.j-shell[data-theme="dark"] .nm-workspace{--nm-paper:#132336;--nm-ink:#e5edf5;--nm-muted:#a3b7ca;--nm-border:#2b4157}
+.j-shell[data-theme="dark"] .nm-workspace-header{background:var(--nm-paper)}
+@media(max-width:700px){.nm-workspace-header{padding:10px}.nm-workspace-copy p{display:none}.nm-workspace-mark{width:30px;height:30px;flex-basis:30px}.nm-primary{padding:0 5px}.nm-primary a{min-height:38px;font-size:11px;padding:8px 9px}.nm-secondary{padding:5px 7px}}
