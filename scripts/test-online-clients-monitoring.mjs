@@ -36,6 +36,13 @@ function load(file){
       };
       if(specifier.endsWith('/auth.server'))return {getStaffSession:async()=>principal,hasPermission:(actor,key)=>actor.permissions.includes('*')||actor.permissions.includes(key)};
       assert.ok(specifier.startsWith('.'),'No external service imports');
+      if(specifier.endsWith('?raw')){
+        const raw=fs.realpathSync(path.resolve(path.dirname(file),specifier.slice(0,-4)));
+        const relative=path.relative(fs.realpathSync('.'),raw);
+        assert.ok(relative&&relative!=='..'&&!relative.startsWith('..'+path.sep)&&!path.isAbsolute(relative),'Raw imports stay inside the repository');
+        assert.ok(fs.statSync(raw).isFile(),'Raw imports must be files');
+        return {default:fs.readFileSync(raw,'utf8')};
+      }
       const base=path.resolve(path.dirname(file),specifier);
       const resolved=[base+'.ts',base+'.tsx',path.join(base,'index.ts')].find(candidate=>fs.existsSync(candidate));
       assert.ok(resolved,'Resolve '+specifier);return load(resolved);

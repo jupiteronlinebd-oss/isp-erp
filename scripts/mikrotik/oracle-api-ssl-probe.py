@@ -152,7 +152,20 @@ def expected_serial(r):
     return serial
 
 
-def connection_plan(r, primary):
+def optional_test_serial(r):
+    # Only ERP connection tests permit an unpinned RouterBOARD identity.
+    serial = r.get("expected_routerboard_serial")
+    if serial is None:
+        return None
+    if not isinstance(serial, str):
+        raise ValueError("invalid optional RouterBOARD serial")
+    serial = serial.strip()
+    if not serial:
+        return None
+    return expected_serial({"expected_routerboard_serial": serial})
+
+
+def connection_plan(r, primary, *, test_only=False):
     transport = r.get("transport", "api-ssl")
     access = r.get("access_mode", "private")
     if transport not in ("api", "api-ssl"):
@@ -178,7 +191,9 @@ def connection_plan(r, primary):
         paths = [str(addr)]
     else:
         raise ValueError("unsupported access mode")
-    if transport == "api" or access == "dst_nat":
+    if test_only:
+        optional_test_serial(r)
+    elif transport == "api" or access == "dst_nat":
         expected_serial(r)
     server_name = r.get("tls_server_name")
     if server_name is not None:
@@ -380,7 +395,9 @@ def measured_ping(rows):
 def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
           tls_context=ssl.create_default_context, credential=None, test_only=False):
     # Revalidate the selected path before reading or transmitting credentials.
-    transport, port, _ = connection_plan({**r, "alternate_management_hosts": []}, ip)
+    if test_only and (measure or ping):
+        raise ValueError("connection test cannot request measurements or ping")
+    transport, port, _ = connection_plan({**r, "alternate_management_hosts": []}, ip, test_only=test_only)
     if measure:
         measurement_config(r)
     user, password = credential if credential is not None else (os.environ.get(r["username_env"]), os.environ.get(r["password_env"]))
@@ -412,13 +429,17 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
             result["api_authenticated"] = True
             result["api_ssl_authenticated"] = transport == "api-ssl"
             if test_only:
-                conn.sendall(sentence(IDENTITY))
-                identity = reader.response()
-                if len(identity) != 1 or identity[0].get("serial-number") != expected_serial(r):
-                    raise ValueError("RouterBOARD identity mismatch")
+                serial = optional_test_serial(r)
+                result["identity_verified"] = False
+                if serial is not None:
+                    conn.sendall(sentence(IDENTITY))
+                    identity = reader.response()
+                    if len(identity) != 1 or identity[0].get("serial-number") != serial:
+                        raise ValueError("RouterBOARD identity mismatch")
+                    result["identity_verified"] = True
                 conn.sendall(sentence(RESOURCE))
                 health_metrics(reader.response())
-                result["identity_resource_verified"] = True
+                result["resource_verified"] = True
                 return result
             # New transport modes never interpret measurements for an unpinned router.
             if not measure and (transport == "api" or r.get("access_mode") == "dst_nat"):
@@ -544,7 +565,7 @@ def enrollment(config):
             raise ValueError("unique router mapping and no PPPoE writes required")
         ids.add(inv)
         tids.add(tid)
-        expected_serial(local)
+        serial = optional_test_serial(local)
         transport = local.get("allowed_transport")
         if transport not in ("api", "api-ssl") or type(local.get("allow_public_dst_nat")) is not bool:
             raise ValueError("explicit transport/public policy required")
@@ -559,14 +580,15 @@ def enrollment(config):
                 raise ValueError("private CIDR outside approved address classes")
         if transport == "api-ssl" and (not isinstance(local.get("ca_certificate_path"), str) or not Path(local["ca_certificate_path"]).is_absolute()):
             raise ValueError("local trusted CA required")
-        selected.append(local)
+        selected.append({**local, "expected_routerboard_serial": serial})
     if not selected:
         raise ValueError("no enabled enrollment")
     return selected, interval
 
 def candidate_for_local(local, grant):
+    serial = optional_test_serial(local)
     if (grant.get("router_id") != local["erp_inventory_router_id"] or grant.get("telemetry_router_id") != local["telemetry_router_id"]
-            or grant.get("expected_routerboard_serial") != expected_serial(local)
+            or optional_test_serial(grant) != serial
             or grant.get("transport") != local["allowed_transport"]):
         raise ValueError("local identity or transport mismatch")
     ip = ipaddress.ip_address(grant.get("host"))
@@ -581,9 +603,9 @@ def candidate_for_local(local, grant):
             raise ValueError("outside locally verified private CIDRs")
     else:
         raise ValueError("invalid path")
-    r = {**local, "transport": grant["transport"], "management_host": str(ip), "port": grant["port"], "access_mode": mode,
+    r = {**local, "expected_routerboard_serial": serial, "transport": grant["transport"], "management_host": str(ip), "port": grant["port"], "access_mode": mode,
          "private_route_confirmed": mode == "private", "source_restriction_confirmed": mode == "dst_nat", "alternate_management_hosts": []}
-    connection_plan(r, str(ip))
+    connection_plan(r, str(ip), test_only=True)
     c = grant.get("credential")
     if not isinstance(c, dict) or any(not isinstance(c.get(k), str) or not 1 <= len(c[k]) <= limit or any(ord(ch)<32 or ord(ch)==127 for ch in c[k]) for k,limit in (("username",128),("password",256))):
         raise ValueError("invalid read-only credential")
@@ -608,7 +630,9 @@ def sync_test_once(endpoint, local, token, request=sync_request, run=probe):
     else:
         try:
             result = run(r, ip, ca, False, credential=credential, test_only=True)
-            reason = "verified" if result.get("identity_resource_verified") is True else "api_identity_or_resource_failed"
+            verified = (result.get("resource_verified") is True
+                        and (optional_test_serial(r) is None or result.get("identity_verified") is True))
+            reason = "verified" if verified else "api_identity_or_resource_failed"
         except ConnectUnavailable:
             reason = "tcp_unreachable"
         except ssl.SSLError:
@@ -630,6 +654,19 @@ def sync_self_test():
            "allow_pppoe_changes":False,"ca_certificate_path":"/fixture/ca.pem","tls_server_name":"router.example.net"}
     config={"enabled":True,"mode":"read-only","oracle_sync":"test","endpoint":endpoint,"routers":[local]}
     assert enrollment(config)[0] == [local]
+    for value in (None, "", " \t "):
+        unpinned = {**local, "expected_routerboard_serial": value}
+        assert enrollment({**config, "routers": [unpinned]})[0][0]["expected_routerboard_serial"] is None
+    missing = {k:v for k,v in local.items() if k != "expected_routerboard_serial"}
+    assert enrollment({**config, "routers": [missing]})[0][0]["expected_routerboard_serial"] is None
+    assert optional_test_serial({"expected_routerboard_serial":" TEST-SERIAL "}) == "TEST-SERIAL"
+    for value in (False, 12, [], "AB", "A"*65, "bad/serial", "BAD\nSERIAL"):
+        try:
+            enrollment({**config, "routers": [{**local, "expected_routerboard_serial": value}]})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("malformed optional serial accepted")
     for invalid in ({**config,"enabled":False},{**config,"endpoint":"http://erp.example.net/api/nms/agent-config"},
                     {**config,"endpoint":endpoint+"?x=1"},{**config,"routers":[{**local,"private_networks":["0.0.0.0/0"]}]}):
         try:
@@ -650,16 +687,20 @@ def sync_self_test():
     def run(r, ip, ca, ping, *, credential, test_only):
         assert ip==grant["host"] and r["port"]==grant["port"] and ca=="/fixture/ca.pem"
         assert not ping and test_only and credential==("fixture-user","fixture-password")
-        return {"identity_resource_verified":True}
+        return {"resource_verified":True,"identity_verified":True}
     assert sync_test_once(endpoint,local,token,request,run)["result"]=="passed"
     assert calls[-1]=={"revision":"b"*64,"result":"passed","reason":"verified"}
+    def resource_only(*args, **kwargs):
+        return {"resource_verified":True,"identity_verified":False}
+    assert sync_test_once(endpoint,local,token,request,resource_only)["reason"]=="api_identity_or_resource_failed"
     # A changed public IP/port comes from the ERP, not the enrollment file.
     grant.update(host="1.1.1.1",port=3329,revision="c"*64)
     assert sync_test_once(endpoint,local,token,request,run)["result"]=="passed"
     assert calls[-1]["revision"]=="c"*64
     def forbidden(*args,**kwargs):
         raise AssertionError("unexpected device connection")
-    for wrong in ({**local,"allow_public_dst_nat":False},{**local,"allowed_transport":"api"},{**local,"expected_routerboard_serial":"OTHER"}):
+    for wrong in ({**local,"allow_public_dst_nat":False},{**local,"allowed_transport":"api"},
+                  {**local,"expected_routerboard_serial":"OTHER"},{**local,"expected_routerboard_serial":None}):
         assert sync_test_once(endpoint,wrong,token,request,forbidden)["reason"]=="local_policy_rejected"
     grant.update(host="10.2.0.1",access_mode="private")
     assert sync_test_once(endpoint,local,token,request,forbidden)["reason"]=="local_policy_rejected"
@@ -681,7 +722,90 @@ def sync_self_test():
         def getresponse(self):return Reply()
         def close(self):pass
     assert sync_request(endpoint,7,token,connect=Connection)["result"]=="passed"
-    print("Oracle router dynamic IP/port, local enrollment and exact ACK synthetic checks passed")
+    # A private API connection may omit the serial in both local policy and ERP.
+    plain_local={**missing,"allowed_transport":"api","allow_public_dst_nat":False,"ca_certificate_path":None}
+    plain_local.pop("tls_server_name")
+    plain_grant={**grant,"result":"pending","transport":"api","port":8728,"expected_routerboard_serial":None}
+    def plain_request(url, inv, key, body=None):
+        assert (url,inv,key)==(endpoint,7,token)
+        calls.append(body)
+        return plain_grant if body is None else {**plain_grant,**body}
+    assert sync_test_once(endpoint,plain_local,token,plain_request,resource_only)["result"]=="passed"
+    assert calls[-1]=={"revision":"c"*64,"result":"passed","reason":"verified"}
+    for value in ("TEST-SERIAL", "bad/serial", False):
+        plain_grant["expected_routerboard_serial"]=value
+        assert sync_test_once(endpoint,plain_local,token,plain_request,forbidden)["reason"]=="local_policy_rejected"
+    plain_grant.pop("expected_routerboard_serial")
+    assert sync_test_once(endpoint,{**plain_local,"expected_routerboard_serial":"TEST-SERIAL"},token,plain_request,forbidden)["reason"]=="local_policy_rejected"
+    assert sync_test_once(endpoint,plain_local,token,plain_request,resource_only)["result"]=="passed"
+    assert sync_test_once(endpoint,plain_local,token,plain_request,lambda *a,**k:{"resource_verified":False})["result"]=="failed"
+    sync_probe_self_test()
+    print("Oracle router dynamic IP/port, optional serial, local enrollment and exact ACK synthetic checks passed")
+
+def sync_probe_self_test():
+    # Real binary request/response framing with in-memory sockets; no device dial.
+    done=sentence(("!done",))
+    resource=sentence(("!re","=cpu-load=20","=free-memory=1000","=total-memory=2000"))+done
+    login=sentence(("/login","=name=fixture-user","=password=fixture-password"))
+    for transport in ("api","api-ssl"):
+        host="10.1.0.2" if transport=="api" else "8.8.8.8"
+        ca=None if transport=="api" else "/fixture/ca.pem"
+        router={"erp_inventory_router_id":7,"telemetry_router_id":8,"transport":transport,"port":2208,
+                "access_mode":"private" if transport=="api" else "dst_nat",
+                "private_route_confirmed":True,"source_restriction_confirmed":True}
+        if transport=="api-ssl":router["tls_server_name"]="router.example.net"
+        events=[]
+        class FakeSocket:
+            def __init__(self):self.incoming=io.BytesIO(incoming)
+            def __enter__(self):return self
+            def __exit__(self,*args):return False
+            def settimeout(self,seconds):pass
+            def recv(self,n):return self.incoming.read(n)
+            def sendall(self,data):events.append(("send",data))
+        def dial(address,timeout):
+            assert address==(host,2208) and timeout==8
+            events.append(("dial",address))
+            return FakeSocket()
+        class FakeTLS:
+            check_hostname=True
+            verify_mode=ssl.CERT_REQUIRED
+            def wrap_socket(self,tcp,server_hostname):
+                assert server_hostname=="router.example.net"
+                return tcp
+        def tls(cafile):
+            assert cafile=="/fixture/ca.pem"
+            return FakeTLS()
+        def run(item, **kwargs):
+            return probe(item,host,ca,False,dial=dial,tls_context=tls,
+                         credential=("fixture-user","fixture-password"),**kwargs)
+        for serial in (None,"TEST-SERIAL"):
+            events.clear()
+            incoming=done+(sentence(("!re","=serial-number=TEST-SERIAL"))+done if serial else b"")+resource
+            observed=run({**router,"expected_routerboard_serial":serial},test_only=True)
+            assert observed["api_authenticated"] and observed["resource_verified"]
+            assert observed["identity_verified"] is (serial is not None)
+            assert [value for event,value in events if event=="send"] == [login]+([sentence(IDENTITY)] if serial else [])+[sentence(RESOURCE)]
+            assert "fixture-password" not in json.dumps(observed)
+        # A provided pin still stops before reading resources when it mismatches.
+        events.clear()
+        incoming=done+sentence(("!re","=serial-number=OTHER"))+done+resource
+        try:run({**router,"expected_routerboard_serial":"TEST-SERIAL"},test_only=True)
+        except ValueError:assert [value for event,value in events if event=="send"]==[login,sentence(IDENTITY)]
+        else:raise AssertionError("wrong serial accepted in connection test")
+        events.clear()
+        incoming=done+done
+        try:run(router,test_only=True)
+        except ValueError:assert [value for event,value in events if event=="send"]==[login,sentence(RESOURCE)]
+        else:raise AssertionError("missing resources accepted without serial")
+        # A JSON field cannot relax legacy probe requirements or path policy.
+        for item, options in (({**router,"test_only":True},{}),
+                              ({**router,"expected_routerboard_serial":"bad/serial"},{"test_only":True}),
+                              ({**router,"private_route_confirmed":False,"source_restriction_confirmed":False},{"test_only":True}),
+                              ({**router,"transport":"api","access_mode":"dst_nat"},{"test_only":True})):
+            events.clear()
+            try:run(item,**options)
+            except ValueError:assert not events
+            else:raise AssertionError("test mode bypassed a required policy")
 
 def self_test():
     for n in (0, 1, 127, 128, 16383, 16384, 65536):
