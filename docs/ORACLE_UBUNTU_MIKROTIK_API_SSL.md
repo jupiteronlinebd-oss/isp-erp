@@ -1,11 +1,110 @@
-# Oracle Ubuntu: optional MikroTik API-SSL alongside OLT SNMP
+# Oracle Ubuntu: central ERP setup and read-only MikroTik API tests
 
 ## Deployment decision
-Run the existing **OLT read-only SNMP collector** on Oracle Ubuntu. A separate,
-opt-in MikroTik RouterOS API-SSL connector may share this host **only if the
-Oracle instance has authorized private routing to each MikroTik management IP**.
-Do not expose TCP/8729 to the public Internet. This document is a deployment
-plan, **not a running connector or proof of live PPPoE data**.
+Keep the existing **OLT read-only SNMP collector** and receiver on Oracle Ubuntu.
+The current central setup adds one independent ERP-controlled host service for
+authorized MikroTik API/API-SSL connection tests. Plain API requires an
+independently verified protected private route. Public API-SSL requires verified
+TLS and an Oracle-only source restriction. A running host service or passed
+connection test does not establish monitoring or ERP telemetry ingestion.
+
+## One setup for the whole ERP
+
+The MikroTik Server page provides **Download Oracle setup (one time)**. API
+Test & Save automatically creates the existing global Oracle key only
+when it is absent. The explicit administrator setup download can create that
+same key for an empty installation. Existing keys are reused, never replaced.
+The UI does not display the raw key; the private installer download carries the
+recoverable key for the authorized host.
+
+1. Download the global setup once through the ERP's HTTPS page and copy the
+   downloaded file privately to the authorized Oracle Ubuntu host.
+2. Run the file on Oracle:
+
+   ```bash
+   chmod 600 ./jupiterbd-oracle-host-install.sh
+   sudo bash ./jupiterbd-oracle-host-install.sh
+   ```
+
+3. Check the bounded setup result and the ERP's actual host last-seen/version
+   status. Each router's exact Test & Save result remains separate. Delete the
+   downloaded file after successful setup because it can contain the host key.
+
+Later linked routers, edited IPs/ports, credentials, transport, optional serial
+pins and API-SSL certificate DNS names are managed in ERP. The host discovers
+authorized candidates automatically; no per-router host JSON, unit, terminal
+command or restart is needed. This initial capability is **`router-api-test`**.
+It does not start SNMP/OLT/switch monitoring, periodic metrics, PPPoE controls or
+an ingestion sender.
+
+The installer needs Ubuntu's existing Python 3.10+ and systemd 247+. It does not
+install packages. It creates only **`jupiterbd-oracle-host.service`**, distinct
+from an existing `jupiterbd-oracle-runner.service`, and preserves receiver,
+OLT/switch, agent and manual collector services. An existing conflicting manual
+`--sync-test` process or unknown central unit is reported for explicit handover;
+the installer never stops it automatically. Re-running the same managed setup
+is idempotent, and changed managed configuration restarts only the central unit.
+
+The root-owned files are `/etc/jupiterbd/oracle-host.json`,
+`/etc/jupiterbd/oracle-host-installation.json` and the existing shared
+`/etc/jupiterbd/mikrotik-oracle.env`, all mode 0600. A different key already in
+that environment file blocks installation without overwriting it. For legacy
+ERP records that hold only a key hash, the installer reuses the existing host
+file; if it is missing, one hidden terminal prompt accepts the existing key.
+It never prints, rotates or recreates a legacy key.
+
+The one-time global network policy defaults to `10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16` and `100.64.0.0/10`, plus source-restricted public **API-SSL**.
+Administrators must verify the protected routes and each public source ACL when
+authorizing candidates in ERP. The helper supports narrower private CIDRs and
+disabling public API-SSL at bootstrap. Public plain API is always rejected.
+TLS uses Ubuntu's `/etc/ssl/certs/ca-certificates.crt`; routers need a trusted
+chain and matching IP SAN or the ERP-specified certificate DNS name. There is
+no certificate bypass and no downgrade to plain API.
+
+### Approved code updates without another host setup
+
+The root-owned immutable launcher is under
+`/opt/jupiterbd-oracle-host/bootstrap/<launcher-sha256>/`. The service uses
+`DynamicUser=yes`, a read-only system, a private systemd credential for host
+policy, and a mode-0700 state directory. The launcher's only permitted state
+symlink is systemd's exact root-owned `/var/lib/jupiterbd-oracle-host` link to
+`/var/lib/private/jupiterbd-oracle-host`; links inside stored bundles are rejected.
+
+The launcher polls the fixed authenticated ERP manifest and bundle endpoints on
+the configured HTTPS origin. The server serves only the controller/probe source
+map shipped with the approved ERP build. Device settings cannot supply source
+code, commands, entrypoints or URLs. Bundles have a version derived from their
+ordered SHA-256 file hashes; the launcher checks schema, bounded safe flat
+Python filenames, each hash, total size, compilation and the two fixed offline
+self-tests. It stages an update in unprivileged state, runs a complete cycle,
+and atomically adopts it only after success. A failed update retains or restores
+the previous working version. ERP/network unavailability is a healthy retry
+state, so an outage alone does not cause code rollback.
+
+Approved future capability files can be added to that fixed server source map
+without repeating privileged setup. This is trust in approved ERP code delivered
+over verified HTTPS, not permission for arbitrary device configuration to run
+commands. The pinned launcher and systemd unit are not remotely rewritten.
+The current controller runs one approved code version per cycle, checks at most
+1,000 authorized routers within 21 bounded manifest pages, and retries on the
+next 60-second cycle. Filtered empty pages can advance; stale manifest revisions
+never cause a socket connection or ACK against a newer candidate. Finished
+receipts are counted without testing or acknowledging them again.
+
+Offline verification:
+
+```bash
+python3 scripts/mikrotik/oracle-api-ssl-probe.py --self-test
+python3 scripts/mikrotik/oracle-host-controller.py --self-test
+python3 scripts/test-oracle-host.py
+node scripts/test-oracle-host-installer.mjs
+```
+
+The Node check uses the repository's existing TypeScript development dependency.
+The Python checks use only the standard library and mock filesystems/systemd;
+they do not activate services or contact devices. The following sections retain
+the advanced manual probe/measurement contracts separately from central setup.
 
 ## Preserve the existing production integration
 - Do **not** replace or disable the working JOS-R5 HTTPS push telemetry script,
@@ -110,6 +209,8 @@ retain their original behavior. For Oracle-based reads, choose a linked router
 and download a **disabled** configuration (not a saved connection). The same
 existing one-shot probe supports the following operator-approved paths:
 
+The table describes the disabled manual probe export. The ERP-driven Test & Save flow below permits an optional serial for connection testing.
+
 | Transport | Address and port | Required safeguards |
 | --- | --- | --- |
 | API | Protected private literal IP, default TCP 8728 or verified custom port | Explicit `private_route_confirmed: true`, dedicated read-only account, verified RouterBOARD serial; no TLS certificate. Never send plain API over public DST-NAT. |
@@ -137,8 +238,25 @@ ACK, service approval and live tests remain separate prerequisites.
 
 ## ERP-driven Oracle Test & Save (staged, read-only)
 
-The MikroTik Oracle form now saves a separate encrypted test candidate against an **existing active linked inventory/telemetry router ID**. It does not overwrite the direct API endpoint, customer connections, agent token, or activate polling. Each stage requires a dedicated read-only username/password, independently verified RouterBOARD serial, IPv4 and any TCP port 1–65535. Plain API is only for protected private routing. API-SSL can use a protected private address or source-restricted public DST-NAT. No certificate bypass: a local trusted CA and matching certificate name/IP are necessary. A changed host or port creates a new revision and invalidates old ACKs.
+The MikroTik Oracle form now saves a separate encrypted test candidate against an **existing active linked inventory/telemetry router ID**. It does not overwrite the direct API endpoint, customer connections, agent token, or activate polling. Each stage requires a dedicated read-only username/password, IPv4 and any TCP port 1–65535. **RouterBOARD serial is optional for this connection test.** When supplied, it must be valid and match the router before the test can pass. When omitted, the probe verifies API login and read-only system resources without requesting RouterBOARD identity; the browser reports that the serial was not checked. This also supports routers without a RouterBOARD serial. Plain API is only for protected private routing. API-SSL can use a protected private address or source-restricted public DST-NAT. No certificate bypass: a local trusted CA and matching certificate name/IP are necessary. A changed host, port or optional serial creates a new revision and invalidates old ACKs.
 
-One time, after operator approval and existing-host inventory review, enroll the already authorized Oracle host using the UI's disabled enrollment JSON. It contains the ERP HTTPS origin, router/telemetry IDs, identity pin and transport but **no endpoint IP, port, or credentials**. Independently review and set the permitted private CIDRs or public path policy, trusted CA and certificate DNS name, and enable only intended entries in a protected 0600 file. Use the existing NMS Oracle configuration key in the protected environment `JUPITER_ORACLE_CONFIG_TOKEN`. Do not rotate existing MikroTik tokens. No new service is created here.
+Use the global setup above for routine ERP-driven tests. The central controller
+discovers a manifest, fetches the exact ID grant, verifies matching revision,
+mapping and metadata, and applies the local global network policy. It passes
+the authenticated grant to the existing `sync_test_once` implementation, keeping
+API credentials in memory and reporting only a sanitized revision-bound result.
+Blank or omitted serials normalize to `null`; a provided pin must verify before
+passing. A passed unpinned test verifies API login/resources, not physical
+RouterBOARD identity. Browser status updates automatically.
 
-The same existing probe supports `python3 scripts/mikrotik/oracle-api-ssl-probe.py --config /etc/jupiterbd/mikrotik-oracle-enrollment.json --sync-test`, or `--watch` for repeated test-candidate checks (30–3600 seconds). Do not run on production until approved. Once enrolled, ERP IP/port edits do not require editing the host JSON. The local identity, transport, CA and allowed private networks/public path policy still constrain all requests. Public ACL attestation must be verified again for the changed endpoint. The probe fetches only the exact authenticated candidate, performs identity and read-only resource verification, reports a sanitized revision-bound result, and stops polling that candidate once acknowledged. Browser status updates automatically. Neither a passed test nor this code implements periodic measurements, durable telemetry replay, active ERP ingestion, or live failover; those require separate review and acceptance. Existing disabled manual probe export remains available.
+Advanced/manual enrollment remains available separately. A protected, explicitly
+enabled enrollment JSON pins individual router/telemetry mappings, optional
+serials, transport, CA, private CIDRs and public-path policy. The existing command
+is `python3 scripts/mikrotik/oracle-api-ssl-probe.py --config /etc/jupiterbd/mikrotik-oracle-enrollment.json --sync-test`;
+add `--watch` for repeated checks at its configured 30–3600 second interval.
+Do not run it alongside the central service for the same candidates. The manual
+flow still requires local and server optional serials to match exactly, including
+both being absent. Disabled manual exports, standalone measurements and failover
+retain their stricter identity requirements. Neither Test & Save flow implements
+periodic measurements, durable telemetry replay, active ERP ingestion or live
+failover.
