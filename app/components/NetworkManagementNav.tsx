@@ -5,10 +5,6 @@ import "./network-management-nav.css";
 type Destination = { to: string; label: string; permissions?: string[] };
 type Section = { id: string; label: string; bn: string; icon: string; links: Destination[] };
 const destinations: Section[] = [
-  { id:"overview",label:"Overview",bn:"সংক্ষিপ্ত বিবরণ",icon:"dashboard",links:[
-    {to:"/network",label:"Network Diagram"},
-    {to:"/network/nms",label:"Enterprise NMS & FTTH",permissions:["network.nms.view"]}
-  ]},
   { id:"servers",label:"MikroTik Servers",bn:"মাইক্রোটিক সার্ভার",icon:"server",links:[
     {to:"/modules/mikrotik",label:"Router Agent Create / Manage",permissions:["network.mikrotik.view","network.mikrotik.manage"]},
     {to:"/modules/mikrotik/telemetry/setup",label:"Router Telemetry Setup",permissions:["network.mikrotik.view","network.mikrotik.manage"]},
@@ -21,6 +17,11 @@ const destinations: Section[] = [
     {to:"/modules/olts",label:"OLT Settings & Devices",permissions:["network.olt.view","network.olt.manage"]},
     {to:"/modules/switches",label:"Switch Inventory",permissions:["network.switch.view","network.switch.manage"]},
     {to:"/modules/network",label:"Shared OLT / Switch Device Tools",permissions:["network.olt.view","network.switch.view"]}
+  ]},
+  { id:"topology",label:"Network Topology",bn:"নেটওয়ার্ক টপোলজি",icon:"dashboard",links:[
+    {to:"/network/olt-router-discovery#router-topology",label:"Router Topology",permissions:["network.olt.view","network.switch.view"]},
+    {to:"/network",label:"Network Diagram"},
+    {to:"/network/nms",label:"Enterprise NMS & FTTH",permissions:["network.nms.view"]}
   ]},
   { id:"clients",label:"Clients & ONU",bn:"ক্লায়েন্ট ও ONU",icon:"users",links:[
     {to:"/network/online-clients",label:"Online Clients Monitoring",permissions:["customers.view","customers.list"]},
@@ -75,7 +76,7 @@ export function NetworkManagementNav({role,permissions,pathname,hash,lang,t}:{ro
   return <section className="nm-workspace" aria-label={lang==="bn"?"নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"} data-section-key="network-management-workspace">
     <header className="nm-workspace-header">
       <div className="nm-workspace-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="8" y="2" width="8" height="6" rx="1.5"/><path d="M12 8v4M4 12h16M4 12v4M20 12v4M12 12v4"/><rect x="1" y="16" width="6" height="6" rx="1.5"/><rect x="9" y="16" width="6" height="6" rx="1.5"/><rect x="17" y="16" width="6" height="6" rx="1.5"/></svg></div>
-      <div className="nm-workspace-copy"><div className="nm-workspace-eyebrow">{lang==="bn"?"নেটওয়ার্ক অপারেশন":"NETWORK OPERATIONS"}</div><strong>{lang==="bn"?"মাইক্রোটিক ও নেটওয়ার্ক ম্যানেজমেন্ট":"MikroTik & Network Management"}</strong><p>{lang==="bn"?"রাউটার, ডিভাইস, ক্লায়েন্ট ও মনিটরিং এক জায়গায়":"Routers, devices, clients and monitoring in one workspace"}</p></div>
+      <div className="nm-workspace-copy"><div className="nm-workspace-eyebrow">{lang==="bn"?"ড্যাশবোর্ড / নেটওয়ার্ক":"Dashboard / Network"}</div><strong>{lang==="bn"?"মাইক্রোটিক ও নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"}</strong><p>{lang==="bn"?"রাউটার, ডিভাইস, ক্লায়েন্ট ও মনিটরিং এক জায়গায়":"Routers, devices, clients and monitoring in one workspace"}</p></div>
       <span className="nm-workspace-section">{lang==="bn"?active.bn:active.label}</span>
     </header>
     <nav className="nm-primary" aria-label={lang==="bn"?"নেটওয়ার্ক বিভাগ":"Network sections"}>{sections.map(section=><Link key={section.id} to={section.links[0].to} className={section.id===active.id?"nm-primary-active":undefined} aria-current={section.id===active.id?"location":undefined}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{glyphs[section.icon]}</svg><span>{lang==="bn"?section.bn:section.label}</span></Link>)}</nav>
