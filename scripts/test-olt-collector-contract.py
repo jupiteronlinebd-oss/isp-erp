@@ -29,14 +29,34 @@ assert 'safeSecretEqual(auth[1], expected)' in receiver
 assert 'ON CONFLICT(device_id) DO UPDATE' in receiver
 assert collector.index("assertUniqueSnmpItemKeys(rows)") < collector.index("await submit(olt, rows, new Date().toISOString())")
 assert "await walkSnmpColumn(session,oid" in collector
-assert "return walkSnmpColumn(session,oid" in Path("scripts/switch-snmp-readonly-collector.mjs").read_text()
+switch_collector = Path("scripts/switch-snmp-readonly-collector.mjs").read_text()
+assert "return walkSnmpColumn(session,oid" in switch_collector
+assert "previousSample?.name===name" in switch_collector
+assert "performance.now()" in switch_collector
+assert "previous.delete(key)" in switch_collector
+assert "calculateSnmpRateBps(rx,prev?.rx,elapsed,maxGap)" in switch_collector
 print("OLT collector/receiver compatibility checks passed")
 
 # Exercise the shared transport with synthetic HTTP responses only, no network.
 import subprocess
 subprocess.run(["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
-import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths,pullOracleSnmpConfig,ackOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,assertUniqueSnmpItemKeys} from './scripts/snmp-collector-delivery.mjs';
+import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths,pullOracleSnmpConfig,ackOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,assertUniqueSnmpItemKeys,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps} from './scripts/snmp-collector-delivery.mjs';
+// Unknown SNMP fields and imprecise counters must not become zero traffic.
+for(const bad of [undefined,null,'',' ','-1','1.5','1e3',false,4294967296,NaN])
+ assert.equal(parseSnmpUint32(bad),null);
+assert.equal(parseSnmpUint32(0),0);
+assert.equal(parseSnmpUint32('4294967295'),4294967295);
+assert.equal(parseSnmpUint32(Buffer.from('1000')),1000);
+for(const bad of [undefined,null,'',' ',false,-1,-1n,1.5,NaN,Infinity,Number.MAX_SAFE_INTEGER+1,'18446744073709551616',1n<<64n])
+ assert.equal(parseSnmpCounter64(bad),null);
+assert.equal(parseSnmpCounter64('18446744073709551615'),(1n<<64n)-1n);
+assert.equal(parseSnmpCounter64(Buffer.from('0000000000000064','hex')),100n);
+assert.equal(parseSnmpCounter64(0),0n);
+assert.equal(calculateSnmpRateBps(200n,100n,10,120),80);
+assert.equal(calculateSnmpRateBps(100n,100n,10,120),0);
+for(const [current,prior,elapsed] of [[100n,200n,10],[100n,null,10],[null,100n,10],[200n,100n,0],[200n,100n,121],[200n,100n,NaN],[(1n<<64n)-1n,0n,10],[1000000000000n,0n,2]])
+ assert.equal(calculateSnmpRateBps(current,prior,elapsed,120),null);
 const token='x'.repeat(32), stamp='2026-11-24T00:00:00.000Z';
 const batch={device_id:7,snmp_version:'v2c',source_timestamp:stamp,readings:[{key:'fixture'}]};
 const url='https://erp.jupiterbd.net/api/olt/collector';
