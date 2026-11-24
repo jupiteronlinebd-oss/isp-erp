@@ -6,7 +6,9 @@ import {readStorageGovernance} from "../lib/storage-governance.server";
 
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as Env & {CACHE?:KVNamespace;CUSTOMER_DOCUMENTS?:R2Bucket;BACKUPS?:R2Bucket};
- const session=await getStaffSession(env as AuthEnv,request);
+ const session=await getStaffSession(env as AuthEnv,request,false,{throwOnError:true}).catch(()=>{
+  throw new Response("Session verification temporarily unavailable; retry shortly",{status:503,headers:{"Cache-Control":"private, no-store"}});
+ });
  if(!session)throw redirect("/login");
  if(!(session.role==="admin"||session.role==="super_admin"||hasPermission(session,"backup.view")))
   throw new Response("Storage governance access denied",{status:403});

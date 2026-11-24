@@ -702,3 +702,60 @@ void (async () => {
   assert.equal(reads,8);
   console.log('PASS Backup & Recovery loader: retryable auth outage, genuine login redirect, permission denial and existing read/manage access.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+
+// Storage Governance uses the same read-only auth semantics as Backup & Recovery.
+void (async () => {
+  let state='store', reads=0;
+  const session={staffId:7,role:'staff',permissions:[]};
+  const route={}, report={status:'unknown'};
+  const js=ts.transpileModule(fs.readFileSync('app/routes/storage-governance.tsx','utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+  }).outputText;
+  const db={};
+  vm.runInNewContext(js,{
+    exports:route,Response,
+    require(name){
+      if(name==='react'||name==='react/jsx-runtime')return require(name);
+      if(name==='react-router')return {redirect:location=>new Response(null,{status:302,headers:{Location:location}})};
+      if(name==='../lib/use-ui-language')return {};
+      if(name==='../lib/auth.server')return {
+        async getStaffSession(_env,_request,touch,options){
+          assert.equal(touch,false);
+          assert.equal(options?.throwOnError,true);
+          if(state==='store')throw Error('Private session-store failure');
+          return state==='expired'?null:session;
+        },
+        hasPermission:(s,p)=>s.permissions.includes(p),
+      };
+      if(name==='../lib/storage-governance.server')return {async readStorageGovernance(value){
+        assert.equal(value,db);reads++;return report;
+      }};
+      throw Error('Unexpected import: '+name);
+    },
+  });
+  const env={DB:db,CACHE:{},BACKUPS:{}};
+  const load=()=>route.loader({request:new Request('https://erp.jupiterbd.net/storage-governance'),context:{cloudflare:{env}}});
+  let unavailable;
+  try {await load();} catch(error){unavailable=error;}
+  assert.ok(unavailable instanceof Response);
+  assert.equal(unavailable.status,503);
+  assert.equal(unavailable.headers.get('Cache-Control'),'private, no-store');
+  assert.equal(await unavailable.text(),'Session verification temporarily unavailable; retry shortly');
+  state='expired';
+  await assert.rejects(load(),error=>error instanceof Response&&error.status===302&&error.headers.get('Location')==='/login');
+  state='healthy';
+  await assert.rejects(load(),error=>error instanceof Response&&error.status===403);
+  assert.equal(reads,0);
+  for(const [role,permissions] of [['staff',['backup.view']],['admin',[]],['super_admin',[]]]){
+    session.role=role;session.permissions=permissions;
+    const result=await load();
+    assert.equal(result.report,report);
+    assert.equal(result.bindings.d1,true);
+    assert.equal(result.bindings.kv,true);
+    assert.equal(result.bindings.r2_documents,false);
+    assert.equal(result.bindings.r2_backups,true);
+  }
+  assert.equal(reads,3);
+  console.log('PASS Storage Governance loader: retryable auth outage, genuine expiry, RBAC and read-only report.');
+})().catch(error=>{console.error(error);process.exitCode=1;});
