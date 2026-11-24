@@ -518,3 +518,65 @@ void (async () => {
   assert.equal(reads,3);
   console.log('PASS Security Activity API: temporary auth outage is retryable; expired, forbidden and authorized reads remain distinct.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+
+// Geofence reporting and policy saves must fail closed on a dependency outage.
+// Unlike a genuinely expired session, an outage must not be described as 401.
+void (async () => {
+  let fault='store', calls=0, reads=0, writes=0;
+  const session={staffId:7,role:'staff',permissions:[]};
+  const exported={};
+  const js=ts.transpileModule(fs.readFileSync('app/routes/api.security-geofence.tsx','utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+  }).outputText;
+  vm.runInNewContext(js,{
+    exports:exported,Response,URL,
+    require(name){
+      if(!name.endsWith('/auth.server'))throw Error('Unexpected import: '+name);
+      return {
+        async getStaffSession(_env,_request,touch,options){
+          calls++;
+          assert.equal(touch,false);
+          assert.equal(options?.throwOnError,true);
+          if(fault==='store')throw Error('Private session-store failure');
+          return fault==='expired'?null:session;
+        },
+        hasPermission:(s,p)=>s.permissions.includes(p),
+        isSameOrigin:r=>r.headers.get('Origin')==='https://erp.jupiterbd.net',
+      };
+    },
+  });
+  const env={DB:{prepare(sql){
+    if(sql.startsWith('SELECT '))reads++;else writes++;
+    return {bind(){return this;},all:async()=>({results:[]}),run:async()=>({success:true})};
+  }}};
+  const args=(method='GET',origin='https://erp.jupiterbd.net',body={staff_id:8,mode:'alert'},suffix='')=>({
+    request:new Request('https://erp.jupiterbd.net/api/security-geofence'+suffix,{
+      method,headers:{Origin:origin,'Content-Type':'application/json'},
+      ...(method==='POST'?{body:JSON.stringify(body)}:{}),
+    }),context:{cloudflare:{env}},
+  });
+  const deny=await exported.action(args('POST','https://other.example'));
+  assert.equal(deny.status,403);assert.equal(calls,0);
+  for(const [state,status] of [['store',503],['expired',401],['healthy',403]]){
+    fault=state;
+    for(const [handler,method] of [[exported.loader,'GET'],[exported.action,'POST']]){
+      const response=await handler(args(method));
+      assert.equal(response.status,status);
+      assert.equal(response.headers.get('Cache-Control'),'private, no-store');
+      const data=await response.json();
+      assert.equal(data.success,false);
+      assert.equal(data.retryable===true,status===503);
+      assert.ok(!JSON.stringify(data).includes('Private session-store failure'));
+    }
+  }
+  assert.equal(reads,0);assert.equal(writes,0);
+  session.permissions=['security.geofence.view','security.geofence.manage'];
+  assert.equal((await exported.loader(args('GET',undefined,undefined,'?from=invalid'))).status,400);
+  assert.equal((await exported.action(args('POST',undefined,{staff_id:8,mode:'invalid'}))).status,400);
+  assert.equal(reads,0);assert.equal(writes,0);
+  const ok=await exported.loader(args());
+  assert.equal(ok.status,200);assert.equal((await ok.json()).success,true);
+  assert.equal(reads,3);assert.equal(writes,1); // existing report-view audit only
+  console.log('PASS geofence route: strict auth outage, origin, expiry, permission and validation; healthy report still audited.');
+})().catch(error=>{console.error(error);process.exitCode=1;});
