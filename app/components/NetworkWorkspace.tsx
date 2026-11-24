@@ -45,6 +45,31 @@ type Payload = {
   stats: { total_olts: number; total_pon_ports: number; total_splitters?: number; total_customers: number };
 };
 
+const dashboardGroups = [
+  ["summary","Router summary"], ["telemetry","Telemetry & link history"],
+  ["ports","Port status & traffic"], ["ping","Router-originated Live Ping"],
+] as const;
+
+// Ingest registration IDs and ERP inventory router IDs are different namespaces.
+export function isFreshRouterSample(value:unknown,now=Date.now(),maxAge=180000){
+  if(typeof value!=="string"||!value.trim())return false;
+  const raw=value.trim().replace(" ","T");
+  const stamp=Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(raw)?raw:raw+"Z");
+  return Number.isFinite(stamp)&&stamp<=now&&now-stamp<=maxAge;
+}
+export function selectedRouterSnapshot(data:any,routerId:string,interfaceData:any,ingestFailed:boolean,interfaceFailed:boolean,now=Date.now()){
+  const router=(data?.erpRouters||[]).find((r:any)=>String(r.id)===routerId);
+  const registrations=router&&!ingestFailed?(data?.routers||[]).filter((r:any)=>Number(r.is_active)===1&&String(r.mikrotik_router_id)===routerId):[];
+  const ingestIds=new Set(registrations.map((r:any)=>String(r.id)));
+  const sameRouter=(row:any)=>ingestIds.has(String(row.router_id));
+  const telemetry=(data?.telemetry||[]).find((row:any)=>sameRouter(row)&&isFreshRouterSample(row.received_at,now))||null;
+  const aggregate=(data?.trafficSamples||[]).find((row:any)=>sameRouter(row)&&String(row.interface_name||"").toLowerCase()==="aggregate"&&isFreshRouterSample(row.source_timestamp,now)&&isFreshRouterSample(row.received_at,now))||null;
+  const ports=router&&!interfaceFailed&&String(interfaceData?.router?.id)===routerId&&isFreshRouterSample(interfaceData?.polled_at,now)&&Array.isArray(interfaceData?.interfaces)?interfaceData.interfaces:null;
+  const mappedIds=new Set((data?.mappings||[]).filter(sameRouter).map((m:any)=>String(m.device_id)));
+  const devices=(data?.devices||[]).filter((d:any)=>mappedIds.has(String(d.id))&&String(d.status||"").toLowerCase()!=="archived");
+  const count=(kind:string)=>registrations.length?devices.filter((d:any)=>String(d.device_type||d.type||"").toLowerCase()===kind).length:null;
+  return {router,telemetry,aggregate,ports,olts:count("olt"),switches:count("switch")};
+}
 
 export default function NetworkWorkspace({ view }: { view: "diagram" | "setup" | "live" }) {
     const { t } = useUiLanguage();
@@ -68,6 +93,9 @@ const [data, setData] = useState<Payload | null>(null);
   const [interfaceError, setInterfaceError] = useState("");
   const [interfaceLoading, setInterfaceLoading] = useState(false);
   const [interfaceRefresh, setInterfaceRefresh] = useState(0);
+  const [dashboardSections,setDashboardSections]=useState<string[]>(dashboardGroups.map(([id])=>id));
+  const [portFilter,setPortFilter]=useState("all");
+  const [portSearch,setPortSearch]=useState("");
 
   useEffect(() => {
     if (view === "diagram") return;
@@ -125,7 +153,8 @@ const [data, setData] = useState<Payload | null>(null);
   useEffect(() => {
     if (view !== "live") return;
     const activeRouters=(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1);
-    if(!interfaceRouter&&activeRouters.length) setInterfaceRouter(String(activeRouters[0].id));
+    if(activeRouters.length&&!activeRouters.some((r:any)=>String(r.id)===interfaceRouter)) setInterfaceRouter(String(activeRouters[0].id));
+    if(ingestData&&!activeRouters.length&&interfaceRouter) setInterfaceRouter("");
   },[ingestData,interfaceRouter,view]);
 
   useEffect(() => {
@@ -207,9 +236,13 @@ const [data, setData] = useState<Payload | null>(null);
     return v === "online" || v === "active" || v === "connected" ? "#15966b"
       : v === "offline" || v === "inactive" || v === "disconnected" ? "#dc5656" : "#8792a6";
   };
-  const aggregateTrafficSamples = (ingestData?.trafficSamples || []).filter((sample: any) => String(sample.interface_name || "").toLowerCase() === "aggregate");
-  const latestAggregateTraffic = aggregateTrafficSamples[0] || null;
-  const formatAggregateRate = (bps: number) => {
+  const selected=selectedRouterSnapshot(ingestData,interfaceRouter,interfaceData,Boolean(ingestError),Boolean(interfaceError));
+  const latestAggregateTraffic=selected.aggregate;
+  const shown=(id:string)=>dashboardSections.includes(id);
+  const visiblePorts=(selected.ports||[]).filter((p:any)=>(portFilter==="all"||p.status===portFilter)&&(!portSearch.trim()||String(p.name||"").toLowerCase().includes(portSearch.trim().toLowerCase())));
+  const measured=(value:unknown)=>typeof value==="number"&&Number.isFinite(value)&&value>=0;
+  const formatAggregateRate = (bps: unknown) => {
+    if(bps==null||bps==="")return "—";
     const value = Number(bps);
     if (!Number.isFinite(value) || value < 0) return "—";
     if (value >= 1_000_000_000) return (value / 1_000_000_000).toFixed(2) + " Gbps";
@@ -249,7 +282,7 @@ const [data, setData] = useState<Payload | null>(null);
     return { sample, fresh, sourceRecorded, gatewayRecorded, destinationRecorded, verified: fresh && sourceRecorded && gatewayRecorded && destinationRecorded };
   });
 
-  return <div style={{ color: "#17233d" }}>
+  return <div className="nt-workspace" style={{ color: "var(--jos-ink,#17233d)" }}>
     <style>{`.nt-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}.nt-stat{background:#fff;border:1px solid #e5eaf2;border-radius:12px;padding:15px}.nt-flow{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;padding:20px 8px}.nt-node{min-width:130px;text-align:center;border:1px solid #dce5f1;border-radius:12px;padding:14px;background:#f8faff}.nt-arrow{font-size:22px;color:#8090a8}.nt-olt{border:1px solid #dce5f1;border-radius:13px;padding:15px;margin-top:14px;background:#fff}.nt-pon{background:#f7f9fd;border:1px solid #e5eaf2;border-radius:10px;padding:12px;margin-top:10px}.nt-splitter{background:#fff;border:1px dashed #cbd5e1;border-radius:9px;padding:10px;margin:10px 0 0 12px}.nt-customer{display:inline-flex;gap:6px;align-items:center;background:#fff;border:1px solid #e5eaf2;border-radius:20px;padding:6px 9px;margin:5px 5px 0 0;font-size:12px}.nt-dot{width:8px;height:8px;border-radius:50%;display:inline-block}@media(max-width:760px){.nt-grid{grid-template-columns:repeat(2,minmax(0,1fr)}}@media(max-width:600px){.nt-flow{gap:6px}.nt-node{min-width:100px;padding:10px;font-size:12px}.nt-arrow{font-size:16px}}`}</style>
 
     {isMikroTikView ? (
@@ -334,17 +367,41 @@ const [data, setData] = useState<Payload | null>(null);
     </section>}
 
     {view==="live" ? <>
-    <section id="mikrotik-operations" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
+    <style>{`.nt-workspace [hidden]{display:none!important}.nt-router-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px;border:1px solid var(--jos-line,#dce5ef);border-radius:9px;background:var(--jos-paper,#fff)}.nt-router-controls select,.nt-router-controls input:not([type=checkbox]),.nt-router-controls button{max-width:100%;padding:7px;border:1px solid var(--jos-line,#dce5ef);border-radius:6px;background:var(--jos-paper,#fff);color:var(--jos-ink,#17233d)}.nt-router-controls details label{display:flex;align-items:center;gap:6px;margin:7px 0}.nt-summary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:9px;margin:10px 0}.nt-summary-grid>div{padding:12px;border:1px solid var(--jos-line,#dce5ef);border-radius:9px;background:var(--jos-paper,#fff)}.nt-summary-grid strong{font-size:20px;display:block;margin-top:5px}.nt-port-strip{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}.nt-port-strip span{border:1px solid var(--jos-line,#dce5ef);border-top:4px solid #8792a6;border-radius:5px;padding:6px;overflow-wrap:anywhere}.nt-port-strip span[data-status=up]{border-top-color:#15966b}.nt-port-strip span[data-status=down]{border-top-color:#dc5656}`}</style>
+    <div className="nt-router-controls">
+      <label>{t("Router")} <select value={interfaceRouter} onChange={e=>{setInterfaceRouter(e.target.value);setInterfaceData(null);setInterfaceError("");}}>
+        <option value="">{t("Select connected MikroTik")}</option>{(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1).map((r:any)=><option key={r.id} value={r.id}>{r.name}</option>)}
+      </select></label>
+      <details><summary>{t("Customize View & Columns")}</summary>
+        {dashboardGroups.map(([id,label])=><label key={id}><input type="checkbox" checked={shown(id)} onChange={e=>setDashboardSections(old=>e.target.checked?[...old,id]:old.filter(k=>k!==id))}/>{t(label)}</label>)}
+        <button type="button" onClick={()=>setDashboardSections(dashboardGroups.map(([id])=>id))}>{t("Reset")}</button>
+      </details>
+    </div>
+    <section hidden={!shown("summary")} aria-label={t("Router summary")}>
+      <h2 style={{fontSize:18}}>{t("Router summary")} {selected.router?.name||""}</h2>
+      <div className="nt-summary-grid">{[
+        [t("Observed ports"),selected.ports?.length??"—"],
+        [t("UP / DOWN"),selected.ports?selected.ports.filter((p:any)=>p.status==="up").length+" / "+selected.ports.filter((p:any)=>p.status==="down").length:"—"],
+        [t("Mapped visible OLTs"),selected.olts??"—"],
+        [t("Mapped visible switches"),selected.switches??"—"],
+        [t("CPU"),measured(selected.telemetry?.cpu_load)?selected.telemetry.cpu_load+"%":"—"],
+        [t("Aggregate RX"),formatAggregateRate(latestAggregateTraffic?.rx_bps)],
+        [t("Aggregate TX"),formatAggregateRate(latestAggregateTraffic?.tx_bps)],
+      ].map(([label,value])=><div key={label}><small>{label}</small><strong>{value}</strong></div>)}</div>
+      <small>{t("Counts use returned interface observations and permitted device mappings, not a full inventory scan.")}</small>
+      {selected.ports?.length>0&&<div className="nt-port-strip" aria-label={t("Port status")}>{selected.ports.map((p:any)=><span key={p.name} data-status={p.status}>{p.name} · {t(String(p.status||"unknown").toUpperCase())}</span>)}</div>}
+    </section>
+    <section hidden={!shown("telemetry")} id="mikrotik-operations" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
         <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("MikroTik Live Telemetry & Link Status")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>{t("CGNAT HTTPS push · refreshes every 30 seconds")}</p></div>
         <span style={{fontSize:11,color:"#64748b"}}>{(ingestData?.telemetry||[]).length} {t("router snapshots")}</span>
       </div>
       {(ingestData?.telemetry||[]).length ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:9,marginTop:12}}>
         {(ingestData?.telemetry||[]).map((r:any)=><div key={r.router_id} style={{border:"1px solid #e5eaf2",borderRadius:10,padding:11,background:"#fbfdff"}}>
-          <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:13}}>{r.identity||r.router_name}</strong><span style={{fontSize:10,color:"#15966b",fontWeight:700}}>{t("LIVE DATA")}</span></div>
+          <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong style={{fontSize:13}}>{r.identity||r.router_name}</strong><span style={{fontSize:10,color:isFreshRouterSample(r.received_at)&&!ingestError?"#15966b":"#8792a6",fontWeight:700}}>{t(isFreshRouterSample(r.received_at)&&!ingestError?"LIVE DATA":"STALE SAMPLE")}</span></div>
           <div style={{fontSize:11,color:"#64748b",marginTop:5}}>{r.board_name||t("Model pending")} · RouterOS {r.routeros_version||"—"}</div>
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginTop:8,fontSize:11}}>
-            <span>{t("CPU: ")}<b>{r.cpu_load}%</b></span><span>{t("Uptime: ")}<b>{r.uptime||"—"}</b></span>
+            <span>{t("CPU: ")}<b>{r.cpu_load==null?"—":r.cpu_load+"%"}</b></span><span>{t("Uptime: ")}<b>{r.uptime||"—"}</b></span>
             <span>{t("Free RAM: ")}<b>{r.free_memory!=null?Math.round(Number(r.free_memory)/1048576)+" MB":"—"}</b></span>
             <span>{t("Total RAM: ")}<b>{r.total_memory!=null?Math.round(Number(r.total_memory)/1048576)+" MB":"—"}</b></span>
           </div>
@@ -445,10 +502,10 @@ const [data, setData] = useState<Payload | null>(null);
       <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>{t("The WAN interface and gateway reachability are tracked separately from the default route; running states for other interfaces are also shown.")}</p>
     </section>
 
-    <section style={{ ...card, marginTop: 16 }}>
+    <section hidden={!shown("ports")} style={{ ...card, marginTop: 16 }}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
         <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("Router Port Status & Live Traffic")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>{t("Existing API-SSL connection · read-only polling · 60s refresh")}</p></div>
-        <span style={{fontSize:11,color:interfaceLoading?"#b7791f":interfaceData?.polled_at||latestAggregateTraffic?"#15966b":"#8792a6",fontWeight:700}}>{interfaceLoading?t("POLLING…"):interfaceData?.polled_at?t("LIVE API"):latestAggregateTraffic?t("HTTPS TELEMETRY"):t("NOT CONNECTED")}</span>
+        <span style={{fontSize:11,color:interfaceLoading?"#b7791f":selected.ports||latestAggregateTraffic?"#15966b":"#8792a6",fontWeight:700}}>{interfaceLoading?t("POLLING…"):selected.ports?t("LIVE API"):latestAggregateTraffic?t("HTTPS TELEMETRY"):t("NOT CONNECTED")}</span>
       </div>
       <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",marginTop:10}}>
         <label style={{fontSize:12,fontWeight:650}}>{t("Router")}
@@ -460,16 +517,17 @@ const [data, setData] = useState<Payload | null>(null);
         <button onClick={()=>{setInterfaceData(null);setInterfaceError("");setInterfaceRefresh(v=>v+1);}} disabled={!interfaceRouter||interfaceLoading} style={{marginTop:17,padding:"9px 12px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>↻ {t("Refresh")}</button>
       </div>
       {interfaceError?<p role="status" style={{fontSize:12,color:"#b45309",marginTop:10}}>{interfaceError}. {t("Check API-SSL reachability and read-only interface permission.")}</p>:null}
-      {!interfaceData?.interfaces?.length && latestAggregateTraffic ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8,marginTop:12}}>
-        <div style={{background:"#f0fdfa",border:"1px solid #ccebe4",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>{t("Aggregate RX")}</div><strong style={{fontSize:19,color:"#087f83"}}>{formatAggregateRate(Number(latestAggregateTraffic.rx_bps))}</strong></div>
-        <div style={{background:"#f5f3ff",border:"1px solid #e5ddff",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>{t("Aggregate TX")}</div><strong style={{fontSize:19,color:"#6d28d9"}}>{formatAggregateRate(Number(latestAggregateTraffic.tx_bps))}</strong></div>
+      {!selected.ports?.length && latestAggregateTraffic ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8,marginTop:12}}>
+        <div style={{background:"#f0fdfa",border:"1px solid #ccebe4",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>{t("Aggregate RX")}</div><strong style={{fontSize:19,color:"#087f83"}}>{formatAggregateRate(latestAggregateTraffic.rx_bps)}</strong></div>
+        <div style={{background:"#f5f3ff",border:"1px solid #e5ddff",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>{t("Aggregate TX")}</div><strong style={{fontSize:19,color:"#6d28d9"}}>{formatAggregateRate(latestAggregateTraffic.tx_bps)}</strong></div>
         <div style={{background:"#f8fafc",border:"1px solid #e5eaf2",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>{t("Telemetry Source")}</div><strong style={{fontSize:14}}>{latestAggregateTraffic.router_name}</strong><div style={{fontSize:10,color:"#94a3b8"}}>{latestAggregateTraffic.source_timestamp}</div></div>
       </div> : null}
 
-      {interfaceData?.interfaces?.length?<div style={{overflowX:"auto",marginTop:12,border:"1px solid #e5eaf2",borderRadius:9}}>
+      {selected.ports?.length>0&&<div className="nt-router-controls"><input aria-label={t("Search ports")} placeholder={t("Search ports")} value={portSearch} onChange={e=>setPortSearch(e.target.value)}/><label>{t("Status")} <select value={portFilter} onChange={e=>setPortFilter(e.target.value)}>{["all","up","down","disabled"].map(k=><option key={k} value={k}>{t(k.toUpperCase())}</option>)}</select></label></div>}
+      {selected.ports?.length?<div style={{overflowX:"auto",marginTop:12,border:"1px solid #e5eaf2",borderRadius:9}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:720}}>
           <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Port / Interface","Type","Status","RX","TX","RX pps","TX pps","Last Link Up"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2",whiteSpace:"nowrap"}}>{t(h)}</th>)}</tr></thead>
-          <tbody>{interfaceData.interfaces.map((p:any)=><tr key={p.name}>
+          <tbody>{visiblePorts.map((p:any)=><tr key={p.name}>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700}}>{p.name}<div style={{fontSize:9,color:"#94a3b8",fontWeight:400}}>{p.mac_address||""}</div></td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.type}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",fontWeight:700,color:p.status==="up"?"#15966b":p.status==="disabled"?"#8792a6":"#dc5656"}}>{p.status.toUpperCase()}</td>
@@ -479,11 +537,11 @@ const [data, setData] = useState<Payload | null>(null);
             <td style={{padding:9,borderBottom:"1px solid #eef2f7"}}>{p.tx_pps==null?"—":Number(p.tx_pps).toFixed(0)}</td>
             <td style={{padding:9,borderBottom:"1px solid #eef2f7",whiteSpace:"nowrap"}}>{p.last_link_up||"—"}</td>
           </tr>)}</tbody>
-        </table>
+        </table>{visiblePorts.length===0&&<p role="status">{t("No matching ports")}</p>}
       </div>:interfaceRouter&&!interfaceLoading&&!interfaceError?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>{interfaceData?.paused?t("Interface monitoring is off for this router."):t("No interface data has been received from this router yet.")}</p>:!interfaceRouter?<p style={{fontSize:12,color:"#8792a6",marginTop:10}}>{t("To show port-by-port traffic and API-SSL interface details, the router must first be registered in ERP's MikroTik Servers inventory with API-SSL credentials. Until then, aggregate RX/TX from existing HTTPS telemetry is shown above. No router configuration is changed.")}</p>:null}      <p style={{fontSize:10,color:"#94a3b8",marginBottom:0}}>{t("This is read-only RouterOS API polling. No configuration, port enable/disable, routing, or firewall commands are run.")}</p>
     </section>
 
-    <section style={{ ...card, marginTop: 16 }}>
+    <section hidden={!shown("ping")} style={{ ...card, marginTop: 16 }}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
         <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("Router-originated Live Ping")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>{t("ICMP probes run from your connected MikroTik router · refreshes every 30 seconds")}</p></div>
         <span style={{fontSize:11,fontWeight:700,color:monitoring?.mode==="live"?"#15966b":"#8792a6"}}>{monitoring?.mode==="live"?t("● LIVE ROUTER PROBES"):monitoring?.mode==="paused"?t("Ping collection is off"):monitoring?.mode==="unavailable"?t("● PROBES UNAVAILABLE"):t("● NOT CONNECTED")}</span>
