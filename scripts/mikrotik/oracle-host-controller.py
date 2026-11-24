@@ -237,7 +237,12 @@ def main():
     try:
         probe = load_probe()
         source = Path(args.config)
-        if not source.is_file() or source.stat().st_mode & 0o077 or source.stat().st_size > 16384:
+        # systemd exposes LoadCredential as root-owned 0440, not the original
+        # root-only 0600 file. Permit only group-read; reject writes, execute
+        # or any access for other users.
+        info = source.stat()
+        if (not source.is_file() or info.st_uid != 0
+                or info.st_mode & 0o137 or info.st_size > 16384):
             raise ValueError("private host policy required")
         config = policy(probe.strict_json(source.read_bytes()), probe)
         token = os.environ.get("JUPITER_ORACLE_CONFIG_TOKEN", "")
