@@ -95,6 +95,17 @@ const networkNavModule = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/NetworkManagementNav.tsx','utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
 }).outputText,{exports:networkNavModule,require:name=>name==='react-router'?{Link:link}:name.endsWith('.css')?{}:require(name)});
+// Test the actual shared network workspace visibility, not a copied menu.
+const sectionLinks=(role,permissions)=>networkNavModule.visibleNetworkSections(role,permissions).flatMap(section=>section.links.map(link=>link.to));
+assert.equal(sectionLinks(null,[]).length,0);
+assert.equal(sectionLinks('staff',['billing.view']).length,0);
+assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients'));
+assert.ok(!sectionLinks('staff',['customers.view']).includes('/modules/mikrotik'));
+assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/nms'));
+assert.ok(sectionLinks('staff',['network.olt.view']).includes('/network/olt-router-discovery#router-topology'));
+assert.ok(sectionLinks('admin',['*']).includes('/modules/mikrotik'));
+assert.ok(networkNavModule.isNetworkManagementPath('/network/switch/42'));
+assert.ok(!networkNavModule.isNetworkManagementPath('/billing/list'));
 let shellPath = '/billing/list', shellData;
 const localSearch = React.createElement('form', {method:'get',action:'/billing/list','aria-label':'Local billing search'},
   React.createElement('input',{name:'q',defaultValue:'local query'}),React.createElement('button',{type:'submit'},'Search billing'));

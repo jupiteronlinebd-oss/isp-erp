@@ -541,6 +541,53 @@ clearAccounting();const reset=session();sample(reset,-150,1000,2000);sample(rese
 details=await (await summaryRequest()).json();assert.equal(details.traffic.history[0].download_bps,null,'Counter reset is a chart gap');assert.ok(details.traffic.history[1].download_bps>0,'Next valid measured interval is retained');
 console.log('PASS customer network summary: dual permission checks, customer/OLT Branch/POP isolation, unique current ONU mapping, real optical timestamps, minimal payload, same-session measured history and reset gaps.');
 
+// Exercise the actual compact view with the same scoped, uniquely verified ONU.
+sqlite.exec("ALTER TABLE nms_onu_pppoe_mappings ADD COLUMN router_bridge_interface TEXT; ALTER TABLE nms_onu_pppoe_mappings ADD COLUMN router_vlan_id INTEGER; UPDATE nms_onu_pppoe_mappings SET router_bridge_interface='bridge-olt',router_vlan_id=100");
+principal=actor(100,'staff',['customers.view','network.nms.view','network.olt.view']);
+queries=[];
+let compact=await call('?view=network');
+assert.equal(compact.networkView,true);
+assert.equal(compact.canReadCompactOptical,true);
+assert.equal(compact.compactOpticalAvailable,true);
+assert.equal(compact.clients.find(c=>c.id===1)?.compactOptical?.rx_power_dbm,-18.4);
+assert.equal(compact.clients.find(c=>c.id===1)?.compactOptical?.router_bridge_interface,'bridge-olt');
+assert.ok(!compact.clients.some(c=>c.id===2),'Compact page cannot add an out-of-scope customer');
+assert.equal(queries.filter(q=>q.sql.includes('SELECT m.customer_id,d.name AS olt_name')).length,1,'One bounded optical read per page batch');
+routeData=compact;
+const compactHtml=renderPage();
+assert.match(compactHtml,/Client, Port &amp; ONU Control Panel/);
+assert.match(compactHtml,/-18\.4 dBm/);
+assert.match(compactHtml,/bridge-olt/);
+assert.match(compactHtml,/name="view" value="network"/);
+assert.ok(!compactHtml.includes('role="switch"'),'Read-only compact view does not mount device controls');
+assert.ok(!compactHtml.includes('Foreign OLT'));
+sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-301));
+routeData=await call('?view=network');
+assert.doesNotMatch(renderPage(),/-18\.4 dBm/,'Stale optical reading is not rendered as current');
+sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-5));
+sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=20");
+compact=await call('?view=network');
+assert.ok(compact.clients.every(c=>!c.compactOptical),'Foreign device invalidates the compact mapping');
+sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=10");
+principal=actor(100,'staff',['customers.view','network.olt.view']);
+queries=[];compact=await call('?view=network');
+assert.equal(compact.canReadCompactOptical,false);
+assert.ok(compact.clients.every(c=>!c.compactOptical));
+assert.ok(queries.every(q=>!q.sql.includes('SELECT m.customer_id,d.name AS olt_name')));
+principal=actor(100,'staff',['customers.view','network.nms.view','network.olt.view']);
+queries=[];await call();
+assert.ok(queries.every(q=>!q.sql.includes('SELECT m.customer_id,d.name AS olt_name')),'Standard view does not add an optical query');
+failedQuery='nms_onu_pppoe_mappings';compact=await call('?view=network');failedQuery='';
+assert.equal(compact.compactOpticalAvailable,false);
+assert.ok(compact.clients.every(c=>!c.compactOptical),'Optical read fails closed');
+const {buildRouterTopology}=load('app/components/RouterTopologyPanel.tsx');
+const device=(id,name,kind)=>({id,name,device_type:kind,vendor:null,model:null,status:'unknown'});
+const topologyFixture={routers:[{id:10,name:'Scoped Router',connection_mode:'agent',last_seen_at:null,last_discovery_at:null}],registered:[device(10,'Verified OLT','olt'),device(11,'Assigned switch','switch'),device(12,'Inferred OLT','olt'),device(13,'Unlinked','switch')],observations:[{device_id:10,router_id:10,local_interface:'sfp1',last_seen_at:time(-5),match_basis:'mac'},{device_id:999,router_id:10,local_interface:'foreign',last_seen_at:time(-5),match_basis:'mac'}],deviceLinks:[{device_id:11,router_id:10},{device_id:13,router_id:99}],assigned:[],inferred:[{device_id:12,router_id:10,customer_count:5}]};
+const topologyRows=plain(buildRouterTopology(topologyFixture,10));
+assert.deepEqual(topologyRows.map(r=>[r.device.id,r.evidence,r.port]),[[11,'assigned',null],[12,'inferred',null],[10,'observed','sfp1']]);
+assert.equal(buildRouterTopology(topologyFixture,99).length,0);
+console.log('PASS compact client/ONU view: scoped identity, optical freshness, permission denial, no extra default reads, existing controls, and evidence-specific router topology.');
+
 const {ClientNetworkDetails,ClientRemoteIpLink,ClientTrafficSparkline}=load('app/components/ClientNetworkDetails.tsx');
 const remoteIp=(ip,state='live')=>renderToStaticMarkup(React.createElement(UiLanguageContext.Provider,{value:'en'},React.createElement(ClientRemoteIpLink,{ip,state})));
 for(const [ip,href] of [['192.0.2.12','http://192.0.2.12/'],['2001:db8::1','http://[2001:db8::1]/'],['[2001:db8::2]','http://[2001:db8::2]/']]){
