@@ -1,0 +1,26 @@
+/* The workspace frame is shared; existing pages keep their own loaders,
+ * permissions, polling, controls and scroll behavior. */
+.nm-workspace{--nm-paper:var(--jos-paper,#fff);--nm-ink:var(--jos-ink,#172b42);--nm-muted:#64748b;--nm-border:var(--jos-line,#dce5ee);--nm-accent:var(--erp-accent,#1689d5);margin:0 0 16px;border:1px solid var(--nm-border);border-radius:14px;overflow:hidden;background:var(--nm-paper);color:var(--nm-ink);box-shadow:0 5px 20px #142f5310;min-width:0}
+.nm-workspace-header{position:relative;display:flex;align-items:center;gap:13px;padding:18px 20px;background:linear-gradient(116deg,#122b48,#154963 66%,#17616a);color:#fff;isolation:isolate}
+.nm-workspace-header:after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:repeating-linear-gradient(115deg,transparent 0,transparent 35px,#ffffff08 36px,#ffffff08 37px)}
+.nm-workspace-mark{flex:0 0 44px;width:44px;height:44px;display:grid;place-items:center;background:#ffffff12;border:1px solid #ffffff25;border-radius:11px;color:#a9f4e5}
+.nm-workspace-mark svg{width:26px;height:26px}
+.nm-workspace-copy{flex:1;min-width:0}
+.nm-workspace-eyebrow{font-size:10px;line-height:1.3;letter-spacing:1.3px;font-weight:700;color:#b2d9e9;margin-bottom:4px}
+.nm-workspace-copy strong{font-size:clamp(16px,2vw,23px);font-weight:750;line-height:1.35;color:#fff;overflow-wrap:anywhere}
+.nm-workspace-copy p{margin:4px 0 0;font-size:12px;line-height:1.5;color:#d7e9f2}
+.nm-workspace-section{font-size:11px;font-weight:650;border:1px solid #ffffff36;background:#ffffff0d;color:#eafcff;padding:6px 10px;border-radius:7px;white-space:nowrap}
+.nm-primary{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:7px;padding:9px 10px;min-width:0;border-bottom:1px solid var(--nm-border)}
+.nm-primary a{display:flex;align-items:center;justify-content:center;gap:7px;padding:10px 8px;min-height:42px;box-sizing:border-box;border:1px solid transparent;border-radius:8px;text-decoration:none;color:var(--nm-muted);font-weight:650;font-size:12px;text-align:center;line-height:1.35;min-width:0;transition:background .12s,border-color .12s}
+.nm-primary a svg{flex:0 0 17px;width:17px;height:17px}
+.nm-primary a:hover{background:#1689d512;color:var(--nm-ink)}
+.nm-primary a.nm-primary-active{color:#0b6c8b;border-color:#1689d53b;background:#1689d513;box-shadow:inset 0 -2px var(--nm-accent)}
+.nm-secondary{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:8px 11px;background:#64748b07}
+.nm-secondary a{display:inline-flex;align-items:center;min-height:30px;box-sizing:border-box;padding:5px 9px;font-size:11.5px;font-weight:600;line-height:1.4;text-decoration:none;border:1px solid transparent;border-radius:6px;color:var(--nm-muted);overflow-wrap:anywhere}
+.nm-secondary a:hover,.nm-secondary a[aria-current="page"]{background:#1689d515;border-color:#1689d539;color:#0b6c8b}
+.nm-workspace a:focus-visible{outline:2px solid var(--nm-accent);outline-offset:2px}
+.j-shell[data-theme="dark"] .nm-workspace{--nm-paper:#142235;--nm-ink:#e7eef8;--nm-muted:#b8c9dc;--nm-border:#31435a;box-shadow:none}
+.j-shell[data-theme="dark"] .nm-workspace-header{background:linear-gradient(116deg,#13253f,#163e52 65%,#194c52)}
+.j-shell[data-theme="dark"] .nm-primary a.nm-primary-active,.j-shell[data-theme="dark"] .nm-secondary a[aria-current="page"],.j-shell[data-theme="dark"] .nm-secondary a:hover{color:#8cdbf8;background:#1689d525;border-color:#1689d565}
+@media(max-width:700px){.nm-workspace{margin-bottom:12px;border-radius:10px}.nm-workspace-header{padding:13px 12px;gap:9px}.nm-workspace-mark{width:36px;height:36px;flex-basis:36px}.nm-workspace-mark svg{width:22px;height:22px}.nm-workspace-section{display:none}.nm-primary{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:6px}.nm-primary a{flex-direction:column;gap:4px;padding:8px 4px;min-height:54px;font-size:11px}.nm-secondary{padding:6px;gap:4px}.nm-secondary a{min-height:34px;font-size:11px;padding:5px 7px}.nm-workspace-copy p{font-size:11px}}
+@media(prefers-reduced-motion:reduce){.nm-primary a{transition:none}}
