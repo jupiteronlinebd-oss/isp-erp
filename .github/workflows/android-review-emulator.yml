@@ -66,6 +66,7 @@ jobs:
           grep -Fx "path=$avd_home/jupiter-qa.avd" "$avd_home/jupiter-qa.ini"
           grep -Fx 'image.sysdir.1=system-images/android-35/google_apis/x86_64/' "$avd_home/jupiter-qa.avd/config.ini"
       - name: Prove API 35 guest boots before building any APK
+        timeout-minutes: 8
         shell: bash
         run: |
           set -euo pipefail
@@ -85,6 +86,7 @@ jobs:
           python3 scripts/android-emulator-qa/pin-qa-origin.py "$QA_DIR/src" --confirm-disposable-copy
           bash scripts/android-emulator-qa/build-debug.sh "$QA_DIR"
       - name: Launch and verify app in loopback-only network namespace
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
