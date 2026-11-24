@@ -41,7 +41,7 @@ def private_credential_mode(path, info, fd):
     if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 16384:
         return False
     if mode in (0o400, 0o600):
-        return True
+        return info.st_uid == ROOT_UID
     directory = Path("/run/credentials/jupiterbd-oracle-host.service")
     uid = os.geteuid()
     if (mode != 0o440 or info.st_uid != 0 or uid == 0

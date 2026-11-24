@@ -225,6 +225,7 @@ class LauncherTests(unittest.TestCase):
                      patch.object(module.os, "getxattr", return_value=acl(entries)) as xattr:
                     self.assertTrue(module.private_credential_mode(source, info, 123))
                     xattr.assert_called_with(123, "system.posix_acl_access")
+                    self.assertFalse(module.private_credential_mode(source, SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_size=300, st_uid=uid+1), 123))
                     self.assertFalse(module.private_credential_mode(Path("/tmp/host.json"), info, 123))
                     for bad in ([(1, 4, undefined), (2, 4, uid + 1), *entries[2:]],
                                 [*entries[:2], (4, 4, undefined), *entries[3:]],
@@ -242,7 +243,8 @@ class LauncherTests(unittest.TestCase):
                     self.assertFalse(module.private_credential_mode(source, info, 123))
                     info.st_mode = stat.S_IFREG | 0o444
                     self.assertFalse(module.private_credential_mode(source, info, 123))
-                local = Path(self.temp.name) / "local-host.json"
+                local = Path(self.temp.name) / (module.__name__ + "-local-host.json")
+                module.ROOT_UID = os.geteuid()
                 local.write_bytes(b"{}")
                 for mode in (0o400, 0o600):
                     local.chmod(mode)
@@ -258,6 +260,41 @@ class LauncherTests(unittest.TestCase):
                         module.read_host_policy(link)
                 finally:
                     link.unlink()
+
+    def test_systemd_credential_0440_startup_accepts_only_managed_acl(self):
+        directory = Path("/run/credentials/jupiterbd-oracle-host.service")
+        credential = directory / "host.json"
+        uid, undefined = 61123, 0xffffffff
+        raw_acl = struct.pack("<I" + "HHI" * 5, 2, 1, 4, undefined,
+                              2, 4, uid, 4, 0, undefined,
+                              16, 4, undefined, 32, 0, undefined)
+        local = Path(self.temp.name) / "startup-policy.json"
+        local.write_text(json.dumps(policy()))
+        local.chmod(0o400)
+        real_open = os.open
+        for mode, path, expected_stage in (
+                (0o440, credential, "credential_environment"),
+                (0o440, Path("/tmp/host.json"), "credential_file"),
+                (0o460, credential, "credential_file"),
+                (0o444, credential, "credential_file")):
+            with self.subTest(mode=oct(mode), path=path):
+                argv = ["launcher", "--config", str(path), "--state", str(self.state),
+                        "--bootstrap", str(self.bootstrap)]
+                output = io.StringIO()
+                with patch.object(self.launcher.sys, "argv", argv), \
+                     patch.dict(os.environ, {"JUPITER_ORACLE_CONFIG_TOKEN": "invalid",
+                                             "CREDENTIALS_DIRECTORY": str(directory)}), \
+                     patch.object(self.launcher.os, "open", side_effect=lambda p, flags: real_open(local, flags)), \
+                     patch.object(self.launcher.os, "fstat", return_value=SimpleNamespace(
+                         st_mode=stat.S_IFREG | mode, st_size=300, st_uid=0)), \
+                     patch.object(self.launcher.os, "geteuid", return_value=uid), \
+                     patch.object(self.launcher.os, "getxattr", return_value=raw_acl), \
+                     redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
+                    self.launcher.main()
+                self.assertEqual(stopped.exception.code, 2)
+                record = json.loads(output.getvalue())
+                self.assertEqual(record["startup_stage"], expected_stage)
+                self.assertEqual(record["error_category"], "invalid_value")
 
     def test_managed_state_link_supports_atomic_adoption_and_rollback(self):
         parent = Path(self.temp.name) / "var/lib"
