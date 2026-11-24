@@ -78,3 +78,11 @@ This validates safe template defaults only. It does not establish an API-SSL
 session, authenticate a router, install a collector, or activate monitoring.
 A production connector must be implemented and reviewed separately; do not
 treat the optional JSON template as a working service.
+
+## One-shot read-only host probe
+
+The host-side `scripts/mikrotik/oracle-api-ssl-probe.py` now implements bounded, TLS-verified RouterOS API-SSL authentication and fixed read-only health, active PPPoE count and interface counter record checks. It can optionally request three router-originated pings to 1.1.1.1. This is readiness evidence, not a periodic collector or an ERP ingest sender. No existing router agent or configuration is changed.
+
+Run offline: `python3 scripts/mikrotik/oracle-api-ssl-probe.py --self-test`.
+
+Only on the authorized Oracle host after confirming private routing, trusted CA with matching IP SAN, least-privilege credentials and explicit router ID mappings, create a mode-0600 private config based on the existing disabled example. Enable only intended routers and supply the referenced protected service environment variables. Run `python3 scripts/mikrotik/oracle-api-ssl-probe.py --config /etc/jupiterbd/mikrotik-api-ssl.json --probe` (optional `--ping`). Output is aggregate counts and ERP mapping IDs, never credentials, customer identifiers or IP addresses. Do not claim continuous monitoring, measured traffic rates, source deduplication, or production ingest based on this probe. Keep existing OLT/Switch collectors and HTTPS agent paths independent. Real device and ERP ingestion validation are still required.

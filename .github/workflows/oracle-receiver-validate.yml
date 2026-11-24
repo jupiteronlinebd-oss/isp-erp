@@ -36,6 +36,8 @@ jobs:
         run: docker compose -f tools/oracle-receiver/compose.yaml config --quiet --no-interpolate
       - name: Verify durable ACK and immutable duplicate handling
         run: python3 tools/oracle-receiver/test_receiver.py
+      - name: Verify read-only log report preflight and redaction
+        run: python3 tools/oracle-receiver/log_report_preflight.py --self-test
       - name: Check no secrets or database files are versioned
         shell: bash
         run: |
