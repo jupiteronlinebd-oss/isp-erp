@@ -12,6 +12,12 @@ avdmanager="$(dirname "$sdkmanager")/avdmanager"
 [[ -x $avdmanager ]] || fail 'executable avdmanager is missing'
 [[ -x $sdk/emulator/emulator ]] || fail 'official emulator executable is missing'
 [[ -x $sdk/platform-tools/adb ]] || fail 'adb executable is missing'
+qemu="$sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+[[ -x $qemu ]] || fail 'official x86_64 QEMU executable is missing'
+# Match the emulator wrapper's paired SDK library directories, not ambient LD_LIBRARY_PATH.
+dependencies=$(LC_ALL=C LD_LIBRARY_PATH="$sdk/emulator/lib64:$sdk/emulator/lib64/qt/lib" ldd "$qemu") || fail 'QEMU host dependency inspection failed'
+missing=$(printf '%s\n' "$dependencies" | awk '/=> not found/ {print $1}')
+[[ -z $missing ]] || fail "missing QEMU host libraries: $missing"
 "$sdk/emulator/emulator" -version
 "$sdk/emulator/emulator" -accel-check || fail 'emulator acceleration is not usable'
 "$sdk/platform-tools/adb" version

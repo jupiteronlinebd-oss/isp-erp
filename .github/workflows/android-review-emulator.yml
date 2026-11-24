@@ -43,6 +43,17 @@ jobs:
           bash test-tls.sh
       - name: Provision checksummed official Android archives in disposable runner storage
         run: bash scripts/android-emulator-qa/provision-official.sh
+      - name: Install missing official Ubuntu runner library
+        shell: bash
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          [[ "$ID" = ubuntu && "$VERSION_CODENAME" = noble ]]
+          if ! dpkg-query -W -f='${db:Status-Status}\n' libpulse0 2>/dev/null | grep -Fxq installed; then
+            ubuntu_apt=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${ubuntu_apt[@]}" update
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get "${ubuntu_apt[@]}" install -y --no-install-recommends libpulse0
+          fi
       - name: Preflight official Android SDK and API 35 image
         run: bash scripts/android-emulator-qa/preflight.sh
       - name: Prove API 35 guest boots before building any APK
