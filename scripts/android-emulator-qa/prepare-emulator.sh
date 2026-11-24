@@ -8,26 +8,45 @@ fi
 command -v adb >/dev/null
 SERIAL=$1
 APK=$2
-a() { timeout --kill-after=2s 15s adb -s "$SERIAL" "$@"; }
+a() { timeout --kill-after=2s 8s adb -s "$SERIAL" "$@"; }
 [[ "$(a shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
 [[ "$(a shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
 a shell cmd connectivity airplane-mode enable
 a shell svc wifi disable
 a shell svc data disable
-assert_no_forwarding_default() {
-  local routing
-  routing=$(mktemp)
-  if ! a shell 'ip -4 route show table all && ip -6 route show table all' > "$routing" ||
-     ! guest_default_routes_are_offline "$routing"; then
-    rm -f -- "$routing"
-    echo 'Refusing APK: guest route verification failed' >&2
-    return 3
-  fi
-  rm -f -- "$routing"
-  [[ "$(a shell settings get global airplane_mode_on | tr -d '\r')" == 1 ]]
+routing=$(mktemp)
+trap 'rm -f -- "$routing"' EXIT
+probe() {
+  local deadline=$1 remaining
+  shift
+  remaining=$((deadline-SECONDS))
+  (( remaining > 0 )) || return 1
+  (( remaining < 8 )) || remaining=8
+  timeout --kill-after=2s "${remaining}s" adb -s "$SERIAL" "$@"
 }
-assert_no_forwarding_default
+await_offline() {
+  local deadline=$((SECONDS+45)) passes=0 airplane wifi
+  while (( SECONDS < deadline )); do
+    if ! airplane=$(probe "$deadline" shell settings get global airplane_mode_on) ||
+       ! wifi=$(probe "$deadline" shell settings get global wifi_on) ||
+       ! probe "$deadline" shell 'ip -4 route show table all && ip -6 route show table all' > "$routing"; then
+      echo 'Refusing APK: ADB isolation query failed' >&2
+      return 3
+    fi
+    if (( SECONDS < deadline )) && [[ ${airplane%$'\r'} == 1 && ${wifi%$'\r'} == 0 ]] &&
+       guest_default_routes_are_offline "$routing"; then
+      ((passes+=1))
+      (( passes < 2 )) || return 0
+    else
+      passes=0
+    fi
+    sleep 1
+  done
+  echo 'Refusing APK: guest radios/routes did not converge offline' >&2
+  return 3
+}
+await_offline
 a reverse --remove-all
 timeout --kill-after=2s 105s adb -s "$SERIAL" install "$APK"
-assert_no_forwarding_default
+await_offline
 echo 'Offline preconditions passed. No APK activity launched. See README before launch.'
