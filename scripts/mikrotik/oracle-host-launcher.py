@@ -317,7 +317,11 @@ def main():
     try:
         config_path, state, bootstrap = Path(args.config), Path(args.state), Path(args.bootstrap)
         info = config_path.stat()
-        if not config_path.is_file() or info.st_mode & 0o077 or info.st_size > 16384:
+        # systemd LoadCredential exposes a read-only 0440 file inside its
+        # private credentials directory. Allow its group-read bit, but not
+        # execute, group-write, or any other access. The source stays 0600.
+        if (not config_path.is_file() or info.st_uid != ROOT_UID
+                or info.st_mode & 0o137 or info.st_size > 16384):
             raise ValueError("private host policy required")
         stage = "host_policy"
         config = strict_json(config_path.read_bytes())
