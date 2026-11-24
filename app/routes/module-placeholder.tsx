@@ -112,6 +112,9 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const [registrationTransport,setRegistrationTransport]=useState<"api-ssl"|"api"|"https-agent">("api-ssl");
   const [sslRoute,setSslRoute]=useState<"direct"|"oracle">("direct");
   const [oracleSelected,setOracleSelected]=useState("");
+  // Keep the operator-entered custom API port rather than defaulting to 8728/8729 on selection.
+  const [oracleHostDraft,setOracleHostDraft]=useState("");
+  const [oraclePortDraft,setOraclePortDraft]=useState("");
   const [oracleStatus,setOracleStatus]=useState<{router_id:number;state:string;registered:boolean;host?:string;port?:number;reason?:string;verified_at?:string;serial_verification?:"matched"|"not_checked"|"not_tested"}|null>(null);
   const oracleView=registrationTransport==="api"||(registrationTransport==="api-ssl"&&sslRoute==="oracle");
   useEffect(()=>{
@@ -393,10 +396,11 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
         <h2 style={{fontSize:17,margin:0}}>{t("Router connection")}</h2>
         <p style={{fontSize:13,margin:0,color:"#475569"}}>{t(oracleTransport==="api"?"Plain API does not require a certificate, but sends credentials without encryption. Use only an independently verified protected private route. Never expose plain API publicly.":"Use the external TCP port, trusted TLS certificate and source-restricted DST-NAT. Oracle verifies the certificate and checks the RouterBOARD serial when provided.")}</p>
         <p role="status" style={{fontSize:13,margin:0,color:"#9a6700"}}>{t("Save the router connection here. Oracle receives it automatically after the one-time ERP setup; no router-by-router Oracle installation is needed.")}</p>
+        <p style={{fontSize:12,margin:0,color:"#475569"}}>{t("Custom port examples: 2207, 4010, 4011. The port is not forced to 8728 or 8729. Plain API authentication requires a verified protected private route; public IP authentication requires TLS. Connection tests do not enable collection.")}</p>
         {canManage&&canEditTelemetry&&!routerLoadError&&!routerAccessDenied&&oracleEligible.length>0?<form key={oracleTransport} onSubmit={prepareOracleConfig} data-section-key="mikrotik-oracle-probe-draft" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
-          <label style={label}>{t("Existing linked router")}<select name="router_id" style={input} required value={oracleSelected} onChange={e=>{setOracleSelected(e.target.value);setOracleStatus(null);setResult(undefined)}}><option value="" disabled>{t("Select router")}</option>{oracleEligible.map(r=><option key={r.id} value={r.id}>{r.name} · #{r.id}</option>)}</select></label>
-          <label style={label}>{t(oracleTransport==="api"?"Protected private IPv4":"Public DST-NAT / protected private IPv4")}<input name="host" style={input} required maxLength={15}/></label>
-          <label style={label}>{t("External / API port")}<input name="port" style={input} type="number" min={1} max={65535} defaultValue={oracleTransport==="api"?8728:8729} required/></label>
+          <label style={label}>{t("Existing linked router")}<select name="router_id" style={input} required value={oracleSelected} onChange={e=>{const id=Number(e.target.value);const selected=oracleEligible.find(router=>router.id===id);setOracleSelected(e.target.value);setOracleHostDraft(selected?.host&&!selected.host.toLowerCase().endsWith(".invalid")?selected.host:"");setOraclePortDraft(selected&&selected.port>0?String(selected.port):"");setOracleStatus(null);setResult(undefined)}}><option value="" disabled>{t("Select router")}</option>{oracleEligible.map(r=><option key={r.id} value={r.id}>{r.name} · #{r.id}</option>)}</select></label>
+          <label style={label}>{t(oracleTransport==="api"?"Protected private IPv4":"Public DST-NAT / protected private IPv4")}<input name="host" style={input} value={oracleHostDraft} onChange={e=>setOracleHostDraft(e.target.value)} required maxLength={15} placeholder={oracleTransport==="api"?"10.0.0.1":"203.0.113.10"}/></label>
+          <label style={label}>{t("Custom API port (1–65535)")}<input name="port" style={input} type="number" min={1} max={65535} value={oraclePortDraft} onChange={e=>setOraclePortDraft(e.target.value)} placeholder={oracleTransport==="api"?"8728":"8729"} required/></label>
           <label style={label}>{t("RouterBOARD serial (optional)")}<input name="serial" style={input} maxLength={64}/></label>
           <label style={label}>{t("Bandwidth interface name")}<input name="interface" style={input} maxLength={128}/></label>
           {oracleTransport==="api-ssl"&&<label style={label}>{t("Certificate DNS name (optional)")}<input name="tls_server_name" style={input} maxLength={253}/></label>}
