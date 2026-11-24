@@ -428,7 +428,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 }
 
 const field: React.CSSProperties = { display:"grid",gap:6,fontSize:12,color:"#475569" };
-const control: React.CSSProperties = { width:"100%",boxSizing:"border-box",padding:10,border:"1px solid #cbd5e1",borderRadius:7,fontSize:14,background:"#fff" };
+const control: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"border-box",padding:"11px 13px",border:"1px solid #d8dce1",borderRadius:7,background:"#fff",fontSize:12,color:"#17233b",minHeight:38,outlineColor:"#2563eb" };
 function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
   const { t } = useUiLanguage();
   const translateRef = useRef(t);
@@ -470,19 +470,20 @@ function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
 }
 function PppoeSecretField(){ return <label style={field}>PPPoE Secret / Password<input name="pppoe_secret" type="text" autoComplete="new-password" maxLength={256} placeholder="Enter new password; leave blank to keep current secret" style={control}/><small style={{color:"#64748b"}}>Password is visible while entering. Leave blank to retain the saved password.</small></label>; }
 function Input({label,name,value,type="text",required=false,placeholder="",multiline=false,step}:any) {
-  return <label style={field}>{label}{multiline
-    ? <textarea name={name} defaultValue={value??""} placeholder={placeholder} rows={3} style={{...control,borderRadius:10,resize:"vertical"}}/>
+  return <label className={type==="file"?"client-form-field client-file-field":"client-form-field"}><span className="jos-field-caption">{required?String(label).replace(/\s*\*$/,""):label}{required&&<em className="client-required" aria-hidden="true"> *</em>}</span>{multiline
+    ? <textarea name={name} defaultValue={value??""} placeholder={placeholder} rows={name==="special_note"?1:3} style={{...control,resize:"vertical",minHeight:name==="special_note"?36:76}}/>
     : <input style={control} name={name} type={type} step={step} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} defaultValue={value??""} required={required} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}}/>}
+    {type==="file" && <small>JPG, PNG, WebP · Max 5 MB</small>}
   </label>;
 }
-function Section({title,children,columns=3,id}:any) {
-  return <section id={id} className="customer-edit-card" style={{gridColumn:"1/-1",background:"#fff",border:"1px solid #c7d8ef",borderRadius:14,boxShadow:"0 8px 24px rgba(37,99,235,.10)",overflow:"hidden",marginBottom:4}}>
-    <h2 style={{margin:0,padding:"14px 18px",background:"linear-gradient(90deg,#e8f1ff,#f5f3ff)",color:"#1e293b",fontSize:15,borderBottom:"1px solid #e2e8f0"}}>{title}</h2>
-    <div className="edit-grid" style={{padding:18,display:"grid",gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`,gap:16}}>{children}</div>
+function Section({title,children,tone,id}:any) {
+  return <section id={id} className="new-customer-card" data-help-section="" data-tone={tone}>
+    <header><h2>{title}</h2></header>
+    <div className="registration-grid">{children}</div>
   </section>;
 }
 function SelectField({label,name,value,children}:any) {
-  return <label style={field}>{label}<select name={name} defaultValue={value??""} style={control}>{children}</select></label>;
+  return <label className="client-form-field"><span className="jos-field-caption">{label}</span><select name={name} defaultValue={value??""} style={control}>{children}</select></label>;
 }
 function CustomerAgeField({initialValue="",label="Date of Birth"}:{initialValue?:string|null;label?:string}) {
   const [dob,setDob]=useState(String(initialValue??"").slice(0,10));
@@ -535,7 +536,7 @@ export default function EditCustomerPage() {
   };
   const extraFetcher=useFetcher<{error?:string;extraSaved?:boolean}>();
   const extraValues:Record<string,string>=JSON.parse(c.custom_form_data||"{}");
-  const formOpen=<Form className="customer-edit-form" method="post" encType="multipart/form-data" noValidate onSubmit={validateBeforeSubmit} style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:16,padding:14,display:"grid",gap:12,paddingBottom:100}}>
+  const formOpen=<Form className="customer-edit-form" method="post" encType="multipart/form-data" noValidate onSubmit={validateBeforeSubmit} style={{background:"transparent",borderRadius:10,padding:0}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
       <div role="tablist" aria-label={t("Customer edit sections")} className="customer-edit-tabs" style={{position:"sticky",top:0,zIndex:15,display:"flex",gap:8,overflowX:"auto",padding:"10px 0",background:"#f8fafc",borderBottom:"1px solid #e2e8f0"}}>
         <button id="edit-tab-all" type="button" role="tab" aria-selected={showAllSections} aria-controls="edit-customer-form-sections" onClick={()=>setShowAllSections(true)} style={{whiteSpace:"nowrap",padding:"10px 14px",borderRadius:8,border:showAllSections?"1px solid #075af2":"1px solid #cbd5e1",background:showAllSections?"#075af2":"#fff",color:showAllSections?"#fff":"#334155",fontWeight:700,cursor:"pointer"}}>{t("All Sections")}</button>
@@ -543,7 +544,7 @@ export default function EditCustomerPage() {
       </div>
       <div id="edit-customer-form-sections" className="customer-edit-panels" style={{gridColumn:"1/-1",display:"grid",gap:12}}>
       <div id="edit-panel-personal" role="tabpanel" aria-labelledby="edit-tab-personal" data-edit-tab-panel="personal" style={{display:showAllSections||activeTab==="personal"?"block":"none"}}>
-<Section title={t("Personal Information")}>
+<Section tone="identity" title={t("Personal Information")}>
 
         <Input label={t("Customer Name")} name="name" value={c.name} required/>
         <Input label={t("Occupation")} name="occupation" value={c.occupation}/>
@@ -553,7 +554,7 @@ export default function EditCustomerPage() {
       </Section>
       </div>
       <div id="edit-panel-kyc" role="tabpanel" aria-labelledby="edit-tab-kyc" data-edit-tab-panel="kyc" style={{display:showAllSections||activeTab==="kyc"?"block":"none"}}>
-<Section id="customer-kyc" title={t("Existing Customer e-KYC / OCR · পুরোনো ক্লায়েন্টের e-KYC")}>
+<Section id="customer-kyc" tone="identity" title={t("Existing Customer e-KYC / OCR · পুরোনো ক্লায়েন্টের e-KYC")}>
 
                 <Input label={t("National ID Number (enter only to replace; encrypted at rest)") } name="nid_number" placeholder={t("Leave blank to keep existing NID")}/>
         <Input label={t("Registration Form No.")} name="registration_form_no" value={c.registration_form_no}/>
@@ -582,7 +583,7 @@ export default function EditCustomerPage() {
       </Section>
       </div>
       <div id="edit-panel-contact" role="tabpanel" aria-labelledby="edit-tab-contact" data-edit-tab-panel="contact" style={{display:showAllSections||activeTab==="contact"?"block":"none"}}>
-<Section title={t("Contact Information")}>
+<Section tone="contact" title={t("Contact Information")}>
 
         <CustomerMapPicker initialLatitude={c.latitude} initialLongitude={c.longitude}/>
         <Input label={t("Map Latitude")} name="latitude" value={c.latitude} type="number" step="any" placeholder={t("e.g. 23.8103")}/>
@@ -605,7 +606,7 @@ export default function EditCustomerPage() {
       </Section>
       </div>
       <div id="edit-panel-network" role="tabpanel" aria-labelledby="edit-tab-network" data-edit-tab-panel="network" style={{display:showAllSections||activeTab==="network"?"block":"none"}}>
-<Section title={t("Network & Product Information")}>
+<Section tone="network" title={t("Network & Product Information")}>
 
         <input type="hidden" name="server_name" value={c.server_name??""}/>
         {canInternet&&<label style={field}>{t("MikroTik Router for PPPoE ON/OFF")}
@@ -634,7 +635,7 @@ export default function EditCustomerPage() {
       </Section>
       </div>
       <div id="edit-panel-service" role="tabpanel" aria-labelledby="edit-tab-service" data-edit-tab-panel="service" style={{display:showAllSections||activeTab==="service"?"block":"none"}}>
-<Section title={t("Service Information")} columns={5}>
+<Section tone="service" title={t("Service Information")}>
 
         <Input label={t("Customer Code *")} name="client_code" value={c.client_code} required/>
         <Input label={t("Username / IP *")} name="username" value={c.username} required/>
@@ -658,17 +659,17 @@ export default function EditCustomerPage() {
       </Section>
       </div>
       </div>
-      <div className="customer-edit-action-bar" style={{position:"fixed",left:0,right:0,bottom:0,zIndex:50,padding:"10px 14px calc(10px + env(safe-area-inset-bottom))",background:"rgba(255,255,255,.96)",backdropFilter:"blur(10px)",borderTop:"1px solid #e2e8f0",boxShadow:"0 -8px 24px rgba(15,23,42,.10)"}}>
-        <div style={{maxWidth:1500,margin:"0 auto",display:"flex",justifyContent:"flex-end",gap:10,flexWrap:"wrap"}}>
-          <Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#334155",textDecoration:"none"}}>{t("Cancel")}</Link>
-          <button type="submit" disabled={kycBusy} style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:9,fontWeight:700,opacity:kycBusy?.65:1}}>{t("Save Changes")}</button>
-        </div>
-      </div>
+      <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
+        <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
+        <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>
+      </div></div>
     </Form>;
-  return <main className="customer-edit-page" style={{width:"100%",maxWidth:1500,margin:"0 auto",padding:"8px 14px 120px",color:"#243448",boxSizing:"border-box"}}>
+  return <main className="new-customer-page customer-edit-page">
     <style>{".edit-grid>*{min-width:0}.customer-edit-tabs button:focus-visible{outline:3px solid #93c5fd;outline-offset:2px}@media(max-width:767px){.edit-grid{grid-template-columns:1fr!important;gap:16px!important}.edit-grid>*{grid-column:1/-1!important}.edit-grid input,.edit-grid select,.edit-grid textarea{font-size:16px!important;max-width:100%;min-width:0}.customer-edit-tabs{margin-inline:-4px}}@media(max-width:430px){.edit-grid{grid-template-columns:1fr!important}.customer-edit-action-bar>div{justify-content:stretch}.customer-edit-action-bar a,.customer-edit-action-bar button{flex:1;text-align:center}}"}</style>
-    <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>{t("Back to Profile")}</Link>
-    <h1 className="customer-edit-headline" style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/> {canInternet?<><CustomerConnectionControl customerId={Number(c.id)} observedStatus={c.connection_status}/><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/></>:null}
+    <header className="client-form-intro">
+      <div><Link to="/customers">{t("Customers")}</Link><h1>{t("Edit Customer")}</h1></div>
+      <div className="client-entry-header-actions"><Link to={"/customers/"+c.id}>{t("Back to Profile")}</Link><span className="client-form-key"><em className="client-required" aria-hidden="true">*</em> {t("Required fields")}</span></div>
+    </header><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/> {canInternet?<><CustomerConnectionControl customerId={Number(c.id)} observedStatus={c.connection_status}/><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/></>:null}
     <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>{t("Edit Customer form only changes personal, contact, network and service information. Balance, payment history and invoice amounts cannot be changed here.")}</p>
     {extraFields.length>0 && <extraFetcher.Form method="post" className="client-extra-editor" key={c.custom_form_data}>
       <strong>{t("Custom fields")}</strong><input type="hidden" name="intent" value="extra-values"/><input type="hidden" name="previous" value={c.custom_form_data||"{}"}/>
