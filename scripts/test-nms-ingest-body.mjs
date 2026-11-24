@@ -77,11 +77,12 @@ const { createHash } = await import("node:crypto");
 const source = stripTypeScriptTypes(ingestRoute)
   .replace(/^import .*$/gm, "")
   .replace("export async function action", "return async function action");
+const alertCalls = [];
 const action = new Function("digestHex", "safeSecretEqual", "readNmsIngestBody", "evaluateNmsAlerts", source)(
   value => createHash("sha256").update(value).digest("hex"),
   (a, b) => a === b,
   readNmsIngestBody,
-  async () => {},
+  async (_db, _deviceId, metrics, onus) => { alertCalls.push({metrics, onus}); },
 );
 let savedEvent;
 let failBatch = true;
@@ -133,3 +134,86 @@ assert.equal((await submit(6)).status, 409);
 assert.equal(batchCalls, 2);
 console.log("PASS: NMS ingest retries failed storage and rejects conflicting event replays");
 
+
+// #524: execute the existing ingest action against real SQLite, including replay
+// from two collectors and equal timestamps represented with different offsets.
+const { DatabaseSync } = await import("node:sqlite");
+const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(`
+ CREATE TABLE staff(id INTEGER PRIMARY KEY);
+ CREATE TABLE branches(id INTEGER PRIMARY KEY);
+ CREATE TABLE pops(id INTEGER PRIMARY KEY);
+ CREATE TABLE network_devices(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER);
+ CREATE TABLE customers(id INTEGER PRIMARY KEY);
+ CREATE TABLE roles(id INTEGER PRIMARY KEY,role_key TEXT);
+ CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT UNIQUE,module TEXT,action TEXT,description TEXT);
+ CREATE TABLE role_permissions(role_id INTEGER,permission_id INTEGER,allowed INTEGER,PRIMARY KEY(role_id,permission_id));
+ INSERT INTO branches VALUES(1); INSERT INTO pops VALUES(1);
+ INSERT INTO network_devices VALUES(1,1,1); INSERT INTO customers VALUES(1),(2);
+ CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active INTEGER,branch_id INTEGER,pop_id INTEGER);
+ CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
+ CREATE TABLE network_device_router_links(device_id INTEGER,router_id INTEGER,removed_at TEXT);
+ CREATE TABLE network_ingest_device_map(device_id INTEGER,router_id INTEGER);
+ CREATE TABLE network_pppoe_sessions(router_id INTEGER,status TEXT,customer_id INTEGER,pppoe_username TEXT,caller_id TEXT,last_seen_at TEXT);
+ INSERT INTO erp_mikrotik_routers VALUES(11,1,1,1);
+ INSERT INTO network_ingest_routers VALUES(21,11,1);
+ INSERT INTO network_device_router_links VALUES(1,11,NULL);
+ INSERT INTO network_pppoe_sessions VALUES(21,'active',1,'first','00:11:22:33:44:55','2026-11-22T00:00:00Z'),(21,'active',2,'second','00:11:22:33:44:66','2026-11-22T00:00:00Z');
+`);
+sqlite.exec(readFileSync("migrations/0144_nms_runtime_schema.sql","utf8"));
+// The later existing migration adds these optional mapping details.
+sqlite.exec("ALTER TABLE nms_onu_pppoe_mappings ADD COLUMN router_bridge_interface TEXT; ALTER TABLE nms_onu_pppoe_mappings ADD COLUMN router_vlan_id INTEGER;");
+const tokenA="a".repeat(64),tokenB="b".repeat(64);
+const hash = v => createHash("sha256").update(v).digest("hex");
+for(const [id,token] of [[1,tokenA],[2,tokenB]]){
+ sqlite.prepare("INSERT INTO nms_agent_registrations(id,router_device_id,agent_name,token_hash) VALUES(?,1,?,?)").run(id,"fixture-"+id,hash(token));
+ sqlite.prepare("INSERT INTO nms_agent_device_map(agent_id,device_id) VALUES(?,1)").run(id);
+}
+const actual = {
+ prepare(sql){return {bind(...params){const stmt=sqlite.prepare(sql);return {
+  first:async()=>stmt.get(...params),all:async()=>({results:stmt.all(...params)}),
+  execute:()=>({meta:{changes:Number(stmt.run(...params).changes)}}),
+  run:async()=>({meta:{changes:Number(stmt.run(...params).changes)}}),
+ };}};},
+ async batch(stmts){sqlite.exec("BEGIN");try{const result=stmts.map(s=>s.execute());sqlite.exec("COMMIT");return result;}catch(e){sqlite.exec("ROLLBACK");throw e;}}
+};
+const snapshot = (id,timestamp,counter,oper,status,mac,token=tokenA) => action({
+ context:{cloudflare:{env:{DB:actual}}},
+ request:new Request("https://example.test/api/nms/ingest",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({event_id:id,event_type:"onu_snapshot",device_id:1,timestamp,
+  interfaces:[{if_index:1,if_name:"wan1",rx_octets:counter,tx_octets:counter,oper_status:oper}],
+  onus:[{pon_port_key:"pon1",onu_key:"onu1",status,learned_mac:mac,rx_power_dbm:status==="online"?-20:-35}],
+ })})
+});
+const macA="00:11:22:33:44:55",macB="00:11:22:33:44:66";
+const t1="2026-11-22T00:00:00Z",t2="2026-11-22T00:01:00Z",t3="2026-11-22T00:02:00Z",t4="2026-11-22T00:03:00Z";
+const state=()=>({iface:{...sqlite.prepare("SELECT last_in_octets,last_sample_at,oper_status FROM nms_discovered_interfaces").get()},onu:{...sqlite.prepare("SELECT last_seen_at,status,learned_mac,rx_power_dbm FROM nms_olt_onus").get()},previous:{...sqlite.prepare("SELECT snapshot_at,snapshot_json FROM nms_olt_onu_previous_snapshots").get()},mapping:{...sqlite.prepare("SELECT customer_id,confidence FROM nms_onu_pppoe_mappings").get()}});
+assert.equal((await snapshot("s1",t1,100,2,"offline",macA)).status,200);
+assert.equal((await snapshot("s3",t3,300,1,"online",macB,tokenB)).status,200);
+const latest=state();
+assert.equal(latest.iface.last_in_octets,300);
+assert.equal(latest.onu.status,"online");
+assert.equal(latest.mapping.customer_id,2);
+assert.equal(JSON.parse(latest.previous.snapshot_json).status,"offline");
+assert.equal(JSON.parse(latest.previous.snapshot_json).synced_at,new Date(t1).toISOString());
+assert.equal(alertCalls.at(-1).metrics[0].metric_value,1);
+assert.equal(alertCalls.at(-1).onus[0].status,"online");
+assert.equal((await snapshot("s2",t2,200,2,"los",macA)).status,200);
+assert.deepEqual(state(),latest,"late event may be acknowledged but cannot replace latest snapshots or mapping");
+assert.deepEqual(alertCalls.at(-1),{metrics:[],onus:[]},"late snapshot cannot drive derived alerts");
+assert.equal((await snapshot("same-time","2026-11-22T06:02:00+06:00",999,2,"offline",macA)).status,200);
+assert.deepEqual(state(),latest,"equal instant cannot overwrite current state even if text offset differs");
+assert.deepEqual(alertCalls.at(-1),{metrics:[],onus:[]});
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM nms_ingest_events").get().n,4);
+assert.equal(sqlite.prepare("SELECT metric_value FROM nms_metric_samples WHERE metric_key='oper_status' AND source_timestamp=?").get(t2).metric_value,2,"historical port sample retained");
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM nms_metric_samples WHERE metric_key='rx_bps' AND source_timestamp=?").get(t2).n,0,"no backwards rate computed");
+sqlite.exec("UPDATE nms_onu_pppoe_mappings SET confidence='manual'");
+assert.equal((await snapshot("s4",t4,400,1,"online",macA)).status,200);
+const newest=state();
+assert.equal(newest.iface.last_in_octets,400);
+assert.equal(JSON.parse(newest.previous.snapshot_json).learned_mac,macB);
+assert.deepEqual(newest.mapping,{customer_id:2,confidence:"manual"});
+assert.ok(Math.abs(sqlite.prepare("SELECT metric_value FROM nms_metric_samples WHERE metric_key='rx_bps' AND source_timestamp=?").get(t4).metric_value-100*8/60)<1e-6,"next rate uses latest baseline");
+assert.deepEqual(await (await snapshot("s4",t4,400,1,"online",macA)).json(),{success:true,duplicate:true});
+assert.deepEqual(state(),newest);
+sqlite.close();
+console.log("PASS: late/equal NMS snapshot ACK preserves latest state, previous snapshot, rate baseline, alert inputs and manual mapping");
