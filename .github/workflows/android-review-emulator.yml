@@ -41,22 +41,18 @@ jobs:
           cd scripts/android-emulator-qa
           python3 test-fixture.py
           bash test-tls.sh
-      - name: Provision Android emulator image before runtime isolation
+      - name: Provision checksummed official Android archives in disposable runner storage
+        run: bash scripts/android-emulator-qa/provision-official.sh
+      - name: Preflight official Android SDK and API 35 image
+        run: bash scripts/android-emulator-qa/preflight.sh
+      - name: Prove API 35 guest boots before building any APK
+        shell: bash
         run: |
           set -euo pipefail
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          sdkmanager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
-          test -x "$sdkmanager"
-          tools="$(dirname "$sdkmanager")"
-          echo "$tools" >> "$GITHUB_PATH"
-          # GitHub runner ships emulator and adb: do not upgrade those tools.
-          test -x "$sdk/emulator/emulator" && test -x "$sdk/platform-tools/adb"
-          "$sdk/emulator/emulator" -version
-          image='system-images;android-35;google_apis;x86_64'
-          if [[ ! -f "$sdk/system-images/android-35/google_apis/x86_64/package.xml" ]]; then
-            "$sdkmanager" --sdk_root="$sdk" --install "$image"
-          fi
-          printf 'no\n' | "$tools/avdmanager" create avd --force --name jupiter-qa --package "$image" --device pixel_6
+          sudo ip netns exec jupiterqa runuser -u "$USER" -- env -i HOME="$HOME" \
+            PATH="$sdk/platform-tools:$sdk/emulator:/usr/bin:/bin" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" \
+            bash "$GITHUB_WORKSPACE/scripts/android-emulator-qa/boot-preflight.sh" "$RUNNER_TEMP/jupiter-qa/evidence"
       - name: Build exact source with disposable pinned QA overlay
         shell: bash
         run: |
@@ -71,7 +67,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo ip netns exec jupiterqa runuser -u "$USER" -- env -i HOME="$HOME"             PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:/usr/bin:/bin"             ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME"             bash "$GITHUB_WORKSPACE/scripts/android-emulator-qa/run-debug.sh" "$RUNNER_TEMP/jupiter-qa" "$GITHUB_WORKSPACE/scripts/android-emulator-qa"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sudo ip netns exec jupiterqa runuser -u "$USER" -- env -i HOME="$HOME" \
+            PATH="$sdk/platform-tools:$sdk/emulator:/usr/bin:/bin" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" \
+            bash "$GITHUB_WORKSPACE/scripts/android-emulator-qa/run-debug.sh" "$RUNNER_TEMP/jupiter-qa" "$GITHUB_WORKSPACE/scripts/android-emulator-qa"
       - name: Preserve synthetic evidence only (never the APK)
         if: always()
         uses: actions/upload-artifact@v4
