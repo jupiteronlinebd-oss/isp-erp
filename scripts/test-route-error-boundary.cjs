@@ -391,3 +391,76 @@ void (async () => {
   }
   console.log('PASS BTRC detail and CSV: retryable auth-store outage, real expiry and permission denial remain distinct.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+
+// Monthly DIS and upstream report loaders use strict session lookup, without
+// changing the existing manual snapshot or upstream import action paths.
+(async () => {
+  for (const [filename, permission, route] of [
+    ['app/routes/btrc-dis-report.tsx', 'btrc.dis', 'btrc-dis'],
+    ['app/routes/btrc-upstream-report.tsx', 'btrc.upstream', 'btrc-upstream'],
+  ]) {
+    let fault = 'store', reads = 0;
+    const fixture = {permissions: []};
+    const exported = {};
+    const js = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+      fileName: filename,
+      compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX},
+    }).outputText;
+    vm.runInNewContext(js, {
+      exports: exported, URL, Response, Request,
+      require(specifier) {
+        if (specifier.endsWith('/auth.server')) return {
+          async getStaffSession(_env, _request, touch, options) {
+            assert.equal(touch, false);
+            assert.equal(options?.throwOnError, true);
+            if (fault === 'store') throw new Error('Private session store failure');
+            if (fault === 'expired') return null;
+            return fixture;
+          },
+          getAdminSession() { throw new Error('Read loader must use strict session lookup'); },
+          hasPermission: (session, p) => session.permissions.includes(p),
+        };
+        if (specifier.endsWith('/btrc-dis-monthly')) return {
+          generateMonthlyBtrcDisReport() { throw new Error('Read loader must not generate a snapshot'); },
+        };
+        if (specifier === 'react-router' || specifier.endsWith('/use-ui-language')) return {};
+        if (specifier === 'react/jsx-runtime') return require(specifier);
+        throw new Error('Unexpected monthly report import: ' + specifier);
+      },
+    });
+    const result = {results: []};
+    const statement = {bind: () => statement, all: async () => result,
+      first: async () => ({report_json: '{"rows":[]}', total: 0, bandwidth: 0, buying: 0})};
+    const env = {DB: {prepare(sql) {
+      assert.equal(fault, 'healthy');
+      assert.ok(fixture.permissions.includes(permission + '.view'));
+      assert.match(sql, /^SELECT /);
+      reads++;
+      return statement;
+    }}};
+    const load = (csv = false) => exported.loader({
+      request: new Request('https://erp.jupiterbd.net/reports/' + route + '?month=2026-10' + (csv ? '&format=csv' : '')),
+      context: {cloudflare: {env}},
+    });
+    for (const csv of [false, true]) {
+      fault = 'store';
+      await assert.rejects(load(csv), e => e instanceof Response && e.status === 503 && e.headers.get('Cache-Control') === 'no-store');
+      fault = 'expired';
+      await assert.rejects(load(csv), e => e instanceof Response && e.status === 401);
+      fault = 'healthy';
+      fixture.permissions = [];
+      await assert.rejects(load(csv), e => e instanceof Response && e.status === 403);
+    }
+    assert.equal(reads, 0, 'No report queries without a valid view permission');
+    fixture.permissions = [permission + '.view'];
+    const page = await load();
+    assert.equal(page.canExport, false);
+    await assert.rejects(load(true), e => e instanceof Response && e.status === 403);
+    fixture.permissions.push(permission + '.export');
+    const csv = await load(true);
+    assert.equal(csv.status, 200);
+    assert.match(csv.headers.get('Content-Type'), /text\/csv/);
+  }
+  console.log('PASS monthly DIS and upstream report loaders: temporary session outage, expiry and permission checks remain distinct.');
+})().catch(error => { console.error(error); process.exitCode = 1; });
