@@ -665,6 +665,38 @@ assert.equal(switchRow.port,null);
 assert.equal(switchRow.portConflict,true,'Multiple current router-side ports require review');
 switchRow=buildRouterTopology(switchWithHistory,10,now+961000).find(r=>r.device.id===11);
 assert.equal(switchRow.port,null,'Historical neighbor is never a current port mapping');
+// Execute the route's exact matched-neighbor read on an independent database.
+const discoverySource=fs.readFileSync('app/routes/network-olt-router-discovery.tsx','utf8');
+const queryStart=discoverySource.indexOf('SELECT c.device_id,c.router_id,r.name AS router_name,c.management_ip,');
+const queryEnd=discoverySource.indexOf('`)',queryStart);
+assert.ok(queryStart>=0&&queryEnd>queryStart);
+const discoverySql=discoverySource.slice(queryStart,queryEnd);
+const topologyDb=new DatabaseSync(':memory:');
+topologyDb.exec(`
+ CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
+ CREATE TABLE network_devices(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,device_type TEXT,type TEXT,status TEXT,mac_address TEXT,ip_address TEXT,management_host TEXT);
+ CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+ CREATE TABLE network_discovery_candidates(device_id INTEGER,router_id INTEGER,management_ip TEXT,identity TEXT,platform TEXT,mac_address TEXT,local_interface TEXT,last_seen_at TEXT,seen_count INTEGER,source TEXT,evidence TEXT,ignored_at TEXT);
+ INSERT INTO erp_mikrotik_routers VALUES(1,'A',1,1,1),(2,'B',2,2,1);
+ INSERT INTO staff_branch_scopes VALUES(100,1,1);
+ INSERT INTO network_devices VALUES(1,'Local switch',1,1,'switch','switch','active','AA:BB:CC:DD:EE:FF','192.0.2.1',NULL),
+ (2,'Foreign switch',2,2,'switch','switch','active','AA:BB:CC:DD:EE:FF','192.0.2.1',NULL),
+ (3,'Local OLT',1,1,'olt','olt','active',NULL,'192.0.2.3',NULL);
+ INSERT INTO network_discovery_candidates VALUES
+ (1,1,'192.0.2.1','Local switch',NULL,'AA:BB:CC:DD:EE:FF','sfp1','2026-11-25 00:00:00',1,'lldp_mndp','inventory_match',NULL),
+ (2,2,'192.0.2.1','Foreign switch',NULL,'AA:BB:CC:DD:EE:FF','foreign','2026-11-25 00:00:00',1,'lldp_mndp','inventory_match',NULL),
+ (1,1,'192.0.2.1','Local switch',NULL,'AA:BB:CC:DD:EE:FF','arp-only','2026-11-25 00:00:00',1,'arp','inventory_match',NULL),
+ (1,1,'192.0.2.1','Local switch',NULL,'AA:BB:CC:DD:EE:FF','ignored','2026-11-25 00:00:00',1,'lldp_mndp','inventory_match','2026-11-25'),
+ (3,1,'192.0.2.3','Local OLT',NULL,'11:22:33:44:55:66','ether1','2026-11-25 00:00:00',1,'lldp_mndp','inventory_match',NULL);
+ `);
+const topologyRead=topologyDb.prepare(discoverySql);
+assert.deepEqual(plain(topologyRead.all(0,1,0,100).map(row=>row.local_interface)),['sfp1'],'Only scoped, matched LLDP switch observations, not ARP/ignored/foreign');
+assert.deepEqual(plain(topologyRead.all(1,0,0,100).map(row=>row.local_interface)),['ether1'],'OLT grant does not expose switch observations');
+assert.equal(topologyRead.all(0,0,0,100).length,0);
+topologyDb.exec("INSERT INTO network_devices VALUES(4,'Duplicate local switch',1,1,'switch','switch','active','AA:BB:CC:DD:EE:FF','192.0.2.44',NULL)");
+assert.equal(topologyRead.all(0,1,0,100).length,0,'Current ambiguous inventory invalidates old match');
+topologyDb.close();
+
 
 console.log('PASS compact client/ONU view: scoped identity, optical freshness, permission denial, no extra default reads, existing controls, and evidence-specific router topology.');
 
