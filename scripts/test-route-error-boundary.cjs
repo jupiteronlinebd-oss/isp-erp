@@ -640,3 +640,65 @@ void (async () => {
   assert.equal(calls,9);
   console.log('PASS UI customizer session guard: retryable outage, expiry, RBAC and same-origin protection; no configuration access on denial.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+
+// The Backup & Recovery menu must not redirect a valid user on a transient
+// session-store outage. No backup or settings data is read before authorization.
+void (async () => {
+  let state='store', reads=0;
+  const session={staffId:7,role:'staff',permissions:[]};
+  const route={};
+  const js=ts.transpileModule(fs.readFileSync('app/routes/backup-settings.tsx','utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+  }).outputText;
+  vm.runInNewContext(js,{
+    exports:route,Response,URL,
+    require(name){
+      if(name==='react'||name==='react/jsx-runtime')return require(name);
+      if(name==='react-router'||name==='../lib/use-ui-language')return {};
+      if(name==='../lib/auth.server')return {
+        async getStaffSession(_env,_request,touch,options){
+          assert.equal(touch,false);
+          assert.equal(options?.throwOnError,true);
+          if(state==='store')throw Error('Private session-store failure');
+          return state==='expired'?null:session;
+        },
+        hasPermission:(s,p)=>s.permissions.includes(p),
+      };
+      throw Error('Unexpected import: '+name);
+    },
+  });
+  const env={DB:{prepare(sql){
+    assert.match(sql,/^SELECT /);
+    reads++;
+    return {first:async()=>({daily_enabled:0}),all:async()=>({results:[]})};
+  }}};
+  const load=()=>route.loader({request:new Request('https://erp.jupiterbd.net/backup-settings'),context:{cloudflare:{env}}});
+  let unavailable;
+  try { await load(); } catch(error) { unavailable=error; }
+  assert.ok(unavailable instanceof Response);
+  assert.equal(unavailable.status,503);
+  assert.equal(unavailable.headers.get('Cache-Control'),'private, no-store');
+  assert.match(await unavailable.text(),/temporarily unavailable; retry shortly/);
+  state='expired';
+  const redirect=await load();
+  assert.equal(redirect.status,302);
+  assert.equal(redirect.headers.get('Location'),'https://erp.jupiterbd.net/login');
+  state='healthy';
+  await assert.rejects(load(),error=>error instanceof Response&&error.status===403);
+  assert.equal(reads,0);
+  for(const [role,permissions,canManage] of [
+    ['staff',['backup.view'],false],
+    ['staff',['backup.view','backup.manage'],true],
+    ['admin',[],true],
+    ['super_admin',[],true],
+  ]){
+    session.role=role;session.permissions=permissions;
+    const result=await load();
+    assert.equal(result.canManage,canManage);
+    assert.equal(result.settings.daily_enabled,0);
+    assert.equal(result.history.length,0);
+  }
+  assert.equal(reads,8);
+  console.log('PASS Backup & Recovery loader: retryable auth outage, genuine login redirect, permission denial and existing read/manage access.');
+})().catch(error=>{console.error(error);process.exitCode=1;});

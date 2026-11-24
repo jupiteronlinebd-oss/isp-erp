@@ -6,7 +6,9 @@ import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server
 
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as Env;
- const session=await getStaffSession(env as AuthEnv,request);
+ const session=await getStaffSession(env as AuthEnv,request,false,{throwOnError:true}).catch(()=>{
+  throw new Response("Session verification temporarily unavailable; retry shortly",{status:503,headers:{"Cache-Control":"private, no-store"}});
+ });
  if(!session)return Response.redirect(new URL("/login",request.url));
  if(!(session.role==="admin"||session.role==="super_admin"||hasPermission(session,"backup.view")))throw new Response("Forbidden",{status:403});
  const settings=await env.DB.prepare("SELECT daily_enabled,weekly_enabled,monthly_enabled,recipient_email,timezone,daily_hour,daily_minute,weekly_day,monthly_day,retention_daily_days,retention_weekly_weeks,retention_monthly_months FROM erp_backup_settings WHERE id=1").first();
