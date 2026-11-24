@@ -137,6 +137,52 @@ const create=await route('customers.new.tsx');
 const edit=await route('customers.$customerId.edit.tsx');
 principal=actor();
 
+// #826: exercise the same configured entry layout on a real existing-record update.
+// Missing hidden values, a forged hidden input, documents, balance and identity must survive.
+{
+  const state=fixture();
+  principal=actor(100,['*'],'admin');
+  const initial=(await create.loader(args(state,undefined,1,'GET'))).layout;
+  const key='custom_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const other='custom_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const fields=[...initial.fields.map(f=>['special_note','phone','is_vip'].includes(f.id)?{...f,hidden:true}:f),
+    {id:key,label:'Install note',kind:'text',section:'contact',hidden:false,rule:'optional',source:'',equals:''},
+    {id:other,label:'Other note',kind:'text',section:'service',hidden:false,rule:'optional',source:'',equals:''}];
+  const config=new FormData();
+  config.set('intent','entry-layout');
+  config.set('layout',JSON.stringify({revision:initial.revision,fields,sections:initial.sections}));
+  const saved=await call(create.action,args(state,config));
+  assert.ok((saved instanceof Response?await saved.json():saved).saved);
+  const revision=(await create.loader(args(state,undefined,1,'GET'))).layout.revision;
+  state.sqlite.prepare("UPDATE customers SET special_note='Private legacy note',is_vip=1,balance=432 WHERE id=1").run();
+  state.sqlite.prepare("INSERT INTO customer_entry_values(id,custom_form_data) VALUES(1,?)").run(JSON.stringify({[key]:'old',[other]:'retain'}));
+  const body=form({intent:'entry-parity',entry_revision:String(revision),[key]:'old'});
+  body.delete('phone');
+  body.delete('monthly_bill');
+  body.set('special_note','must not overwrite');
+  const before=row(state);
+  const beforeWrites=state.writes;
+  assertSaved(await call(edit.action,args(state,body)),'Configured Edit no-op');
+  assert.deepEqual(row(state),before);
+  assert.equal(state.writes,beforeWrites);
+  body.set('name','Updated fixture customer');
+  body.set(key,'updated');
+  assertSaved(await call(edit.action,args(state,body)),'Configured Edit update');
+  const after=row(state);
+  assert.equal(after.id,before.id);
+  assert.equal(after.name,'Updated fixture customer');
+  for(const field of ['phone','special_note','is_vip','monthly_bill','balance','client_code','username','nid_photo_key','mikrotik_router_id'])assert.equal(after[field],before[field],field+' must remain unchanged');
+  assert.equal(currentBack(state),originalBack);
+  assert.equal(state.sqlite.prepare("SELECT COUNT(*) n FROM customers").get().n,2);
+  assert.deepEqual(JSON.parse(state.sqlite.prepare("SELECT custom_form_data FROM customer_entry_values WHERE id=1").get().custom_form_data),{[key]:'updated',[other]:'retain'});
+  body.set('entry_revision',String(revision-1));
+  body.set('name','stale update');
+  assertFailure(await call(edit.action,args(state,body)),'Stale form layout');
+  assert.equal(row(state).name,'Updated fixture customer');
+  principal=actor();
+  state.sqlite.close();
+}
+
 // Scoped choices, copied addresses and package metadata are resolved in the real form action.
 {
   const state=fixture();
