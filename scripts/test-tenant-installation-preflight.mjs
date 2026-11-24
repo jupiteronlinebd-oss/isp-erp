@@ -14,8 +14,9 @@ function runTests(validate, assert) {
   }
   bad(m=>m.tenants[1].domains=[m.tenants[0].domains[0]],"duplicate hostname");
   bad(m=>m.tenants[1].domains.push(m.tenants[1].domains[0]),"duplicate hostname");
-  for(const host of ["https://erp.a.example.test","ERP.A.EXAMPLE.TEST","*.example.test","192.0.2.1","erp.a.example.test:443","erp.a.example.test.","localhost","a..test"]) bad(m=>m.tenants[1].domains=[host],"canonical lowercase DNS hostname");
+  for(const host of ["https://erp.a.example.test","ERP.A.EXAMPLE.TEST","*.example.test","192.0.2.1","erp.a.example.test:443","erp.a.example.test.","localhost","a..test","0x7f.0x0.0x0.0x1","a".repeat(64)+".example.test"]) bad(m=>m.tenants[1].domains=[host],"canonical lowercase DNS hostname");
   for(const key of Object.keys(a.buckets)) bad(m=>m.tenants[1].buckets[key]=m.tenants[0].buckets.CUSTOMER_DOCUMENTS,"duplicate R2 bucket");
+  bad(m=>m.tenants[1].buckets.BACKUPS=m.tenants[1].buckets.CUSTOMER_DOCUMENTS,"duplicate R2 bucket");
   bad(m=>delete m.tenants[1].buckets.BACKUPS,"invalid bucket name");
   bad(m=>m.tenants[1].databaseId="","invalid identifier");
   bad(m=>m.tenants[1].cacheNamespaceId="","invalid identifier");

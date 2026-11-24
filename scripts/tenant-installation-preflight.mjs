@@ -10,9 +10,13 @@ export function validateInstallationManifest(manifest) {
     for (const key of Object.keys(value)) if (!keys.includes(key)) errors.push(`${path}: unexpected field`);
     return true;
   };
-  const slug = value => typeof value === "string" && /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(value);
-  const hostname = value => typeof value === "string" && value.length <= 253 && value.includes(".") &&
-    /[a-z]/.test(value.split(".").at(-1)) && value.split(".").every(slug);
+  const slug = value => typeof value === "string" && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value);
+  const hostname = value => {
+    if (typeof value !== "string" || value.length > 253 || !value.includes(".") ||
+      !/[a-z]/.test(value.split(".").at(-1)) || !value.split(".").every(slug)) return false;
+    // Reject alternate IPv4 spellings that the WHATWG URL parser normalizes.
+    try { return new URL("https://" + value).hostname === value; } catch { return false; }
+  };
   const uuid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
   const kvId = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
   const packageId = value => typeof value === "string" && value.length <= 150 && /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/.test(value);
@@ -52,7 +56,8 @@ export function validateInstallationManifest(manifest) {
         if (check(slug(name) && name.length>=3 && name.length<=63,path,"invalid bucket name")) {
           // Existing documents and brand assets may alias inside one installation,
           // but a bucket may never be assigned to two different tenants.
-          unique("R2 bucket",name,i,path,true);
+          const alias = key === "BRAND_ASSETS" && name === tenant.buckets.CUSTOMER_DOCUMENTS;
+          unique("R2 bucket",name,i,path,alias);
         }
       }
     }
