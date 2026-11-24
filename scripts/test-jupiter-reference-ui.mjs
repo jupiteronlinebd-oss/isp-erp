@@ -49,7 +49,7 @@ assert.ok(add.includes('className="new-customer-action-bar"'), "New Customer sti
 assert.ok(edit.includes('className="new-customer-action-bar"'), "Edit uses the Add Customer sticky Save area");
 assert.ok(edit.includes('layout.sections.map(') && edit.includes('layout.fields.filter(f=>f.section===section&&!f.hidden)'), "Edit must follow the same published section order and field visibility");
 assert.ok(edit.includes('name="entry_revision" value={layout.revision}'), "Edit must submit the current layout revision");
-assert.ok(edit.includes('form.get(key) ?? (parity?current[key]??"":"")'), "Omitted profile fields must retain existing values");
+assert.ok(edit.includes('(hidden?current[key]:form.get(key)) ?? (parity?current[key]??"":"")'), "Omitted profile fields must retain existing values");
 assert.ok(edit.includes('parity&&!visible("is_vip")?Number(current.is_vip||0)'), "Hidden VIP field must retain its saved state");
 assert.ok(edit.includes('json_patch(COALESCE(customer_entry_values.custom_form_data'), "Custom fields must merge without replacing hidden data");
 assert.ok(edit.includes('onSubmit={e=>{if(kycBusy)e.preventDefault();}}'), "Edit must prevent saving while KYC processing is running");
