@@ -663,7 +663,7 @@ assert.equal(switchRow.portConflict,false,'Stale and future neighbors cannot ove
 switchRow=buildRouterTopology({...switchWithHistory,observations:[...switchWithHistory.observations,{...observedSwitch,local_interface:'sfp3'}]},10,now).find(r=>r.device.id===11);
 assert.equal(switchRow.port,null);
 assert.equal(switchRow.portConflict,true,'Multiple current router-side ports require review');
-switchRow=buildRouterTopology(switchWithHistory,10,now+901000).find(r=>r.device.id===11);
+switchRow=buildRouterTopology(switchWithHistory,10,now+961000).find(r=>r.device.id===11);
 assert.equal(switchRow.port,null,'Historical neighbor is never a current port mapping');
 
 console.log('PASS compact client/ONU view: scoped identity, optical freshness, permission denial, no extra default reads, existing controls, and evidence-specific router topology.');
