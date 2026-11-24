@@ -155,6 +155,12 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
     if(connectionDialogOpen&&(!canManage||routerLoadError)){setConnectionDialogOpen(false);return;}
     const dialog=connectionDialog.current;
     if(connectionDialogOpen&&dialog&&!dialog.open)dialog.showModal();
+    if(!connectionDialogOpen&&dialog?.open){
+      // The hidden native dialog retains SSR/form compatibility, but never
+      // keep credentials typed during a previous interaction.
+      for(const password of dialog.querySelectorAll<HTMLInputElement>('input[type="password"]'))password.value="";
+      dialog.close();
+    }
   },[connectionDialogOpen,canManage,routerLoadError]);
   const [collectionTarget,setCollectionTarget]=useState<{kind:"inventory"|"telemetry";id:number}|null>(null);
   const [modeSettingsRouter,setModeSettingsRouter]=useState<RouterRow|null>(null);
@@ -404,7 +410,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
         <button type="button" name="mikrotik-refresh-list" disabled={pending} onClick={()=>{setResult(undefined);void reloadRouters().then(()=>setResult({success:true,message:"Router list refreshed."})).catch(error=>setResult({error:error instanceof Error?error.message:"Could not refresh router list."}));}}>{t("Refresh status")}</button>
         {!connectionDialogOpen&&result&&<span role="status" style={{fontSize:13,color:result.error?"#b42318":"#087443"}}>{result.error||result.message}</span>}
       </div>
-      {connectionDialogOpen&&canManage&&!routerLoadError&&<dialog ref={connectionDialog} aria-labelledby="mikrotik-connection-dialog-title" data-section-key="mikrotik-connection-dialog" onCancel={event=>{event.preventDefault();if(!pending)setConnectionDialogOpen(false);}} onClose={()=>setConnectionDialogOpen(false)} style={{width:"min(680px,calc(100% - 24px))",maxHeight:"85vh",overflowY:"auto",boxSizing:"border-box",padding:16,border:"1px solid #cbd5e1",borderRadius:12,background:"var(--erp-surface, Canvas)",color:"var(--erp-text, CanvasText)"}}>
+      {canManage&&!routerLoadError&&<dialog ref={connectionDialog} aria-labelledby="mikrotik-connection-dialog-title" data-section-key="mikrotik-connection-dialog" onCancel={event=>{event.preventDefault();if(!pending)setConnectionDialogOpen(false);}} onClose={()=>{if(!connectionDialog.current?.open)setConnectionDialogOpen(false);}} style={{width:"min(680px,calc(100% - 24px))",maxHeight:"85vh",overflowY:"auto",boxSizing:"border-box",padding:16,border:"1px solid #cbd5e1",borderRadius:12,background:"var(--erp-surface, Canvas)",color:"var(--erp-text, CanvasText)"}}>
       <div style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",marginBottom:12}}>
         <h2 id="mikrotik-connection-dialog-title" style={{fontSize:18,margin:0}}>{t(oracleSelected?"Router connection settings":"Add / Configure Server")}</h2>
         <button type="button" aria-label={t("Close")} disabled={pending} onClick={()=>setConnectionDialogOpen(false)}>{t("Close")}</button>
@@ -417,7 +423,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       <p style={{fontSize:13,color:"#64748b",margin:"0 0 10px"}}>{t("Direct ERP → RouterOS API over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save. If only Oracle has access to the forwarded port, select Oracle instead.")}</p>
       <h2 style={{fontSize:17,margin:"0 0 9px",color:"#18364d"}}>{t("Add / Register MikroTik Router (API-SSL)")}</h2>
       <div style={{background:"#f0f9ff",border:"1px solid #bae6fd",borderRadius:8,padding:"10px 12px",marginBottom:14,fontSize:13,color:"#164e63"}}>
-        <strong>{t("Private IP / CGNAT MikroTik?")}</strong> {t("This API-SSL registration requires a public endpoint. For a private router, use")} <a href="#https-router-setup" style={{color:"#0369a1",fontWeight:700}}>{t("MikroTik Server → HTTPS / CGNAT Router Setup")}</a>. {t(". Previously registered HTTPS routers appear below. Never create a duplicate router or rotate its working telemetry token.")}
+        <strong>{t("Private IP / CGNAT MikroTik?")}</strong> {t("This API-SSL registration requires a public endpoint. For a private router, use")} <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)} style={{color:"#0369a1",fontWeight:700}}>{t("MikroTik Server → HTTPS / CGNAT Router Setup")}</a>. {t(". Previously registered HTTPS routers appear below. Never create a duplicate router or rotate its working telemetry token.")}
       </div>
       {canManage&&<form method="post" action="/api/mikrotik/routers" onSubmit={saveRouter} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
         <input type="hidden" name="op" value="save-test"/>
@@ -435,9 +441,9 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
         </div>
       </form>}
       </>}
-      {registrationTransport==="https-agent"&&<div style={{background:"#f0f9ff",border:"1px solid #bae6fd",borderRadius:8,padding:12,fontSize:13}}>{t("Use the existing outbound HTTPS registration for private / CGNAT routers. Reuse a saved router and its existing token.")} <a href="#https-router-setup">{t("Open HTTPS / CGNAT Router Setup")}</a></div>}
+      {registrationTransport==="https-agent"&&<div style={{background:"#f0f9ff",border:"1px solid #bae6fd",borderRadius:8,padding:12,fontSize:13}}>{t("Use the existing outbound HTTPS registration for private / CGNAT routers. Reuse a saved router and its existing token.")} <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open HTTPS / CGNAT Router Setup")}</a></div>}
       {(registrationTransport==="api"||(registrationTransport==="api-ssl"&&sslRoute==="oracle"))&&<div style={{display:"grid",gap:10}}>
-        {canManage&&canEditTelemetry&&!routerLoadError&&!routerAccessDenied&&<details><summary style={{cursor:"pointer",fontSize:13,fontWeight:600}}>{t("Oracle setup / sync status")}</summary><OracleSetupCard/></details>}
+        {connectionDialogOpen&&canManage&&canEditTelemetry&&!routerLoadError&&!routerAccessDenied&&<details><summary style={{cursor:"pointer",fontSize:13,fontWeight:600}}>{t("Oracle setup / sync status")}</summary><OracleSetupCard/></details>}
         <h2 style={{fontSize:17,margin:0}}>{t("Router connection")}</h2>
         <p style={{fontSize:13,margin:0,color:"#475569"}}>{t(oracleTransport==="api"?"Plain API does not require a certificate, but sends credentials without encryption. Use only an independently verified protected private route. Never expose plain API publicly.":"Use the external TCP port, trusted TLS certificate and source-restricted DST-NAT. Oracle verifies the certificate and checks the RouterBOARD serial when provided.")}</p>
         <p role="status" style={{fontSize:13,margin:0,color:"#9a6700"}}>{t("Save the router connection here. Oracle receives it automatically after the one-time ERP setup; no router-by-router Oracle installation is needed.")}</p>
@@ -468,7 +474,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
           {oracleSelected&&<div role="status" style={{gridColumn:"1/-1",fontSize:13,border:"1px solid #d8e0e8",borderRadius:8,padding:10}}>
             {oracleStatus?.router_id===Number(oracleSelected)?<><strong>{t("Oracle test")}: {t(oracleStatus.state)}</strong>{oracleStatus.host?<> · {oracleStatus.host}:{oracleStatus.port}</>:null}{oracleStatus.reason?<> · {t(oracleStatus.reason)}</>:null}{oracleStatus.state==="passed"&&oracleStatus.serial_verification==="not_checked"&&<> · {t("Serial not checked")}</>}{oracleStatus.verified_at?<> · {formatBdTimestamp(oracleStatus.verified_at)}</>:null}<div>{t("No active monitoring or ingestion is enabled by this test.")}</div></>:t("Oracle test status unavailable / loading")}
           </div>}
-        </form>:<p style={{fontSize:13}}>{t("Select or link an existing router in HTTPS setup before preparing Oracle configuration.")} <a href="#https-router-setup">{t("Open existing setup")}</a></p>}
+        </form>:<p style={{fontSize:13}}>{t("Select or link an existing router in HTTPS setup before preparing Oracle configuration.")} <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open existing setup")}</a></p>}
       </div>}
       </dialog>}
       {!canManage&&<p style={{fontSize:13,color:"#64748b"}}>{t("You have read-only access to MikroTik routers in your assigned Branch/POP scope.")}</p>}
