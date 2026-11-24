@@ -1,6 +1,6 @@
 import type { LoaderFunctionArgs } from "react-router";
 import { Form, Link, useLoaderData } from "react-router";
-import { logContext, readLogRows, readLogRouters, noStore } from "../lib/cloud-ip-log.server";
+import { logContext, readLogRows, readLogRouters, readLogExportHistory, noStore } from "../lib/cloud-ip-log.server";
 import { LOG_HEADERS, PAGE_SIZE, rowCells } from "../lib/cloud-ip-log-query";
 import { useUiLanguage } from "../lib/use-ui-language";
 export const headers=()=>noStore;
@@ -9,14 +9,15 @@ export async function loader(args:LoaderFunctionArgs){
   try {
     const routers=await readLogRouters(ctx);
     const records=ctx.filters.start?await readLogRows(ctx,PAGE_SIZE+1,(ctx.filters.page-1)*PAGE_SIZE):[];
-    return {filters:ctx.filters,routers,rows:records.slice(0,PAGE_SIZE),hasNext:records.length>PAGE_SIZE,canExport:ctx.canExport};
+    const history=ctx.canExport?await readLogExportHistory(ctx).then(rows=>({rows,unavailable:false})).catch(()=>({rows:[],unavailable:true})):{rows:[],unavailable:false};
+    return {filters:ctx.filters,routers,rows:records.slice(0,PAGE_SIZE),hasNext:records.length>PAGE_SIZE,canExport:ctx.canExport,history};
   }catch{throw new Response("Log source temporarily unavailable",{status:503,headers:noStore});}
 }
 const input={padding:"8px",border:"1px solid #94a3b8",borderRadius:7,background:"transparent",color:"inherit",width:"100%",minWidth:0,boxSizing:"border-box" as const};
 const card={border:"1px solid #94a3b855",borderRadius:10,padding:12};
 export default function CloudIpLogReport(){
   const {t}=useUiLanguage();
-  const {filters:f,routers,rows,hasNext,canExport}=useLoaderData<typeof loader>();
+  const {filters:f,routers,rows,hasNext,canExport,history}=useLoaderData<typeof loader>();
   const params=(page?:number)=>{const p=new URLSearchParams();for(const [k,v] of Object.entries(f))if(v&&k!=="start"&&k!=="end"&&k!=="page")p.set(k,String(v));if(page)p.set("page",String(page));return p.toString();};
   const field=(name:"user"|"router_ip"|"mac"|"source_ip"|"source_port"|"destination_ip"|"destination_port"|"nat_ip"|"nat_port",label:string)=><label style={{display:"grid",gap:5,fontSize:12}}>{t(label)}<input name={name} defaultValue={f[name]} style={input} maxLength={128}/></label>;
   return <main style={{display:"grid",gap:12,padding:12,minWidth:0}}>
@@ -34,7 +35,7 @@ export default function CloudIpLogReport(){
       <label style={{fontSize:12}}>{t("Protocol")}<select name="protocol" defaultValue={f.protocol} style={input}><option value="">{t("All")}</option>{["tcp","udp","icmp","icmpv6","gre","esp","other"].map(p=><option key={p} value={p}>{p.toUpperCase()}</option>)}</select></label>
       <div style={{display:"flex",alignItems:"end",gap:9}}><button type="submit">{t("Search")}</button><Link to="/reports/btrc-ip-log">{t("Reset")}</Link></div>
     </Form>
-    <section style={card}><div style={{display:"flex",flexWrap:"wrap",justifyContent:"space-between",gap:8}}><strong>{t("Jupiter Online Log Report")}</strong>{canExport&&f.start&&<a href={"/reports/btrc-ip-log.csv?"+params()}>{t("Download CSV")} (max 1,000)</a>}</div>
+    <section style={card}><div style={{display:"flex",flexWrap:"wrap",justifyContent:"space-between",gap:8}}><strong>{t("Jupiter Online Log Report")}</strong>{canExport&&f.start&&<div style={{display:"flex",gap:12,flexWrap:"wrap"}}><a href={"/reports/btrc-ip-log.csv?"+params()}>{t("Download CSV")}</a><a href={"/reports/btrc-ip-log.xlsx?"+params()}>{t("Download Excel")}</a><a href={"/reports/btrc-ip-log.print?"+params()} target="_blank" rel="noopener noreferrer">{t("Print / Save PDF")}</a><small>{t("Maximum 1,000 matching records per export")}</small></div>}</div>
       <p style={{fontSize:12}}>{t("Router IP and MAC are shown only when matching historical PPPoE session evidence exists (NAS IP and caller ID). Missing fields stay blank; no live IP substitution.")}</p>
       <div style={{overflowX:"auto"}}><table style={{borderCollapse:"collapse",width:"100%",minWidth:1000,fontSize:12}}><thead><tr>{LOG_HEADERS.map((h,i)=><th key={i} style={{textAlign:"left",padding:7,border:"1px solid #94a3b866"}}>{t(h)}</th>)}</tr></thead><tbody>
       {rows.map(row=><tr key={row.id}>{rowCells(row).map((v,i)=><td key={i} style={{padding:7,border:"1px solid #94a3b866",overflowWrap:"anywhere"}}>{v??"—"}</td>)}</tr>)}
@@ -42,6 +43,7 @@ export default function CloudIpLogReport(){
       </tbody></table></div>
       <nav style={{display:"flex",gap:12,marginTop:12}}>{f.page>1&&<Link to={"?"+params(f.page-1)}>{t("Previous")}</Link>}<span>{t("Page")} {f.page} · {rows.length} {t("records")}</span>{hasNext&&f.page<200&&<Link to={"?"+params(f.page+1)}>{t("Next")}</Link>}</nav>
     </section>
+    {canExport&&<section style={card}><strong>{t("My Report Export History")}</strong><p style={{fontSize:12}}>{t("Prepared reports only; browser downloads and printing cannot be confirmed. Reload to refresh this list.")}</p>{history.unavailable?<p role="alert">{t("Export history temporarily unavailable.")}</p>:history.rows.length?<div style={{overflowX:"auto"}}><table style={{width:"100%",textAlign:"left",fontSize:12}}><thead><tr>{["Prepared at (UTC)","Format","Source","Records"].map(x=><th key={x}>{t(x)}</th>)}</tr></thead><tbody>{history.rows.map(h=><tr key={h.id}><td>{h.created_at}</td><td>{h.format}</td><td>{h.source}</td><td>{h.rows}</td></tr>)}</tbody></table></div>:<p>{t("No prepared exports recorded.")}</p>}</section>}
     <small>{t("Only existing metadata is searched. This page cannot activate or alter a router, collector, or billing service.")}</small>
   </main>;
 }
