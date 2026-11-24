@@ -177,7 +177,20 @@ class LauncherTests(unittest.TestCase):
         visible = parent / "jupiterbd-oracle-host"
         visible.symlink_to("private/jupiterbd-oracle-host", target_is_directory=True)
         self.launcher.VISIBLE_STATE, self.launcher.PRIVATE_STATE = visible, target
-        self.assertEqual(self.launcher.state_directory(visible), target)
+        # DynamicUser must never traverse /var/lib/private directly. Its
+        # private parent is root-only on a real systemd host.
+        original_secure_path = self.launcher.secure_path
+        def deny_direct_private_access(path, **kwargs):
+            if path == private or path == target:
+                raise PermissionError("DynamicUser cannot traverse /var/lib/private")
+            return original_secure_path(path, **kwargs)
+        with patch.object(self.launcher, "secure_path", side_effect=deny_direct_private_access):
+            self.assertEqual(self.launcher.state_directory(visible), visible)
+        # Even with a correctly named systemd link, reject an unsafe target.
+        target.chmod(0o777)
+        with self.assertRaisesRegex(ValueError, "unsafe systemd state directory"):
+            self.launcher.state_directory(visible)
+        target.chmod(0o700)
         visible.unlink()
         visible.symlink_to(self.bootstrap, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "unexpected systemd state link target"):
