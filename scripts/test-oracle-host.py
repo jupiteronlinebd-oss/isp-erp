@@ -177,7 +177,20 @@ class LauncherTests(unittest.TestCase):
         visible = parent / "jupiterbd-oracle-host"
         visible.symlink_to("private/jupiterbd-oracle-host", target_is_directory=True)
         self.launcher.VISIBLE_STATE, self.launcher.PRIVATE_STATE = visible, target
-        self.assertEqual(self.launcher.state_directory(visible), target)
+        # DynamicUser must never traverse /var/lib/private directly. Its
+        # private parent is root-only on a real systemd host.
+        original_secure_path = self.launcher.secure_path
+        def deny_direct_private_access(path, **kwargs):
+            if path == private or path == target:
+                raise PermissionError("DynamicUser cannot traverse /var/lib/private")
+            return original_secure_path(path, **kwargs)
+        with patch.object(self.launcher, "secure_path", side_effect=deny_direct_private_access):
+            self.assertEqual(self.launcher.state_directory(visible), visible)
+        # Even with a correctly named systemd link, reject an unsafe target.
+        target.chmod(0o777)
+        with self.assertRaisesRegex(ValueError, "unsafe systemd state directory"):
+            self.launcher.state_directory(visible)
+        target.chmod(0o700)
         visible.unlink()
         visible.symlink_to(self.bootstrap, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "unexpected systemd state link target"):
@@ -188,6 +201,32 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(credential.stat().st_mode & 0o077, 0)
         controller = load("oracle-host-controller")
         self.assertEqual(controller.policy(json.loads(credential.read_text()), load("oracle-api-ssl-probe")), policy())
+
+    def test_managed_state_link_supports_atomic_adoption_and_rollback(self):
+        parent = Path(self.temp.name) / "var/lib"
+        private = parent / "private"
+        private.mkdir(parents=True, mode=0o755)
+        target = private / "jupiterbd-oracle-host"
+        target.mkdir(mode=0o700)
+        visible = parent / "jupiterbd-oracle-host"
+        visible.symlink_to("private/jupiterbd-oracle-host", target_is_directory=True)
+        self.launcher.VISIBLE_STATE, self.launcher.PRIVATE_STATE = visible, target
+        state = self.launcher.state_directory(visible)
+        candidate = bundle("\n# managed state fixture\n")
+        result = self.launcher.tick(policy(), "/fixture/host.json", "d" * 64, state, self.bootstrap,
+                                    fetch=self.fetch(candidate), check=lambda _: None, run=lambda *_: True)
+        self.assertEqual(result["version"], candidate["version"])
+        self.assertEqual(self.launcher.pointer(state)["current"], candidate["version"])
+        result = self.launcher.tick(policy(), "/fixture/host.json", "d" * 64, state, self.bootstrap,
+                                    fetch=self.fetch(candidate), check=lambda _: None,
+                                    run=lambda p, c, v: v == self.old["version"])
+        self.assertEqual(result["state"], "rolled_back")
+        self.assertEqual(self.launcher.pointer(state)["current"], self.old["version"])
+        alias = parent / "unmanaged"
+        alias.symlink_to(target, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self.launcher.atomic(alias / "unmanaged.json", b"no")
+        self.assertFalse((target / "unmanaged.json").exists())
 
     def test_startup_failures_emit_only_bounded_stage_and_category(self):
         credential = Path(self.temp.name) / "host.json"

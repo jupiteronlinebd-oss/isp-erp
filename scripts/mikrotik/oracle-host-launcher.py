@@ -138,15 +138,27 @@ def state_directory(path):
             target = path.parent / target
         if target != PRIVATE_STATE:
             raise ValueError("unexpected systemd state link target")
-        secure_path(PRIVATE_STATE.parent, directory=True, root_owned=True)
-        secure_path(PRIVATE_STATE, directory=True)
-        return PRIVATE_STATE
+        # systemd makes /var/lib/private root-only (0700). A DynamicUser
+        # cannot traverse that parent directly, even though its StateDirectory
+        # is accessible through the managed visible link / mount namespace.
+        # Validate the *resolved directory* via that exact link instead.
+        # Keep the visible path for all subsequent file and lock operations.
+        resolved = path.stat()
+        if (not stat.S_ISDIR(resolved.st_mode) or resolved.st_uid != os.geteuid()
+                or resolved.st_mode & 0o022):
+            raise ValueError("unsafe systemd state directory")
+        return path
     secure_path(path, directory=True)
     return path
 
 
 def atomic(path, content):
-    secure_path(path.parent, directory=True)
+    # Only the exact systemd-managed state root may be a symlink. All
+    # nested version directories and other destinations remain link-free.
+    if path.parent == VISIBLE_STATE:
+        state_directory(path.parent)
+    else:
+        secure_path(path.parent, directory=True)
     if path.exists() or path.is_symlink():
         secure_path(path)
     fd, temporary = tempfile.mkstemp(prefix=".new-", dir=path.parent)
