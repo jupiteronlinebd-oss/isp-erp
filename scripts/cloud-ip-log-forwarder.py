@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -139,6 +140,12 @@ def unique_ack_object(pairs):
 def reject_ack_constant(_):
     raise ValueError("Non-finite ACK number")
 
+def finite_ack_float(value):
+    result=float(value)
+    if not math.isfinite(result):
+        raise ValueError("Non-finite ACK number")
+    return result
+
 def post(router,token,payload):
     req=urllib.request.Request(ORIGIN+"/api/network-accounting-ingest/"+str(router),data=payload.encode(),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},method="POST")
     status=0
@@ -146,13 +153,16 @@ def post(router,token,payload):
         with urllib.request.build_opener(NoRedirect()).open(req,timeout=20) as response:
             status=response.status
             raw=response.read(16385)
-            if len(raw)>16384:
+            # A bounded HTTPResponse.read() can return a short body without
+            # raising IncompleteRead. Check remaining declared bytes too.
+            remaining=getattr(response,"length",None)
+            if len(raw)>16384 or (type(remaining) is int and remaining>0):
                 return status,{}
             # The HTTP response code must survive malformed/ambiguous ACKs.
             # A 2xx without a valid JSON receipt is NOT a transport outage
             # and must never clear a durable queue record.
             return status,json.loads(raw.decode("utf-8"),object_pairs_hook=unique_ack_object,
-                                     parse_constant=reject_ack_constant)
+                                     parse_constant=reject_ack_constant,parse_float=finite_ack_float)
     except urllib.error.HTTPError as e:
         status=e.code
         e.close()

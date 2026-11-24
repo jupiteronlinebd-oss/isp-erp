@@ -84,7 +84,7 @@ class TestForwarder(unittest.TestCase):
         duplicate=b'{"success":true,"duplicate":true,"accepted":0}'
         class Reply:
             status=200
-            def __init__(self,body):self.body=body
+            def __init__(self,body):self.body=body;self.length=0
             def __enter__(self):return self
             def __exit__(self,*_):pass
             def read(self,size):
@@ -98,6 +98,7 @@ class TestForwarder(unittest.TestCase):
             for bad in (b'not json',b'\xff',b'x'*16385,
                         b'{"success":false,"success":true,"accepted":1,"event_type":"nat_mapping_batch"}',
                         b'{"success":true,"accepted":1,"event_type":"nat_mapping_batch","extra":NaN}',
+                        b'{"success":true,"accepted":1,"event_type":"nat_mapping_batch","extra":1e999}',
                         b'['*2000+b']'*2000,
                         http.client.IncompleteRead(b'{"success":true',50)):
                 with patch.object(f.urllib.request,"build_opener") as builder:
@@ -107,6 +108,13 @@ class TestForwarder(unittest.TestCase):
                     self.assertEqual(opener.open.call_count,1)
                     self.assertEqual(db.execute("SELECT state,payload,last_status FROM spool").fetchone(),
                                      ("pending",original,"http_200"))
+            # Valid JSON bytes alone do not prove a complete HTTP body.
+            short=Reply(valid);short.length=10
+            with patch.object(f.urllib.request,"build_opener") as builder:
+                builder.return_value.open.return_value=short
+                self.assertEqual(f.drain(db,1,token,retry_attempts=3,pause=lambda _:None),0)
+                self.assertEqual(builder.return_value.open.call_count,1)
+                self.assertEqual(db.execute("SELECT state,payload FROM spool").fetchone(),("pending",original))
             # A true transport outage remains retryable, unlike invalid 2xx.
             with patch.object(f.urllib.request,"build_opener") as builder:
                 opener=builder.return_value
