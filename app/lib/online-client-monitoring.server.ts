@@ -3,6 +3,7 @@ import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
 export type ClientRatePoint = { sampled_at:string; download_bps:number|null; upload_bps:number|null };
 export type ClientNetworkObservation = {
   live_pppoe_ip: string | null;
+  live_pppoe_mac?: string | null;
   ip_state: "waiting" | "live" | "stale" | "offline" | "ambiguous" | "unavailable";
   ip_checked_at: string | null;
   upload_bps: number | null;
@@ -122,7 +123,7 @@ export async function findVerifiedSessionCustomers(
  */
 export async function loadClientNetworkObservations(
   db: D1Database, customerIds: number[], actor: { staffId: number; allBranches: boolean },
-  canViewAllocatedIp: boolean, now = Date.now(), includeHistory = false,
+  canViewAllocatedIp: boolean, now = Date.now(), includeHistory = false, includeCallerMac = false,
 ) {
   const ids = [...new Set(customerIds)].filter(id => Number.isSafeInteger(id) && id > 0);
   const observations = new Map(ids.map(id => [id, emptyObservation()]));
@@ -144,6 +145,10 @@ export async function loadClientNetworkObservations(
         if (item.ip_state === "live" || item.ip_state === "waiting") {
           // Subscriber address only; never substitute a saved allocation.
           item.live_pppoe_ip = row.remote_ip?.trim() || null;
+          if (includeCallerMac) {
+            const mac = normalizedMac(row.caller_id || "");
+            if (/^[0-9A-F]{12}$/.test(mac)) item.live_pppoe_mac = mac.match(/../g)!.join(":");
+          }
           liveSessions.push(row);
         }
       }
