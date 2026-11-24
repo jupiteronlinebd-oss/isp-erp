@@ -120,6 +120,10 @@ export async function loader({context,request}:LoaderFunctionArgs){
           OR (nullif(trim(d.mac_address),'') IS NULL AND nullif(trim(c.management_ip),'') IS NOT NULL
               AND (c.management_ip=d.ip_address OR c.management_ip=d.management_host)
               AND nullif(trim(c.identity),'') IS NOT NULL AND lower(trim(c.identity))=lower(trim(d.name))))
+        AND NOT EXISTS(SELECT 1 FROM network_devices other WHERE other.id<>d.id
+          AND other.branch_id=d.branch_id AND other.pop_id IS d.pop_id AND lower(coalesce(other.status,''))!='archived'
+          AND ((nullif(trim(c.mac_address),'') IS NOT NULL AND upper(replace(trim(other.mac_address),'-',':'))=upper(replace(trim(c.mac_address),'-',':')))
+            OR (nullif(trim(c.management_ip),'') IS NOT NULL AND (other.ip_address=c.management_ip OR other.management_host=c.management_ip))))
       ORDER BY c.last_seen_at DESC LIMIT 3000`).bind(canViewOlt?1:0,canViewSwitch?1:0,admin?1:0,session.staffId).all<Observation>().catch(()=>({results:[] as Observation[]}))
  ]);
  const newCandidates=candidateRowsResult.results||[];
