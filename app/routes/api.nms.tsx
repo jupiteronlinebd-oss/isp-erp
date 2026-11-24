@@ -90,15 +90,35 @@ export async function action({request,context}:ActionFunctionArgs){
   if(!can(session,"network.nms.devices.manage")||!can(session,"network.nms.snmp.manage"))return json({success:false,error:"NMS device and SNMP permissions required"},403);
   const deviceId=int(body.device_id),mode=text(body.connection_mode,30),version=text(body.snmp_version,10),port=Number(body.snmp_port||161);
   if(!deviceId||!["outbound_agent","direct_snmp","wireguard_snmp"].includes(mode||"")||!["v2c","v3"].includes(version||"")||!Number.isInteger(port)||port<1||port>65535)return json({success:false,error:"Invalid NMS device settings"},400);
-  const device=await env.DB.prepare("SELECT id FROM network_devices WHERE id=?").bind(deviceId).first();if(!device)return json({success:false,error:"Network device not found"},404);if(!await deviceInScope(env.DB,session,deviceId))return json({success:false,error:"Device is outside your assigned Branch/POP scope"},403);
+  const device=await env.DB.prepare("SELECT id,COALESCE(management_host,ip_address) AS host FROM network_devices WHERE id=?").bind(deviceId).first<{id:number;host:string|null}>();if(!device)return json({success:false,error:"Network device not found"},404);if(!await deviceInScope(env.DB,session,deviceId))return json({success:false,error:"Device is outside your assigned Branch/POP scope"},403);
+  const connectionEdit=body.connection_edit===true;
+  const previous=connectionEdit?await env.DB.prepare("SELECT connection_mode,snmp_version,snmp_port,snmp_credential_ciphertext,polling_enabled FROM nms_device_settings WHERE device_id=?").bind(deviceId).first<{connection_mode:string;snmp_version:string;snmp_port:number;snmp_credential_ciphertext:string|null;polling_enabled:number}>():null;
+  const host=connectionEdit?text(body.management_host,253):null;
+  if(connectionEdit&&(!host||!/^[a-zA-Z0-9.-]+$/.test(host)||host.startsWith(".")||host.endsWith(".")||host.includes("..")||typeof body.polling_enabled!=="boolean"))
+    return json({success:false,error:"Valid management IPv4/DNS host and explicit polling preference required"},400);
   let encrypted:string|null=null;const c=body.snmp_credential;
   if(c!=null){let clean:any;if(version==="v2c"){const community=text(c.community,128);if(!community)return json({success:false,error:"SNMP v2c community is required"},400);clean={community};}else{const securityName=text(c.security_name,64),level=text(c.security_level,20),authProtocol=text(c.auth_protocol,10),privacyProtocol=text(c.privacy_protocol,10),authPassword=typeof c.auth_password==="string"?c.auth_password:null,privacyPassword=typeof c.privacy_password==="string"?c.privacy_password:null;if(!securityName||!["noAuthNoPriv","authNoPriv","authPriv"].includes(level||"")||(level!=="noAuthNoPriv"&&(!["MD5","SHA1","SHA256","SHA384","SHA512"].includes(authProtocol||"")||!authPassword||authPassword.length<8||authPassword.length>128))||(level==="authPriv"&&(!["DES","AES"].includes(privacyProtocol||"")||!privacyPassword||privacyPassword.length<8||privacyPassword.length>128)))return json({success:false,error:"Valid SNMPv3 username, security level and required read-only credentials are needed"},400);clean={security_name:securityName,security_level:level,auth_protocol:authProtocol,auth_password:authPassword,privacy_protocol:privacyProtocol,privacy_password:privacyPassword};}
    try{encrypted=await encryptNmsSnmpCredential(clean,(env as AuthEnv&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY);}catch(e:any){return json({success:false,error:e.message||"SNMP credential encryption is unavailable"},503);}
   }
+  if(connectionEdit){
+    const pathChanged=host!==device.host||!previous||previous.snmp_version!==version||Number(previous.snmp_port)!==port||previous.connection_mode!==mode;
+    if((!previous?.snmp_credential_ciphertext||host!==device.host||previous.snmp_version!==version)&&!encrypted)
+      return json({success:false,error:"Enter read-only credentials for a new host or SNMP version."},400);
+    if((pathChanged||encrypted)&&body.polling_enabled===true)
+      return json({success:false,error:"Save changed connection settings with polling paused; enable only after a verified read-only test."},409);
+  }
   const pollingEnabled=mode==="outbound_agent"&&body.polling_enabled!==false?1:0;
   if(pollingEnabled&&!can(session,"network.nms.discovery"))return json({success:false,error:"Read-only NMS discovery permission required to enable polling"},403);
-  await env.DB.prepare("INSERT INTO nms_device_settings(device_id,connection_mode,snmp_version,snmp_port,snmp_credential_ciphertext,polling_enabled,updated_by_staff_id,updated_at) VALUES(?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(device_id) DO UPDATE SET connection_mode=excluded.connection_mode,snmp_version=excluded.snmp_version,snmp_port=excluded.snmp_port,snmp_credential_ciphertext=COALESCE(excluded.snmp_credential_ciphertext,nms_device_settings.snmp_credential_ciphertext),polling_enabled=excluded.polling_enabled,updated_by_staff_id=excluded.updated_by_staff_id,updated_at=datetime('now')").bind(deviceId,mode,version,port,encrypted,pollingEnabled,session.staffId).run();
-  await audit(env.DB,session.staffId,"device_settings_saved","nms_device_settings",deviceId,{mode,version,port,polling_enabled:pollingEnabled,credential_updated:Boolean(encrypted)});return json({success:true,credential_saved:Boolean(encrypted),polling_enabled:pollingEnabled===1});
+  const settingsWrite=env.DB.prepare("INSERT INTO nms_device_settings(device_id,connection_mode,snmp_version,snmp_port,snmp_credential_ciphertext,polling_enabled,updated_by_staff_id,updated_at) VALUES(?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(device_id) DO UPDATE SET connection_mode=excluded.connection_mode,snmp_version=excluded.snmp_version,snmp_port=excluded.snmp_port,snmp_credential_ciphertext=COALESCE(excluded.snmp_credential_ciphertext,nms_device_settings.snmp_credential_ciphertext),polling_enabled=excluded.polling_enabled,updated_by_staff_id=excluded.updated_by_staff_id,updated_at=datetime('now')").bind(deviceId,mode,version,port,encrypted,pollingEnabled,session.staffId);
+  const safeAudit={mode,version,port,polling_enabled:pollingEnabled,credential_updated:Boolean(encrypted),...(connectionEdit?{management_host:host}: {})};
+  if(connectionEdit){
+    await env.DB.batch([
+      env.DB.prepare("UPDATE network_devices SET management_host=?,ip_address=?,updated_at=datetime('now') WHERE id=?").bind(host,host,deviceId),
+      settingsWrite,
+      env.DB.prepare("INSERT INTO nms_audit_logs(actor_staff_id,action,entity_type,entity_id,after_json) VALUES(?,'device_settings_saved','nms_device_settings',?,?)").bind(session.staffId,String(deviceId),JSON.stringify(safeAudit))
+    ]);
+  }else{await settingsWrite.run();await audit(env.DB,session.staffId,"device_settings_saved","nms_device_settings",deviceId,safeAudit);}
+  return json({success:true,credential_saved:Boolean(encrypted),polling_enabled:pollingEnabled===1,connection_verified:false,oracle_sync_verified:false,message:mode==="outbound_agent"?"Settings saved; agent must report live data to verify connectivity.":"Settings saved; Oracle collector synchronization is not active."});
  }
  if(operation==="sync_mikrotik_inventory"){
   if(!can(session,"network.nms.devices.manage"))return json({success:false,error:"NMS device management permission required"},403);

@@ -60,14 +60,14 @@ async function routerCommand(writer:WritableStreamDefaultWriter<Uint8Array>,read
   await writer.write(routerEncodeSentence(words));const rows:Record<string,string>[]=[];
   while(true){const reply=await reader.sentence();if(reply[0]==="!re")rows.push(routerAttributes(reply.slice(1)));else if(reply[0]==="!trap"||reply[0]==="!fatal")throw new Error(routerAttributes(reply.slice(1)).message||"Router API rejected the request.");else if(reply[0]==="!done")return rows;}
 }
-async function testRouterApi(hostInput:string,port:number,username:string,password:string,timeoutSeconds:number):Promise<{version:string;boardName:string}>{
+async function testRouterApi(hostInput:string,port:number,username:string,password:string,timeoutSeconds:number,readSerial=false):Promise<{version:string;boardName:string;serial?:string}>{
   const host=validateRouterHost(hostInput);if(!Number.isInteger(port)||port<1||port>65535)throw new Error("API-SSL port must be between 1 and 65535.");
   if(!username.trim()||username.length>128||!password||password.length>256)throw new Error("Router API username and password are required.");
   const timeout=Math.max(5,Math.min(30,Math.floor(timeoutSeconds||10)));
   const socket=connect({hostname:host,port},{secureTransport:"on",allowHalfOpen:false});
   let timer:ReturnType<typeof setTimeout>|undefined;
   try{
-    const work=async()=>{const reader=new RouterSentenceReader(socket.readable.getReader());const writer=socket.writable.getWriter();await routerCommand(writer,reader,["/login","=name="+username.trim(),"=password="+password]);const rows=await routerCommand(writer,reader,["/system/resource/print"]);const resource=rows[0]||{};if(!resource.version)throw new Error("RouterOS version was not returned.");return{version:resource.version,boardName:resource["board-name"]||"MikroTik"};};
+    const work=async()=>{const reader=new RouterSentenceReader(socket.readable.getReader());const writer=socket.writable.getWriter();await routerCommand(writer,reader,["/login","=name="+username.trim(),"=password="+password]);const rows=await routerCommand(writer,reader,["/system/resource/print"]);const resource=rows[0]||{};if(!resource.version)throw new Error("RouterOS version was not returned.");let serial:string|undefined;if(readSerial){const boards=await routerCommand(writer,reader,["/system/routerboard/print","=.proplist=serial-number"]);const value=String(boards[0]?.["serial-number"]||"").trim();if(boards.length!==1||!/^[a-zA-Z0-9_-]{4,64}$/.test(value))throw new Error("Hardware serial unavailable");serial=value;}return{version:resource.version,boardName:resource["board-name"]||"MikroTik",serial};};
     return await Promise.race([work(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Connection timed out.")),timeout*1000);})]);
   }catch(error){const message=error instanceof Error?error.message:"";if(/certificate|tls|handshake/i.test(message))throw new Error("TLS certificate check failed. Configure API-SSL with a trusted certificate.");if(/password|login|not permitted|permission/i.test(message))throw new Error("Router API login failed. Check the account and its permissions.");if(/timed out|abort/i.test(message))throw new Error("Connection timed out. Check the public API-SSL port and firewall.");if(/disallowed address|cannot connect|proxy request/i.test(message))throw new Error("Router address is unreachable from ERP. Use a public API-SSL address.");throw new Error("Router API connection failed. Check public IP/DNS, API-SSL port, TLS certificate, and API permissions.");}
   finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
@@ -1075,6 +1075,54 @@ async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:nu
    .bind(session.staffId,String(id),JSON.stringify({name:row.name,timeout_seconds:row.timeout_seconds}),JSON.stringify({name,timeout_seconds:timeout})).run();
   return Response.json({success:true,message:"Router name and timeout updated; connection, agent credentials and customer mappings unchanged."},{headers:{"Cache-Control":"no-store"}});
  }
+
+ if(op==="edit-api-ssl"){
+  const reply=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
+  if(!networkIsAdmin(session))return reply({success:false,error:"Only administrators may edit API-SSL connections."},403);
+  if(!isSameOrigin(request))return reply({success:false,error:"Cross-origin request blocked."},403);
+  const id=Number(form.get("id")),port=Number(form.get("port")),username=String(form.get("username")||"").trim(),newPassword=String(form.get("password")||"");
+  if(!Number.isSafeInteger(id)||id<1||!Number.isInteger(port)||port<1||port>65535||!username||username.length>128||newPassword.length>256)
+    return reply({success:false,error:"Valid Router ID, API port and username are required."},400);
+  let host:string;try{host=validateRouterHost(String(form.get("host")||""));}catch{return reply({success:false,error:"Enter a valid public API-SSL address; private routers retain outbound mode."},400);}
+  const row=await db.prepare("SELECT id,host,port,username,password_ciphertext,timeout_seconds,branch_id,pop_id,is_active FROM erp_mikrotik_routers WHERE id=?").bind(id).first<any>();
+  if(!row||row.is_active!==1)return reply({success:false,error:"Active router not found."},404);
+  if(!await networkBranchPopAllowed(db,session,row.branch_id,row.pop_id))return reply({success:false,error:"Router outside your Branch/POP."},403);
+  const moved=row.host!==host||Number(row.port)!==port;
+  if((moved||username!==row.username)&&!newPassword)return reply({success:false,error:"Supply the new endpoint's credentials explicitly; stored credentials are never sent to a changed host or username."},400);
+  if(await db.prepare("SELECT id FROM erp_mikrotik_routers WHERE host=? AND port=? AND id<>? LIMIT 1").bind(host,port,id).first())
+    return reply({success:false,error:"Endpoint belongs to another saved router."},409);
+  const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
+  let verified:{version:string;boardName:string;serial?:string},ciphertext:string;
+  try{
+    // An endpoint change cannot be authorized by board model/version alone.
+    // If the old endpoint cannot prove its hardware identity, keep it intact.
+    if(moved){
+      const oldPassword=await decryptRouterPassword(row.password_ciphertext,secret);
+      const original=await testRouterApi(row.host,Number(row.port),row.username,oldPassword,row.timeout_seconds,true);
+      verified=await testRouterApi(host,port,username,newPassword,row.timeout_seconds,true);
+      if(!original.serial||original.serial!==verified.serial)return reply({success:false,error:"Router hardware identity did not match. Existing connection unchanged."},409);
+    }else{
+      const password=newPassword||await decryptRouterPassword(row.password_ciphertext,secret);
+      verified=await testRouterApi(host,port,username,password,row.timeout_seconds);
+    }
+    ciphertext=newPassword?await encryptRouterPassword(newPassword,secret):row.password_ciphertext;
+  }catch{
+    return reply({success:false,error:"Read-only API-SSL verification failed. For a changed endpoint both hardware identities must match. Existing connection unchanged."},400);
+  }
+  try{
+    const now=new Date().toISOString();
+    // Compare-and-swap prevents a stale form/probe from replacing newer credentials.
+    const writes=await db.batch([
+      db.prepare("UPDATE erp_mikrotik_routers SET host=?,port=?,username=?,password_ciphertext=?,routeros_version=?,board_name=?,last_test_at=?,last_test_status='connected',last_test_message=?,updated_at=? WHERE id=? AND is_active=1 AND host=? AND port=? AND username=? AND password_ciphertext IS ? AND timeout_seconds=? AND branch_id IS ? AND pop_id IS ?")
+        .bind(host,port,username,ciphertext,verified.version,verified.boardName,now,verified.version,now,id,row.host,row.port,row.username,row.password_ciphertext,row.timeout_seconds,row.branch_id,row.pop_id),
+      db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) SELECT ?,'mikrotik.router.api_ssl_edited','network','mikrotik_router',?,?,? WHERE changes()=1")
+        .bind(session.staffId,String(id),JSON.stringify({host:row.host,port:row.port,username:row.username}),JSON.stringify({host,port,username,credential_updated:Boolean(newPassword),hardware_match:moved?true:null,read_only_test:true}))
+    ]);
+    if(Number(writes[0]?.meta?.changes)!==1)return reply({success:false,error:"Router settings changed during verification; refresh and retry."},409);
+    return reply({success:true,message:"API-SSL tested and saved on the same Router ID. Agent tokens, scripts, scheduler, billing and customer mappings unchanged."});
+  }catch{return reply({success:false,error:"Connection settings could not be saved; refresh and check for an endpoint conflict."},409);}
+ }
+
  if(op==="archive"||op==="restore"){
   if(!networkIsAdmin(session))return Response.json({success:false,error:"Only administrators may archive or restore routers."},{status:403});
   if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
