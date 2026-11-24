@@ -31,6 +31,10 @@ PPP = ("/ppp/active/print", "=.proplist=.id")
 INTERFACES = ("/interface/print", "=.proplist=.id,running,rx-byte,tx-byte")
 PING = ("/ping", "=address=1.1.1.1", "=count=3", "=interval=1s")
 COMMANDS = (RESOURCE, PPP, INTERFACES, PING)
+IDENTITY = ("/system/routerboard/print", "=.proplist=serial-number")
+PPPOE_ONLY = ("/ppp/active/print", "=.proplist=.id,service", "?service=pppoe")
+MEASURE_SECONDS = 3
+UINT64_MAX = (1 << 64) - 1
 
 def encode_length(n):
     if not 0 <= n <= MAX_WORD:
@@ -157,7 +161,92 @@ def validate(config):
         raise ValueError("no enabled router")
     return checked
 
-def probe(r, ip, ca, ping):
+def unsigned(value, maximum=UINT64_MAX):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,20}", value):
+        raise ValueError("invalid counter")
+    n = int(value)
+    if n > maximum:
+        raise ValueError("counter out of range")
+    return n
+
+def measurement_config(r):
+    serial = r.get("expected_routerboard_serial")
+    interface = r.get("bandwidth_interface")
+    if not isinstance(serial, str) or not re.fullmatch(r"[A-Za-z0-9-]{3,64}", serial):
+        raise ValueError("verified RouterBOARD serial required")
+    if (not isinstance(interface, str) or not 1 <= len(interface) <= 128 or
+            interface != interface.strip() or any(ord(c) < 32 or ord(c) == 127 for c in interface)):
+        raise ValueError("verified interface name required")
+    if not all(r.get(k) is True for k in
+               ("read_router_health", "read_pppoe_active", "read_interface_traffic")):
+        raise ValueError("explicit metric read flags required")
+    return serial, interface
+
+def interface_query(name):
+    # Only the value of an exact RouterOS query word is configurable, never a
+    # command, proplist, operation or additional query expression.
+    return ("/interface/print", "=.proplist=.id,name,running,rx-byte,tx-byte", "?name=" + name)
+
+def counters(rows, name):
+    if len(rows) != 1 or rows[0].get("name") != name or rows[0].get("running") != "true":
+        raise ValueError("interface identity or running state unavailable")
+    row = rows[0]
+    identifier = row.get(".id", "")
+    if not re.fullmatch(r"\*[0-9a-fA-F]{1,16}", identifier):
+        raise ValueError("interface ID unavailable")
+    return identifier, unsigned(row.get("rx-byte")), unsigned(row.get("tx-byte"))
+
+def health_metrics(rows):
+    if len(rows) != 1:
+        raise ValueError("resource row unavailable")
+    row = rows[0]
+    total = unsigned(row.get("total-memory"))
+    free = unsigned(row.get("free-memory"))
+    if not total or free > total:
+        raise ValueError("invalid memory readings")
+    return {"cpu_load_percent": unsigned(row.get("cpu-load"), 100),
+            "memory_total_bytes": total, "memory_free_bytes": free}
+
+def pppoe_count(rows):
+    ids = set()
+    for row in rows:
+        identifier = row.get(".id", "")
+        if row.get("service") != "pppoe" or not re.fullmatch(r"\*[0-9a-fA-F]{1,16}", identifier) or identifier in ids:
+            raise ValueError("invalid or duplicate PPPoE record")
+        ids.add(identifier)
+    return len(ids)
+
+def measured_metrics(r, request, pause=time.sleep, clock=time.monotonic):
+    serial, name = measurement_config(r)
+    identity = request(IDENTITY)
+    if len(identity) != 1 or identity[0].get("serial-number") != serial:
+        raise ValueError("RouterBOARD identity mismatch")
+    metrics = health_metrics(request(RESOURCE))
+    metrics["active_pppoe_sessions"] = pppoe_count(request(PPPOE_ONLY))
+    query = interface_query(name)
+    # Time each complete read, reject slow/ambiguous observations, compare the
+    # same exact interface ID and do not interpret counter resets as traffic.
+    def sample():
+        start = clock()
+        values = counters(request(query), name)
+        end = clock()
+        if not 0 <= end - start <= 2:
+            raise ValueError("slow counter sample")
+        return values, (start + end) / 2
+    first, t1 = sample()
+    pause(MEASURE_SECONDS)
+    second, t2 = sample()
+    elapsed = t2 - t1
+    if not 2 <= elapsed <= 8 or first[0] != second[0] or any(b < a for a, b in zip(first[1:], second[1:])):
+        raise ValueError("counter discontinuity")
+    # Integer bit/s estimates over the actual observed interval, not configured
+    # interface link speed, not a sum across interfaces (which double counts).
+    metrics.update({"rx_bps": round((second[1] - first[1]) * 8 / elapsed),
+                    "tx_bps": round((second[2] - first[2]) * 8 / elapsed),
+                    "sample_seconds": round(elapsed, 3)})
+    return metrics
+
+def probe(r, ip, ca, ping, measure=False):
     user, password = os.environ.get(r["username_env"]), os.environ.get(r["password_env"])
     if not user or not password or len(user) > 256 or len(password) > 1024:
         raise ValueError("credentials unavailable")
@@ -174,6 +263,20 @@ def probe(r, ip, ca, ping):
             if reader.response(login=True):
                 raise ValueError("unexpected login response")
             result["api_ssl_authenticated"] = True
+            if measure:
+                allowed = (IDENTITY, RESOURCE, PPPOE_ONLY, interface_query(r["bandwidth_interface"]))
+                def read_metric(cmd):
+                    if cmd not in allowed:
+                        raise ValueError("metric command denied")
+                    conn.sendall(sentence(cmd))
+                    return reader.response()
+                result["measured"] = measured_metrics(r, read_metric)
+                # Do not duplicate full-table health/PPP/interface polls.
+                if ping:
+                    conn.sendall(sentence(PING))
+                    rows = reader.response()
+                    result["ping_reply_records"] = sum("time" in row and "host" in row for row in rows)
+                return result
             for key, flag, cmd in (
                 ("health_records", "read_router_health", RESOURCE),
                 ("active_pppoe_records", "read_pppoe_active", PPP),
@@ -211,16 +314,65 @@ def self_test():
         pass
     else:
         raise AssertionError("disabled configuration accepted")
-    print("Oracle API-SSL offline framing and read-only allowlist checks passed")
+    router = {"expected_routerboard_serial": "TEST-SERIAL", "bandwidth_interface": "test uplink",
+              "read_router_health": True, "read_pppoe_active": True, "read_interface_traffic": True}
+    def fixture(*, serial="TEST-SERIAL", second_rx="1600", second_id="*A",
+                ppp_service="pppoe", second_name="test uplink", running="true",
+                timing=(0, 0.1, 3.0, 3.1)):
+        commands = []
+        samples = iter([{"rx-byte": "1000", "tx-byte": "2000", ".id": "*A",
+                         "running": "true", "name": "test uplink"},
+                        {"rx-byte": second_rx, "tx-byte": "2300", ".id": second_id,
+                         "running": running, "name": second_name}])
+        times = iter(timing)
+        def request(cmd):
+            commands.append(cmd)
+            if cmd == IDENTITY:
+                return [{"serial-number": serial}]
+            if cmd == RESOURCE:
+                return [{"cpu-load": "20", "free-memory": "1000", "total-memory": "2000"}]
+            if cmd == PPPOE_ONLY:
+                return [{".id": "*1", "service": ppp_service}]
+            assert cmd == interface_query("test uplink")
+            return [next(samples)]
+        return commands, lambda: measured_metrics(router, request, pause=lambda n: None, clock=lambda: next(times))
+    commands, read = fixture()
+    measured = read()
+    assert measured == {"cpu_load_percent": 20, "memory_total_bytes": 2000,
+                        "memory_free_bytes": 1000, "active_pppoe_sessions": 1,
+                        "rx_bps": 1600, "tx_bps": 800, "sample_seconds": 3.0}
+    assert commands == [IDENTITY, RESOURCE, PPPOE_ONLY, interface_query("test uplink"), interface_query("test uplink")]
+    assert "TEST-SERIAL" not in json.dumps(measured) and "test uplink" not in json.dumps(measured)
+    for bad in ({"serial": "OTHER"}, {"second_rx": "999"}, {"second_id": "*B"},
+                {"ppp_service": "pptp"}, {"second_name": "other"}, {"running": "false"},
+                {"second_rx": "18446744073709551616"}, {"timing": (0, 3, 4, 4.1)}):
+        commands, read = fixture(**bad)
+        try:
+            read()
+        except ValueError:
+            if "serial" in bad:
+                assert commands == [IDENTITY]
+        else:
+            raise AssertionError("invalid metric sample accepted")
+    assert pppoe_count([]) == 0
+    for rows in ([{".id": "*1", "service": "pppoe"}]*2, [{"service": "pppoe"}]):
+        try:
+            pppoe_count(rows)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid PPPoE count")
+    print("Oracle API-SSL offline framing, read-only allowlist and measured metric checks passed")
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config")
     p.add_argument("--probe", action="store_true")
+    p.add_argument("--measure", action="store_true", help="explicitly measure aggregate PPPoE/health and one identity-pinned interface")
     p.add_argument("--ping", action="store_true", help="explicitly request three router-originated pings to 1.1.1.1")
     p.add_argument("--self-test", action="store_true")
     args = p.parse_args()
-    if args.self_test and not (args.config or args.probe or args.ping):
+    if args.self_test and not (args.config or args.probe or args.ping or args.measure):
         self_test()
         return
     if not args.config or not args.probe or args.self_test:
@@ -233,13 +385,16 @@ def main():
         if not isinstance(config, dict):
             raise ValueError("invalid configuration")
         checked = validate(config)
+        if args.measure:
+            for r, _, _ in checked:
+                measurement_config(r)
     except (OSError, ValueError, TypeError, KeyError):
         print("Invalid private API-SSL configuration", file=sys.stderr)
         sys.exit(2)
     failed = False
     for r, ip, ca in checked:
         try:
-            print(json.dumps(probe(r, ip, ca, args.ping)))
+            print(json.dumps(probe(r, ip, ca, args.ping, args.measure)))
         except (OSError, ValueError, EOFError):
             # Never print remote error strings, addresses or auth details.
             print(json.dumps({"inventory_router_id": r["erp_inventory_router_id"],
