@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type FormEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type FormEvent, type ReactNode } from "react";
 import { useFetcher } from "react-router";
 import { validCalendarDate, type CustomerBillingField, type CustomerBillingSettingsData, type CustomerBillingSettingsResult, type CustomerBillingValues } from "../lib/customer-grace";
 import { publishCustomerUpdate } from "../lib/customer-updates";
@@ -21,10 +21,19 @@ export function CustomerBillingSettings(props:CustomerBillingSettingsProps){
  const {language}=useUiLanguage(),bn=language==="bn";
  const open=openId===props.customerId&&props.allowed;
  useEffect(()=>setOpenId(null),[props.customerId,props.allowed]);
- const close=()=>{setOpenId(null);requestAnimationFrame(()=>{
-  const details=trigger.current?.closest("details"),summary=details?.querySelector("summary");
-  if(details&&!details.open&&summary instanceof HTMLElement)summary.focus();else trigger.current?.focus();
- });};
+ const restorePending=useRef(false);
+ const restoreFocus=()=>{
+  const button=trigger.current,details=button?.closest("details");
+  // Returning to a closed Action summary is stable across responsive menu layout
+  // and avoids focusing an action that becomes hidden during a loader refresh.
+  if(props.variant==="menu"&&details)details.open=false;
+  const target=details&&!details.open?details.querySelector("summary"):button;
+  if(target instanceof HTMLElement&&target.isConnected)target.focus({preventScroll:true});
+ };
+ const close=()=>{restorePending.current=true;setOpenId(null);restoreFocus();};
+ useLayoutEffect(()=>{
+  if(!open&&restorePending.current){restorePending.current=false;restoreFocus();}
+ },[open]);
  const label=props.label||(props.variant==="menu"?(bn?"মেয়াদ / গ্রেস / VIP":"Expiry / Grace / VIP"):(props.expiry?String(props.expiry).slice(0,10):(bn?"মেয়াদ ঠিক করুন":"Set expiry")));
  if(!props.allowed)return <span className="customer-billing-settings-readonly">{props.children??label}{props.isVip===true||props.isVip===1?<small className="cbs-vip-badge">VIP</small>:null}</span>;
  return <span className={`customer-billing-settings-trigger is-${props.variant||"inline"}`}>
@@ -48,6 +57,8 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
  const [record,setRecord]=useState<CustomerBillingSettingsData|null>(null),[values,setValues]=useState<CustomerBillingValues>({});
  const [error,setError]=useState(""),[notice,setNotice]=useState(""),[saving,setSaving]=useState(false),[needsReload,setNeedsReload]=useState(false);
  const url=settingsPath(props.customerId,props.from||"clients");
+ // Exit the native modal before returning focus to any element outside it.
+ const dismiss=()=>{dialog.current?.close();props.onClose();};
  const load=()=>{setRecord(null);setError("");setNotice("");setNeedsReload(false);initialized.current=null;void read.load(url).catch(()=>{if(mounted.current){setError(bn?"তথ্য লোড হয়নি। আবার লোড করুন।":"Settings could not be loaded. Reload to try again.");setNeedsReload(true);}});};
  useEffect(()=>{mounted.current=true;dialog.current?.showModal();load();return()=>{mounted.current=false;dialog.current?.close();};},[props.customerId,url]);
  useEffect(()=>{
@@ -67,7 +78,7 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
   if(data.success!==true){setError(data.error);setNeedsReload(true);return;}
   if(data.customer_id!==props.customerId||!data.version){setError("Save could not be verified for this customer. Reload before trying again.");setNeedsReload(true);return;}
   initialized.current=data.version;setRecord(data);setValues({...data.values});setError("");setNotice(bn?"মেয়াদ, গ্রেস ও VIP সেটিংস সংরক্ষিত হয়েছে।":"Customer billing settings saved.");
-  publishCustomerUpdate(props.customerId,"billing-settings");props.onSaved?.(data);props.onClose();
+  publishCustomerUpdate(props.customerId,"billing-settings");props.onSaved?.(data);dismiss();
  },[write.data,write.state,completedRequest,props.customerId]);
  const change=(field:CustomerBillingField,value:string|boolean)=>{setValues(previous=>({...previous,[field]:value}));setNotice("");};
  const changes:CustomerBillingValues={};
@@ -91,9 +102,9 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
   });
  };
  const visible=(key:CustomerBillingField)=>record&&Object.prototype.hasOwnProperty.call(record.values,key);
- return <dialog ref={dialog} className="cbs-dialog" aria-labelledby={`cbs-heading-${props.customerId}`} onCancel={event=>{event.preventDefault();if(!posting.current)props.onClose();}}>
+ return <dialog ref={dialog} className="cbs-dialog" aria-labelledby={`cbs-heading-${props.customerId}`} onCancel={event=>{event.preventDefault();if(!posting.current)dismiss();}}>
   <form className="cbs-content" onSubmit={submit} noValidate data-customer-billing-dialog={props.customerId}>
-   <header className="cbs-header"><h2 id={`cbs-heading-${props.customerId}`}>{bn?"মেয়াদ ও বিলিং মন্তব্যের তথ্য":"Expiry Date & Billing Remarks Info"}</h2><button type="button" aria-label={bn?"বন্ধ করুন":"Close billing settings"} onClick={props.onClose} disabled={saving} data-menu-key="close-billing-settings">×</button></header>
+   <header className="cbs-header"><h2 id={`cbs-heading-${props.customerId}`}>{bn?"মেয়াদ ও বিলিং মন্তব্যের তথ্য":"Expiry Date & Billing Remarks Info"}</h2><button type="button" aria-label={bn?"বন্ধ করুন":"Close billing settings"} onClick={dismiss} disabled={saving} data-menu-key="close-billing-settings">×</button></header>
    {!record&&!error&&<p role="status">{bn?"নির্বাচিত গ্রাহকের তথ্য লোড হচ্ছে…":"Loading the selected customer…"}</p>}
    {record&&<>
     <div className="cbs-identity"><label>{bn?"ক্লায়েন্ট কোড":"Client Code"}<input readOnly value={record.customer.client_code||"—"} aria-label="Client code"/></label><label>{bn?"PPPoE / ব্যবহারকারী ID":"PPPoE / User ID"}<input readOnly value={record.customer.username||"—"} aria-label="PPPoE username"/></label></div>
@@ -108,7 +119,7 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
     </fieldset>
    </>}
    {error&&<p role="alert" className="cbs-error">{error}</p>}{notice&&<p role="status" className="cbs-success">{notice}</p>}
-   <footer className="cbs-footer">{needsReload&&<button type="button" onClick={load} disabled={saving} data-menu-key="reload-billing-settings">{bn?"আবার লোড করুন":"Reload settings"}</button>}<button type="button" onClick={props.onClose} disabled={saving} className="cbs-secondary">{bn?"বন্ধ করুন":"Close"}</button><button type="submit" disabled={!record||saving||needsReload||!changed} data-menu-key="save-billing-settings">{saving?(bn?"সংরক্ষণ হচ্ছে…":"Saving…"):(bn?"সংরক্ষণ করুন":"Save changes")}</button></footer>
+   <footer className="cbs-footer">{needsReload&&<button type="button" onClick={load} disabled={saving} data-menu-key="reload-billing-settings">{bn?"আবার লোড করুন":"Reload settings"}</button>}<button type="button" onClick={dismiss} disabled={saving} className="cbs-secondary">{bn?"বন্ধ করুন":"Close"}</button><button type="submit" disabled={!record||saving||needsReload||!changed} data-menu-key="save-billing-settings">{saving?(bn?"সংরক্ষণ হচ্ছে…":"Saving…"):(bn?"সংরক্ষণ করুন":"Save changes")}</button></footer>
   </form>
  </dialog>;
 }
