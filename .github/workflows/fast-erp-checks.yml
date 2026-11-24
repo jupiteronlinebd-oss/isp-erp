@@ -130,6 +130,7 @@ jobs:
           node --experimental-strip-types scripts/test-cloud-ip-log-report.mjs
           node --experimental-strip-types scripts/test-cloud-ip-log-export.mjs
           python scripts/test-cloud-ip-log-forwarder.py
+          python scripts/test-oracle-log-readonly-adapter.py
       - name: Live client IP freshness and Branch POP isolation
         run: node scripts/test-online-clients-monitoring.mjs
       - name: Existing Router Agent safe upgrade guards
