@@ -84,7 +84,7 @@ class Reader:
             raise ValueError("word limit")
         return self.exact(n).decode("utf-8", errors="strict") if n else None
 
-    def response(self):
+    def response(self, login=False):
         rows = []
         for _ in range(MAX_ROWS + 1):
             words = []
@@ -100,6 +100,8 @@ class Reader:
             if words[0] in ("!trap", "!fatal"):
                 raise ValueError("router rejected request")
             if words[0] == "!done":
+                if login and (rows or len(words) != 1):
+                    raise ValueError("unexpected login response")
                 return rows
             if words[0] not in ("!re", "!empty") or len(rows) >= MAX_ROWS:
                 raise ValueError("invalid or oversized response")
@@ -169,7 +171,7 @@ def probe(r, ip, ca, ping):
             reader = Reader(conn)
             conn.sendall(sentence(("/login", "=name=" + user, "=password=" + password)))
             # v7 login returns !done on success; a challenge/extra data is not accepted.
-            if reader.response():
+            if reader.response(login=True):
                 raise ValueError("unexpected login response")
             result["api_ssl_authenticated"] = True
             for key, flag, cmd in (
@@ -228,6 +230,8 @@ def main():
         if not path.is_file() or path.stat().st_mode & 0o077:
             raise ValueError("private config file required")
         config = json.loads(path.read_text())
+        if not isinstance(config, dict):
+            raise ValueError("invalid configuration")
         checked = validate(config)
     except (OSError, ValueError, TypeError, KeyError):
         print("Invalid private API-SSL configuration", file=sys.stderr)
