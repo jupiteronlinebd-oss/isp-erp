@@ -22,3 +22,4 @@ jobs:
       - run: node apps/control-plane/test-entitlements.mjs
       - run: python3 apps/control-plane/test_registry.py
       - run: node apps/control-plane/test-worker.mjs
+      - run: node apps/control-plane/test-white-label-android-plan.mjs
