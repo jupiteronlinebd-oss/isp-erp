@@ -372,6 +372,7 @@ const [data, setData] = useState<Payload | null>(null);
       <label>{t("Router")} <select value={interfaceRouter} onChange={e=>{setInterfaceRouter(e.target.value);setInterfaceData(null);setInterfaceError("");}}>
         <option value="">{t("Select connected MikroTik")}</option>{(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1).map((r:any)=><option key={r.id} value={r.id}>{r.name}</option>)}
       </select></label>
+      <button type="button" onClick={()=>{setInterfaceData(null);setInterfaceError("");setInterfaceRefresh(v=>v+1);}} disabled={!interfaceRouter||interfaceLoading}>↻ {t("Refresh ports")}</button>
       <details><summary>{t("Customize View & Columns")}</summary>
         {dashboardGroups.map(([id,label])=><label key={id}><input type="checkbox" checked={shown(id)} onChange={e=>setDashboardSections(old=>e.target.checked?[...old,id]:old.filter(k=>k!==id))}/>{t(label)}</label>)}
         <button type="button" onClick={()=>setDashboardSections(dashboardGroups.map(([id])=>id))}>{t("Reset")}</button>
@@ -405,7 +406,7 @@ const [data, setData] = useState<Payload | null>(null);
             <span>{t("Free RAM: ")}<b>{r.free_memory!=null?Math.round(Number(r.free_memory)/1048576)+" MB":"—"}</b></span>
             <span>{t("Total RAM: ")}<b>{r.total_memory!=null?Math.round(Number(r.total_memory)/1048576)+" MB":"—"}</b></span>
           </div>
-          <div style={{fontSize:10,color:"#94a3b8",marginTop:7}}>{t("Updated: ")}{r.received_at?new Date(r.received_at.replace(" ","T")+"Z").toLocaleString():"—"}</div>
+          <div style={{fontSize:10,color:"#94a3b8",marginTop:7}}>{t("Updated: ")}{parseReceivedAtUtc(r.received_at)!==null?new Date(parseReceivedAtUtc(r.received_at)!).toLocaleString():"—"}</div>
         </div>)}
       </div> : <p style={{fontSize:12,color:"#8792a6",marginTop:10}}>{t("No router telemetry has been received yet. Live data will appear after the generated script is run in RouterOS; demo data is not shown.")}</p>}
       <h3 style={{fontSize:14,margin:"16px 0 8px"}}>{t("Internet target ping from MikroTik")}</h3>
@@ -507,15 +508,7 @@ const [data, setData] = useState<Payload | null>(null);
         <div><h2 style={{fontSize:18,margin:"0 0 4px"}}>{t("Router Port Status & Live Traffic")}</h2><p style={{fontSize:12,color:"#78869d",margin:0}}>{t("Existing API-SSL connection · read-only polling · 60s refresh")}</p></div>
         <span style={{fontSize:11,color:interfaceLoading?"#b7791f":selected.ports||latestAggregateTraffic?"#15966b":"#8792a6",fontWeight:700}}>{interfaceLoading?t("POLLING…"):selected.ports?t("LIVE API"):latestAggregateTraffic?t("HTTPS TELEMETRY"):t("NOT CONNECTED")}</span>
       </div>
-      <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",marginTop:10}}>
-        <label style={{fontSize:12,fontWeight:650}}>{t("Router")}
-          <select value={interfaceRouter} onChange={e=>{setInterfaceRouter(e.target.value);setInterfaceData(null);}} style={{display:"block",minWidth:220,padding:9,marginTop:4,border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>
-            <option value="">{t("Select connected MikroTik")}</option>
-            {(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1).map((r:any)=><option key={r.id} value={r.id}>{r.name} · {r.host}:{r.port}</option>)}
-          </select>
-        </label>
-        <button onClick={()=>{setInterfaceData(null);setInterfaceError("");setInterfaceRefresh(v=>v+1);}} disabled={!interfaceRouter||interfaceLoading} style={{marginTop:17,padding:"9px 12px",border:"1px solid #dce4ef",borderRadius:8,background:"#fff"}}>↻ {t("Refresh")}</button>
-      </div>
+      <p style={{fontSize:12,color:"var(--jos-muted,#64748b)"}}>{t("Router")} · {selected.router?.name||"—"} {selected.router?.host?selected.router.host+":"+selected.router.port:""}</p>
       {interfaceError?<p role="status" style={{fontSize:12,color:"#b45309",marginTop:10}}>{interfaceError}. {t("Check API-SSL reachability and read-only interface permission.")}</p>:null}
       {!selected.ports?.length && latestAggregateTraffic ? <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8,marginTop:12}}>
         <div style={{background:"#f0fdfa",border:"1px solid #ccebe4",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>{t("Aggregate RX")}</div><strong style={{fontSize:19,color:"#087f83"}}>{formatAggregateRate(latestAggregateTraffic.rx_bps)}</strong></div>
