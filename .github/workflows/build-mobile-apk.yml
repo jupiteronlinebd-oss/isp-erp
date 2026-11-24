@@ -1,12 +1,11 @@
 name: Build JupiterBD Android APK
 on:
   workflow_dispatch:
-  push:
-    branches: [main, test/mobile-integrated-711-713-20261123]
-    paths:
-      - '.github/workflows/build-mobile-apk.yml'
-      - 'scripts/verify-mobile-apk.mjs'
-      - 'apps/mobile/**'
+    inputs:
+      expected_sha:
+        description: 'Full SHA of the reviewed main or integrated candidate commit'
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -14,6 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   android-eas-apk:
+    if: github.repository == 'jupiteronlinebd-oss/isp-erp'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     defaults:
@@ -22,10 +22,26 @@ jobs:
     env:
       CI: '1'
     steps:
+      - name: Reject unapproved ref or unexpected SHA before any credential access
+        working-directory: .
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/heads/test/mobile-integrated-711-713-20261123) ;;
+            *) echo 'Ref is not an approved Android build branch'; exit 1 ;;
+          esac
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Confirm exact reviewed checkout
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Verify Expo token is configured
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
@@ -64,6 +80,21 @@ jobs:
         env:
           EXPECTED_SOURCE_SHA: ${{ github.sha }}
         run: node ../../scripts/verify-mobile-apk.mjs
+      - name: Require new version and existing signer before artifact retention
+        run: |
+          node <<'JS'
+          const manifest = require('./android-release.json');
+          const pinned = 'f73260cc3780a78ea7450f043ad31f5071c353096bf09152cfadf7e47d22c75f';
+          if (manifest.sourceSha !== process.env.GITHUB_SHA ||
+              !/^[1-9]\d*$/.test(String(manifest.versionCode)) ||
+              Number(manifest.versionCode) <= 18 ||
+              manifest.signatureVerified !== true ||
+              !Array.isArray(manifest.signingCertificateSha256) ||
+              manifest.signingCertificateSha256.length !== 1 ||
+              manifest.signingCertificateSha256[0] !== pinned) {
+            throw Error('Cloud fallback APK does not satisfy the release version, source or signer gate');
+          }
+          JS
       - name: Preserve verified APK binary and release manifest
         uses: actions/upload-artifact@v4
         with:
