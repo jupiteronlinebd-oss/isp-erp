@@ -80,9 +80,15 @@ adb_limit 15s -s emulator-5554 shell pm grant "$ap" android.permission.ACCESS_CO
 adb_limit 15s -s emulator-5554 shell pm grant "$ap" android.permission.ACCESS_FINE_LOCATION
 adb_limit 15s -s emulator-5554 shell cmd location set-location-enabled true
 adb_limit 15s -s emulator-5554 emu geo fix 90.1 23.5
-adb_limit 15s -s emulator-5554 shell am start -W "$ap/.MainActivity" | tee "$qa/evidence/launch.txt"
-adb_limit 15s -s emulator-5554 shell pidof "$ap"
+# Do not block on ActivityManager's window-drawn timing (-W). The UI smoke
+# independently requires the actual login/dashboard/portal screens to appear.
+adb_limit 30s -s emulator-5554 shell am start "$ap/.MainActivity" | tee "$qa/evidence/launch.txt"
+if grep -Eiq '(^Error|^Exception|unable to resolve)' "$qa/evidence/launch.txt"; then
+  echo 'Synthetic activity launch rejected' >&2; exit 1
+fi
+phase 'Synthetic activity launch requested; awaiting actual UI evidence'
 python3 "$scripts/ui-smoke.py" "$qa/evidence"
+adb_limit 15s -s emulator-5554 shell pidof "$ap"
 host_namespace_is_loopback_only || { echo 'Host namespace missing loopback-only or route proof' >&2; exit 1; }
 qa_await_offline_radios emulator-5554 "$qa/evidence/emulator-routes.txt"
 phase 'Synthetic UI and final independent guest isolation checks passed'

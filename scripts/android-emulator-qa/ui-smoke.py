@@ -67,7 +67,12 @@ adb('shell','am','force-stop','bd.jupiter.erp.qaoffline')
 adb('shell','pm','clear','bd.jupiter.erp.qaoffline')
 for perm in ('ACCESS_COARSE_LOCATION','ACCESS_FINE_LOCATION'):
     adb('shell','pm','grant','bd.jupiter.erp.qaoffline','android.permission.'+perm)
-adb('shell','am','start','-W','bd.jupiter.erp.qaoffline/.MainActivity')
+# UI readiness, not ActivityManager's blocking window-drawn timer, is the
+# acceptance criterion. Re-check the login screen after clearing staff data.
+launch=adb('shell','am','start','bd.jupiter.erp.qaoffline/.MainActivity')
+if re.search(rb'(^Error|^Exception|unable to resolve)',launch,re.I|re.M):
+    raise AssertionError('Synthetic customer activity launch rejected')
+visible({'Password recovery','পাসওয়ার্ড পুনরুদ্ধার'},'Customer cold-launch login')
 login('QA-CUSTOMER')
 visible({'Synthetic Client'},'Synthetic customer portal')
 visible({'View your invoices','আপনার বিল দেখুন'},'Customer-only bills control',action=True)
