@@ -301,22 +301,29 @@ def main():
     parser.add_argument("--state", required=True)
     args = parser.parse_args()
     os.umask(0o077)
+    stage = "credential_file"
     try:
         config_path, state, bootstrap = Path(args.config), Path(args.state), Path(args.bootstrap)
         info = config_path.stat()
         if not config_path.is_file() or info.st_mode & 0o077 or info.st_size > 16384:
             raise ValueError("private host policy required")
+        stage = "host_policy"
         config = strict_json(config_path.read_bytes())
         endpoint(config.get("endpoint"))
         interval = config.get("poll_interval_seconds", 60)
         if type(interval) is not int or not 30 <= interval <= 3600:
             raise ValueError("invalid interval")
+        stage = "credential_environment"
         token = os.environ.get("JUPITER_ORACLE_CONFIG_TOKEN", "")
         if not HASH.fullmatch(token):
             raise ValueError("protected host key required")
+        stage = "state_directory"
         state = state_directory(state)
+        stage = "lock_file"
         descriptor = os.open(state / "host.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        stage = "lock_acquire"
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stage = "running"
         while True:
             try:
                 result = tick(config, config_path, token, state, bootstrap)
@@ -324,8 +331,16 @@ def main():
                 result = {"state": "local_state_unavailable", "collection_active": False}
             print(json.dumps(result, separators=(",", ":")), flush=True)
             time.sleep(interval)
-    except (OSError, ValueError, TypeError, KeyError):
-        print('{"state":"invalid_or_duplicate_host_setup","collection_active":false}', flush=True)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        # Fixed stage and category only: never log paths, config, token,
+        # exception strings or other operator/device supplied values.
+        category = ("permission_denied" if isinstance(exc, PermissionError) else
+                    "not_found" if isinstance(exc, FileNotFoundError) else
+                    "lock_busy" if isinstance(exc, BlockingIOError) else
+                    "io_error" if isinstance(exc, OSError) else "invalid_value")
+        print(json.dumps({"state": "invalid_or_duplicate_host_setup",
+                          "startup_stage": stage, "error_category": category,
+                          "collection_active": False}, separators=(",", ":")), flush=True)
         sys.exit(2)
 
 
