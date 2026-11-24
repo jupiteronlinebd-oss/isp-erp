@@ -2,7 +2,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { Form, redirect, useLoaderData } from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
 import { generateMonthlyBtrcDisReport } from "../../workers/lib/btrc-dis-monthly";
-import { getAdminSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import { getAdminSession, getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 const HEADERS = ["Sl","Month","Year","Client's Username","Client Type","Client Mobile No.","Client Address","Bandwidth Allocation (Mbps)","Allocated IP","Activation Date","Selling Price BDT (Excluding VAT)"] as const;
 type Row = Record<(typeof HEADERS)[number], string | number>;
@@ -56,7 +56,8 @@ function snapshotRows(value: string, month: string): Row[] {
 }
 export async function loader({request,context}:LoaderFunctionArgs) {
   const env=context.cloudflare.env as AuthEnv;
-  const session=await getAdminSession(env,request);
+  const session=await getStaffSession(env,request,false,{throwOnError:true})
+    .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503,headers:{"Cache-Control":"no-store"}}); });
   if(!session) throw new Response("Unauthorized",{status:401});
   if(!hasPermission(session,"btrc.dis.view")) throw new Response("Forbidden",{status:403});
   const url=new URL(request.url);

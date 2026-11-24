@@ -1,7 +1,7 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { Form, useActionData, useLoaderData } from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
-import { getAdminSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { getAdminSession, getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
 const HEADERS = ["operator_type","operator_name","bandwidth_allocation","unit_price","bw_distribution_point","activation_date","from_date","to_date","buying_price"] as const;
 type UpstreamRow = {id:number;operator_type:string;operator_name:string;bandwidth_allocation:number;unit_price:number;bw_distribution_point:string;activation_date:string;from_date:string;to_date:string;buying_price:number;report_month:string;created_at:string};
@@ -14,7 +14,8 @@ function parseCsv(text:string){
 }
 function normalizeDate(v:string){const s=v.trim();if(validDate(s))return s;const m=/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/.exec(s);if(m)return m[3]+"-"+m[1].padStart(2,"0")+"-"+m[2].padStart(2,"0");return s;}
 function validate(r:Record<string,string>){const month=r.report_month;const nums=["bandwidth_allocation","unit_price","buying_price"].map(k=>Number(r[k]));if(!r.operator_type||!r.operator_name||!r.bw_distribution_point||!validMonth(month)||!validDate(r.activation_date)||!validDate(r.from_date)||!validDate(r.to_date)||Date.parse(r.to_date)<Date.parse(r.from_date)||nums.some(n=>!Number.isFinite(n)||n<0))return false;return true;}
-async function auth(request:Request,context:any,permission:string){const env=context.cloudflare.env as AuthEnv;const session=await getAdminSession(env,request);if(!session)throw new Response("Unauthorized",{status:401});if(!hasPermission(session,permission))throw new Response("Forbidden",{status:403});return {env,session};}
+async function auth(request:Request,context:any,permission:string,strictRead=false){const env=context.cloudflare.env as AuthEnv;const session=strictRead ? await getStaffSession(env,request,false,{throwOnError:true})
+    .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503,headers:{"Cache-Control":"no-store"}}); }) : await getAdminSession(env,request);if(!session)throw new Response("Unauthorized",{status:401});if(!hasPermission(session,permission))throw new Response("Forbidden",{status:403});return {env,session};}
 export async function action({request,context}:ActionFunctionArgs){
  const {env,session}=await auth(request,context,"btrc.upstream.manage");const form=await request.formData();const intent=String(form.get("intent")||"");
  if(intent==="add"){
@@ -37,7 +38,7 @@ export async function action({request,context}:ActionFunctionArgs){
  return {ok:false,message:"Unknown action."};
 }
 export async function loader({request,context}:LoaderFunctionArgs){
- const {env,session}=await auth(request,context,"btrc.upstream.view");const url=new URL(request.url);const month=(url.searchParams.get("month")||new Date().toISOString().slice(0,7)).trim();if(!validMonth(month))throw new Response("Invalid report month",{status:400});
+ const {env,session}=await auth(request,context,"btrc.upstream.view",true);const url=new URL(request.url);const month=(url.searchParams.get("month")||new Date().toISOString().slice(0,7)).trim();if(!validMonth(month))throw new Response("Invalid report month",{status:400});
  if(url.searchParams.get("format")==="csv"){if(!hasPermission(session,"btrc.upstream.export"))throw new Response("Forbidden",{status:403});const result=await env.DB.prepare("SELECT operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id").bind(month).all<any>();const csv=[HEADERS.join(","),...(result.results||[]).map(r=>HEADERS.map(h=>{const s=String(r[h]??"");return '"'+s.replaceAll('"','""')+'"';}).join(","))].join("\r\n");return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-Upstream-'+month+'.csv"',"Cache-Control":"no-store"}});}
  const [rows,months,summary]=await Promise.all([
   env.DB.prepare("SELECT * FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id LIMIT 2000").bind(month).all<UpstreamRow>(),
