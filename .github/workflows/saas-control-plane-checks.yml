@@ -21,3 +21,4 @@ jobs:
           python-version: '3.12'
       - run: node apps/control-plane/test-entitlements.mjs
       - run: python3 apps/control-plane/test_registry.py
+      - run: node apps/control-plane/test-worker.mjs
