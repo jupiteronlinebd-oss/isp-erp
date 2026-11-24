@@ -1,0 +1,20 @@
+name: Tenant installation preflight (offline)
+on:
+  pull_request:
+    paths:
+      - 'scripts/tenant-installation-preflight.mjs'
+      - 'scripts/test-tenant-installation-preflight.mjs'
+      - '.github/workflows/tenant-installation-preflight.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-isolation-assignments:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/test-tenant-installation-preflight.mjs
