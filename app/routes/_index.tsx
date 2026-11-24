@@ -988,6 +988,16 @@ export default function DashboardPage() {
         .jbd-dashboard .jbd-reference-tables .jbd-table th, .jbd-dashboard .jbd-reference-tables .jbd-table td { padding:4px }
         .jbd-dashboard .jbd-panel-head { margin-bottom:5px }
       }
+      /* Desktop typography: reuse published settings without changing mobile layout or stored preferences. */
+      @media(min-width:1024px){
+        .j-shell[data-theme] .jbd-dashboard.jbd-overview{font-family:var(--erp-font,system-ui),sans-serif;font-size:var(--erp-body-size,14px);font-weight:var(--erp-body-weight,400)}
+        .j-shell[data-theme] .jbd-dashboard.jbd-overview .jbd-command-intro strong,.j-shell[data-theme] .jbd-dashboard.jbd-overview .jbd-panel-head h2{font-size:var(--erp-heading-size,22px);font-weight:var(--erp-heading-weight,700);overflow-wrap:anywhere}
+        .j-shell[data-theme] .jbd-dashboard.jbd-overview :is(.jbd-exec-label,.jbd-kpi-label,.jbd-fin-label,.jbd-network-title,.jbd-billing-client-stat span,.jbd-mini-card span,.jbd-ops-heading,.jbd-ops-item){font-size:var(--erp-body-size,14px);font-weight:var(--erp-body-weight,400);line-height:1.45;overflow-wrap:anywhere}
+        .j-shell[data-theme] .jbd-dashboard.jbd-overview :is(.jbd-executive-card strong,.jbd-kpi-value,.jbd-fin-value,.jbd-network-count,.jbd-mini-card strong,.jbd-billing-client-stat strong){font-size:var(--erp-cardNumber-size,28px);font-weight:var(--erp-cardNumber-weight,700);white-space:normal;overflow-wrap:anywhere;line-height:1.25}
+        .j-shell[data-theme] .jbd-dashboard.jbd-overview :is(.jbd-kpi-note,.jbd-fin-note,.jbd-executive-card small,.jbd-mini-card small,.jbd-ops-panel small){font-size:calc(var(--erp-body-size,14px) - 1px);font-weight:var(--erp-body-weight,400);line-height:1.45;overflow-wrap:anywhere}
+        .j-shell[data-theme] .jbd-dashboard.jbd-overview .jbd-reference-tables .jbd-table,.j-shell[data-theme] .jbd-dashboard.jbd-overview .jbd-reference-tables .jbd-table :is(th,td){font-size:var(--erp-table-size,13px);line-height:1.45}
+        .j-shell[data-theme] .jbd-dashboard.jbd-overview .jbd-reference-tables .jbd-table td{font-weight:var(--erp-table-weight,400)}
+      }
     `}</style>
     <style>{workspaceStyles}</style>
     <header className="jbd-command-bar" aria-label={tr("Quick actions")}>
