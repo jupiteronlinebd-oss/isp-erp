@@ -26,7 +26,9 @@ export async function published(db:D1Database,cache?:KVNamespace):Promise<Snapsh
  return {revision,config};
 }
 export async function requireUi(env:UiEnv,request:Request,permission:string){
- const staff=await getStaffSession(env,request);
+ const staff=await getStaffSession(env,request,false,{throwOnError:true}).catch(()=>{
+   throw new Response("Session verification temporarily unavailable; retry shortly",{status:503,headers:{"Cache-Control":"private, no-store"}});
+ });
  if(!staff||!hasPermission(staff,permission))throw new Response("Permission required",{status:staff?403:401});
  if(request.method!=="GET"&&(!isSameOrigin(request)||request.method!=="POST"))throw new Response("Invalid request",{status:403});
  return staff;
