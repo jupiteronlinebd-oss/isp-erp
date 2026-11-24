@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import closing
 spec=importlib.util.spec_from_file_location("adapter",Path(__file__).with_name("oracle-log-readonly-adapter.py"))
 a=importlib.util.module_from_spec(spec);spec.loader.exec_module(a)
@@ -100,4 +101,27 @@ class AdapterTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     a.sync_once(db,spool,"source-a","fixture",1,100)
                 self.assertEqual(spool.execute("SELECT COUNT(*) FROM spool").fetchone()[0],1)
+    def test_full_pending_queue_can_drain_without_cursor_skip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"receiver.db"
+            now=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
+            record={"private_ip":"10.0.0.1","private_port":1,"public_ip":"203.0.113.1",
+                    "public_port":60000,"protocol":"tcp","mapping_started_at":now}
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE events(event_id TEXT PRIMARY KEY,source TEXT NOT NULL,payload TEXT NOT NULL,received_at TEXT NOT NULL)")
+                for eid in ("e1","e2"):
+                    event={"event_id":eid,"source":"s","event_type":"nat_mapping_batch","timestamp":now,"records":[record]}
+                    db.execute("INSERT INTO events VALUES(?,?,?,?)",(eid,"s",json.dumps(event),now))
+                db.commit()
+            with patch.object(a.forwarder,"MAX_PENDING",1):
+                with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(Path(tmp)/"spool.db",1,"s")) as spool:
+                    stage=a.sync_once(db,spool,"s","s",1,100)
+                    self.assertEqual((stage["staged"],stage["last_rowid"],stage["pending_batches"]),(1,1,1))
+                    def ack(*_):
+                        return 200,{"success":True,"accepted":1,"event_type":"nat_mapping_batch"}
+                    drained=a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=ack,pause=lambda _:None)
+                    self.assertTrue(drained["capacity_limited"])
+                    self.assertEqual((drained["staged"],drained["last_rowid"],drained["acked_batches"],drained["pending_batches"]),(0,1,1,0))
+                    resumed=a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=ack,pause=lambda _:None)
+                    self.assertEqual((resumed["staged"],resumed["last_rowid"],resumed["acked_batches"]),(1,2,1))
 if __name__=="__main__":unittest.main()

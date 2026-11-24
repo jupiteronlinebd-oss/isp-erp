@@ -102,7 +102,18 @@ def checkpointed_stage(db,spool,source,namespace,limit):
         db.execute("BEGIN")
         if after and anchor_at(db,source,after)!=anchor:
             raise ValueError("Source checkpoint changed; reconcile receiver")
-        result=examine(db,source,after,limit,spool,namespace)
+        if not 1<=limit<=500:
+            raise ValueError("Invalid sync limit")
+        pending,total=spool.execute("SELECT SUM(state!='acked'),COUNT(*) FROM spool").fetchone()
+        # A full pending queue must still be able to drain on the next cycle.
+        # Bound this staging window to available capacity; never drop records.
+        slots=max(0,min(limit,forwarder.MAX_PENDING-(pending or 0),forwarder.MAX_ROWS-total))
+        if slots:
+            result=examine(db,source,after,slots,spool,namespace)
+        else:
+            result={"examined":0,"eligible":0,"unsupported":0,"staged":0,
+                    "duplicate":0,"last_rowid":after,"blocked_at":None}
+        result["capacity_limited"]=slots<limit
         last=result["last_rowid"]
         if last>after:
             new_anchor=anchor_at(db,source,last)
@@ -175,7 +186,7 @@ def main():
                     result=examine(db,a.source,a.after_rowid,a.limit,spool,a.namespace)
         else:result=examine(db,a.source,a.after_rowid,a.limit)
     print(json.dumps(result,sort_keys=True))
-    return 2 if result["blocked_at"] is not None or (a.enable_send and result["pending_batches"]>0) else 0
+    return 2 if result["blocked_at"] is not None or result.get("capacity_limited",False) or (a.enable_send and result["pending_batches"]>0) else 0
 if __name__=="__main__":
     try:sys.exit(main())
     except (ValueError,TypeError,OSError,sqlite3.Error):
