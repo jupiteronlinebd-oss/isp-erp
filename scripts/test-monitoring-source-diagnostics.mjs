@@ -155,6 +155,10 @@ const dashboardData={
  devices:[{id:8,device_type:"olt",status:"active"},{id:9,device_type:"switch",status:"active"},{id:10,device_type:"olt",status:"archived"}],
  mappings:[{router_id:101,device_id:8},{router_id:101,device_id:8},{router_id:1,device_id:9},{router_id:101,device_id:10}]
 };
+// The existing active-only API returns no is_active on the inventory rows.
+assert.equal(dashboardExports.activeInventoryRouters(dashboardData).length,2);
+assert.equal(dashboardExports.activeInventoryRouters({erpRouters:[{id:1},{id:2,is_active:0}]}).length,1);
+assert.ok(networkPage.includes("activeInventoryRouters(ingestData)"),"Dropdown uses the actual status endpoint projection");
 const livePorts={router:{id:1},polled_at:at(-2000),interfaces:[{name:"sfp1",status:"up"}]};
 let view=pick(dashboardData,"1",livePorts,false,false,stamp);
 assert.equal(view.aggregate.rx_bps,123);assert.equal(view.telemetry.cpu_load,7);
