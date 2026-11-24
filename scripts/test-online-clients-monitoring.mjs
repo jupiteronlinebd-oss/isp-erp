@@ -304,6 +304,44 @@ assert.equal(data.observations.get(1).download_bps,200_000);
 data=await read([1,2],false);
 assert.equal(data.observations.get(2).live_pppoe_ip,null,'Recheck scope even with a foreign ID supplied internally');
 assert.equal(data.observations.get(1).allocated_ip,null);
+// Search uses the same current-session identity as the display, across all
+// pages; MAC is the PPPoE caller ID, not a guessed ONU or router port.
+sqlite.prepare("UPDATE network_pppoe_sessions SET caller_id=? WHERE customer_id=1").run('AA-BB-CC-DD-EE-FF');
+sqlite.prepare("UPDATE network_pppoe_sessions SET caller_id=? WHERE customer_id=2").run('AA:BB:CC:DD:EE:FF');
+const q=value=>'?view=network&q='+encodeURIComponent(value);
+const searchIds=async value=>plain((await call(q(value))).clients.map(row=>row.id));
+principal=actor(100,'staff',['customers.view','network.nms.view']);
+assert.deepEqual(await searchIds('192.0.2.1'),[1]);
+assert.deepEqual(await searchIds('aa:bb:cc:dd:ee:ff'),[1]);
+assert.deepEqual(await searchIds('aabbccddeeff'),[1]);
+assert.equal((await call(q('aabbccddeeff'))).clients[0].network.live_pppoe_mac,'AA:BB:CC:DD:EE:FF');
+assert.ok((await call()).clients.every(row=>!('live_pppoe_mac' in row.network)),'Standard view does not disclose the optional caller MAC');
+assert.deepEqual(await searchIds('198.51.100.77'),[],'Foreign live IP is not searchable');
+assert.deepEqual(await searchIds('192.0.2.99'),[],'Saved allocation is not a live search result');
+assert.deepEqual(await searchIds('192.0.2'),[],'No partial IP scan');
+principal=actor(200,'staff',['customers.view','network.nms.view']);
+assert.deepEqual(await searchIds('AA-BB-CC-DD-EE-FF'),[2],'Same MAC on different routers stays in staff scope');
+principal=actor(100);
+assert.ok((await call('?view=network')).clients.every(row=>!('live_pppoe_mac' in row.network)),'Unprivileged compact loader cannot disclose caller MAC');
+queries=[];assert.deepEqual(await searchIds('192.0.2.1'),[]);
+assert.deepEqual(await searchIds('AA:BB:CC:DD:EE:FF'),[]);
+assert.ok(queries.every(query=>!query.sql.includes('WHERE lower(trim(remote_ip))')&&!query.sql.includes("WHERE replace(replace(replace(upper(trim(caller_id))")),'Denied search does not query address candidates');
+principal=actor(100,'staff',['customers.view','network.nms.view']);
+sqlite.prepare('UPDATE network_pppoe_sessions SET last_seen_at=? WHERE customer_id=1').run(time(-301));
+assert.deepEqual(await searchIds('192.0.2.1'),[],'Stale IP is not searchable');
+assert.deepEqual(await searchIds('AA:BB:CC:DD:EE:FF'),[],'Stale MAC is not searchable');
+assert.ok((await call('?view=network&q=shared')).clients.every(row=>!('live_pppoe_mac' in row.network)),'Stale MAC is not disclosed');
+sqlite.prepare('UPDATE network_pppoe_sessions SET last_seen_at=? WHERE customer_id=1').run(time(-30));
+const ambiguous=session(1,{id:'ambiguous-search',ip:'192.0.2.44',seen:time(-35)});
+assert.deepEqual(await searchIds('192.0.2.1'),[],'Ambiguous current sessions are not searched');
+sqlite.prepare('DELETE FROM network_pppoe_sessions WHERE id=?').run(ambiguous.rowId);
+sqlite.prepare("UPDATE customer_connection_state SET connection_status='offline',last_checked_at=? WHERE customer_id=1").run(time(-10));
+assert.deepEqual(await searchIds('192.0.2.1'),[],'Newer offline evidence overrides search');
+sqlite.prepare("UPDATE customer_connection_state SET connection_status='online',last_checked_at=? WHERE customer_id=1").run(time(-5));
+failedQuery='WHERE lower(trim(remote_ip))';let degradedSearch=await call(q('192.0.2.1'));failedQuery='';
+assert.equal(degradedSearch.networkSearchUnavailable,true);
+assert.equal(degradedSearch.matching,0);
+assert.deepEqual(await searchIds('shared'),[1],'Existing PPPoE text search remains intact');
 principal=actor(1,'admin',['*']);
 routeData=await call();
 const previewData=routeData;
@@ -540,6 +578,127 @@ failedQuery='nms_onu_pppoe_mappings';details=await (await summaryRequest()).json
 clearAccounting();const reset=session();sample(reset,-150,1000,2000);sample(reset,-90,500,1000);sample(reset,-30,1000,2000);
 details=await (await summaryRequest()).json();assert.equal(details.traffic.history[0].download_bps,null,'Counter reset is a chart gap');assert.ok(details.traffic.history[1].download_bps>0,'Next valid measured interval is retained');
 console.log('PASS customer network summary: dual permission checks, customer/OLT Branch/POP isolation, unique current ONU mapping, real optical timestamps, minimal payload, same-session measured history and reset gaps.');
+
+// Exercise the actual compact view with the same scoped, uniquely verified ONU.
+sqlite.exec("ALTER TABLE nms_onu_pppoe_mappings ADD COLUMN router_bridge_interface TEXT; ALTER TABLE nms_onu_pppoe_mappings ADD COLUMN router_vlan_id INTEGER; UPDATE nms_onu_pppoe_mappings SET router_bridge_interface='bridge-olt',router_vlan_id=100");
+principal=actor(100,'staff',['customers.view','network.nms.view','network.olt.view']);
+queries=[];
+// The fixture above inserted 105 more scoped customers; the target ONU's
+// customer is no longer on page one. Exercise the full page separately,
+// then explicitly search the known fixture identity to verify its mapping.
+const fullCompact=await call('?view=network');
+assert.equal(fullCompact.clients.length,100);
+assert.equal(fullCompact.compactOpticalAvailable,true);
+assert.ok(queries.every(query=>query.args.length<=100));
+assert.equal(queries.filter(q=>q.sql.includes('SELECT m.customer_id,d.name AS olt_name')).length,2,'Full page optical reads are bounded by D1 limits');
+queries=[];
+let compact=await call('?view=network&q=shared');
+assert.ok(compact.clients.some(c=>c.id===1),'Target scoped customer must be on the selected page');
+assert.equal(compact.networkView,true);
+assert.equal(compact.canReadCompactOptical,true);
+assert.equal(compact.compactOpticalAvailable,true);
+assert.equal(compact.clients.find(c=>c.id===1)?.compactOptical?.rx_power_dbm,-18.4);
+assert.equal(compact.clients.find(c=>c.id===1)?.compactOptical?.router_bridge_interface,'bridge-olt');
+assert.ok(!compact.clients.some(c=>c.id===2),'Compact page cannot add an out-of-scope customer');
+assert.equal(queries.filter(q=>q.sql.includes('SELECT m.customer_id,d.name AS olt_name')).length,1,'One bounded optical read per page batch');
+routeData=compact;
+const compactHtml=renderPage();
+assert.match(compactHtml,/Client, Port &amp; ONU Control Panel/);
+assert.match(compactHtml,/-18\.4 dBm/);
+assert.match(compactHtml,/bridge-olt/);
+assert.match(compactHtml,/name="view" value="network"/);
+assert.ok(!compactHtml.includes('role="switch"'),'Read-only compact view does not mount device controls');
+assert.ok(!compactHtml.includes('Foreign OLT'));
+assert.match(compactHtml,/data-level="normal"[^>]*>-18\.4 dBm<\/strong>/,'Recent online ONU renders measured RX');
+assert.match(compactHtml,/Customize Columns/);
+for(const state of ['los','offline','unknown']){
+ sqlite.prepare('UPDATE nms_olt_onus SET status=?').run(state);
+ routeData=await call('?view=network&q=shared');
+ const html=renderPage();
+ assert.doesNotMatch(html,/-18\.4 dBm/,'Retained RX is not current when ONU is '+state);
+ if(state==='los')assert.match(html,/data-level="loss"[^>]*>LOS<\/strong>/,'Explicit fresh LOS is red, independent of PPPoE');
+ else assert.doesNotMatch(html,/<strong[^>]*data-level="loss"[^>]*>/,'Offline or unknown does not imply LOS');
+}
+sqlite.prepare('UPDATE nms_olt_onus SET status=?,rx_power_dbm=?').run('online',-28.9);
+routeData=await call('?view=network&q=shared');
+assert.match(renderPage(),/data-level="warning"[^>]*>-28\.9 dBm<\/strong>/,'Weak RX uses existing warning threshold');
+sqlite.prepare('UPDATE nms_olt_onus SET rx_power_dbm=NULL').run();
+routeData=await call('?view=network&q=shared');
+assert.match(renderPage(),/data-level="unknown"[^>]*>—<\/strong>/,'A missing RX is never normal or zero');
+sqlite.prepare('UPDATE nms_olt_onus SET status=?,rx_power_dbm=?,last_seen_at=?').run('los',-18.4,time(-301));
+routeData=await call('?view=network&q=shared');
+assert.doesNotMatch(renderPage(),/<strong[^>]*data-level="loss"[^>]*>/,'Old LOS is not current LOS');
+sqlite.prepare('UPDATE nms_olt_onus SET status=?').run('online');
+sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-301));
+routeData=await call('?view=network&q=shared');
+assert.doesNotMatch(renderPage(),/-18\.4 dBm/,'Stale optical reading is not rendered as current');
+sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-5));
+sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=20");
+compact=await call('?view=network&q=shared');
+assert.ok(compact.clients.every(c=>!c.compactOptical),'Foreign device invalidates the compact mapping');
+sqlite.exec("UPDATE nms_olt_onus SET olt_device_id=10");
+principal=actor(100,'staff',['customers.view','network.olt.view']);
+queries=[];compact=await call('?view=network&q=shared');
+assert.equal(compact.canReadCompactOptical,false);
+assert.ok(compact.clients.every(c=>!c.compactOptical));
+assert.ok(queries.every(q=>!q.sql.includes('SELECT m.customer_id,d.name AS olt_name')));
+principal=actor(100,'staff',['customers.view','network.nms.view','network.olt.view']);
+queries=[];await call();
+assert.ok(queries.every(q=>!q.sql.includes('SELECT m.customer_id,d.name AS olt_name')),'Standard view does not add an optical query');
+failedQuery='nms_onu_pppoe_mappings';compact=await call('?view=network&q=shared');failedQuery='';
+assert.equal(compact.compactOpticalAvailable,false);
+assert.ok(compact.clients.every(c=>!c.compactOptical),'Optical read fails closed');
+const {buildRouterTopology}=load('app/components/RouterTopologyPanel.tsx');
+const device=(id,name,kind)=>({id,name,device_type:kind,vendor:null,model:null,status:'unknown'});
+const topologyFixture={routers:[{id:10,name:'Scoped Router',connection_mode:'agent',last_seen_at:null,last_discovery_at:null}],registered:[device(10,'Verified OLT','olt'),device(11,'Assigned switch','switch'),device(12,'Inferred OLT','olt'),device(13,'Unlinked','switch')],observations:[{device_id:10,router_id:10,local_interface:'sfp1',last_seen_at:time(-5),match_basis:'mac'},{device_id:999,router_id:10,local_interface:'foreign',last_seen_at:time(-5),match_basis:'mac'}],deviceLinks:[{device_id:11,router_id:10},{device_id:13,router_id:99}],assigned:[],inferred:[{device_id:12,router_id:10,customer_count:5}]};
+const topologyRows=plain(buildRouterTopology(topologyFixture,10));
+assert.deepEqual(topologyRows.map(r=>[r.device.id,r.evidence,r.port]),[[11,'assigned',null],[12,'inferred',null],[10,'observed','sfp1']]);
+assert.equal(buildRouterTopology(topologyFixture,99).length,0);
+const observedSwitch={device_id:11,router_id:10,local_interface:'sfp2',last_seen_at:time(-5),match_basis:'lldp_mndp'};
+const switchWithHistory={...topologyFixture,observations:[...topologyFixture.observations,observedSwitch,{...observedSwitch,local_interface:'old-port',last_seen_at:time(-901)},{...observedSwitch,local_interface:'future-port',last_seen_at:time(60)}]};
+let switchRow=buildRouterTopology(switchWithHistory,10,now).find(r=>r.device.id===11);
+assert.equal(switchRow.evidence,'observed');
+assert.equal(switchRow.port,'sfp2');
+assert.equal(switchRow.portConflict,false,'Stale and future neighbors cannot override recent router port evidence');
+switchRow=buildRouterTopology({...switchWithHistory,observations:[...switchWithHistory.observations,{...observedSwitch,local_interface:'sfp3'}]},10,now).find(r=>r.device.id===11);
+assert.equal(switchRow.port,null);
+assert.equal(switchRow.portConflict,true,'Multiple current router-side ports require review');
+switchRow=buildRouterTopology(switchWithHistory,10,now+961000).find(r=>r.device.id===11);
+assert.equal(switchRow.port,null,'Historical neighbor is never a current port mapping');
+// Execute the route's exact matched-neighbor read on an independent database.
+const discoverySource=fs.readFileSync('app/routes/network-olt-router-discovery.tsx','utf8');
+const queryStart=discoverySource.indexOf('SELECT c.device_id,c.router_id,r.name AS router_name,c.management_ip,');
+const queryEnd=discoverySource.indexOf('`)',queryStart);
+assert.ok(queryStart>=0&&queryEnd>queryStart);
+const discoverySql=discoverySource.slice(queryStart,queryEnd);
+const topologyDb=new DatabaseSync(':memory:');
+topologyDb.exec(`
+ CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
+ CREATE TABLE network_devices(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,device_type TEXT,type TEXT,status TEXT,mac_address TEXT,ip_address TEXT,management_host TEXT);
+ CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+ CREATE TABLE network_discovery_candidates(device_id INTEGER,router_id INTEGER,management_ip TEXT,identity TEXT,platform TEXT,mac_address TEXT,local_interface TEXT,last_seen_at TEXT,seen_count INTEGER,source TEXT,evidence TEXT,ignored_at TEXT);
+ INSERT INTO erp_mikrotik_routers VALUES(1,'A',1,1,1),(2,'B',2,2,1);
+ INSERT INTO staff_branch_scopes VALUES(100,1,1);
+ INSERT INTO network_devices VALUES(1,'Local switch',1,1,'switch','switch','active','AA:BB:CC:DD:EE:FF','192.0.2.1',NULL),
+ (2,'Foreign switch',2,2,'switch','switch','active','AA:BB:CC:DD:EE:FF','192.0.2.1',NULL),
+ (3,'Local OLT',1,1,'olt','olt','active',NULL,'192.0.2.3',NULL);
+ INSERT INTO network_discovery_candidates VALUES
+ (1,1,'192.0.2.1','Local switch',NULL,'AA:BB:CC:DD:EE:FF','sfp1','2026-11-25 00:00:00',1,'lldp_mndp','inventory_match',NULL),
+ (2,2,'192.0.2.1','Foreign switch',NULL,'AA:BB:CC:DD:EE:FF','foreign','2026-11-25 00:00:00',1,'lldp_mndp','inventory_match',NULL),
+ (1,1,'192.0.2.1','Local switch',NULL,'AA:BB:CC:DD:EE:FF','arp-only','2026-11-25 00:00:00',1,'arp','inventory_match',NULL),
+ (1,1,'192.0.2.1','Local switch',NULL,'AA:BB:CC:DD:EE:FF','ignored','2026-11-25 00:00:00',1,'lldp_mndp','inventory_match','2026-11-25'),
+ (3,1,'192.0.2.3','Local OLT',NULL,'11:22:33:44:55:66','ether1','2026-11-25 00:00:00',1,'lldp_mndp','inventory_match',NULL);
+ `);
+const topologyRead=topologyDb.prepare(discoverySql);
+assert.deepEqual(plain(topologyRead.all(0,1,0,100).map(row=>row.local_interface)),['sfp1'],'Only scoped, matched LLDP switch observations, not ARP/ignored/foreign');
+assert.deepEqual(plain(topologyRead.all(1,0,0,100).map(row=>row.local_interface)),['ether1'],'OLT grant does not expose switch observations');
+assert.equal(topologyRead.all(0,0,0,100).length,0);
+topologyDb.exec("INSERT INTO network_devices VALUES(4,'Duplicate local switch',1,1,'switch','switch','active','AA:BB:CC:DD:EE:FF','192.0.2.44',NULL)");
+assert.equal(topologyRead.all(0,1,0,100).length,0,'Current ambiguous inventory invalidates old match');
+topologyDb.close();
+
+
+console.log('PASS compact client/ONU view: scoped identity, optical freshness, permission denial, no extra default reads, existing controls, and evidence-specific router topology.');
 
 const {ClientNetworkDetails,ClientRemoteIpLink,ClientTrafficSparkline}=load('app/components/ClientNetworkDetails.tsx');
 const remoteIp=(ip,state='live')=>renderToStaticMarkup(React.createElement(UiLanguageContext.Provider,{value:'en'},React.createElement(ClientRemoteIpLink,{ip,state})));

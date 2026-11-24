@@ -40,7 +40,7 @@ vm.runInNewContext(output, {
       useRouteError: () => routeError,
       isRouteErrorResponse: value => value != null && typeof value.status === 'number' && typeof value.statusText === 'string' && typeof value.internal === 'boolean' && 'data' in value,
     };
-    if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/CustomerSearch','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
+    if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
     if (specifier === './lib/customer-updates') return customerUpdates;
     if (specifier === './lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected };
@@ -91,6 +91,21 @@ const searchModule = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/CustomerSearch.tsx','utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
 }).outputText, {exports:searchModule,require:name=>name==='react-router'?{Link:link}:require(name)});
+const networkNavModule = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/NetworkManagementNav.tsx','utf8'), {
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+}).outputText,{exports:networkNavModule,require:name=>name==='react-router'?{Link:link}:name.endsWith('.css')?{}:require(name)});
+// Test the actual shared network workspace visibility, not a copied menu.
+const sectionLinks=(role,permissions)=>networkNavModule.visibleNetworkSections(role,permissions).flatMap(section=>section.links.map(link=>link.to));
+assert.equal(sectionLinks(null,[]).length,0);
+assert.equal(sectionLinks('staff',['billing.view']).length,0);
+assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients'));
+assert.ok(!sectionLinks('staff',['customers.view']).includes('/modules/mikrotik'));
+assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/nms'));
+assert.ok(sectionLinks('staff',['network.olt.view']).includes('/network/olt-router-discovery#router-topology'));
+assert.ok(sectionLinks('admin',['*']).includes('/modules/mikrotik'));
+assert.ok(networkNavModule.isNetworkManagementPath('/network/switch/42'));
+assert.ok(!networkNavModule.isNetworkManagementPath('/billing/list'));
 let shellPath = '/billing/list', shellData;
 const localSearch = React.createElement('form', {method:'get',action:'/billing/list','aria-label':'Local billing search'},
   React.createElement('input',{name:'q',defaultValue:'local query'}),React.createElement('button',{type:'submit'},'Search billing'));
@@ -100,6 +115,7 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     if(name==='react'||name==='react/jsx-runtime')return require(name);
     if(name==='react-router')return {useLoaderData:()=>shellData,useLocation:()=>({pathname:shellPath,hash:''}),NavLink:link,Outlet:()=>localSearch};
     if(name==='./components/CustomerSearch')return searchModule;
+    if(name==='./components/NetworkManagementNav')return networkNavModule;
     if(name==='./lib/customer-updates')return customerUpdates;
     if(name==='./lib/use-ui-language')return {useUiLanguage:()=>({language:'en',t:value=>value,select:()=>{}})};
     if(name==='./lib/ui-navigation')return {navGroups:[]};
@@ -250,7 +266,7 @@ void (async () => {
       if (name.endsWith('.css')) return {};
       if ([
         './lib/use-ui-language', './lib/ui-catalog', './components/PublishedUi',
-        './lib/ui-navigation', './components/ErpAppearance', './components/StaffAccountMenu',
+        './lib/ui-navigation', './components/NetworkManagementNav', './components/ErpAppearance', './components/StaffAccountMenu',
         './components/PageHelp', './components/CustomerSearch',
         './lib/software-subscription', './locales', './lib/ui-language-context',
         './components/SessionLocationGuard', './components/StaffErpPageAudit',
