@@ -66,9 +66,6 @@ curl -fsS --max-time 4 --cacert "$qa/cert.pem" https://localhost:8443/api/mobile
 adb_limit 15s -s emulator-5554 reverse tcp:8443 tcp:8443
 adb_limit 15s -s emulator-5554 reverse --list | tee "$qa/evidence/adb-reverse.txt"
 test "$(adb_limit 15s -s emulator-5554 reverse --list | grep -c tcp:8443)" = 1
-host_namespace_is_loopback_only || { echo 'Host namespace missing loopback-only or route proof' >&2; exit 1; }
-qa_await_offline_radios emulator-5554 "$qa/evidence/prelaunch-guest-routes.txt"
-phase 'Guest radio and route checks passed immediately before synthetic launch'
 ap=bd.jupiter.erp.qaoffline
 adb_limit 15s -s emulator-5554 shell pm path "$ap"
 packages=$(adb_limit 15s -s emulator-5554 shell pm list packages bd.jupiter.erp.mobile)
@@ -80,15 +77,73 @@ adb_limit 15s -s emulator-5554 shell pm grant "$ap" android.permission.ACCESS_CO
 adb_limit 15s -s emulator-5554 shell pm grant "$ap" android.permission.ACCESS_FINE_LOCATION
 adb_limit 15s -s emulator-5554 shell cmd location set-location-enabled true
 adb_limit 15s -s emulator-5554 emu geo fix 90.1 23.5
-# Do not block on ActivityManager's window-drawn timing (-W). The UI smoke
-# independently requires the actual login/dashboard/portal screens to appear.
-adb_limit 30s -s emulator-5554 shell am start "$ap/.MainActivity" | tee "$qa/evidence/launch.txt"
-if grep -Eiq '(^Error|^Exception|unable to resolve)' "$qa/evidence/launch.txt"; then
-  echo 'Synthetic activity launch rejected' >&2; exit 1
+startup="$qa/evidence/app-startup.txt"
+record_startup() { printf '%s\n' "$1" >> "$startup"; }
+if [[ $(adb_limit 6s -s emulator-5554 emu avd name | head -n1 | tr -d '\r') != jupiter-qa ]]; then
+  record_startup 'display=wrong-avd'; exit 1
 fi
-phase 'Synthetic activity launch requested; awaiting actual UI evidence'
-python3 "$scripts/ui-smoke.py" "$qa/evidence"
-adb_limit 15s -s emulator-5554 shell pidof "$ap"
+adb_limit 6s -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
+adb_limit 6s -s emulator-5554 shell wm dismiss-keyguard
+awake_unlocked() {
+  local deadline=$((SECONDS+20)) power= policy=
+  while ((SECONDS<deadline)); do
+    if power=$(adb_limit 3s -s emulator-5554 shell dumpsys power 2>/dev/null) &&
+       policy=$(adb_limit 3s -s emulator-5554 shell dumpsys window policy 2>/dev/null) &&
+       grep -Eq '^[[:blank:]]*mWakefulness=Awake([[:space:]]|$)' <<<"$power" &&
+       awk '/KeyguardServiceDelegate/{k=1;next} k&&/^[[:blank:]]*showing=false[[:space:]]*$/{ok=1;exit} k&&/^[[:blank:]]*showing=/{exit} END{exit !ok}' <<<"$policy"; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+if ! awake_unlocked; then record_startup 'display=awake-unlocked-not-proven'; exit 1; fi
+record_startup 'display=awake-unlocked'
+host_namespace_is_loopback_only || { echo 'Host namespace missing loopback-only or route proof' >&2; exit 1; }
+qa_await_offline_radios emulator-5554 "$qa/evidence/prelaunch-guest-routes.txt"
+phase 'Guest radio and route checks passed immediately before synthetic launch'
+startup_diagnostics() {
+  local frames= exits= reasons=
+  if frames=$(adb_limit 5s -s emulator-5554 shell dumpsys gfxinfo "$ap" 2>/dev/null); then
+    if grep -Eq 'Total frames rendered: [1-9][0-9]*([[:space:]]|$)' <<<"$frames"; then
+      record_startup 'qa_frames=observed'
+    else record_startup 'qa_frames=none-reported'; fi
+  else record_startup 'qa_frames=query-unavailable'; fi
+  if exits=$(adb_limit 5s -s emulator-5554 shell dumpsys activity exit-info "$ap" 2>/dev/null); then
+    reasons=$(grep -Eo 'reason=(4|5|6|7) \(' <<<"$exits" |
+      awk -F '[= ]' '{ if($2==4) print "java-crash"; if($2==5) print "native-crash"; if($2==6) print "anr"; if($2==7) print "init-failure" }' |
+      sort -u | paste -sd, - || true)
+    record_startup "qa_exit=${reasons:-none-reported}"
+  else record_startup 'qa_exit=query-unavailable'; fi
+}
+if ! response=$(adb_limit 12s -s emulator-5554 shell am start -n "$ap/.MainActivity" 2>&1) ||
+   ! grep -Fq "cmp=$ap/.MainActivity" <<<"$response" ||
+   grep -Eiq '(^Error|^Exception|unable to resolve|Permission Denial)' <<<"$response"; then
+  record_startup 'start=not-accepted'; startup_diagnostics; exit 1
+fi
+record_startup 'start=accepted'
+await_resumed() {
+  local deadline=$((SECONDS+50)) pid= state=
+  while ((SECONDS<deadline)); do
+    if pid=$(adb_limit 4s -s emulator-5554 shell pidof "$ap" 2>/dev/null) &&
+       [[ ${pid//$'\r'/} =~ ^[0-9]+([[:space:]][0-9]+)*$ ]]; then
+      if [[ ${seen_pid:-no} == no ]]; then seen_pid=yes; record_startup 'qa_process=seen'; fi
+      if state=$(adb_limit 4s -s emulator-5554 shell dumpsys activity activities 2>/dev/null) &&
+         grep -Eq '(topResumedActivity|mResumedActivity)[^[:cntrl:]]*bd[.]jupiter[.]erp[.]qaoffline/([.]MainActivity|bd[.]jupiter[.]erp[.]qaoffline[.]MainActivity)([[:space:]}]|$)' <<<"$state"; then
+        return 0
+      fi
+    fi
+    sleep 1
+  done
+  return 1
+}
+if ! await_resumed; then record_startup 'qa_resumed=no'; startup_diagnostics; exit 1; fi
+record_startup 'qa_resumed=yes'
+if ! python3 "$scripts/ui-smoke.py" "$qa/evidence"; then
+  record_startup 'ui_smoke=failed'; startup_diagnostics; exit 1
+fi
+record_startup 'ui_smoke=passed'
+startup_diagnostics
 host_namespace_is_loopback_only || { echo 'Host namespace missing loopback-only or route proof' >&2; exit 1; }
 qa_await_offline_radios emulator-5554 "$qa/evidence/emulator-routes.txt"
 phase 'Synthetic UI and final independent guest isolation checks passed'
