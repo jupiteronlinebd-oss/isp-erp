@@ -654,6 +654,18 @@ const topologyFixture={routers:[{id:10,name:'Scoped Router',connection_mode:'age
 const topologyRows=plain(buildRouterTopology(topologyFixture,10));
 assert.deepEqual(topologyRows.map(r=>[r.device.id,r.evidence,r.port]),[[11,'assigned',null],[12,'inferred',null],[10,'observed','sfp1']]);
 assert.equal(buildRouterTopology(topologyFixture,99).length,0);
+const observedSwitch={device_id:11,router_id:10,local_interface:'sfp2',last_seen_at:time(-5),match_basis:'lldp_mndp'};
+const switchWithHistory={...topologyFixture,observations:[...topologyFixture.observations,observedSwitch,{...observedSwitch,local_interface:'old-port',last_seen_at:time(-901)},{...observedSwitch,local_interface:'future-port',last_seen_at:time(60)}]};
+let switchRow=buildRouterTopology(switchWithHistory,10,now).find(r=>r.device.id===11);
+assert.equal(switchRow.evidence,'observed');
+assert.equal(switchRow.port,'sfp2');
+assert.equal(switchRow.portConflict,false,'Stale and future neighbors cannot override recent router port evidence');
+switchRow=buildRouterTopology({...switchWithHistory,observations:[...switchWithHistory.observations,{...observedSwitch,local_interface:'sfp3'}]},10,now).find(r=>r.device.id===11);
+assert.equal(switchRow.port,null);
+assert.equal(switchRow.portConflict,true,'Multiple current router-side ports require review');
+switchRow=buildRouterTopology(switchWithHistory,10,now+901000).find(r=>r.device.id===11);
+assert.equal(switchRow.port,null,'Historical neighbor is never a current port mapping');
+
 console.log('PASS compact client/ONU view: scoped identity, optical freshness, permission denial, no extra default reads, existing controls, and evidence-specific router topology.');
 
 const {ClientNetworkDetails,ClientRemoteIpLink,ClientTrafficSparkline}=load('app/components/ClientNetworkDetails.tsx');
