@@ -2,6 +2,7 @@ import type {LoaderFunctionArgs} from "react-router";
 import {renderToStaticMarkup} from "react-dom/server";
 import {InvoiceSheet} from "../components/InvoiceSheet";
 import {printedBrand,printableInvoiceQuery,type PrintedInvoice} from "../lib/invoice-presentation";
+import {invoicePaperCss} from "../lib/invoice-paper";
 import printStyle from "../styles/invoice-sheet.css?inline";
 export async function loader({context,params,request}:LoaderFunctionArgs){
   const token=String(params.token||"");
@@ -14,7 +15,7 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
   if(!invoice)return missing();
   const brand=await printedBrand(db),lang=new URL(request.url).searchParams.get("lang")==="en"?"en":"bn",bn=lang==="bn";
   const html=renderToStaticMarkup(<html lang={lang}><head><meta charSet="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
-    <title>{bn?"ইনভয়েস":"Invoice"} · {invoice.invoice_number}</title><style>{printStyle}</style><style>{`
+    <title>{bn?"ইনভয়েস":"Invoice"} · {invoice.invoice_number}</title><style>{printStyle}</style><style>{invoicePaperCss("a4")}</style><style>{`
     body{margin:0;background:#eef4f7;padding:clamp(10px,3vw,32px);font:14px/1.5 Arial,sans-serif}nav,footer{max-width:810px;margin:10px auto}nav{display:flex;justify-content:flex-end;align-items:center;gap:14px}nav button{padding:8px 12px;background:#155778;color:white;border:0;border-radius:5px}footer{color:#425d71}@media print{body{padding:0;background:white}nav,footer{display:none}.jos-invoice{break-after:auto}}`}</style></head>
     <body><nav><a href={bn?"?lang=en":"?lang=bn"}>{bn?"English":"বাংলা"}</a><button id="print">{bn?"প্রিন্ট / PDF":"Print / Save PDF"}</button></nav>
     <InvoiceSheet invoice={invoice} brand={brand} language={lang} token={token}/><footer><a href="https://bill.jupiterbd.net">{bn?"বিল পেমেন্ট":"Bill payment"}</a> · {bn?"এটি আপনার ব্যক্তিগত ইনভয়েস লিংক।":"This is your private invoice link."}</footer>

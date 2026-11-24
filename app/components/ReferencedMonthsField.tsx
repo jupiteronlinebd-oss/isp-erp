@@ -1,20 +1,41 @@
 import { useState } from "react";
 import { MAX_REFERENCED_MONTHS, normalizeReferencedMonths, formatReferencedMonth } from "../lib/payment-referenced-months";
 
-export function ReferencedMonthsField({months, onChange, bn, available}: {months: string[]; onChange: (months:string[]) => void; bn: boolean; available: boolean}) {
-  const [month, setMonth] = useState("");
-  const next = normalizeReferencedMonths([...months, month]);
-  const canAdd = Boolean(available && next && !months.includes(month));
-  return <div className="quick-collect-month-references" role="group" aria-label={bn ? "উল্লেখিত মাস" : "Referenced months"}>
-    <label>{bn ? "উল্লেখিত মাস (ঐচ্ছিক)" : "Referenced months (optional)"}
-      <input type="month" disabled={!available} min="2000-01" max="2100-12" value={month} onChange={event => setMonth(event.target.value)} />
-    </label>
-    <button type="button" disabled={!canAdd} onClick={() => { if (next && canAdd) { onChange(next); setMonth(""); } }}>
-      {bn ? "মাস যোগ করুন" : "Add month"}
-    </button>
-    {!available&&<p role="alert">{bn ? "উল্লেখিত মাস এখন সংরক্ষণ করা যাচ্ছে না। আবার চেষ্টা করুন অথবা মাসগুলো সরান।" : "Referenced months are unavailable. Try again or remove the selected references before submitting."}</p>}
-    {months.length > 0 && <ul>{months.map(value => <li key={value}>{formatReferencedMonth(value,bn?"bn":"en")} <button type="button"
-      aria-label={(bn ? "মাস সরান " : "Remove month ") + formatReferencedMonth(value,bn?"bn":"en")} onClick={() => onChange(months.filter(item => item !== value))}>×</button></li>)}</ul>}
-    <small>{bn ? "শুধু উল্লেখের জন্য; অন্য মাসের ইনভয়েস পরিশোধ হবে না।" : "Reference tags only. Other months' invoices are not paid."}</small>
+export function ReferencedMonthsField({label, initialYear, months, onChange, bn, available}: {
+  label: string; initialYear: number; months: string[]; onChange: (months:string[]) => void; bn: boolean; available: boolean;
+}) {
+  const [year, setYear] = useState(Math.min(2100, Math.max(2000, initialYear)));
+  const language = bn ? "bn" : "en";
+  const monthName = (value: string) => formatReferencedMonth(value, language);
+  const toggleMonth = (value: string, checked: boolean) => {
+    if (!available) return;
+    const next = normalizeReferencedMonths(checked ? [...months, value] : months.filter(item => item !== value));
+    if (next) onChange(next);
+  };
+  return <div className="quick-collect-month-references" role="group" aria-label={label}>
+    <strong>{label}</strong>
+    {months.length > 0 && <ul>{months.map(value => <li key={value}>{monthName(value)} <button type="button"
+      aria-label={(bn ? "মাস সরান " : "Remove month ") + monthName(value)} onClick={() => onChange(months.filter(item => item !== value))}>×</button></li>)}</ul>}
+    {available ? <details className="quick-collect-reference-picker">
+      <summary>{bn?"মাস নির্বাচন করুন":"Select months"}</summary>
+      <label>{bn?"বছর":"Year"} <select value={year} onChange={event => setYear(Number(event.target.value))}>
+        {Array.from({length:101}, (_, index) => 2000+index).map(value => <option key={value} value={value}>{value.toLocaleString(language,{useGrouping:false})}</option>)}
+      </select></label>
+      <div role="group" className="quick-collect-month-list" aria-label={bn?"উল্লেখিত মাসের তালিকা":"Reference month choices"}>
+        {Array.from({length:12}, (_,index) => {
+          const value = year+"-"+String(index+1).padStart(2,"0");
+          const checked = months.includes(value);
+          return <label key={value}><input type="checkbox" data-collection-reference-month={value} checked={checked}
+            disabled={!checked&&months.length>=MAX_REFERENCED_MONTHS} onChange={event => toggleMonth(value,event.target.checked)} />{monthName(value)}</label>;
+        })}
+      </div>
+      {months.length>=MAX_REFERENCED_MONTHS&&<small>{bn?"সর্বোচ্চ ১২টি মাস নির্বাচন করা যায়।":"Up to 12 months can be selected."}</small>}
+    </details> : <>
+      <button type="button" data-collection-reference-month-disabled="" disabled>{bn?"মাস নির্বাচন করুন":"Select months"}</button>
+      {months.length>0
+        ? <p role="alert">{bn?"উল্লেখিত মাস এখন সংরক্ষণ করা যাচ্ছে না। আবার চেষ্টা করুন অথবা নির্বাচিত মাসগুলো সরান।":"Referenced months are unavailable. Try again or remove the selected references before submitting."}</p>
+        : <small aria-live="polite">{bn?"মাসের উল্লেখ সংরক্ষণ এখনো চালু হয়নি। নির্বাচিত ইনভয়েসের টাকা স্বাভাবিকভাবে জমা দিতে পারবেন।":"Saving reference months is not enabled yet. You can still collect this invoice."}</small>}
+    </>}
+    <small>{bn?"শুধু উল্লেখের জন্য; অন্য মাসের ইনভয়েস পরিশোধ হবে না।":"Reference tags only. Other months' invoices are not paid."}</small>
   </div>;
 }

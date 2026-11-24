@@ -71,7 +71,7 @@ function entryData(id,params){
  const row=rows.find(x=>x.id===id),authorized=!readOnlyMonitoring&&savedState?.canReadFinance!==false;
  const invoices=expandedRosterScenario&&row?.list_payment_status==='paid'?[{id:100+id,customer_id:id,invoice_number:'DEMO-OCT-'+id,amount:row.received,received:row.received,status:'paid',billing_period:'2026-10'}]:!row||row.period_payment_status==='no-invoice'?[]:[{id:100+id,customer_id:id,invoice_number:'JBD-2026-'+id,amount:row.period_amount,received:row.period_received,status:row.period_payment_status,billing_period:'2026-11'}];
  if(row&&search.get('entry')==='other-month'&&row.period_payment_status==='no-invoice')invoices.push({id:200+id,customer_id:id,invoice_number:'JBD-OCT-'+id,amount:400,received:0,status:'unpaid',billing_period:'2026-10'});
- return{initialCustomer:row,entry_period,entry_request,canCreate:authorized,canCreateInvoice:authorized,canPrintInvoice:authorized,canAssignReceiver:authorized,entryByName:"Fixture Cashier",canDiscount:authorized,canBackdate:false,staffId:19,staff:[{id:19,name:"Fixture Cashier"},{id:20,name:"Scoped Colleague"}],invoices:invoices.filter(invoice=>!entry_period||invoice.billing_period===entry_period)};
+ return{initialCustomer:row,entry_period,entry_request,canCreate:authorized,canCreateInvoice:authorized,canPrintInvoice:authorized,referencedMonthsAvailable:authorized&&search.get("references")==="enabled",canAssignReceiver:authorized,entryByName:"Fixture Cashier",canDiscount:authorized,canBackdate:false,staffId:19,staff:[{id:19,name:"Fixture Cashier"},{id:20,name:"Scoped Colleague"}],invoices:invoices.filter(invoice=>!entry_period||invoice.billing_period===entry_period)};
 }
 window.__fixtureRequests=[];
 const fixtureConnectionState=new Map();
@@ -270,6 +270,12 @@ const daily={initialCustomer:null,canCreate:true,canApprove:false,canAssignRecei
     approved_at:'2026-11-20',received_by_name:'Fixture Cashier',billing_period:'2026-11'}],
   page:1,pages:1,limit:25,total:1,period:'monthly',periodValue:'2026-11',from:'2026-11-01',to:'2026-11-30',q:'fixture',zones:[],staff:[],
   summary:{received:600,discount:0,transactions:1},due:{due:0},methodTotals:[]};
+if(search.get('collection-parity')==='1'){
+ const row=rows[1];
+ daily.payments=[{...daily.payments[0],customer_id:row.id,customer_name:row.name,client_code:row.client_code,
+   customer_phone:row.phone,invoice_id:102,amount:0,applied_amount:0,advance_amount:0,discount_amount:0,
+   monthly_bill:row.monthly_bill,balance_due:row.period_amount,payment_status:'pending',approved_at:null}];
+}
 const printInvoiceId=Number(search.get('invoice_id')||101);
 const printRow=rows.find(row=>row.id===printInvoiceId-100);
 const printData={invoices:printRow?[{id:printInvoiceId,invoice_number:'JBD-2026-'+printRow.id,amount:printRow.period_amount,
