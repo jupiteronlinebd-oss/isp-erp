@@ -5,6 +5,8 @@ import CustomerKycOcr from "../components/CustomerKycOcr";
 import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerMacScanner from "../components/CustomerMacScanner";
 import {CustomerFieldIssues,CustomerFieldMessage} from "../components/CustomerFieldIssues";
+import {CustomerEntrySettings} from "../components/CustomerEntrySettings";
+import {action as addCustomerAction} from "./customers.new";
 import { ConnectionDuration } from "../components/connection-duration";
 import { CustomerConnectionControl } from "../components/customer-connection-control";
 import { CustomerStatusToggle } from "../components/customer-status-toggle";
@@ -15,7 +17,7 @@ import { encryptNid } from "../lib/nid-encryption.server";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { getLatestNidBackDocument, nidBackHistoryStatement, validateCustomerImageUploads } from "../lib/customer-documents.server";
-import { Form, Link, redirect, useActionData, useLoaderData } from "react-router";
+import { Form, Link, redirect, useActionData, useFetcher, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
 const editable = ["name","phone","email","address","client_code","username","package_id","status","billing_status","connection_date","expire_date","billing_start_month","billing_day","box_id","occupation","special_note","registration_form_no","gender","date_of_birth","father_name","mother_name","mobile_number","district","upazila","present_address","permanent_address","road_number","house_number","facebook_url","linkedin_url","twitter_url","server_name","protocol_type","mikrotik_profile","connection_type","cable_requirement_m","fiber_code","core_number","core_color","device_type","device_serial","vendor","purchase_date","client_profile","client_type","reference_by","connected_by","assigned_to","affiliate_id"] as const;
@@ -78,7 +80,10 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
     WHERE r.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))
     ORDER BY r.name`).bind(isAdmin?1:0,session!.staffId).all<{id:number;name:string;connection_mode:string}>():{results:[] as {id:number;name:string;connection_mode:string}[]};
   const entryLayout=await readEntryLayout(db);
-  return { entryLayout, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  const canManageLocations=Boolean(isAdmin);
+  const canManageFields=hasPermission(session,"customers.create")&&(canManageLocations||hasPermission(session,"customers.form.manage"));
+  const used=canManageFields?(await db.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(db)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key):[];
+  return { entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -114,6 +119,22 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   }
   const current = await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
   if (!current) throw new Response("Customer not found", { status: 404 });
+  // Reuse the Add route's existing, authorized configuration actions. Only
+  // these two explicit configuration intents can be delegated; never creation.
+  if(form.get("intent")==="entry-layout"||form.get("intent")==="quick-add-location"){
+    const headers=new Headers(request.headers);
+    headers.delete("content-type");
+    headers.delete("content-length");
+    const configurationRequest=new Request(request.url,{method:"POST",headers,body:form});
+    const response=await addCustomerAction({context,params,request:configurationRequest} as ActionFunctionArgs);
+    if(form.get("intent")==="quick-add-location"&&response instanceof Response&&response.status>=300&&response.status<400){
+      // The creation form redirects back to itself; on edit, stay on the
+      // existing customer and let the fetcher revalidate the location options.
+      const destination=response.headers.get("Location");
+      if(destination&&new URL(destination,request.url).pathname==="/customers/new")return Response.json({saved:true});
+    }
+    return response;
+  }
   if(form.get("intent")==="extra-values") {
     const config=await readEntryLayout(db);
     await attachEntryValues(db,current);
@@ -611,11 +632,12 @@ function CustomerMapPicker({label,initialLatitude,initialLongitude}:{label:strin
 }
 
 function PppoeSecretField(){ return <label style={field}>PPPoE Secret / Password<input name="pppoe_secret" type="text" autoComplete="new-password" maxLength={256} placeholder="Enter new password; leave blank to keep current secret" style={control}/><small style={{color:"#64748b"}}>Password is visible while entering. Leave blank to retain the saved password.</small></label>; }
-function Input({label,name,value,type="text",required=false,placeholder="",multiline=false,step}:any) {
-  return <label className={type==="file"?"client-form-field client-file-field":"client-form-field"}><span className="jos-field-caption">{required?String(label).replace(/\s*\*$/,""):label}{required&&<em className="client-required" aria-hidden="true"> *</em>}</span>{multiline
+function Input({label,name,value,type="text",required=false,placeholder="",multiline=false,step,children}:any) {
+  return <label className={type==="file"?"client-form-field client-file-field":"client-form-field"}><span className="jos-field-caption">{required?String(label).replace(/\s*\*$/,""):label}{required&&<em className="client-required" aria-hidden="true"> *</em>}</span>{children || (multiline
     ? <textarea name={name} defaultValue={value??""} placeholder={placeholder} rows={name==="special_note"?1:3} style={{...control,resize:"vertical",minHeight:name==="special_note"?36:76}}/>
-    : <input style={control} name={name} type={type} step={step} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} defaultValue={value??""} required={required} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}}/>}
+    : <input style={control} name={name} type={type} step={step} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} defaultValue={value??""} required={required} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}}/>)}
     {type==="file" && <small>JPG, PNG, WebP · Max 5 MB</small>}
+    <CustomerFieldMessage name={name} value={required}/>
   </label>;
 }
 function Section({title,children,tone,id}:any) {
@@ -663,12 +685,19 @@ function EmployeeChoice({name,label,staff,selectLabel,required,initial=[]}:{init
 
 export default function EditCustomerPage() {
   const {t}=useUiLanguage();
-  const {entryLayout:layout,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {entryLayout:layout,canManageLocations,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
+  const locationFetcher=useFetcher<{saved?:boolean;error?:string}>();
+  const [quickTarget,setQuickTarget]=useState("");
+  const [quickZoneName,setQuickZoneName]=useState("");
+  const [quickSubZoneName,setQuickSubZoneName]=useState("");
+  const [quickBoxName,setQuickBoxName]=useState("");
   const [kycBusy,setKycBusy]=useState(false);
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
   const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
   const [boxId,setBoxId]=useState(String(c.box_id??""));
+  const filteredSubZones=(subZones as any[]).filter(x=>String(x.parent_id)===zoneId);
+  const filteredBoxes=(boxes as any[]).filter(x=>String(x.sub_zone_id)===subZoneId);
   const [selectedPackageId,setSelectedPackageId]=useState(String(c.package_id??""));
   const [monthlyBill,setMonthlyBill]=useState(String(c.monthly_bill??0));
   const [protocol,setProtocol]=useState(String(c.protocol_type??""));
@@ -717,9 +746,18 @@ export default function EditCustomerPage() {
     location:<CustomerMapPicker label={label("location")} initialLatitude={c.latitude} initialLongitude={c.longitude}/>,
     package_server:<label className="client-form-field"><span className="jos-field-caption">{label("package_server")}</span><input readOnly style={control} value={selectedPackage?.server_name||c.server_name||""}/></label>,
     protocol_type:<label className="client-form-field"><span className="jos-field-caption">{label("protocol_type")}</span><select name="protocol_type" value={protocol} onChange={e=>setProtocol(e.currentTarget.value)} style={control}><option value="">{t("Select Protocol")}</option>{[...new Set(["pppoe","ipoe","static-ip","hotspot","dhcp",...(protocol?[protocol]:[])])].map(v=><option key={v} value={v}>{({pppoe:"PPPoE",ipoe:"IPoE","static-ip":"Static IP",hotspot:"Hotspot",dhcp:"DHCP"} as Record<string,string>)[v]||v}</option>)}</select></label>,
-    zone:<label className="client-form-field"><span className="jos-field-caption">{label("zone")}</span><select name="zone" value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");setBoxId("");}} style={control}><option value="">{t("Select Zone")}</option>{(zones as any[]).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>,
-    sub_zone:<label className="client-form-field"><span className="jos-field-caption">{label("sub_zone")}</span><select name="sub_zone" value={subZoneId} onChange={e=>{setSubZoneId(e.target.value);setBoxId("");}} style={control}><option value="">{t("Select Sub Zone")}</option>{(subZones as any[]).filter(x=>String(x.parent_id)===zoneId).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>,
-    box_id:<label className="client-form-field"><span className="jos-field-caption">{label("box_id")}</span><select name="box_id" value={boxId} onChange={e=>setBoxId(e.target.value)} style={control}><option value="">{t("Select Box")}</option>{(boxes as any[]).filter(x=>String(x.sub_zone_id)===subZoneId).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}{boxId&&!(boxes as any[]).some(x=>String(x.id)===boxId)&&<option value={boxId}>{boxId}</option>}</select></label>,
+    zone:<div className="client-form-stack">
+          <Input required={required("zone")} label={label("zone")} name="zone"><select required={required("zone")} name="zone" value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");setBoxId("");}} style={control}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Input>
+          {canManageLocations && <details><summary style={{fontSize:11,color:"#21465e",fontWeight:700,cursor:"pointer"}}>＋ Add Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickZoneName} onChange={e=>{setQuickZoneName(e.target.value);setQuickTarget("");}} maxLength={120} placeholder="New Zone name" style={{...control,minHeight:34,padding:7}}/><button type="button" disabled={locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("zone");if(quickZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"zone",location_name:quickZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px"}}>Add</button></div>{quickTarget==="zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
+        </div>,
+    sub_zone:<div className="client-form-stack">
+          <Input required={required("sub_zone")} label={label("sub_zone")} name="sub_zone"><select required={required("sub_zone")} name="sub_zone" value={subZoneId} onChange={e=>{setSubZoneId(e.target.value);setBoxId("");}} disabled={!zoneId} style={control}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Input>
+          {canManageLocations && <details><summary style={{fontSize:11,color:zoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:zoneId?"pointer":"not-allowed"}}>＋ Add Sub Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickSubZoneName} onChange={e=>{setQuickSubZoneName(e.target.value);setQuickTarget("");}} disabled={!zoneId} maxLength={120} placeholder="New Sub Zone" style={{...control,minHeight:34,padding:7}}/><button type="button" disabled={!zoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("sub-zone");if(quickSubZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"sub-zone",parent_id:zoneId,location_name:quickSubZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:zoneId?1:.5}}>Add</button></div>{quickTarget==="sub-zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
+        </div>,
+    box_id:<div className="client-form-stack">
+          <Input required={required("box_id")} label={label("box_id")} name="box_id"><select required={required("box_id")} name="box_id" value={boxId} onChange={e=>setBoxId(e.target.value)} disabled={!subZoneId} style={control}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}{boxId&&!filteredBoxes.some((x:any)=>String(x.id)===boxId)&&<option value={boxId}>{boxId}</option>}</select></Input>{!subZoneId&&<input type="hidden" name="box_id" value={boxId}/>}
+          {canManageLocations && <details><summary style={{fontSize:11,color:subZoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:subZoneId?"pointer":"not-allowed"}}>＋ Add Box</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickBoxName} onChange={e=>{setQuickBoxName(e.target.value);setQuickTarget("");}} disabled={!subZoneId} maxLength={120} placeholder="New Box name" style={{...control,minHeight:34,padding:7}}/><button type="button" disabled={!subZoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("box");if(quickBoxName.trim())locationFetcher.submit({intent:"quick-add-location",category:"box",parent_id:subZoneId,location_name:quickBoxName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:subZoneId?1:.5}}>Add</button></div>{quickTarget==="box" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
+        </div>,
     connection_type:select("connection_type",choices("connection-type",["Fiber","Wireless","Ethernet","Other"],c.connection_type)),
     cable_requirement_m:fieldNode("cable_requirement_m","number"),
     fiber_code:fieldNode("fiber_code"),
@@ -777,7 +815,7 @@ export default function EditCustomerPage() {
     return nodes;
   }
   return <main className="new-customer-page">
-    <header className="client-form-intro"><div><Link to="/customers">{t("Customers")}</Link><h1>{t("Edit Customer")}</h1></div><div className="client-entry-header-actions"><span className="client-form-key"><em className="client-required" aria-hidden="true">*</em> {t("Required fields")}</span></div></header>
+    <header className="client-form-intro"><div><Link to="/customers">{t("Customers")}</Link><h1>{t("Edit Customer")}</h1></div><div className="client-entry-header-actions">{canManageFields&&<CustomerEntrySettings layout={layout} used={used}/>}<span className="client-form-key"><em className="client-required" aria-hidden="true">*</em> {t("Required fields")}</span></div></header>
     <CustomerFieldIssues issue={null}>
     <Form className="customer-edit-form" method="post" encType="multipart/form-data" onSubmit={e=>{if(kycBusy)e.preventDefault();}} onChange={e=>{const el=e.target;if(el instanceof HTMLSelectElement&&conditionSources.includes(el.name))setConditionValues(v=>({...v,[el.name]:el.value}));}} style={{background:"transparent",borderRadius:10,padding:0}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
