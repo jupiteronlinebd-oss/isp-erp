@@ -227,6 +227,15 @@ assert.equal(publicGrant.device.snmp_version,'v3');assert.equal(publicGrant.allo
 assert.equal(openSwitchSnmpSession(fakeSnmp,publicGrant.device,natPath,publicGrant.credential,{}).options.port,1161);
 for(const badLocal of [local,{...publicLocal,source_restriction_confirmed:false},{...publicLocal,port:1162},{...publicLocal,host:'1.1.1.1'}])
  await assert.rejects(pullOracleSnmpConfig(badLocal,"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response(publicCandidate)}));
+// OLT remote grants must use the same locally verified public path contract.
+const oltEndpoint="https://erp.example.net:8443/api/olt/collector";
+const oltCandidate={...publicCandidate,kind:"olt"};
+const oltGrant=await pullOracleSnmpConfig(publicLocal,"olt",syncKey,{collectorEndpoint:oltEndpoint,fetcher:async()=>response(oltCandidate)});
+assert.equal(oltGrant.device.host,natPath.host);assert.equal(oltGrant.device.port,natPath.port);assert.equal(oltGrant.allowCollect,false);
+for(const badLocal of [local,{...publicLocal,source_restriction_confirmed:false},{...publicLocal,port:1162},{...publicLocal,host:'1.1.1.1'}])
+ await assert.rejects(pullOracleSnmpConfig(badLocal,"olt",syncKey,{collectorEndpoint:oltEndpoint,fetcher:async()=>response({...oltCandidate,source_restriction_confirmed:true})}),/locally verified source restriction/);
+const oltPrivate=await pullOracleSnmpConfig(local,"olt",syncKey,{collectorEndpoint:oltEndpoint,fetcher:async()=>response({...candidate,kind:"olt"})});
+assert.equal(oltPrivate.device.host,candidate.host);assert.equal(oltPrivate.device.snmp_version,"v2c");
 const privateGrant=await pullOracleSnmpConfig({...local,snmp_version:'v3'},"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response({...publicCandidate,host:privatePath.host,port:privatePath.port,path_mode:'private'})});
 assert.equal(privateGrant.device.snmp_version,'v3');
 const active=await pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response(candidate)});
