@@ -384,12 +384,12 @@ async function checkBillingSettingsWorkflow(page,label){
   await dialog.waitFor({state:'hidden'});await assertSingleUpdate(page,before,'billing-settings');
   assert.equal(await page.locator('dialog[open].cbs-dialog').count(),0,'A verified expiry/grace/VIP save closes its form automatically');
   assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).length),successfulPostsBefore+1,'Successful settings save performs exactly one POST');
-  // The existing settings dialog restores focus in requestAnimationFrame after unmount.
+  // Closing the native modal must restore focus to the now-closed Action summary.
   await page.waitForFunction(element=>{
-    const target=element.open?element.querySelector('[data-roster-action="extend-date"]'):element.querySelector('summary');
-    return !!target&&target===document.activeElement&&target.getBoundingClientRect().width>0&&target.getBoundingClientRect().height>0;
+    const target=element.querySelector('summary');
+    return !element.open&&!!target&&target===document.activeElement&&target.getBoundingClientRect().width>0&&target.getBoundingClientRect().height>0;
   },await menu.elementHandle(),{timeout:3000}).catch(error=>{
-    throw new Error('Automatic close did not restore focus to the visible expiry trigger or closed Action summary',{cause:error});
+    throw new Error('Automatic close did not restore focus to the closed Action summary',{cause:error});
   });
   const saved=await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).at(-1));
   assert.deepEqual(saved.body,{customer_id:1,version:'1'.padStart(64,'0'),changes:{expiry:'2026-12-05',graceUntil:'2026-12-07',isVip:true,remarks:'Fixture requested extension and VIP protection.'}});
@@ -413,7 +413,9 @@ async function checkBillingSettingsWorkflow(page,label){
     assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url.includes('/billing-date/settings')).length),count+1,'No automatic settings retry');
     await dialog.locator('[data-menu-key="reload-billing-settings"]').click();await dialog.locator('[data-billing-setting="expiry"]').waitFor();
   }
-  await dialog.locator('[data-menu-key="close-billing-settings"]').click();await dialog.waitFor({state:'hidden'});await page.keyboard.press('Escape');
+  await dialog.locator('[data-menu-key="close-billing-settings"]').click();await dialog.waitFor({state:'hidden'});
+  await page.waitForFunction(element=>!element.open&&element.querySelector('summary')===document.activeElement,await menu.elementHandle(),{timeout:3000});
+  await page.keyboard.press('Escape');
 }
 async function checkGeneratedBillsWorkflow(page,label){
   const {profile,panel}=await openProfileBills(page);
