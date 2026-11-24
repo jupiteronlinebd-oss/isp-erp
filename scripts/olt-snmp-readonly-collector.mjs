@@ -6,7 +6,7 @@
  * Only subtree/GET-BULK operations are used. There are NO SNMP SET calls.
  */
 import { readFile } from "node:fs/promises";
-import { deliverSnmpBatch } from "./snmp-collector-delivery.mjs";
+import { deliverSnmpBatch, collectSnmpPaths } from "./snmp-collector-delivery.mjs";
 
 const configPath = process.argv[2] || process.env.OLT_COLLECTOR_CONFIG;
 if (!configPath) throw new Error("Usage: node olt-snmp-readonly-collector.mjs ./collector.json");
@@ -137,20 +137,20 @@ async function poll(olt) {
   if (!olt.columns || (!Array.isArray(olt.columns.pon) && !Array.isArray(olt.columns.onu))) {
     throw new Error("Vendor-specific PON/ONU MIB columns not configured for device " + olt.device_id);
   }
-  const session = sessionFor(olt);
-  try {
-    const pon = await sampleTable(session, "pon", olt.columns.pon || []);
-    const onu = await sampleTable(session, "onu", olt.columns.onu || []);
-    const rows = [...pon, ...onu];
+  const measured=await collectSnmpPaths(olt,olt.snmp_version,
+    path=>sessionFor({...olt,host:path.host,port:path.port}),
+    async session=>({pon:await sampleTable(session,"pon",olt.columns.pon||[]),
+      onu:await sampleTable(session,"onu",olt.columns.onu||[])}),
+    vb=>snmp.isVarbindError(vb));
+  const {pon,onu}=measured.data;
+  const rows=[...pon,...onu];
     if (!rows.length) {
       console.warn("OLT " + olt.device_id + ": no measured PON/ONU values; not changing ERP status");
       return;
     }
     await submit(olt, rows, new Date().toISOString());
-    console.log(new Date().toISOString(), "OLT", olt.device_id, "PON", pon.length, "ONU", onu.length);
-  } finally {
-    session.close();
-  }
+    console.log(new Date().toISOString(), "OLT", olt.device_id, "PON", pon.length, "ONU", onu.length,
+      "path", measured.mode, measured.index);
 }
 do {
   const started = Date.now();

@@ -12,7 +12,7 @@
  * NO SET calls, NO RouterOS configuration changes, NO secrets in HTTPS body.
  */
 import {readFile} from "node:fs/promises";
-import {deliverSnmpBatch} from "./snmp-collector-delivery.mjs";
+import {deliverSnmpBatch,collectSnmpPaths} from "./snmp-collector-delivery.mjs";
 const cfgPath=process.argv[2]||process.env.SWITCH_COLLECTOR_CONFIG;
 if(!cfgPath)throw Error("Supply a switch collector JSON config path");
 const config=JSON.parse(await readFile(cfgPath,"utf8"));
@@ -36,6 +36,7 @@ const OIDS={
  ifAlias:"1.3.6.1.2.1.31.1.1.1.18"
 };
 const previous=new Map();
+const previousPath=new Map();
 const text=value=>Buffer.isBuffer(value)?value.toString("utf8").trim():String(value??"").trim();
 const num=value=>{const n=Number(text(value));return Number.isFinite(n)&&n>=0&&Number.isSafeInteger(n)?n:null;};
 const counter64=value=>{
@@ -76,11 +77,20 @@ async function poll(switchConfig){
   throw Error("Invalid configured switch device id, host or SNMP port");
  if(!/^[A-Z][A-Z0-9_]*$/.test(communityName)||!process.env[communityName])
   throw Error("Set environment secret "+communityName);
- const session=snmp.createSession(host,process.env[communityName],{version:snmp.Version2c,port,timeout:3500,retries:1,transport:"udp4"});
- try{
-  const columns={};
-  for(const [name,oid] of Object.entries(OIDS))columns[name]=await walk(session,oid);
-  const now=Date.now(),stamp=new Date(now).toISOString(),ports=[];
+ const measured=await collectSnmpPaths({...switchConfig,host,port},"v2c",
+  path=>snmp.createSession(path.host,process.env[communityName],{version:snmp.Version2c,port:path.port,timeout:3500,retries:1,transport:"udp4"}),
+  async session=>{
+    const columns={};
+    for(const [name,oid] of Object.entries(OIDS))columns[name]=await walk(session,oid);
+    return columns;
+  },vb=>snmp.isVarbindError(vb));
+ const columns=measured.data;
+ const pathKey=measured.mode+":"+measured.index;
+ if(previousPath.has(deviceId)&&previousPath.get(deviceId)!==pathKey){
+   for(const key of previous.keys())if(key.startsWith(deviceId+":"))previous.delete(key);
+ }
+ previousPath.set(deviceId,pathKey);
+ const now=Date.now(),stamp=new Date(now).toISOString(),ports=[];
   const indexes=new Set([...columns.ifName.keys(),...columns.ifDescr.keys()]);
   for(const idx of [...indexes].sort((a,b)=>a-b)){
    if(ports.length>=450)break;
@@ -115,8 +125,7 @@ async function poll(switchConfig){
   for(let i=0;i<ports.length;i+=80){
     await deliverSnmpBatch(endpoint,token,{device_id:deviceId,snmp_version:"v2c",source_timestamp:stamp,ports:ports.slice(i,i+80)});
   }
-  console.log("Switch "+deviceId+": "+ports.length+" physical port readings uploaded");
- }finally{session.close();}
+  console.log("Switch "+deviceId+": "+ports.length+" physical port readings uploaded; path "+measured.mode+" "+measured.index);
 }
 let running=true;process.on("SIGINT",()=>{running=false;});process.on("SIGTERM",()=>{running=false;});
 do{
