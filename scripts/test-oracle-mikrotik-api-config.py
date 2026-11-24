@@ -58,6 +58,30 @@ assert 'onSubmit={saveRouter}' in page and '<MikrotikPppoeAgentSetup routers={sa
 assert 'onSubmit={prepareOracleConfig}' in page and 'enabled:false,mode:"read-only"' in page
 assert 'source_restriction_confirmed:false' in page and 'private_route_confirmed:false' in page
 assert 'erp_ingest_verified' not in page  # do not fake an ingest receipt
+# The ERP's simple Oracle form must retain entered custom ports (e.g. external
+# DST-NAT port 2207) and prefill saved inventory values, not silently reset to
+# the protocol default 8728/8729. This is UI-only, not public plain API approval.
+assert 'const [oraclePortDraft,setOraclePortDraft]=useState("")' in page
+assert 'setOraclePortDraft(selected&&selected.port>0?String(selected.port):"")' in page
+assert 'value={oraclePortDraft} onChange={e=>{oracleEndpointEdited.current=true;setOraclePortDraft(e.target.value);}}' in page
+# A status refresh must restore the staged custom endpoint without overwriting
+# an unsaved edit or mixing different router IDs / protocols.
+assert 'status.router_id===Number(oracleSelected)' in page
+assert '!oracleEndpointEdited.current&&current?.transport===registrationTransport' in page
+assert 'setOracleHostDraft(current.host);setOraclePortDraft(String(current.port))' in page
+assert 'data-section-key="mikrotik-connection-dialog"' in page and 'dialog.showModal()' in page
+assert 'name="mikrotik-row-oracle-connection"' in page and 'openRouterConnection(router)' in page
+assert 'name="mikrotik-refresh-list"' in page and 'void reloadRouters().then' in page
+assert 'canManage&&!routerLoadError&&<dialog' in page
+assert 'if(!connectionDialogOpen&&dialog?.open)' in page and 'dialog.close()' in page
+assert 'dialog.querySelectorAll<HTMLInputElement>' in page and 'password.value=""' in page
+assert 'connectionDialogOpen&&canManage&&canEditTelemetry' in page
+assert 'if(connectionDialogOpen&&(!canManage||routerLoadError))' in page
+assert 'Custom API port (1–65535)' in page
+assert 'port,transport:oracleTransport' in page
+assert 'Plain API authentication requires a verified protected private route' in page
+print("Oracle custom API port form preserves explicit user-entered and saved port values")
+
 print("Three transport choices preserve existing registration and keep legacy Oracle exports disabled")
 
 assert 'operation:"oracle_router_stage"' in page and 'operation:"oracle_router_status"' in page
