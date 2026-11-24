@@ -3917,6 +3917,7 @@ export const bn = {
   "Code / PPPoE / name / phone": "কোড / PPPoE / নাম / ফোন",
   "Code / PPPoE / name / phone / MAC / IP": "কোড / PPPoE / নাম / ফোন / MAC / IP",
   "Code / PPPoE / name / phone / IP": "কোড / PPPoE / নাম / ফোন / IP",
+  "PPPoE Caller MAC": "PPPoE কলার MAC",
   "Network search unavailable. Name, code, PPPoE and phone search still works.": "নেটওয়ার্ক অনুসন্ধান অনুপলব্ধ। নাম, কোড, PPPoE ও ফোন দিয়ে অনুসন্ধান চালু আছে।",
   "Showing {shown} of {total} clients": "{total} জনের মধ্যে {shown} জন গ্রাহক দেখানো হচ্ছে",
   "Server / Protocol": "সার্ভার / প্রোটোকল",
