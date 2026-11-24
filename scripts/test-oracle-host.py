@@ -8,6 +8,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
+import struct
+from types import SimpleNamespace
 import subprocess
 import tempfile
 import unittest
@@ -202,19 +205,90 @@ class LauncherTests(unittest.TestCase):
         controller = load("oracle-host-controller")
         self.assertEqual(controller.policy(json.loads(credential.read_text()), load("oracle-api-ssl-probe")), policy())
 
-    def test_systemd_credential_0440_is_accepted_without_relaxing_write_or_other(self):
-        credential = Path(self.temp.name) / "host.json"
-        credential.write_text(json.dumps(policy()))
-        argv = ["launcher", "--config", str(credential), "--state", str(self.state),
-                "--bootstrap", str(self.bootstrap)]
-        for mode, expected_stage in ((0o440, "credential_environment"),
-                                     (0o460, "credential_file"),
-                                     (0o444, "credential_file")):
-            with self.subTest(mode=oct(mode)):
-                credential.chmod(mode)
+    def test_systemd_credential_acl_is_exact_and_local_group_read_is_rejected(self):
+        controller = load("oracle-host-controller")
+        directory = Path("/run/credentials/jupiterbd-oracle-host.service")
+        source = directory / "host.json"
+        uid = 61123
+        undefined = 0xffffffff
+        entries = [(1, 4, undefined), (2, 4, uid), (4, 0, undefined),
+                   (16, 4, undefined), (32, 0, undefined)]
+
+        def acl(items):
+            return struct.pack("<I" + "HHI" * len(items), 2, *(v for e in items for v in e))
+
+        for module in (self.launcher, controller):
+            with self.subTest(module=module.__name__):
+                info = SimpleNamespace(st_mode=stat.S_IFREG | 0o440, st_size=300, st_uid=0)
+                with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": str(directory)}), \
+                     patch.object(module.os, "geteuid", return_value=uid), \
+                     patch.object(module.os, "getxattr", return_value=acl(entries)) as xattr:
+                    self.assertTrue(module.private_credential_mode(source, info, 123))
+                    xattr.assert_called_with(123, "system.posix_acl_access")
+                    self.assertFalse(module.private_credential_mode(source, SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_size=300, st_uid=uid+1), 123))
+                    self.assertFalse(module.private_credential_mode(Path("/tmp/host.json"), info, 123))
+                    for bad in ([(1, 4, undefined), (2, 4, uid + 1), *entries[2:]],
+                                [*entries[:2], (4, 4, undefined), *entries[3:]],
+                                [*entries[:4], (32, 4, undefined)],
+                                [*entries[:3], (8, 4, 123), *entries[3:]],
+                                [*entries[:3], (16, 6, undefined), entries[4]]):
+                        xattr.return_value = acl(bad)
+                        self.assertFalse(module.private_credential_mode(source, info, 123))
+                    xattr.return_value = acl(entries)
+                    with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": "/tmp"}):
+                        self.assertFalse(module.private_credential_mode(source, info, 123))
+                    xattr.side_effect = OSError("ACL unavailable")
+                    self.assertFalse(module.private_credential_mode(source, info, 123))
+                    info.st_uid = uid
+                    self.assertFalse(module.private_credential_mode(source, info, 123))
+                    info.st_mode = stat.S_IFREG | 0o444
+                    self.assertFalse(module.private_credential_mode(source, info, 123))
+                local = Path(self.temp.name) / (module.__name__ + "-local-host.json")
+                module.ROOT_UID = os.geteuid()
+                local.write_bytes(b"{}")
+                for mode in (0o400, 0o600):
+                    local.chmod(mode)
+                    self.assertEqual(module.read_host_policy(local), b"{}")
+                local.chmod(0o440)
+                with self.assertRaises(ValueError):
+                    module.read_host_policy(local)
+                local.chmod(0o400)
+                link = local.with_suffix(".link")
+                link.symlink_to(local)
+                try:
+                    with self.assertRaises(OSError):
+                        module.read_host_policy(link)
+                finally:
+                    link.unlink()
+
+    def test_systemd_credential_0440_startup_accepts_only_managed_acl(self):
+        directory = Path("/run/credentials/jupiterbd-oracle-host.service")
+        credential = directory / "host.json"
+        uid, undefined = 61123, 0xffffffff
+        raw_acl = struct.pack("<I" + "HHI" * 5, 2, 1, 4, undefined,
+                              2, 4, uid, 4, 0, undefined,
+                              16, 4, undefined, 32, 0, undefined)
+        local = Path(self.temp.name) / "startup-policy.json"
+        local.write_text(json.dumps(policy()))
+        local.chmod(0o400)
+        real_open = os.open
+        for mode, path, expected_stage in (
+                (0o440, credential, "credential_environment"),
+                (0o440, Path("/tmp/host.json"), "credential_file"),
+                (0o460, credential, "credential_file"),
+                (0o444, credential, "credential_file")):
+            with self.subTest(mode=oct(mode), path=path):
+                argv = ["launcher", "--config", str(path), "--state", str(self.state),
+                        "--bootstrap", str(self.bootstrap)]
                 output = io.StringIO()
                 with patch.object(self.launcher.sys, "argv", argv), \
-                     patch.dict(os.environ, {"JUPITER_ORACLE_CONFIG_TOKEN": "invalid"}), \
+                     patch.dict(os.environ, {"JUPITER_ORACLE_CONFIG_TOKEN": "invalid",
+                                             "CREDENTIALS_DIRECTORY": str(directory)}), \
+                     patch.object(self.launcher.os, "open", side_effect=lambda p, flags: real_open(local, flags)), \
+                     patch.object(self.launcher.os, "fstat", return_value=SimpleNamespace(
+                         st_mode=stat.S_IFREG | mode, st_size=300, st_uid=0)), \
+                     patch.object(self.launcher.os, "geteuid", return_value=uid), \
+                     patch.object(self.launcher.os, "getxattr", return_value=raw_acl), \
                      redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
                     self.launcher.main()
                 self.assertEqual(stopped.exception.code, 2)
@@ -267,12 +341,18 @@ class LauncherTests(unittest.TestCase):
                 if stage == "credential_file":
                     args[2] += ".missing"
                 stdout = io.StringIO()
+                real_open = os.open
+                def open_with_lock_fixture(path, *flags, **kwargs):
+                    if Path(path).name == "host.lock":
+                        if stage == "lock_file":
+                            raise error
+                        return 123
+                    return real_open(path, *flags, **kwargs)
                 with patch.object(self.launcher.sys, "argv", args), \
                      patch.dict(os.environ, {"JUPITER_ORACLE_CONFIG_TOKEN": token}), \
                      patch.object(self.launcher, "state_directory", return_value=self.state,
                                   side_effect=error if stage == "state_directory" else None), \
-                     patch.object(self.launcher.os, "open", return_value=123,
-                                  side_effect=error if stage == "lock_file" else None), \
+                     patch.object(self.launcher.os, "open", side_effect=open_with_lock_fixture), \
                      patch.object(self.launcher.fcntl, "flock",
                                   side_effect=error if stage == "lock_acquire" else None), \
                      redirect_stdout(stdout), self.assertRaises(SystemExit) as failed:

@@ -13,11 +13,60 @@ import os
 from pathlib import Path
 import re
 import ssl
+import stat
+import struct
 import sys
 from urllib.parse import urlencode
 
 CAPABILITIES = ["router-api-test"]
 MAX_ROUTERS = 1000
+ROOT_UID = 0
+
+
+# systemd v255 LoadCredential may keep root ownership and grant the service
+# UID ACL_READ; the POSIX ACL mask then appears as group-read in st_mode.
+# Launcher and independently executed bundle controller both enforce this
+# boundary. Never accept arbitrary group-readable local policy files.
+def private_credential_mode(path, info, fd):
+    mode = stat.S_IMODE(info.st_mode)
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 16384:
+        return False
+    if mode in (0o400, 0o600):
+        return info.st_uid == ROOT_UID
+    directory = Path("/run/credentials/jupiterbd-oracle-host.service")
+    uid = os.geteuid()
+    if (mode != 0o440 or info.st_uid != 0 or uid == 0
+            or path != directory / "host.json"
+            or os.environ.get("CREDENTIALS_DIRECTORY") != str(directory)):
+        return False
+    # Linux POSIX ACL xattr: version 2, little-endian tag/permissions/id.
+    # Only root and this exact named service UID can read; group object
+    # and other must have no access, and no extra named entries are allowed.
+    try:
+        raw = os.getxattr(fd, "system.posix_acl_access")
+    except OSError:
+        return False
+    undefined = 0xffffffff
+    expected = struct.pack("<I" + "HHI" * 5, 2,
+                           1, 4, undefined, 2, 4, uid,
+                           4, 0, undefined, 16, 4, undefined,
+                           32, 0, undefined)
+    return raw == expected
+
+
+def read_host_policy(path):
+    # Open once, refuse symlinks/special files, and validate/read the same fd.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not private_credential_mode(path, os.fstat(fd), fd):
+            raise ValueError("private host policy required")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(16385)
+        if not 0 < len(raw) <= 16384:
+            raise ValueError("private host policy required")
+        return raw
+    finally:
+        os.close(fd)
 
 
 def load_probe():
@@ -237,9 +286,7 @@ def main():
     try:
         probe = load_probe()
         source = Path(args.config)
-        if not source.is_file() or source.stat().st_mode & 0o077 or source.stat().st_size > 16384:
-            raise ValueError("private host policy required")
-        config = policy(probe.strict_json(source.read_bytes()), probe)
+        config = policy(probe.strict_json(read_host_policy(source)), probe)
         token = os.environ.get("JUPITER_ORACLE_CONFIG_TOKEN", "")
         if not re.fullmatch(r"[0-9a-f]{64}", token):
             raise ValueError("protected host key required")
