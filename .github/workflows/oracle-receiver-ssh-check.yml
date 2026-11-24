@@ -17,6 +17,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Checkout reviewed main for aggregate inspection
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Validate required configuration and authenticate (no deploy)
         env:
           ORACLE_DEPLOY_SSH_KEY: ${{ secrets.ORACLE_DEPLOY_SSH_KEY }}
@@ -37,3 +42,33 @@ jobs:
           ssh -i ~/.ssh/oracle_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" \
             'set -eu; test "$(whoami)" = ubuntu; test -f /opt/jupiterbd-collector/config/receiver.env; test -f /opt/jupiterbd-collector/data/receiver.db; sudo -n tar --version >/dev/null; sudo -n install --version >/dev/null; sudo -n mkdir --version >/dev/null; sudo -n chmod --version >/dev/null; sudo -n docker compose -f /opt/jupiterbd-collector/compose.yaml --project-directory /opt/jupiterbd-collector ps >/dev/null; curl --fail --silent --show-error --max-time 5 http://127.0.0.1:18080/health'
           echo 'Oracle SSH, sudo preflight and read-only receiver health check succeeded'
+          # Only operator-dispatched main runs may inspect the broader host.
+          # No credentials, config contents, process command lines or raw logs.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]; then
+            ssh -i ~/.ssh/oracle_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" 'bash -s' <<'REMOTE'
+          set -eu
+          echo '== Monitoring service readiness (not live device evidence) =='
+          for unit in jupiterbd-olt-collector.service jupiterbd-switch-collector.service jupiterbd-mikrotik-api-ssl.service; do
+            load="$(systemctl show "$unit" -p LoadState --value 2>/dev/null || true)"
+            active="$(systemctl show "$unit" -p ActiveState --value 2>/dev/null || true)"
+            case "$load" in loaded|not-found|masked|error|bad-setting) ;; *) load=unknown ;; esac
+            case "$active" in active|inactive|failed|activating|deactivating|reloading|maintenance|refreshing) ;; *) active=unknown ;; esac
+            printf '%s load=%s active=%s\n' "$unit" "$load" "$active"
+          done
+          echo '== Expected private configuration presence (no contents) =='
+          for file in /etc/jupiterbd/olt-collector.json /etc/jupiterbd/olt-collector.env /etc/jupiterbd/switch-collector.json /etc/jupiterbd/mikrotik-api-ssl.json; do
+            if test -f "$file"; then printf '%s present\n' "$file"; else printf '%s absent_or_not_visible\n' "$file"; fi
+          done
+          echo 'Service presence and bounded counts do not prove device polling, delivery ACK, or failover.'
+          REMOTE
+          fi
+      - name: Inspect existing receiver with shared read-only preflight
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        env:
+          ORACLE_DEPLOY_HOST: ${{ vars.ORACLE_DEPLOY_HOST }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Run the existing checked-in helper via stdin; do not copy or install files.
+          # A permission failure stays visible; never escalate privileges to read logs.
+          ssh -i ~/.ssh/oracle_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" 'python3 - --db /opt/jupiterbd-collector/data/receiver.db --limit 20' < tools/oracle-receiver/log_report_preflight.py

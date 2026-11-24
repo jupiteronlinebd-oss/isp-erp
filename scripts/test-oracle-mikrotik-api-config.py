@@ -6,6 +6,7 @@ Does not connect to devices, read credentials, or modify the ERP.
 import ipaddress
 import json
 import sys
+import subprocess
 from pathlib import Path
 
 def fail(message):
@@ -42,3 +43,6 @@ if example.get("username_env") != "JUPITER_MIKROTIK_API_USER":
 if example.get("management_host") != "PRIVATE_ROUTER_IP":
     fail("example must not embed a real management IP")
 print("Oracle MikroTik API-SSL optional config preflight passed (disabled; no network calls)")
+
+# Exercise the host probe protocol and fixed read-only command list without a network.
+subprocess.run([sys.executable, str(Path(__file__).parent / 'mikrotik/oracle-api-ssl-probe.py'), '--self-test'], check=True)
