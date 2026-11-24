@@ -17,7 +17,7 @@ const grantKey=(id:number)=>"nms.oracle.sync.device.v1."+id;
 const hashPattern=/^[a-f0-9]{64}$/;
 const hexToken=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
 type Registration={token_hash:string;generation:string};
-type Grant={generation:string;revision:string;expected_sys_name:string;expected_sys_object_id:string;last_result:"pending"|"passed"|"failed";verified_at:string|null;approved:boolean};
+type Grant={generation:string;authorization_nonce:string;revision:string;expected_sys_name:string;expected_sys_object_id:string;last_result:"pending"|"passed"|"failed";verified_at:string|null;approved:boolean};
 type DeviceRow={id:number;kind:string;host:string|null;port:number|null;version:string|null;mode:string|null;ciphertext:string|null;branch_id:number|null;pop_id:number|null;status:string|null;polling_enabled:number|null};
 export type OracleSyncEnv=AuthEnv&{NID_ENCRYPTION_KEY?:string};
 async function setting(db:D1Database,key:string){
@@ -30,7 +30,7 @@ function registration(raw:string|null){
 }
 function grant(raw:string|null){
  const g=parse<Grant>(raw);
- return g&&hashPattern.test(g.generation)&&hashPattern.test(g.revision)&&validIdentity(g.expected_sys_name,g.expected_sys_object_id)&&["pending","passed","failed"].includes(g.last_result)&&typeof g.approved==="boolean"?g:null;
+ return g&&hashPattern.test(g.generation)&&hashPattern.test(g.authorization_nonce)&&hashPattern.test(g.revision)&&validIdentity(g.expected_sys_name,g.expected_sys_object_id)&&["pending","passed","failed"].includes(g.last_result)&&typeof g.approved==="boolean"?g:null;
 }
 function validIdentity(name:unknown,oid:unknown){
  return typeof name==="string"&&name.length>0&&name.length<=255&&name.trim()===name&&!/[\u0000-\u001f\u007f]/.test(name)&&typeof oid==="string"&&oid.length<=128&&/^1(?:\.\d+){3,}$/.test(oid);
@@ -45,7 +45,7 @@ function ipv4Mode(host:string){
 async function rowFor(db:D1Database,id:number){
  return db.prepare("SELECT d.id,lower(coalesce(d.device_type,d.type,'')) AS kind,coalesce(d.management_host,d.ip_address) AS host,s.snmp_port AS port,s.snmp_version AS version,s.connection_mode AS mode,s.snmp_credential_ciphertext AS ciphertext,d.branch_id,d.pop_id,d.status,s.polling_enabled FROM network_devices d LEFT JOIN nms_device_settings s ON s.device_id=d.id WHERE d.id=?").bind(id).first<DeviceRow>();
 }
-async function candidate(env:OracleSyncEnv,r:DeviceRow|null,name:string,oid:string){
+async function candidate(env:OracleSyncEnv,r:DeviceRow|null,name:string,oid:string,authorizationNonce:string){
  if(!r||!["olt","switch"].includes(r.kind)||String(r.status||"").toLowerCase()==="archived"||!r.ciphertext||!r.host||
     !Number.isSafeInteger(r.port)||Number(r.port)<1||Number(r.port)>65535||r.polling_enabled!==0||!validIdentity(name,oid))return null;
  const path=ipv4Mode(r.host);
@@ -63,11 +63,11 @@ async function candidate(env:OracleSyncEnv,r:DeviceRow|null,name:string,oid:stri
    if(c?.security_level!=="authPriv"||c.auth_protocol!=="SHA1"||c.privacy_protocol!=="AES"||!valid(c.security_name,1,64)||!valid(c.auth_password,8,128)||!valid(c.privacy_password,8,128))return null;
    credential={security_name:c.security_name,auth_password:c.auth_password,privacy_password:c.privacy_password};
  }
- const revision=await digestHex(JSON.stringify([r.id,r.kind,r.host,r.port,r.version,r.mode,r.branch_id,r.pop_id,r.ciphertext,name,oid]));
+ const revision=await digestHex(JSON.stringify([r.id,r.kind,r.host,r.port,r.version,r.mode,r.branch_id,r.pop_id,r.ciphertext,name,oid,authorizationNonce]));
  return {device_id:r.id,kind:r.kind,host:r.host,port:r.port,version:r.version,path_mode:path,expected_sys_name:name,expected_sys_object_id:oid,revision,credential};
 }
-async function candidateOrNull(env:OracleSyncEnv,row:DeviceRow|null,name:string,oid:string){
- try{return await candidate(env,row,name,oid)}catch{return null}
+async function candidateOrNull(env:OracleSyncEnv,row:DeviceRow|null,name:string,oid:string,authorizationNonce:string){
+ try{return await candidate(env,row,name,oid,authorizationNonce)}catch{return null}
 }
 const noStore=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
 const fresh=(stamp:string|null)=>!!stamp&&Date.now()-Date.parse(stamp)>=0&&Date.now()-Date.parse(stamp)<=10*60_000;
@@ -96,7 +96,7 @@ export async function oracleSyncAdmin(env:OracleSyncEnv,staffId:number,body:any)
  const r=await rowFor(env.DB,id);
  if(!r||!["olt","switch"].includes(r.kind))return noStore({success:false,error:"Select an OLT or Switch."},404);
  const key=grantKey(id),old=await setting(env.DB,key),g=grant(old);
- const current=g&&reg&&g.generation===reg.generation?await candidateOrNull(env,r,g.expected_sys_name,g.expected_sys_object_id):null;
+ const current=g&&reg&&g.generation===reg.generation?await candidateOrNull(env,r,g.expected_sys_name,g.expected_sys_object_id,g.authorization_nonce):null;
  const matches=!!current&&current.revision===g?.revision;
  if(op==="oracle_sync_status")return noStore({success:true,registered:!!reg,authorized:matches,configured:!!g,expected_sys_name:g?.expected_sys_name||"",expected_sys_object_id:g?.expected_sys_object_id||"",last_result:matches?g?.last_result:"pending",verified_at:matches?g?.verified_at:null,approved:matches&&g?.approved===true,needs_reauthorize:!!g&&!matches});
  if(op==="oracle_sync_revoke"){
@@ -107,9 +107,11 @@ export async function oracleSyncAdmin(env:OracleSyncEnv,staffId:number,body:any)
  if(!reg)return noStore({success:false,error:"Generate the Oracle configuration key first."},409);
  if(op==="oracle_sync_authorize"){
    if(!validIdentity(body.expected_sys_name,body.expected_sys_object_id))return noStore({success:false,error:"Enter independently verified sysName and sysObjectID."},400);
-   const c=await candidateOrNull(env,r,body.expected_sys_name,body.expected_sys_object_id);
+   // A new authorization must never accept an ACK from an earlier grant, even for identical settings.
+   const authorizationNonce=hexToken();
+   const c=await candidateOrNull(env,r,body.expected_sys_name,body.expected_sys_object_id,authorizationNonce);
    if(!c)return noStore({success:false,error:"Save a paused Oracle connection with supported read-only credentials and valid IPv4 path first. Public OLT requires SHA1/AES SNMPv3 authPriv; Switch supports private v2c."},409);
-   const next:Grant={generation:reg.generation,revision:c.revision,expected_sys_name:c.expected_sys_name,expected_sys_object_id:c.expected_sys_object_id,last_result:"pending",verified_at:null,approved:false};
+   const next:Grant={generation:reg.generation,authorization_nonce:authorizationNonce,revision:c.revision,expected_sys_name:c.expected_sys_name,expected_sys_object_id:c.expected_sys_object_id,last_result:"pending",verified_at:null,approved:false};
    if(!await saveControl(env.DB,key,old,next,staffId,op,id))return noStore({success:false,error:"Grant changed; refresh."},409);
    return noStore({success:true,message:"Current saved revision authorized for Oracle read-only test; collection not approved."});
  }
@@ -128,7 +130,7 @@ export async function oracleSyncMachine(request:Request,env:OracleSyncEnv){
  if(!Number.isSafeInteger(id)||id<1)return noStore({success:false,error:"Device ID required"},400);
  const key=grantKey(id),raw=await setting(env.DB,key),g=grant(raw);
  if(!g||g.generation!==reg.generation)return noStore({success:false,error:"Device not authorized"},403);
- const r=await rowFor(env.DB,id),c=await candidateOrNull(env,r,g.expected_sys_name,g.expected_sys_object_id);
+ const r=await rowFor(env.DB,id),c=await candidateOrNull(env,r,g.expected_sys_name,g.expected_sys_object_id,g.authorization_nonce);
  if(!c||c.revision!==g.revision)return noStore({success:false,error:"Saved settings changed or unsupported; reauthorize in ERP"},409);
  if(request.method==="GET"){
    // No list/export: this token is limited to explicitly granted device revisions.
