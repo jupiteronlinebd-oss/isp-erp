@@ -71,6 +71,19 @@ class ControllerTests(unittest.TestCase):
         return self.controller.cycle(config or policy(), "d" * 64, "b" * 64, self.probe,
                                      manifest=self.manifest, request=self.request, run=self.run_probe)
 
+    def test_controller_accepts_systemd_credential_0440_only(self):
+        from types import SimpleNamespace
+        for mode, expected in ((0o440, True), (0o400, True),
+                               (0o460, False), (0o444, False),
+                               (0o540, False)):
+            with self.subTest(mode=oct(mode)):
+                info = SimpleNamespace(st_uid=0, st_mode=0o100000 | mode, st_size=317)
+                self.assertEqual(self.controller.credential_is_secure(info), expected)
+        self.assertFalse(self.controller.credential_is_secure(
+            SimpleNamespace(st_uid=1000, st_mode=0o100440, st_size=317)))
+        self.assertFalse(self.controller.credential_is_secure(
+            SimpleNamespace(st_uid=0, st_mode=0o100440, st_size=16385)))
+
     def test_discovers_new_router_and_dynamic_port_without_local_entry(self):
         result = self.cycle()
         self.assertEqual(result["passed"], 1)
