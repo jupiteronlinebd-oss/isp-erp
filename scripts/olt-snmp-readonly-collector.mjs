@@ -6,6 +6,7 @@
  * Only subtree/GET-BULK operations are used. There are NO SNMP SET calls.
  */
 import { readFile } from "node:fs/promises";
+import { deliverSnmpBatch } from "./snmp-collector-delivery.mjs";
 
 const configPath = process.argv[2] || process.env.OLT_COLLECTOR_CONFIG;
 if (!configPath) throw new Error("Usage: node olt-snmp-readonly-collector.mjs ./collector.json");
@@ -13,7 +14,7 @@ const config = JSON.parse(await readFile(configPath, "utf8"));
 const token = process.env.OLT_COLLECTOR_TOKEN || "";
 if (token.length < 32) throw new Error("A >=32-character OLT_COLLECTOR_TOKEN is required");
 const endpoint = new URL(config.endpoint);
-if (endpoint.protocol !== "https:" || endpoint.pathname !== "/api/olt/collector") {
+if (endpoint.protocol !== "https:" || endpoint.pathname !== "/api/olt/collector" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
   throw new Error("Collector endpoint must be an HTTPS /api/olt/collector URL");
 }
 if (!Array.isArray(config.olts) || !config.olts.length) throw new Error("At least one OLT must be configured");
@@ -121,20 +122,10 @@ async function sampleTable(session, type, fields) {
 async function submit(olt, rows, timestamp) {
   // Bounded D1 requests; all chunks of one poll share a timestamp for idempotency.
   for (let i = 0; i < rows.length; i += 100) {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Authorization": "Bearer " + token,
-        "Content-Type": "application/json",
-        "Accept": "application/json"
-      },
-      body: JSON.stringify({
-        device_id: olt.device_id, snmp_version: olt.snmp_version,
-        source_timestamp: timestamp, readings: rows.slice(i, i + 100)
-      }),
-      signal: AbortSignal.timeout(20000)
+    await deliverSnmpBatch(endpoint, token, {
+      device_id: olt.device_id, snmp_version: olt.snmp_version,
+      source_timestamp: timestamp, readings: rows.slice(i, i + 100)
     });
-    if (!response.ok) throw new Error("ERP ingest HTTP " + response.status + " for OLT " + olt.device_id);
   }
 }
 async function poll(olt) {

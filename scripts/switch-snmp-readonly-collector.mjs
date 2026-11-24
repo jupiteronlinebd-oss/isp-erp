@@ -12,11 +12,12 @@
  * NO SET calls, NO RouterOS configuration changes, NO secrets in HTTPS body.
  */
 import {readFile} from "node:fs/promises";
+import {deliverSnmpBatch} from "./snmp-collector-delivery.mjs";
 const cfgPath=process.argv[2]||process.env.SWITCH_COLLECTOR_CONFIG;
 if(!cfgPath)throw Error("Supply a switch collector JSON config path");
 const config=JSON.parse(await readFile(cfgPath,"utf8"));
 const endpoint=new URL(config.endpoint||"https://erp.jupiterbd.net/api/switch/collector");
-if(endpoint.protocol!=="https:"||endpoint.pathname!=="/api/switch/collector"||endpoint.username||endpoint.password)
+if(endpoint.protocol!=="https:"||endpoint.pathname!=="/api/switch/collector"||endpoint.username||endpoint.password||endpoint.search||endpoint.hash)
  throw Error("Endpoint must be HTTPS /api/switch/collector without embedded credentials");
 const token=process.env.SWITCH_COLLECTOR_TOKEN||"";
 if(token.length<32)throw Error("Set SWITCH_COLLECTOR_TOKEN secret (minimum 32 chars)");
@@ -52,17 +53,17 @@ const counter64=value=>{
 const safeCounter=value=>value!==null&&value<=BigInt(Number.MAX_SAFE_INTEGER)?Number(value):null;
 function walk(session,oid){
  return new Promise((resolve,reject)=>{
-  const records=new Map();let count=0;
+  const records=new Map();let count=0,tooMany=false;
   session.subtree(oid,12,values=>{
    for(const v of values){
     if(snmp.isVarbindError(v)||!v.oid.startsWith(oid+"."))continue;
     const index=Number(v.oid.slice(oid.length+1));
     if(!Number.isSafeInteger(index)||index<1)continue;
     records.set(index,v.value);
-    if(++count>1000)return true;
+    if(++count>1000){tooMany=true;return true;}
    }
    return false;
-  },error=>error?reject(error):resolve(records));
+  },error=>error?reject(error):tooMany?reject(new Error("SNMP table limit exceeded")):resolve(records));
  });
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -112,16 +113,12 @@ async function poll(switchConfig){
   if(!ports.length){console.warn("No verified physical Ethernet ports from switch "+deviceId);return;}
   // Maximum receiver batch is 512 ports and 160kB; split large sets safely.
   for(let i=0;i<ports.length;i+=80){
-    const response=await fetch(endpoint,{method:"POST",headers:{
-      Authorization:"Bearer "+token,"Content-Type":"application/json"
-    },body:JSON.stringify({device_id:deviceId,snmp_version:"v2c",source_timestamp:stamp,ports:ports.slice(i,i+80)}),
-      signal:AbortSignal.timeout(20000)});
-    if(!response.ok)throw Error("Switch collector ingest HTTP "+response.status);
+    await deliverSnmpBatch(endpoint,token,{device_id:deviceId,snmp_version:"v2c",source_timestamp:stamp,ports:ports.slice(i,i+80)});
   }
   console.log("Switch "+deviceId+": "+ports.length+" physical port readings uploaded");
  }finally{session.close();}
 }
-let running=true;process.on("SIGINT",()=>{running=false;});
+let running=true;process.on("SIGINT",()=>{running=false;});process.on("SIGTERM",()=>{running=false;});
 do{
  for(const switchConfig of config.switches){
   if(!running)break;
