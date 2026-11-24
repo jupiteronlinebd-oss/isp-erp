@@ -3,6 +3,7 @@
 No device access, secrets, database changes or service activation.
 """
 import json
+import ipaddress
 import re
 import sys
 from pathlib import Path
@@ -40,6 +41,36 @@ for olt in olts:
     version = olt.get("snmp_version")
     if version not in ("v2c", "v3"):
         fail(f"device {device_id}: SNMP version must be v2c/v3")
+    if "access_paths" in olt:
+        paths=olt["access_paths"]
+        name=olt.get("expected_sys_name")
+        obj=olt.get("expected_sys_object_id")
+        if not isinstance(name,str) or not name.strip() or name!=name.strip() or len(name)>255 or not isinstance(obj,str) or len(obj)>128 or not oid_pattern.fullmatch(obj):
+            fail(f"device {device_id}: verify SNMP identity before alternate paths")
+        if not isinstance(paths,list) or not 1<=len(paths)<=2:
+            fail(f"device {device_id}: configure one or two access paths")
+        private_networks=tuple(map(ipaddress.ip_network,("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","100.64.0.0/10")))
+        excluded=tuple(map(ipaddress.ip_network,("0.0.0.0/8","127.0.0.0/8","169.254.0.0/16","192.0.0.0/24","192.0.2.0/24","192.88.99.0/24","198.18.0.0/15","198.51.100.0/24","203.0.113.0/24","224.0.0.0/3")))
+        seen_paths=set()
+        for access in paths:
+            if not isinstance(access,dict) or set(access)!={"mode","host","port"} or not isinstance(access["host"],str) or type(access["port"]) is not int or not 1<=access["port"]<=65535:
+                fail(f"device {device_id}: invalid explicit SNMP path")
+            try:
+                ip=ipaddress.IPv4Address(access["host"])
+            except ValueError:
+                fail(f"device {device_id}: explicit IPv4 required")
+            private=any(ip in net for net in private_networks)
+            if access["mode"]=="private":
+                if not private:fail(f"device {device_id}: private path requires private IPv4")
+            elif access["mode"]=="dst_nat":
+                if version!="v3" or private or any(ip in net for net in excluded):
+                    fail(f"device {device_id}: public DST-NAT requires SNMPv3 authPriv")
+            else:fail(f"device {device_id}: invalid SNMP access mode")
+            key=(ip,access["port"])
+            if key in seen_paths:fail(f"device {device_id}: duplicate SNMP path")
+            seen_paths.add(key)
+        if (paths[0]["host"],paths[0]["port"])!=(host,port):
+            fail(f"device {device_id}: primary path must match host/port")
     required = ["community_env"] if version == "v2c" else ["auth_key_env", "priv_key_env"]
     for field in required:
         name = olt.get(field)

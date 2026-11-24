@@ -42,3 +42,21 @@ for mutate in (
     mutate(variant)
     check(variant, False)
 print("Oracle OLT configuration activation-gate tests passed")
+# Synthetic-only alternate path validation; no network requests.
+dual=json.loads(json.dumps(valid))
+dual["olts"][0].update(host="8.8.8.8",port=1161,expected_sys_name="fixture",
+    expected_sys_object_id="1.3.6.1.4.1.99999",access_paths=[
+        {"mode":"dst_nat","host":"8.8.8.8","port":1161},
+        {"mode":"private","host":"10.10.10.2","port":161}])
+check(dual,True)
+for mutate in (
+    lambda d:d.update(snmp_version="v2c",community_env="OLT_RO"),
+    lambda d:d.update(expected_sys_name=""),
+    lambda d:d["access_paths"][1].update(host="1.1.1.1"),
+    lambda d:d["access_paths"][1].update(mode="unknown"),
+    lambda d:d["access_paths"][1].update(secret="not-allowed"),
+    lambda d:d["access_paths"].append(d["access_paths"][0]),
+    lambda d:d.update(port=1162),
+):
+    c=json.loads(json.dumps(dual));mutate(c["olts"][0]);check(c,False)
+print("Explicit SNMP access path configuration gates passed")

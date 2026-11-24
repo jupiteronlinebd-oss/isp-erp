@@ -2,6 +2,78 @@
  * No polling, storage, scheduler or device control. The current receivers
  * deduplicate the same device/item/timestamp. This is in-process retry only.
  */
+
+import { isIP } from "node:net";
+// Explicit paths are opt-in. Existing single-host configurations are unchanged.
+const privateV4=host=>{
+  const [a,b]=host.split(".").map(Number);
+  return a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===100&&b>=64&&b<=127);
+};
+const publicV4=host=>{
+  const [a,b,c]=host.split(".").map(Number);
+  return !privateV4(host)&&a>0&&a<224&&a!==127&&!(a===169&&b===254)&&
+    !(a===192&&((b===0&&(c===0||c===2))||(b===88&&c===99)))&&
+    !(a===198&&(b===18||b===19||(b===51&&c===100)))&&!(a===203&&b===0&&c===113);
+};
+const SYS_NAME="1.3.6.1.2.1.1.5.0",SYS_OBJECT="1.3.6.1.2.1.1.2.0";
+export function resolveSnmpPaths(device,version){
+  if(device.access_paths===undefined)
+    return [{mode:"legacy",host:device.host,port:Number(device.port??161)}];
+  if(!Array.isArray(device.access_paths)||device.access_paths.length<1||device.access_paths.length>2)
+    throw Error("Configure one or two explicit SNMP access paths");
+  if(typeof device.expected_sys_name!=="string"||!device.expected_sys_name.trim()||
+     device.expected_sys_name!==device.expected_sys_name.trim()||device.expected_sys_name.length>255||
+     typeof device.expected_sys_object_id!=="string"||device.expected_sys_object_id.length>128||
+     !/^1(?:\.\d+){3,}$/.test(device.expected_sys_object_id))
+    throw Error("Verified SNMP identity required for explicit paths");
+  const seen=new Set();
+  const paths=device.access_paths.map(p=>{
+    if(!p||typeof p!=="object"||Array.isArray(p)||Object.keys(p).some(k=>!["mode","host","port"].includes(k))||
+       typeof p.host!=="string"||isIP(p.host)!==4||!Number.isSafeInteger(p.port)||p.port<1||p.port>65535)
+      throw Error("Invalid explicit SNMP path");
+    if(p.mode==="private"){
+      if(!privateV4(p.host))throw Error("Private path requires private IPv4");
+    }else if(p.mode==="dst_nat"){
+      if(version!=="v3"||!publicV4(p.host))throw Error("Public DST-NAT requires SNMPv3 authPriv");
+    }else throw Error("Unsupported SNMP access mode");
+    const key=p.host+":"+p.port;
+    if(seen.has(key))throw Error("Duplicate SNMP access path");
+    seen.add(key);return {mode:p.mode,host:p.host,port:p.port};
+  });
+  if(paths[0].host!==device.host||paths[0].port!==Number(device.port??161))
+    throw Error("Primary SNMP path must match host and port");
+  return paths;
+}
+async function verifyIdentity(session,device,isVarbindError){
+  const rows=await new Promise((resolve,reject)=>session.get([SYS_NAME,SYS_OBJECT],
+    (error,values)=>error?reject(error):resolve(values)));
+  if(!Array.isArray(rows)||rows.length!==2||rows.some(v=>!v||isVarbindError(v)))
+    throw Error("SNMP identity unavailable");
+  const name=rows.find(v=>v.oid===SYS_NAME),obj=rows.find(v=>v.oid===SYS_OBJECT);
+  const asText=v=>Buffer.isBuffer(v)?v.toString("utf8").trim():typeof v==="string"?v.trim():"";
+  if(!name||!obj||asText(name.value)!==device.expected_sys_name||
+     asText(obj.value)!==device.expected_sys_object_id)
+    throw Error("SNMP identity mismatch; reconcile configured device");
+}
+const transportFailure=e=>e?.name==="RequestTimedOutError"||
+  ["ETIMEDOUT","EHOSTUNREACH","ENETUNREACH","ECONNREFUSED"].includes(e?.code);
+export async function collectSnmpPaths(device,version,openSession,collect,isVarbindError){
+  const paths=resolveSnmpPaths(device,version);
+  for(let i=0;i<paths.length;i++){
+    const path=paths[i];let session;
+    try{
+      session=openSession(path);
+      if(path.mode!=="legacy")await verifyIdentity(session,device,isVarbindError);
+      // Complete sample from one session only. Delivery remains outside path
+      // selection, so an ERP failure cannot trigger a duplicate device poll.
+      return {data:await collect(session),mode:path.mode,index:i};
+    }catch(e){
+      if(path.mode==="legacy"||i===paths.length-1||!transportFailure(e))throw e;
+    }finally{if(session)session.close();}
+  }
+  throw Error("No verified SNMP path");
+}
+
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, pause=sleep, maxAttempts=3}={}) {
   const url = new URL(endpoint);

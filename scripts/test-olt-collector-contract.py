@@ -33,7 +33,7 @@ print("OLT collector/receiver compatibility checks passed")
 import subprocess
 subprocess.run(["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
-import {deliverSnmpBatch} from './scripts/snmp-collector-delivery.mjs';
+import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths} from './scripts/snmp-collector-delivery.mjs';
 const token='x'.repeat(32), stamp='2026-11-24T00:00:00.000Z';
 const batch={device_id:7,snmp_version:'v2c',source_timestamp:stamp,readings:[{key:'fixture'}]};
 const url='https://erp.jupiterbd.net/api/olt/collector';
@@ -58,5 +58,40 @@ let attempts=0;await assert.rejects(deliverSnmpBatch(url,token,batch,{fetcher:as
 const sw={device_id:7,source_timestamp:stamp,ports:[{}]};
 await deliverSnmpBatch('https://erp.jupiterbd.net/api/switch/collector',token,sw,{fetcher:async()=>response({success:true,device_id:7,accepted:1,source_timestamp:stamp})});
 await assert.rejects(deliverSnmpBatch('https://user:pass@erp.jupiterbd.net/api/olt/collector',token,batch,{fetcher:async()=>assert.fail('unexpected fetch')}));
+
+const privatePath={mode:'private',host:'10.44.0.2',port:161};
+const natPath={mode:'dst_nat',host:'8.8.8.8',port:1161};
+const d={host:natPath.host,port:natPath.port,expected_sys_name:'fixture',
+ expected_sys_object_id:'1.3.6.1.4.1.99999',access_paths:[natPath,privatePath]};
+assert.equal(resolveSnmpPaths({host:'10.1.0.2'},'v2c')[0].mode,'legacy');
+assert.equal(resolveSnmpPaths(d,'v3').length,2);
+assert.throws(()=>resolveSnmpPaths(d,'v2c'));
+assert.throws(()=>resolveSnmpPaths({...d,expected_sys_name:''},'v3'));
+assert.throws(()=>resolveSnmpPaths({...d,access_paths:[natPath,natPath]},'v3'));
+assert.throws(()=>resolveSnmpPaths({...d,access_paths:[natPath,{...privatePath,host:'1.1.1.1'}]},'v3'));
+let opened=[],closed=[],collected=[];
+function session(path,kind){
+ opened.push(path.mode);
+ return {
+   get(oids,cb){
+     if(kind==='timeout'&&path.mode==='dst_nat'){cb(Object.assign(Error('offline'),{name:'RequestTimedOutError'}));return;}
+     if(kind==='auth'){cb(Error('auth denied'));return;}
+     cb(null,[{oid:oids[0],value:Buffer.from(kind==='wrong'?'other':'fixture')},
+       {oid:oids[1],value:'1.3.6.1.4.1.99999'}]);
+   },
+   close(){closed.push(path.mode);}
+ };
+}
+const result=await collectSnmpPaths(d,'v3',p=>session(p,'timeout'),async()=>{collected.push('sample');return [1]},()=>false);
+assert.equal(result.mode,'private');
+assert.deepEqual(opened,['dst_nat','private']);assert.deepEqual(closed,opened);assert.deepEqual(collected,['sample']);
+for(const [kind,message] of [['wrong',/identity mismatch/],['auth',/auth denied/]]){
+ opened=[];closed=[];
+ await assert.rejects(collectSnmpPaths(d,'v3',p=>session(p,kind),async()=>assert.fail('unexpected poll'),()=>false),message);
+ assert.deepEqual(opened,['dst_nat']);assert.deepEqual(closed,opened);
+}
+opened=[];closed=[];
+const ok=await collectSnmpPaths(d,'v3',p=>session(p,'ok'),async()=>[2],()=>false);
+assert.equal(ok.mode,'dst_nat');assert.deepEqual(opened,['dst_nat']);assert.deepEqual(closed,opened);
 """],check=True)
 print("Synthetic SNMP shared delivery retry and ACK checks passed")
