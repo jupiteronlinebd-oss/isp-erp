@@ -1,5 +1,5 @@
 // Actual route/component server rendering regression. Only route context and
-// unused server dependencies are stubbed; no D1, HTTP or device writes occur.
+// dependencies unused during SSR are stubbed; no D1, HTTP or device writes occur.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -28,6 +28,8 @@ function loadLocalTypescript(filename) {
     require(specifier) {
       if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
       if (specifier === 'react-router') return {Link:require('react-router').Link,NavLink:require('react-router').NavLink,useLoaderData:()=>routeData};
+      // Downloads never run during SSR; fail if the real setup card tries one.
+      if (specifier === '../lib/oracle-host-installer') return {default:unexpected};
       if (!specifier.startsWith('.')) throw new Error('Unexpected language import: ' + specifier);
       const base = path.resolve(path.dirname(absolute), specifier);
       if (base.endsWith('.json')) return {default:JSON.parse(fs.readFileSync(base,'utf8'))};
@@ -98,6 +100,7 @@ vm.runInNewContext(output, {
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
     };
     if (specifier === '../components/RouterCollectionSettings') return loadLocalTypescript('app/components/RouterCollectionSettings.tsx');
+    if (specifier === '../components/OracleSetupCard') return loadLocalTypescript('app/components/OracleSetupCard.tsx');
     if (specifier === '../components/NetworkLocationFields') return loadLocalTypescript('app/components/NetworkLocationFields.tsx');
     if (specifier === '../lib/mikrotik-telemetry-registrations.server') return loadLocalTypescript('app/lib/mikrotik-telemetry-registrations.server.ts');
     if (specifier === '../components/RouterFailoverSettings') return {RouterFailoverSettings:()=>null};
@@ -164,6 +167,13 @@ for (const moduleName of ['olts', 'switches']) {
   assert.ok(html.includes('নিবন্ধিত ডিভাইস'));
 }
 console.log('PASS actual network inventory SSR: 16 OLT/Switch, English/Bangla, empty/populated and read-only/manage scenarios plus two real-language-hook renders; no browser globals, HTTP, D1 or device calls.');
+
+const oracleSetup = loadLocalTypescript('app/components/OracleSetupCard.tsx').default;
+const oracleSetupHtml = renderToStaticMarkup(React.createElement(oracleSetup));
+assert.match(oracleSetupHtml, /id="mikrotik-oracle-setup"/);
+assert.match(oracleSetupHtml, /name="oracle-setup-download"/);
+assert.match(oracleSetupHtml, /name="oracle-setup-status"/);
+console.log('PASS actual Oracle setup SSR: renders the central setup card without browser globals, HTTP or installer execution.');
 
 // Render the actual Traffic Graph child as well. Its parent having a language
 // hook cannot provide a lexical `t` binding to this separate component. Export
