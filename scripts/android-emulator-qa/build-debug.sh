@@ -96,7 +96,7 @@ PYAPK
 mkdir -p "$qa/evidence"
 printf 'source=%s\nprofile=isolated debug overlay only\norigin=https://localhost:8443\n' "$GITHUB_SHA" > "$qa/evidence/provenance.txt"
 sha256sum "$qa/qa.apk" >> "$qa/evidence/provenance.txt"
-sha256sum app.json src/lib/api.ts android/app/src/main/AndroidManifest.xml android/app/src/main/res/xml/qa_network.xml android/app/build.gradle >> "$qa/evidence/provenance.txt"
+sha256sum app.json src/lib/api.ts src/auth/auth-context.tsx android/app/src/main/AndroidManifest.xml android/app/src/main/res/xml/qa_network.xml android/app/build.gradle >> "$qa/evidence/provenance.txt"
 apkanalyzer="$(find -L "$sdk/cmdline-tools" -type f -name apkanalyzer -executable | sort -V | tail -1)"
 test -n "$apkanalyzer"
 test "$("$apkanalyzer" manifest application-id "$qa/qa.apk")" = bd.jupiter.erp.qaoffline

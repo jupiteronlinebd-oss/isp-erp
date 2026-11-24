@@ -139,9 +139,19 @@ await_resumed() {
 }
 if ! await_resumed; then record_startup 'qa_resumed=no'; startup_diagnostics; exit 1; fi
 record_startup 'qa_resumed=yes'
+# Only allowlisted constant markers are retained; raw logcat is never archived.
+capture_auth_stages() {
+  adb_limit 8s -s emulator-5554 logcat -d -s ReactNativeJS:V 2>/dev/null |
+    grep -oE 'JUPITER_QA_AUTH (login-start|permission-start|gps-start|gps-returned|storage-clear-start|request-start|request-returned|storage-save-start|identity-start|identity-returned|login-failed)' > "$qa/evidence/auth-stages.txt" || true
+  if [[ ! -s "$qa/evidence/auth-stages.txt" ]]; then
+    printf '%s\n' 'No allowlisted auth stages observed' > "$qa/evidence/auth-stages.txt"
+  fi
+}
 if ! python3 "$scripts/ui-smoke.py" "$qa/evidence"; then
+  capture_auth_stages
   record_startup 'ui_smoke=failed'; startup_diagnostics; exit 1
 fi
+capture_auth_stages
 record_startup 'ui_smoke=passed'
 startup_diagnostics
 host_namespace_is_loopback_only || { echo 'Host namespace missing loopback-only or route proof' >&2; exit 1; }
