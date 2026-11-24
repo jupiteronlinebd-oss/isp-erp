@@ -1,6 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { digestHex, getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
-import { encryptNmsSnmpCredential, oracleSyncAdmin } from "../lib/nms-snmp-secret.server";
+import { encryptNmsSnmpCredential, oracleSyncAdmin, oracleRouterAdmin } from "../lib/nms-snmp-secret.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { loadClientNetworkObservations } from "../lib/online-client-monitoring.server";
 import { VERIFIED_CUSTOMER_ONU_SQL } from "../lib/verified-customer-onu.server";
@@ -78,6 +78,10 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!isSameOrigin(request))return json({success:false,error:"Cross-origin request blocked"},403);
  let body:any;try{body=await request.json();}catch{return json({success:false,error:"Malformed JSON"},400);}
  const operation=text(body?.operation,50);
+ if(operation?.startsWith("oracle_router_")){
+   if(!admin(session)||!hasPermission(session,"network.mikrotik.manage"))return json({success:false,error:"Administrator MikroTik management permission required"},403);
+   return oracleRouterAdmin(env as AuthEnv&{NID_ENCRYPTION_KEY?:string},session.staffId,body);
+ }
  if(operation?.startsWith("oracle_sync_")){
    if(!admin(session))return json({success:false,error:"Administrator permission required for Oracle grants"},403);
    return oracleSyncAdmin(env as AuthEnv&{NID_ENCRYPTION_KEY?:string},session.staffId,body);
