@@ -1,4 +1,6 @@
 export const en = {
+  "Conflicting router ports": "Conflicting router ports",
+  "Switch port status": "Switch port status",
   "Router summary": "Router summary",
   "Telemetry & link history": "Telemetry & link history",
   "Port status & traffic": "Port status & traffic",
