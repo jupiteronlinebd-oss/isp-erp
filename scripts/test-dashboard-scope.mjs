@@ -323,6 +323,37 @@ assert.equal((await saveCards({...layoutInput,order:["month","month"]})).status,
 assert.equal((await saveCards({...layoutInput,topMenu:["not-a-shortcut"]})).status,400);
 assert.equal((await saveCards({...layoutInput,topMenu:["receive","receive"]})).status,400);
 assert.equal((await saveCards({...layoutInput,attendanceTitlePosition:"nowhere"})).status,400);
+// Session dependency outages must fail closed without misreporting expiry or
+// changing the persisted card layout. Origin checks still precede auth lookup.
+const originalSessionLookup=context.getStaffSession;
+const storedLayout=()=>sqlite.prepare("SELECT value FROM settings WHERE key=?").get(context.layoutKey);
+const beforeLayout=storedLayout(),beforeAuthQueries=queries;
+let strictLookups=0;
+context.getStaffSession=async(_env,_request,touch,options)=>{
+  strictLookups++;
+  assert.equal(touch,false);
+  assert.equal(options?.throwOnError,true);
+  throw Error('Private session dependency failure');
+};
+try {
+  assert.equal((await saveCards(layoutInput,"https://invalid.example")).status,403);
+  assert.equal(strictLookups,0);
+  for(const response of [await apiCall(),await saveCards(layoutInput)]){
+    assert.equal(response.status,503);
+    assert.equal(response.headers.get("Cache-Control"),"no-store");
+    const body=await response.json();
+    assert.equal(body.retryable,true);
+    assert.equal(body.error,"Session verification temporarily unavailable");
+    assert.ok(!JSON.stringify(body).includes("Private session dependency failure"));
+  }
+  assert.equal(strictLookups,2);
+  assert.equal(queries,beforeAuthQueries);
+  assert.deepEqual(storedLayout(),beforeLayout);
+} finally {context.getStaffSession=originalSessionLookup;}
+principal=null;
+assert.equal((await saveCards(layoutInput)).status,401);
+assert.deepEqual(storedLayout(),beforeLayout);
+principal=actor(900,["*"],"admin");
 const created=await saveCards({...layoutInput,topMenu:["tickets","receive"],attendanceTitlePosition:"right"});assert.equal(created.status,200);
 const saved=(await created.json()).layout;
 assert.equal((await saveCards(layoutInput)).status,409);
