@@ -3907,6 +3907,7 @@ export const en = {
   "Code / PPPoE / name / phone": "Code / PPPoE / name / phone",
   "Code / PPPoE / name / phone / MAC / IP": "Code / PPPoE / name / phone / MAC / IP",
   "Code / PPPoE / name / phone / IP": "Code / PPPoE / name / phone / IP",
+  "PPPoE Caller MAC": "PPPoE Caller MAC",
   "Network search unavailable. Name, code, PPPoE and phone search still works.": "Network search unavailable. Name, code, PPPoE and phone search still works.",
   "Showing {shown} of {total} clients": "Showing {shown} of {total} clients",
   "Server / Protocol": "Server / Protocol",
