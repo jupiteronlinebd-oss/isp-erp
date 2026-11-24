@@ -131,6 +131,8 @@ jobs:
           node --experimental-strip-types scripts/test-cloud-ip-log-export.mjs
           python scripts/test-cloud-ip-log-forwarder.py
           python scripts/test-oracle-log-readonly-adapter.py
+      - name: Oracle MikroTik API-SSL offline readiness and measurement contract
+        run: python scripts/test-oracle-mikrotik-api-config.py
       - name: Live client IP freshness and Branch POP isolation
         run: node scripts/test-online-clients-monitoring.mjs
       - name: Existing Router Agent safe upgrade guards

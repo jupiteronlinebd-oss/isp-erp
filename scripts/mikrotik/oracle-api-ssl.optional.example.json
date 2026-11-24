@@ -19,6 +19,8 @@
     "read_pppoe_active": true,
     "read_interface_traffic": true,
     "read_router_health": true,
-    "allow_pppoe_changes": false
+    "allow_pppoe_changes": false,
+    "expected_routerboard_serial": null,
+    "bandwidth_interface": null
   }
 }
