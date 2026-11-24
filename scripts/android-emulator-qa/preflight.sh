@@ -6,7 +6,7 @@ sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}
 [[ $(uname -m) = x86_64 ]] || fail 'requires x86_64 host'
 [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || fail '/dev/kvm is absent or inaccessible'
 [[ -d "$sdk/cmdline-tools" ]] || fail "command-line tools not installed at $sdk/cmdline-tools"
-sdkmanager=$(find "$sdk/cmdline-tools" -type f -name sdkmanager -executable | sort -V | tail -1)
+sdkmanager=$(find -L "$sdk/cmdline-tools" -type f -name sdkmanager -executable | sort -V | tail -1)
 [[ -n $sdkmanager ]] || fail 'executable sdkmanager is missing'
 avdmanager="$(dirname "$sdkmanager")/avdmanager"
 [[ -x $avdmanager ]] || fail 'executable avdmanager is missing'
