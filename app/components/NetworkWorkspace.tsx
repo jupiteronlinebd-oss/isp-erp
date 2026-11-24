@@ -57,8 +57,14 @@ export function isFreshRouterSample(value:unknown,now=Date.now(),maxAge=180000){
   const stamp=Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(raw)?raw:raw+"Z");
   return Number.isFinite(stamp)&&stamp<=now&&now-stamp<=maxAge;
 }
+// The status API already filters inventory to active routers and historically
+// omits is_active from its projection. Accept that response contract, but reject
+// an explicit inactive flag if a newer API supplies one.
+export function activeInventoryRouters(data:any){
+  return (Array.isArray(data?.erpRouters)?data.erpRouters:[]).filter((r:any)=>r.is_active==null||Number(r.is_active)===1);
+}
 export function selectedRouterSnapshot(data:any,routerId:string,interfaceData:any,ingestFailed:boolean,interfaceFailed:boolean,now=Date.now()){
-  const router=(data?.erpRouters||[]).find((r:any)=>String(r.id)===routerId);
+  const router=activeInventoryRouters(data).find((r:any)=>String(r.id)===routerId);
   const registrations=router&&!ingestFailed?(data?.routers||[]).filter((r:any)=>Number(r.is_active)===1&&String(r.mikrotik_router_id)===routerId):[];
   const ingestIds=new Set(registrations.map((r:any)=>String(r.id)));
   const sameRouter=(row:any)=>ingestIds.has(String(row.router_id));
@@ -152,7 +158,7 @@ const [data, setData] = useState<Payload | null>(null);
   },[ingestData,ingestRouter,view]);
   useEffect(() => {
     if (view !== "live") return;
-    const activeRouters=(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1);
+    const activeRouters=activeInventoryRouters(ingestData);
     if(activeRouters.length&&!activeRouters.some((r:any)=>String(r.id)===interfaceRouter)) setInterfaceRouter(String(activeRouters[0].id));
     if(ingestData&&!activeRouters.length&&interfaceRouter) setInterfaceRouter("");
   },[ingestData,interfaceRouter,view]);
@@ -370,7 +376,7 @@ const [data, setData] = useState<Payload | null>(null);
     <style>{`.nt-workspace [hidden]{display:none!important}.nt-router-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px;border:1px solid var(--jos-line,#dce5ef);border-radius:9px;background:var(--jos-paper,#fff)}.nt-router-controls select,.nt-router-controls input:not([type=checkbox]),.nt-router-controls button{max-width:100%;padding:7px;border:1px solid var(--jos-line,#dce5ef);border-radius:6px;background:var(--jos-paper,#fff);color:var(--jos-ink,#17233d)}.nt-router-controls details label{display:flex;align-items:center;gap:6px;margin:7px 0}.nt-summary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:9px;margin:10px 0}.nt-summary-grid>div{padding:12px;border:1px solid var(--jos-line,#dce5ef);border-radius:9px;background:var(--jos-paper,#fff)}.nt-summary-grid strong{font-size:20px;display:block;margin-top:5px}.nt-port-strip{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}.nt-port-strip span{border:1px solid var(--jos-line,#dce5ef);border-top:4px solid #8792a6;border-radius:5px;padding:6px;overflow-wrap:anywhere}.nt-port-strip span[data-status=up]{border-top-color:#15966b}.nt-port-strip span[data-status=down]{border-top-color:#dc5656}`}</style>
     <div className="nt-router-controls">
       <label>{t("Router")} <select value={interfaceRouter} onChange={e=>{setInterfaceRouter(e.target.value);setInterfaceData(null);setInterfaceError("");}}>
-        <option value="">{t("Select connected MikroTik")}</option>{(ingestData?.erpRouters||[]).filter((r:any)=>Number(r.is_active)===1).map((r:any)=><option key={r.id} value={r.id}>{r.name}</option>)}
+        <option value="">{t("Select connected MikroTik")}</option>{activeInventoryRouters(ingestData).map((r:any)=><option key={r.id} value={r.id}>{r.name}</option>)}
       </select></label>
       <button type="button" onClick={()=>{setInterfaceData(null);setInterfaceError("");setInterfaceRefresh(v=>v+1);}} disabled={!interfaceRouter||interfaceLoading}>↻ {t("Refresh ports")}</button>
       <details><summary>{t("Customize View & Columns")}</summary>
