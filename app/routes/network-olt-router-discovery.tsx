@@ -1,4 +1,5 @@
 import {advertisedVendor} from "../lib/network-vendor";
+import RouterTopologyPanel from "../components/RouterTopologyPanel";
 import { UiText } from "../components/UiText";
 import type { LoaderFunctionArgs } from "react-router";
 import { useState } from "react";
@@ -109,13 +110,14 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const deviceLinks=(linksResult.results||[]).filter(link=>visibleDevices.has(link.device_id));
  const canManageOlt=admin||hasPermission(session,"network.olt.manage");
  const canManageSwitch=admin||hasPermission(session,"network.switch.manage");
- return {olts,routers,observations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch};
+ const canViewNms=admin||hasPermission(session,"network.nms.view");
+ return {olts,routers,observations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,canViewNms};
 }
 const card:React.CSSProperties={padding:16,background:"#fff",border:"1px solid #dae4ed",borderRadius:12};
 const small:React.CSSProperties={fontSize:12,color:"#5e7386"};
 const tag=(good:boolean):React.CSSProperties=>({fontSize:11,fontWeight:700,padding:"4px 8px",borderRadius:7,background:good?"#dcfce7":"#eef2f7",color:good?"#166534":"#526478"});
 export default function OltRouterDiscovery(){
- const {olts,routers,observations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch}=useLoaderData<typeof loader>();
+ const {olts,routers,observations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,canViewNms}=useLoaderData<typeof loader>();
  const [selected,setSelected]=useState<Candidate|null>(null);
  const [editDevice,setEditDevice]=useState<DeviceRow|null>(null);
  const [pending,setPending]=useState(false);
@@ -191,6 +193,7 @@ export default function OltRouterDiscovery(){
   </header>
   <section style={{padding:13,background:"#e9f6fb",border:"1px solid #b9dae8",borderRadius:10,fontSize:12,color:"#24556c"}}>
    <UiText value={"RouterOS Neighbor Discovery (LLDP/MNDP)-এর প্রমাণ দিয়ে OLT–Router relationship চিহ্নিত করা হয়। এটি একাধিক uplink বা L3 hop-এর সম্পূর্ণ physical topology প্রমাণ করে না। পুরোনো Router Agent-এ neighbor collection না থাকলে সেটি আগে আপডেট করতে হবে। শুধু Router-এর HTTP/HTTPS heartbeat দিয়ে OLT খুঁজে পাওয়া যায় না।"} leadingSpace trailingSpace /></section>
+  <RouterTopologyPanel routers={routers} registered={registered} deviceLinks={deviceLinks} assigned={assigned} observations={observations} inferred={inferred} canViewNms={canViewNms}/>
   {(outdatedAgents.length>0||noIp.length>0||noMapping.length>0||sharedManagement.length>0||noDirectNeighbors.length>0||agentReadyWithoutDiscovery.length>0)&&<section style={{...card,borderLeft:"4px solid #c5791c",background:"#fffaf1"}}>
    <h2 style={{fontSize:17,margin:"0 0 7px"}}><UiText value={"Why are Router / OLT matches showing zero?"} /></h2>
    {outdatedAgents.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>

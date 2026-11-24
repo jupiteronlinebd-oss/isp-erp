@@ -9,7 +9,7 @@ type LinkRow={device_id:number;router_id:number};
 type LegacyRow={device_id:number;mikrotik_router_id:number|null};
 type Observation={device_id:number|null;router_id:number;local_interface:string|null;last_seen_at:string;match_basis:string};
 type Inferred={device_id:number;router_id:number;customer_count:number};
-type Props={routers:Router[];registered:Device[];deviceLinks:LinkRow[];assigned:LegacyRow[];observations:Observation[];inferred:Inferred[]};
+type Props={routers:Router[];registered:Device[];deviceLinks:LinkRow[];assigned:LegacyRow[];observations:Observation[];inferred:Inferred[];canViewNms?:boolean};
 type Evidence="observed"|"assigned"|"inferred";
 export type TopologyRow={device:Device;evidence:Evidence;port:string|null;lastSeen:string|null;customers:number|null};
 
@@ -79,7 +79,7 @@ export default function RouterTopologyPanel(props:Props){
     </div></div>
     <div className="rtp-legend"><span className="rtp-key recent">{t("Recent neighbor evidence")}</span><span className="rtp-key stale">{t("Older observation")}</span><span className="rtp-key assigned">{t("Assigned / inferred")}</span><span>{t("Not live port status")}</span></div>
    </div>
-   <aside className="rtp-filter rtp-info"><h3>{t("View & Data Settings")}</h3><dl><div><dt>OLT</dt><dd>{olts.length}</dd></div><div><dt>{t("Switches")}</dt><dd>{switches.length}</dd></div><div><dt>{t("Recent neighbors")}</dt><dd>{visible.filter(r=>r.evidence==="observed"&&isRecent(r.lastSeen)).length}</dd></div></dl><label className="rtp-checkbox"><input type="checkbox" checked={showPorts} onChange={e=>setShowPorts(e.target.checked)}/>{t("Show router port column")}</label><label className="rtp-checkbox"><input type="checkbox" checked={showDetails} onChange={e=>setShowDetails(e.target.checked)}/>{t("Show evidence details")}</label><Link to="/network/nms" className="rtp-link">{t("NMS / FTTH details")} ↗</Link><small>{t("Existing permission and Branch / POP scope applies.")}</small></aside>
+   <aside className="rtp-filter rtp-info"><h3>{t("View & Data Settings")}</h3><dl><div><dt>OLT</dt><dd>{olts.length}</dd></div><div><dt>{t("Switches")}</dt><dd>{switches.length}</dd></div><div><dt>{t("Recent neighbors")}</dt><dd>{visible.filter(r=>r.evidence==="observed"&&isRecent(r.lastSeen)).length}</dd></div></dl><label className="rtp-checkbox"><input type="checkbox" checked={showPorts} onChange={e=>setShowPorts(e.target.checked)}/>{t("Show router port column")}</label><label className="rtp-checkbox"><input type="checkbox" checked={showDetails} onChange={e=>setShowDetails(e.target.checked)}/>{t("Show evidence details")}</label>{props.canViewNms&&<Link to="/network/nms" className="rtp-link">{t("NMS / FTTH details")} ↗</Link>}<small>{t("Existing permission and Branch / POP scope applies.")}</small></aside>
   </div>
   <div className="rtp-table-wrap"><table><thead><tr><th>{t("Device")}</th><th>{t("Type")}</th>{showPorts&&<th>{t("Router port")}</th>}<th>{t("Relationship")}</th>{showDetails&&<><th>{t("Observed at (UTC)")}</th><th>{t("Mapped customer count")}</th></>}</tr></thead><tbody>{visible.map(row=><tr key={row.device.id}><td><strong>{row.device.name}</strong></td><td>{row.device.device_type.toUpperCase()}</td>{showPorts&&<td>{row.port||"—"}</td>}<td>{t(statusText(row))}</td>{showDetails&&<><td>{row.lastSeen||"—"}</td><td>{row.customers??"—"}</td></>}</tr>)}{!visible.length&&<tr><td colSpan={3+Number(showPorts)+2*Number(showDetails)}>{t("No matching relationship evidence.")}</td></tr>}</tbody></table></div>
   </>}
