@@ -56,5 +56,48 @@ result=await call("/");
 const html=await result.text();assert.ok(html.includes("&lt;script&gt;"));assert.ok(!html.includes("<script>"));assert.ok(result.headers.get("Content-Security-Policy").includes("frame-ancestors 'none'"));
 assert.equal((await call("/api/tenants",{method:"POST"})).status,405);
 assert.equal((await call("/api/activate",{method:"POST"})).status,404);
+
+// Pending-only license/module/limit configuration, with atomic revision and audit.
+const catalog=sqlite.prepare("SELECT module_key FROM saas_module_catalog ORDER BY module_key").all().map(r=>r.module_key);
+const makeSettings=(id="isp-a",rev="0",changes={})=>{
+ const values={tenant_id:id,revision:rev,term:"monthly",starts:"2026-12-01",expires:"2027-01-01",...Object.fromEntries(catalog.map(k=>["module."+k,k==="billing"?"1":"0"])),...Object.fromEntries(["clients","staff","routers","olts","switches"].map(k=>["limit."+k,k==="clients"?"1000":"unlimited"])),...changes};
+ return new URLSearchParams(values);
+};
+const configure=(form,headers={Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},context=ctx)=>call("/tenants/configure",{method:"POST",headers,body:form},env,context);
+assert.equal((await call("/tenants/configure?tenant_id=isp-a")).status,200);
+assert.ok((await (await call("/tenants/configure?tenant_id=isp-a")).text()).includes("Save pending configuration"));
+assert.equal((await configure(makeSettings(),{Origin:"https://other.example.test","Content-Type":"application/x-www-form-urlencoded"})).status,403);
+assert.equal((await configure(makeSettings(),undefined,{})).status,403);
+for(const changes of [{term:"other"},{term:"lifetime"},{expires:"2026-11-01"},{starts:"2026-02-30"},{"limit.clients":"-1"},{"limit.clients":"1.5"},{"limit.clients":"9007199254740992"},{"module.billing":"true"},{"module.fake":"1"}]){
+ assert.equal((await configure(makeSettings("isp-a","0",changes))).status,400);
+}
+assert.equal((await configure(makeSettings())).status,303);
+assert.equal(sqlite.prepare("SELECT state FROM saas_tenants WHERE tenant_id='isp-a'").get().state,"pending");
+assert.equal(sqlite.prepare("SELECT term FROM saas_licenses WHERE tenant_id='isp-a'").get().term,"monthly");
+assert.equal(sqlite.prepare("SELECT enabled FROM saas_module_grants WHERE tenant_id='isp-a' AND module_key='billing'").get().enabled,1);
+assert.equal(sqlite.prepare("SELECT enabled FROM saas_module_grants WHERE tenant_id='isp-a' AND module_key='payments'").get().enabled,0);
+assert.equal(sqlite.prepare("SELECT max_count FROM saas_limits WHERE tenant_id='isp-a' AND resource_key='clients'").get().max_count,1000);
+assert.equal(sqlite.prepare("SELECT max_count FROM saas_limits WHERE tenant_id='isp-a' AND resource_key='staff'").get().max_count,null);
+assert.equal((await configure(makeSettings("isp-a","0",{"limit.clients":"99"}))).status,409);
+assert.equal(sqlite.prepare("SELECT max_count FROM saas_limits WHERE tenant_id='isp-a' AND resource_key='clients'").get().max_count,1000);
+assert.equal((await configure(makeSettings("isp-a","1",{term:"lifetime",expires:"","limit.clients":"unlimited","module.billing":"0"}))).status,303);
+assert.equal(sqlite.prepare("SELECT expires_at_ms FROM saas_licenses WHERE tenant_id='isp-a'").get().expires_at_ms,null);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_pending_config_revisions WHERE tenant_id='isp-a'").get().n,2);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_control_audit WHERE tenant_id='isp-a' AND action='tenant.configure_pending'").get().n,2);
+sqlite.exec("DROP TRIGGER fixture_audit_failure");
+assert.equal((await create("isp-b","ISP B","erp.b.example.test")).status,303);
+assert.equal((await configure(makeSettings("isp-b","0",{"limit.clients":"7"}))).status,303);
+assert.equal(sqlite.prepare("SELECT max_count FROM saas_limits WHERE tenant_id='isp-a' AND resource_key='clients'").get().max_count,null);
+sqlite.exec("CREATE TRIGGER fixture_config_failure BEFORE INSERT ON saas_control_audit WHEN NEW.action='tenant.configure_pending' BEGIN SELECT RAISE(ABORT,'fixture'); END");
+assert.equal((await configure(makeSettings("isp-b","1",{"limit.clients":"999"}))).status,503);
+assert.equal(sqlite.prepare("SELECT max_count FROM saas_limits WHERE tenant_id='isp-b' AND resource_key='clients'").get().max_count,7);
+assert.equal(sqlite.prepare("SELECT MAX(revision) r FROM saas_pending_config_revisions WHERE tenant_id='isp-b'").get().r,1);
+sqlite.exec("UPDATE saas_tenants SET state='suspended' WHERE tenant_id='isp-a'");
+assert.equal((await call("/tenants/configure?tenant_id=isp-a")).status,404);
+assert.equal((await configure(makeSettings("isp-a","2"))).status,409);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_resource_assignments").get().n,0);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_domains WHERE verified_at_ms IS NOT NULL").get().n,0);
+console.log("PASS pending configuration: invalid and stale forms, license types, explicit module grants/limits, per-ISP isolation, atomic rollback, no activation");
+
 sqlite.close();
 console.log("PASS isolated Master Admin: Access audience/email, origin, bounded setup, rollback, duplicate denial, pending-only, registry display");

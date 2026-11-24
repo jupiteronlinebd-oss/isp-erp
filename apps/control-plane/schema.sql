@@ -63,3 +63,19 @@ END;
 CREATE INDEX IF NOT EXISTS saas_domain_tenant_idx ON saas_domains(tenant_id);
 CREATE INDEX IF NOT EXISTS saas_resource_tenant_idx ON saas_resource_assignments(tenant_id);
 CREATE INDEX IF NOT EXISTS saas_audit_tenant_idx ON saas_control_audit(tenant_id,audit_id);
+
+-- Versioned, append-only snapshots of draft settings. Never activates a tenant.
+CREATE TABLE IF NOT EXISTS saas_pending_config_revisions (
+  tenant_id TEXT NOT NULL REFERENCES saas_tenants(tenant_id) ON DELETE RESTRICT,
+  revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
+  actor_subject TEXT NOT NULL CHECK(length(trim(actor_subject)) BETWEEN 1 AND 256),
+  snapshot_json TEXT NOT NULL CHECK(json_valid(snapshot_json) AND length(snapshot_json)<=16384),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(tenant_id,revision)
+);
+CREATE TRIGGER IF NOT EXISTS saas_pending_config_no_update BEFORE UPDATE ON saas_pending_config_revisions BEGIN
+ SELECT RAISE(ABORT,'configuration revisions are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS saas_pending_config_no_delete BEFORE DELETE ON saas_pending_config_revisions BEGIN
+ SELECT RAISE(ABORT,'configuration revisions are immutable');
+END;
