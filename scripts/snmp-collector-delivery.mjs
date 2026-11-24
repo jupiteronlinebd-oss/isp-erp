@@ -93,6 +93,14 @@ export function walkSnmpColumn(session,oid,{repetitions,maxRows,parseIndex,isVar
     },error=>invalid?reject(invalid):error?reject(error):resolve(rows));
   });
 }
+// Merge the two IF-MIB name columns without silently dropping later ports.
+ // Each walk is bounded separately; a conflicting union larger than the
+ // supported device sample limit must fail before any batch is delivered.
+export function boundedSwitchIndexes(ifName,ifDescr){
+  const indexes=new Set([...ifName.keys(),...ifDescr.keys()]);
+  if(indexes.size>1000)throw Error("Switch interface sample limit exceeded");
+  return [...indexes].sort((a,b)=>a-b);
+}
 export function assertUniqueSnmpItemKeys(rows){
   const seen=new Set();
   for(const row of rows){

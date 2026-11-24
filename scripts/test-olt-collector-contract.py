@@ -35,13 +35,25 @@ assert "previousSample?.name===name" in switch_collector
 assert "performance.now()" in switch_collector
 assert "previous.delete(key)" in switch_collector
 assert "calculateSnmpRateBps(rx,prev?.rx,elapsed,maxGap)" in switch_collector
+assert "boundedSwitchIndexes(columns.ifName,columns.ifDescr)" in switch_collector
+assert "if(ports.length>=450)break" not in switch_collector
+assert "ports.slice(i,i+80)" in switch_collector
 print("OLT collector/receiver compatibility checks passed")
 
 # Exercise the shared transport with synthetic HTTP responses only, no network.
 import subprocess
 subprocess.run(["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
-import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths,pullOracleSnmpConfig,ackOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,assertUniqueSnmpItemKeys,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps} from './scripts/snmp-collector-delivery.mjs';
+import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths,pullOracleSnmpConfig,ackOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,assertUniqueSnmpItemKeys,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps,boundedSwitchIndexes} from './scripts/snmp-collector-delivery.mjs';
+// Poll more than the former 450-port cutoff without truncating, and reject
+// oversized combined columns before the collector starts sending chunks.
+const names=new Map(Array.from({length:600},(_,i)=>[600-i,'port']));
+const descriptions=new Map([[1,'duplicate'],[601,'extra'],[1000,'extra']]);
+const complete=boundedSwitchIndexes(names,descriptions);
+assert.equal(complete.length,602);
+assert.deepEqual(complete.slice(-3),[600,601,1000]);
+assert.equal(boundedSwitchIndexes(new Map(Array.from({length:1000},(_,i)=>[i+1,'p'])),new Map()).length,1000);
+assert.throws(()=>boundedSwitchIndexes(new Map(Array.from({length:1000},(_,i)=>[i+1,'p'])),new Map([[1001,'extra']])),/sample limit/);
 // Unknown SNMP fields and imprecise counters must not become zero traffic.
 for(const bad of [undefined,null,'',' ','-1','1.5','1e3',false,4294967296,NaN])
  assert.equal(parseSnmpUint32(bad),null);
