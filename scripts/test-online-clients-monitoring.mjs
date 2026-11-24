@@ -571,6 +571,26 @@ assert.match(compactHtml,/bridge-olt/);
 assert.match(compactHtml,/name="view" value="network"/);
 assert.ok(!compactHtml.includes('role="switch"'),'Read-only compact view does not mount device controls');
 assert.ok(!compactHtml.includes('Foreign OLT'));
+assert.match(compactHtml,/data-level="normal"[^>]*>-18\.4 dBm<\/strong>/,'Recent online ONU renders measured RX');
+assert.match(compactHtml,/Customize Columns/);
+for(const state of ['los','offline','unknown']){
+ sqlite.prepare('UPDATE nms_olt_onus SET status=?').run(state);
+ routeData=await call('?view=network&q=shared');
+ const html=renderPage();
+ assert.doesNotMatch(html,/-18\.4 dBm/,'Retained RX is not current when ONU is '+state);
+ if(state==='los')assert.match(html,/data-level="loss"[^>]*>LOS<\/strong>/,'Explicit fresh LOS is red, independent of PPPoE');
+ else assert.doesNotMatch(html,/data-level="loss"/,'Offline or unknown does not imply LOS');
+}
+sqlite.prepare('UPDATE nms_olt_onus SET status=?,rx_power_dbm=?').run('online',-28.9);
+routeData=await call('?view=network&q=shared');
+assert.match(renderPage(),/data-level="warning"[^>]*>-28\.9 dBm<\/strong>/,'Weak RX uses existing warning threshold');
+sqlite.prepare('UPDATE nms_olt_onus SET rx_power_dbm=NULL').run();
+routeData=await call('?view=network&q=shared');
+assert.match(renderPage(),/data-level="unknown"[^>]*>—<\/strong>/,'A missing RX is never normal or zero');
+sqlite.prepare('UPDATE nms_olt_onus SET status=?,rx_power_dbm=?,last_seen_at=?').run('los',-18.4,time(-301));
+routeData=await call('?view=network&q=shared');
+assert.doesNotMatch(renderPage(),/data-level="loss"/,'Old LOS is not current LOS');
+sqlite.prepare('UPDATE nms_olt_onus SET status=?').run('online');
 sqlite.prepare('UPDATE nms_olt_onus SET last_seen_at=?').run(time(-301));
 routeData=await call('?view=network&q=shared');
 assert.doesNotMatch(renderPage(),/-18\.4 dBm/,'Stale optical reading is not rendered as current');
