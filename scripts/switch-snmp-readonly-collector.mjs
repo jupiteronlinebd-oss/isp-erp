@@ -12,7 +12,7 @@
  * NO SET calls, NO RouterOS configuration changes, NO secrets in HTTPS body.
  */
 import {readFile} from "node:fs/promises";
-import {deliverSnmpBatch,collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps} from "./snmp-collector-delivery.mjs";
+import {deliverSnmpBatch,collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps,boundedSwitchIndexes} from "./snmp-collector-delivery.mjs";
 const cfgPath=process.argv[2]||process.env.SWITCH_COLLECTOR_CONFIG;
 if(!cfgPath)throw Error("Supply a switch collector JSON config path");
 const config=JSON.parse(await readFile(cfgPath,"utf8"));
@@ -73,9 +73,8 @@ async function poll(switchConfig,credential=null,revision="legacy"){
  previousPath.set(deviceId,pathKey);
  // Wall time labels the observation; monotonic time measures the rate.
  const now=performance.now(),stamp=new Date().toISOString(),ports=[],observed=new Set();
-  const indexes=new Set([...columns.ifName.keys(),...columns.ifDescr.keys()]);
-  for(const idx of [...indexes].sort((a,b)=>a-b)){
-   if(ports.length>=450)break;
+  const indexes=boundedSwitchIndexes(columns.ifName,columns.ifDescr);
+  for(const idx of indexes){
    const name=text(columns.ifName.get(idx)||columns.ifDescr.get(idx));
    const descr=text(columns.ifDescr.get(idx));
    if(!name)continue;
