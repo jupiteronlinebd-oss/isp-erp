@@ -33,7 +33,7 @@ print("OLT collector/receiver compatibility checks passed")
 import subprocess
 subprocess.run(["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
-import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths} from './scripts/snmp-collector-delivery.mjs';
+import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths,pullOracleSnmpConfig,ackOracleSnmpConfig,verifyOracleSnmpConfig} from './scripts/snmp-collector-delivery.mjs';
 const token='x'.repeat(32), stamp='2026-11-24T00:00:00.000Z';
 const batch={device_id:7,snmp_version:'v2c',source_timestamp:stamp,readings:[{key:'fixture'}]};
 const url='https://erp.jupiterbd.net/api/olt/collector';
@@ -93,5 +93,24 @@ for(const [kind,message] of [['wrong',/identity mismatch/],['auth',/auth denied/
 opened=[];closed=[];
 const ok=await collectSnmpPaths(d,'v3',p=>session(p,'ok'),async()=>[2],()=>false);
 assert.equal(ok.mode,'dst_nat');assert.deepEqual(opened,['dst_nat']);assert.deepEqual(closed,opened);
+
+const syncKey="a".repeat(64),revision="b".repeat(64);
+const local={device_id:7,oracle_sync:"test",expected_sys_name:"fixture",expected_sys_object_id:"1.3.6.1.4.1.99999",host:"10.1.0.2",port:161};
+const candidate={success:true,device_id:7,kind:"switch",host:"10.44.0.2",port:161,version:"v2c",path_mode:"private",revision,approved:true,expected_sys_name:local.expected_sys_name,expected_sys_object_id:local.expected_sys_object_id,credential:{community:"fixture-read-only"}};
+const pulled=await pullOracleSnmpConfig(local,"switch",syncKey,{fetcher:async(u,o)=>{
+ assert.equal(u.origin,"https://erp.jupiterbd.net");assert.equal(u.searchParams.get("device_id"),"7");assert.equal(o.redirect,"error");assert.equal(o.headers.Authorization,"Bearer "+syncKey);return response(candidate);
+}});
+assert.equal(pulled.allowCollect,false);assert.equal(pulled.device.host,"10.44.0.2");assert.equal(local.host,"10.1.0.2");
+for(const bad of [{...candidate,device_id:8},{...candidate,expected_sys_name:"different"},{...candidate,host:"8.8.8.8",path_mode:"dst_nat"},{...candidate,credential:{community:"public"}}]){
+ await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{fetcher:async()=>response(bad)}));
+}
+await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{fetcher:async()=>response({},403)}));
+const active=await pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{fetcher:async()=>response(candidate)});
+assert.equal(active.allowCollect,true);
+const ackFetch=async(u,o)=>{const body=JSON.parse(o.body);assert.deepEqual(Object.keys(body).sort(),["result","revision"]);return response({success:true,device_id:7,revision,result:body.result,approved:body.result==="passed"})};
+assert.equal(await verifyOracleSnmpConfig(pulled,p=>session(p,"ok"),()=>false,syncKey,{fetcher:ackFetch}),false);
+assert.equal(await verifyOracleSnmpConfig(active,p=>session(p,"wrong"),()=>false,syncKey,{fetcher:ackFetch}),false);
+assert.equal(await verifyOracleSnmpConfig(active,p=>session(p,"ok"),()=>false,syncKey,{fetcher:ackFetch}),true);
+await assert.rejects(ackOracleSnmpConfig(7,revision,"passed",syncKey,{fetcher:async()=>response({success:true,device_id:8,revision,result:"passed",approved:true})}));
 """],check=True)
 print("Synthetic SNMP shared delivery retry and ACK checks passed")

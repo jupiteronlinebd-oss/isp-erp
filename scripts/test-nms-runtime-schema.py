@@ -155,3 +155,73 @@ assert 'COALESCE(excluded.snmp_credential_ciphertext,nms_device_settings.snmp_cr
 assert 'Save changed connection settings with polling paused' in nms_api
 assert 'Enter read-only credentials for a new host or SNMP version' in nms_api
 print("NMS connection editor preserves encrypted credentials and does not claim live sync")
+
+# The machine route is distinct from old router-agent token handling.
+secret_source=(ROOT/"app/lib/nms-snmp-secret.server.ts").read_text(encoding="utf-8")
+agent_config=(ROOT/"app/routes/api.nms.agent-config.tsx").read_text(encoding="utf-8")
+assert 'manageOracleSync:admin(session)' in nms_api
+assert 'if(!admin(session))return json({success:false,error:"Administrator permission required for Oracle grants"}' in nms_api
+assert 'data-section-key="oracle-config-permission"' in nms_ui
+assert 'oracle_sync_revoke' in secret_source and 'oracle_sync_authorize' in secret_source
+assert 'token_hash:await digestHex(token)' in secret_source
+assert 'c.revision!==g.revision' in secret_source
+assert 'g.generation!==reg.generation' in secret_source
+assert 'fresh(g.verified_at)' in secret_source
+assert 'collector")==="oracle"' in agent_config
+assert "nms_agent_registrations WHERE token_hash=?" in agent_config
+assert 'nms.oracle.sync.device.v1.' in secret_source
+print("PASS Oracle permission and exact-revision config sync contracts (no network)")
+
+# Execute actual Oracle control functions using a synthetic D1 adapter (no network).
+import subprocess
+subprocess.run(["node","--input-type=commonjs","-e",r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),ts=require("typescript"),crypto=require("node:crypto");
+const source=fs.readFileSync("app/lib/nms-snmp-secret.server.ts","utf8");
+const mod={exports:{}};
+const auth={digestHex:async v=>crypto.createHash("sha256").update(v).digest("hex"),safeSecretEqual:(a,b)=>a===b};
+new Function("require","module","exports",ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{assert.equal(n,"./auth.server");return auth},mod,mod.exports);
+const {encryptNmsSnmpCredential,oracleSyncAdmin,oracleSyncMachine}=mod.exports;
+const kv=new Map(),rows=new Map();
+function statement(sql,args=[]){
+ return {bind(...a){return statement(sql,a)},async first(){
+  if(sql.startsWith("SELECT value FROM settings"))return kv.has(args[0])?{value:kv.get(args[0])}:null;
+  if(sql.includes("FROM network_devices d LEFT JOIN nms_device_settings"))return rows.get(args[0])||null;
+  assert.fail(sql);
+ },async run(){
+  let changes=0;
+  if(sql.startsWith("INSERT OR IGNORE INTO settings")){if(!kv.has(args[0])){kv.set(args[0],args[1]);changes=1}}
+  else if(sql.startsWith("UPDATE settings SET value=")){if(kv.get(args[1])===args[2]&&(!sql.includes("EXISTS")||kv.get(args[3])===args[4])){kv.set(args[1],args[0]);changes=1}}
+  else if(sql.startsWith("INSERT INTO nms_audit_logs")){assert.ok(!JSON.stringify(args).includes("fixture-credential"));changes=1}
+  else assert.fail(sql);
+  return {meta:{changes}};
+ }};
+}
+const db={prepare:sql=>statement(sql),batch:async xs=>{const r=[];for(const x of xs)r.push(await x.run());return r}};
+(async()=>{
+ const env={DB:db,NID_ENCRYPTION_KEY:"ab".repeat(32)};
+ const ciphertext=await encryptNmsSnmpCredential({community:"fixture-credential"},env.NID_ENCRYPTION_KEY);
+ rows.set(7,{id:7,kind:"switch",host:"10.44.0.2",port:161,version:"v2c",mode:"wireguard_snmp",ciphertext,branch_id:1,pop_id:1,status:"unknown",polling_enabled:0});
+ rows.set(8,{...rows.get(7),id:8});
+ const admin=(op,extra={})=>oracleSyncAdmin(env,1,{operation:op,device_id:7,...extra});
+ const key=(await (await admin("oracle_sync_create_key")).json()).oracle_config_token;
+ assert.match(key,/^[a-f0-9]{64}$/);assert.ok(!JSON.stringify([...kv]).includes(key));
+ const machine=(id,body,token=key)=>oracleSyncMachine(new Request("https://erp.jupiterbd.net/api/nms/agent-config?collector=oracle&device_id="+id,{method:body?"POST":"GET",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),env);
+ const authorize=()=>admin("oracle_sync_authorize",{expected_sys_name:"fixture",expected_sys_object_id:"1.3.6.1.4.1.99999"});
+ assert.equal((await machine(7)).status,403);assert.equal((await authorize()).status,200);
+ const first=await (await machine(7)).json();assert.equal(first.approved,false);assert.equal(first.credential.community,"fixture-credential");
+ assert.equal((await machine(8)).status,403);assert.equal((await machine(7,null,"f".repeat(64))).status,401);
+ assert.equal((await admin("oracle_sync_approve")).status,409);
+ assert.equal((await machine(7,{revision:first.revision,result:"passed"})).status,200);
+ assert.equal((await admin("oracle_sync_approve")).status,200);
+ assert.equal((await (await machine(7)).json()).approved,true);
+ assert.equal((await admin("oracle_sync_revoke")).status,200);assert.equal((await machine(7)).status,403);
+ assert.equal((await authorize()).status,200);
+ const second=await (await machine(7)).json();assert.notEqual(second.revision,first.revision);
+ assert.equal((await machine(7,{revision:first.revision,result:"passed"})).status,409);
+ assert.equal((await admin("oracle_sync_approve")).status,409);
+ rows.get(7).host="10.44.0.3";assert.equal((await machine(7)).status,409);
+ assert.equal((await authorize()).status,200);rows.get(7).pop_id=2;assert.equal((await machine(7)).status,409);
+ assert.ok(!JSON.stringify([...kv]).includes("fixture-credential"));
+ console.log("Oracle machine/admin behavioral tests: scope, revoke, reauthorization replay, settings changes and approval gate passed");
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""],check=True)
