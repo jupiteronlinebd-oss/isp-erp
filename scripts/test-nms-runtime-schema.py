@@ -140,3 +140,18 @@ upper_sql = SQL.upper()
 require("DROP TABLE" not in upper_sql and "DELETE FROM" not in upper_sql and "TRUNCATE" not in upper_sql, "migration contains destructive SQL")
 print("PASS: NMS migration is repeatable, route-compatible, constrained, and preserves existing customer/router rows")
 
+
+# Existing NMS settings endpoint and encrypted secret store, not a parallel collector.
+nms_ui=Path("app/routes/nms.tsx").read_text(encoding="utf-8")
+nms_api=Path("app/routes/api.nms.tsx").read_text(encoding="utf-8")
+assert 'data-section-key="nms-device-connection-settings"' in nms_ui
+assert 'name="auth_password" type="password"' in nms_ui
+assert 'name="privacy_password" type="password"' in nms_ui
+assert 'name="community" type="password"' in nms_ui
+assert 'prompt("SNMPv3 authentication password")' not in nms_ui
+assert 'connection_edit:true' in nms_ui
+assert 'connection_verified:false,oracle_sync_verified:false' in nms_api
+assert 'COALESCE(excluded.snmp_credential_ciphertext,nms_device_settings.snmp_credential_ciphertext)' in nms_api
+assert 'Save changed connection settings with polling paused' in nms_api
+assert 'Enter read-only credentials for a new host or SNMP version' in nms_api
+print("NMS connection editor preserves encrypted credentials and does not claim live sync")

@@ -498,3 +498,16 @@ verifyNetworkInventoryLoaderFailures().then(async () => {
   console.log('PASS OLT/Switch loader: normal, missing devices, synchronous prepare failure, Branch/POP failures, MikroTik read-only fallback, RBAC, 401 and unavailable SSR.');
   await verifyGlobalNetworkNavigation();
 }).catch(error => { console.error(error); process.exitCode = 1; });
+
+ // The exact-ID API edit is separate from the old metadata / add registration path.
+ assert.match(source,/name="op" value="edit-api-ssl"/);
+ assert.match(source,/name="password" type="password" autoComplete="new-password"/);
+ assert.match(source,/\/network\/nms\?device_id=/);
+ const workerSource=fs.readFileSync('workers/app.ts','utf8');
+ const routerEdit=workerSource.slice(workerSource.indexOf('if(op==="edit-api-ssl")'),workerSource.indexOf('if(op==="archive"||op==="restore")'));
+ assert.match(routerEdit,/networkIsAdmin\(session\)/);
+ assert.match(routerEdit,/networkBranchPopAllowed/);
+ assert.match(routerEdit,/original\.serial!==verified\.serial/);
+ assert.match(routerEdit,/password_ciphertext IS \?/);
+ assert.doesNotMatch(routerEdit,/INSERT INTO erp_mikrotik_routers|UPDATE mikrotik_router_agent_tokens|UPDATE customers|UPDATE invoices/);
+ console.log('PASS: exact-ID API-SSL edit, matching hardware identity gate and connection settings links');
