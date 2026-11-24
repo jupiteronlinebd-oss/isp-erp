@@ -12,7 +12,7 @@ trap 'disk_receipt end >> "$qa/evidence/build-free-space.txt" || true' EXIT
 # a conservative floor, not a promise about the peak required by Gradle.
 available_kib=$(df -Pk -- "$qa" | awk 'END{print $4}')
 [[ $available_kib =~ ^[0-9]+$ ]] && (( available_kib >= 4 * 1024 * 1024 )) || {
-  echo 'QA build requires at least 4 GiB free after official guest preflight' >&2; exit 1;
+  echo 'QA build requires at least 4 GiB free at the build preflight' >&2; exit 1;
 }
 cd "$qa/src/apps/mobile"
 python3 - <<'PY'

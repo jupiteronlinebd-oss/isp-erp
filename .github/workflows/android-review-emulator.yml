@@ -41,6 +41,57 @@ jobs:
           cd scripts/android-emulator-qa
           python3 test-fixture.py
           bash test-tls.sh
+      - name: Build exact offline QA APK before allocating emulator storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          qa="$RUNNER_TEMP/jupiter-qa"
+          mkdir "$qa"
+          build_sdk=$(mktemp -d "$qa/build-sdk.XXXXXXXX")
+          gradle_dir=$(mktemp -d "$qa/gradle.XXXXXXXX")
+          mkdir "$qa/src"
+          mkdir "$build_sdk/cmdline-tools" "$build_sdk/platforms" "$build_sdk/build-tools"
+          # These inputs are known from exact Expo 57 build logs. Never link whole
+          # package parent directories: AGP may install a missing package there.
+          sdkmanager=$(find -L "$base/cmdline-tools" -type f -name sdkmanager -executable | sort -V | tail -1)
+          test -n "$sdkmanager"
+          cmdline=$(realpath "$(dirname "$sdkmanager")/..")
+          test -x "$cmdline/bin/apkanalyzer"
+          ln -s "$cmdline" "$build_sdk/cmdline-tools/latest"
+          test -x "$base/platform-tools/adb"
+          cp -aL "$base/platform-tools" "$build_sdk/platform-tools"
+          test -s "$base/licenses/android-sdk-license"
+          cp -aL "$base/licenses" "$build_sdk/licenses"
+          if [[ -s "$base/platforms/android-36/android.jar" && -s "$base/platforms/android-36/source.properties" ]]; then
+            ln -s "$base/platforms/android-36" "$build_sdk/platforms/android-36"
+          fi
+          if [[ -x "$base/build-tools/36.0.0/aapt2" && -s "$base/build-tools/36.0.0/source.properties" ]]; then
+            ln -s "$base/build-tools/36.0.0" "$build_sdk/build-tools/36.0.0"
+          fi
+          if [[ -x "$base/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" && -s "$base/ndk/27.1.12297006/source.properties" ]]; then
+            mkdir "$build_sdk/ndk"
+            ln -s "$base/ndk/27.1.12297006" "$build_sdk/ndk/27.1.12297006"
+          fi
+          if [[ -x "$base/cmake/3.22.1/bin/cmake" && -s "$base/cmake/3.22.1/source.properties" ]]; then
+            mkdir "$build_sdk/cmake"
+            ln -s "$base/cmake/3.22.1" "$build_sdk/cmake/3.22.1"
+          fi
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git archive HEAD | tar -xf - -C "$qa/src"
+          python3 scripts/android-emulator-qa/pin-qa-origin.py "$qa/src" --confirm-disposable-copy
+          ANDROID_HOME="$build_sdk" ANDROID_SDK_ROOT="$build_sdk" GRADLE_USER_HOME="$gradle_dir" \
+            bash scripts/android-emulator-qa/build-debug.sh "$qa"
+          test -s "$qa/qa.apk"
+          hash_before=$(sha256sum "$qa/qa.apk")
+          # All three dirs were created above and contain only disposable build inputs/outputs.
+          rm -rf -- "$qa/src" "$build_sdk" "$gradle_dir"
+          [[ "$(sha256sum "$qa/qa.apk")" == "$hash_before" ]]
+          df -Pk -- "$qa" | tee "$qa/evidence/pre-emulator-free-space.txt"
+          available_kib=$(df -Pk -- "$qa" | awk 'END{print $4}')
+          [[ $available_kib =~ ^[0-9]+$ ]] && (( available_kib >= 7 * 1024 * 1024 )) || {
+            echo 'QA guest provisioning requires at least 7 GiB of runner free space' >&2; exit 1;
+          }
       - name: Provision checksummed official Android archives in disposable runner storage
         run: bash scripts/android-emulator-qa/provision-official.sh
       - name: Install missing official Ubuntu runner library
@@ -65,7 +116,7 @@ jobs:
           test -s "$avd_home/jupiter-qa.ini"
           grep -Fx "path=$avd_home/jupiter-qa.avd" "$avd_home/jupiter-qa.ini"
           grep -Fx 'image.sysdir.1=system-images/android-35/google_apis/x86_64/' "$avd_home/jupiter-qa.avd/config.ini"
-      - name: Prove API 35 guest boots before building any APK
+      - name: Prove API 35 guest boots before launching any APK
         timeout-minutes: 8
         shell: bash
         run: |
@@ -75,16 +126,6 @@ jobs:
             PATH="$sdk/platform-tools:$sdk/emulator:/usr/bin:/bin" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" \
             ANDROID_AVD_HOME="$RUNNER_TEMP/jupiter-qa/avd" \
             bash "$GITHUB_WORKSPACE/scripts/android-emulator-qa/boot-preflight.sh" "$RUNNER_TEMP/jupiter-qa/evidence"
-      - name: Build exact source with disposable pinned QA overlay
-        shell: bash
-        run: |
-          set -euo pipefail
-          export QA_DIR="$RUNNER_TEMP/jupiter-qa"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          mkdir -p "$QA_DIR/src"
-          git archive HEAD | tar -xf - -C "$QA_DIR/src"
-          python3 scripts/android-emulator-qa/pin-qa-origin.py "$QA_DIR/src" --confirm-disposable-copy
-          bash scripts/android-emulator-qa/build-debug.sh "$QA_DIR"
       - name: Launch and verify app in loopback-only network namespace
         timeout-minutes: 10
         shell: bash
