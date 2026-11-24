@@ -41,8 +41,13 @@ assert "DELETE FROM switch_snmp_traffic_samples" in guard
 for table in ("customers","invoices","payments","network_devices","erp_mikrotik_routers","switch_snmp_ports_latest"):
     assert ("DELETE FROM "+table) not in guard, table
 collector=(root/"scripts"/"switch-snmp-readonly-collector.mjs").read_text("utf8")
-assert "readBigUInt64BE()" in collector and "snmp.Version2c" in collector
-assert "session.set(" not in collector.lower() and "snmp.set(" not in collector.lower()
+# Counter64 decoding now lives in the shared SNMP helper. Verify the
+# actual implementation and the collector wiring, not a removed duplicate.
+delivery=(root/"scripts"/"snmp-collector-delivery.mjs").read_text("utf8")
+assert "readBigUInt64BE()" in delivery and "snmp.Version2c" in collector
+assert "parseSnmpCounter64" in delivery and "const counter64=parseSnmpCounter64;" in collector
+for source in (collector,delivery):
+    assert "session.set(" not in source.lower() and "snmp.set(" not in source.lower()
 worker=(root/"workers"/"app.ts").read_text("utf8")
 assert "source_timestamp<datetime('now','-7 days')" not in worker
 # Guard against future-dated SNMP snapshots being presented as fresh or as the
