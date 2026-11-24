@@ -27,7 +27,7 @@ qa_radio_probe() {
   timeout --kill-after=2s "${remaining}s" adb -s "$serial" "$@"
 }
 qa_await_offline_radios() {
-  local serial=$1 routing=$2 deadline=$((SECONDS+45)) passes=0 airplane wifi
+  local serial=$1 routing=$2 deadline=$((SECONDS+45)) passes=0 airplane wifi last_airplane=unknown last_wifi=unknown
   while (( SECONDS < deadline )); do
     if ! airplane=$(qa_radio_probe "$deadline" "$serial" shell settings get global airplane_mode_on) ||
        ! wifi=$(qa_radio_probe "$deadline" "$serial" shell settings get global wifi_on) ||
@@ -35,7 +35,13 @@ qa_await_offline_radios() {
       echo 'Refusing QA: ADB isolation query failed' >&2
       return 3
     fi
-    if (( SECONDS < deadline )) && [[ ${airplane%$'\r'} == 1 && ${wifi%$'\r'} == 0 ]] &&
+    airplane="${airplane%$'\r'}"
+    wifi="${wifi%$'\r'}"
+    case "$airplane" in 0|1) last_airplane=$airplane ;; *) last_airplane=unknown ;; esac
+    case "$wifi" in 0|1|2|3) last_wifi=$wifi ;; *) last_wifi=unknown ;; esac
+    # Android 15 WifiSettingsStore: 0 is disabled; 3 is disabled by airplane
+    # mode. 1 is enabled and 2 is the enabled-in-airplane override.
+    if (( SECONDS < deadline )) && [[ $airplane == 1 && ( $wifi == 0 || $wifi == 3 ) ]] &&
        guest_default_routes_are_offline "$routing"; then
       ((passes+=1))
       (( passes < 2 )) || return 0
@@ -44,6 +50,6 @@ qa_await_offline_radios() {
     fi
     sleep 1
   done
-  echo 'Refusing QA: guest radios/routes did not converge offline' >&2
+  printf 'Refusing QA: guest radios/routes did not converge offline (airplane=%s wifi=%s)\n' "$last_airplane" "$last_wifi" >&2
   return 3
 }
