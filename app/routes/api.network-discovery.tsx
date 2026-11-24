@@ -66,7 +66,7 @@ export async function action({context,request}:ActionFunctionArgs){
    const name=String(form.get("name")||candidate.identity||"").trim().slice(0,100);
    const address=ip(form.get("management_ip")||candidate.management_ip);
    const portRaw=String(form.get("management_port")||"").trim();
-   const port=portRaw?Number(portRaw):161;
+   const port=portRaw?(/^\d{1,5}$/.test(portRaw)?Number(portRaw):NaN):161;
    if(!name||!address||!Number.isSafeInteger(port)||port<1||port>65535)
      return res({success:false,error:"Device name, IPv4 management address and valid port required"},400);
    const community=String(form.get("snmp_community")||"");
@@ -83,20 +83,20 @@ export async function action({context,request}:ActionFunctionArgs){
      db.prepare(`INSERT INTO network_devices(id,type,device_type,name,ip_address,management_host,management_port,branch_id,pop_id,mac_address,vendor,status,notes,created_by)
        SELECT ?,?,?,?,?,?,?,?,?,?,?,'unknown',?,?
        WHERE NOT EXISTS(SELECT 1 FROM network_devices d WHERE d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.device_type,d.type))=?
-         AND (d.ip_address=? OR d.management_host=?) AND lower(coalesce(d.status,''))!='archived')
+         AND (d.ip_address=? OR d.management_host=?) AND COALESCE(d.management_port,161)=? AND lower(coalesce(d.status,''))!='archived')
        AND NOT EXISTS(SELECT 1 FROM network_devices WHERE id=?)
        AND EXISTS(SELECT 1 FROM network_discovery_candidates c JOIN erp_mikrotik_routers r ON r.id=c.router_id WHERE c.id=?
          AND c.device_id IS NULL AND c.ignored_at IS NULL AND r.branch_id IS ? AND r.pop_id IS ? AND r.is_active=1)`)
        .bind(reserved?.id??null,type,type,name,address,address,port,candidate.branch_id,candidate.pop_id,candidate.mac_address||null,
          advertisedVendor(candidate.identity,candidate.platform),"Approved discovery candidate #"+candidate.id+" ("+candidate.source+")",session.staffId,
-         candidate.branch_id,candidate.pop_id,type,address,address,reserved?.id??null,candidateId,candidate.branch_id,candidate.pop_id),
+         candidate.branch_id,candidate.pop_id,type,address,address,port,reserved?.id??null,candidateId,candidate.branch_id,candidate.pop_id),
      db.prepare("UPDATE network_discovery_candidates SET device_id=last_insert_rowid() WHERE id=? AND device_id IS NULL AND changes()=1").bind(candidateId),
      db.prepare("INSERT INTO network_device_router_links(device_id,router_id,linked_by) SELECT device_id,router_id,? FROM network_discovery_candidates WHERE id=? AND changes()=1").bind(session.staffId,candidateId),
      db.prepare("INSERT INTO network_device_activity_audit(device_id,router_id,candidate_id,actor_staff_id,action,detail) SELECT device_id,router_id,id,?,'approved',? FROM network_discovery_candidates WHERE id=? AND changes()=1").bind(session.staffId,type,candidateId)
    ];
    if(secret)writes.push(db.prepare("INSERT INTO network_device_snmp_credentials(device_id,ciphertext,nonce,updated_by) SELECT device_id,?,?,? FROM network_discovery_candidates WHERE id=? AND changes()=1").bind(secret.ciphertext,secret.nonce,session.staffId,candidateId));
    const [created]=await db.batch(writes);
-   if(created.meta.changes!==1)return res({success:false,error:"This device already exists in this Branch/POP or the observation changed. Refresh discovery."},409);
+   if(created.meta.changes!==1)return res({success:false,error:"This management IP/port already exists for this device type in this Branch/POP, or the observation changed. Refresh discovery."},409);
    return res({success:true,message:"Device registered and linked.",device_id:created.meta.last_row_id});
  }
  if(!Number.isSafeInteger(id)||id<1)return res({success:false,error:"Valid device ID required"},400);
@@ -111,14 +111,15 @@ export async function action({context,request}:ActionFunctionArgs){
  if(op==="edit"){
    const name=String(form.get("name")||"").trim().slice(0,100);
    const managementIp=ip(form.get("management_host"));
-   const port=Number(form.get("management_port")||161);
+   const portRaw=String(form.get("management_port")||"").trim();
+   const port=portRaw?(/^\d{1,5}$/.test(portRaw)?Number(portRaw):NaN):161;
    if(!name||!managementIp||!Number.isSafeInteger(port)||port<1||port>65535)
      return res({success:false,error:"Name, IPv4 management address and valid port required"},400);
    const existing=await db.prepare(
-     "SELECT id FROM network_devices WHERE id!=? AND lower(coalesce(device_type,type))=? AND "+
-     "(ip_address=? OR management_host=?) AND lower(coalesce(status,''))!='archived' LIMIT 1"
-   ).bind(id,device.device_type,managementIp,managementIp).first();
-   if(existing)return res({success:false,error:"Another registered device uses this management address"},409);
+     "SELECT id FROM network_devices WHERE id!=? AND lower(coalesce(device_type,type))=? AND branch_id IS ? AND pop_id IS ? AND "+
+     "(ip_address=? OR management_host=?) AND COALESCE(management_port,161)=? AND lower(coalesce(status,''))!='archived' LIMIT 1"
+   ).bind(id,device.device_type,device.branch_id,device.pop_id,managementIp,managementIp,port).first();
+   if(existing)return res({success:false,error:"Another registered device of this type uses this management IP/port in this Branch/POP"},409);
    const community=String(form.get("snmp_community")||"");
    if(community&&(!/^[\x21-\x7e]{1,120}$/.test(community)||community.toLowerCase()==="public"))
      return res({success:false,error:"Use a non-default, read-only SNMP community"},400);
@@ -129,22 +130,23 @@ export async function action({context,request}:ActionFunctionArgs){
    }
    const writes=[
      db.prepare(
-       "UPDATE network_devices SET name=?,management_host=?,management_port=?,updated_at=datetime('now') WHERE id=?"
-     ).bind(name,managementIp,port,id),
+       "UPDATE network_devices SET name=?,management_host=?,management_port=?,updated_at=datetime('now') WHERE id=? AND branch_id IS ? AND pop_id IS ? AND lower(coalesce(device_type,type))=? AND NOT EXISTS(SELECT 1 FROM network_devices d WHERE d.id!=? AND d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.device_type,d.type))=? AND (d.ip_address=? OR d.management_host=?) AND COALESCE(d.management_port,161)=? AND lower(coalesce(d.status,''))!='archived')"
+     ).bind(name,managementIp,port,id,device.branch_id,device.pop_id,device.device_type,id,device.branch_id,device.pop_id,device.device_type,managementIp,managementIp,port),
      db.prepare(
-       "INSERT INTO network_device_activity_audit(device_id,actor_staff_id,action,detail) VALUES(?,?,'edited',?)"
+       "INSERT INTO network_device_activity_audit(device_id,actor_staff_id,action,detail) SELECT ?,?,'edited',? WHERE changes()=1"
      ).bind(id,session.staffId,JSON.stringify({name,management_host:managementIp,management_port:port}))
    ];
    if(encrypted){
      writes.push(db.prepare(
-       "INSERT INTO network_device_snmp_credentials(device_id,ciphertext,nonce,updated_by) VALUES(?,?,?,?) "+
+       "INSERT INTO network_device_snmp_credentials(device_id,ciphertext,nonce,updated_by) SELECT ?,?,?,? WHERE changes()=1 "+
        "ON CONFLICT(device_id) DO UPDATE SET ciphertext=excluded.ciphertext,nonce=excluded.nonce,updated_at=datetime('now'),updated_by=excluded.updated_by"
      ).bind(id,encrypted.ciphertext,encrypted.nonce,session.staffId));
      writes.push(db.prepare(
-       "INSERT INTO network_device_activity_audit(device_id,actor_staff_id,action) VALUES(?,?,'community_updated')"
+       "INSERT INTO network_device_activity_audit(device_id,actor_staff_id,action) SELECT ?,?,'community_updated' WHERE changes()=1"
      ).bind(id,session.staffId));
    }
-   await db.batch(writes);
+   const [edited]=await db.batch(writes);
+   if(edited.meta.changes!==1)return res({success:false,error:"Device scope or management endpoint changed. Refresh before editing."},409);
    return res({success:true,message:"Device settings saved; branch/POP, serial and history preserved"});
  }
  if(op==="archive"){

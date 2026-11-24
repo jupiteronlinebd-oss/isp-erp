@@ -158,7 +158,7 @@ async function test() {
   }
   // Approve an unknown device in the reporting router's POP. A reused
   // management IP in another POP is legitimate. The whole approval is atomic.
-  database.exec("ALTER TABLE network_devices ADD COLUMN management_port INTEGER; ALTER TABLE network_devices ADD COLUMN vendor TEXT; ALTER TABLE network_devices ADD COLUMN notes TEXT; ALTER TABLE network_devices ADD COLUMN created_by INTEGER");
+  database.exec("ALTER TABLE network_devices ADD COLUMN management_port INTEGER; ALTER TABLE network_devices ADD COLUMN vendor TEXT; ALTER TABLE network_devices ADD COLUMN notes TEXT; ALTER TABLE network_devices ADD COLUMN created_by INTEGER; ALTER TABLE network_devices ADD COLUMN updated_at TEXT");
   const {action}=compiled(read('app/routes/api.network-discovery.tsx'),{require:module=>{
     if(module.endsWith('/network-vendor'))return {advertisedVendor:()=>null};
     if(module.endsWith('/auth.server'))return {getStaffSession:()=>staff(7),hasPermission:()=>true,isSameOrigin:()=>true};
@@ -166,8 +166,9 @@ async function test() {
   }});
   database.prepare("INSERT INTO network_devices(id,device_type,branch_id,pop_id,ip_address) VALUES(7,'switch',1,12,'192.0.2.8')").run();
   const addCandidate=database.prepare("INSERT INTO network_discovery_candidates(router_id,neighbor_key,source,device_type_hint,identity,management_ip) VALUES(?,?,'lldp_mndp','switch','Edge switch',?)");
-  const approve=async id=>{
+  const approve=async (id,port)=>{
     const form=new FormData();form.set('op','approve');form.set('candidate_id',String(id));
+    if(port!==undefined)form.set('management_port',String(port));
     return action({context:{cloudflare:{env:{DB:db}}},request:new Request('https://example.invalid/api/network-discovery',{method:'POST',body:form})});
   };
   const candidate=addCandidate.run(routerId,'single','192.0.2.8').lastInsertRowid;
@@ -179,6 +180,35 @@ async function test() {
   const sameIp=addCandidate.run(routerId,'duplicate','192.0.2.8').lastInsertRowid;
   assert.equal((await approve(sameIp)).status,409);
   assert.equal(scalar('SELECT count(*) FROM network_device_activity_audit'),1);
+  // Same public management host with another forwarded port is a different endpoint.
+  assert.equal((await approve(sameIp,1161)).status,200);
+  const alternate=database.prepare('SELECT device_id FROM network_discovery_candidates WHERE id=?').get(sameIp).device_id;
+  assert.notEqual(alternate,approved);
+  assert.equal(database.prepare('SELECT management_port FROM network_devices WHERE id=?').get(alternate).management_port,1161);
+  const dup=addCandidate.run(routerId,'duplicate-port','192.0.2.8').lastInsertRowid;
+  assert.equal((await approve(dup,1161)).status,409);
+  for(const port of [0,65536,'1e3','1.5']) assert.equal((await approve(dup,port)).status,400);
+  const edit=async (id,port)=>{
+    const form=new FormData();for(const [key,value] of Object.entries({op:'edit',id:String(id),name:'Edge switch',management_host:'192.0.2.8',management_port:String(port)}))form.set(key,value);
+    return action({context:{cloudflare:{env:{DB:db}}},request:new Request('https://example.invalid/api/network-discovery',{method:'POST',body:form})});
+  };
+  assert.equal((await edit(alternate,161)).status,409);
+  assert.equal((await edit(approved,2161)).status,200);
+  assert.equal(database.prepare('SELECT management_port FROM network_devices WHERE id=?').get(approved).management_port,2161);
+  assert.equal((await edit(alternate,161)).status,200); // another POP may reuse address/port
+  assert.equal((await edit(7,3161)).status,403);
+  // Exercise the exact NMS inventory matching SQL against a same-IP fixture.
+  const nmsSource=read('app/routes/api.nms.tsx');
+  const matchSql=nmsSource.match(/"SELECT id FROM network_devices WHERE mikrotik_router_id IS NULL[^"\n]+"/)?.[0];
+  assert.ok(matchSql);
+  database.exec("ALTER TABLE network_devices ADD COLUMN mikrotik_router_id INTEGER");
+  database.exec("INSERT INTO network_devices(id,type,device_type,branch_id,pop_id,management_host,management_port,status) VALUES(90,'router','mikrotik',1,11,'192.0.2.20',8729,'unknown'),(91,'router','mikrotik',1,11,'192.0.2.20',18729,'unknown'),(92,'router','mikrotik',1,12,'192.0.2.20',18729,'unknown'),(93,'router','mikrotik',1,11,'192.0.2.20',18729,'archived')");
+  const match=database.prepare(JSON.parse(matchSql));
+  assert.deepEqual(match.all('192.0.2.20',18729,18729,1,11).map(row=>row.id),[91]);
+  assert.deepEqual(match.all('192.0.2.20',8729,8729,1,11).map(row=>row.id),[90]);
+  assert.deepEqual(match.all('192.0.2.20',18729,18729,1,12).map(row=>row.id),[92]);
+  assert.equal(match.all('192.0.2.20',0,0,1,11).length,0);
+  assert.equal(match.all('192.0.2.20',9876,9876,1,11).length,0);
   const failing=addCandidate.run(routerId,'broken','192.0.2.9').lastInsertRowid;
   database.exec("CREATE TRIGGER fail_audit BEFORE INSERT ON network_device_activity_audit BEGIN SELECT RAISE(ABORT,'fixture_audit'); END");
   await assert.rejects(approve(failing),/fixture_audit/);
