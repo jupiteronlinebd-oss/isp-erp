@@ -72,7 +72,10 @@ assert 'setOracleHostDraft(current.host);setOraclePortDraft(String(current.port)
 assert 'data-section-key="mikrotik-connection-dialog"' in page and 'dialog.showModal()' in page
 assert 'name="mikrotik-row-oracle-connection"' in page and 'openRouterConnection(router)' in page
 assert 'name="mikrotik-refresh-list"' in page and 'void reloadRouters().then' in page
-assert 'connectionDialogOpen&&canManage&&!routerLoadError' in page
+assert 'canManage&&!routerLoadError&&<dialog' in page
+assert 'if(!connectionDialogOpen&&dialog?.open)' in page and 'dialog.close()' in page
+assert 'dialog.querySelectorAll<HTMLInputElement>' in page and 'password.value=""' in page
+assert 'connectionDialogOpen&&canManage&&canEditTelemetry' in page
 assert 'if(connectionDialogOpen&&(!canManage||routerLoadError))' in page
 assert 'Custom API port (1–65535)' in page
 assert 'port,transport:oracleTransport' in page
