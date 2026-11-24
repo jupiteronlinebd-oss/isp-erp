@@ -20,4 +20,11 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual(dispatch('GET',route,auth,{})[0],200)
             self.assertEqual(dispatch('GET',forbidden,auth,{})[0],401)
             self.assertEqual(dispatch('POST','/api/payments',auth,{})[0],404)
+    def test_tickets_staff_only_read(self):
+        staff={**H,'authorization':'Bearer '+TOKENS['staff']}
+        customer={**H,'authorization':'Bearer '+TOKENS['client']}
+        self.assertEqual(dispatch('GET','/api/tickets',staff,{}),(200,{'success':True,'data':[]}))
+        for headers in (customer,H):
+            self.assertEqual(dispatch('GET','/api/tickets',headers,{})[0],401)
+        self.assertEqual(dispatch('POST','/api/tickets',staff,{})[0],404)
 if __name__=='__main__': unittest.main()

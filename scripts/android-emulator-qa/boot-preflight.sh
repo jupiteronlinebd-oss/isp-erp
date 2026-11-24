@@ -2,6 +2,7 @@
 # Run inside the same loopback-only namespace as the app smoke, before the build.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/guest-route-guard.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/guest-radio-guard.sh"
 evidence=$1
 mkdir -p "$evidence"
 host_namespace_is_loopback_only || { echo 'Host namespace missing loopback-only or route proof' >&2; exit 1; }
@@ -43,16 +44,9 @@ ready || exit 1
 status 'Validating guest version, architecture, and no forwarding default routes'
 [[ $(adb_limit 8s -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r') = 35 ]]
 [[ $(adb_limit 8s -s emulator-5554 shell getprop ro.product.cpu.abi | tr -d '\r') = x86_64 ]]
-adb_limit 8s -s emulator-5554 shell cmd connectivity airplane-mode enable
-adb_limit 8s -s emulator-5554 shell svc wifi disable
-adb_limit 8s -s emulator-5554 shell svc data disable
-[[ $(adb_limit 8s -s emulator-5554 shell settings get global airplane_mode_on | tr -d '\r') = 1 ]]
-if ! adb_limit 10s -s emulator-5554 shell 'ip -4 route show table all && ip -6 route show table all' > "$evidence/prebuild-guest-routes.txt"; then
-  status 'Guest route query failed; refusing app build'
-  exit 1
-fi
-if ! guest_default_routes_are_offline "$evidence/prebuild-guest-routes.txt"; then
-  status 'Unexpected guest default route; refusing app build'
+if ! qa_disable_guest_radios emulator-5554 ||
+   ! qa_await_offline_radios emulator-5554 "$evidence/prebuild-guest-routes.txt"; then
+  status 'Guest isolation verification failed; refusing QA installation'
   exit 1
 fi
 printf 'API 35 x86_64 guest booted; no app installed.\n' > "$evidence/prebuild-guest-boot.txt"

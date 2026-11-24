@@ -29,13 +29,15 @@ def await_tree(pred, seconds=60):
         except (subprocess.SubprocessError, ET.ParseError): pass
         time.sleep(1)
     raise AssertionError('Expected synthetic app screen was not visible')
-def find(tree,names):
-    return next((node for node in tree.iter('node') if any(x in names for x in label(node))),None)
+def find(tree,names,*,action=False):
+    return next((node for node in tree.iter('node')
+                 if any(x in names for x in label(node))
+                 and (not action or (node.get('clickable')=='true' and node.get('enabled')=='true'))),None)
 def tap(node):
     x,y,a,b=map(int,re.findall(r'\d+',node.attrib['bounds']))
     adb('shell','input','tap',str((x+a)//2),str((y+b)//2))
-def visible(names, step):
-    tree=await_tree(lambda t:find(t,names) is not None)
+def visible(names, step, *, action=False):
+    tree=await_tree(lambda t:find(t,names,action=action) is not None)
     # No full UI dump is retained; PNGs are taken only at explicit synthetic checkpoints.
     (out/'ui-smoke.txt').open('a').write(step+' passed\n')
     return tree
@@ -47,12 +49,9 @@ def login(identifier):
     tap(fields(tree)[1]); adb('shell','input','text','Synthetic-only-pass!')
     adb('shell','input','keyevent','4')
     adb('emu','geo','fix','90.1','23.5')
-    tree=await_tree(lambda t:find(t,{'Sign in','সাইন ইন'}) is not None)
-    # Match the actual action, not the duplicate heading.
-    for node in tree.iter('node'):
-        if any(x in {'Sign in','সাইন ইন'} for x in label(node)) and node.attrib.get('clickable')=='true':
-            tap(node);return
-    raise AssertionError('Sign-in action not found')
+    actions={'Log in','লগ ইন'}
+    tree=await_tree(lambda t:find(t,actions,action=True) is not None)
+    tap(find(tree,actions,action=True))
 visible({'Password recovery','পাসওয়ার্ড পুনরুদ্ধার'},'Cold-launch login')
 screenshot('01-login-empty')
 login('qa-staff@example.invalid')
@@ -71,5 +70,5 @@ for perm in ('ACCESS_COARSE_LOCATION','ACCESS_FINE_LOCATION'):
 adb('shell','am','start','-W','bd.jupiter.erp.qaoffline/.MainActivity')
 login('QA-CUSTOMER')
 visible({'Synthetic Client'},'Synthetic customer portal')
-visible({'My bills','আমার বিল'},'Customer-only bills control')
+visible({'View your invoices','আপনার বিল দেখুন'},'Customer-only bills control',action=True)
 screenshot('04-customer-portal')

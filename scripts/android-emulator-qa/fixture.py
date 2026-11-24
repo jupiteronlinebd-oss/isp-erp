@@ -38,6 +38,7 @@ def dispatch(method, path, headers, data):
       ('POST','/api/session-heartbeat'):OK, ('POST','/api/logout'):OK,
       ('GET','/api/customers'):dict(OK,data=[dict(id=1,name='Synthetic Client',client_code='QA-CUSTOMER')],total=1,page=1,pages=1),
       ('GET','/api/mobile/online-clients'):dict(OK,data=[dict(id=1,name='Synthetic Client',client_code='QA-CUSTOMER',live_status='unknown')],options={},stats={'total':1,'unknown':1},pagination={'page':1,'total':1,'totalPages':1}),
+      ('GET','/api/tickets'):dict(OK,data=[]),
       ('GET','/api/invoices'):dict(OK,data=[],total=0,page=1,pages=1),
       ('GET','/api/nms'):dict(OK,devices=[],onus=[],alerts=[]),
     }
