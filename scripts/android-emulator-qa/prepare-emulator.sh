@@ -15,7 +15,17 @@ a() { timeout --kill-after=2s 8s adb -s "$SERIAL" "$@"; }
 qa_disable_guest_radios "$SERIAL"
 routing=$(mktemp)
 trap 'rm -f -- "$routing"' EXIT
-qa_await_offline_radios "$SERIAL" "$routing"
+if ! qa_await_offline_radios "$SERIAL" "$routing"; then
+  # On a fresh API 35 boot, Android can restore the airplane-mode Wi-Fi
+  # override after the first disable. Retry once, before any APK installation,
+  # only for the observed override; never treat wifi_on=2 as offline.
+  host_namespace_is_loopback_only || exit 3
+  [[ "$(a shell settings get global airplane_mode_on | tr -d '\r')" == 1 ]]
+  [[ "$(a shell settings get global wifi_on | tr -d '\r')" == 2 ]]
+  echo 'Fresh guest Wi-Fi override persisted; retrying radio disable once before install'
+  qa_disable_guest_radios "$SERIAL"
+  qa_await_offline_radios "$SERIAL" "$routing"
+fi
 a reverse --remove-all
 timeout --kill-after=2s 105s adb -s "$SERIAL" install "$APK"
 qa_await_offline_radios "$SERIAL" "$routing"
